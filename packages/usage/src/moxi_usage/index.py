@@ -28,8 +28,10 @@
    as gone files do.
 3. **Reuse.** A file whose reuse keys match its row is not read: live files on `(dev, ino,
    size, mtime_ns)`, archive files on `(size, mtime_ns)`, since `dev` and `ino` don't
-   survive a remount or a copy. A reused row still takes its lane's rank now and, for a
-   Codex rollout, its import marks now, so a mark that flips later moves the claim for
+   survive a remount or a copy. A reused row still takes its lane's rank now, its kind
+   and agent id from the listing now, and, where the listing names a parent (or, for
+   Antigravity, names none), its `parent_session` from the listing now; for a
+   Codex rollout it also takes its import marks now, so a mark that flips later moves the claim for
    its keys. The OpenCode database has no reuse key: the pass always reads it from its
    stored cursor, which costs little when nothing changed.
    **Archive ranks.** Before any lane runs, every row of every archive lane in the config
@@ -420,6 +422,26 @@ def _kind(entry: Any) -> str:
     return "main"
 
 
+def _listed_parent(entry: Any) -> str | None:
+    """The parent session the listing names for this entry, else None. An entry from
+    a sessions without that field gives None, as it did before the field."""
+    parent = getattr(entry, "parent_id", None)
+    return parent if isinstance(parent, str) and parent else None
+
+
+def _parent_change(lane: Lane, entry: Any, row: dict) -> dict[str, Any]:
+    """The `parent_session` a reused row takes from its listing: for Antigravity the
+    listing's parent (or none), and for any lane a parent the listing names. Where
+    the listing names none for another lane, the row keeps the parent its header
+    gave."""
+    parent = _listed_parent(entry)
+    if lane.harness == ANTIGRAVITY:
+        return {"parent_session": parent} if row["parent_session"] != parent else {}
+    if parent is not None and row["parent_session"] != parent:
+        return {"parent_session": parent}
+    return {}
+
+
 # --- the pass ---------------------------------------------------------------------------
 
 #: The default for `projects=`: look the module up when the pass needs it.
@@ -560,7 +582,11 @@ def pass_(*, lanes: Iterable[str] | None = None, rebuild: bool = False,
             try:
                 from .jobs import ingest_source_sessions
 
-                ingest_source_sessions(env=env)
+                # only the lanes this pass read: a reap's pass reads its own lane, so
+                # its sweep stays the size of that lane's new or changed sessions
+                ingest_source_sessions(
+                    lanes=None if wanted is None else [lane.id for lane in chosen],
+                    env=env)
             except Exception as exc:                     # indexing remains independently useful
                 detail = f"job observations: {exc}"
                 result.readings_error = (detail if result.readings_error is None
@@ -805,9 +831,11 @@ def _file_lane(run: _Pass, lane: Lane, listing: Any) -> None:
                 and not run.rebuild):
             change = {name: value for name, value in (
                 ("rank", lane.rank), ("excluded", excluded), ("held", None),
+                ("kind", _kind(entry)), ("agent_id", entry.source.agent_id),
                 ("dev", _stored(entry.dev)), ("ino", _stored(entry.ino)),
                 ("source_root", lane.source_root),
                 ("usage_account_id", lane.usage_account_id)) if row[name] != value}
+            change.update(_parent_change(lane, entry, row))
             if change:
                 updates.append((row["id"], change))
             result.reused += 1
@@ -1014,6 +1042,12 @@ def _write_read(run: _Pass, lane: Lane, entry: Any, row: dict | None, cursor: st
     if entry.header is not None:
         fields.update(header_facts(entry.header))
     fields.update(got.facts)
+    if "parent_session" not in fields:
+        parent = _listed_parent(entry)
+        if parent is not None:
+            fields["parent_session"] = parent
+        elif lane.harness == ANTIGRAVITY:
+            fields["parent_session"] = None
     fields.update(cursor=got.cursor, held=None, excluded=None, read_at=run.now)
     whole = got.reset or cursor is None
     if got.title is not None or whole:

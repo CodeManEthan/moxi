@@ -1694,3 +1694,44 @@ describe('replyFromMessages and reply op', () => {
     ])
   })
 })
+
+describe('a synthetic turn', () => {
+  test('a StopFailure then an error turn with no usage reports synthetic, its kind and the stated reset', async ($: E, on) => {
+    on('classic.StopFailure', async () => ({}))
+    const w = world(on)
+    await attached($, w)
+    w.usage = { startedAt: 500, context: { tokens: 900, window: 200_000 }, rateLimits: [{ window: 'seven_day', percentUsed: 100, resetsAt: '2030-01-01T00:00:00.000Z' }, { window: 'five_hour', percentUsed: 40, resetsAt: '2031-01-01T00:00:00.000Z' }] }
+    await turnStart($, 't1')
+    await $.classic.StopFailure({ error: 'rate_limit', error_details: "You've hit your weekly limit" })
+    await $.turn.complete({ answer: "You've hit your weekly limit", durationMs: 1, isAborted: false, turnId: 't1', reason: 'error' })
+    await w.clock.settle()
+    const report = w.reports().find(r => r.kind === 'turn.complete')
+    expect(report).toMatchObject({ synthetic: true, error_kind: 'rate_limit', error: "You've hit your weekly limit", resets_at: '2030-01-01T00:00:00.000Z' })
+  })
+
+  test('an error turn with usage is not synthetic, and an answer turn carries none of the three', async ($: E, on) => {
+    const w = world(on)
+    await attached($, w)
+    await turnStart($, 't1')
+    await $.turn.complete({ answer: 'boom', durationMs: 1, isAborted: false, turnId: 't1', reason: 'error', usage: { input_tokens: 3 } })
+    await turnStart($, 't2')
+    await turnEnd($, 't2', 'answer', 'done.')
+    await w.clock.settle()
+    const reports = w.reports().filter(r => r.kind === 'turn.complete')
+    expect(reports[0]).toMatchObject({ synthetic: false })
+    expect(reports[0]).not.toHaveProperty('error_kind')
+    expect(reports[1]).not.toHaveProperty('synthetic')
+    expect(reports[1]).not.toHaveProperty('error_kind')
+  })
+
+  test('a synthetic turn with no full window carries no reset', async ($: E, on) => {
+    const w = world(on)
+    await attached($, w)
+    w.usage = { startedAt: 500, context: { tokens: 900, window: 200_000 }, rateLimits: [{ window: 'seven_day', percentUsed: 46, resetsAt: '2030-01-01T00:00:00.000Z' }] }
+    await turnStart($, 't1')
+    await $.turn.complete({ answer: 'overloaded', durationMs: 1, isAborted: false, turnId: 't1', reason: 'error' })
+    await w.clock.settle()
+    const report = w.reports().find(r => r.kind === 'turn.complete')
+    expect(report).toMatchObject({ synthetic: true, error_kind: null, resets_at: null })
+  })
+})

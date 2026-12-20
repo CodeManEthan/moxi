@@ -48,6 +48,11 @@ every setting before it writes anything:
   not all dots, not ending in a dot, not (before its first dot, in any case) a name
   Windows keeps for a device (`bad-value`); not held by a job not yet ended, in any case
   (`id-in-use`);
+- a rounds fix brief: at most one job for its round and stage not yet ended
+  (`fixer-in-queue`). `--handoff-of JOB` replaces a continuing fixer, or one held after a
+  run, whose newest hand-off says `state: left`; the new job takes its chain, hand-off and
+  waiters, and the old one ends `removed` (`not-a-handoff` when those facts do not hold).
+  It takes no `--after` the same JOB (`after-its-handoff`);
 - `--pre-merge`: refs that don't start with '-' (`bad-value`), and with `--cwd`, a folder
   in a git repository (`pre-merge-needs-git`); a job with no `--cwd` runs where its preset
   resolves to, known only at the pick, where a folder outside git fails it
@@ -109,7 +114,7 @@ from typing import Any
 from moxi import exit as codes
 from moxi import proc, times
 
-from . import catalog, queue_store, rotation, round_step, run_limit, store
+from . import accounts, catalog, queue_store, quota, rotation, round_step, run_limit, store
 
 #: The settings key holding the round step key `(round, stage, step, brief_sha256)` of a
 #: job the tick's pull made (`moxi_launcher.round_pull`); a copy by `--again` drops it.
@@ -119,6 +124,8 @@ ONE_PER = ("repo", "folder")
 #: The settings key of `--notify-on`, and the one value it takes.
 NOTIFY_ON = "notify_on"
 NOTIFY_ON_VALUES = ("failed",)
+#: The settings key naming the fix job a fresh fix job replaced from its hand-off.
+HANDOFF_OF = "handoff_of"
 #: The typed rows a job may set, as the launch's rows.
 TYPED_ROWS = ("model", "effort", "add_dir", "max_budget_usd", "run_limit_s",
               "run_limit_calls")
@@ -129,12 +136,14 @@ COMMAND_TAKES_NO = {
     "pre_merge": "--pre-merge", "preset": "--preset", "run_limit_s": "--run-limit-s",
     "run_limit_calls": "--run-limit-calls", "max_budget_usd": "--max-budget-usd",
     "keep_open": "--keep-open", "declaration": "--declaration", "reuse": "--no-reuse",
+    "handoff_of": "--handoff-of",
     "round": "--round", "step": "--step", "stage": "--stage",
 }
 #: Settings an `--again` copy leaves behind: they belong to the job they were given to
 #: (`base` to the fork-base build a base job ran for, the wait clocks to its waits).
-NOT_COPIED = ("after", "declaration", "again_of", "first_rank", "held_from",
-              "no_entry_since", "waits_since",
+NOT_COPIED = ("after", "declaration", "declared_name", "again_of", "first_rank",
+              HANDOFF_OF,
+              "held_from", "no_entry_since", "waits_since",
               "base",
               "check_owed",
               "pulled")
@@ -198,6 +207,8 @@ class Asked:
     keep_open: bool | None = None
     wall_clock_s: int | None = None
     again: str | None = None
+    #: The unended fix job this new fix job replaces from its `state: left` hand-off.
+    handoff_of: str | None = None
     declaration: str | None = None
     #: False for `--no-reuse`: the job never forks a fork base, holds for one or counts
     #: toward building one. None leaves it on (or as `--again` copies it).
@@ -235,6 +246,13 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
         if command:
             return _add_command(conn, asked, base, here, env=env, comms=comms,
                                 notify_default=notify_default)
+        if asked.handoff_of is not None and asked.handoff_of.casefold() in {
+                dep.casefold() for dep in asked.after}:
+            raise QueueRefused(
+                "after-its-handoff", f"--after and --handoff-of both name "
+                f"{asked.handoff_of}, which ends as the new job takes its place",
+                f"leave --after {asked.handoff_of} out", row="after",
+                exit_code=codes.USAGE)
         # An `--again` copy of a round step's job reads its step from rounds again, so its
         # folder and its tier's models are the step's now; its work and notify name are
         # the copied job's, as with any copy.
@@ -315,8 +333,9 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
                                "git repository", "give --cwd in a git repository, or "
                                "leave --pre-merge out", row="pre_merge")
         settings["caller_cwd"] = here
+        at_launch = []
         if preset is not None:
-            _preset_ok(preset, harnesses[0], env)
+            at_launch = _preset_ok(preset, harnesses[0], env)
             settings["preset"] = preset
         _bound_over_run_limit(settings, harnesses, work, env)
         notify = asked.notify or (found_step.lead if step_led else None) \
@@ -339,26 +358,188 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
             settings[queue_store.URGENT] = True
         job_id = asked.job_id or _default_id(conn, asked.brief_file, base)
         _id_ok(job_id)
+        if asked.handoff_of is not None and job_id.casefold() == asked.handoff_of.casefold():
+            raise QueueRefused(
+                "not-a-handoff", f"the new job has the hand-off job's id {job_id}",
+                f"give the new job its own id; {asked.handoff_of}'s id would clear "
+                f"{asked.handoff_of}'s hand-off", row=HANDOFF_OF)
         settings["after"] = [_bind(conn, dep) for dep in asked.after]
-        warnings = _entries_ok(work, harnesses, env)
+        warnings = [*at_launch, *_entries_ok(work, harnesses, env)]
         if asked.declaration is not None:
             warnings.append({"code": "declaration-not-used",
                              "said": DECLARATION_WARNING})
         job_dir = str(settings.get("cwd") or here)
+        decision: dict[str, Any] = {}
+        decide = _fix_add_decision(conn, asked, brief, env, decision)
         job = queue_store.add(conn, job_id=job_id, by=asked.by or _actor(env),
                               work=work, harness=harness_column(harnesses),
                               chain=asked.chain or job_id, notify=notify or None,
                               cwd=job_dir, brief=brief, settings=settings,
-                              step_key=step_key)
+                              step_key=step_key, decide=decide)
         ahead = _ahead(conn, job)
     finally:
         conn.close()
     urgent = ", urgent" if job.urgent else ""
     line = f"queued {job.job_id} (work {work}, {_harness_words(harnesses)}{urgent}); " \
            f"{ahead} ahead of it"
-    lines = (line, *(f"warning: {w['said']}" for w in warnings))
+    handoff_lines = ()
+    if decision:
+        handoff_lines = (f"handed off from {decision['from']}: {decision['handoff']}",)
+        moved = decision["moved"]
+        if moved:
+            handoff_lines += (f"moved after {decision['from']} to {job.job_id}: "
+                              + ", ".join(moved),)
+    lines = (line, *handoff_lines, *(f"warning: {w['said']}" for w in warnings))
     return Said(lines, {"outcome": "queued", "job": job.as_json(), "ahead": ahead,
                         "warnings": warnings})
+
+
+def _fix_add_decision(conn, asked: Asked, brief: str,
+                      env: Mapping[str, str] | None, result: dict[str, Any]):
+    """The atomic add decision for a rounds fix brief, or None for another brief."""
+    fixed = round_step.brief_round(brief)
+    if fixed is None and asked.handoff_of is None:
+        return None
+
+    def decide(added: queue_store.Job,
+               open_jobs: list[queue_store.Job]) -> Sequence[queue_store.AddChange]:
+        if fixed is None or fixed.role != "fix":
+            if asked.handoff_of is not None:
+                raise QueueRefused(
+                    "not-a-handoff", "the new brief is not a rounds fix brief",
+                    "leave --handoff-of off", row=HANDOFF_OF)
+            return ()
+        matching = [job for job in open_jobs if _same_fix(job, fixed)]
+        if asked.handoff_of is None:
+            if matching:
+                raise _fixer_in_queue(matching[0], fixed, env)
+            return ()
+        source = next((job for job in open_jobs
+                       if job.job_id == asked.handoff_of), None)
+        if source is None:
+            raise QueueRefused(
+                "not-a-handoff", f"job {asked.handoff_of} is unknown or has ended; "
+                "there is nothing to hand off from",
+                "leave --handoff-of off", row=HANDOFF_OF)
+        if not _same_fix(source, fixed):
+            raise QueueRefused(
+                "not-a-handoff", f"job {source.job_id} is not a fix job of "
+                f"{fixed.round} {fixed.stage}",
+                "leave --handoff-of off", row=HANDOFF_OF)
+        other = next((job for job in matching if job.seq != source.seq), None)
+        if other is not None:
+            raise _fixer_in_queue(other, fixed, env)
+        if source.state in ("launching", "running"):
+            raise QueueRefused(
+                "not-a-handoff", f"job {source.job_id} is {source.state}; its run is going",
+                "wait for its run to end", row=HANDOFF_OF)
+        if not source.runs:
+            raise QueueRefused(
+                "not-a-handoff", f"job {source.job_id} has never run; it is not a hand-off",
+                f"remove {source.job_id} and add the new job without --handoff-of",
+                row=HANDOFF_OF)
+        if source.state not in ("continuing", "held"):
+            raise QueueRefused(
+                "not-a-handoff", f"job {source.job_id} is {source.state}, not waiting "
+                "from a finished run",
+                f"remove {source.job_id} and add the new job without --handoff-of",
+                row=HANDOFF_OF)
+        from . import tick
+
+        run = source.last_run or {}
+        handoff = tick.handoff_path(source, run, env)
+        if tick.handoff_result(source, run, env).state != "left":
+            raise QueueRefused(
+                "not-a-handoff", f"job {source.job_id}'s newest run left no state: left "
+                "hand-off",
+                f"remove {source.job_id} and add the new job without --handoff-of",
+                row=HANDOFF_OF)
+        kept = {**added.settings,
+                HANDOFF_OF: {"id": source.job_id, "seq": source.seq,
+                             "handoff": str(handoff)}}
+        changes = [queue_store.AddChange(
+            added.seq,
+            {"chain": asked.chain or source.chain, "settings": kept})]
+        moved: list[str] = []
+        for waiting in open_jobs:
+            if waiting.seq == source.seq:
+                continue
+            after = list(waiting.settings.get("after") or [])
+            rebound = [_rebind_after(binding, source, added) for binding in after]
+            if rebound == after:
+                continue
+            moved.append(waiting.job_id)
+            changes.append(queue_store.AddChange(
+                waiting.seq, {"settings": {**waiting.settings, "after": rebound}}))
+        text = (f"queue: {source.chain}: {source.job_id} ended removed, handed off to "
+                f"{added.job_id}.")
+        changes.append(queue_store.AddChange(
+            source.seq,
+            {"state": "removed", "reason": "handed-off"},
+            (queue_store.NewEvent("removed", {"reason": "handed-off",
+                                               "job": added.job_id}),
+             *tick.notices(conn, source, text, f"handed-off:{source.seq}"))))
+        result["from"] = source.job_id
+        result["handoff"] = str(handoff)
+        result["moved"] = moved
+        return changes
+
+    return decide
+
+
+def _same_fix(job: queue_store.Job, fixed: round_step.BriefRound) -> bool:
+    """Whether `job` is a rounds fix job for `fixed`'s round and stage."""
+    found = round_step.brief_round(job.brief)
+    return (found is not None and found.role == "fix" and found.round == fixed.round
+            and found.stage == fixed.stage)
+
+
+def _rebind_after(binding: object, source: queue_store.Job,
+                  added: queue_store.Job) -> object:
+    """Move one `after` binding from a handed-off job to its replacement."""
+    if not isinstance(binding, Mapping):
+        return binding
+    seq = binding.get("seq")
+    job_id = binding.get("id")
+    by_seq = seq == source.seq
+    by_unbound_id = (seq is None and isinstance(job_id, str)
+                     and job_id.casefold() == source.job_id.casefold())
+    if not by_seq and not by_unbound_id:
+        return binding
+    return {"id": added.job_id, "seq": added.seq, "end": None}
+
+
+def _fixer_in_queue(job: queue_store.Job, fixed: round_step.BriefRound,
+                    env: Mapping[str, str] | None) -> QueueRefused:
+    """The state-specific refusal for a second fix job of one build. It names
+    `--handoff-of` only for a job whose newest run left a `state: left` hand-off."""
+    from . import tick
+
+    problem = (f"{fixed.round} {fixed.stage} already has a fix job not yet ended: "
+               f"{job.job_id} ({job.state}); one fixer works a build at a time")
+    if job.state in ("launching", "running"):
+        hint = (f"{job.job_id} goes on by itself if it hands off; add a fix job for this "
+                "build once it has ended")
+    elif (job.state in ("continuing", "held") and job.runs
+          and tick.handoff_result(job, job.last_run or {}, env).state != "left"):
+        goes_on = ("goes on by itself" if job.state == "continuing" else
+                   "is held after a run; release it to let it go on")
+        hint = (f"{job.job_id} {goes_on}; its newest run left no state: left hand-off, "
+                f"so to give the rest a fresh brief instead, remove it (moxi launcher "
+                f"queue remove {job.job_id}), then add yours")
+    elif job.state == "continuing":
+        hint = (f"{job.job_id} goes on by itself from its hand-off; to give the rest a "
+                f"fresh brief instead, hold it first (moxi launcher queue hold "
+                f"{job.job_id}), then add yours with --handoff-of {job.job_id}")
+    elif job.state == "held" and job.runs:
+        hint = (f"{job.job_id} is held after a run; add yours with --handoff-of "
+                f"{job.job_id}, or release it to let it go on")
+    else:
+        hint = (f"write one brief with every open finding (moxi rounds brief "
+                f"{fixed.round} {fixed.stage} --role fix --report FILE), then queue it "
+                f"in place of {job.job_id} (moxi launcher queue remove {job.job_id}); "
+                f"for a split on purpose, add this group once {job.job_id} has ended")
+    return QueueRefused("fixer-in-queue", problem, hint)
 
 
 def _add_command(conn, asked: Asked, base: queue_store.Job | None, here: str, *,
@@ -744,9 +925,11 @@ def _in_git(path: str) -> bool:
     return found.returncode == 0 and found.stdout.strip() == "true"
 
 
-def _preset_ok(preset: str, harness: str | None, env: Mapping[str, str] | None) -> None:
+def _preset_ok(preset: str, harness: str | None, env: Mapping[str, str] | None
+               ) -> list[dict[str, str]]:
     """Refuse a preset that is missing, of another harness, a rotation entry's own,
-    or setting posture rows other than `[defaults]`."""
+    or setting posture rows other than `[defaults]`. Returns the warning of a settings
+    file that is left to the launch to judge."""
     from . import presets
 
     found = presets.read(env=env)
@@ -771,8 +954,26 @@ def _preset_ok(preset: str, harness: str | None, env: Mapping[str, str] | None) 
             "a queued job's --preset applies wherever it lands; leave --preset out, so "
             "the entry that takes it supplies its own; for an --again copy, queue a new "
             "job without --again", row="preset")
+    given = rotation.preset_settings(held, found.defaults, str(own))
+    if given is not None and given.problem is not None:
+        raise QueueRefused("settings-unread", f"preset {preset}: {given.problem}",
+                           catalog.unread_hint(given.value), row="preset")
     if rotation.off_posture_rows(held, found.defaults, str(own)):
         raise off_posture(preset)
+    extra = (held.values.get(catalog.EXTRA) if catalog.EXTRA in held.values
+             else found.defaults.get(catalog.EXTRA))
+    if extra:
+        source = f"preset {preset}" if catalog.EXTRA in held.values else "[defaults]"
+        try:
+            catalog.refuse_passthrough(str(own), extra, source=source)
+        except (catalog.PassedPrompt, catalog.UnjudgedFlag) as exc:
+            raise QueueRefused(exc.code, exc.problem, exc.hint, row="preset",
+                               exit_code=exc.exit_code) from None
+    if given is None or given.judged:
+        return []
+    return [{"code": "judged-at-launch",
+             "said": f"the settings file {given.value} of preset {preset} is judged at "
+                     "the launch, from the launch's own folder"}]
 
 
 def off_posture(preset: str) -> QueueRefused:
@@ -797,6 +998,34 @@ def _comms_installed(comms: Any) -> bool:
 
         return modules.available("comms")
     return bool(comms)
+
+
+def _refuse_held(conn, declaration: str, what: str) -> None:
+    """Refuse `declaration-queued` when a job not yet ended holds `declaration`: a mark
+    is used once, and a queued job uses its mark on its first run."""
+    for other in queue_store.jobs(conn, tuple(s for s in queue_store.STATES
+                                              if s not in queue_store.ENDED)):
+        if other.settings.get("declaration") == declaration:
+            raise QueueRefused("declaration-queued", f"declaration {declaration} is held "
+                               f"by job {other.job_id}, which has not ended",
+                               f"run moxi launcher declare again for this {what}",
+                               row="declaration")
+
+
+def refuse_queued_declaration(declaration: str, *,
+                              env: Mapping[str, str] | None = None) -> None:
+    """The `run` verb's check that no job not yet ended holds `declaration`, refused as
+    `declaration-queued`; a launch log not made yet holds no job."""
+    from moxi import store as core_store
+
+    try:
+        conn = store.connect(env=env, create=False)
+    except core_store.StoreError:
+        return
+    try:
+        _refuse_held(conn, declaration, "launch")
+    finally:
+        conn.close()
 
 
 def _queue_owner(comms: Any) -> str:
@@ -1194,6 +1423,58 @@ def release(job_id: str, *, env: Mapping[str, str] | None = None) -> Said:
                 {"outcome": "released", "job": new.as_json()})
 
 
+def release_room(entry: str, *, env: Mapping[str, str] | None = None) -> Said:
+    """Clear the active quota-card hold recorded for rotation `entry`."""
+    from moxi import accounts as core_accounts
+
+    from . import presets
+
+    found = presets.read(env=env)
+    item = next((one for one in rotation.entries(found) if one.name == entry), None)
+    if item is None:
+        raise QueueRefused("no-entry", f"no rotation entry is named {entry}",
+                           "moxi launcher queue list")
+    effective = dict(found.defaults)
+    if item.preset:
+        kind, _, name = item.preset.partition(".")
+        held_preset = (found.table(kind).get(name)
+                       if kind in presets.KINDS and name else None)
+        if held_preset is not None:
+            effective.update(held_preset.values)
+    account_id = accounts.pin_id(effective, item.harness, env) or item.usage_account
+    if account_id is None:
+        default = core_accounts.default(item.harness, env)
+        account_id = default.id if default is not None else accounts.UNLISTED
+    conn = store.connect(env=env)
+    try:
+        held = quota.hold(conn, item.harness, account_id)
+        if held is None or held.event.job_seq is None:
+            raise QueueRefused(
+                "no-quota-card", f"{entry} has no active quota-card hold",
+                "moxi launcher queue list")
+        job = queue_store.get(conn, held.event.job_seq)
+        if job is None:
+            raise QueueRefused(
+                "no-quota-card", f"{entry} has no active quota-card hold",
+                "moxi launcher queue list")
+        detail = {
+            "entry": entry,
+            "harness": held.event.detail.get("harness"),
+            "quota_event": held.event.id,
+            "usage_account": held.event.detail.get("usage_account"),
+        }
+        changed = queue_store.add_event(
+            conn, job, quota.CLEARED_EVENT, detail,
+            once_key=f"{quota.CLEARED_EVENT}:{held.event.id}")
+    finally:
+        conn.close()
+    if not changed:
+        raise QueueRefused("no-quota-card", f"{entry}'s quota-card hold is already clear",
+                           "moxi launcher queue list")
+    return Said((f"released room for {entry}: quota-card hold cleared",),
+                {"entry": entry, "outcome": "room-released"})
+
+
 def remove(job_id: str, *, end: bool = False,
            env: Mapping[str, str] | None = None) -> Said:
     """Take a job out: one with no run going, or with `end` a running one, whose run is
@@ -1318,7 +1599,7 @@ def end_tree(row: store.LaunchRow) -> str:
     return "ended" if not proc.alive(root) else "failed: it still runs"
 
 
-__all__ = ["BOUND_KEYS", "COMMAND_TAKES_NO", "DEVICE_NAMES", "KILL_GRACE_S", "NOT_COPIED", "ONE_PER", "TYPED_ROWS", "Asked",
+__all__ = ["BOUND_KEYS", "COMMAND_TAKES_NO", "DEVICE_NAMES", "HANDOFF_OF", "KILL_GRACE_S", "NOT_COPIED", "ONE_PER", "TYPED_ROWS", "Asked",
            "HANDOFF_LINE_CHARS",
            "MARK_KEYS",
            "PULLED",
@@ -1329,5 +1610,6 @@ __all__ = ["BOUND_KEYS", "COMMAND_TAKES_NO", "DEVICE_NAMES", "KILL_GRACE_S", "NO
            "harness_column", "harness_list",
            "marks_words",
            "pulled_id",
-           "handoff_shown", "hold", "move_first", "off_posture", "release", "remove", "run_still_runs",
+           "refuse_queued_declaration",
+           "handoff_shown", "hold", "move_first", "off_posture", "release", "release_room", "remove", "run_still_runs",
            "show"]

@@ -233,6 +233,19 @@ def test_a_start_after_the_later_list_snapshot_survives_its_reconcile(turns_env)
         end_endpoint(endpoint)
 
 
+def test_another_threads_terminal_list_leaves_the_sessions_records_alone(turns_env):
+    session, endpoint, harness, made = terminal_host(
+        turns_env, [{"processId": "p1", "itemId": "other-item"}])
+    try:
+        command(made[0], "started", "p1", "i1")
+        assert harness._terminals(made[0], "another-thread") == ["p1"]
+        assert harness._shell_items == {"i1": "p1"}
+        assert harness._terminals(made[0], "thread-1") == ["p1"]
+        assert harness._shell_items == {"i1": "p1", "other-item": "p1"}
+    finally:
+        end_endpoint(endpoint)
+
+
 def test_the_oldest_live_buffer_is_dropped_at_the_bound(host, monkeypatch):
     monkeypatch.setattr(codex_module, "SHELLS_LIVE_MAX", 2)
     session, endpoint, harness, app = host

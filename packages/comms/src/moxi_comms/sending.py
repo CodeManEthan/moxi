@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from moxi import exit as moxi_exit
 from moxi import modules
 
-from . import (attribution, cache, claimfile, claimhold, config, constants, directory,
+from . import (attribution, cache, chat_address, claimfile, claimhold, config, constants, directory,
                machine_line, policy, wire)
 from . import asks as asks_mod
 from .membership import sessions_of
@@ -81,6 +81,12 @@ WAITING_NOTE = ("NOTE: {name} is bound, but its session has had no turns endpoin
 #: that the message is held.
 WAITING_NOTE_CONNECTOR = ("NOTE: {name}'s session can't be reached right now, so the "
                           "message is held until it is reachable.")
+
+#: The NOTE for the Claude apps' chat while no ring can wake it, in either vocabulary, and
+#: what its name holds in `SendPlan.waiting`.
+CHAT_ASLEEP = "chat-asleep"
+CHAT_ASLEEP_NOTE = ("NOTE: {name}'s chat can't be woken right now, so it reads the message "
+                    "when it next checks its messages.")
 
 #: `--held` to a bound `agent-N`: only its current session releases it.
 HELD_NOTE_SESSION_ONLY = ("NOTE: {name} reads this after its own next turn in this session "
@@ -144,7 +150,8 @@ _ENDS = {_REFUSED: (OUTCOME_REFUSED, moxi_exit.REFUSED),
 #:   held-cold  held for the recipient's next release point, its cache read cold;
 #:   held-flag  held because the send carried `[held]`;
 #:   waiting    the recipient is bound and its session has no endpoint, so its adapter
-#:              holds the mail until it finds one;
+#:              holds the mail until it finds one; or it is the Claude apps' chat, and no
+#:              ring can wake it, so it reads the mail when it next checks;
 #:   unbound    no session holds the name; the message waits for one that does;
 #:   operator   the operator, who has no session to hold for.
 DELIVERY_LIVE, DELIVERY_HELD_COLD, DELIVERY_HELD_FLAG = "live", "held-cold", "held-flag"
@@ -1316,9 +1323,27 @@ def _say_notes(ctx: Context, plan) -> None:
         ctx.note(note)
 
 
+def _asleep(ctx, targets) -> dict:
+    """The Claude apps' chat among `targets` while ringing is on and no ring can wake it,
+    by the one state its address file keeps: `{name: CHAT_ASLEEP}`, else empty. Only the
+    connector's own binding of `[connector] identity` is that chat."""
+    bound = {t.label for t in targets if t.adapter == "connector"}
+    if not bound:
+        return {}
+    connector = config.load(env=ctx.env).connector
+    if not connector.ring_chat or connector.identity not in bound:
+        return {}
+    doc = chat_address.read(name=connector.identity, names=connector.names, env=ctx.env)
+    state = chat_address.wake_state(doc, connector.identity)
+    return {connector.identity: CHAT_ASLEEP} if state in chat_address.CANT_WAKE else {}
+
+
 def _waiting_note(qualified: str, seconds, ctx) -> str:
-    """The NOTE for a bound recipient with no endpoint: in the connector's words, that
-    the message is held; else with how long it has had none."""
+    """The NOTE for a bound recipient that can't be reached now: the Claude apps' chat
+    that can't be woken (`CHAT_ASLEEP`); else one with no endpoint, in the connector's
+    words, that the message is held, or with how long it has had none."""
+    if seconds == CHAT_ASLEEP:
+        return CHAT_ASLEEP_NOTE.format(name=qualified)
     if _connector(ctx):
         return WAITING_NOTE_CONNECTOR.format(name=qualified)
     age = (cache.spoken_span(seconds) if isinstance(seconds, (int, float))
@@ -1348,7 +1373,8 @@ class SendPlan:
     notes: list
     ask_notes: list
     #: Bound recipients whose session has no turns endpoint, each with how long it has
-    #: had none (seconds, None when the daemon did not say).
+    #: had none (seconds, None when the daemon did not say), and the Claude apps' chat
+    #: while it can't be woken (`CHAT_ASLEEP`).
     waiting: dict = field(default_factory=dict)
     #: Line zero carries `[interrupt]` (`--interrupt`, to a non-operator).
     interrupt: bool = False
@@ -1676,6 +1702,7 @@ def _send_checks(args, ctx: Context, *, sender, operator_id, tags, reply_to, pro
             _refuse(ctx, "audience-differs", refusal)
             return _REFUSED, None
     waiting = {t.label: t.endpoint_for for t in targets if t.endpoint is False}
+    waiting.update(_asleep(ctx, targets))
     unchecked = {state.target: state for state in states
                  if state.kind == cache.NO_CACHE and state.code in cache.NO_CLOCK_CODES}
     plan = SendPlan(resolved=resolved, deferred=deferred, tiers=tiers, held=held,
@@ -2986,7 +3013,8 @@ def _recipients(plan, ctx) -> tuple:
     the same.
 
     `waiting` is a bound recipient whose session has no turns endpoint, as the daemon
-    reports it for a binding whose adapter says so (a Claude session's); a held recipient
+    reports it for a binding whose adapter says so (a Claude session's), or the Claude
+    apps' chat while no ring can wake it (`_asleep`); a held recipient
     reads held, since its mail waits for a release point either way. A cold recipient's
     reason is its lines (`SendPlan.cold`), after the `--held` NOTE on a flagged send."""
     unbound = {q for q, _tier in plan.deferred}

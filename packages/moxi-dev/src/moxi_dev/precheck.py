@@ -516,7 +516,10 @@ def _execute(context: Mapping[str, Any], deadline: float | None = None) -> dict[
                              ok=steps.static_step(part.id.split(":", 1)[1]))
             elif part.kind == "stamps":
                 ok = check._stamps(root, chosen, result)
-                ok = check._web(root, check._base_env(os.environ), run, result) and ok
+                # The changed paths, as the check hands them: a web input runs every
+                # workspace's Node tests exactly when the check over the tip would.
+                ok = check._web(root, check._base_env(os.environ), run, result,
+                                changed=steps.changed) and ok
                 entry.update(ok=ok)
             elif part.kind == "lint":
                 venv, suite_env = _sync(root, os.environ, run)

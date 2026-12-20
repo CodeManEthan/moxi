@@ -1,5 +1,6 @@
 """Switches in what a round says of itself: the close waits for every open one, `show`
-lists each and reads a finished stage with an open one as landed, still off, and the
+lists each, a finished stage with an open install step reads as landed, not installed
+yet, a finished stage with any other open switch reads as landed, still off, and the
 round's note carries the same lines."""
 
 from __future__ import annotations
@@ -8,13 +9,16 @@ from pathlib import Path
 
 import pytest
 
-from moxi_rounds import closing, log, opening, rendering, showing, state, switches
+from moxi_rounds import (closing, log, opening, rendering, settings, showing, state,
+                        switches)
 from moxi_rounds.switches import Reading
 
 NAME = "proj-a/a-round"
 AT = "2026-12-08T10:00:00Z"
 PTR = "https://example.test/turned-on"
 KEY = "rounds:notices.timer"
+HOW = "update this environment from /opt/app"
+OTHER_HOW = "update this environment once its source record can be read"
 
 
 def events(*more: dict) -> list[dict]:
@@ -38,6 +42,15 @@ def folded(*more: dict) -> state.State:
 def recorded(switch_id="N1", **fields) -> dict:
     return {"type": switches.RECORDED, "id": switch_id, "how": "moxi config set x y",
             "needs": "lead", **fields}
+
+
+def install(switch_id="N1", stage="B1", how=HOW) -> dict:
+    """An install step as finish records one: no key, owed by the director."""
+    return {"type": switches.RECORDED, "id": switch_id, "how": how, "needs": "director",
+            "kind": "install", "stage": stage,
+            "what": "the install at /opt/app on build-host carries abcdef123456",
+            "landing": "abcdef1234567890abcdef1234567890abcdef12", "repo": "proj-a",
+            "prefix": "/opt/app", "host": "build-host"}
 
 
 def finished(stage) -> dict:
@@ -121,6 +134,54 @@ def test_a_finished_stage_with_an_open_switch_reads_landed_still_off_with_its_id
 
     assert lines["B1"].endswith("; landed, still off: N1, N2")
     assert lines["B2"] == "B2: proj-a on b2"
+
+
+def test_a_finished_stage_with_an_open_install_step_reads_not_installed_yet():
+    view = folded(install("N2"), recorded("N1", key=KEY, stage="B1"), finished("B1"))
+
+    line = stage_lines(view)["B1"]
+    stage = showing._stages(view)[0]
+
+    assert line.endswith(f"; landed, not installed yet: N2 (how: {HOW}); "
+                         "landed, still off: N1")
+    assert stage["install_steps"] == [{"id": "N2", "how": HOW}]
+    assert stage["still_off"] == ["N2", "N1"]
+    assert "landed" not in stage_lines(folded(install("N2")))["B1"]
+
+
+def test_two_open_install_steps_are_named_with_each_how():
+    view = folded(install("N1", how=HOW), install("N2", stage="B1", how=OTHER_HOW),
+                  finished("B1"))
+
+    assert stage_lines(view)["B1"].endswith(
+        f"landed, not installed yet: N1 (how: {HOW}), N2 (how: {OTHER_HOW})")
+    assert "still off" not in stage_lines(view)["B1"]
+
+
+def test_a_closed_install_step_leaves_the_stage_finished():
+    view = folded(install("N1"), finished("B1"),
+                  marked("N1", read=True, value="abcdef123456", host="build-host"))
+
+    assert stage_lines(view)["B1"].endswith("; finished")
+    assert showing._stages(view)[0]["install_steps"] == []
+
+
+def test_the_note_reads_the_same_install_line_as_show():
+    more = (install("N1"), finished("B1"))
+    view = folded(*more)
+
+    text = rendering.note("proj-a", "a-round", events(*more))
+
+    assert f"- stage {stage_lines(view)['B1']}" in text
+    assert f"landed, not installed yet: N1 (how: {HOW})" in text
+
+
+def test_the_director_setting_owes_an_open_install_step_or_the_round_lead():
+    key = settings.schema().keys["defaults.director"]
+
+    assert ("An open install step is owed by this name, or by the round's lead "
+            "when the name is empty.") in key.doc
+    assert "install step" in key.line and "round's lead" in key.line
 
 
 def test_a_finished_stage_reads_finished_once_its_switches_are_closed():

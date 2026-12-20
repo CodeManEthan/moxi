@@ -12,10 +12,11 @@ import pytest
 from moxi_dev.testing import toml_string
 from conftest import THREAD, assistant_line, write_config, write_rollout, write_transcript
 
-from moxi import cli as umbrella, modules
+from moxi import cli as umbrella, modules, times
 from moxi_sessions import catalog, cli, view
 from moxi_sessions.shape import SHAPE
 from moxi_sessions.testing import ClaudeTranscript, CodexRollout, OpenCodeDb, PiSession, fork, research_pair
+from test_find import conversation
 
 SID = "aaaaaaaa-1111-4111-8111-111111111111"
 
@@ -435,8 +436,8 @@ def test_list_prints_one_line_a_session_newest_first(listed, capsys):
         ["claude", "/work/proj-a", sid(2)],
         ["codex", "/work/proj-b", THREAD],
         ["claude", "fix the tests", sid(1)]]
-    assert lines[2][0] == view.stamp(t.clock - 2 * t.step)
-    assert lines[2][1] == view.stamp(now - 3 * HOUR)
+    assert lines[2][0] == times.moment(t.clock - 2 * t.step, show_seconds=True)
+    assert lines[2][1] == times.moment(now - 3 * HOUR, show_seconds=True)
     assert "Done." not in out and "Do the thing." not in out
 
 
@@ -462,7 +463,7 @@ def test_list_narrows_by_harness_since_work_dir_and_limit(listed, capsys):
     assert ids("--harness", "codex") == [THREAD]
     assert ids("--harness", "claude", "--folder", "/work/proj-a") == [sid(2), sid(4)]
     assert ids("--since", str(now - 2.5 * HOUR)) == [THREAD, sid(1), sid(2)]
-    assert ids("--since", view.stamp(now - 1.5 * HOUR)) == [THREAD, sid(1)]
+    assert ids("--since", times.moment(now - 1.5 * HOUR, show_seconds=True)) == [THREAD, sid(1)]
     code, out, err = run(capsys, "list", "--limit", "2")
     assert code == 0 and len(out.splitlines()) == 2
     assert "the newest 2 of 5 sessions" in err
@@ -511,7 +512,7 @@ def test_list_prints_a_dash_for_what_was_not_read(listed, capsys):
 
     code, out, _ = run(capsys, "list", "--text")
 
-    assert (code, out) == (0, f"-  {view.stamp(at)}  claude  -  {sid(1)}\n")
+    assert (code, out) == (0, f"-  {times.moment(at, show_seconds=True)}  claude  -  {sid(1)}\n")
 
 
 def test_list_redacts_names_and_text_with_secrets(listed, capsys):
@@ -542,6 +543,21 @@ def test_list_without_secrets_says_so_once_when_it_prints_text(listed, capsys,
     code, out, err = run(capsys, "list")
     assert (code, err) == (0, "") and TOKEN not in out
     assert json.loads(run(capsys, "list", "--json")[1])["redacted"] is False
+
+
+def test_list_gives_an_antigravity_conversation_one_line_with_its_subagents(
+        listed, own_config, tmp_path, capsys):
+    root = tmp_path / "antigravity"
+    conversation(root, "parent", "child-a", "child-b")
+    conversation(root, "child-a")
+    conversation(root, "child-b")
+    write_config(own_config, f"[antigravity]\nsessions = {toml_string(root)}\n")
+
+    code, out, _err = run(capsys, "list", "--harness", "antigravity", "--json")
+
+    assert code == 0
+    assert [(row["session"], row["subagents"]) for row in json.loads(out)["rows"]] == [
+        ("parent", 2)]
 
 
 def test_list_names_a_configured_root_it_could_not_list_and_lists_the_others(

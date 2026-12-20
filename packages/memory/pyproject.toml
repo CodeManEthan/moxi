@@ -21,43 +21,48 @@ classifiers = [
     "Topic :: Software Development",
     "Topic :: Text Processing :: Indexing",
 ]
-# turns calls the start line, the lists, the reminder and the ingest trigger (the floor
-# rises when turns releases a default start order that names memory); sessions is
+# turns calls the start line, the lists, the reminder and the ingest trigger, and its
+# `refused_command`, which no released version carries yet, says which commands those
+# texts may name (the floor rises when turns releases a default start order that names
+# memory); sessions is
 # the only way memory reads a transcript (it needs the release that says which messages
 # the harness injected, the one with `retention()`, the one with archive folders and
-# `corpus`, and interface 7, with `writer` and `opening`, which no released version
-# carries yet); secrets' sets redact every text memory stores. The core's floor is the
-# release with `moxi.times`, which every time memory shows goes through.
-dependencies = ["moxi>=0.1.13,<0.2", "moxi-turns>=0.2.8,<0.3", "moxi-sessions>=0.2.6,<0.3",
-                "moxi-secrets>=0.1,<0.2"]
+# `corpus`, interface 7, with `writer` and `opening`, and interface 12, with the cut list,
+# all in released versions, and interface 14, with the strict `named_under`, `changed_env`
+# and `find_loopback` the snapshot-read guard reads, which no released version carries yet:
+# the release that ships both raises this floor); secrets' sets redact every text memory
+# stores. The core's floor is the release with `moxi.times`, which every time memory shows
+# goes through.
+dependencies = ["moxi>=0.1.14,<0.2", "moxi-turns>=0.2.11,<0.3", "moxi-sessions>=0.2.12,<0.3",
+                "moxi-secrets>=0.1.1,<0.2"]
 
 [project.optional-dependencies]
 # Each session's identity at start, read from comms' claim socket. memory reaches comms
 # only through moxi.modules.load("comms").
-comms = ["moxi-comms>=0.3,<0.4"]
+comms = ["moxi-comms>=0.3.2,<0.4"]
 # Each session's launch kind, which keeps scratch launches out of default search and the
 # start lists, chat recall from the recall tool, and the retired marker for memory's old
 # subconscious child. The launcher 0.1.5 release reads the marker and gives an export
 # `fork_points` (interface 6), where each fork began; an older launcher leaves forks out.
 # memory reaches the launcher only through moxi.modules.load("launcher").
-launcher = ["moxi-launcher>=0.1.1,<0.2"]
+launcher = ["moxi-launcher>=0.1.5,<0.2"]
 # The notes a recall reads, beside past sessions. memory reaches notes only through
 # moxi.modules.load("notes").
-notes = ["moxi-notes>=0.1,<0.2"]
+notes = ["moxi-notes>=0.1.2,<0.2"]
 # search_memory and recall in the Claude apps, through the public MCP host: the host's
 # provider interface with its `Limit` and the answer check memory's provider tests use,
 # and personal-data's validators for the chat redaction. The recall tool also needs the
 # launcher (the `launcher` extra), which runs its chat-recall child. memory reaches the
 # host only through moxi.modules.load("connector", interface=1).
-connector = ["moxi-connector>=0.1.1,<0.2", "python-stdnum>=2.2"]
+connector = ["moxi-connector>=0.1.2,<0.2", "python-stdnum>=2.2"]
 # The commit and push of an export through repo's committer. memory reaches repo only
 # through moxi.modules.load("repo"); without it an export writes its files only.
-repo = ["moxi-repo>=0.1.2,<0.2"]
+repo = ["moxi-repo>=0.1.3,<0.2"]
 # secrets' personal-data set by name, beside the sets memory stores with. secrets is
 # already a dependency and `connector` brings the set's python-stdnum, so this adds
 # nothing today. search_memory needs secrets' `chat_redact`, which no released secrets
 # carries yet; without it the tool refuses.
-secrets = ["moxi-secrets[personal-data]>=0.1,<0.2"]
+secrets = ["moxi-secrets[personal-data]>=0.1.1,<0.2"]
 
 [project.urls]
 Homepage = "https://github.com/CodeManEthan/moxi"
@@ -72,6 +77,10 @@ memory = "moxi_memory.module"
 # stdlib-only module when a session's endpoint starts.
 [project.entry-points."moxi.turns.listeners"]
 memory = "moxi_memory.listeners"
+
+# The snapshot-read guard, which keeps an agent in a memory snapshot seat off live places.
+[project.entry-points."moxi.turns.guards"]
+memory = "moxi_memory.guards"
 
 # The two commands the start line names run without an approval prompt in a launch.
 [project.entry-points."moxi.turns.additions"]

@@ -365,7 +365,9 @@ BLOCKS = "blocks"
 
 @dataclass(frozen=True)
 class Version:
-    """A frozen version of the design."""
+    """A frozen version of the design. Its `trace`, `declared` and `searches` are its
+    event's own entries, not copies, so a fold costs no copy of each version's block:
+    they are read-only, as the fold's `history` is."""
 
     #: Its number, from 1.
     n: int
@@ -980,7 +982,7 @@ def _design_frozen(state: State, event: dict) -> None:
     added: the event is the whole of the freezing, so nothing else is written for it
     and a verb stopped after this event has left the version whole."""
     declared = event.get("declared")
-    declared = copy.deepcopy(declared) if isinstance(declared, dict) else {}
+    declared = declared if isinstance(declared, dict) else {}
     added = event.get("added")
     added = added if isinstance(added, dict) else {}
     version = event.get("version")
@@ -991,9 +993,9 @@ def _design_frozen(state: State, event: dict) -> None:
     state.versions.append(Version(
         n=version, digest=event.get("digest"),
         records_only=event.get("records_only") is True, record=event.get("record"),
-        trace=copy.deepcopy(event.get("trace")), declared=declared,
+        trace=event.get("trace"), declared=declared,
         pending=_taken_away(event.get("pending")), event=event.get("n"),
-        searches=tuple(copy.deepcopy(one) for one in event.get("searches") or ()
+        searches=tuple(one for one in event.get("searches") or ()
                        if isinstance(one, dict)),
         **who))
     said = {kind: {one.get("id"): one for one in declared.get(kind) or ()

@@ -215,15 +215,15 @@ tells the lead which standing rulings name the repo in their scope and are cited
 row. `next` prints, with a stage whose
 build is open, each ruling recorded since its block that reaches the stage.
 `brief` writes, for a stage's open build, the briefs its workers are handed
-(`briefing`): one per slice of a build, in the order of the `--slices` file, after the
-stage's base brief; one for a fix, holding every open finding of the `--report` in
-order, or one per group when `--slices` splits them; one for a merge or a check. Each
-holds the data block, a fixed line naming the round, stage, role, lead and round
-folder, the commission block and the rulings changed since, the role's paragraph, the
-slice list with the brief's own marked, or for a fix with no `--slices` the findings
-in order (for a check, what `next` prints for the verification step), the stop line
-(not for a check), the repo's `role_brief` lines and the `--note`. Each worker's brief
-is sized as `mark --brief` sizes one, and no file is written over.
+(`briefing`): one for a build, holding every slice of the `--slices` file in order,
+after the stage's base brief; one for a fix, holding every open finding of the
+`--report` in order, or one per group when `--slices` splits them; one for a merge or a
+check. Each holds the data block, a fixed line naming the round, stage, role, lead and
+round folder, the commission block and the rulings changed since, the role's paragraph,
+the slice list (a split fix's or a merge's own slice marked), or for a fix with no
+`--slices` the findings in order (for a check, what `next` prints for the verification
+step), the stop line (not for a check), the repo's `role_brief` lines and the `--note`.
+Each worker's brief is sized as `mark --brief` sizes one, and no file is written over.
 `check` runs the repo's declared check for a build at its tip and records the run: in
 the build's worktree, which must be clean with the build's branch checked out, on a
 build that has work, with no shell, stdin closed, no `GIT_` variable, its output in
@@ -1057,6 +1057,36 @@ def _switch(args, out) -> int:
     return codes.OK
 
 
+# -- installed ---------------------------------------------------------------------------
+
+def _declare_installed(verbs) -> None:
+    said = ("Close the install steps this environment carries. Reads this "
+            "environment's source record and, when that record's state is done, "
+            "marks done each open install switch of every open round whose prefix "
+            "and host are this environment's and whose landing the record carries. "
+            "A record that is missing, unreadable or not done closes nothing. "
+            "Prints each step it closed.")
+    parser = verbs.add_parser("installed", help=said, description=said)
+    _writes(parser)
+
+
+def _installed(args, out) -> int:
+    """`installed`: mark done the install steps this environment carries."""
+    from . import install_steps
+
+    result = install_steps.installed(by=_actor(args))
+    for one in result.marked:
+        stage = f" {one.stage}" if one.stage else ""
+        print(f"closed {one.name} {one.switch_id}{stage}: the install at "
+              f"{one.prefix} on {one.host} is at {one.commit[:12]}", file=out)
+    for line in result.skipped:
+        print(f"not closed: {line}", file=out)
+    if not result.marked:
+        detail = f": {result.pending}" if result.pending else ""
+        print(f"nothing closed{detail}", file=out)
+    return codes.OK
+
+
 # -- mark --------------------------------------------------------------------------------
 
 def _declare_mark(verbs) -> None:
@@ -1132,8 +1162,10 @@ def _declare_mark(verbs) -> None:
                            "the id of a commit the build's repo holds; or a "
                            "switch's step is done: a keyed switch is read on this "
                            "machine with moxi config MODULE show --json and needs "
-                           "--record only when the read can't show it, a keyless "
-                           "one needs --record")
+                           "--record only when the read can't show it; an install "
+                           "switch is read from this environment's source record "
+                           "and refused while that record does not carry its "
+                           "landing; a keyless one needs --record")
     form.add_argument("--misfiled", action="store_true",
                       help="the lead's repair of a waiting item, B<n>.W<k>, that is "
                            "agents' work filed as the operator's: it stays open and "
@@ -1226,8 +1258,9 @@ def _declare_mark(verbs) -> None:
                              "gets a re-check of its diff")
     parser.add_argument("--record", metavar="PTR",
                         help="with --done, a pointer to the report, commit or "
-                             "message that shows the waiting item done, or to "
-                             "where a switch was turned on or off; "
+                             "message that shows the waiting item done, to where "
+                             "a switch was turned on or off, or to where an "
+                             "install step's landing was installed elsewhere; "
                              "with --misfiled, a pointer to where the lead wrote why; "
                              "with --close or --accept-risk, a pointer to where the "
                              "lead wrote why, one token: comms:<digits>, "
@@ -1469,8 +1502,14 @@ def _mark_switch(args, out) -> int:
         print(f"{done.name} {one.id}: {one.state}   the core reads {one.key} answered "
               f"{event['chose']} on {event['host']}, the operator's later word", file=out)
     else:
-        shown = (f"read {one.key} = {event['value']!r} on {event['host']}"
-                 if event.get("read") else f"record: {event['record']}")
+        if event.get("read") and one.kind == switches.INSTALL:
+            commit = event.get("value")
+            short = commit[:12] if isinstance(commit, str) else commit
+            shown = f"read the install at {short} on {event['host']}"
+        elif event.get("read"):
+            shown = f"read {one.key} = {event['value']!r} on {event['host']}"
+        else:
+            shown = f"record: {event['record']}"
         print(f"{done.name} {one.id}: {one.state}   turned {event['turn']}   {shown}",
               file=out)
     _warn_of(done.failed, args.prog, args.verb)
@@ -1941,10 +1980,10 @@ def _commission(args, out) -> int:
 def _declare_brief(verbs) -> None:
     from .settings import BRIEF_ROLES
 
-    said = ("Write the briefs a worker of an open build is handed: one per slice of a "
-            "build, in order; one for a fix, holding every open finding in order, or "
-            "one per group when --slices splits them; one for a merge or a check; for "
-            "a build, the stage's base brief first. Each worker's brief is sized as "
+    said = ("Write the briefs a worker of an open build is handed: one for a build, "
+            "holding every slice in order, after the stage's base brief; one for a fix, "
+            "holding every open finding in order, or one per group when --slices splits "
+            "them; one for a merge or a check. Each worker's brief is sized as "
             "mark --brief sizes one. Prints the paths one a line, in order, the base "
             "brief first, after 'base: '.")
     parser = verbs.add_parser("brief", help=said, description=said)
@@ -1954,19 +1993,19 @@ def _declare_brief(verbs) -> None:
     parser.add_argument("--role", required=True, choices=list(BRIEF_ROLES),
                         help="whom the brief is for")
     parser.add_argument("--slices", metavar="FILE",
-                        help="a build's slices, one a line, in the order they run; for a "
-                             "fix, the groups of the report's open findings a lead splits "
-                             "on purpose, each line starting with their ids, then what "
-                             "they share; without it a fix is one brief holding every "
-                             "open finding, in order")
+                        help="a build's slices, one a line, in the order they run, all "
+                             "held by its one brief; for a fix, the groups of the "
+                             "report's open findings a lead splits on purpose, each line "
+                             "starting with their ids, then what they share; without it "
+                             "a fix is one brief holding every open finding, in order")
     parser.add_argument("--report", metavar="FILE",
                         help="for a fix, the check or verification report whose open "
                              "findings it fixes; for a check, the earlier report a "
                              "re-check restates")
     parser.add_argument("--base-read", metavar="PATH", action="append", default=[],
                         dest="base_reads",
-                        help="for a build, what its stage base brief gives every slice: a "
-                             "file of the round folder, whose text it holds, or a path in "
+                        help="for a build, what its stage base brief gives the builder: "
+                             "a file of the round folder, whose text it holds, or a path in "
                              "the repo, read as it was at the build's base commit; repeat "
                              "for more")
     parser.add_argument("--note", metavar="TEXT", help="a lead note, last in the brief")
@@ -1997,7 +2036,8 @@ def _declare_claim(verbs) -> None:
     said = ("Record yourself as working on a build (or a round's own step with --step) "
             "in a role its flow gives: the session turns serves above this command, the "
             "launcher request id when stamped, and the act's id printed last; with no "
-            "session found it still records the claim.")
+            "session found it still records the claim. A step claim also makes the "
+            "step's scratch folder and prints its line before the act line.")
     parser = verbs.add_parser("claim", help=said, description=said)
     parser.add_argument("round", metavar="ROUND", nargs="?",
                         help="the round, <project>/<slug>; left out in a build's "
@@ -2033,6 +2073,8 @@ def _claim(args, out) -> int:
         _warn_of(claimed.failed, args.prog, args.verb)
         if not claimed.caller.has_session:
             print(acts.no_session_line("claim", of="step"), file=out)
+        if claimed.scratch_line:
+            print(claimed.scratch_line, file=out)
         print(claimed.line, file=out, flush=True)
         return codes.OK
 
@@ -2586,6 +2628,8 @@ def _finish(args, out) -> int:
                   f"{one.kept.line()}", file=out)
     print(f"finished {done.stage}" if done.event is not None
           else f"{done.stage} was already recorded as finished", file=out)
+    if done.install is not None:
+        print(done.install, file=out)
     _cleanup_lines(done.removed, done.kept, out, done.unscanned)
     if done.branch is not None:
         print(f"branch: {done.branch}", file=out)
@@ -3519,6 +3563,7 @@ _DECLARE: tuple[Callable, ...] = (
     _declare_ask,
     _declare_rule,
     _declare_switch,
+    _declare_installed,
     _declare_mark,
     _declare_drop,
     _declare_next,
@@ -3543,6 +3588,7 @@ _VERBS: dict[str, Callable] = {
     "drop": _drop,
     "finish": _finish,
     "fold": _fold,
+    "installed": _installed,
     "land": _land,
     "line": _line,
     "list": _list,
@@ -3585,10 +3631,10 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi rounds") -> int
         parser.print_usage(sys.stderr)
         print(f"{prog}: name a verb", file=sys.stderr)
         return codes.USAGE
-    from . import write
+    from . import needs, write
 
     try:
-        with write.watching() as writes:
+        with write.watching() as writes, needs.reading():
             code = _VERBS[args.verb](args, sys.stdout)
         _say_closed(writes, sys.stdout)
         return code

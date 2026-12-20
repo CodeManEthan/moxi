@@ -2,6 +2,56 @@
 
 ## Unreleased
 
+- `moxi.proc.run` takes `leader_grace_s`: on a timeout it signals the first child alone and
+  gives it and the rest of its group up to that long to end by themselves before it signals
+  the group (Linux and macOS; on Windows it changes nothing). It is refused with
+  `terminal=True`, `leave_tree=True` or `end_leftovers=True`.
+- A checkout no longer upgrades an installed Moxi's SQLite store without an explicit
+  one-command answer. Stores carry an owner claim outside their numbered schema;
+  installed Moxi claims stores it opens for writing, and a checkout claims stores it
+  creates. A copy without its `.git` makes new stores but owns none, so each later
+  upgrade is refused. A refused upgrade changes nothing and can be allowed for one command with
+  `MOXI_CHECKOUT_STORE_UPGRADE=1`, which is removed before children start except for the
+  setup child of that same `moxi install` command.
+- New `moxi.code.Held` and `moxi.code.look` let a long-lived process report whether a
+  Moxi file it already loaded differs from the installed copy. The fail-open import
+  observer notices updates before later Moxi imports. Installed files are compared on one
+  background worker that neither an import nor a look waits for; a look answers `unknown`
+  until it ends. A placed plugin copy can be included in the reading. A RECORD newer than
+  the process on its first read now makes the process `old` without a timestamp tolerance.
+- An IPC client's send no longer gives up its write-lock wait a few milliseconds before
+  its deadline on Windows under Python 3.13 and later.
+
+## 0.1.15 (2026-12-19)
+
+- On Windows, Moxi commands started together on a new machine no longer fail with
+  "Permission denied" on the device-id file.
+- `moxi install NAME` now installs the modules that are on PyPI. The catalogue this core
+  ships no longer marks them unreleased; only comms and statusline keep the mark, until
+  the first core release after theirs.
+
+## 0.1.14 (2026-12-18)
+
+- GitHub's Copilot CLI is a harness the core ships a row for, `copilot`: the agent test
+  names a command its tools run, lines and pages call it Copilot CLI,
+  `moxi.harnesses.own_dir("copilot")` finds its folder (`COPILOT_HOME`, else
+  `~/.copilot`), and the terminal record holds `COPILOT_HOME`.
+- `moxi.proc.run(..., terminal=True)` takes `keys`, a callable shown the terminal's plain
+  text that returns what to type into its input (bytes, or text as UTF-8): on Linux and
+  macOS through the pseudo-terminal, written non-blocking, and on Windows through the
+  pseudo-console's input, written from a thread of its own. A write never holds the run
+  past its deadline, nothing is written at or after it, and what is left unwritten when
+  the run ends is dropped. `watch` and `keys` are now also called after each 0.25 s with
+  nothing read, so they see a still screen. `keys` without `terminal=True` raises
+  `ValueError`; without `keys` nothing is written, as before.
+- `moxi.proc.run` takes `leave_tree=True` for a command whose own process is the only
+  one the run may end. It waits on that process through temporary output files, leaving
+  every process the command started alone after an exit, timeout or interrupt. On
+  Windows, the command starts without opening a console window.
+- `moxi.files.shared_lock` holds a lock file shared: readers don't block each other, and
+  `lock` and readers exclude each other, on Windows, macOS and Linux.
+  `moxi.files.lock_held` says whether a process holds a lock file through `lock`, and
+  creates nothing.
 - New `files.open_onward`, with `Onward`, `Mark` and `HEAD_BYTES`: a forward read of one
   file from a kept position, yielding raw complete lines with their starts and resuming
   only after checks of the file's identity, size, head and optional tail.

@@ -8,7 +8,8 @@ Codex threads from their rollout files, OpenCode sessions from OpenCode's databa
 opened read-only, and Pi sessions from their session files through sessions' Pi reader.
 Codex and OpenCode lifetimes come from a lifetime table shipped with the
 module, keyed on harness, provider and model, which you can extend in cache's config. A
-watcher keeps a clock record for every live Claude Code session, a status line segment
+watcher keeps a clock record for every live Claude Code session and every OpenCode
+session Moxi turns' OpenCode host runs, a status line segment
 shows a session's cache age from that record, and a timer runs the commands that modules
 or your config subscribe, at set times before or after a session's cache expires. cache
 says what a session's cache is and leaves what to do about it to the caller. Other Moxi
@@ -44,18 +45,42 @@ reads `cold`, code `changed`. For Pi,
 `--source` is the Pi sessions root; with none, every Pi root sessions knows is asked. Pi
 keeps its own cache warm while idle, so the watcher and the timer don't time Pi sessions.
 
+The watcher watches every Claude account in the core's accounts list (`moxi config
+moxi`, the `accounts` setting): it reads each account's sessions folder and runs `claude
+agents --json` once per account, with that account's `CLAUDE_CONFIG_DIR`, and finds each
+session's transcript under its account's projects folder first. Each clock record names
+its account (`account`). With no rows, the one account is the folder the watcher's own
+`CLAUDE_CONFIG_DIR` (or `~/.claude`) names. One account whose list can't be read never
+blinds the others: its sessions' records are kept as they stood, so they show dim, and
+`moxi cache doctor` and `moxi doctor` name the account and why.
+
+With turns installed, the watcher also names each live Claude session that has no clock
+and runs in a folder no watched account has, so nothing keeps it warm and nothing clears
+or compacts it at expiry: `moxi cache doctor` and `moxi doctor` warn with the session and
+its folder. Add the folder to the accounts list to cover it. A session whose folder can't
+be read is named once its process is 30 minutes old. `api.uncovered()` gives the same
+sessions to other modules, and None while the watcher isn't reading. A Claude session in an
+unlisted folder that turns doesn't list either is one the watcher can't know of.
+
 The watcher also writes its reading, `watch.json` beside the clock records, after every
-tick: when it last ticked and when it last listed Claude Code's live sessions. Its page
-and `moxi cache doctor` read it to say whether the watcher is reading, running but not
-listing, or stopped, and when. A watcher started before cache 0.1.5 writes no reading
+tick: when it last ticked, when it last listed Claude Code's live sessions, each account
+whose list it could not read and each session no account covers. Its page and `moxi cache
+doctor` read it to say whether the watcher is reading, running but not listing, or
+stopped, and when. A watcher started before cache 0.1.5 writes no reading
 until it restarts; until then the page and doctor judge it by the clock records alone.
 
 `moxi doctor` runs cache's health check for the watcher while its unit is active, the
 row `daemon watch health`. It fails when the watcher has stopped or can't list Claude
 Code's sessions, and when two or more live sessions whose process started 30 minutes ago
 or more all have no clock, so the timer asks nothing about any of them; one such session
-alone warns. It warns too when the watcher has been active over 10 minutes and has
-written no reading. It reads only the reading, the clock records and the unit's state.
+alone warns. A session whose missing clock is its model's or its host's doing takes no
+part: a `no-cache` one (a model with no lifetime row, or a free one) and an OpenCode one
+that reads `unknown` (its host reported no database or model); `moxi cache read` shows
+each one's code. Stopping the watcher, or uninstalling cache, also stops keep-warm and
+recycle on expiry for OpenCode launches, and the fix the row gives says so. It warns too
+when the watcher has been active over 10 minutes and has written no reading, when it can't
+list one account's sessions, and when a live Claude session is in no watched account; such
+a session never makes the row fail. It reads only the reading, the clock records and the unit's state.
 
 The timer starts each ask detached, through the core, so it outlives the watcher: a stop
 or restart of the watcher's unit leaves the asks it started running. Each ask writes its
@@ -172,9 +197,16 @@ clock to the sessions Moxi turns hosts, such as a headless Claude Code session, 
 `claude agents` does not list (`moxi install cache --with turns`). The watcher lists
 live sessions with Claude Code's `claude agents --json`, so it needs `claude` on PATH or
 at Claude Code's install place under your home, `~/.local/bin/claude` (`claude.exe` on
-Windows). With turns installed, each tick that reads that list also calls
+Windows), as the core finds it (`moxi.harnesses.binary`). With turns installed, each tick
+that asks for an account's list also calls
 `turns.sessions()`, which probes every live turns endpoint and sweeps dead ones in turns'
-runtime folder, and adds each Claude session it lists that `claude agents` did not. Its
+runtime folder, and adds each Claude session it lists that `claude agents` did not.
+turns' list also gives the OpenCode sessions its OpenCode host runs, each with the
+database and default agent's model the host read from OpenCode; the watcher keeps their
+records from turns' list alone, whether or not `claude agents` can be read, and reads
+each one's clock when the database or its `-wal` file changes, when its last read was
+`unknown`, or at least every third tick. `api.TIMED_HARNESSES` names the harnesses
+the watcher times, `claude` and `opencode`. Its
 unit is written by the core, so it needs a supervisor the core writes units for: a
 systemd user manager on Linux, launchd on macOS or Task Scheduler on Windows.
 

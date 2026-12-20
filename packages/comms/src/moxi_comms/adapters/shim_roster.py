@@ -304,7 +304,9 @@ def unanswered_for(info: dict, self_q: str | None, shown: list) -> tuple[list[st
     session with no identity stamp is shown nothing.
     """
     rows = [u for u in (info.get("unanswered") or ())
-            if isinstance(u, dict) and self_q and u.get("author") == self_q]
+            if isinstance(u, dict) and self_q
+            and (u.get("author") == self_q
+                 or (self_q == "operator" and u.get("operator") is True))]
     keys = [f"{u.get('owing')}:{u.get('message_id')}" for u in rows]
     new = [(k, u) for k, u in zip(keys, rows) if k not in shown]
     lines = [UNANSWERED_LINE.format(owing=u.get("owing"), message_id=u.get("message_id"))

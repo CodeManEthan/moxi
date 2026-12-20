@@ -34,7 +34,7 @@ SCOUT_BRIEF = "Sweep the far corridor first."
 FIRST_TURN = ["brief", "brief_file", "handoff"]
 #: The rows of a stored launch's values that are not handed back, or are no row.
 NOT_HANDED = ("target", "slot", "name", "mode", "not_applied", "off_posture", "sources",
-              "filled")
+              "filled", "account", "account_env", "account_source", "inherited_profile_dir")
 
 
 class NotFound(Exception):
@@ -217,7 +217,7 @@ def test_a_replay_records_neither_and_the_log_takes_no_new_step(world):
     replayed = stored("r2")
     assert "sources" not in replayed.values and "filled" not in replayed.values
     assert replayed.values["model"] == "opus"
-    assert len(store.STEPS) == 10
+    assert len(store.STEPS) == 12
 
 
 def test_filled_goes_through_the_request_file():

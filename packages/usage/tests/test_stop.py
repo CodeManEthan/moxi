@@ -127,7 +127,7 @@ def test_the_guard_is_declared_as_turns_reads_it():
     assert isinstance(g, turns.Guard)
     assert (g.who, g.judge, g.switch, g.sessions, g.on_error) == (
         "main", "moxi_usage.stop:judge", None, "moxi_usage.stop:on_for", "allow")
-    assert g.calls == {"claude": ("*",), "codex": ("*",)}
+    assert g.calls == {"claude": ("*",), "codex": ("*",), "opencode": ("*",)}
     assert g.problems() == []
 
 
@@ -1001,7 +1001,7 @@ def test_a_record_with_no_tool_calls_or_none_it_knows_reads_as_cant_see(
                           "knows by name")
 
 
-@pytest.mark.parametrize("harness", ["muse", "grok", "opencode"])
+@pytest.mark.parametrize("harness", ["muse", "grok"])
 def test_a_harness_whose_tool_names_it_doesnt_know_reads_as_cant_see(where, harness):
     got = stop.hand_in(SESSION, harness=harness, stamps=stamps(where), cwd=where.work)
     assert got.seen is False and got.reason == f"usage can't tell {harness}'s tool calls apart"
@@ -1511,3 +1511,186 @@ def test_a_builder_latched_by_its_last_commit_still_hands_in(repo):
     assert stop.decide(call(repo, "Write", {"file_path": report, "content": "state: done"},
                             env=env)) is None
     assert stop.decide(call(repo, "Grep", {"pattern": "x"}, env=env)) is not None
+
+
+# --- OpenCode ---------------------------------------------------------------------------
+
+OC_MODEL = ("anthropic", "claude-small-window")
+
+
+def oc_call(where, tool, tool_input, *, env=None, record_path=None, agent_id=None,
+            session_id=SESSION):
+    fields = dict(harness="opencode", session_id=session_id, agent_id=agent_id, tool=tool,
+                  tool_use_id="call_1", input=tool_input, cwd=where.work,
+                  record_path=record_path, env=stamps(where) if env is None else env)
+    return SimpleNamespace(**fields, prompts=())
+
+
+def oc_latch(*, purpose=stop.RELAUNCH):
+    assert stop.latch("opencode", SESSION, mark="2.5x", tokens=400_000, threshold=399_000,
+                      model="claude-small-window", at=NOW, purpose=purpose)
+
+
+def test_turns_runs_the_guard_on_opencode_calls_in_a_stamped_session(where):
+    on = loader().load(on=[], env=stamps(where)).get("usage.stop")
+    assert on is not None and on.guard.calls["opencode"] == ("*",)
+
+
+@pytest.mark.parametrize("tool,tool_input", [
+    ("bash", {"command": "git commit -m 'wrap up'", "timeout": 120000}),
+    ("bash", {"command": "git status --short", "workdir": "{work}"}),
+    ("bash", {"command": "moxi comms send fleet-lead done"}),
+    ("write", {"filePath": "{handoffs}/handoff.md", "content": "done"}),
+    ("write", {"path": "{handoffs}/handoff.md", "content": "done"}),
+    ("edit", {"filePath": "{handoffs}/handoff.md", "oldString": "a", "newString": "b"}),
+    ("read", {"path": "{handoffs}/handoff.md", "limit": 50}),
+    ("apply_patch", {"patchText": patch("{handoffs}/handoff.md")}),
+    *[(name, {"to": "fleet-lead"}) for name in stop.OPENCODE_COMMS_TOOLS],
+])
+def test_a_latched_opencode_session_may_still_wrap_up(where, tool, tool_input):
+    oc_latch()
+    filled = {k: v.format(handoffs=where.handoffs, work=where.work)
+              if isinstance(v, str) else v for k, v in tool_input.items()}
+    assert stop.decide(oc_call(where, tool, filled)) is None
+
+
+@pytest.mark.parametrize("tool,tool_input,why", [
+    ("bash", {"command": "pytest -q"}, "pytest is not a wrap-up command"),
+    ("bash", {"command": "git status --short", "workdir": "/"},
+     "outside the working directory"),
+    ("write", {"filePath": "{work}/a.py", "content": "x"}, "must end in .md"),
+    ("write", {"filePath": "{handoffs}/a.md", "path": "{handoffs}/b.md"}, "not an object"),
+    ("apply_patch", {"patchText": patch("{work}/notes.md")}, "outside the hand-off roots"),
+    ("task", {"prompt": "go"}, "task is not a wrap-up operation"),
+    ("comms_extra_send", {}, "comms_extra_send is not a wrap-up operation"),
+    ("Skill", {"skill": "handoff"}, "Skill is not a wrap-up operation"),
+    ("ToolSearch", {"query": "select:mcp__comms__send"},
+     "ToolSearch is not a wrap-up operation"),
+    ("mcp__comms__send", {}, "mcp__comms__send is not a wrap-up operation"),
+])
+def test_a_latched_opencode_session_is_refused_the_rest(where, tool, tool_input, why):
+    oc_latch()
+    filled = {k: v.format(handoffs=where.handoffs, work=where.work)
+              for k, v in tool_input.items()}
+    reason = stop.decide(oc_call(where, tool, filled))
+    assert reason.startswith(f"{stopped(where)} (") and why in reason
+
+
+@pytest.mark.parametrize("name,server", [
+    ("Skill", None),
+    ("ToolSearch", None),
+    ("mcp__comms__send", "comms"),
+])
+def test_opencode_claude_spelled_names_are_not_hand_in_calls(name, server):
+    assert stop.call_view("opencode", name, {}, server=server) is None
+
+
+def oc_marked(*, compact=False, request_at=None, summary_step=None):
+    """An OpenCode database with a 1M table window and a settled restart point."""
+    write_config(f'''[[model]]
+id = "{OC_MODEL[1]}"
+input = 10.0
+output = 50.0
+cache_read = 0.5
+window = 1000000
+''')
+    root = Path(sessions.root("opencode"))
+    db = sessions.testing.OpenCodeDb(root.parent, name=root.name)
+    s = db.session(model=OC_MODEL, work_dir="/work/project")
+    for _ in range(4):
+        s.user("go", model=OC_MODEL)
+        reply = s.assistant(model=OC_MODEL)
+        reply.step(input_tokens=20_000, cache_read=20_000, output=10)
+        reply.complete()
+    if request_at is not None:
+        s.user("go", model=OC_MODEL)
+        reply = s.assistant(model=OC_MODEL)
+        reply.step(input_tokens=request_at - 1_000, cache_read=1_000, output=10)
+        reply.complete()
+    summary = None
+    if compact:
+        summary = s.assistant(model=OC_MODEL, agent="compaction", summary=True)
+        if summary_step is not None:
+            summary.step(input_tokens=summary_step, cache_read=0, output=10)
+    return db, s, summary
+
+
+def oc_record(db, s):
+    return SimpleNamespace(path=str(db.write()), session=s)
+
+
+@pytest.mark.parametrize("request_at,latches", [(None, False), (200_000, True)])
+def test_an_opencode_compaction_past_the_warn_mark_latches_at_the_request_before_it(
+        where, request_at, latches):
+    db, s, _summary = oc_marked(compact=True, request_at=request_at)
+    path = str(db.write())
+    env = {**stamps(where, "1.5x"), "MOXI_USAGE_WARN_AT": "1x"}
+    reason = stop.decide(oc_call(where, "bash", {"command": "ls"}, env=env, record_path=path,
+                                  session_id=s.id))
+    assert (reason is not None) is latches
+    got = stop.latched("opencode", s.id)
+    assert (got is not None) is latches
+    if latches:
+        assert got["mark"] == "1x" and got["tokens"] == 200_000
+
+
+def test_an_opencode_message_read_again_is_taken_once(where):
+    db, s, summary = oc_marked(compact=True, summary_step=30_000)
+    path = str(db.write())
+    env = {**stamps(where, "1.5x"), "MOXI_USAGE_WARN_AT": "1x"}
+    assert stop.decide(oc_call(where, "bash", {"command": "ls"}, env=env,
+                               record_path=path, session_id=s.id)) is None
+    reader = stop._record_readers[("opencode", s.id)]
+    calls = reader.fold.calls
+    summary.text("the summary goes on")            # the same message, read again whole
+    db.write()
+    assert stop.decide(oc_call(where, "bash", {"command": "ls"}, env=env,
+                               record_path=path, session_id=s.id)) is None
+    assert reader.fold.calls == calls
+    assert stop.latched("opencode", s.id) is None
+
+
+def test_rereads_take_each_call_request_and_marker_once():
+    seen = stop.Rereads("opencode")
+    call_ = SimpleNamespace(kind="tool_call", call_id="c1")
+    open_ = SimpleNamespace(kind="request", request_id="r1", final=False)
+    done = SimpleNamespace(kind="request", request_id="r1", final=True)
+    marker = SimpleNamespace(kind="marker", marker="compaction",
+                             at={"table": "message", "id": "m1"})
+    message = SimpleNamespace(kind="message")
+    assert [seen.again(r) for r in (call_, open_, done, marker, message)] == [False] * 5
+    assert [seen.again(r) for r in (call_, open_, done, marker, message)] == \
+        [True, False, True, True, False]
+    assert not stop.Rereads("claude").again(call_) and not stop.Rereads("claude").again(call_)
+
+
+def test_hand_in_reads_an_opencode_runs_calls_where_its_messages_run(where):
+    root = Path(sessions.root("opencode"))
+    db = sessions.testing.OpenCodeDb(root.parent, name=root.name)
+    s = db.session(model=OC_MODEL, work_dir=where.work)
+    s.user("go", model=OC_MODEL)
+    reply = s.assistant(model=OC_MODEL)
+    handoff = os.path.join(where.handoffs, "handoff.md")
+    reply.tool("bash", {"command": "pytest -q"}, call_id="c0")
+    reply.tool("write", {"filePath": handoff, "content": "done"}, call_id="c1")
+    reply.tool("bash", {"command": "git commit -am 'wrap up'"}, call_id="c2")
+    reply.tool("comms_send", {"to": "fleet-lead"}, call_id="c3")
+    reply.tool("bash", {"command": "git status --short"}, call_id="c4", status="running")
+    path = str(db.write())
+    got = stop.hand_in(s.id, harness="opencode", stamps=stamps(where), record_path=path)
+    assert got.seen is True, got.reason
+    assert [(step.call_id, step.tool, step.kind, step.open) for step in got.steps] == [
+        ("c1", "Write", "write", False), ("c2", "Bash", "commit", False),
+        ("c3", "comms", "comms", False), ("c4", "Bash", "git", True)]
+
+
+def test_an_opencode_run_whose_messages_name_nowhere_to_run_reads_as_cant_see(where):
+    root = Path(sessions.root("opencode"))
+    db = sessions.testing.OpenCodeDb(root.parent, name=root.name)
+    s = db.session(model=OC_MODEL, work_dir="relative/folder")
+    s.user("go", model=OC_MODEL)
+    s.assistant(model=OC_MODEL).tool("bash", {"command": "git status --short"})
+    got = stop.hand_in(s.id, harness="opencode", stamps=stamps(where),
+                       record_path=str(db.write()))
+    assert got.seen is False and got.reason == "the record names no folder a call runs in"
+

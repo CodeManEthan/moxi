@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import sqlite3
 import stat
 import sys
@@ -14,7 +15,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from moxi import exit as exits
+from moxi import config, exit as exits
 from moxi import modules, proc, terminal
 from moxi.config import ConfigError
 from moxi_dev.testing import toml_string, wait_for
@@ -22,8 +23,9 @@ from moxi_dev.testing import toml_string, wait_for
 import launcher_fake_turns as fake_turns
 import launcher_starts as starts
 from launcher_fake_harness import Harness, run_child
-from moxi_launcher import (api, catalog, children, first, presets, skills, slots, store,
-                           targets)
+from moxi_launcher import (api, catalog, children, cli, first, presets, skills, slots,
+                           store, targets)
+from moxi_launcher import accounts as launch_accounts
 from moxi_launcher.api import LaunchRequest, ReplayRequest
 from moxi_launcher.compose import Context, claude, codex, common
 
@@ -122,6 +124,184 @@ def row(rid: str = "r1") -> store.LaunchRow | None:
 
 def nothing_written(rid: str = "r1") -> bool:
     return row(rid) is None and not targets.runs_dir().exists()
+
+
+def replace_recorded_values(rid: str, values: dict[str, object]) -> store.LaunchRow:
+    conn = store.connect(create=False)
+    try:
+        conn.execute("UPDATE launches SET values_json = ? WHERE request_id = ?",
+                     (json.dumps(values), rid))
+        conn.commit()
+        found = store.get(conn, rid)
+    finally:
+        conn.close()
+    assert found is not None
+    return found
+
+
+@pytest.mark.parametrize(("source", "text"), [
+    ("the API", "the API"),
+    ("the command line", "the command line"),
+    ("the page", "the page"),
+])
+def test_a_fresh_request_refuses_a_bare_passed_word_before_writing(
+        work, source, text):
+    asked = LaunchRequest(typed={}, extra=("build it",), extra_source=source,
+                          cwd=str(work), request_id="refused")
+    with pytest.raises(catalog.PassedPrompt) as caught:
+        api.launch(asked)
+    assert text in caught.value.problem
+    assert nothing_written("refused")
+
+
+@pytest.mark.parametrize(("table", "source"), [
+    ('[defaults]\nextra_flags = ["build it"]\n', "[defaults]"),
+    ('[seat.worker]\nextra_flags = ["build it"]\n', "preset seat.worker"),
+])
+def test_a_layer_names_its_source_when_its_word_is_refused(work, table, source):
+    file = presets.path()
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(table, encoding="utf-8")
+    asked = LaunchRequest(seat="worker" if "seat.worker" in table else None,
+                          cwd=str(work), request_id="refused")
+    with pytest.raises(presets.BadPreset) as caught:
+        api.preview(asked)
+    assert source in caught.value.problem
+    assert nothing_written("refused")
+
+
+def test_the_rewritten_command_round_trips_the_request_and_puts_the_brief_first(work):
+    prompt = "quote ' and \" plus $HOME and 100%\n-leading line\n/path line"
+    asked = LaunchRequest(
+        typed={"harness": "claude", "model": "opus"},
+        extra=("--verbose", prompt), extra_source="the command line",
+        cwd=str(work), request_id="refused")
+    with pytest.raises(catalog.PassedPrompt) as caught:
+        api.launch(asked)
+    command = caught.value.rewritten
+    if sys.platform == "win32":
+        assert command is None   # no command is offered there for a text with a double quote
+        return
+    assert command is not None
+    words = shlex.split(command)
+    assert words[:3] == ["moxi", "launcher", "run"]
+    assert words.index("--brief") < words.index("--")
+    args = cli.parse(words[2:])
+    replayed = cli._request(args)
+    assert replayed.typed["brief"] == prompt
+    assert replayed.typed["harness"] == "claude"
+    assert replayed.typed["model"] == "opus"
+    assert list(replayed.extra) == ["--verbose"]
+
+
+@pytest.mark.parametrize("typed", [
+    {"brief": "already"},
+    {"brief_file": "/work/brief.md"},
+    {"handoff": "/work/handoff.md"},
+    {"posture": "with:lead"},
+])
+def test_no_rewritten_command_is_offered_when_the_text_has_no_safe_brief_place(
+        work, typed, monkeypatch):
+    if typed.get("posture") == "with:lead":
+        monkeypatch.setattr(presets, "_avail", lambda available=None: lambda name: True)
+    asked = LaunchRequest(typed=typed, extra=("build it",),
+                          extra_source="the command line", cwd=str(work))
+    with pytest.raises(catalog.PassedPrompt) as caught:
+        api.preview(asked)
+    assert caught.value.rewritten is None
+    assert "run this command instead" not in caught.value.hint
+
+
+def test_the_windows_command_runs_its_first_word_as_a_command():
+    prompt = "quote ' and \" plus $HOME and 100%\n-leading line\n/path line"
+    line = api._shell_command(["moxi", "launcher", "run", "--brief", prompt],
+                              windows=True)
+    assert line.startswith("moxi 'launcher' 'run' '--brief' 'quote '' and \"")
+    assert "\n-leading line\n/path line'" in line
+    spaced = api._shell_command(["C:\\Program Files\\moxi.exe", "x"], windows=True)
+    assert spaced == "& 'C:\\Program Files\\moxi.exe' 'x'"
+
+
+def test_an_unclear_word_prints_no_rewritten_command(work):
+    asked = LaunchRequest(extra=("--new", "value"),
+                          extra_source="the command line", cwd=str(work))
+    with pytest.raises(catalog.PassedPrompt) as caught:
+        api.preview(asked)
+    assert caught.value.issue.reason == "unclear"
+    assert caught.value.rewritten is None
+
+
+@pytest.mark.parametrize("kind", ["relaunch", "resume", "fork"])
+def test_a_replay_omits_complete_unsafe_spans_and_keeps_only_the_count(
+        work, harness, no_exec, kind):
+    api.launch(request(work, brief=BRIEF, extra_flags=["--verbose"]))
+    old = row()
+    values = dict(old.values)
+    values["extra_flags"] = ["--new", "secret value", "--verbose", "secret task"]
+    old = replace_recorded_values("r1", values)
+    fields = {
+        "relaunch": {"relaunch_of": "r1"},
+        "resume": {"resume_of": "r1", "session_id": SID},
+        "fork": {"fork_of": SID, "target": "terminal"},
+    }[kind]
+    resolved = api._resolve(ReplayRequest(old, request_id="r2", **fields))
+    assert resolved.values["extra_flags"] == ["--verbose"]
+    assert resolved.passed_words_left_out == 3
+    [warning] = [line for line in resolved.warnings if "left out of this replay" in line]
+    assert warning.startswith("3 passed-on words")
+    assert "secret" not in warning and "--new" not in warning
+
+
+def test_a_relaunch_records_the_count_stores_clean_words_and_keeps_the_handoff_first(
+        work, harness, no_exec, tmp_path):
+    api.launch(request(work, brief=BRIEF, extra_flags=["--verbose"]))
+    old = row()
+    values = dict(old.values)
+    values["extra_flags"] = ["--mystery", "private", "--verbose", "private task"]
+    old = replace_recorded_values("r1", values)
+    handoff = tmp_path / "handoff.md"
+    handoff.write_text("state: left\n\nKeep going.\n", encoding="utf-8")
+    asked = ReplayRequest(old, relaunch_of="r1", request_id="r2", actor="ann",
+                          handoff=str(handoff), posture="relaunched")
+    composition = api.preview(asked)
+    assert composition.prompt.startswith(
+        f"Handoff from launcher, relaunched by ann: {handoff}\n\nstate: left")
+    result = api.launch(asked)
+    assert row("r2").values["extra_flags"] == ["--verbose"]
+    assert any(line.startswith("3 passed-on words") for line in result.warnings)
+    conn = store.connect(create=False)
+    try:
+        events = [event for event in store.events(conn, "r2")
+                  if event.kind == api.PASSED_WORDS_LEFT_OUT]
+    finally:
+        conn.close()
+    assert [event.detail for event in events] == [{"count": 3}]
+
+    replayed = api._resolve(ReplayRequest(row("r2"), relaunch_of="r2",
+                                          request_id="r3"))
+    assert replayed.values["extra_flags"] == ["--verbose"]
+    assert replayed.passed_words_left_out == 0
+    assert not any("left out of this replay" in line for line in replayed.warnings)
+
+
+def test_a_resume_launch_stores_clean_words_and_warns_once(work, harness, no_exec):
+    api.launch(request(work, brief=BRIEF, extra_flags=["--verbose"]))
+    old = row()
+    values = dict(old.values)
+    values["extra_flags"] = ["--mystery", "private", "--verbose", "private task"]
+    old = replace_recorded_values("r1", values)
+    conn = store.connect()
+    try:
+        conn.execute("UPDATE launches SET pid_started = 1.0 WHERE request_id = 'r1'")
+        conn.commit()
+    finally:
+        conn.close()
+    asked = ReplayRequest(old, resume_of="r1", session_id=SID, request_id="r2",
+                          actor="ann")
+    result = api.launch(asked)
+    assert row("r2").values["extra_flags"] == ["--verbose"]
+    assert any(line.startswith("3 passed-on words") for line in result.warnings)
+    assert not any("private" in line for line in result.warnings)
 
 
 def test_a_fresh_launch_records_its_resolved_children():
@@ -303,6 +483,64 @@ def test_the_profile_and_usage_roots_reach_the_launch_and_its_record(work, harne
     assert got.base_env["MOXI_USAGE_STATE_HOME"] == second_usage
     assert caller["CLAUDE_CONFIG_DIR"] == main_profile
     assert caller["MOXI_USAGE_STATE_HOME"] == main_usage
+
+
+def test_the_list_default_wins_and_the_losing_inherited_dir_is_recorded(
+        work, harness, no_exec, tmp_path):
+    main = tmp_path / "profiles" / "main"
+    backup = tmp_path / "profiles" / "backup"
+    inherited = tmp_path / "profiles" / "inherited"
+    config.set_value("moxi", "accounts", [
+        {"id": "main", "harness": "claude", "name": "Main", "home": str(main)},
+        {"id": "backup", "harness": "claude", "name": "Backup",
+         "home": str(backup), "default": True},
+    ], by="test")
+    caller = {**os.environ, "CLAUDE_CONFIG_DIR": str(inherited)}
+    result = api.launch(request(work, brief=BRIEF), env=caller)
+    assert no_exec[-1]["env"]["CLAUDE_CONFIG_DIR"] == str(backup)
+    values = row().values
+    assert values[launch_accounts.ACCOUNT] == "backup"
+    assert values[launch_accounts.INHERITED_PROFILE_DIR] == str(inherited)
+    assert (f"inherited CLAUDE_CONFIG_DIR {inherited} not used; account backup from "
+            "the accounts list's default") in result.line
+
+
+def test_a_codex_launch_names_codex_home_when_the_inherited_home_loses(
+        work, harness, no_exec, tmp_path):
+    main = tmp_path / "profiles" / "main"
+    backup = tmp_path / "profiles" / "backup"
+    inherited = tmp_path / "profiles" / "inherited"
+    config.set_value("moxi", "accounts", [
+        {"id": "main", "harness": "codex", "name": "Main", "home": str(main)},
+        {"id": "backup", "harness": "codex", "name": "Backup",
+         "home": str(backup), "default": True},
+    ], by="test")
+    caller = {**os.environ, "CODEX_HOME": str(inherited)}
+    result = api.launch(request(work, harness="codex", sid=None, brief=BRIEF),
+                        env=caller)
+    assert no_exec[-1]["env"]["CODEX_HOME"] == str(backup)
+    values = row().values
+    assert values[launch_accounts.ACCOUNT] == "backup"
+    assert values[launch_accounts.INHERITED_PROFILE_DIR] == str(inherited)
+    assert (f"inherited CODEX_HOME {inherited} not used; account backup from "
+            "the accounts list's default") in result.line
+    assert "CLAUDE_CONFIG_DIR" not in result.line
+
+
+def test_a_typed_account_wins_and_an_unknown_id_lists_the_accounts(
+        work, harness, no_exec, tmp_path):
+    main = tmp_path / "profiles" / "main"
+    backup = tmp_path / "profiles" / "backup"
+    config.set_value("moxi", "accounts", [
+        {"id": "main", "harness": "claude", "name": "Main", "home": str(main)},
+        {"id": "backup", "harness": "claude", "name": "Backup",
+         "home": str(backup), "default": True},
+    ], by="test")
+    api.launch(request(work, brief=BRIEF, account="main"))
+    assert no_exec[-1]["env"]["CLAUDE_CONFIG_DIR"] == str(main)
+    with pytest.raises(launch_accounts.UnknownAccount) as caught:
+        api.launch(request(work, rid="unknown", brief=BRIEF, account="elsewhere"))
+    assert "main, backup" in caught.value.hint
 
 
 def test_a_launch_refuses_usage_state_home_without_usage_interface_7_and_keeps_inheritance(
@@ -1577,3 +1815,87 @@ def test_a_request_keeps_its_rows_left_out_once_its_ids_are_minted():
     ids = api._with_ids(api.LaunchRequest(typed={"effort": "high"}, left_out=("model",)),
                         "claude")
     assert tuple(ids.left_out) == ("model",) and ids.request_id and ids.session_id
+
+
+def test_a_preview_names_the_text_in_words_and_a_run_rewrites_it(work):
+    asked = LaunchRequest(extra=("one task", "other task"),
+                          extra_source="the command line", cwd=str(work))
+    with pytest.raises(catalog.PassedPrompt) as caught:
+        api.preview(asked)
+    assert caught.value.rewritten is None
+    assert "one task" in caught.value.problem and "other task" in caught.value.problem
+    with pytest.raises(catalog.PassedPrompt) as caught:
+        api.launch(asked)
+    assert caught.value.rewritten is not None
+
+
+def test_a_quoted_prompt_gets_no_windows_command(work, monkeypatch):
+    monkeypatch.setattr(api.sys, "platform", "win32")
+    asked = LaunchRequest(extra=('fix the "two words" bug',),
+                          extra_source="the command line", cwd=str(work))
+    with pytest.raises(catalog.PassedPrompt) as caught:
+        api.launch(asked)
+    assert caught.value.rewritten is None
+    assert "--brief-file" in caught.value.hint
+
+
+@pytest.mark.parametrize("kind", ["relaunch", "resume", "fork"])
+def test_a_replay_of_a_recorded_word_the_launcher_cannot_judge(
+        work, harness, no_exec, kind):
+    api.launch(request(work, brief=BRIEF, extra_flags=["--verbose"]))
+    old = row()
+    values = dict(old.values)
+    kept_flag = sorted(catalog.UNJUDGED_FLAGS["claude"])[0]
+    values["extra_flags"] = ["--settings", '{"permissions": {"defaultMode": "plan"}}',
+                             kept_flag, "--verbose"]
+    old = replace_recorded_values("r1", values)
+    fields = {
+        "relaunch": {"relaunch_of": "r1"},
+        "resume": {"resume_of": "r1", "session_id": SID},
+        "fork": {"fork_of": SID, "target": "terminal"},
+    }[kind]
+    resolved = api._resolve(ReplayRequest(old, request_id="r2", **fields))
+    assert "--settings" not in resolved.values["extra_flags"]
+    assert kept_flag in resolved.values["extra_flags"]
+    assert resolved.passed_words_left_out == 2
+    kept_lines = [line for line in resolved.warnings if "is kept as" in line]
+    assert kept_lines and kept_flag in kept_lines[0]
+
+
+def test_a_launch_prints_and_records_each_word_it_cannot_judge(work, harness, no_exec):
+    flag = sorted(catalog.UNJUDGED_FLAGS["claude"])[0]
+    asked = LaunchRequest(typed={"brief": BRIEF, "extra_flags": [flag]},
+                          off_posture=True, cwd=str(work), request_id="r1",
+                          session_id=SID, actor="ann")
+    result = api.launch(asked)
+    assert any(flag in line for line in result.warnings)
+    composition = api.preview(asked)
+    assert any(flag in line for line in composition.warnings)
+    conn = store.connect(create=False)
+    try:
+        events = [event for event in store.events(conn, "r1")
+                  if event.kind == api.PASSED_WORDS_UNJUDGED]
+    finally:
+        conn.close()
+    assert events and flag in events[0].detail["words"]
+
+
+def test_the_settings_a_launch_was_judged_on_are_the_ones_it_gets(work, tmp_path):
+    given = tmp_path / "given.json"
+    given.write_text('{"apiKeyHelper": "helper"}', encoding="utf-8")
+    presets.path().parent.mkdir(parents=True, exist_ok=True)
+    presets.path().write_text(
+        f"[project.helper]\nsettings = {toml_string(given)}\n", encoding="utf-8")
+    requests = (
+        LaunchRequest(typed={"settings": str(given)}, cwd=str(work), request_id="r7"),
+        LaunchRequest(project_preset="helper", cwd=str(work), request_id="r8"),
+        LaunchRequest(extra=("--settings", str(given)), cwd=str(work), request_id="r9"),
+    )
+    for request_ in requests:
+        composition = api.preview(request_)
+        assert composition.settings_file is not None
+        assert composition.settings_file.path != str(given)
+        assert json.loads(composition.settings_file.text)["apiKeyHelper"] == "helper"
+        argv = list(composition.argv)
+        assert str(given) not in argv
+        assert composition.settings_file.path in argv

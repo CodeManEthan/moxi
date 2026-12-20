@@ -52,6 +52,13 @@ archive folder is compared by its path as written (normalized by its text alone,
 refused before anything resolves that path, so judging a call touches no archive folder.
 A path that reaches an archive folder through a symbolic link gets past the guard.
 
+While sessions' config names a cut list (`cut_list`), each folder its entries were
+listed under is a transcript root too: one listed from an archive folder is compared as
+an archive folder is, as written (`archive_roots`), and any other as a live root is
+(`transcript_roots`). While the list can't be read, the guard can't tell which folders
+it holds, so it refuses every call it judges that names a path, saying so and pointing
+to `moxi doctor sessions`; it never falls back to the live roots alone.
+
 While sessions' `cowork.enabled` is on, each Cowork root (`guard_cowork_roots`) is a
 transcript root too, compared by its path text alone: judging a call opens and stats no
 Desktop folder. Under a Cowork root, a session folder's `audit.jsonl` and its
@@ -76,9 +83,25 @@ time, a heredoc's body fed to anything but a shell, or a script file gets past i
 substitution, the text before its first one is judged, and so is the text after each one,
 up to the next, when that starts with `/`, `~`, `$HOME` or `${HOME}`.
 
+**The roots a call reaches (`named_under`).** The same reader, opened to other guards: it
+gives the roots of a list that a call's paths are at or under, less any folder the caller
+names as an exception of a root. Beside the guard's own
+calls it reads every file a write call touches as turns' `touched_files` reads them
+(Claude Code's `Write`, `Edit`, `MultiEdit` and `NotebookEdit`, OpenCode's and Pi's
+`write` and `edit`, and each file of a Codex `apply_patch`, both ends of a move), which
+the transcript-read guard does not judge. With `reach` it also gives each root at or under
+a path the call searches below (a `Grep` or `Glob` path, Pi's `grep`, `find` and `ls`, and
+every shell word), and a shell command searches its working folder too. Paths and roots
+are compared as written and by their real paths, and on Windows and macOS in any case. A
+shell command passes as an escape only for the verbs its caller names, never by this
+guard's setting. With `strict` it reads a call for a guard that must fail closed
+(`moxi_sessions.strictread`). The transcript-read guard does not call it, so what it
+refuses is unchanged.
+
 **Fail open.** Every error is logged once per kind and the call is allowed; the guard's
 `on_error` is `allow` as well, so one fault never refuses every read everywhere. sessions'
-doctor shows the fault instead.
+doctor shows the fault instead. A cut list that can't be read is the one fault that
+refuses (above).
 
 Importing this module imports only the standard library; the core and sessions' own
 modules load at the first call that needs them.
@@ -87,10 +110,12 @@ modules load at the first call that needs them.
 from __future__ import annotations
 
 import _thread
+import bisect
 import ntpath
 import os
 import posixpath
 import shlex
+import sys
 import sysconfig
 from collections.abc import Iterable, Iterator, Mapping
 
@@ -127,6 +152,15 @@ UNPLACED = (
 )
 
 
+CUT_FAULT = (
+    "Refused before it ran (sessions transcript-read guard): {what} {path}, and sessions' "
+    "cut list {cut_list} (cut_list) can't be read ({reason}), so the guard can't tell "
+    "which transcripts it holds and refuses every path until it can. `moxi doctor "
+    "sessions` shows what is wrong with it; read a session with `moxi sessions read "
+    "<session>`."
+)
+
+
 def _deny(what: str, path: str, harness: str, root: str) -> str:
     flag = "" if harness == "claude" else f" --harness {harness}"
     return DENY.format(what=what, path=path, harness=harness, root=root, flag=flag)
@@ -135,6 +169,9 @@ _GLOB = "*?["
 #: Whether paths are read by Windows' rules, the separator a normalized path holds, and
 #: the characters that divide a path.
 _WINDOWS = os.name == "nt"
+#: Whether `named_under` compares paths in any case, as macOS's default volume names
+#: files; Windows' rules always do.
+_MACOS = sys.platform == "darwin"
 _SEP = "\\" if _WINDOWS else "/"
 _SEPS = "/\\" if _WINDOWS else "/"
 _HOME_PREFIXES = ("${HOME}", "$HOME", "~")
@@ -178,7 +215,9 @@ def decide(call, *, roots: Iterable[tuple] | None = None,
     errors out. `roots` is `(harness, root)` or `(harness, root, held_in)` tuples,
     `transcript_roots(env)` when None; `archives` is `(harness, folder)` pairs compared as
     written, `archive_roots()` when None; `cowork_roots` is Cowork roots compared by path
-    text alone without opening any Desktop folder, `guard_cowork_roots(env)` when None."""
+    text alone without opening any Desktop folder, `guard_cowork_roots(env)` when None.
+    When `roots` or `archives` is None and sessions' config names a cut list that can't
+    be read, every call it judges that names a path is refused (`CUT_FAULT`)."""
     tool = getattr(call, "tool", None)
     harness = getattr(call, "harness", None)
     if not isinstance(tool, str) or tool not in CALLS.get(harness, ()):
@@ -189,6 +228,7 @@ def decide(call, *, roots: Iterable[tuple] | None = None,
     env = _env(getattr(call, "env", None))
     cwd = _absolute(getattr(call, "cwd", None))
     home = _absolute(env.get("HOME") or (env.get("USERPROFILE") if _WINDOWS else None))
+    fault = _cut_fault() if roots is None or archives is None else None
     if roots is None:
         roots = transcript_roots(env)
     if archives is None:
@@ -221,12 +261,15 @@ def decide(call, *, roots: Iterable[tuple] | None = None,
                  if isinstance(archive_dir, str) and _isabs(archive_dir))
     cowork_kept = tuple((h, _normpath(croot)) for h, croot in extra_cowork
                         if isinstance(croot, str) and _isabs(croot))
-    if not known and not kept and not cowork_kept:
+    if not known and not kept and not cowork_kept and fault is None:
         return None
     try:
         named = list(_named(harness, tool, tool_input, cwd, home, env=env))
     except _Unplaced as exc:
         return UNPLACED.format(what=exc.what, value=exc.value, reason=exc.reason)
+    if fault is not None and named:
+        what, path, _ = named[0]
+        return CUT_FAULT.format(what=what, path=path, cut_list=fault[0], reason=fault[1])
     for what, path, reaches_below in named:
         hit = _under_written(path, kept)
         if hit is None and cowork_kept:
@@ -238,17 +281,172 @@ def decide(call, *, roots: Iterable[tuple] | None = None,
     return None
 
 
+def named_under(call, roots: Iterable[str | os.PathLike], *, reach: bool = False,
+                escapes: Iterable[str] = (),
+                exceptions: Mapping[str, Iterable[str | os.PathLike]] | None = None,
+                strict: bool = False) -> tuple[str, ...]:
+    """The roots of `roots` that `call` (turns' `ToolCall`) reaches, in the order given,
+    each once, as the transcript-read guard reads a call's paths: each root a path the
+    call names is at or under, and for any other call each root a file it touches is at
+    or under, as turns' `touched_files` reads them. With `reach`, also each root at or
+    under a path the call searches below, and, for a shell command, at or under its
+    working folder. A shell command running one of this environment's own `moxi` verbs
+    named in `escapes` (none by default) passes, as `escaped` reads it; the guard's own
+    setting is not read. A path and a root are compared as written and by their real
+    paths, and on Windows and macOS in any case; a root that isn't absolute is never
+    reached.
+
+    `exceptions` maps a root, keyed by its text as `roots` gives it, to folders under it
+    that don't count: a path reaches that root only through a form of it, as written or
+    real, that is at or under the root and at or under none of the root's exceptions,
+    each compared as written and by its real path. A search below a path that holds the
+    root (`reach`) reaches it whatever its exceptions, since the search reaches the rest
+    of the root too. An exception that isn't absolute is never matched.
+
+    With `strict` the call is read for a guard that fails closed
+    (`moxi_sessions.strictread`): every tool by its input, every spelling of a path in a
+    shell word or a pattern, a `..` after a link as the system follows it, and an escaped
+    command's leading assignments and redirects judged like any command's. A call it
+    can't read, or one past its bounds, raises ValueError.
+
+    Without it a call of a tool or harness neither reader knows reaches nothing. Raises ValueError
+    for a Pi path its reader can't place, since where it points can't be told, and
+    LookupError when a call the guard doesn't read needs turns and turns can't be
+    loaded."""
+    env = _env(getattr(call, "env", None))
+    home = _absolute(env.get("HOME") or (env.get("USERPROFILE") if _WINDOWS else None))
+    if strict:
+        from .strictread import named as strict_named
+
+        return _reached(strict_named(call, home=home, reach=reach,
+                                     escapes=frozenset(escapes)),
+                        roots, exceptions, reach=reach)
+    tool = getattr(call, "tool", None)
+    harness = getattr(call, "harness", None)
+    tool_input = getattr(call, "input", None)
+    if not isinstance(tool, str) or not isinstance(tool_input, Mapping):
+        return ()
+    cwd = _absolute(getattr(call, "cwd", None))
+    named: list[tuple[str, bool]] = []
+    if tool in CALLS.get(harness, ()):
+        try:
+            named.extend((path, below)
+                         for _what, path, below in _named(harness, tool, tool_input, cwd,
+                                                         home, env=env,
+                                                         verbs=frozenset(escapes)))
+        except _Unplaced as exc:
+            raise ValueError(f"{exc.what} {exc.value!r}, a path Pi's reader can't place "
+                             f"({exc.reason})") from None
+        if reach and cwd is not None and tool in ("Bash", "bash", "powershell"):
+            named.append((cwd, True))
+    else:
+        for touched in _turns().touched_files(call):
+            path = (_path(touched.path, cwd, home) if harness != "pi"
+                    else _pi_write(touched.path, cwd, env))
+            if path is not None:
+                named.append((path, False))
+    return _reached([({path, os.path.realpath(path)}, below)
+                     for path, below in dict.fromkeys(named)], roots, exceptions, reach=reach)
+
+
+def _reached(named: Iterable[tuple[Iterable[str], bool]],
+             roots: Iterable[str | os.PathLike],
+             exceptions: Mapping[str, Iterable[str | os.PathLike]] | None, *,
+             reach: bool) -> tuple[str, ...]:
+    """The roots of `roots` reached by the paths of `named`, each its forms (as written
+    and real) and whether the call searches below it, as `named_under` compares them. The
+    forms are kept sorted, so those under a root stand together and are found without
+    working any path out again."""
+    searched: set[str] = set()
+    seen: set[str] = set()
+    for forms, below in named:
+        keys = {_compared(form) for form in forms}
+        seen |= keys
+        if below:
+            searched |= keys
+    if not seen:
+        return ()
+    ordered = sorted(seen)
+    found: list[str] = []
+    for root in roots:
+        text = os.fspath(root)
+        if not isinstance(text, str) or not _isabs(text) or text in found:
+            continue
+        keys = {_compared(form) for form in _forms(text)}
+        if reach and any(not searched.isdisjoint(_above(key)) for key in keys):
+            found.append(text)
+            continue
+        held = {path for key in keys for path in _held(ordered, key)}
+        if not held:
+            continue
+        outs = {_compared(form) for each in (exceptions or {}).get(text, ())
+                for form in _forms(os.fspath(each))}
+        for out in outs:
+            held.difference_update(_held(ordered, out))
+        if held:
+            found.append(text)
+    return tuple(found)
+
+
+def _held(ordered: list[str], key: str) -> list[str]:
+    """The compared paths of the sorted `ordered` that are `key` or lie under it."""
+    at = bisect.bisect_left(ordered, key)
+    out = [key] if ordered[at:at + 1] == [key] else []
+    under = key + _SEP
+    first = bisect.bisect_left(ordered, under)
+    stop = bisect.bisect_left(ordered, key + chr(ord(_SEP) + 1))
+    return out + ordered[first:stop]
+
+
+def _compared(path: str) -> str:
+    """A normalized path as `named_under` compares it: in any case on Windows and macOS,
+    with no separator at its end."""
+    key = _key(path)
+    return (key.casefold() if _MACOS else key).rstrip(_SEPS)
+
+
+def _above(key: str) -> tuple[str, ...]:
+    """A compared path and every folder above it."""
+    out = [key]
+    while (at := key.rfind(_SEP)) >= 0:
+        key = key[:at]
+        out.append(key)
+    return tuple(out)
+
+
+def _forms(text: object) -> set[str]:
+    """An absolute path's two forms compared: as written, normalized, and real; none
+    for anything else."""
+    if not isinstance(text, str) or not _isabs(text):
+        return set()
+    written = _normpath(text)
+    return {written, os.path.realpath(written)}
+
+
+def _pi_write(value: object, cwd: str | None, env: Mapping[str, str]) -> str | None:
+    """A Pi write call's path, read as Pi's `read` reads its path. Raises ValueError
+    when Pi's reader can't place it."""
+    try:
+        named = list(_pi_named("read", {"path": value}, cwd, None, env))
+    except _Unplaced as exc:
+        raise ValueError(f"this write names {exc.value!r}, a path Pi's reader can't place "
+                         f"({exc.reason})") from None
+    return named[0][1] if named else None
+
+
 def _named(harness: str, tool: str, tool_input: Mapping, cwd: str | None,
-           home: str | None, *, env: Mapping[str, str] | None = None
-           ) -> Iterator[tuple[str, str, bool]]:
+           home: str | None, *, env: Mapping[str, str] | None = None,
+           verbs: frozenset[str] | None = None) -> Iterator[tuple[str, str, bool]]:
     """What the call names, as `(what it is, absolute path, reaches_below)` triples.
     `Read` and Pi's `read` reach only the file they name (`reaches_below=False`); `Grep`,
     `Glob`, Pi's `grep`, `find` and `ls`, and shell words reach what they name and
     everything below it (`reaches_below=True`). Pi's tools are told from Claude Code's by
     the call's harness, and a Pi path tool's path is read by the core's reader over `env`
-    (`_pi_named`). Raises `_Unplaced` for a Pi path the core's reader can't place."""
+    (`_pi_named`). A shell command escaped for `verbs` (`escapes()` when None) names
+    nothing. Raises `_Unplaced` for a Pi path the core's reader can't place."""
     if harness == "pi":
-        yield from _pi_named(tool, tool_input, cwd, home, os.environ if env is None else env)
+        yield from _pi_named(tool, tool_input, cwd, home, os.environ if env is None else env,
+                             verbs=verbs)
     elif tool == "Read":
         path = _path(tool_input.get("file_path"), cwd, home)
         if path is not None:
@@ -269,7 +467,7 @@ def _named(harness: str, tool: str, tool_input: Mapping, cwd: str | None,
         if path is not None:
             yield "this Glob searches", path, True
     elif tool == "Bash":
-        yield from _shell_named(tool_input.get("command"), "sh", cwd, home)
+        yield from _shell_named(tool_input.get("command"), "sh", cwd, home, verbs=verbs)
 
 
 #: What a refusal calls each of Pi's path tools' call.
@@ -287,7 +485,8 @@ class _Unplaced(Exception):
 
 
 def _pi_named(tool: str, tool_input: Mapping, cwd: str | None, home: str | None,
-              env: Mapping[str, str]) -> Iterator[tuple[str, str, bool]]:
+              env: Mapping[str, str], *, verbs: frozenset[str] | None = None
+              ) -> Iterator[tuple[str, str, bool]]:
     """What a Pi call names: `read` its `path`; `grep`, `find` and `ls` their `path`, or
     the working directory when they name none (a `find`'s `pattern` is not joined), each
     path read by the core's reader in its tool form (`moxi.paths.pi_path`): odd spaces made
@@ -325,17 +524,18 @@ def _pi_named(tool: str, tool_input: Mapping, cwd: str | None, home: str | None,
         if path is not None:
             yield _PI_SAYS[tool], path, tool != "read"
     elif tool == "bash":
-        yield from _shell_named(tool_input.get("command"), "sh", cwd, home)
+        yield from _shell_named(tool_input.get("command"), "sh", cwd, home, verbs=verbs)
     elif tool == "powershell":
-        yield from _shell_named(tool_input.get("command"), "powershell", cwd, home)
+        yield from _shell_named(tool_input.get("command"), "powershell", cwd, home,
+                                verbs=verbs)
 
 
-def _shell_named(text: object, dialect: str, cwd: str | None,
-                 home: str | None) -> Iterator[tuple[str, str, bool]]:
-    """The paths a shell call's words name, each simple command judged on its own and an
-    escaped one passed (`escaped`)."""
+def _shell_named(text: object, dialect: str, cwd: str | None, home: str | None, *,
+                 verbs: frozenset[str] | None = None) -> Iterator[tuple[str, str, bool]]:
+    """The paths a shell call's words name, each simple command judged on its own and one
+    escaped for `verbs` (`escapes()` when None) passed (`escaped`)."""
     for words in commands(text, dialect):
-        if escaped(words, home):
+        if escaped(words, home, verbs):
             continue
         named = (_past_assignments(words) or words)[0]
         for word in words:
@@ -351,9 +551,10 @@ def _shell_named(text: object, dialect: str, cwd: str | None,
 
 def transcript_roots(env: Mapping[str, str] | None = None) -> tuple[tuple[str, str], ...]:
     """Each harness's whole-folder non-archive transcript roots as `(harness, root)`:
-    configured roots and every `live`, `cloud` or `uploaded` root from `source.roots()`
-    over `env` (this process's environment when None). Raises `moxi.config.ConfigError`
-    when the config file cannot be read."""
+    configured roots, every `live`, `cloud` or `uploaded` root from `source.roots()` over
+    `env` (this process's environment when None), and each folder of the configured cut
+    list not listed from an archive folder (a list that can't be read adds none). Raises
+    `moxi.config.ConfigError` when the config file cannot be read."""
     from .shape import HARNESSES
     from .source import ARCHIVE, COWORK, _roots_of
 
@@ -361,7 +562,7 @@ def transcript_roots(env: Mapping[str, str] | None = None) -> tuple[tuple[str, s
     out: list[tuple[str, str]] = list(_configured_roots())
     for harness in HARNESSES:
         for hr in _roots_of(harness, roots_env, existing_only=False):
-            if hr.held_in not in (ARCHIVE, COWORK):
+            if ARCHIVE not in (hr.held_in, hr.cut_from) and hr.held_in != COWORK:
                 out.append((harness, str(hr.path)))
     return tuple(dict.fromkeys(out))
 
@@ -387,9 +588,43 @@ def _configured_roots() -> tuple[tuple[str, str], ...]:
 
 def archive_roots() -> tuple[tuple[str, str], ...]:
     """Each archive folder sessions' config names, as `(harness, folder)`, read again only
-    when its file changes. Raises `moxi.config.ConfigError` when the file cannot be
+    when its file changes, then each folder of the configured cut list that was listed
+    from an archive folder (a list that can't be read adds none). Raises
+    `moxi.config.ConfigError` when the config file cannot be read."""
+    from moxi.config import ConfigError
+
+    from .shape import HARNESSES
+    from .source import ARCHIVE, configured_cut
+
+    kept = _configured()[2]
+    try:
+        cut = configured_cut()
+    except ConfigError:
+        return kept                      # `decide` refuses while the list can't be read
+    if cut is None:
+        return kept
+    listed = tuple((harness, str(hr.path)) for harness in HARNESSES
+                   for hr in cut.roots(harness) if hr.cut_from == ARCHIVE)
+    return tuple(dict.fromkeys((*kept, *listed)))
+
+
+def _cut_fault() -> tuple[str, str] | None:
+    """`(the list's path, why)` while sessions' config names a cut list that can't be
+    read, else None. Raises `moxi.config.ConfigError` when the config file cannot be
     read."""
-    return _configured()[2]
+    from moxi.config import ConfigError
+
+    from .settings import cut_list
+    from .source import configured_cut
+
+    named = cut_list()
+    if named is None:
+        return None
+    try:
+        configured_cut()
+    except ConfigError as exc:
+        return str(named), exc.problem
+    return None
 
 
 def escapes() -> frozenset[str]:
@@ -531,9 +766,12 @@ def _key(p: str) -> str:
     return ntpath.normcase(p) if _WINDOWS else p
 
 
-def _within(path: str, top_dir: str) -> bool:
-    """Whether `path` is `top_dir` or lies under it, both normalized."""
+def _within(path: str, top_dir: str, *, fold: bool = False) -> bool:
+    """Whether `path` is `top_dir` or lies under it, both normalized; with `fold`, in any
+    case."""
     path, top_dir = _key(path), _key(top_dir)
+    if fold:
+        path, top_dir = path.casefold(), top_dir.casefold()
     return path == top_dir or path.startswith(top_dir.rstrip(_SEPS) + _SEP)
 
 
@@ -717,5 +955,5 @@ def _fail(kind: str, message: str) -> None:
 
 
 __all__ = ["NAME", "GUARD_ID", "SWITCH", "CALLS", "ESCAPES_KEY", "ESCAPES", "DENY", "judge",
-           "decide", "transcript_roots", "guard_cowork_roots", "escapes", "commands",
-           "escaped", "own_moxi", "reset"]
+           "decide", "named_under", "transcript_roots", "guard_cowork_roots", "escapes",
+           "commands", "escaped", "own_moxi", "reset"]

@@ -7,18 +7,21 @@ listener's write never waits on a pass.
 
 A reading is one window of one harness's report, one row:
 
-* `harness`: `claude`, `codex` or `grok`.
+* `harness`: `claude`, `codex`, `muse`, `grok` or `antigravity`.
 * `limit_id`: Codex's limit id (`codex` when the reading names none); for Claude `plan`,
-  or the scope of a per-model weekly cap.
-* `window_minutes`: the window's duration. NULL only for a Claude limit of a kind whose
-  duration is not known; a Codex window with no duration is not stored.
+  or the scope of a per-model weekly cap; for Muse `allowance`; for Grok `credits`; for
+  Antigravity `gemini` or `3p`.
+* `window_minutes`: the window's duration. NULL for a Claude limit of a kind whose
+  duration is not known, or a Muse shorter window whose length Muse did not give; a Codex
+  window with no duration is not stored.
 * `slot`: the harness's own name for the slot (`primary`, `five_hour`, ...), kept for
   display only.
 * `used_percent` (0-100), `resets_at` and `observed_at` (epoch seconds, when the figures
   were first read).
 * `seen_at` (epoch seconds): when those figures were last reported. NULL means the same
   as `observed_at`.
-* `source`: `rollout`, `app-server` or `session-usage`.
+* `source`: `rollout`, `app-server`, `session-usage`, `muse-usage`, `grok-log` or
+  `agy-usage`.
 * `session_id`, `plan_type`, and `extra` (JSON text of whatever else the reading said).
 * `source_root` and `usage_account_id`: the normalized root actually read and the exact
   configured-root match, or NULL for legacy or unresolved evidence. `plan_epoch_id`
@@ -218,6 +221,20 @@ STEPS: Sequence[str] = (
       PRIMARY KEY (run_id, limit_id, window_minutes)) WITHOUT ROWID;
     CREATE INDEX usage_job_windows_account
       ON usage_job_windows(usage_account_id, harness, limit_id, window_minutes);
+    """,
+    # a source session's mark of the claimed requests its tokens were copied from
+    "ALTER TABLE usage_jobs ADD COLUMN source_mark TEXT",
+    """
+    CREATE TABLE command_reads (
+      usage_account_id TEXT NOT NULL,
+      harness TEXT NOT NULL,
+      claimed_at REAL,
+      tried_at REAL,
+      outcome TEXT,
+      exit_code INTEGER,
+      version TEXT,
+      version_ok INTEGER,
+      PRIMARY KEY (usage_account_id, harness));
     """,
 )
 
@@ -434,6 +451,63 @@ def last_failed_pull(conn: sqlite3.Connection) -> float | None:
     row = conn.execute("SELECT value FROM meta WHERE key = ?",
                        (LAST_FAILED_PULL,)).fetchone()
     return None if row is None else row[0]
+
+
+def claim_command_read(conn: sqlite3.Connection, *, usage_account_id: str,
+                       harness: str, now: float, after_s: float) -> bool:
+    """Claim one command read in one transaction: set `claimed_at` only when
+    the last claim is at least `after_s` old. True when this caller claimed."""
+    from moxi.store import transaction
+
+    with transaction(conn):
+        row = conn.execute(
+            "SELECT claimed_at FROM command_reads WHERE usage_account_id = ? "
+            "AND harness = ?", (usage_account_id, harness)).fetchone()
+        if row is not None and row[0] is not None and now - row[0] < after_s:
+            return False
+        if row is None:
+            conn.execute(
+                "INSERT INTO command_reads (usage_account_id, harness, claimed_at) "
+                "VALUES (?, ?, ?)", (usage_account_id, harness, now))
+        else:
+            conn.execute(
+                "UPDATE command_reads SET claimed_at = ? WHERE usage_account_id = ? "
+                "AND harness = ?", (now, usage_account_id, harness))
+    return True
+
+
+def command_read(conn: sqlite3.Connection, *, usage_account_id: str,
+                 harness: str) -> dict[str, Any] | None:
+    """The last claimed command read of one account and harness, or None."""
+    row = conn.execute(
+        "SELECT claimed_at, tried_at, outcome, exit_code, version, version_ok "
+        "FROM command_reads WHERE usage_account_id = ? AND harness = ?",
+        (usage_account_id, harness)).fetchone()
+    if row is None:
+        return None
+    return {"claimed_at": row[0], "tried_at": row[1], "outcome": row[2],
+            "exit_code": row[3], "version": row[4],
+            "version_ok": None if row[5] is None else bool(row[5])}
+
+
+def note_command_read(conn: sqlite3.Connection, *, usage_account_id: str,
+                      harness: str, tried_at: float, outcome: str,
+                      exit_code: int | None, version: str | None,
+                      version_ok: bool | None) -> None:
+    """Record one command read's attempt and outcome."""
+    from moxi.store import transaction
+
+    with transaction(conn):
+        conn.execute(
+            "INSERT INTO command_reads (usage_account_id, harness, claimed_at, "
+            "tried_at, outcome, exit_code, version, version_ok) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(usage_account_id, harness) DO UPDATE SET tried_at = "
+            "excluded.tried_at, outcome = excluded.outcome, exit_code = "
+            "excluded.exit_code, version = excluded.version, version_ok = "
+            "excluded.version_ok",
+            (usage_account_id, harness, tried_at, tried_at, outcome, exit_code,
+             version, None if version_ok is None else int(version_ok)))
 
 
 def last_prune(conn: sqlite3.Connection) -> float | None:

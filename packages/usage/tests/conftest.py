@@ -158,6 +158,31 @@ def usage_guard(fence, tmp_path):
         pytest.fail("usage's real-root guard: " + "; ".join(problems))
 
 
+@pytest.fixture(autouse=True)
+def no_real_harness(monkeypatch, tmp_path_factory):
+    """No test in this process starts a real harness for its limits, by a usage command
+    (Antigravity's) or a screen (Grok's): a program found outside the tests' tmp reads as
+    not installed, so a fake in the tmp still runs.
+
+    It covers this process alone. A browser test's shell and its page servers are child
+    processes with the real reader table; what keeps them off a real harness is the
+    stand-in `moxi_ui.testing` puts ahead of the machine's PATH for every harness program
+    the core knows, `grok` and `agy` among them.
+    """
+    from moxi_usage import limit_commands
+
+    real = limit_commands._resolve
+    base = Path(os.path.realpath(tmp_path_factory.getbasetemp()))
+
+    def resolve(reader, env):
+        found = real(reader, env)
+        if found is None:
+            return None
+        return found if base in Path(os.path.realpath(found)).parents else None
+
+    monkeypatch.setattr(limit_commands, "_resolve", resolve)
+
+
 # --- helpers --------------------------------------------------------------------------
 
 def stored(path) -> str:

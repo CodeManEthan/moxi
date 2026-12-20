@@ -363,7 +363,7 @@ def test_preview_composes_what_resolve_returns(monkeypatch):
     # A stand-in for the presets resolver, which comes with the presets module.
     seen = []
 
-    def resolve(request, env=None):
+    def resolve(request, env=None, **_options):
         seen.append(request)
         return Resolved({"harness": "claude", "cwd": "/work", "model": "opus"},
                         chosen=frozenset({"model"}))
@@ -383,6 +383,20 @@ def test_preview_composes_what_resolve_returns(monkeypatch):
     assert not (Layout("launcher").state_dir() / "runs").exists()
 
 
+def test_preview_keeps_the_given_brief_and_shows_the_handed_text(tmp_path, monkeypatch):
+    named = tmp_path / "notes.md"
+    named.write_text("private")
+    brief = f"read @{named}"
+    values = {"harness": "claude", "cwd": str(tmp_path), "target": "headless",
+              "brief": brief}
+    monkeypatch.setattr(
+        api, "_resolve", lambda request, env=None, **options: Resolved(dict(values)))
+    monkeypatch.setattr(compose, "installed", lambda: frozenset())
+    shown = api.preview(Request())
+    assert shown.brief == brief
+    assert shown.prompt.endswith(f"read `@{named}`")
+
+
 #: Each names its session, so the preview and the composer are given the same values.
 CONTRACT_REQUESTS = [
     {"harness": "claude", "cwd": "/work", "model": "opus", "brief": "b", "name": "one"},
@@ -394,7 +408,8 @@ CONTRACT_REQUESTS = [
 
 @pytest.mark.parametrize("values", CONTRACT_REQUESTS)
 def test_preview_shows_the_argv_build_composes_for_the_launch(monkeypatch, values):
-    monkeypatch.setattr(api, "_resolve", lambda request, env=None: Resolved(dict(values)))
+    monkeypatch.setattr(
+        api, "_resolve", lambda request, env=None, **options: Resolved(dict(values)))
     monkeypatch.setattr(compose, "installed", lambda: frozenset())
     shown = api.preview(Request())
     composed = compose.build(Request(), Resolved(dict(values)), create=True)
@@ -408,7 +423,7 @@ LAUNCHES = [
     ("claude in this terminal", {"brief": "b", "model": "opus"}, False),
     ("claude in this terminal, with turns", {"brief": "b", "effort": "high"}, True),
     ("claude headless", {"target": "headless", "brief": "b"}, True),
-    ("codex in this terminal", {"harness": "codex", "brief": "b", "search": True}, False),
+    ("codex in this terminal", {"harness": "codex", "brief": "b", "model": "m"}, False),
     ("codex headless, scratch", {"harness": "codex", "target": "headless", "brief": "b",
                                  "scratch": True}, False),
     ("claude under comms", {"identity": "planner", "brief": "b"}, True),

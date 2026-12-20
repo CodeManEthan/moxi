@@ -22,8 +22,8 @@ CODEX_NAMES = {"TOP_KINDS", "EVENT_KINDS", "RESPONSE_KINDS", "META_KEYS", "HISTO
                "CHECKED_VERSIONS"}
 
 
-def test_the_announcement_offers_interfaces_2_to_9_and_11():
-    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9, 11})
+def test_the_announcement_offers_interfaces_2_to_16():
+    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16})
     assert module.API == "moxi_sessions.api"
     assert module.CLI == "moxi_sessions.cli:main"
     assert module.SETTINGS == "settings.toml"
@@ -68,13 +68,17 @@ def test_load_finds_the_module_and_its_api():
     assert modules.load("sessions", interface=6).ok
     assert modules.load("sessions", interface=7).ok
     assert modules.load("sessions", interface=8).ok
-    assert modules.load("sessions", interface=9).ok
-    assert not modules.load("sessions", interface=10).ok
+    assert modules.load("sessions", interface=10).ok
     assert modules.load("sessions", interface=11).ok
-    assert not modules.load("sessions", interface=12).ok
+    assert modules.load("sessions", interface=12).ok
+    assert modules.load("sessions", interface=13).ok
+    assert modules.load("sessions", interface=14).ok
+    assert modules.load("sessions", interface=15).ok
+    assert modules.load("sessions", interface=16).ok
+    assert not modules.load("sessions", interface=17).ok
 
 
-def test_interface_11_adds_uploads():
+def test_interface_16_adds_uploads():
     from moxi_sessions import formats, uploads
 
     assert api.upload_files is uploads.upload_files
@@ -106,6 +110,44 @@ def test_interface_9_adds_turn_end():
     from moxi_sessions import turnend
     assert {"turn_end", "TurnEnd"} <= set(api.__all__)
     assert api.turn_end is turnend.turn_end and api.TurnEnd is turnend.TurnEnd
+
+
+def test_interface_11_adds_the_muse_builder_and_checked_versions():
+    from moxi_sessions import muse
+    from moxi_sessions import testing
+
+    assert api.muse is muse
+    assert api.muse.CHECKED_VERSIONS == ("1.4.25",)
+    assert api.testing.MuseSession is testing.MuseSession
+
+
+def test_interface_12_adds_the_cut_list():
+    from moxi_sessions import cutlist
+
+    names = {"make_cut_list", "CutListMade", "find_markers", "MarkerHits", "MarkerHit"}
+    assert names <= set(api.__all__)
+    for name in names:
+        assert getattr(api, name) is getattr(cutlist, name), name
+    assert list(inspect.signature(api.make_cut_list).parameters) == [
+        "at", "dest", "exclude_sessions", "session_cuts", "harnesses"]
+    assert list(inspect.signature(api.find_markers).parameters) == [
+        "at", "markers", "harnesses"]
+
+
+def test_interface_14_adds_the_strict_reading_to_interface_12s_named_under():
+    from moxi_sessions import pathcut, readguard, strictread
+
+    assert {"named_under", "changed_env", "find_loopback"} <= set(api.__all__)
+    assert api.named_under is readguard.named_under
+    assert api.changed_env is strictread.changed_env
+    assert api.find_loopback is pathcut.find_loopback
+    parameters = inspect.signature(api.named_under).parameters
+    assert list(parameters) == ["call", "roots", "reach", "escapes",
+                                "exceptions", "strict"]
+    # Left out, the two it adds keep the call a caller of interface 12 makes.
+    assert parameters["exceptions"].default is None and parameters["strict"].default is False
+    assert list(inspect.signature(api.changed_env).parameters) == ["call", "names"]
+    assert list(inspect.signature(api.find_loopback).parameters) == ["text"]
 
 
 def test_interface_8_holds_pis_session_file_reader():
@@ -189,7 +231,10 @@ def test_the_schema_holds_the_roots_the_guards_switch_and_escapes_and_the_recent
                                  "archives.answer_wait_s", "guard.transcript_read",
                                  "guard.transcript_read_escapes", "list.recent_s",
                                  "cowork.enabled", "cowork.desktop_dirs",
-                                 "uploads.max_file_mib", "uploads.max_read_mib"]
+                                 "uploads.max_file_mib", "uploads.max_read_mib",
+                                 "cut_list"]
+    key = schema.keys["cut_list"]
+    assert (key.type, key.default, key.read, key.env) == ("path", "", "use", None)
     for name in ("claude.archives", "codex.archives"):
         key = schema.keys[name]
         assert (key.type, key.items, key.default, key.read) == ("list", "str", [], "use")
@@ -226,7 +271,7 @@ def test_interface_2_reads_and_holds_the_shape():
         assert getattr(api, name) is getattr(shape, name), name
     assert api.SHAPE == 1
     assert set(api.KINDS) == {"request", "message", "tool_call", "tool_result", "marker",
-                              "limits", "hook", "malformed", "other", "skill_load"}
+                              "limits", "hook", "malformed", "other", "skill_load", "unmapped"}
     sig = inspect.signature(api.records_since)
     assert list(sig.parameters)[:4] == ["source", "cursor", "kinds", "max_bytes"]
     assert list(inspect.signature(api.last_request).parameters)[:3] == [

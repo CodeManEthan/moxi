@@ -10,13 +10,18 @@ read-only.
 #: Interface 3 adds the fork-parent stamp; interface 4 adds the Codex and OpenCode
 #: agent-shell command lookups used by wrappers that must compare a bare command;
 #: interface 5 adds the run limit's hand-off file in its stamp, `run_limit_reached` and
-#: `run_limit_covers`; interface 6 adds `adapter_capabilities`.
+#: `run_limit_covers`; interface 6 adds `adapter_capabilities`; interface 7 adds
+#: `acp_profile` and `acp_command`, the ACP host's profile and command as it reads them;
+#: interface 8 adds `restart_limit` on `Session.steer`, `Delivery.limit_restarted` and
+#: `Session.renew_life`.
 INTERFACES = frozenset({
     2,
     3,
     4,
     5,
     6,
+    7,
+    8,
 })
 API = "moxi_turns"
 CLI = "moxi_turns.cli:main"
@@ -47,6 +52,8 @@ INTERNAL_ENV = {
     "MOXI_TURNS_CODEX_HOST": "the hook socket a Codex host sets on its app-server, where "
                              "turns' user-level Codex guards hook asks whether the host "
                              "judges a call",
+    "MOXI_TURNS_CODEX_ACP_HOST": "the hook server's name the ACP host sets for a Codex "
+                                 "launch, where the same hook asks the same",
     "MOXI_TURNS_CLAUDE_HOST": "the pid a headless Claude host sets in each run's "
                               "environment, so the endpoint turns' runner spawns in the "
                               "run serves the guards alone",
@@ -62,6 +69,8 @@ INTERNAL_ENV = {
 #: Per-launch stamps turns' launch additions render, so a launcher scrubs them from what
 #: it inherits and stamps its own. turns also reads them, so they stay in INTERNAL_ENV.
 SESSION_ENV = {
+    "MOXI_TURNS_CODEX_ACP_HOST": "the hook server of one Codex launch over ACP, stamped per "
+                                 "launch",
     "MOXI_TURNS_COMMANDS": "the session commands one launch grants, stamped per launch "
                            "and bound to its session id when it names one",
     "MOXI_TURNS_ENDPOINT": "the endpoint command one Claude or Pi launch names, stamped "
@@ -84,7 +93,10 @@ SETTINGS = "settings.toml"
 #: the installer asks as "turns: <text>? [y/N]", or "[Y/n]" for a key in QUESTIONS_YES.
 QUESTIONS = {
     "guards.removal": "the removal guard (refuse a shell command with a cd, an rm and a "
-                      "*, in Claude Code, Codex and OpenCode sessions alike)",
+                      "*, in Claude Code, Codex and OpenCode sessions alike; while it is "
+                      "on, Codex agents can't answer prompts or use terminal programs)",
+    "kill_guard.enabled": "the kill guard (stop agents from ending the session manager, "
+                          "the login, another session or a process they did not start)",
     "guards.no_nested_agents": "the no-nested-agents guard (stop subagents from starting "
                                "subagents of their own)",
     "guards.question_mode": "question mode (let agents ask you questions only in a turn "
@@ -138,4 +150,7 @@ STORES = {
                 "retention": "30d", "rebuildable": False, "lazy": True},
     "guards-seen": {"root": "state", "path": "guards-seen.json", "kind": "file",
                     "retention": "keep", "rebuildable": True, "lazy": True},
+    "codex-terminal-shells": {"root": "state", "path": "codex-terminal-shells.json",
+                              "kind": "file", "retention": "keep", "rebuildable": False,
+                              "lazy": True},
 }

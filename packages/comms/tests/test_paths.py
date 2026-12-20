@@ -52,7 +52,6 @@ def test_comms_locations(monkeypatch):
         assert p.old_daemon_socket() == \
             base / "runtime" / "comms" / "moxi-comms-daemon.sock"
         assert not hasattr(p, "codex_socket"), "turns' host owns the app-server's socket"
-        assert p.opencode_runtime_dir() == base / "runtime" / "comms" / "opencode"
         assert p.config_dir() == base / "config" / "comms"
 
 

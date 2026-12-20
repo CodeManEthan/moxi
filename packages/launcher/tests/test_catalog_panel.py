@@ -22,6 +22,10 @@ modes = ["interactive"]
 [catalog.help.exec]
 command = ["codex", "exec", "--help"]
 modes = ["exec"]
+
+[catalog.help.acp]
+command = ["moxi-turns-acp-host", "--help"]
+modes = ["acp"]
 """
 ROW = ('[x]\ntype = "string"\ndefault = ""\ndoc = "d"\nflag = "-x"\nmodes = ["interactive"]\n'
        'fork = "copy"\n')
@@ -31,27 +35,32 @@ SWITCH = ('[x]\ntype = "bool"\ndefault = false\ndoc = "d"\nflag = "-x"\n'
 
 #: Where each settable row is drawn: group, then subgroup, then the rows in it.
 ASSIGNED = {
-    ("model", None): {"harness", "model", "effort", "max_budget_usd", "variant"},
-    ("access", "Mode"): {"permission_mode", "sandbox", "approval", "sandbox_profile",
+    ("model", None): {"harness", "model", "effort", "max_budget_usd", "thinking", "variant",
+                      "small_model"},
+    ("access", "Mode"): {"permission_mode", "sandbox", "approval", "access_mode",
+                           "sandbox_profile",
                            "approval_mode", "approval_judge", "permission_profile",
+                           "session_mode",
                            "disable_approval", "disable_sandbox", "sandbox_network",
                            "mode", "terminal_sandbox", "skip_permissions",
-                           "auto_approve"},
+                           "auto_approve", "permission"},
     ("access", "Reach"): {"add_dir", "trust_cwd"},
     ("access", "Tool limit"): {"tool_limit", "tool_limit_list"},
-    ("tools", "Built-in"): {"tools", "allowed_tools", "disallowed_tools"},
-    ("tools", None): {"subagents", "disable_request_user_input", "memory"},
+    ("tools", "Built-in"): {"tools", "allowed_tools", "disallowed_tools", "exclude_tools"},
+    ("tools", None): {"subagents", "disable_request_user_input", "memory", "mcp_off"},
     ("tools", "MCP"): {
+        "mcp",
         "mcp_config",
         "strict_mcp_config",
     },
-    ("tools", "Skills"): {"skills"},
+    ("tools", "Skills"): {"skill_discovery", "skills"},
     ("tools", "Web & browser"): {"search"},
     ("seat", "Role"): {"agent", "lead_fleet"},
     ("seat", "Comms"): {"identity", "scope", "director", "takes_policy_directors", "posture"},
     ("seat", "Instructions"): {"instructions", "instructions_file"},
     ("seat", "Name & notes"): {"name", "native_name", "notes_dir", "title"},
-    ("seat", None): {"handoff", "handoff_to"},
+    ("seat", None): {"handoff", "handoff_to", "instruction_files", "read_claude_code",
+                     "steps", "subagent_depth"},
     ("runs-in", None): {"output_format", "emit_json", "minimal"},
     ("runs-in", "Remote"): {"remote_control"},
     ("lifecycle", None): {"max_turns", "max_model_steps"},
@@ -61,10 +70,13 @@ ASSIGNED = {
     ("lifecycle", "Run limit"): {"run_limit_s", "run_limit_calls"},
     ("config", "Layers"): {
         "config",
+        "context_files",
         "profile",
+        "prompt_templates",
+        "session_dir",
         "settings",
     },
-    ("config", "Roots"): {"profile_dir", "usage_state_home"},
+    ("config", "Roots"): {"account", "profile_dir", "usage_state_home"},
     ("config", "Pass-through"): {"extra_flags"},
     ("config", None): {"scratch"},
 }
@@ -75,6 +87,8 @@ NOT_CARRIED = {"cwd", "project", "scratch", "inbox", "brief", "brief_file", "han
                "target", "slot", "name"}
 LABELS = {
     # keep-sorted start
+    "access_mode": "Access mode",
+    "account": "Account",
     "add_dir": "Extra folders",
     "agent": "Agent role",
     "allowed_tools": "Allowed tools",
@@ -85,6 +99,7 @@ LABELS = {
     "brief": "Brief",
     "brief_file": "Brief from a file",
     "config": "Config overrides key=value",
+    "context_files": "Context files",
     "cwd": "Folder",
     "director": "Directors",
     "disable_approval": "No approval prompts",
@@ -93,6 +108,7 @@ LABELS = {
     "disallowed_tools": "Disallowed tools",
     "effort": "Effort / reasoning",
     "emit_json": "JSON events",
+    "exclude_tools": "Tool denylist",
     "extra_flags": "Extra harness flags",
     "handoff": "Handoff file as first turn",
     "handoff_to": "Write hand-off to",
@@ -100,6 +116,7 @@ LABELS = {
     "headless_exit": "Headless exit",
     "identity": "Comms identity",
     "inbox": "Inbox folder",
+    "instruction_files": "Instruction files",
     "instructions": "Standing instructions (inline)",
     "instructions_file": "Standing instructions (file)",
     "keep_warm": "Keep warm",
@@ -107,7 +124,9 @@ LABELS = {
     "max_budget_usd": "Budget (USD)",
     "max_model_steps": "Max model steps",
     "max_turns": "Max turns",
+    "mcp": "MCP servers",
     "mcp_config": "MCP servers for this launch",
+    "mcp_off": "MCP servers off",
     "memory": "Memory",
     "minimal": "Minimal rendering",
     "mode": "Mode",
@@ -116,12 +135,15 @@ LABELS = {
     "native_name": "Native name",
     "notes_dir": "Notes folder",
     "output_format": "Output format",
+    "permission": "Permissions",
     "permission_mode": "Permission mode",
     "permission_profile": "Permission profile",
     "posture": "Start posture",
     "profile": "Config profile",
     "profile_dir": "Harness profile folder",
     "project": "Project",
+    "prompt_templates": "Prompt templates",
+    "read_claude_code": "Read Claude Code files",
     "recycle_at_limit": "Recycle at limit",
     "recycle_on_expiry": "Recycle on cache expiry",
     "remote_control": "Remote Control",
@@ -133,16 +155,23 @@ LABELS = {
     "scope": "Comms scope",
     "scratch": "Scratch folder",
     "search": "Web search",
+    "session_dir": "Session folder",
+    "session_mode": "Session mode",
     "settings": "Settings file or JSON",
+    "skill_discovery": "Skill discovery",
     "skills": "Skills kept",
     "skip_permissions": "Skip permissions",
     "slot": "Slot",
+    "small_model": "Small model",
+    "steps": "Step cap",
     "stop_at": "Stop mark",
     "strict_mcp_config": "Only launch MCP servers",
+    "subagent_depth": "Subagent depth",
     "subagents": "Subagents",
     "takes_policy_directors": "Takes policy directors",
     "target": "Where it runs",
     "terminal_sandbox": "Terminal sandbox",
+    "thinking": "Effort / reasoning",
     "title": "Session title",
     "tool_limit": "Tool limit",
     "tool_limit_list": "Tool list",

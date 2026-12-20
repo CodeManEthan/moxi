@@ -6,7 +6,10 @@ from __future__ import annotations
 
 import os
 import random
+import re
 import sys
+from itertools import product
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -19,11 +22,14 @@ from moxi_turns import claude_leg as leg
 from moxi_turns import config, listeners, protocol
 from moxi_turns.claude_endpoint import ClaudeHarness
 from moxi_turns.endpoint import Endpoint
-from moxi_turns.guards import (GUARDS, Deny, Found, Guard, Prompt, ToolCall, compile_match,
-                               judge_of, regex_problem)
+from moxi_turns.guards import (GUARDS, KILL_COMMAND_WORDS, Deny, Found, Guard, Prompt,
+                               ToolCall, _kill_match, compile_match, judge_of,
+                               regex_problem)
 from moxi_turns.guards import question as qm
 from moxi_turns.guards import removal
+from moxi_turns.guards.kill import classify
 from moxi_turns.guards.run import GuardRunner, break_deny, decide, entry_for
+from moxi_turns.guards.shell import read_shell
 from moxi_turns.results import SessionEvent
 
 BY_NAME = {g.name: g for g in GUARDS}
@@ -38,15 +44,15 @@ def found(g: Guard) -> Found:
 
 # -- the declarations --------------------------------------------------------------------
 
-def test_turns_declares_three_guards_by_switch_and_two_by_stamp():
-    assert [g.name for g in GUARDS] == ["removal", "no-nested-agents", "question-mode",
-                                        "tool-list", "run-limit"]
+def test_turns_declares_four_guards_by_switch_and_two_by_stamp():
+    assert [g.name for g in GUARDS] == ["removal", "kill", "no-nested-agents",
+                                        "question-mode", "tool-list", "run-limit"]
     schema = config.schema()
     from moxi.units import switch_problem
 
     assert BY_NAME["tool-list"].sessions == "moxi_turns.tool_list:stamped"
     assert BY_NAME["run-limit"].sessions == "moxi_turns.run_limit:stamped"
-    for g in GUARDS[:3]:
+    for g in GUARDS[:4]:
         assert g.problems() == [], g.name
         assert g.switch in guards_switches()
         assert switch_problem(schema, g.switch) is None
@@ -62,22 +68,40 @@ def guards_switches() -> set[str]:
 
 def test_the_declarations_match_the_design():
     assert REMOVAL.calls == {"claude": ("Bash",), "codex": ("Bash",),
+                             "copilot": ("Bash",),
+                             "muse": ("bash", "bash_input", "monitor", "powershell",
+                                      "powershell_input"),
                              "opencode": ("bash", "shell"), "pi": ("bash", "powershell")}
     assert REMOVAL.who == guards.WHO[0]
     assert REMOVAL.match == {"command": guards.REMOVAL_MATCH} and REMOVAL.match_flags == "i"
     assert regex_problem(guards.REMOVAL_MATCH) is None
     assert (REMOVAL.judge, REMOVAL.on_error, REMOVAL.switch) == (
         "moxi_turns.guards.removal:judge", "allow", "guards.removal")
+    kill = BY_NAME["kill"]
+    assert kill.calls == {
+        "claude": ("Bash", "Monitor", "PowerShell"),
+        "codex": ("Bash",),
+        "opencode": ("bash", "shell"),
+        "pi": ("bash", "powershell"),
+    }
+    assert (kill.who, kill.match, kill.match_flags) == (
+        guards.WHO[0], {"command": guards.KILL_MATCH}, "i")
+    assert regex_problem(guards.KILL_MATCH) is None
+    assert (kill.judge, kill.on_error, kill.deadline_ms, kill.switch) == (
+        "moxi_turns.guards.kill:judge", "deny", 2000, "kill_guard.enabled")
     nested = BY_NAME["no-nested-agents"]
     assert nested.calls == {"claude": ("Agent", "Task"),
                             "codex": ("spawn_agent", "collaborationspawn_agent"),
+                            "copilot": ("Agent",),
+                            "muse": ("workflow",),
                             "opencode": ("task", "subagent")}
     assert (nested.who, nested.judge, nested.switch) == ("agents", None,
                                                          "guards.no_nested_agents")
     assert nested.deny == guards.NO_NESTED_AGENTS_DENY
     q = BY_NAME["question-mode"]
     assert (q.calls, q.who, q.wants, q.on_error, q.switch) == (
-        {"claude": ("AskUserQuestion",)}, "any", ("prompts",), "deny", "guards.question_mode")
+        {"claude": ("AskUserQuestion",), "copilot": ("AskUserQuestion",)}, "any",
+        ("prompts",), "deny", "guards.question_mode")
     assert q.judge == "moxi_turns.guards.question:judge"
     assert q.deadline_ms == 3000
     assert guards.LISTENERS == ((("prompt",), "moxi_turns.guards.question:on_prompt"),
@@ -113,12 +137,122 @@ def test_the_real_loader_finds_them_off_and_the_switch_or_list_turns_each_on(tur
     env = dict(os.environ)
     loaded = guards.load(env=env)
     assert {f.id for f in loaded.off} >= {"turns.removal", "turns.no-nested-agents",
-                                          "turns.question-mode"}
+                                          "turns.question-mode", "turns.kill"}
     assert not loaded.on and not [p for p in loaded.problems if p.id.startswith("turns")]
-    write_config(turns_env, '[guards]\nrun = ["turns.no-nested-agents"]\nremoval = true\n')
+    write_config(turns_env, '[guards]\nrun = ["turns.no-nested-agents"]\nremoval = true\n'
+                            '[kill_guard]\nenabled = true\n')
     loaded = guards.load(env=env)
     assert {(o.id, o.by) for o in loaded.on} == {("turns.removal", ("switch",)),
+                                                 ("turns.kill", ("switch",)),
                                                  ("turns.no-nested-agents", ("list",))}
+
+
+@pytest.mark.parametrize("command", [
+    "/bin/kill 19",
+    "/usr/bin/pkill worker",
+    "/usr/bin/systemctl --user exit",
+    "for pid in 19; do kill $pid; done",
+    "if true; then kill 19; fi",
+    "command kill 19",
+    "nice kill 19",
+    "setsid kill 19",
+    "time kill 19",
+    "! kill 19",
+    "MODE=test kill 19",
+    "bash -c 'kill 19'",
+    "fuser -k socket",
+    "taskkill.exe /PID 19",
+    "C:\\Windows\\System32\\taskkill.exe /PID 19",
+    "wmic.exe process where name='worker.exe' delete",
+    "kill 19",
+    "sudo -n kill 19",
+    "env MODE=test timeout 5 pkill worker",
+    "find . -exec kill 19 ;",
+    "echo x | xargs kill",
+    "systemctl --user status worker.service",
+    "Get-Process worker | Stop-Process",
+    "(Get-Process worker).Kill()",
+    "ssh localhost kill 19",
+])
+def test_the_kill_filter_passes_calls_the_judge_may_refuse(command):
+    assert compile_match(BY_NAME["kill"])["command"].search(command)
+
+
+def test_the_kill_filter_passes_every_shell_script_shape_the_classifier_reads():
+    kill_filter = compile_match(BY_NAME["kill"])["command"]
+    prefixes = ("", "/bin/", "/usr/bin/")
+    shells = ("sh", "bash", "dash", "ash", "zsh")
+    options = ("-c", "-lc", "--posix -c")
+    wrappers = ("", "command ", "env ", "sudo ")
+
+    for prefix, shell, option, wrapper in product(prefixes, shells, options, wrappers):
+        command = f"{wrapper}{prefix}{shell} {option} 'kill 19'"
+        assert kill_filter.search(command), command
+
+
+def test_adding_a_classifier_word_adds_it_to_the_kill_filter():
+    words = (*KILL_COMMAND_WORDS, "terminate-worker")
+    assert re.search(_kill_match(words), "env terminate-worker 19")
+
+
+@pytest.mark.parametrize(("command", "dialect"), [
+    ("k'i'll 19", "sh"),
+    ('k"il"l 19', "sh"),
+    ('"k"ill 19', "sh"),
+    ('"kill" 19', "sh"),
+    ("k\\ill 19", "sh"),
+    ("kil\\\nl 19", "sh"),
+    ("$'kill' 19", "sh"),
+    ("pk''ill worker", "sh"),
+    ("sys''temctl --user stop plasma-plasmashell.service", "sh"),
+    ("bash -c 'k\"\"ill 19'", "sh"),
+    ("Stop-Pro`cess -Id 19", "powershell"),
+    ("St''op-Process -Id 19", "powershell"),
+    ("tas^kkill /pid 19", "cmd"),
+])
+def test_the_kill_filter_reads_a_split_command_word_as_the_judge_does(command, dialect):
+    assert classify(command, dialect=dialect, system="linux", local_names=())
+    assert compile_match(BY_NAME["kill"])["command"].search(command), command
+
+
+_SPLITS = {
+    "sh": ("''", '""', "\\", "\\\n", "'$'"),
+    "powershell": ("''", '""', "`"),
+    "cmd": ('""', "^"),
+}
+
+
+def test_every_split_of_every_classifier_word_reaches_the_judge():
+    kill_filter = compile_match(BY_NAME["kill"])["command"]
+    for dialect, splits in _SPLITS.items():
+        for word in KILL_COMMAND_WORDS:
+            for at, split in product(range(1, len(word)), splits):
+                rest = word[at:]
+                if split == "`" and rest[0] in "0abefnrtuv":
+                    continue
+                command = (f"{word[:at]}$'{rest}' 19" if split == "'$'"
+                           else f"{word[:at]}{split}{rest} 19")
+                [first] = read_shell(command, dialect=dialect).commands[:1]
+                assert first.words[0].text == word, (dialect, command)
+                assert kill_filter.search(command), (dialect, command)
+
+
+@pytest.mark.parametrize("command", [
+    "e'c'ho \"skill\"",
+    "'kil'n 19",
+    "\"ki\"ln 19",
+])
+def test_a_quoted_word_that_is_no_kill_command_stays_out_of_the_judge(command):
+    assert compile_match(BY_NAME["kill"])["command"].search(command) is None
+    assert classify(command, system="linux", local_names=()) == ()
+
+
+@pytest.mark.parametrize("command", [
+    "cat ~/.claude/skills/killed-processes.md",
+    "git log --grep=killed",
+])
+def test_the_kill_filter_keeps_unrelated_text_out_of_the_judge(command):
+    assert compile_match(BY_NAME["kill"])["command"].search(command) is None
 
 
 def test_the_listener_rows_load_from_the_group():
@@ -272,6 +406,260 @@ def test_the_unwatched_reason_drops_the_approval_stop_and_keeps_the_fixes():
 
 def test_the_checked_claude_code_version_is_a_constant():
     assert removal.CHECKED_CLAUDE == "2.1.325"
+
+
+# -- the plain definition the cut is checked against ---------------------------------------
+# Kept here as the plain statement of the cut.
+
+def _plain_feeds_a_file(cmd: str) -> bool:
+    words = cmd.split()
+    while words and (words[0] in removal.LEADERS or removal.ASSIGNMENT.match(words[0])):
+        words.pop(0)
+    if not words:
+        return False
+    name = words[0].rsplit("/", 1)[-1]
+    return name in ("cat", "tee") or (name in ("python3", "node") and "-" in words[1:])
+
+
+def _plain_closing_line(raw: str, start: int, delim: str, *, tabs: bool):
+    j = start
+    while True:
+        k = raw.find("\n", j)
+        line = raw[j:] if k < 0 else raw[j:k]
+        if (line.lstrip("\t") if tabs else line) == delim:
+            return j, (len(raw) if k < 0 else k + 1)
+        if k < 0:
+            return None
+        j = k + 1
+
+
+def _plain_cut(raw: str) -> str:
+    keep, last = [], 0
+    i, n = 0, len(raw)
+    quote = None
+    cmd_start = 0
+    pending: list[list] = []
+    while i < n:
+        c = raw[i]
+        if quote:
+            if c == "\\" and quote != "'":
+                i += 2
+                continue
+            if (c == "'" and quote in ("'", "$'")) or (c == '"' and quote == '"'):
+                quote = None
+            i += 1
+        elif c == "\\":
+            i += 2
+        elif c in "'\"":
+            quote = c
+            i += 1
+        elif raw.startswith("$'", i):
+            quote = "$'"
+            i += 2
+        elif c == "#" and (i == 0 or raw[i - 1] in " \t\n;&|()"):
+            j = raw.find("\n", i)
+            i = n if j < 0 else j
+        elif raw.startswith("<<<", i):
+            i += 3
+        elif raw.startswith("<<", i):
+            m = removal.HEREDOC.match(raw, i + 2)
+            if m:
+                quoted = m.group(5) is None
+                delim = next(g for g in m.group(2, 3, 4, 5) if g is not None)
+                pending.append([delim, m.group(1) == "-",
+                                quoted and _plain_feeds_a_file(raw[cmd_start:i])])
+                i = m.end()
+            else:
+                i += 2
+        elif raw.startswith("||", i):
+            cmd_start = i = i + 2
+        elif c == "|":
+            for h in pending:
+                h[2] = False
+            cmd_start = i = i + 1
+        elif c in ";&()":
+            cmd_start = i = i + 1
+        elif c == "\n":
+            cmd_start = i = i + 1
+            for delim, tabs, cut in pending:
+                found = _plain_closing_line(raw, i, delim, tabs=tabs)
+                if found is None:
+                    break
+                body_end, after = found
+                if cut:
+                    keep.append(raw[last:i])
+                    last = body_end
+                cmd_start = i = after
+            pending = []
+        else:
+            i += 1
+    keep.append(raw[last:])
+    return "".join(keep)
+
+
+def _whole_text_matches(text: str) -> bool:
+    return any(removal.CD.search(t) and removal.RM.search(t) and "*" in t
+               for t in (text, re.sub(r"['\"\\]", "", text)))
+
+
+def test_the_cut_matches_the_plain_definition_over_random_text():
+    rng = random.Random(20261218)
+    writers = ["cat", "tee", "python3 -", "node -", "bash", "/usr/bin/cat", "LC_ALL=C cat"]
+    bodies = ["cd x\nrm -rf *", "plain file text", "rm *", "x", ""]
+    soups = ["cat", "tee ", "python3", " - ", "<<'A'", "<<-'A'", "<<A", "<<''", "\nA\n", "\n",
+             " ", "|", "||", ";", "&", "(", ")", "'", '"', "\\", "$'", "#", "<<<", "x", "rm *"]
+    total = cuts = 0
+    for _ in range(4000):
+        if rng.random() < 0.7:
+            delimiters = [f"D{at}" for at in range(rng.randrange(2, 6))]
+            between = [" ", " word ", " - ", " | shell ", " |& shell ", " || cat "]
+            line = [rng.choice(writers)]
+            tabs = []
+            for at, delim in enumerate(delimiters):
+                if at:
+                    line.append(rng.choice(between))
+                tabbed = rng.random() < 0.25
+                tabs.append(tabbed)
+                line.append(f"<<{'-' if tabbed else ''}'{delim}'")
+            text = "".join(line) + "\n"
+            for delim, tabbed in zip(delimiters, tabs, strict=True):
+                closer = f"\t{delim}" if tabbed else delim
+                text += f"{rng.choice(bodies)}\n{closer}\n"
+        else:
+            text = "".join(rng.choice(soups) for _ in range(rng.randrange(1, 22)))
+        total += 1
+        cuts += _plain_cut(text) != text
+        assert removal.cut_heredocs(text) == _plain_cut(text), text
+    assert cuts >= total // 10
+
+
+@pytest.mark.parametrize("text", [
+    "cat <<'A' <<'B' | shell\nfirst\nA\nsecond\nB\n",
+    "cat <<'A' | shell\nfirst\nA\ncat <<'B'\nsecond\nB\n",
+    "false || cat <<'A'\nbody\nA\n",
+    "x<<''/cat <<'A'\n\nbody\nA\n",
+    "python3 -<<'A'x <<'B'\nbody A\nA\nbody B\nB\n",
+], ids=[
+    "all-open-bodies-before-a-pipe",
+    "pipe-count-resets-at-a-newline",
+    "or-starts-a-new-command",
+    "command-name-continues-after-an-operator",
+    "an-interrupted-dash-is-not-carried",
+])
+def test_the_cut_carries_reader_state_across_operators(text):
+    assert removal.cut_heredocs(text) == _plain_cut(text)
+
+
+def test_the_uncut_text_covers_the_cut_text_over_random_text():
+    rng = random.Random(7)
+    tokens = ["cd ", "rm ", "*", "cat <<'E'\n", "\nE\n", "x", "'", '"', "\\", " ", "cd x\n"]
+    for _ in range(4000):
+        text = "".join(rng.choice(tokens) for _ in range(rng.randrange(1, 20)))
+        if removal.rules(text) == "T":
+            assert _whole_text_matches(text), text
+
+
+def _best(read, text: str, readings: int = 5) -> float:
+    best = None
+    for _ in range(readings):
+        start = time.perf_counter()
+        read(text)
+        took = time.perf_counter() - start
+        best = took if best is None else min(best, took)
+    return best
+
+
+def test_the_reader_reads_in_step_with_the_text():
+    def rep(word: str):
+        return lambda size: (word * (size // len(word) + 1))[:size]
+
+    rows = [
+        rep("<<A\n"),
+        lambda size: "".join(f"<<A{i}\n" for i in range(size // 8))[:size],
+        lambda size: "cat " + rep("<<'A' ")(size),
+        rep("<<'A'"),
+        rep("<<A |"),
+        rep("{ <<'A' "),
+        lambda size: "python3 " + rep("x <<'A' ")(size),
+    ]
+    for build_text in rows:
+        short, longer = build_text(2048), build_text(16384)
+        short_best = _best(removal.rules, short)
+        longer_early_best = _best(removal.rules, longer, readings=3)
+        assert longer_early_best < 64 * max(short_best, 1e-9)
+        longer_best = min(longer_early_best, _best(removal.rules, longer, readings=2))
+        assert longer_best < 24 * max(short_best, 1e-9)
+
+
+def _at_length(length: int) -> str:
+    head = "cat > f <<'EOF'\ncd x\nrm -rf *\n"
+    tail = "\nEOF"
+    return head + "x" * (length - len(head) - len(tail)) + tail
+
+
+def test_a_command_at_the_read_limit_is_read_and_one_past_it_is_not():
+    at = _at_length(removal.READ_LIMIT)
+    assert len(at) == removal.READ_LIMIT and removal.refusal(at) is None
+    past = _at_length(removal.READ_LIMIT + 1)
+    assert len(past) == removal.READ_LIMIT + 1
+    assert removal.refusal(past) == removal.REASON_LONG
+
+
+def test_the_cut_and_the_rules_take_any_length():
+    text = _at_length(removal.READ_LIMIT * 2)
+    assert removal.cut_heredocs(text) == "cat > f <<'EOF'\nEOF"
+    assert removal.rules(text) == ""
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex", "opencode", "pi"])
+def test_a_long_command_that_matches_only_in_its_body_is_refused_on_each_harness(harness):
+    assert removal.refusal(_at_length(removal.READ_LIMIT + 5), harness) == removal.REASON_LONG
+    assert removal.judge(ToolCall(harness, "s-1", None, "Bash", "tu-1",
+                                  {"command": _at_length(removal.READ_LIMIT + 5)})).reason == \
+        removal.REASON_LONG
+
+
+def test_a_long_command_whose_whole_text_does_not_match_runs():
+    text = "rm -rf /x/" + "y" * (removal.READ_LIMIT + 100)
+    for harness in ("claude", "codex", "opencode", "pi"):
+        assert removal.refusal(text, harness) is None
+
+
+def test_long_commands_follow_the_whole_text_over_random_text():
+    rng = random.Random(99)
+    pieces = ["cd x ", "rm -rf ", "* ", "plain words ", "cat <<'E'\n", "\nE\n"]
+    matches = 0
+    total = 60
+    for _ in range(total):
+        text = "".join(rng.sample(pieces, rng.randrange(len(pieces) + 1)))
+        text += "x" * (removal.READ_LIMIT + 1 - len(text))
+        assert len(text) > removal.READ_LIMIT
+        matches += _whole_text_matches(text)
+        want = removal.REASON_LONG if _whole_text_matches(text) else None
+        assert removal.refusal(text) == want
+    assert 0 < matches < total
+
+
+@pytest.mark.parametrize("harness,tool,watched", [
+    ("claude", "Bash", True), ("claude", "Bash", False),
+    ("codex", "Bash", True), ("codex", "Bash", False),
+    ("opencode", "bash", True), ("opencode", "bash", False),
+    ("opencode", "shell", True), ("pi", "bash", True), ("pi", "powershell", False)])
+def test_a_long_call_is_refused_through_the_runner(harness, tool, watched):
+    command = "cd t && rm -rf *\n" + "<<A\n" * 6000
+    runner = GuardRunner(harness, settings=lambda: ([], 3000), watched=watched,
+                         load=lambda on: guards.Loaded(
+                             on=(guards.On(found(REMOVAL), ("switch",)),)),
+                         record=lambda *a: None, clear=lambda *a: None)
+    try:
+        runner.reload()
+        call = ToolCall(harness, "s-1", None, tool, "tu-1", {"command": command},
+                        rc.CWD, None, {"HOME": rc.HOME})
+        got = runner.ask(call, ["turns.removal"])
+        want = removal.REASON_T if harness == "claude" else removal.REASON_T_UNWATCHED
+        assert got.deny == want
+    finally:
+        runner.close()
 
 
 # -- no-nested-agents ----------------------------------------------------------------------

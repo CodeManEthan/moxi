@@ -361,11 +361,16 @@ itself: it hands an accepted id to each installed module that takes one, which k
 as that chat's address so agents' mail can start a turn there (comms' README says how).
 The newest call wins. A chat that can't see its id passes none, and everything else works
 as before. An id that fails the check reaches no module, and the answer gains one line
-saying nothing was recorded. An id no module took in time gains one line saying agents'
-mail can't start a turn in that chat. An id a module took gains no line. The call log row
-says `recorded`, `refused`, `not-taken` or `absent` (a call with none), and never holds
-the id. `startup` stays marked read-only: the one thing it writes is the calling chat's
-own address, through the module that keeps it
+saying nothing was recorded. An id no module takes gains one line saying agents' mail can't
+start a turn in that chat. When a module takes ids but didn't say within a second that it
+has this one, the line says Moxi can't tell whether it was saved, and to call `startup`
+once more. For a saved id, the line says what the module already knows of it: that mail can
+wake the chat, that the id was refused before, that the `claude` command that would wake it
+couldn't be found or started, or that the id isn't tested yet. `startup` sends nothing to
+find out; the first real message shows it. The call log row
+says `recorded`, `refused`, `not-taken`, `no-answer` or `absent` (a call with none), with
+the module's word in `session_word`, and never holds the id. `startup` stays marked
+read-only: the one thing it writes is the calling chat's own address, through the module that keeps it
 ([`docs/security.md`](https://github.com/CodeManEthan/moxi/blob/moxi-connector-v0.1.2/packages/connector/docs/security.md)).
 
 **Handoffs.** notes' `handoff` tool, with notes' `connector` extra, files a handoff of
@@ -420,7 +425,7 @@ mymodule = "moxi_mymodule.connector:PROVIDER"
 
 The connector refuses an entry whose name is not the declaring distribution's module. A
 provider imports nothing of the connector but `moxi_connector.provider`, its interfaces 1
-to 8, which is standard library only. A module that has the connector only through an
+to 10, which is standard library only. A module that has the connector only through an
 extra reaches it with `moxi.modules.load("connector", interface=N).api`, never at its own
 import time.
 
@@ -501,18 +506,40 @@ A `Provider` holds:
   identity. A `"caller"` provider's section may declare `read_as(identity)` and the
   provider `on_chat_session_as(session, identity)`, called in place of `read` and of
   `on_chat_session`. A provider sets these only when interface 8 is offered.
+- `reply_key` and `reply_line(identity)`, interface 9: one fixed structured-value key
+  and a plain function that returns one line to add to every answer, or None. The
+  connector asks all started providers together after the tool answers, waits 0.2
+  seconds in all, and scrubs each line like the rest of the answer. The line is one line
+  of at most 400 characters with something visible in it. Answers given at the same time
+  under one identity may share one call of the function; identities never share. A late,
+  raised or invalid result adds nothing, and each such fault is logged once in one
+  connector run. A function past its 0.2 seconds is not started again for that identity
+  until it ends. A line is not added when the tool's own value already has its key, and
+  the keys `facilitate`, `message` and `refusal` are reserved.
+- `SESSION_WORDS`, interface 10: what a function that takes the chat's session id may
+  answer of it, `works`, `refused-before`, `no-command` or `not-tested`. `startup` shows
+  the chat that word's line. A provider answers only what it already knows; None adds no
+  line.
 
 If a tool declares an output schema, its structured value carries everything a model
 needs and its text repeats that value. The provider declares only the success schema and
 keeps a `RENDERS` mapping from tool names to functions that render their values. The
 connector widens each schema in `tools/list` so either the success value or a refusal
 with `refusal` and `message` validates, and so does any object holding a string
-`facilitate`. The connector reserves the key `facilitate` as it does `refusal` and
+`facilitate` or one of the fixed reply keys providers declare. The connector reserves
+the key `facilitate` as it does `refusal` and
 `message`: while facilitate mode is on, the reminder replaces a provider's own value of
 it. The listed schema has `type: object` and `anyOf` at its root, with no root
 `properties`. A client that reads only root `properties` will
 not see the fields. A tool with no output schema carries no structured value on success,
 as `startup` does.
+
+The call log adds names to one request row for each new set of header names and top-level
+`_meta` field names a signed-in MCP request carries, up to 20 sets in one connector run. It
+keeps at most 64 names of 80 characters each, after the log's cleaning, and counts rather
+than writes a name with a session id or token anywhere in it. A name made of words, such as
+`x-claude-code-session-id`, is written. These fields never hold a header or
+`_meta` value.
 
 Provider tests call `moxi_connector.testing.check_answer` on every answer. It checks the
 schema and refusal pair. For a success with a schema, the calling test passes settings

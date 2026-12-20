@@ -15,7 +15,10 @@ the assistant message parented to it, its final update sent twice), `session.sta
 question (`ask_question`) is sent as `permission.asked` or `question.asked`, waits in
 `GET /permission` or `GET /question` until `POST /permission/:id/reply` or
 `POST /question/:id/reject` answers it, and each answer is kept in `answers`; with
-`ask_routes = False` those are unknown routes. An unknown route gets
+`ask_routes = False` those are unknown routes. A prompt with `noReply` is stored as its
+user message and runs no loop. `POST /tui/select-session` keeps each session it is asked
+to show in `selected` and answers `true`, or the next of `select_answers`; with
+`select_route = False` it is an unknown route. An unknown route gets
 `missing_route_answer`: by default 1.18.34's, a 200 `text/html` web page, never a 404.
 Every id here is synthetic.
 
@@ -25,7 +28,8 @@ As an executable (`install`), it answers `opencode serve ...`, `opencode attach 
 leaves turns running until a control call ends them). A control route on the server
 itself, `POST /__fake/<op>`, drives it. `attach` records a `window` event and runs until
 `quit-window` appears in the records folder (exit 0, the person closed it) or its server
-stops answering (exit 1).
+stops answering (exit 1). `FAKE_OPENCODE_WINDOW` may name `console-mode=N`, which makes
+the attached window leave a Windows console's input mode changed.
 """
 
 from __future__ import annotations
@@ -49,6 +53,21 @@ PROVIDER, MODEL = "fakeprovider", "fake-model"
 DROP_ADMITTED = ("drop", True)
 #: One that closes the connection unanswered and admits nothing.
 DROP_UNADMITTED = ("drop", False)
+
+
+class _Server(ThreadingHTTPServer):
+    """The fake's HTTP server, bound without a hostname lookup.
+
+    `HTTPServer.server_bind` calls `socket.getfqdn` for its display name. A launch waits
+    on this server from another process, so its listening time must not depend on the
+    system resolver.
+    """
+
+    def server_bind(self):
+        import socketserver
+
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
 
 def mint(prefix: str) -> str:
@@ -92,6 +111,12 @@ class FakeOpenCode:
         self.missing_route_answer = WEB_PAGE
         #: (status, body) to answer the next summarize posts with, in place of running.
         self.summarize_answers: list = []
+        #: False: the server has no `/tui/select-session` route.
+        self.select_route = True
+        #: (status, body) to answer the next select-session asks with.
+        self.select_answers: list = []
+        #: Every session a select-session ask named, in order.
+        self.selected: list = []
         #: False: the server has no ask routes.
         self.ask_routes = True
         #: The open asks by request id, each `(kind, properties)`.
@@ -121,7 +146,7 @@ class FakeOpenCode:
             def do_POST(self):
                 fake.handle(self, "POST")
 
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.httpd = _Server(("127.0.0.1", 0), Handler)
         self.httpd.daemon_threads = True
         self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}"
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
@@ -199,6 +224,14 @@ class FakeOpenCode:
                 busy = {sid: {"type": s["status"]} for sid, s in self.sessions.items()
                         if s["status"] != "idle"}
             return self.reply(handler, 200, busy)
+        if method == "POST" and path == "/tui/select-session" and self.select_route:
+            with self.lock:
+                answer = self.select_answers.pop(0) if self.select_answers else None
+                if answer is None:
+                    self.selected.append((body or {}).get("sessionID"))
+            if answer is not None:
+                return self.reply(handler, answer[0], answer[1])
+            return self.reply(handler, 200, body=True)
         if method == "POST" and path == "/session":
             return self.reply(handler, 200, self.create_session((body or {}).get("title")))
         parts = path.strip("/").split("/")
@@ -240,7 +273,10 @@ class FakeOpenCode:
                 if not mid or not str(mid).startswith("msg"):
                     return self.reply(handler, 400, {"name": "BadRequest", "data": {
                         "message": "Expected a string starting with \"msg\""}})
-                self.prompt(sid, mid, body)
+                if (body or {}).get("noReply") is True:
+                    self.note(sid, mid, body)
+                else:
+                    self.prompt(sid, mid, body)
                 return self.reply(handler, 204)
             if method == "POST" and parts[2:] == ["summarize"] and self.summarize_route:
                 with self.lock:
@@ -397,6 +433,17 @@ class FakeOpenCode:
             self._save()
         self.emit("session.status", {"sessionID": sid, "status": {"type": status}})
 
+    def note(self, sid, mid, body):
+        """A prompt with `noReply`: its user message, with its parts as posted; no loop
+        runs."""
+        now = int(time.time() * 1000)
+        info = {"id": mid, "role": "user", "sessionID": sid, "time": {"created": now}}
+        with self.lock:
+            self.sessions[sid]["messages"].append(
+                {"info": dict(info), "parts": list((body or {}).get("parts") or [])})
+            self._save()
+        self.emit("message.updated", {"sessionID": sid, "info": info})
+
     def prompt(self, sid, mid, body=None, *, text=None):
         """Admit a prompt: its user message, busy, and an assistant message parented to
         it. A running turn is steered: its reply ends at `finish=tool-calls`."""
@@ -467,11 +514,17 @@ class FakeOpenCode:
         """A prompt of the person's own (a window's)."""
         self.prompt(sid, mint("msg"), text=text)
 
+    def window_new(self, title=None) -> dict:
+        """A top-level session a window's `/new` starts: no parent, on the stream."""
+        return self.create_session(title)
+
     # ------------------------------------------------------------- control
     def control(self, op: str, body: dict) -> dict:
         sid = body.get("session")
         if op == "finish":
             self.finish(sid, finish=body.get("finish", "stop"))
+        elif op == "new":
+            return self.window_new(body.get("title"))
         elif op == "type":
             self.type(sid, body.get("text", "typed"))
         elif op == "ask":
@@ -518,6 +571,9 @@ def serve(argv) -> int:
     sys.stdout.flush()
     try:
         while True:
+            if value and (Path(value) / "stop-server").exists():
+                (Path(value) / "stop-server").unlink()
+                return 0
             time.sleep(0.5)
     except KeyboardInterrupt:
         pass
@@ -539,11 +595,16 @@ def attach(argv) -> int:
             foreground = os.tcgetpgrp(0) == os.getpgrp()
         except OSError:
             foreground = False
+    modes = dict(part.partition("=")[::2] for part in
+                 os.environ.get("FAKE_OPENCODE_WINDOW", "").split(",") if part)
+    console = _console_mode(0)
     event("window", url=url, session=session, ppid=os.getppid(),
           pgid=os.getpgrp() if hasattr(os, "getpgrp") else None,
           sid=os.getsid(0) if hasattr(os, "getsid") else None,
           stdin_tty=os.isatty(0), foreground=foreground,
-          password=bool(os.environ.get("OPENCODE_SERVER_PASSWORD")))
+          password=bool(os.environ.get("OPENCODE_SERVER_PASSWORD")), console=console)
+    if "console-mode" in modes:
+        _set_console_mode(0, int(modes["console-mode"], 0))
     password = os.environ.get("OPENCODE_SERVER_PASSWORD") or ""
     token = base64.b64encode(f"opencode:{password}".encode()).decode()
     misses = 0
@@ -563,6 +624,30 @@ def attach(argv) -> int:
                 event("window-exit", url=url, status=1)
                 return 1
         time.sleep(0.1)
+
+
+def _console_mode(fd: int):
+    """The Windows console mode of `fd`, or None off Windows or for another device."""
+    if sys.platform != "win32":
+        return None
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    mode = wintypes.DWORD()
+    handle = wintypes.HANDLE(msvcrt.get_osfhandle(fd))
+    if not ctypes.WinDLL("kernel32").GetConsoleMode(handle, ctypes.byref(mode)):
+        return None
+    return mode.value
+
+
+def _set_console_mode(fd: int, mode: int) -> None:
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    ctypes.WinDLL("kernel32").SetConsoleMode(
+        wintypes.HANDLE(msvcrt.get_osfhandle(fd)), wintypes.DWORD(mode))
 
 
 def main(argv) -> int:

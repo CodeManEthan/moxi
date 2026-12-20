@@ -8,7 +8,7 @@ sessions run. comms, the launcher, notes and repo are optional links.
 """
 
 ANNOUNCES = 1
-INTERFACES = frozenset({2, 3, 4})
+INTERFACES = frozenset({2, 3, 4, 5})
 API = "moxi_memory.api"
 #: What `moxi memory` runs, in process, as `main(argv, prog="moxi memory")`.
 CLI = "moxi_memory.cli:main"
@@ -36,6 +36,17 @@ OPTIONAL = {
                "search_memory redacts with every chat set without this extra.",
 }
 GATED = {}
+#: Each variable of memory's prefix it reads outside moxi.paths and moxi.config, and why.
+INTERNAL_ENV = {
+    "MOXI_MEMORY_SNAPSHOT": "launch stamp: the run folder of the memory snapshot seat the "
+                            "session runs in, whose protected paths the snapshot-read "
+                            "guard reads",
+}
+#: The variables a launch stamps per session, which a launcher scrubs before every
+#: launch so no session inherits another's seat.
+SESSION_ENV = {
+    "MOXI_MEMORY_SNAPSHOT": "the run folder of the memory snapshot seat the session runs in",
+}
 #: The config schema; every key is read at its use.
 SETTINGS = "settings.toml"
 #: The module's whole loader over a config text: the schema, then the rules it can't say.
@@ -59,7 +70,10 @@ TIMERS = {"ingest": {"command": "moxi-memory-ingest", "args": ["--walk"], "every
 #: their locks and the pointer, and is rebuilt with `moxi memory reindex`; and the
 #: recall folder: the chat recall's state and locks, and the log earlier recalls wrote,
 #: which keeps their forks' transcripts out of the index. The folder keeps the name
-#: earlier versions gave it, `subconscious`, so nothing in it moves.
+#: earlier versions gave it, `subconscious`, so nothing in it moves. The snapshots folder
+#: holds each memory snapshot (`moxi memory snapshot add`): a frozen copy of the index,
+#: the session table, a list of the transcript files and the notes as they stood at a
+#: moment, which can't be cut again once its sources are gone.
 STORES = {
     "sessions": {"root": "state", "path": "state.db", "kind": "sqlite", "private": True,
                  "retention": "keep", "rebuildable": False, "lazy": True},
@@ -67,5 +81,7 @@ STORES = {
               "retention": "keep", "rebuildable": True, "lazy": True},
     "recall": {"root": "state", "path": "subconscious", "kind": "dir", "private": True,
                "retention": "keep", "rebuildable": False, "lazy": True},
+    "snapshots": {"root": "data", "path": "snapshots", "kind": "dir", "private": True,
+                  "retention": "keep", "rebuildable": False, "lazy": True},
 }
 SEGMENT = None

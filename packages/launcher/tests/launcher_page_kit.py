@@ -124,8 +124,9 @@ def seed(shell: Any, request_id: str, *, target: str = "slot", live: bool = Fals
          values: dict | None = None, posture: str = "operator", slot: str = "3",
          project_key: str | None = None, identity: str | None = None,
          resume_of: str | None = None, preset_kind: str | None = None,
-         preset_name: str | None = None) -> str:
-    """A Claude launch's row made by `by`, under `posture`, started; its process this
+         preset_name: str | None = None, harness: str = "claude") -> str:
+    """A launch's row of `harness` (Claude's unless named) made by `by`, under `posture`,
+    started; its process this
     test's own when `live`, else one that has ended. A slot launch runs in `slot`. With
     `config_dir` the row records it as the session's `CLAUDE_CONFIG_DIR`, where
     `transcript` writes. With `claimed` its claim names this test's own process as the
@@ -139,10 +140,10 @@ def seed(shell: Any, request_id: str, *, target: str = "slot", live: bool = Fals
     me = proc.identity(os.getpid())
     slot = slot if target == "slot" else None
     # The values a resume replays: where the session ran, and how.
-    values = {"harness": "claude", "target": target, "cwd": cwd, "model": "opus",
+    values = {"harness": harness, "target": target, "cwd": cwd, "model": "opus",
               "posture": posture, **({"slot": slot} if slot else {}), **(values or {})}
     with launch_log(shell) as conn:
-        store.insert(conn, request_id=request_id, by=by, harness="claude",
+        store.insert(conn, request_id=request_id, by=by, harness=harness,
                      target=target, cwd=cwd, values=values, argv=["claude"], env={},
                      posture=posture, session_id=sid, slot=slot, base_env=base_env,
                      project_key=project_key, identity=identity, resume_of=resume_of,
@@ -532,6 +533,56 @@ def home_prompt(page: Any) -> Any:
 
 #: The shell's read of the install choices left to review, made at each boot.
 REVIEW = "/m/ui/api/settings/review"
+
+
+def without_cloud(where: Any) -> None:
+    """Answers the reads of `/api/targets` in `where`, a page or a browser context, with
+    `cloud_offered` false, so the button's menu lists the same places whether cloud is
+    installed and loads on this machine or not. The launcher's `ui_contexts` does this to
+    every context it opens; a test that wants the Cloud row answers the read on its page,
+    and a page's route is taken before its context's."""
+    def targets(route: Any) -> None:
+        answer = route.fetch()
+        route.fulfill(response=answer, json={**answer.json(), "cloud_offered": False})
+    where.route("**/m/launcher/api/targets", targets)
+
+
+def unroute_context(context: Any) -> None:
+    """Drops every route on `context` and its open pages, ignoring errors from fetches
+    still in flight when the context closes so none raise into teardown or the next test."""
+    from playwright.sync_api import Error as PlaywrightError
+
+    for page in list(context.pages):
+        if not page.is_closed():
+            try:
+                page.unroute_all(behavior="ignoreErrors")
+            except PlaywrightError:
+                pass
+    if not context.is_closed():
+        try:
+            context.unroute_all(behavior="ignoreErrors")
+        except PlaywrightError:
+            pass
+
+
+@contextmanager
+def without_cloud_contexts(open_context: Callable[..., Any]) -> Iterator[Callable[..., Any]]:
+    """Wraps `open_context` so every context it opens answers `/api/targets` with
+    `cloud_offered` false (`without_cloud`), and unroutes each context and its open pages
+    before `open_context`'s teardown closes the context."""
+    opened: list[Any] = []
+
+    def open_wrapped(*args: Any, **kwargs: Any) -> Any:
+        context = open_context(*args, **kwargs)
+        without_cloud(context)
+        opened.append(context)
+        return context
+
+    try:
+        yield open_wrapped
+    finally:
+        for context in opened:
+            unroute_context(context)
 
 
 def open_home(page: Any) -> Any:

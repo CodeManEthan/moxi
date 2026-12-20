@@ -13,6 +13,7 @@ default). `cowork.enabled` (false by default) switches Claude Desktop's local Co
 on, and `cowork.desktop_dirs` replaces the per-system Desktop data folders when non-empty.
 `uploads.max_file_mib` (2048) is the largest file an upload takes, a zip counted packed,
 and `uploads.max_read_mib` (8192) the most one upload reads (`moxi_sessions.uploads`).
+`cut_list` names a cut list (`moxi_sessions.cutlist`), empty by default.
 """
 
 from __future__ import annotations
@@ -59,3 +60,8 @@ def recent_s() -> int:
     """`list.recent_s`: how many seconds after its last change a session counts as active
     recently. Read at each call, so a change shows in the next list."""
     return current()["list.recent_s"]
+
+
+def cut_list() -> Path | None:
+    """`cut_list`: the cut list sessions' config names, or None when it names none."""
+    return current()["cut_list"]

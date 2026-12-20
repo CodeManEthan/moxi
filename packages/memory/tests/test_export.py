@@ -656,11 +656,14 @@ def test_the_repo_extra_asks_for_a_repo_whose_commit_takes_wait_s():
     from importlib.metadata import requires
 
     from packaging.requirements import Requirement
+    from packaging.version import Version
 
     [req] = [req for req in map(Requirement, requires("moxi-memory"))
              if req.name == "moxi-repo" and req.marker
              and req.marker.evaluate({"extra": "repo"})]
-    assert "0.1.1" not in req.specifier and "0.1.2" in req.specifier
+    # repo 0.1.2 is the first with wait_s; a release raises the floor past it.
+    [floor] = [Version(spec.version) for spec in req.specifier if spec.operator == ">="]
+    assert floor >= Version("0.1.2") and floor in req.specifier
 
 
 def test_memory_offers_export_as_interface_3():
@@ -668,7 +671,7 @@ def test_memory_offers_export_as_interface_3():
 
     from moxi_memory import api, module
 
-    assert module.INTERFACES == frozenset({2, 3, 4})
+    assert {2, 3, 4} <= module.INTERFACES
     moxi.modules.reset()
     found = moxi.modules.load("memory", interface=3)
     assert found.ok, found.reason

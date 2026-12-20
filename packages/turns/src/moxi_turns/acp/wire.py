@@ -30,6 +30,46 @@ class AcpError(Exception):
 Handler = Callable[[str, object], object]
 
 
+class Reply:
+    """A deferred answer to one agent request: it sends once, on its first send."""
+
+    def __init__(self) -> None:
+        #: The JSON-RPC id of the request this reply answers, once the connection
+        #: has seen it; None before then.
+        self.request_id: str | int | None = None
+        self._lock = threading.Lock()
+        self._sent = False
+        self._send: Callable[[object], None] | None = None
+        self._queued: object = None
+        self._has_queued = False
+
+    def _bind(self, send: Callable[[object], None]) -> None:
+        with self._lock:
+            self._send = send
+            queued, has = self._queued, self._has_queued
+            self._queued, self._has_queued = None, False
+        if has:
+            send(queued)
+
+    @property
+    def sent(self) -> bool:
+        with self._lock:
+            return self._sent
+
+    def send(self, result: object) -> bool:
+        """Send `result` once; True when this call sent it."""
+        with self._lock:
+            if self._sent:
+                return False
+            self._sent = True
+            send = self._send
+            if send is None:
+                self._queued, self._has_queued = result, True
+                return True
+        send(result)
+        return True
+
+
 class Connection:
     """One ACP connection over an agent process's stdin and stdout.
 
@@ -175,7 +215,12 @@ class Connection:
                 self._answer_error(request_id, INTERNAL_ERROR, str(exc))
         else:
             if request_id is not None:
-                self._write({"jsonrpc": JSONRPC, "id": request_id, "result": result})
+                if isinstance(result, Reply):
+                    result.request_id = request_id
+                    result._bind(lambda value, rid=request_id: self._write(
+                        {"jsonrpc": JSONRPC, "id": rid, "result": value}))
+                else:
+                    self._write({"jsonrpc": JSONRPC, "id": request_id, "result": result})
 
     def _answer_error(self, request_id: str | int, code: int, message: str,
                       data: object = None) -> None:
@@ -195,4 +240,4 @@ class Connection:
             future.set_exception(reason)
 
 
-__all__ = ["AcpError", "Connection", "ProtocolError"]
+__all__ = ["AcpError", "Connection", "ProtocolError", "Reply"]

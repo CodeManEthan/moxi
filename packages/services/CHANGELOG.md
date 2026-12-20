@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- An open row keeps its place while its state changes, then rises when it is closed.
+
+## 0.1.3 (2026-12-18)
+
 - `moxi services add NAME --unit REF.service --triggered` adopts a systemd service that
   runs when another unit's run ends. The row is stored on, and the add takes no
   `--health` or `--launches-session`. `enable` and `disable` are refused; `start` runs

@@ -25,12 +25,15 @@ is an optional link, asked through `moxi.modules.load` where the feature needs i
 #: `usage_state_home`, the usage store last observed by a queue tick.
 #: Interface 6 adds `fork_points`: each fork's parent session id and when its first
 #: launch was written, a resumed fork followed back to the launch that made it.
-INTERFACES = frozenset({1, 2, 3, 4, 5, 6})
+#: Interface 7 adds `stage_jobs`: every queue job still open or ended after a time, with
+#: the round step it records.
+INTERFACES = frozenset({1, 2, 3, 4, 5, 6, 7})
 API = "moxi_launcher.api"
 #: What `moxi launcher` runs, in process, as `main(argv, prog="moxi launcher")`.
 CLI = "moxi_launcher.cli:main"
-SUMMARY = ("Launch Claude Code and Codex sessions from presets over a per-harness flag "
-           "catalog, in this terminal, headless or in a slot, and log every launch.")
+SUMMARY = ("Launch Claude Code, Codex and other harnesses' sessions from presets over a "
+           "per-harness flag catalog, in this terminal, headless, in a slot or through "
+           "turns' ACP host, and log every launch.")
 OPTIONAL = {
     "turns": "Readiness and the first turn: the brief or handoff is delivered as the "
              "session's first turn once it is ready, Codex session ids are learned, a Codex "
@@ -63,13 +66,16 @@ OPTIONAL = {
              "Without it those rows and Keep warm aren't offered.",
     "usage": "Context warnings and queue observations: warn_at sets the mark where usage "
              "warns the session and stop_at holds a self-relaunching session to wrap up; "
-             "a queued Claude or build run gets a 1x notice and a 1.5x queue stop; "
+             "a queued Claude or build run gets a 1x notice and its harness's queue stop; "
              "a queue rotation entry may select a usage account and bracket its runs in "
              "usage's passive job log. Without usage those context rows aren't offered, "
              "queued runs run unmarked with the gap shown, and accountless queue entries "
              "still launch without observations.",
     "sessions": "The latest thing said in each running session, on Home's Sessions row. "
                 "Without it a row shows when it was launched.",
+    "cloud": "The Cloud choice on Home's launch box: a Claude Code session started on "
+             "claude.ai from a link, through cloud's start. Without it the box offers no "
+             "Cloud choice.",
     "connector": "The work section of the connector's startup tool: a new chat in the "
                  "Claude apps is told which agent sessions run now, in which projects, "
                  "each line through secrets' chat redaction; it brings the secrets "
@@ -123,6 +129,8 @@ INTERNAL_ENV = {
                            "slots' API in the slot target",
 }
 SETTINGS = "settings.toml"
+#: Holds the relaunch environment lists away from usage's store, and each
+#: `declare.names` pattern to the shape `declare` reads.
 CONFIG_CHECK = "moxi_launcher.settings:check"
 #: The launch defaults, `[defaults]` of the user's `presets.toml`, which `moxi config
 #: launcher` shows and sets as `defaults.<row>` through this hook.

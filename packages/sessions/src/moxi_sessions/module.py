@@ -1,6 +1,6 @@
 """The announcement of Moxi's sessions module, which moxi.modules reads.
 
-It offers interfaces 2 to 9 and 11, the read API in `moxi_sessions.api` (interface 3 is 2
+It offers interfaces 2 to 16, the read API in `moxi_sessions.api` (interface 3 is 2
 plus `retention()`; interface 4 is 3 plus the list of sessions, `sessions_list`;
 interface 5 is 4 plus `session_facts`, which names sessions asked for by key; interface 6
 is 5 plus the archive folders, `corpus` and `find`'s `include_archives`; interface 7 is 6
@@ -9,22 +9,30 @@ the local-path cut; interface 8 is 7 plus the ordered harness roots `roots()`,
 `HarnessRoot`, `cowork_dirs()`, `session_of()`, `held_in` on listings and rows,
 reading a root handed in by its kind, Grok Build's reader and test builder, and
 `SkillLoad` and `SKILL_LOAD_VERSION`; interface 9 is 8 plus `turn_end` and
-`TurnEnd`; interface 11 is 9 plus uploads: `upload_files`, `uploads()`, `remove_upload`,
+`TurnEnd`; interface 10 is 9 plus the `unmapped` record kind, `Unmapped`; interface
+11 is 10 plus Muse Code's full record mapping, `muse.CHECKED_VERSIONS` and
+`testing.MuseSession`; interface 12 is 11 plus the cut list, `make_cut_list` and
+`find_markers`, and `named_under`, the roots a tool call reaches; interface 13 is 12
+with Grok's and Muse's readers put right, and no new name; interface 14 is 13 plus
+`named_under`'s `exceptions` and `strict`, `changed_env`, the variables a call changes,
+and `find_loopback`, the loopback origin a text names; interface 15 is 14 with
+Antigravity's prompts, answers, tool calls and tool outputs read as such, and no new
+name; interface 16 is 15 plus uploads: `upload_files`, `uploads()`, `remove_upload`,
 `formats()`, the format contract and the entry-point groups `moxi.sessions.formats` and
-`moxi.sessions.stored`; interface 10 is not offered), the verb `moxi sessions`, whose
-`upload` reads export files into sessions' own upload store, a setup that prints how long
-each harness keeps its transcripts, and,
-with the `ui` extra, a page in the browser UI shell that lists the sessions and shows one
-session's last turns, and a block other pages may place for that view. With the
-`secrets` extra, `moxi sessions read` redacts what it prints. With the `turns` extra, turns
-enforces sessions' transcript-read guard, off until the install's question or its switch
-turns it on. With the `projects` extra and the `ui` one, the page server folds the
-sessions into projects, and the `project-facts` component reports them on the Projects
-page. With the `connector` extra, the public MCP host serves `list_sessions` and
-`read_session` to the Claude apps, every text through secrets' chat redaction.
+`moxi.sessions.stored`), the verb `moxi sessions`, whose `upload` reads export files into
+sessions' own upload store, a setup that prints how long each harness keeps its
+transcripts, and, with the `ui` extra, a page in the browser UI shell that lists the
+sessions and shows one session's last turns, and a block other pages may place for that
+view. With the `secrets` extra, `moxi sessions read` redacts what it prints. With the
+`turns` extra, turns enforces sessions' transcript-read guard, off until the install's
+question or its switch turns it on. With the `projects` extra and the `ui` one, the page
+server folds the sessions into projects, and the `project-facts` component reports them
+on the Projects page. With the `connector` extra, the public MCP host serves
+`list_sessions` and `read_session` to the Claude apps, every text through secrets' chat
+redaction.
 """
 
-INTERFACES = frozenset({2, 3, 4, 5, 6, 7, 8, 9, 11})
+INTERFACES = frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16})
 API = "moxi_sessions.api"
 CLI = "moxi_sessions.cli:main"
 SUMMARY = ("Read each harness's own session records in one shape: find a session and its "

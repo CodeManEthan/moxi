@@ -3,11 +3,15 @@
 - `run` runs a command to its end with a deadline. Its stdin is closed or fed (secrets
   travel on stdin, never in argv or the environment), its output is captured, left alone
   or written to a file, and on timeout the whole tree it started is killed, not only the
-  first process (with `end_tree=True`, what it left running is ended once it exits too).
+  first process (with `end_tree=True`, what it left running is ended once it exits too;
+  with `leader_grace_s`, the first process is asked alone before the rest, on POSIX).
+  With `leave_tree=True`, stdin is closed, output goes to temporary files, and a timeout
+  or interrupt ends only the first process while everything it started is left alone.
   A caller may tag the run, hear its first process once it starts, and have everything
   the run started ended on every end, not only a timeout. With `terminal=True` the
   command runs on a pseudo-terminal of its own instead (a pseudo-console on Windows),
-  nothing is ever written to its input, and `run` returns a `TerminalRun`: the exit code,
+  only what a `keys` callback gives is written to its input, and `run` returns a
+  `TerminalRun`: the exit code,
   the output as plain text, and whether it ended by itself, by a `watch` callback or at
   the deadline (`ENDED_EXIT`, `ENDED_WATCH`, `ENDED_DEADLINE`). `terminal_here` says
   whether this system can open one (`NoTerminal` where it can't), and `plain_text`
@@ -91,6 +95,8 @@ _HANDLE_POLL = 0.05
 LIFELINES = ("stdin", "fd", "watch")
 #: How long `spawn(..., cap=)` waits for its command to start under the cap, in seconds.
 CAP_START_S = 30.0
+# The most of each output stream `run(..., leave_tree=True)` returns.
+_LEAVE_TREE_OUTPUT_LIMIT_BYTES = 1 << 20
 
 Argv = Sequence[str | os.PathLike]
 
@@ -162,10 +168,12 @@ def run(argv: Argv, *, timeout_s: float, stdin_data: bytes | str | None = None,
         env: Mapping[str, str] | None = None, cwd: str | os.PathLike | None = None,
         capture: bool = True, output: str | os.PathLike | None = None,
         first_signal: str = "SIGTERM", grace_s: float | None = None,
-        end_tree: bool = False, tag: str | None = None,
+        leader_grace_s: float | None = None,
+        end_tree: bool = False, leave_tree: bool = False, tag: str | None = None,
         on_start: Callable[[ProcId], None] | None = None,
         end_leftovers: bool = False, cap=None, terminal: bool = False,
-        watch: Callable[[str], bool] | None = None
+        watch: Callable[[str], bool] | None = None,
+        keys: Callable[[str], bytes | str | None] | None = None
         ) -> subprocess.CompletedProcess | TerminalRun:
     """Run `argv` to its end, or kill everything it started once `timeout_s` seconds pass.
 
@@ -192,12 +200,34 @@ def run(argv: Argv, *, timeout_s: float, stdin_data: bytes | str | None = None,
     and only then runs, so everything it starts is in the job too; on timeout the job is
     terminated, which ends the whole tree.
 
+    With `leader_grace_s`, a timeout on POSIX sends `first_signal` to the first child
+    alone, then gives it and the rest of its group up to that many seconds to end by
+    themselves. `run` raises as soon as the group is empty; only when a member still runs
+    after `leader_grace_s` does the group get `first_signal`, `grace_s` and SIGKILL as
+    above. It is for a child whose helper has work left once the child ends: an ssh with
+    a ProxyCommand, which still has to carry ssh's goodbye. On Windows it changes
+    nothing. `terminal`, `leave_tree` and `end_leftovers` end a run by rules of their
+    own, so `leader_grace_s` with any of them raises `ValueError`.
+
     With `end_tree`, whatever the child left running is ended once it exits too, so
     nothing it started outlives the run: POSIX: its process group gets SIGKILL; Windows:
     its job is terminated. A process that left the group (POSIX) still escapes.
 
+    With `leave_tree`, stdin is closed and stdout and stderr go to separate unnamed
+    temporary files. `run` waits only for the first process, then returns at most the
+    first 1 MiB of each stream; another process that inherited either file cannot hold
+    the wait open. A timeout sends `first_signal` to the first process only on POSIX,
+    waits `grace_s` (`KILL_GRACE` when None), then sends SIGKILL if it is still running.
+    On Windows it terminates that process only. An interrupt ends that process at once.
+    Whatever the command started is always left alone, including after a normal exit.
+    The process still starts in a new session on POSIX. On Windows it starts with
+    `CREATE_NEW_PROCESS_GROUP` and `CREATE_NO_WINDOW`, and makes no Job Object.
+    `leave_tree` takes no `stdin_data`,
+    `capture=False`, `output`, `end_tree`, `end_leftovers`, `cap` or `terminal`.
+
     On timeout `subprocess.TimeoutExpired` is raised, carrying what was captured. Any
-    other exception while it runs (an interrupt) kills the tree at once and is raised.
+    other exception while a usual run waits (an interrupt) kills the tree at once and
+    is raised; a leave-tree run ends only the first process, as above.
 
     Three options, each off unless given, name and end the run as a whole:
 
@@ -251,25 +281,46 @@ def run(argv: Argv, *, timeout_s: float, stdin_data: bytes | str | None = None,
       pseudo-console (`CreatePseudoConsole`, through `moxi._win.PseudoConsole`), the
       child started suspended and put in the run's Job Object before it runs, as above;
       a Windows with none raises `NoTerminal`, which `terminal_here()` says beforehand.
-    - Nothing is ever written to the terminal's input. A child that asks the terminal
-      something (a cursor position report, its device attributes) gets no answer from
-      this side, and one that waits for it, or for a key, ends at the deadline.
-    - `watch`, when given, is called with the plain text read so far after each read
-      while the first process runs; when it returns true the run is ended at once, as at
+    - `watch`, when given, is called with the plain text read so far while the first
+      process runs: after each read, and after each 0.25 s with nothing read, so it is
+      called on a still screen too. When it returns true the run is ended at once, as at
       the deadline, and `ended` is `ENDED_WATCH`. What the command writes after that
       moment is not waited for: a watch that matches part of a line the command writes
       in two pieces may end it before the rest is written. One that raises ends the run
       as an interrupt does, and its exception is raised. What is read once the first
       process has exited is not shown to it.
+    - `keys`, when given, is called with the same plain text at the same times, after
+      `watch` (not once `watch` has said to end the run). What it returns, bytes or text
+      (written as UTF-8; None or empty is nothing), is typed into the terminal's input,
+      as keys: `\r` is Enter, `\x1b` Esc, `\x03` Ctrl+C. The write never holds the run:
+      POSIX writes the terminal non-blocking, as much as it takes at once and the rest as
+      it drains; Windows writes the pseudo-console's input from a thread of its own that
+      the run doesn't wait on. Nothing is written at or after the deadline; what is still
+      unwritten when the run ends is dropped, and so is a write the closed terminal
+      refuses, the run then ending by exit or deadline as before. A `keys` that raises,
+      or returns something else, ends the run as a raising `watch` does.
+    - Without `keys` nothing is ever written to the terminal's input. A child that asks
+      the terminal something (a cursor position report, its device attributes) gets no
+      answer from this side, and one that waits for it, or for a key nothing types, ends
+      at the deadline.
     - The deadline and `watch` end the tree as a timeout does above (POSIX: the group
       gets `first_signal`, up to `grace_s` while the terminal is still read, then
       SIGKILL; Windows: the job is terminated). When the first process exits by itself,
       what it left in its group (POSIX) or job (Windows) is ended at once, as `end_tree`
       does, whatever `end_tree` says, and what the terminal still holds is read.
     - `env`, `cwd`, `tag`, `on_start` and `end_leftovers` work as above. `stdin_data`,
-      `capture=False`, `output` and `cap` raise `ValueError`, and so does `watch` without
-      `terminal=True`.
+      `capture=False`, `output` and `cap` raise `ValueError`, and so do `watch` and `keys`
+      without `terminal=True`.
     """
+    if leader_grace_s is not None:
+        for refused, given in (("terminal=True", terminal), ("leave_tree=True", leave_tree),
+                               ("end_leftovers=True", end_leftovers)):
+            if given:
+                raise ValueError(f"run(..., leader_grace_s=...) takes no {refused}: such a "
+                                 "run is ended by rules of its own")
+    if leave_tree and terminal:
+        raise ValueError("run(..., leave_tree=True) takes no terminal: it waits on the "
+                         "command's own process and captures output in temporary files")
     if terminal:
         for refused, given in (("stdin_data", stdin_data is not None),
                                ("capture=False", not capture),
@@ -281,9 +332,22 @@ def run(argv: Argv, *, timeout_s: float, stdin_data: bytes | str | None = None,
 
         return _pty.run(argv, timeout_s=timeout_s, watch=watch, env=env, cwd=cwd,
                         first_signal=first_signal, grace_s=grace_s, tag=tag,
-                        on_start=on_start, end_leftovers=end_leftovers)
+                        on_start=on_start, end_leftovers=end_leftovers, keys=keys)
     if watch is not None:
         raise ValueError("run takes watch only with terminal=True")
+    if keys is not None:
+        raise ValueError("run takes keys only with terminal=True")
+    if leave_tree:
+        for refused, given in (("stdin_data", stdin_data is not None),
+                               ("capture=False", not capture),
+                               ("output", output is not None), ("end_tree", end_tree),
+                               ("end_leftovers", end_leftovers), ("cap", cap is not None)):
+            if given:
+                raise ValueError(f"run(..., leave_tree=True) takes no {refused}: stdin "
+                                 "is closed and output goes to temporary files")
+        return _run_leaving_tree(argv, timeout_s=timeout_s, env=env, cwd=cwd,
+                                 first_signal=first_signal, grace_s=grace_s, tag=tag,
+                                 on_start=on_start)
     plan = None if cap is None else _cap_plan_for(cap)
     started_r = started_w = -1
     if plan is not None and plan.backend in ("scope", "watch"):
@@ -299,11 +363,100 @@ def run(argv: Argv, *, timeout_s: float, stdin_data: bytes | str | None = None,
     return _run(argv, timeout_s=timeout_s, stdin_data=stdin_data, env=env, cwd=cwd,
                 capture=capture, output=output, first_signal=first_signal, grace_s=grace_s,
                 end_tree=end_tree, tag=tag, on_start=on_start,
-                end_leftovers=end_leftovers, plan=plan, started=[started_r, started_w])
+                end_leftovers=end_leftovers, leader_grace_s=leader_grace_s, plan=plan,
+                started=[started_r, started_w])
+
+
+def _run_leaving_tree(argv: Argv, *, timeout_s: float, env, cwd, first_signal: str,
+                      grace_s: float | None, tag: str | None, on_start
+                      ) -> subprocess.CompletedProcess:
+    """Run one process through temporary output files, ending no process below it."""
+    global _LAST_INTERRUPT
+
+    import tempfile
+
+    options: dict = {}
+    if _WINDOWS:
+        options["creationflags"] = (subprocess.CREATE_NEW_PROCESS_GROUP
+                                    | subprocess.CREATE_NO_WINDOW)
+    else:
+        options["start_new_session"] = True
+    child_env = _lifeline_env(env, None)
+    if tag is not None:
+        _set_var(child_env, RUN_TAG_ENV, tag)
+    with tempfile.TemporaryFile() as out_fh, tempfile.TemporaryFile() as err_fh:
+        proc = subprocess.Popen(
+            _argv(argv), stdin=subprocess.DEVNULL, stdout=out_fh, stderr=err_fh,
+            env=child_env, cwd=cwd, **options)
+        try:
+            if on_start is not None:
+                on_start(identity(proc.pid) or ProcId(proc.pid, 0.0))
+            try:
+                proc.wait(timeout=timeout_s)
+            except subprocess.TimeoutExpired:
+                _end_one(proc, first_signal=first_signal, grace_s=grace_s)
+                out, err = _temporary_output(out_fh, err_fh)
+                raise subprocess.TimeoutExpired(proc.args, timeout_s, output=out,
+                                                stderr=err) from None
+        except BaseException as exc:
+            if isinstance(exc, KeyboardInterrupt):
+                import time
+
+                _LAST_INTERRUPT = {"argv": list(proc.args), "pid": proc.pid,
+                                   "at": time.monotonic()}
+            if proc.poll() is None:
+                _kill_one(proc)
+            raise
+        out, err = _temporary_output(out_fh, err_fh)
+    return subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
+
+
+def _temporary_output(out_fh, err_fh) -> tuple[bytes, bytes]:
+    """Read the bounded heads of a leave-tree run's two temporary files."""
+    streams = []
+    for fh in (out_fh, err_fh):
+        fh.seek(0)
+        streams.append(fh.read(_LEAVE_TREE_OUTPUT_LIMIT_BYTES))
+    return tuple(streams)
+
+
+def _end_one(proc: subprocess.Popen, *, first_signal: str,
+             grace_s: float | None) -> None:
+    """End only `proc`: the leave-tree timeout path."""
+    if _WINDOWS:
+        _terminate_one_windows(proc)
+        return
+    grace_s = KILL_GRACE if grace_s is None else grace_s
+    proc.send_signal(_sig(first_signal))
+    try:
+        proc.wait(timeout=grace_s)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+
+
+def _kill_one(proc: subprocess.Popen) -> None:
+    """End and reap only `proc`, immediately: the leave-tree interrupt path."""
+    if _WINDOWS:
+        _terminate_one_windows(proc)
+        return
+    proc.kill()
+    proc.wait()
+
+
+def _terminate_one_windows(proc: subprocess.Popen) -> None:
+    """Terminate and reap one Windows process, including an end racing the call."""
+    if proc.poll() is None:
+        try:
+            proc.terminate()
+        except PermissionError:
+            if proc.poll() is None:
+                raise
+    proc.wait()
 
 
 def _run(argv: Argv, *, timeout_s, stdin_data, env, cwd, capture, output, first_signal,
-         grace_s, end_tree: bool, tag, on_start, end_leftovers: bool, plan,
+         grace_s, end_tree: bool, tag, on_start, end_leftovers: bool, leader_grace_s, plan,
          started: list[int]
          ) -> subprocess.CompletedProcess:
     """`run`'s body. It owns `started`, the pipe a capped command writes its started byte
@@ -317,7 +470,8 @@ def _run(argv: Argv, *, timeout_s, stdin_data, env, cwd, capture, output, first_
                             cwd=cwd, capture=capture, output=output,
                             first_signal=first_signal, grace_s=grace_s,
                             end_tree=end_tree, tag=tag,
-                            on_start=on_start, end_leftovers=end_leftovers, plan=plan,
+                            on_start=on_start, end_leftovers=end_leftovers,
+                            leader_grace_s=leader_grace_s, plan=plan,
                             started=started, begun=begun)
     finally:
         for fd in started:
@@ -327,7 +481,7 @@ def _run(argv: Argv, *, timeout_s, stdin_data, env, cwd, capture, output, first_
 
 def _run_started(argv: Argv, *, timeout_s, stdin_data, env, cwd, capture, output,
                  first_signal, grace_s, end_tree: bool, tag, on_start,
-                 end_leftovers: bool, plan,
+                 end_leftovers: bool, leader_grace_s, plan,
                  started: list, begun: float) -> subprocess.CompletedProcess:
     global _LAST_INTERRUPT
 
@@ -391,7 +545,7 @@ def _run_started(argv: Argv, *, timeout_s, stdin_data, env, cwd, capture, output
                                     grace_s=grace_s)
             else:
                 out, err = _end_timed_out(proc, job, first_signal=first_signal,
-                                     grace_s=grace_s)
+                                          grace_s=grace_s, leader_grace_s=leader_grace_s)
             raise subprocess.TimeoutExpired(proc.args, timeout_s, output=out,
                                             stderr=err) from None
         if end_leftovers:
@@ -757,34 +911,81 @@ def _output_file(output: str | os.PathLike) -> int:
 
 
 def _end_timed_out(proc: subprocess.Popen, job, *, first_signal: str = "SIGTERM",
-              grace_s: float | None = None) -> tuple:
+                   grace_s: float | None = None,
+                   leader_grace_s: float | None = None) -> tuple:
     """Kill a timed-out child's whole tree and collect what it wrote.
 
     POSIX: `first_signal` to the group, then up to `grace_s` seconds for the group to
-    empty (`KILL_GRACE` when None), then SIGKILL to whatever of it is left. The first child may end and close its pipes
-    well before then while another member, one that ignores SIGTERM and holds no pipe,
-    keeps running; the group, not the first child, decides when the grace is over.
+    empty (`KILL_GRACE` when None), then SIGKILL to whatever of it is left. The first
+    child may end and close its pipes well before then while another member, one that
+    ignores SIGTERM and holds no pipe, keeps running; the group, not the first child,
+    decides when the grace is over. An interrupt during a wait kills the group at once.
+
+    With `leader_grace_s`, `first_signal` goes to the first child alone before that, and
+    the group gets its own only if a member still runs `leader_grace_s` seconds later.
+    The first child's end is no reason to signal the rest: they may be finishing its work.
     """
     if job is not None:
         job.terminate()
         return _drain(proc)
+    try:
+        return _end_group(proc, _sig(first_signal),
+                          KILL_GRACE if grace_s is None else grace_s, leader_grace_s)
+    except BaseException:
+        # `communicate` may have reaped the first child as it was interrupted, and then
+        # nothing after this would end the rest of the group.
+        _signal_group(proc.pid, _sig("SIGKILL"))
+        raise
+
+
+def _end_group(proc: subprocess.Popen, signum: int, grace_s: float,
+               leader_grace_s: float | None) -> tuple:
+    """`_end_timed_out`'s POSIX end: the signals and the waits between them."""
     import time
 
-    grace_s = KILL_GRACE if grace_s is None else grace_s
-    _signal_group(proc.pid, _sig(first_signal))
+    said = None
+    if leader_grace_s is not None:
+        deadline = time.monotonic() + leader_grace_s
+        try:
+            os.kill(proc.pid, signum)  # not reaped yet, so the pid is still its own
+        except PermissionError:
+            pass  # it runs as another account; the group's signal is tried after the grace
+        said = _said_within(proc, leader_grace_s)
+        if said is not None and _group_ends(proc.pid, deadline):
+            return said
+    _signal_group(proc.pid, signum)
     deadline = time.monotonic() + grace_s
-    try:
-        out, err = proc.communicate(timeout=grace_s)
-    except subprocess.TimeoutExpired:
+    if said is None:
+        said = _said_within(proc, grace_s)
+    if said is None:
         _signal_group(proc.pid, _sig("SIGKILL"))
         return _drain(proc)
-    # The first child is reaped and its pipes are closed. The kernel gives no new process
-    # a pid that still names a group, so the group id stays ours while any member lives.
-    while _group_alive(proc.pid) and time.monotonic() < deadline:
-        time.sleep(0.05)
-    if _group_alive(proc.pid):
+    if not _group_ends(proc.pid, deadline):
         _signal_group(proc.pid, _sig("SIGKILL"))
-    return out, err
+    return said
+
+
+def _said_within(proc: subprocess.Popen, wait_s: float) -> tuple | None:
+    """What the first child wrote, once it has ended and its pipes are closed; None when
+    that takes more than `wait_s` seconds, and a later call goes on from there."""
+    try:
+        return proc.communicate(timeout=wait_s)
+    except subprocess.TimeoutExpired:
+        return None
+
+
+def _group_ends(pgid: int, deadline: float) -> bool:
+    """Wait until process group `pgid`, whose first child is reaped, is empty, or the
+    `time.monotonic` time `deadline` passes; whether it is empty. The kernel gives no new
+    process a pid that still names a group, so the group id stays ours while any member
+    lives."""
+    import time
+
+    while _group_alive(pgid):
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.05)
+    return True
 
 
 def _end_left(proc: subprocess.Popen, job) -> None:

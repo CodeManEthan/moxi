@@ -33,9 +33,19 @@ def ask(rig, text: str = "which branch?", *, posture="once"):
     return rig.record.post_as_identity(PLANNER, rig.names_channel, body)
 
 
-def handed(ids) -> bool:
-    got = {mid for mid, _, state in store_rows(PLANNER) if state == books_mod.HANDED}
-    return set(ids) <= got
+def handed(rig, ids) -> bool:
+    """Whether every id is booked as handed and its payload is in the planner binding's
+    window or overflow.
+
+    The daemon books a message as handed first and stores its payload a moment later, so
+    a read can land between the two and find the row without its payload. These tests wait
+    for both. That only keeps them from reading inside the gap; it does not show the gap
+    is closed. A real `unread` caller can still land in it and miss the message."""
+    booked = {mid for mid, _, state in store_rows(PLANNER) if state == books_mod.HANDED}
+    binding = rig.daemon.bindings[PLANNER]
+    with rig.daemon._lock:
+        stored = {*binding.window_payloads, *binding.overflow}
+    return set(ids) <= booked & stored
 
 
 def unread(client, **params):
@@ -46,7 +56,7 @@ def test_unread_returns_the_window_and_overflow_in_either_order_without_changing
         rig, bind):
     client = planner(bind)
     ids = [post(rig, WORKER, f"message {n}").id for n in range(70)]
-    assert wait_until(lambda: handed(ids))
+    assert wait_until(lambda: handed(rig, ids))
     binding = rig.daemon.bindings[PLANNER]
     assert len(binding.window) == 64 and len(binding.overflow) == 6
     before = (rig.daemon.books.rows(PLANNER), rig.daemon.books.cursor(PLANNER),
@@ -96,7 +106,7 @@ def test_unread_classifies_front_mail_and_keeps_kind_after_a_day(rig, bind):
     } >= {messages[1].id, messages[5].id})
     client.notify("ready", {"source": "clear"})
     client.call("max_id")
-    assert wait_until(lambda: handed([m.id for m in messages]))
+    assert wait_until(lambda: handed(rig, [m.id for m in messages]))
 
     got = unread(client, order="oldest")
     by_id = {message["message_id"]: message for message in got["messages"]}
@@ -122,7 +132,7 @@ def test_unread_marks_a_message_a_possible_repeat_after_each_unshown_end(
         rig, bind, ending):
     client = planner(bind)
     mid = post(rig, WORKER, ending).id
-    assert wait_until(lambda: handed([mid]))
+    assert wait_until(lambda: handed(rig, [mid]))
     digest = client.call("open_digest", {"ids": [mid]})["digest"]
     if ending == "unhandled":
         client.call("turn_ended", {"handled": [], "unhandled": [digest]})
@@ -132,7 +142,7 @@ def test_unread_marks_a_message_a_possible_repeat_after_each_unshown_end(
     assert wait_until(lambda: PLANNER not in rig.daemon.bindings)
 
     again = planner(bind)
-    assert wait_until(lambda: handed([mid]))
+    assert wait_until(lambda: handed(rig, [mid]))
     message = unread(again)["messages"][0]
     assert message["message_id"] == mid and message["may_repeat"] is True
 
@@ -146,13 +156,13 @@ def test_unread_omits_gone_and_held_mail_but_counts_every_live_row_once(rig, bin
     waiting = post(rig, WORKER, "wait", next_turn=True)
     withdrawn = post(rig, WORKER, "withdrawn")
     expired = post(rig, WORKER, "expired")
-    assert wait_until(lambda: handed([reply.id, plain.id, held.id, withdrawn.id,
-                                      expired.id]))
+    assert wait_until(lambda: handed(rig, [reply.id, plain.id, held.id, withdrawn.id,
+                                           expired.id]))
     assert wait_until(lambda: any(mid == waiting.id and state == books_mod.WAITING
                                   for mid, _, state in store_rows(PLANNER)))
     client.notify("ready", {"source": "clear"})
     client.call("max_id")
-    assert wait_until(lambda: handed([waiting.id]))
+    assert wait_until(lambda: handed(rig, [waiting.id]))
     client.call("open_digest", {"ids": [held.id]})
     rig.record.withdraw(withdrawn.id, books_mod.stamp(rig.clock()))
     with rig.daemon._expiry_cond:
@@ -179,7 +189,7 @@ def test_unread_reports_a_reply_handed_waiting_held_shown_or_absent(
     handed_ask = ask(rig, "handed")
     filler = [post(rig, WORKER, f"fill {n}") for n in range(70)]
     handed_reply = post(rig, WORKER, "answer", reply_to=handed_ask.id)
-    assert wait_until(lambda: handed([m.id for m in filler] + [handed_reply.id]))
+    assert wait_until(lambda: handed(rig, [m.id for m in filler] + [handed_reply.id]))
     binding = rig.daemon.bindings[PLANNER]
     assert handed_reply.id in binding.overflow
     got = unread(client, reply_to=handed_ask.id, author=WORKER)

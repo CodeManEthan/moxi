@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import textwrap
@@ -100,6 +101,23 @@ def test_a_check_runs_in_the_worktree_and_records_the_run(build, declare, repo):
     assert output == made.scratch / "check-1.log"
     assert output.read_text().strip() == str(made.worktree)
     assert done.passed and done.output == output
+
+
+def test_a_check_recreates_its_missing_scratch_dir(build, declare):
+    _path, _tree, made = build
+    declare(PASS)
+    shutil.rmtree(made.scratch)
+    said = []
+
+    done = checking.check(ROUND, "B1", by="coder", say=said.append)
+
+    marker = places.read_marker(made.scratch / places.SCRATCH_MARKER)
+    assert marker is not None
+    assert marker.names(round=ROUND, stage="B1", repo="proj-a", branch="work")
+    assert done.passed and done.output.parent == made.scratch
+    assert said == [
+        f"the scratch folder {made.scratch} of B1 was missing; made it again, empty. "
+        "rounds removes it when the build ends; never remove it yourself"]
 
 
 def test_open_minor_and_note_findings_refuse_before_the_run_and_settle_before_finish(

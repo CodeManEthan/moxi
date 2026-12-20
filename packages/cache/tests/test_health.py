@@ -6,10 +6,11 @@ stand in for, so no supervisor is reached."""
 from __future__ import annotations
 
 import json
+import os
 import time
 
 import pytest
-from moxi import doctor, modules, units
+from moxi import doctor, modules, paths, units
 from moxi_dev.testing import timed_slack
 from moxi_cache import health, records
 
@@ -38,22 +39,29 @@ def _watch(state: str = "active", **kw) -> units.UnitState:
     return units.UnitState("cache", "watch", "daemon", "systemd", state, **kw)
 
 
-def _reading(tick_at: float, listed_at: float | None, stale_after: float = 30) -> None:
+def _reading(tick_at: float, listed_at: float | None, stale_after: float = 30,
+             unread: list | None = None, uncovered: list | None = None) -> None:
     path = records.reading_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"v": 1, "pid": 7, "tick_at": tick_at, "listed_at": listed_at,
-                                "stale_after": stale_after}))
+    doc = {"v": 1, "pid": 7, "tick_at": tick_at, "listed_at": listed_at,
+           "stale_after": stale_after}
+    if unread is not None:
+        doc["unread"] = unread
+    if uncovered is not None:
+        doc["uncovered"] = uncovered
+    path.write_text(json.dumps(doc))
 
 
 def _record(session: str, *, started: float | None = OLD, clock: bool = True,
-            seen_at: float = NOW - 2) -> None:
+            seen_at: float = NOW - 2, harness: str = "claude", kind: str = "unknown",
+            code: str = "no-request") -> None:
     records_dir = records.record_dir()
     records_dir.mkdir(parents=True, exist_ok=True)
-    rec = {"v": 1, "session": session, "harness": "claude", "pid": 1,
-           "kind": "warm" if clock else "unknown",
+    rec = {"v": 1, "session": session, "harness": harness, "pid": 1,
+           "kind": "warm" if clock else kind,
            "last_request": seen_at - 60 if clock else None, "ttl": 3600 if clock else None,
            "read_at": seen_at, "seen_at": seen_at,
-           "code": None if clock else "no-request", "warn_before": 900, "stale_after": 30,
+           "code": None if clock else code, "warn_before": 900, "stale_after": 30,
            "asks": None, "process_started": started}
     (records_dir / f"{session}.json").write_text(json.dumps(rec))
 
@@ -82,7 +90,8 @@ def test_a_watcher_not_reading_fails_with_the_doctors_words(unit_states):
     assert row.fix == ("journalctl --user -u moxi-cache-watch.service; where Claude Code "
                        "isn't used the watcher has nothing to list: stop it with moxi "
                        "services stop cache/watch until the next login, or turn it off for "
-                       "good with moxi uninstall cache")
+                       "good with moxi uninstall cache; either one also stops keep-warm "
+                       "and recycle on expiry for OpenCode launches")
 
 
 def test_a_watcher_that_never_listed_fails():
@@ -130,6 +139,32 @@ def test_two_old_records_with_no_clock_fail():
     assert row.fix == f"moxi cache read {SIDS[0]}"
 
 
+@pytest.mark.parametrize("harness, kind, code", [("opencode", "no-cache", "no-row"),
+                                                  ("opencode", "no-cache", "free"),
+                                                  ("opencode", "unknown", "no-source"),
+                                                  ("opencode", "unknown", "no-pair"),
+                                                  ("claude", "no-cache", "unknown-harness")])
+def test_records_whose_verdict_is_the_models_or_the_hosts_take_no_part(harness, kind, code):
+    _reading(NOW - 2, NOW - 2)
+    _record(SIDS[0], clock=False, harness=harness, kind=kind, code=code)
+    _record(SIDS[1], clock=False, harness=harness, kind=kind, code=code)
+    row = health.check(NOW)
+    assert (row.state, row.detail) == ("ok", "2 live clock record(s), 0 with a clock")
+
+
+def test_an_unknown_claude_record_still_takes_part_beside_an_opencode_one():
+    _reading(NOW - 2, NOW - 2)
+    _record(SIDS[0], clock=False)
+    _record(SIDS[1], clock=False, harness="opencode", code="no-source")
+    row = health.check(NOW)
+    assert row.state == "warn" and row.detail.endswith(f": {SIDS[0]}")
+
+
+def test_the_not_reading_fix_says_what_stopping_the_watcher_turns_off():
+    assert health.NO_CLAUDE_CODE.endswith(
+        "either one also stops keep-warm and recycle on expiry for OpenCode launches")
+
+
 def test_one_old_record_with_no_clock_warns():
     _reading(NOW - 2, NOW - 2)
     _record(SIDS[0], clock=False)
@@ -152,6 +187,95 @@ def test_one_old_clock_is_enough():
     _record(SIDS[2])
     row = health.check(NOW)
     assert (row.state, row.detail) == ("ok", "3 live clock record(s), 1 with a clock")
+
+
+SPARE = {"account": "spare", "name": "Spare", "reason": "`claude agents --json` exited 1"}
+
+
+def test_an_account_whose_list_cant_be_read_warns_with_why():
+    _reading(NOW - 2, NOW - 2, unread=[SPARE])
+    _record(SIDS[0])
+    row = health.check(NOW)
+    assert row.state == "warn" and row.fix == health.UNREAD_FIX
+    assert row.detail == ("cannot list the live sessions of account spare (Spare): "
+                          "`claude agents --json` exited 1; their records stand still "
+                          "while the other accounts' are written")
+    line = health.watcher_line(health.load_records(), records.reading(), NOW)
+    assert line.endswith("; cannot list the live sessions of account spare (Spare): "
+                         "`claude agents --json` exited 1")
+
+
+def test_a_reading_with_no_unread_accounts_is_ok():
+    _reading(NOW - 2, NOW - 2, unread=[])
+    _record(SIDS[0])
+    assert health.check(NOW).state == "ok"
+
+
+def _away(session: str, claude_dir: str | None) -> dict:
+    return {"session": session, "pid": 1, "folder": claude_dir}
+
+
+WITHOUT = ("are in no watched account and have no clock, so no keep-warm and no clear or "
+           "compact at expiry: ")
+
+
+def test_uncovered_sessions_warn_and_never_fail():
+    """Two old sessions with no clock would fail; uncovered, they warn."""
+    home = str(paths.home())
+    other = str(paths.home().parent / "elsewhere")
+    _reading(NOW - 2, NOW - 2, uncovered=[_away(SIDS[0], os.path.join(home, ".claude-two")),
+                                          _away(SIDS[1], other)])
+    for session in SIDS[:2]:
+        _record(session, clock=False)
+    row = health.check(NOW)
+    assert (row.state, row.fix) == ("warn", health.UNLISTED_FIX)
+    assert row.detail == (f"2 live Claude session(s) {WITHOUT}{SIDS[0]} (folder "
+                          f"{os.path.join('~', '.claude-two')}), {SIDS[1]} (folder {other})")
+    line = health.watcher_line(health.load_records(), records.reading(), NOW)
+    assert line.endswith("; " + row.detail)
+
+
+def test_an_uncovered_session_it_cannot_place_has_its_own_fix():
+    _reading(NOW - 2, NOW - 2, uncovered=[_away(SIDS[0], None)])
+    row = health.check(NOW)
+    assert row.state == "warn" and "(its folder can't be read)" in row.detail
+    assert row.fix == ("for a session whose folder can't be read, restart it with turns' "
+                       f"doctor clean, or read its record: moxi cache read {SIDS[0]}")
+
+
+def test_at_most_five_uncovered_sessions_are_named():
+    _reading(NOW - 2, NOW - 2, uncovered=[_away(f"s{n}", "/else") for n in range(7)])
+    detail = health.check(NOW).detail
+    assert detail.startswith("7 live") and detail.endswith("s4 (folder /else), and 2 more")
+
+
+def test_unread_accounts_and_uncovered_sessions_share_one_row():
+    _reading(NOW - 2, NOW - 2, unread=[SPARE], uncovered=[_away(SIDS[0], "/else")])
+    row = health.check(NOW)
+    assert row.state == "warn"
+    assert "account spare (Spare)" in row.detail and SIDS[0] in row.detail
+    assert row.fix == f"{health.UNREAD_FIX}; {health.UNLISTED_FIX}"
+
+
+def test_an_uncovered_session_hides_no_watched_session_without_a_clock():
+    _reading(NOW - 2, NOW - 2, uncovered=[_away(SIDS[2], "/else")])
+    for session in SIDS[:2]:
+        _record(session, clock=False)
+    _record(SIDS[2], clock=False)
+    row = health.check(NOW)
+    assert row.state == "fail" and row.detail.startswith("2 live session(s) started")
+    assert row.detail.endswith(f"{SIDS[2]} (folder /else)")
+    assert row.fix == f"moxi cache read {SIDS[0]}; {health.UNLISTED_FIX}"
+
+
+@pytest.mark.parametrize("tick_at, listed_at, says_unread", [
+    (NOW - 2, NOW - 600, True), (NOW - 600, NOW - 600, False)], ids=["not-reading", "stopped"])
+def test_a_watcher_that_does_not_read_names_no_uncovered_session(tick_at, listed_at,
+                                                                 says_unread):
+    _reading(tick_at, listed_at, unread=[SPARE], uncovered=[_away(SIDS[0], "/else")])
+    row = health.check(NOW)
+    assert row.state == "fail" and SIDS[0] not in row.detail
+    assert ("account spare" in row.detail) is says_unread
 
 
 # The 500-record read is checked twice. The land-check test keeps every behaviour

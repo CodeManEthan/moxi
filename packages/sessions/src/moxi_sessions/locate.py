@@ -8,6 +8,10 @@ non-archive roots in turn with `find`, which looks at names and, for OpenCode, o
 never a whole transcript; only when none holds the session are the archive folders of
 every harness tested together, once, and asked. It decides nothing: the caller words what
 it found.
+
+While sessions' config names a cut list, the roots asked are its folders alone (`find`
+through the list), and what it finds is the session's entry with its byte as `size`: a
+read of `source` stops there.
 """
 
 from __future__ import annotations
@@ -16,9 +20,9 @@ from dataclasses import dataclass
 
 from . import claude
 from .archives import archive_answers, archive_dirs
-from .find import Found, find
+from .find import Found, Hit, find
 from .shape import HARNESSES
-from .source import Source
+from .source import CUT, Source, configured_cut
 
 
 @dataclass(frozen=True)
@@ -31,8 +35,13 @@ class Located:
     * `offline`: `(folder, why)` for each archive folder asked that didn't answer. With
       `source` set, a harness not asked through it may hold the session too.
     * `probed`: each root asked and its outcome, in words.
-    * `held_in`: the kind (`live`, `cowork`, `cloud`, `uploaded`, `archive`) of the root
-      that holds `source`, or None when `source` is None.
+    * `held_in`: the kind (`live`, `cowork`, `cloud`, `uploaded`, `archive`, `cut`) of
+      the root that holds `source`, or None when `source` is None.
+    * `size`: the byte a read of `source` stops at, a cut-list entry's byte; None when
+      it is read to the file's size. A `Located` is itself a listing entry, so a read
+      handed it keeps that bound.
+    * `refused`: `(root, why)` for each cut-list folder that holds the session but whose
+      entry no longer checks out, so it was not read.
     """
 
     harness: str | None
@@ -41,6 +50,8 @@ class Located:
     offline: tuple[tuple[str, str], ...]
     probed: str
     held_in: str | None = None
+    size: int | None = None
+    refused: tuple[tuple[str, str], ...] = ()
 
 
 def _probed(found: Found) -> str:
@@ -50,8 +61,19 @@ def _probed(found: Found) -> str:
 def pick(found: Found) -> Source:
     """The source to read of what `find` found: the first that isn't compressed, else the
     first, whose read then says why it can't be read."""
+    return pick_hit(found).source
+
+
+def pick_hit(found: Found) -> Hit:
+    """The hit `pick` reads, with its `size`."""
     hits = found.hits
-    return next((h for h in hits if not h.compressed), hits[0]).source
+    return next((h for h in hits if not h.compressed), hits[0])
+
+
+def _refused(asked) -> tuple[tuple[str, str], ...]:
+    return tuple((probe.root, probe.outcome.partition(": ")[2])
+                 for found in asked for probe in found.probes
+                 if probe.held_in == CUT and probe.outcome.startswith(claude.UNREADABLE))
 
 
 def _offline(asked, asked_dirs) -> tuple[tuple[str, str], ...]:
@@ -61,7 +83,19 @@ def _offline(asked, asked_dirs) -> tuple[tuple[str, str], ...]:
 
 
 def locate(harness: str | None, session: str) -> Located:
-    """Where `session` is, as `moxi sessions read` finds it."""
+    """Where `session` is, as `moxi sessions read` finds it. Raises
+    `moxi.config.ConfigError` when sessions' config, or the cut list it names, can't be
+    read."""
+    if configured_cut() is not None:
+        asked = [find(each, session) for each in ((harness,) if harness else HARNESSES)]
+        held = [found for found in asked if found.found]
+        names = tuple(found.harness for found in held)
+        probed = "; ".join(f"{found.harness}: {_probed(found)}" for found in asked)
+        if len(held) == 1:
+            hit = pick_hit(held[0])
+            return Located(held[0].harness, hit.source, names, (), probed,
+                           held_in=held[0].held_in, size=hit.size, refused=_refused(asked))
+        return Located(None, None, names, (), probed, refused=_refused(asked))
     if harness is not None:
         found = find(harness, session, include_archives=True)
         offline = _offline([found], set(archive_dirs(harness)))
@@ -87,4 +121,9 @@ def locate(harness: str | None, session: str) -> Located:
     return Located(None, None, names, _offline(asked, set(asked_dirs)), probed)
 
 
-__all__ = ["Located", "locate", "pick"]
+__all__ = [
+    "Located",
+    "locate",
+    "pick",
+    "pick_hit",
+]

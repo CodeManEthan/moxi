@@ -29,9 +29,10 @@ A row must give at least one fact. A row that gives any price or tier replaces e
 and tier the table has for the model, so such a row must give `input` and `output` too; a
 row that gives only `window`, `max_output` or `provider` changes only those.
 
-The other keys the schema checks only as lists are `usage_account`, the stable account id,
-display name, harness, home and optional plan rows checked by `accounts.configured`;
-`claude.archive_roots`, more Claude Code
+The other keys the schema checks only as lists are `usage_account`, checked by
+`accounts.configured`. Once the core accounts list has a row of the harness, such a row
+adds only the account id and optional plan; its harness defaults to Claude. Before then,
+the row also gives the display name, harness and home. `claude.archive_roots`, more Claude Code
 trees for the token index to read: each a `[[claude.archive_roots]]` row with `path`, a
 directory holding a `projects/` tree, and `id`, which names its lane (`archive:<id>`).
 `archive_roots(settings)` reads them in config order; and `notice`, the limit notices the
@@ -39,8 +40,9 @@ timer reads. `notices(settings)` checks and fills those rows. `check` runs every
 
 `bounds(settings)`, which `check` runs first, refuses the whole-number values that would
 destroy state or switch a feature off without a word: the day and minute keys below 1,
-`limits.codex_pull_after_s` and `limits.max_age_s` below 0, and a `ceiling.warn_tokens`
-at or above a set `ceiling.hard_tokens`.
+`limits.codex_pull_after_s`, `limits.muse_pull_after_s`,
+`limits.antigravity_pull_after_s` and `limits.max_age_s` below 0, and a
+`ceiling.warn_tokens` at or above a set `ceiling.hard_tokens`.
 
 The worker ceiling's roots must be absolute paths and each `ceiling.allow_commands` entry
 a list of words; `moxi_usage.ceiling.rules_of` reads them, and `check` runs it too.
@@ -308,9 +310,14 @@ MINIMA: Mapping[str, tuple[int, str]] = {
                             "and the readings cannot be rebuilt"),
     "points.history_days": (1, "0 would delete every ended job observation on the next "
                             "prune, and the observation cannot be rebuilt whole"),
+    "points.burn_hours": (1, "0 hours cannot measure a burn rate"),
     "limits.projection_minutes": (1, "0 would turn the burn-rate projection off"),
     "limits.codex_pull_after_s": (0, "a reading cannot be stale before it is taken"),
+    "limits.grok_pull_after_s": (900, "each read starts Grok's whole dashboard, so it runs "
+                                 "at most every 15 minutes"),
     "limits.max_age_s": (0, "a reading's age is never below 0"),
+    "limits.muse_pull_after_s": (0, "a reading cannot be stale before it is taken"),
+    "limits.antigravity_pull_after_s": (0, "a reading cannot be stale before it is taken"),
     "marks.max_age_days": (1, "0 would delete live sessions' fired marks, so they would be "
                            "said again"),
     "ceiling.max_age_days": (1, "0 would sweep every agent's ceiling markers, latched "

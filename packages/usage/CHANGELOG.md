@@ -2,6 +2,99 @@
 
 ## Unreleased
 
+- `moxi usage points` gives every account and harness the same fixed four-class work
+  unit: 1,000 fresh-input, 10,000 cache-read, 800 cache-write and 200 output tokens per
+  whole bundle. It passively calibrates account-window capacity from attributed token
+  flow and provider percentage movement, keeps absent classes and provenance labels
+  explicit, shows bounded capacity, burn, provider pace, reset and labelled fill time,
+  and profiles recent queued jobs with `points jobs`. JSON keeps the jobs' source rows
+  and exact model audit fields. Python interface 14 exposes the converter, planner
+  results, class calibration rates and immutable bundle fingerprint. Account plan
+  allowances may name a matching period and reset anchor, and `points.burn_hours` sets
+  the recent burn window.
+
+- Usage reads Grok's weekly limit off the `/usage` screen of Grok's dashboard. Once an
+  hour (`limits.grok_pull_after_s`, 3600, at least 900) it starts `grok dashboard` in
+  the background, off-screen, on a private terminal with Grok's self-update off. It types
+  `/usage`, reads the weekly percent and reset, and quits Grok. It sends no prompt and
+  starts no session. It starts no Grok process while Grok isn't signed in (no sign-in
+  file and no API key), and it skips the read while `grok leader list` shows a Grok
+  background service. The reading is stored with source `grok-screen` beside the log
+  reader's. It is on by default; turn it off with "Read Grok's limits" on the Settings
+  page or `limits.pull_grok = false`. A reader row may now give its own words for any
+  outcome, and a row with `terminal` set reads a screen in place of a command.
+- An Antigravity conversation another one names is indexed as its subagent under its
+  parent: its `parent_session` comes from the listing where its header names none, so
+  the parent's session row shows its cost. A row already indexed under the old kind
+  takes the listing's kind, agent id and parent on the next pass without being read
+  again and without a rebuild, and no request total changes for it.
+- `moxi usage limits` and the Usage page read Muse's plan limits from `muse usage
+  --json` (Muse 1.5.0 or later): its weekly window, and its shorter window as one row
+  with the length Muse gives, or labelled `window` when it gives none. The read turns
+  Muse's self-update off for that call and drops `META_API_KEY`. New settings
+  `limits.muse_pull_after_s` (600) and `limits.pull_muse` (true); a reply with no usage
+  data reads `no-data`.
+- `moxi usage limits` and the Usage page read Antigravity's plan limits from `agy usage
+  --json` (agy 1.5.22 or later): the Gemini group's 5-hour and weekly windows as its
+  main limit, and the Claude and GPT group as `5h 3p` and `7d 3p` (on the page,
+  "Claude and GPT"). The read sets `AGY_CLI_DISABLE_AUTO_UPDATE=true` for that call. New
+  settings `limits.antigravity_pull_after_s` (600) and `limits.pull_antigravity` (true).
+- A crossing handler's line (the launcher's "This launch lets you recycle yourself") is no
+  longer lost when the handler answers after its 200 ms or raises: a late line goes out
+  with the next tool call or prompt, and a handler that raised is asked again, three times
+  in all, before one log line says the line is lost. Waiting lines also go out at a prompt.
+
+## 0.2.2 (2026-12-18)
+
+- A harness that chooses its shorter window's length gets one shorter row in
+  `moxi usage limits` and on the Usage page: the length of its newest reading,
+  or `window` when that reading gives none. Readings of another length stay in
+  the store until the history cap prunes them. Such a window is never a room
+  key; the rows read the harnesses in `windows.CHOSEN_LENGTH`, which no harness
+  joins yet.
+
+- Usage gains the shared runner for a harness's own usage command: a version
+  check before every run, the command run in an empty folder beside the
+  readings store with a 10-second deadline, readers claimed in the store so
+  two callers never run one twice in its period, due readers run side by side,
+  and fixed outcome words when a read cannot be had. `moxi usage limits` makes
+  its name column as wide as the longest name it prints. No harness reader is
+  added yet, so no new command runs.
+
+- A limit rule may set `plan` to the harness whose plan readings it reads. Without it,
+  the rule reads the entry harness as before. A cross-plan OpenCode rule can therefore
+  read Codex's plan, but it matches the lane's spending only when OpenCode uses the same
+  ChatGPT account. Another account, an API key or another provider spends a different
+  limit, and Moxi cannot inspect OpenCode's sign-in.
+- The stop guard and the worker ceiling cover OpenCode's calls, through turns' plugin: the
+  stop each call of the main session, the ceiling each call of a child session. Past a
+  latch, the allowlist reads OpenCode's own tools (`allowlist.view`): `bash` with its
+  `command` and `workdir`, `write`, `edit` and `read` with `filePath` or `path`, and
+  `apply_patch` with `patchText`; comms' MCP tools pass by OpenCode's names
+  (`comms_send` and the rest of `stop.OPENCODE_COMMS_TOOLS`). The stop latches an
+  OpenCode run at a compaction past its stop mark from sessions' `compaction` marker, and
+  takes each tool call, finished request and marker of OpenCode's record once
+  (`stop.Rereads`), since sessions hands a changed message on whole again. `hand_in`
+  reads OpenCode runs (`SEEN_HARNESSES`), each call in the folder its assistant message
+  names.
+
+- The index pass's sweep of Muse, Grok and Antigravity source sessions reads only the
+  claims of the sessions it copies, not every claim in the index, so it takes well under
+  a second where it took minutes on a large index. A reap's pass sweeps only the
+  sessions of the lane it read; a whole pass (the connector's child, a report or the CLI)
+  still sweeps every lane. A session already copied is left alone until its claimed
+  requests change: one is indexed late, rewritten or claimed by another file, or the
+  session's end moves. The readings store gains `usage_jobs.source_mark` for this, so an
+  older usage refuses the store once a newer one has opened it, and every source session
+  is copied once more on the first pass after the upgrade.
+- Usage takes accounts from the core accounts list. Once that list has a row for a
+  harness, an optional `[[usage_account]]` row adds only its `id` and `plan`; usage
+  ignores the account fields the core owns and the doctor names them as removable.
+  Launcher account selection follows the core default and its home-variable rule, and
+  usage asks sessions for each account's transcript root instead of keeping a suffix
+  table of its own. A legacy `opencode` or `muse` row with a folder home now uses that
+  folder itself as its source root, rather than `<home>/opencode/opencode.db` or
+  `<home>/muse/sessions`; `antigravity` already used the folder itself.
 - The index pass's child writes a flushed step line to its standard error as it reaches
   each step (started, imports done, the pass begun, the pass ended), each with its seconds
   since the child's `main` started and its wall-clock time, and `refresh_usage`'s warning

@@ -25,7 +25,7 @@ launched.
     moxi launcher handoffs [--key KEY] [--json]
     moxi launcher deliver REQUEST_ID --pid PID
     moxi launcher fire INVOCATION
-    moxi launcher end-child REQUEST_ID
+    moxi launcher end-child REQUEST_ID [--report-deadline UNIX_TIME]
     moxi launcher wait REQUEST_ID --db FILE --log FILE --cwd DIR --argv JSON
     moxi launcher relaunch --self --handoff FILE [--dry-run] [--json]
     moxi launcher relaunch SESSION_ID|IDENTITY [--handoff FILE] [--dry-run] [--json]
@@ -56,13 +56,14 @@ launched.
                       [--notify NAME] [--notify-on failed] [--preset P]
                       [--max-budget-usd N] [--keep-open]
                       [--wall-clock-s N] [--round R --step S [--stage B<n>]]
-                      [--again JOB] [--declaration ID] [--no-reuse] [--urgent] [--json]
+                      [--again JOB] [--handoff-of JOB] [--declaration ID] [--no-reuse]
+                      [--urgent] [--json]
     moxi launcher queue tick [--json]
     moxi launcher queue list [--json]
     moxi launcher queue first JOB [JOB...] [--clear] [--json]
     moxi launcher queue show JOB [--json]
     moxi launcher queue hold JOB [--reason TEXT] [--json]
-    moxi launcher queue release JOB [--json]
+    moxi launcher queue release JOB | --room ENTRY [--json]
     moxi launcher queue remove JOB [--end] [--json]
 
 `run` launches; `preview` prints the argv and environment a launch would use and starts
@@ -70,7 +71,8 @@ nothing. With `--round R --step S [--stage B<n>]` either is for a round's step: 
 gives its folder (the build's worktree, or the round's folder for a round's own step)
 and its tier's model for the harness, under a typed `--model`; a typed place is refused
 (`moxi_launcher.round_step`). `declare` is the step an agent runs before it launches another agent: it tests
-the name the launch takes, checks who owns the work, records the answers and prints the
+the name the launch takes (against `declare.names`' patterns, when it holds any; a new
+lane needs `--approved`), checks who owns the work, records the answers and prints the
 mark `run --declaration ID` carries; under `declare.new_name = "approval"` a name no
 launch has used needs `--approved`, a pointer to where it was agreed. `log` lists
 launches, newest first, or with `--table` the runs, the exits, the holds, the
@@ -259,7 +261,8 @@ def _request(args: argparse.Namespace):
     asked = presets.Request(seat=args.seat, project_preset=args.project_preset,
                             left_out=left_out)
     harness = catalog.typed_harness(args.rest) or presets.harness_of(asked)
-    parsed = catalog.parse(args.rest, harness)
+    parsed = catalog.parse(args.rest, harness, off_posture=args.off_posture,
+                           source="the command line")
     if parsed.warning:
         _warn(parsed.warning)
     typed = dict(parsed.values)
@@ -267,6 +270,7 @@ def _request(args: argparse.Namespace):
     return api.LaunchRequest(seat=args.seat, project_preset=args.project_preset,
                              typed=typed, extra=tuple(parsed.extra),
                              tail=parsed.tail,
+                             extra_source="the command line",
                              off_posture=args.off_posture, left_out=left_out,
                              children=tuple(getattr(args, "child", None) or ()),
                              cwd=os.getcwd(),
@@ -293,8 +297,12 @@ def _round_step(args: argparse.Namespace, typed: dict, harness: str) -> dict | N
 
 
 def _run(args: argparse.Namespace, prog: str) -> int:
-    from . import api
+    from . import api, declare_guard, queue
 
+    declaration = getattr(args, "declaration", None)
+    declare_guard.refuse_undeclared(declaration)
+    if declaration is not None:
+        queue.refuse_queued_declaration(declaration)
     result = api.launch(_request(args), warn=_warn)
     out = sys.stdout if result.exit_code == codes.OK else sys.stderr
     print(result.line, file=out)
@@ -337,13 +345,46 @@ def preview_json(composition) -> dict:
             "first_turn": composition.first,
             "not_applied": list(composition.not_applied),
             "warnings": list(composition.warnings), "values": dict(composition.values),
-            "skills_hash": composition.skills_hash}
+            "skills_hash": composition.skills_hash,
+            "start_plan": _start_json(getattr(composition, "start_plan", None))}
+
+
+def _start_json(plan) -> dict | None:
+    """A preview's start plan as `preview --json` gives it, or None without one."""
+    if plan is None:
+        return None
+    return {"harness": plan.harness, "total": plan.total,
+            "entries": [{"name": e.name, "kind": e.kind, "share": e.share,
+                         "kept_chars": e.kept_chars, "size": e.size}
+                        for e in plan.entries]}
+
+
+def _start_lines(plan, asked: Mapping[str, int]) -> list[str]:
+    """A preview's start plan as `preview` prints it: the total, then each start entry's
+    kept characters and the room its other text holds when every entry fills its own.
+    Kept text is whole only when the plan holds every character `asked` gives it."""
+    lines = [f"start context, {plan.total} characters on {plan.harness}:"]
+    for e in plan.entries:
+        kept, want = e.kept_chars, asked.get(e.name, 0)
+        if want > kept:
+            held = f"{want} to keep, cut to at most {kept}, then {e.share} for the rest"
+        elif kept:
+            held = f"{kept} kept whole, then {e.share} for the rest"
+        else:
+            held = f"{e.share}"
+        lines.append(f"  {e.name}: {held}")
+    return lines
 
 
 def _preview(args: argparse.Namespace, prog: str) -> int:
     from . import api
+    from . import key_helper
 
-    composition = api.preview(_request(args))
+    request = _request(args)
+    composition = api.preview(request)
+    key_refusal = key_helper.refusal(composition, api.child_env(request, composition))
+    if key_refusal is not None:
+        raise key_refusal
     if args.json:
         print(_dump(preview_json(composition)))
         return codes.OK
@@ -375,6 +416,10 @@ def _preview(args: argparse.Namespace, prog: str) -> int:
         print(f"reach: {reach['line']}")
     if composition.skills_hash is not None:
         print(f"skills kept: {composition.skills_hash}")
+    if getattr(composition, "start_plan", None) is not None:
+        for line in _start_lines(composition.start_plan,
+                                 getattr(composition, "start_kept", {})):
+            print(line)
     if composition.first:
         print("first turn, sent once the session is ready:")
         for line in composition.first.splitlines():
@@ -1111,7 +1156,8 @@ def _child_wait(args: argparse.Namespace, prog: str) -> int:
     if not states:
         print("no child fired by name in this session")
     for name, state in states:
-        print(f"{name}: {state}")
+        print(f"{name}: queued for its running fork" if state == firing.QUEUED
+              else f"{name}: {state}")
     if not done:
         print(f"the wait ended after {wait_s:g} s with children still running")
         return codes.ERROR
@@ -1121,7 +1167,7 @@ def _child_wait(args: argparse.Namespace, prog: str) -> int:
 def _end_child(args: argparse.Namespace, prog: str) -> int:
     from . import firing
 
-    return firing.end(args.request_id)
+    return firing.end(args.request_id, report_deadline=args.report_deadline)
 
 
 # -- acts on launched sessions --------------------------------------------------------------
@@ -1283,7 +1329,8 @@ def _queue(args: argparse.Namespace, prog: str) -> int:
             run_limit_calls=args.run_limit_calls, max_budget_usd=args.max_budget_usd,
             keep_open=True if args.keep_open else None,
             wall_clock_s=args.wall_clock_s, again=args.again,
-            declaration=args.declaration, command=args.command, argv=command_argv,
+            handoff_of=args.handoff_of, declaration=args.declaration,
+            command=args.command, argv=command_argv,
             reuse=False if args.no_reuse else None, caller_cwd=os.getcwd(),
             urgent=args.urgent, round=args.round, step=args.step, stage=args.stage)
         return _said(queue.add(asked), args)
@@ -1303,6 +1350,8 @@ def _queue(args: argparse.Namespace, prog: str) -> int:
     if args.action == "hold":
         return _said(queue.hold(args.job, reason=args.reason), args)
     if args.action == "release":
+        if args.room is not None:
+            return _said(queue.release_room(args.room), args)
         return _said(queue.release(args.job), args)
     return _said(queue.remove(args.job, end=args.end), args)
 
@@ -1416,11 +1465,33 @@ def _print_answer(out: Sequence[str], err: Sequence[str]) -> None:
         print(line)
 
 
+def _declaration_in(words: Sequence[str]) -> str | None:
+    """The `--declaration` the words of `run --machine` give, read as
+    `remote.run_words` reads it: before any `--`, the last one given; None for none."""
+    end = words.index("--") if "--" in words else len(words)
+    found = None
+    at = 0
+    while at < end:
+        flag, eq, inline = words[at].partition("=")
+        value = inline if eq else (words[at + 1] if at + 1 < end else None)
+        if flag == "--declaration" and value:
+            found = value
+            at += 1 if eq else 2
+            continue
+        at += 1
+    return found
+
+
 def _run_on(name: str, request_id: str | None, words: Sequence[str], prog: str) -> int:
-    """`run --machine NAME`: the launch handed to the launcher there."""
-    from . import api
+    """`run --machine NAME`: the launch handed to the launcher there, after the same
+    declaration checks `run` makes here."""
+    from . import api, declare_guard, queue
 
     try:
+        declaration = _declaration_in(words)
+        declare_guard.refuse_undeclared(declaration)
+        if declaration is not None:
+            queue.refuse_queued_declaration(declaration)
         done = api.launch_on(name, words, request_id=request_id)
     except _errors() as exc:
         return _refuse(prog, "run", exc)
@@ -1500,10 +1571,12 @@ LAUNCH_EPILOG = ("Any flag of the launcher's or the harness's catalog may follow
                  "moxi launcher catalog lists them. A flag the catalog does not know is "
                  "passed on to the harness, after one warning.")
 #: `run --help`'s own line: where a slot launch goes.
-RUN_EPILOG = (f"{LAUNCH_EPILOG} --target slot --slot N runs the session in slot N, making "
-              "its session again when it is missing; a slot held by another holder, a "
-              "park's reservation among them, is refused. Without --slot it takes the "
-              "lowest slot with no session running and no hold, else a new one.")
+RUN_EPILOG = (f"{LAUNCH_EPILOG} --target slot --slot N runs the session in slot N. A slot N "
+              "that does not exist is refused (moxi slots create N makes it); a slot "
+              "whose session is gone has that session made again just before the start; "
+              "an occupied slot, or one held by another holder, a park's reservation "
+              "among them, is refused. Without --slot it takes the lowest slot with no "
+              "session running and no hold, else a new one.")
 
 
 def build_parser(prog: str = "moxi launcher") -> argparse.ArgumentParser:
@@ -1583,7 +1656,8 @@ def build_parser(prog: str = "moxi launcher") -> argparse.ArgumentParser:
                                       "rows. set rotation NAME writes a run queue rotation "
                                       "entry: harness, in_rotation, preset, off_posture, "
                                       "max_running, accepts, target, and the limit rule as "
-                                      "limit.marks='[...]', limit.wrap_marks='[...]' and "
+                                      "limit.plan=HARNESS, limit.marks='[...]', "
+                                      "limit.wrap_marks='[...]' and "
                                       "limit.when_unknown=wait|go.")
     presets.add_argument("action", nargs="?", choices=PRESET_ACTIONS, default="list",
                          help="list (the default), list child, show NAME, check, set "
@@ -1669,6 +1743,9 @@ def build_parser(prog: str = "moxi launcher") -> argparse.ArgumentParser:
                                              "sender and exit its session.")
     end_child.add_argument("request_id", metavar="REQUEST_ID",
                            help="the child launch's request id")
+    end_child.add_argument("--report-deadline", type=float, metavar="UNIX_TIME",
+                           help="first wait while the child's report is on its way to its "
+                                "parent, at most until this Unix time in seconds")
     wait = verbs.add_parser("wait", help="internal: run a headless launch's harness and "
                                          "write its end",
                             description="Internal: the waiter of a headless launch. Start "
@@ -1976,6 +2053,8 @@ def _queue_parsers(verbs) -> None:
     _round_flags(add)
     add.add_argument("--again", metavar="JOB", help="copy an ended job's brief and "
                      "settings, then lay the flags given over them")
+    add.add_argument("--handoff-of", metavar="JOB",
+                     help="replace this unended fix job from its state: left hand-off")
     add.add_argument("--declaration", metavar="ID",
                      help="accepted for compatibility but not used; the queue declares "
                           "each run for the lane that takes it")
@@ -2006,16 +2085,22 @@ def _queue_parsers(verbs) -> None:
     first.add_argument("--json", action="store_true", help="print one JSON object")
     for action, what in (("show", "show one job: settings, state, runs and events"),
                          ("hold", "hold a waiting job by hand"),
-                         ("release", "let a held job go"),
+                         ("release", "let a held job go, or clear an entry's quota hold"),
                          ("remove", "take a job out")):
         one = actions.add_parser(action, help=what, allow_abbrev=False,
                                  description=what[0].upper() + what[1:] + ".")
-        one.add_argument("job", metavar="JOB", help="the job's id")
+        if action == "release":
+            one.add_argument("job", nargs="?", metavar="JOB", help="the job's id")
+        else:
+            one.add_argument("job", metavar="JOB", help="the job's id")
         if action == "hold":
             one.add_argument("--reason", metavar="TEXT", help="why it is held")
         if action == "remove":
             one.add_argument("--end", action="store_true",
                              help="end a running job's run first, then take it out")
+        if action == "release":
+            one.add_argument("--room", metavar="ENTRY",
+                             help="clear the active quota-card hold for rotation ENTRY")
         one.add_argument("--json", action="store_true", help="print one JSON object")
 
 
@@ -2081,6 +2166,12 @@ def _check_keep_warm(parser: argparse.ArgumentParser, args: argparse.Namespace) 
                      "session, or one of hold, release or holds")
 
 
+def _check_queue(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """Refuse a queue release that names both or neither of its targets."""
+    if args.action == "release" and bool(args.job) == bool(args.room):
+        parser.error("queue release takes a JOB or --room ENTRY, not both")
+
+
 def parse(argv: Sequence[str] | None = None, *, prog: str = "moxi launcher"
           ) -> argparse.Namespace:
     """Parse `argv`. For `run` and `preview` what the parser does not know is kept, in
@@ -2097,6 +2188,8 @@ def parse(argv: Sequence[str] | None = None, *, prog: str = "moxi launcher"
         _check_relaunch(parser, args)
     if args.verb == "keep-warm":
         _check_keep_warm(parser, args)
+    if args.verb == "queue":
+        _check_queue(parser, args)
     if args.verb == "log" and (args.machine is not None or args.all_machines):
         if args.machine is not None and args.all_machines:
             parser.error("log takes --machine NAME or --all-machines, not both")

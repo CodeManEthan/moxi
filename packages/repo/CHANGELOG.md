@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The committer's lock and the hooks lock no longer give up a few ms before their wait
+  on Windows under Python 3.13 and later.
+
+## 0.1.3 (2026-12-18)
+
 - `moxi_repo.api.reads_anonymously(url)` says whether a remote reads with no
   credentials, asking its https form with a clean git environment.
 - The committer no longer stages in the work tree's index. A pass reads `HEAD` once,

@@ -8,23 +8,27 @@ from __future__ import annotations
 
 import hashlib
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from moxi import exit as codes
 
 import launcher_fake_turns as fake_turns
-from moxi_launcher import (api, cli, queue, queue_store, round_pull, round_step, store,
-                           tick)
+from moxi_launcher import (api, cli, queue, queue_store, rotation, round_pull, round_step,
+                           store, tick)
 from test_tick import Launcher, Teller, Usage, write_rotation
 
 
 class Rounds:
-    """rounds' read API at interface 2: `step_launch` answers from `steps`, or raises."""
+    """rounds' read API at interface 2: `step_launch` answers from `steps`, or raises;
+    with `round_dir` set, a round's own step runs there, and `make_step_scratch`
+    (interface 8) makes its step's folder beside it."""
 
     def __init__(self, step_dir) -> None:
         self.step_dir = str(step_dir)
-        self.models = {"claude": "opus", "codex": "sol"}
+        self.round_dir: str | None = None
+        self.models = {"antigravity": "agy-model", "claude": "opus", "codex": "sol"}
         self.default_model: str | None = None
         self.refuse: Exception | None = None
         self.asked: list[tuple] = []
@@ -36,11 +40,19 @@ class Rounds:
     def round_data(self, name):
         return {"name": name, "lead": "the-lead"}
 
+    def make_step_scratch(self, name, step):
+        self.asked.append(("make_step_scratch", name, step))
+        made = Path(self.step_dir).parent / "step-scratch" / step
+        made.mkdir(parents=True, exist_ok=True)
+        return {"round": name, "step": step, "state": "open", "why": "made",
+                "round_dir": self.round_dir, "scratch": str(made)}
+
     def step_launch(self, name, step, stage=None):
         self.asked.append((name, step, stage))
         if self.refuse is not None:
             raise self.refuse
-        return {"round": name, "stage": stage, "step": step, "cwd": self.step_dir,
+        cwd = self.round_dir if stage is None and self.round_dir else self.step_dir
+        return {"round": name, "stage": stage, "step": step, "cwd": cwd,
                 "branch": "b" if stage else None, "tier": "second",
                 "models": dict(self.models), "default_model": self.default_model,
                 "role": "builder" if stage else "verifier", "lead": "the-lead",
@@ -245,7 +257,8 @@ def test_queue_add_takes_the_steps_place_work_lead_and_tier(rounds, worktree, br
     assert job.settings["one_per"] == "repo"
     assert job.settings["round_step"] == {"round": "p/r", "stage": "B2", "step": "build",
                                           "role": "builder"}
-    assert job.settings["round_tier"]["models"] == {"claude": "opus", "codex": "sol"}
+    assert job.settings["round_tier"]["models"] == {"antigravity": "agy-model",
+                                                    "claude": "opus", "codex": "sol"}
 
 
 def test_a_rounds_own_step_holds_its_place_alone_and_typed_values_win(rounds, brief,
@@ -330,6 +343,141 @@ def test_the_pick_passes_over_an_entry_the_tier_has_no_model_for(rounds, brief, 
     finally:
         conn.close()
     assert kept.settings["round_tier"]["models"] == {"codex": "sol"}
+
+
+def two_steps(rounds, brief, tmp_path, harness: str) -> None:
+    """Two jobs of one round step, `j1` and `j2`, each in a folder of its own."""
+    for job_id in ("j1", "j2"):
+        step_dir = tmp_path / job_id
+        step_dir.mkdir()
+        rounds.step_dir = str(step_dir)
+        add(brief, tmp_path, job_id=job_id, round="p/r", stage="B2", step="build",
+            harness=harness)
+    rounds.asked.clear()
+
+
+def test_rounds_is_asked_only_for_a_job_a_lane_could_take(rounds, brief, tmp_path):
+    write_rotation(("c1", "claude", 1))
+    two_steps(rounds, brief, tmp_path, "claude")
+    launcher = Launcher()
+    tick.tick(room_api=Usage(), teller=None, launch=launcher, rounds_api=rounds)
+    assert launcher.harnesses() == ["claude"]
+    assert rounds.asked == [("p/r", "build", "B2")], "once, for the job that started"
+    rounds.asked.clear()
+    tick.tick(room_api=Usage(), teller=None, launch=launcher, rounds_api=rounds)
+    assert launcher.harnesses() == ["claude"] and rounds.asked == []
+
+
+def test_a_lane_with_a_place_and_no_usage_room_asks_rounds_nothing(
+        rounds, brief, tmp_path, monkeypatch):
+    write_rotation(("c1", "claude", 1))
+    two_steps(rounds, brief, tmp_path, "claude")
+    monkeypatch.setattr(tick._Tick, "_room", lambda _self, _item, _job: tick.room.Answer(
+        has_room=False, wrap=False, reason="limit", why="the week is used up"))
+    launcher = Launcher()
+    done = tick.tick(room_api=Usage(), teller=None, launch=launcher, rounds_api=rounds)
+    assert launcher.requests == [] and rounds.asked == []
+    assert [one["reasons"] for one in done.data["waiting"]] == [
+        ["no-room c1: the week is used up"]] * 2
+
+
+def test_a_launch_that_changes_the_tier_counts_for_the_next_job_of_the_same_tick(
+        rounds, brief, tmp_path):
+    write_rotation(("c1", "claude", 2), ("x1", "codex", 2))
+    two_steps(rounds, brief, tmp_path, "claude,codex")
+
+    class Changing(Launcher):
+        def __call__(self, request, *, env=None):
+            rounds.models = {"codex": "sol"}
+            return super().__call__(request, env=env)
+
+    launcher = Changing()
+    done = tick.tick(room_api=Usage(), teller=None, launch=launcher, rounds_api=rounds)
+    assert launcher.harnesses() == ["claude", "codex"], done.lines
+    assert [one.typed["model"] for one in launcher.requests] == ["opus", "sol"]
+
+
+def test_a_job_whose_new_tier_refuses_the_only_free_lane_waits(rounds, brief, tmp_path):
+    write_rotation(("c1", "claude", 1))
+    job = add(brief, tmp_path, job_id="j", round="p/r", stage="B2", step="build",
+              harness="claude")
+    rounds.models = {"codex": "sol"}
+    launcher = Launcher()
+    done = tick.tick(room_api=Usage(), teller=None, launch=launcher, rounds_api=rounds)
+    assert launcher.requests == []
+    assert done.data["waiting"] == [{"job": job.job_id, "reasons": ["no-tier-model c1"]}]
+
+
+def test_a_kept_model_the_launch_cant_resolve_doesnt_hold_the_job_for_good(
+        rounds, brief, tmp_path, monkeypatch):
+    write_rotation(("c1", "claude", 1))
+    add(brief, tmp_path, job_id="j", round="p/r", stage="B2", step="build",
+        harness="claude")
+    real = tick.presets.resolve
+
+    def resolve(request, **kw):
+        if request.typed.get("model") == "opus":
+            raise ValueError("opus is gone")
+        return real(request, **kw)
+
+    monkeypatch.setattr(tick.presets, "resolve", resolve)
+    rounds.models = {"claude": "sonnet"}
+    launcher = Launcher()
+    done = tick.tick(room_api=Usage(), teller=None, launch=launcher, rounds_api=rounds)
+    assert [one.typed["model"] for one in launcher.requests] == ["sonnet"], done.lines
+
+
+def test_a_tier_that_comes_to_name_a_model_lets_the_job_start(rounds, brief, tmp_path):
+    write_rotation(("c1", "claude", 1))
+    add(brief, tmp_path, job_id="j", round="p/r", stage="B2", step="build",
+        harness="claude")
+    rounds.models = {}
+    launcher = Launcher()
+    tick.tick(room_api=Usage(), teller=None, launch=launcher, rounds_api=rounds)
+    assert launcher.requests == []
+    rounds.models = {"claude": "opus"}
+    tick.tick(room_api=Usage(), teller=None, launch=launcher, rounds_api=rounds)
+    assert launcher.harnesses() == ["claude"]
+
+
+def test_a_rounds_own_step_on_antigravity_reaches_its_step_scratch_dir(
+        rounds, brief, tmp_path, monkeypatch):
+    round_dir = tmp_path / "round"
+    round_dir.mkdir()
+    rounds.round_dir = str(round_dir)
+    monkeypatch.setattr(round_step, "step_scratch_api", lambda: rounds)
+    write_rotation(("agy", "antigravity", 1))
+    rotation.save("agy", {"target": "slot"})
+    job = add(brief, tmp_path, job_id="j", round="p/r", step="verify-design",
+              harness="antigravity")
+    assert job.cwd == str(round_dir)
+
+    class ComposingLauncher(Launcher):
+        def __init__(self):
+            super().__init__()
+            self.composition = None
+
+        def __call__(self, request, *, env=None):
+            self.composition = api.preview(request, env=env)
+            self.argv = list(self.composition.argv)
+            return super().__call__(request, env=env)
+
+    launcher = ComposingLauncher()
+    done = tick.tick(room_api=Usage(), teller=None, launch=launcher, rounds_api=rounds)
+    assert launcher.harnesses() == ["antigravity"], done.lines
+    assert ("make_step_scratch", "p/r", "verify-design") in rounds.asked
+    step_dir = tmp_path / "step-scratch" / "verify-design"
+    conn = store.connect()
+    try:
+        kept = queue_store.find(conn, "j")
+    finally:
+        conn.close()
+    handoff_dir = tick.handoff_path(kept, kept.runs[0]).parent
+    argv = launcher.composition.argv
+    added = [argv[at + 1] for at, word in enumerate(argv) if word == "--add-dir"]
+    assert added == [str(handoff_dir), str(step_dir)]
+    assert launcher.composition.values["reach"]["dirs"] == [str(handoff_dir),
+                                                           str(step_dir)]
 
 
 def test_a_job_no_entry_can_carry_waits_with_each_no_tier_model(rounds, brief, tmp_path):

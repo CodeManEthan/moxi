@@ -36,6 +36,7 @@ import pytest
 from conftest import wait_until, write_config, write_transcript
 from moxi_dev.testing import PROC_WAIT_S
 
+from moxi_comms import chat_address as address
 from moxi_comms import cli, provision, reserved, secrets, sending
 from moxi_comms.client import DaemonClient, DaemonOffline
 from moxi_comms.daemon import Daemon, Refusal
@@ -987,3 +988,82 @@ def test_the_help_names_the_check():
     help_text = s.format_help()
     assert "--check" in help_text and "would send N message(s) to NAMES" in " ".join(
         help_text.split())
+
+
+# --------------------------------------------------------------------------- the Claude apps' chat
+
+CHAT = "claude-app"
+CHAT_ID = "session_" + "a1" * 12
+ASLEEP = sending.CHAT_ASLEEP_NOTE.format(name=CHAT)
+
+
+def send_to_the_chat(rig, monkeypatch, ends=(), *, argv=()):
+    """A send to the chat's name, bound by the connector, after startup gave an id and
+    rings to it ended as `ends` (None: no id was given). Its result and what the verb
+    said."""
+    if ends is not None:
+        address.record_session(CHAT, CHAT_ID, names=(CHAT,))
+        for end in ends:
+            address.update(lambda doc, end=end: (
+                address.ended(doc, CHAT_ID, end, 0, "archived"), doc)[1],
+                name=CHAT, names=(CHAT,))
+    rig.shim(**PLANNER)
+    client = DaemonClient(rig.daemon.socket_path).connect()
+    seen, real = [], cli._render
+    monkeypatch.setattr(cli, "_render",
+                        lambda ctx, result: (seen.append(result), real(ctx, result))[1])
+    try:
+        client.bind(name=CHAT, global_=True, adapter="connector")
+        code, out = rig.cli(["send", CHAT, "are you there?", "--posture", "none", *argv],
+                            **PLANNER)
+        assert code == 0, out
+        settle(rig)
+    finally:
+        client.close()
+    return seen[0], out
+
+
+@pytest.mark.parametrize(("ends", "delivery"), [
+    ((), "live"),                                  # untried: this send's ring settles it
+    ((address.ACCEPTED,), "live"),
+    ((address.ACCEPTED, address.BAD), "live"),
+    ((address.BAD,), "waiting"),
+    ((address.GONE,), "waiting"),
+    ((address.NO_START,), "waiting"),
+    (None, "waiting"),
+])
+def test_a_send_to_the_chat_says_whether_it_can_be_woken(rig, monkeypatch, ends, delivery):
+    result, out = send_to_the_chat(rig, monkeypatch, ends)
+    (recipient,) = result.recipients
+    assert recipient.delivery == delivery
+    assert recipient.reason == (ASLEEP if delivery == "waiting" else None)
+    assert (ASLEEP in out) == (delivery == "waiting")
+    assert CHAT_ID not in out and sent_ids(out)    # posted all the same
+
+
+def test_a_check_of_a_send_to_a_chat_that_cant_be_woken_says_so(rig, monkeypatch):
+    _result, out = send_to_the_chat(rig, monkeypatch, (address.GONE,), argv=("--check",))
+    assert ASLEEP in out and not sent_ids(out)
+
+
+def test_a_held_send_to_the_chat_still_reads_held(rig, monkeypatch):
+    result, out = send_to_the_chat(rig, monkeypatch, (address.GONE,), argv=("--held",))
+    assert result.recipients[0].delivery == "held-flag" and ASLEEP not in out
+
+
+def test_with_ringing_off_a_send_to_the_chat_reads_as_before(rig, monkeypatch):
+    write_config(None, "[connector]\nring_chat = false\n")
+    result, out = send_to_the_chat(rig, monkeypatch, (address.GONE,))
+    assert result.recipients[0].delivery == "live" and ASLEEP not in out
+
+
+def test_the_chats_name_held_by_another_kind_of_session_is_no_chat(rig):
+    address.record_session(CHAT, CHAT_ID, names=(CHAT,))
+    address.update(lambda doc: (address.ended(doc, CHAT_ID, address.GONE, 0, "archived"),
+                                doc)[1], name=CHAT, names=(CHAT,))
+    rig.shim(**PLANNER)
+    rig.shim(name=CHAT, global_=True)
+    code, out = rig.cli(["send", CHAT, "are you there?", "--posture", "none"], **PLANNER)
+    assert code == 0 and sent_ids(out), out
+    assert ASLEEP not in out
+    settle(rig)
