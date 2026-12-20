@@ -117,12 +117,12 @@ class _ReplyRun:
 
 
 def _taker(provider: Provider, identity: str | None = None
-           ) -> Callable[[str, str], bool | None] | None:
+           ) -> Callable[[str, str], bool | str | None] | None:
     """`provider`'s session taker as a function of the identifier and the session id, or
     None when it takes none: its `on_chat_session_as` given the session id and
     `identity` when it declares `identity` and one, else its `on_identified_session`
-    when declared, else its `on_chat_session`, whose answer is dropped so only
-    `on_identified_session` can say False."""
+    when declared, else its `on_chat_session`. Each may answer a word about the id; only
+    `on_identified_session` can say False, any other answer of the two is dropped."""
     take_as = getattr(provider, "on_chat_session_as", None)
     if callable(take_as) and declares_identity(provider):
         return _taking_as(take_as, identity)
@@ -133,8 +133,8 @@ def _taker(provider: Provider, identity: str | None = None
     if not callable(take):
         return None
 
-    def given_the_session(_identifier: str, session: str) -> None:
-        take(session)
+    def given_the_session(_identifier: str, session: str) -> str | None:
+        return _said(take(session))
 
     return given_the_session
 
@@ -282,7 +282,7 @@ class Registry:
                       and note_problem(e.provider.note) is None)
 
     def takers(self, *, bound: bool = False, identity: str | None = None
-               ) -> list[tuple[str, Callable[[str, str], bool | None]]]:
+               ) -> list[tuple[str, Callable[[str, str], bool | str | None]]]:
         """Each started provider's session taker, with its module, in module-name order:
         a function of the call's identifier and the chat's session id. It calls the
         provider's `on_chat_session_as(session, identity)` when it declares `identity`
@@ -576,10 +576,15 @@ class Registry:
         return rows
 
 
-def _taking_as(take_as: Callable[[str, str | None], None], identity: str | None
-               ) -> Callable[[str, str], None]:
-    def take(_identifier: str, session: str) -> None:
-        take_as(session, identity)
+def _said(answer: object) -> str | None:
+    """A session taker's answer when it is text, the only kind that says something."""
+    return answer if isinstance(answer, str) else None
+
+
+def _taking_as(take_as: Callable[[str, str | None], str | None], identity: str | None
+               ) -> Callable[[str, str], str | None]:
+    def take(_identifier: str, session: str) -> str | None:
+        return _said(take_as(session, identity))
     return take
 
 

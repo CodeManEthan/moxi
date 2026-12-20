@@ -4,6 +4,11 @@
 
 - A Codex, Claude, OpenCode or ACP host keeps a stop ask that lands during launch, in a
   weak-reference callback or in a Python finalizer, and repeated asks leave cleanup whole.
+- turns runs Muse Code over ACP (`muse acp`, tested on 1.5.1). Its hooks go in a hook file
+  of turns' own for the launch, beside yours, and judge every tool call; a launch whose
+  calls a guard covers is refused where they can't be placed, and a turn ends when none
+  of them runs. `moxi-turns-acp-host` takes `--mode` and `--agent-arg`, sends a prompt
+  Muse refused as busy again, and says in plain words why Muse would not start.
 - A delivery to an ACP session that isn't from the Sessions page and starts with `/` goes
   in as plain text, under a line naming its sender. What you type on the page goes as typed.
   A prompt that ends with nothing from the agent is reported to its sender as unanswered.

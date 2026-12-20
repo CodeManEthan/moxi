@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import shutil
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -55,6 +55,35 @@ class Mcp:
     shell_filter: bool = False
 
 
+class HookUnplaced(Exception):
+    """Why a launch's hooks can't be placed, in words for the person."""
+
+
+@dataclass(frozen=True)
+class HookLaunch:
+    """What a hook path reads of one launch: the agent's environment, the hook folder the host
+    may write in, and each hook as (event, command, timeout in seconds)."""
+
+    env: Mapping[str, str]
+    hooks_dir: str
+    commands: tuple[tuple[str, str, int], ...]
+
+
+@dataclass(frozen=True)
+class HookPath:
+    """How turns' command hooks reach a harness for one launch. `place` returns the flags
+    that name them, or raises `HookUnplaced`; `systems` holds the `sys.platform` values
+    they were proved on, `shell` the shell that runs them (`hookcmd.form_command`), and
+    `snapshot`, where present, reads the placed file so the host can tell if it changed."""
+
+    systems: tuple[str, ...]
+    place: Callable[[HookLaunch], tuple[str, ...]]
+    shell: str = "posix"
+    pre: bool = True
+    after: bool = False
+    snapshot: Callable[[HookLaunch], bytes] | None = None
+
+
 @dataclass(frozen=True)
 class ProcessLaunch:
     """What a profile's `process_config` reads of one launch, before the agent starts:
@@ -103,6 +132,9 @@ class Profile:
     command: Command
     tested: str
     version_cmd: tuple[str, ...]
+    #: Read `version_cmd`'s flags from the resolved launch command, for a profile whose
+    #: platform command may name another executable (Muse's Windows batch launcher).
+    version_from_command: bool = False
     server_name: str | None = None
     #: The process-wide config the harness reads, made before the agent starts.
     process_config: Callable[[ProcessLaunch], ProcessConfig] | None = None
@@ -130,7 +162,8 @@ class Profile:
     #: Whether the harness names a call's tool only as the title of the call's first
     #: `tool_call` update, and not in its permission request.
     names_call_by_title: bool = False
-    #: A permission request's `rawInput` under the names the harness's tool uses.
+    #: A call's input as the guards read it, from its tool name and what the harness gave
+    #: in its permission request or in turns' own hook. A plugin's call is read as it is.
     tool_input: Callable[[str, Mapping[str, object]], Mapping[str, object]] | None = None
     #: The ACP kind of a call by the harness's tool name, for the guards matched by kind.
     tool_kind: Callable[[str], str] | None = None
@@ -151,6 +184,20 @@ class Profile:
     agents: tuple[str, ...] = ()
     #: Private methods that open interactions, keyed by method name.
     extensions: Mapping[str, object] = field(default_factory=dict)
+    #: The launcher's `session_mode` values, loosest first, each with the harness's own.
+    modes: Mapping[str, str] = field(default_factory=dict)
+    #: Whether an error means the harness took no prompt because it is still busy.
+    is_busy: Callable[[Exception], bool] | None = None
+    #: Whether an update says nothing about the agent's work (a hook's own run).
+    is_noise: Callable[[Mapping[str, object]], bool] | None = None
+    #: Why the harness refused to open a session, in plain words, or None.
+    refused: Callable[[Exception], str | None] | None = None
+    #: What each exit code of the agent means.
+    exit_codes: Mapping[int, str] = field(default_factory=dict)
+    #: What may keep MCP servers from starting, given the flags passed to the agent.
+    mcp_note: Callable[[tuple[str, ...]], str | None] | None = None
+    #: The harness's own doctor rows: (name, state, detail).
+    doctor_rows: Callable[[Mapping[str, str]], Iterable[tuple[str, str, str]]] | None = None
 
     @property
     def reads_name(self) -> bool:
@@ -181,9 +228,9 @@ def register(profile: Profile) -> None:
 
 def _load() -> None:
     """Register the profiles turns ships, once."""
-    from . import opencode
+    from . import muse, opencode
 
-    for profile in (opencode.PROFILE,):
+    for profile in (muse.PROFILE, opencode.PROFILE):
         _PROFILES.setdefault(profile.name, profile)
 
 
@@ -241,6 +288,9 @@ def test_profile(command: tuple[str, ...]) -> Profile:
 
 
 __all__ = [
+    "HookLaunch",
+    "HookPath",
+    "HookUnplaced",
     "Mcp",
     "McpReference",
     "ProcessConfig",

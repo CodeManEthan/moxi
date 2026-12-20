@@ -119,8 +119,8 @@ tool call or new usage, its sender is told that the agent gave no answer to it. 
 drops a text that starts with `/` and names no command this way. A resumed session's first
 prompt can be missed here, when its agent repeats an old usage reading the host never saw.
 
-turns ships one ACP profile so far, OpenCode's (`opencode acp`, tested on 1.19.5). The
-host puts the session's instructions and Moxi's MCP servers in `OPENCODE_CONFIG_CONTENT`,
+turns ships two ACP profiles, OpenCode's and Muse Code's. OpenCode runs as `opencode acp`
+(tested on 1.19.5). The host puts the session's instructions and Moxi's MCP servers in `OPENCODE_CONFIG_CONTENT`,
 over the object you export there: what Moxi doesn't set stays yours, and your instruction
 files follow the session's. A value that is not a JSON object refuses the launch and names
 the variable, without printing its value.
@@ -166,6 +166,24 @@ plugin is placed can take a minute or more; the launch says so after five second
 needs the network once. A launch that isn't ready within 180 seconds ends and says why.
 The plugin has been seen to stop a subagent's calls on Linux, macOS and Windows, and the
 refusal has been tried on all three.
+
+Muse Code runs as `muse acp` (tested on 1.5.1). For each launch the host writes a
+hook file of its own and names it with `-c managed_hooks_path`, beside your hooks and the
+project's; a `managed_hooks_path` or `managed_hooks_env_vars` you set in Muse is merged in.
+Those hooks judge every tool call before it runs, a subagent's and an MCP tool's included,
+in every mode. They are proved on Linux, macOS and Windows. Where they can't be placed and
+a guard covers Muse's calls, the launch is refused and names the guard. The host checks
+the hook file when a session opens and checks the ping before each prompt. A turn whose
+agent works though no hook was heard is ended; that cancellation is a last resort, not a
+guarantee that a call has not already run. Muse's own reviewer can approve a call, one
+outside its sandbox included, without asking Moxi; the hooks still see it. An approval
+left open before a session is reopened is not asked again over ACP and may still wait in
+Muse's own screen. Muse
+starts Moxi's MCP servers only in a trusted folder. A guard that names no Muse tool,
+question mode among them, doesn't cover Muse. One that names only ACP kinds of call (`acp`
+patterns) judges a call only when Muse asks about it, because Muse's hook gives no kind. The
+launch names each such guard that is on. Muse doesn't report its background
+shells and subagents, so a session reads idle once its turn ends.
 
 The MCP servers other modules add to a launch (comms' tools among them) go on every ACP
 call that carries `mcpServers`: the new session, a load or resume, and the new session a

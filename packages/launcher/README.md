@@ -292,11 +292,14 @@ refused. On Windows, where `muse` is the batch file
 `muse.cmd`, a terminal launch with a brief is refused (`batch-prompt`): launch it
 headless, or in the terminal without a brief. Muse has no folder flag: it works in the
 folder it starts in. `META_API_KEY` is taken out of every Muse launch's environment and
-of the doctor's help runs, so a run bills your Muse subscription. A passed-on
+of the doctor's help runs, so a run bills your Muse subscription. A person with only a
+Meta API key cannot use Muse over ACP through Moxi; Muse must also have an account sign-in.
+A passed-on
 `--contributor-mode off`, or a `-c`/`--config` key that starts with `contributor`, is
 refused: contributor mode stays as you set it in Muse, and `--contributor-mode on`
 passes on. Muse's approval and sandbox are posture rows (`approval_mode`,
-`permission_profile`, `disable_approval`, `disable_sandbox`, `sandbox_network`), so a
+`approval_judge`, `permission_profile`, `disable_approval`, `disable_sandbox`,
+`sandbox_network`), so a
 launch that sets one off its default needs `--off-posture`; `--yolo` and a `-c` key that
 starts with `permissions.`, `approval` or `sandbox` are refused when passed on, as the
 posture rows they stand in for. The `config` row (`--config KEY=VALUE`, repeatable; a
@@ -426,14 +429,17 @@ any harness. Resume, exit, steer and the wrap-up reach such a launch whatever th
 harness's own traits say; a resume passes the stored id to the host, and is refused
 only when the profile offers neither resume nor load. A model, flags passed on, a fork
 and a comms name are refused on this target for now, never dropped: the host takes no
-flag for them yet. A harness with an `acp` mode in its catalog (OpenCode and Copilot)
-has its other rows checked against it: one you chose that the mode doesn't take is
+flag for them yet. A harness with an `acp` mode in its catalog (OpenCode, Copilot and
+Muse) has its other rows checked against it: one you chose that the mode doesn't take is
 refused, and one that is only a default is left out and recorded on the launch.
 OpenCode's takes none of its rows but the directory; with `compaction.enabled` off, it
 also turns OpenCode's automatic compaction off. turns refuses an OpenCode ACP
 launch before anything starts when a call-step guard that is on covers one of OpenCode's own
 tools and turns' OpenCode plugin won't load in it; turns' README has the rule. The first
-launch after the plugin is placed can take a minute or more.
+launch after the plugin is placed can take a minute or more. Muse's takes `trust_cwd`,
+`disable_request_user_input` and `session_mode`, a posture row that says when Muse asks
+before a tool runs; left at its default, Muse
+asks on request, or keeps a stricter mode you set in Muse yourself.
 
 **How a slot launch starts.** Claude Code can open on a screen of its own before the
 session runs: the folder-trust screen, the development-channels screen, and in
@@ -2037,7 +2043,10 @@ there, and so does one with a window (a terminal or slot target): OpenCode's win
 doesn't show Moxi a half-typed prompt, so turns would hold every clear, compact and
 nudge. A clear never acts on an OpenCode read whose code is `changed` (the next request
 runs on a model picked in the window, whose cache is the session's own); it ends quietly
-`changed`.
+`changed`. An OpenCode launch that names its `model` gets one warning line, and goes on,
+when a row it sets can never act on that model: cache has no lifetime for it (a
+`[[lifetime]]` row in cache's config adds one), it is free, or its cache lasts 360 s or
+less, which leaves `keep_warm` and `compact` no window.
 
 **What a timer ask writes.** cache's timer asks about every session it times,
 launched or not, and the launcher decides from its launch log whether the session is one

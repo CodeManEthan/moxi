@@ -521,6 +521,58 @@ def test_a_plugin_install_that_misses_the_start_bound_has_a_plain_reason(hosted)
     assert str(caught.value) == "plugins need the network once"
 
 
+def test_a_start_with_no_deadline_that_is_not_answered_says_so_once(
+        turns_env, tmp_path, monkeypatch):
+    monkeypatch.setattr("moxi_turns.acp.host.STEP_WAIT_S", 0.5)
+    profile = replace(PROFILE, command=lambda _s, _e: (sys.executable, str(FAKE)),
+                      server_name="moxi-test-acp", process_config=lambda _given: ProcessConfig())
+    for variable, method in (("FAKE_ACP_INITIALIZE_DELAY", "initialize"),
+                             ("FAKE_ACP_SESSION_NEW_DELAY", "session/new")):
+        with pytest.raises(TimeoutError) as caught:
+            launch(profile, cwd=tmp_path, env={**os.environ, variable: "3"})
+        assert str(caught.value) == f"ACP {method} timed out after 0.5 s"
+
+
+def test_a_turn_the_plugin_judges_is_not_ended_for_a_hook_never_heard(hosted):
+    host, endpoint, _ = hosted(contact="right", deny=[found({"opencode": ("task",)})])
+    assert host.hook_server is not None
+    assert endpoint.wait(endpoint.deliver("hello", by="test").id, "ended",
+                         5).outcome == "answer"
+
+
+def test_every_session_that_reaches_the_plugins_address_is_judged(hosted):
+    host, _, _ = hosted(contact="right")
+    assert host.owns_session(host.session_id) and host.owns_session("child-1")
+    assert not host.owns_session("") and not host.owns_session(None)
+
+
+def test_the_plugins_input_is_judged_as_the_tool_gets_it(hosted):
+    host, _, _ = hosted(contact="right", deny=[
+        found({"opencode": ("write",)}, match={"filePath": "secret"})])
+    frame = {"tool_name": "write", "session_id": "child-1",
+             "tool_input": {"filePath": "/w/secret", "filepath": "/w/other"}}
+    assert host.pre_tool(frame) == {"deny": "no"}
+
+
+def test_a_request_that_gives_no_kind_is_not_read_as_the_calls_own(hosted):
+    host, _, _ = hosted()
+    host._update({"sessionUpdate": "tool_call", "toolCallId": "c-1",  # noqa: SLF001
+                  "title": "bash", "kind": "execute"}, session_id=host.session_id)
+    call = host._tool_call_of({"toolCall": {"toolCallId": "c-1"}})  # noqa: SLF001
+    assert host._tool_name(call) == ("bash", True) and "kind" not in call  # noqa: SLF001
+
+
+def test_a_stop_ends_an_agent_that_outlives_its_input_and_the_plugins_server(hosted):
+    from moxi import proc
+
+    host, endpoint, _ = hosted(contact="right", agent_env={"FAKE_ACP_OUTLIVE_EOF": "1"})
+    agent = proc.ProcId(host.agent_pid, host.agent_started)
+    endpoint.stop("the test ended")
+    assert endpoint.wait_closed(20)
+    assert not proc.alive(agent)
+    assert not host.hook_server._thread.is_alive()  # noqa: SLF001 -- it serves no more
+
+
 def test_the_plugin_asks_the_hosts_session_only_guard(hosted):
     guard = found({"opencode": ("task",)}, who="agents")
     host, _, _ = hosted(contact="right", deny=[guard])
@@ -604,6 +656,28 @@ def test_the_doctor_names_the_unguarded_tools(monkeypatch):
     record = {"harness": "opencode", "started": 1.0, "plugin_judged": {"read": "no input"}}
     judged = rows([(object(), {}, record)])["ACP opencode guards"]
     assert judged.state == "ok" and "by turns' plugin: read (no input)" in judged.detail
+
+
+def test_the_doctor_gives_each_harness_its_own_guard_row(turns_env, tmp_path, monkeypatch):
+    from moxi_turns.acp import muse
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "no-settings"))
+    monkeypatch.setattr(profiles, "_load", lambda: None)
+    monkeypatch.setattr(profiles, "_PROFILES", {
+        "muse": muse.PROFILE,
+        "opencode": replace(PROFILE, guard_check=lambda _launch: "the plugin is not placed",
+                            guard_gaps=None)})
+    monkeypatch.setattr(doctor, "_found_command", lambda _word: "/x/found")
+    from moxi import proc
+
+    monkeypatch.setattr(proc, "run", lambda _argv, **_k: SimpleNamespace(
+        returncode=0, stdout=b"1.0\n", stderr=b""))
+    rows = [r for r in doctor._acp_rows({}, [])  # noqa: SLF001
+            if r.name.endswith(" guards")]
+    assert [(r.name, r.state) for r in rows] == [
+        ("ACP muse guards", "ok"), ("ACP opencode guards", "fail")]
+    assert "turns' hooks judge every tool call" in rows[0].detail
+    assert rows[1].detail == "the plugin is not placed"
 
 
 @pytest.mark.parametrize(("loads", "state", "how"), [

@@ -206,6 +206,29 @@ def test_the_base_acp_row_versions_the_command_in_use(
     assert rows[0].state == "ok"
 
 
+def test_a_profile_can_version_the_platforms_resolved_launch_command(monkeypatch):
+    profile = profiles.Profile(
+        name="sample",
+        title="Sample",
+        command=lambda _settings, _env: ("/tools/sample-bin.exe", "acp"),
+        tested="9.9",
+        version_cmd=("sample", "--version"),
+        version_from_command=True,
+    )
+    only_profile(monkeypatch, profile)
+    monkeypatch.setattr(doctor, "_found_command", lambda word: word)
+    seen = []
+
+    def run(cmd, **_kwargs):
+        seen.append(cmd)
+        return types.SimpleNamespace(returncode=0, stdout=b"sample 9.9\n", stderr=b"")
+
+    monkeypatch.setattr(moxi_proc, "run", run)
+    rows = list(doctor._acp_rows({}, []))  # noqa: SLF001 -- doctor seam test
+    assert seen == [("/tools/sample-bin.exe", "--version")]
+    assert rows[0].state == "ok"
+
+
 @pytest.mark.parametrize(
     ("override", "expected"),
     [

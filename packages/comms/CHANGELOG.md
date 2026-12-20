@@ -5,6 +5,10 @@
 - With connector interface 9, the wake-up repair line reaches every Moxi tool answer,
   names the configured startup identity, and appears once. With an older connector,
   comms' four tools keep adding it themselves.
+- With a connector that offers interface 10, comms tells `startup` what it knows of the
+  session id the chat gave: that mail can wake the chat, that the id was refused before,
+  that the `claude` command can't be found or started, or that the id isn't tested yet. It
+  rings nothing to find out.
 - comms supports macOS for the daemon, the `moxi comms` commands and Claude Code
   sessions, and its package metadata names macOS. On a real Mac, two Claude Code sessions
   exchanged mail, a killed adapter was replaced, and mail still arrived after launchd

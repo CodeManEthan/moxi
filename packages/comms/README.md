@@ -773,6 +773,10 @@ mail from waking the chat, never the id.
 An id is tried by the first ring to it. Until that ring is accepted, an id that already
 worked is kept beside the new one: if the new one is refused as archived or not found, the
 kept one takes its place again and the same mail rings it at once, with no try counted.
+`startup` tells the chat what comms knows of the id it gave: its last ring was accepted, it
+was refused before, the `claude` command couldn't be found or started when last tried, or
+the id is saved and not tested yet. It rings nothing to find out, and says nothing of it
+while `ring_chat` is off or with a connector without interface 10.
 
 ### Rings
 
