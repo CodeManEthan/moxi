@@ -2490,7 +2490,8 @@ harness that lacks a row, refuses its value, cannot compose it at the target or 
 enforce its run limit is skipped. When another harness can take all the settings, the job
 is added with a warning naming each harness it will skip and why. When none can, the add
 is refused naming each harness and what it cannot take. The add's checks of the
-rotation's entries and of their wall-clock bounds read only the harnesses left.
+rotation's entries, of their wall-clock bounds and of a round step's tier models read
+only the harnesses left.
 `--preset` names one harness's preset, so it still takes a one-harness list.
 
     moxi launcher queue add --brief-file flake-hunt.md --harness claude,codex

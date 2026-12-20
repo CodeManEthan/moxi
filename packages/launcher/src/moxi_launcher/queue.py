@@ -32,8 +32,8 @@ every setting before it writes anything:
   facts for it, the job's folder its worktree or the round's folder (a typed `--cwd`
   refused, `round-cwd`), held alone with `--one-per folder` for a round's own step
   unless `--one-per` is given; its work and its notify name, the round's lead, unless
-  typed; and with no `--model`, its tier's model for every harness the job may run on,
-  else `no-tier-model` naming the tier and the first harness without one. An `--again`
+  typed; and with no `--model`, its tier's model for every harness that can take the
+  job's settings, else `no-tier-model` naming the tier and the first harness without one. An `--again`
   copy of a round step's job reads its step from rounds again, with the same checks; a
   command job takes none of the three flags;
 - the wall clock: `--wall-clock-s`, a whole number of seconds from 60 to 86400, how long
@@ -313,7 +313,7 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
                 settings[name] = check_row(can_run_on, name, settings[name],
                                            settings["target"])
         if found_step is not None:
-            _tier_ok(found_step, may_run_on, own_model=settings.get("model"))
+            _tier_ok(found_step, can_run_on, own_model=settings.get("model"))
             settings[round_step.ROUND_STEP] = found_step.mark()
             settings[round_step.ROUND_TIER] = round_step.tier_of(found_step)
         if step_key is not None:
@@ -680,13 +680,13 @@ def _entries_ok(work: str, harnesses: Sequence[str] | None,
              "entries": [{"name": item.name, "harness": item.harness} for item in mine]}]
 
 
-def _tier_ok(found: round_step.Step, may_run_on: Sequence[str], *,
+def _tier_ok(found: round_step.Step, can_run_on: Sequence[str], *,
              own_model: object) -> None:
-    """Refuse a round step whose tier has no model for a harness the job may run on,
-    naming the first; a job with its own `--model` takes that."""
+    """Refuse a round step whose tier has no model for a harness that can take the job's
+    settings, naming the first; a job with its own `--model` takes that."""
     if own_model is not None:
         return
-    for harness in may_run_on:
+    for harness in can_run_on:
         if found.model_for(harness) is None:
             raise round_step.no_tier_model(found, harness)
 
