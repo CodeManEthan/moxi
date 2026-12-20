@@ -385,3 +385,28 @@ def test_a_closed_permission_records_the_chosen_options_kind(turns_env, tmp_path
     finally:
         endpoint.stop("the test ended")
         assert endpoint.wait_closed(10)
+
+
+def test_a_guard_with_only_acp_kinds_is_matched_by_kind():
+    def entry(calls):
+        on = On(Found("t.g", Guard(name="g", calls=calls, deny="no"), "module"), ("list",))
+        return entry_for(on, "opencode", 1000, reads_name=True, acp_match=True)
+
+    by_kind = entry({"acp": ("execute",)})
+    assert by_kind.covers("bash", None, {}, kind="execute")
+    assert not by_kind.covers("execute", None, {}, kind="edit")
+    own = entry({"acp": ("execute",), "opencode": ("write",)})
+    assert not own.covers("bash", None, {}, kind="execute")
+
+
+def test_a_permission_option_is_read_by_its_acp_option_id(turns_env, tmp_path):
+    _host, endpoint = launch_test_host(cwd=tmp_path)
+    try:
+        endpoint.deliver("ask-permission", by="test")
+        options = wait_open(endpoint)["options"]
+        assert [(o["option"], o["kind"]) for o in options] == [
+            ("once", "allow_once"), ("always", "allow_always"), ("no", "reject_once")]
+        assert not any("optionId" in o for o in options)
+    finally:
+        endpoint.stop("the test ended")
+        assert endpoint.wait_closed(10)

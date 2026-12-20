@@ -1016,9 +1016,10 @@ def test_a_with_parent_child_that_reports_to_no_one_takes_each_later_brief_as_a_
         run(turns, later_job(invocation=invocation, hold="none", report={"to": "none"}),
             launch=lambda j, b: pytest.fail("launched beside it"),
             ending=lambda row: pytest.fail("ended it"))
-    assert turns.calls == [("deliver", LOOK, None, "launcher"),
+    headed = f"Brief from launcher, launched by launcher\n\n{LOOK}"
+    assert turns.calls == [("deliver", headed, None, "launcher"),
                            ("launched", "inv-8", "c1", CHILD_SID),
-                           ("deliver", LOOK, None, "launcher"),
+                           ("deliver", headed, None, "launcher"),
                            ("launched", "inv-9", "c1", CHILD_SID)]
 
 
@@ -2150,8 +2151,9 @@ class AskSession:
     def launched(self, invocation, launch, *, session_id=None):
         return {"taken": True, **self.turns.registry.state(invocation)}
 
-    def steer(self, text, *, by):
+    def steer(self, text, *, by, **options):
         self.turns.steered.append((text, by))
+        self.turns.steer_options.append(options)
         return SimpleNamespace(wait_started=lambda _wait_s: SimpleNamespace(KIND="started"))
 
     def close(self):
@@ -2168,6 +2170,7 @@ class AskTurns:
         self.registry = registry
         self.registered: list = []
         self.steered: list = []
+        self.steer_options: list = []
 
     def find(self, **_where):
         return AskSession(self)
@@ -2276,6 +2279,29 @@ def test_the_feeder_steers_a_queued_prompt_into_an_open_fork_and_supersedes_noth
     assert ask_turns.registry.state("inv-1")["state"] == "open"
     [(steered, by)] = ask_turns.steered
     assert by == feed.BY[feed.PROMPT] and "the next prompt" in steered
+
+
+@pytest.mark.parametrize(("said", "restarts"), [
+    ({"own": True}, True),
+    ({"own": False, "delivery_by": "comms", "delivery_senders": ("someone@acme",)}, False),
+])
+def test_only_a_prompt_the_person_typed_restarts_the_limit_under_own_and_deliveries(
+        conn, started, ask_env, ask_turns, monkeypatch, said, restarts):
+    load = feed.modules.load
+    monkeypatch.setattr(feed.modules, "load", lambda name, *, interface=None:
+                        SimpleNamespace(ok=True)
+                        if (name, interface) == ("turns", feed.RESTART_LIMIT_INTERFACE)
+                        else load(name, interface=interface))
+    parent(conn, kids=[child("sub", refire="feed", trigger_prompts="own-and-deliveries")])
+    [fired] = listen_children.prompt(prompt())
+    assert ask_turns.registry.register(fired.invocation, "sub", launch_s=30)
+    child_launch(conn, "c1", invocation=fired.invocation)
+    assert listen_children.prompt(prompt(text="look at this too", **said)) is None
+    feed.run(PARENT_SID, "sub", turns=ask_turns, env=ask_env.env, sleep=lambda _s: None)
+    [(steered, by)] = ask_turns.steered
+    assert by == feed.BY[feed.PROMPT] and "look at this too" in steered
+    assert ask_turns.steer_options == [{"restart_limit": True} if restarts else {}]
+    assert steered.endswith(feed.NEW_QUESTION) is restarts
 
 
 def test_an_ask_handed_back_with_no_current_is_steered_into_the_owed_fork(

@@ -431,8 +431,9 @@ def simple_header(source: Source, handle: BinaryIO, end: int) -> Header:
 
 def muse_header(source: Source, handle: BinaryIO, end: int) -> Header:
     """A Muse session's header from its head: the opened line's session id and
-    workspace kind, the route facts' cwd, the metadata line's version and model
-    facts, the first envelope's time, and an automatic name as the title."""
+    workspace kind, the route facts' cwd or, where they give none, the metadata line's
+    workspace root, the metadata line's version and model facts, the first envelope's
+    time, and an automatic name as the title."""
     found: dict[str, Any] = {}
     extra: dict[str, Any] = {}
     for entry in _head_entries(handle, end):
@@ -469,6 +470,9 @@ def muse_header(source: Source, handle: BinaryIO, end: int) -> Header:
             if payload.get("source") == "automatic" \
                     and isinstance(payload.get("new_name"), str):
                 found["title"] = payload["new_name"]
+    workspace_root = extra.get("workspace_root")
+    if "cwd" not in found and isinstance(workspace_root, str) and workspace_root:
+        found["cwd"] = workspace_root
     return Header(harness=MUSE,
                   session_id=found.get("session_id", source.session_id),
                   agent_id=source.agent_id, cwd=found.get("cwd", UNKNOWN),

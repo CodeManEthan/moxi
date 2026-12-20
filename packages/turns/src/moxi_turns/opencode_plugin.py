@@ -71,6 +71,9 @@ PLUGIN_ID = "moxi.turns.guards"
 #: The variable naming turns' OpenCode host's hook server (its `moxi.ipc` name), which the
 #: host sets in its server's environment and the plugin reads.
 HOST_ENV = "MOXI_TURNS_OPENCODE_HOST"
+#: A JSON object naming a per-launch path and random value the plugin writes from its
+#: load function, before OpenCode answers ACP initialize.
+CONTACT_ENV = "MOXI_TURNS_OPENCODE_PLUGIN_CONTACT"
 #: The doctor row's name.
 ROW = "OpenCode plugin"
 _FIX = "moxi install turns"
@@ -246,21 +249,21 @@ def _opencode_activation(binary: str, target: Path,
 
     major = opencode.major_version(opencode.version_text(binary))
     if major != 1:
-        argv = [binary, "models", "--standalone", "--print-logs", "--log-level", "info"]
-        try:
-            done = subprocess.run(argv, capture_output=True, text=True, check=False,
-                                  timeout=30, env=env, cwd=target.parent,
-                                  stdin=subprocess.DEVNULL)
-        except (OSError, subprocess.SubprocessError) as exc:
-            return None, f"OpenCode's dry run couldn't run ({exc})"
-        lines = (done.stderr + "\n" + done.stdout).splitlines()
+        code, output = opencode.run_opencode(
+            binary, ["models", "--standalone", "--print-logs", "--log-level", "info"],
+            env=env, cwd=str(target.parent), timeout_s=30, include_stderr=True)
+        if code == opencode.COULD_NOT_RUN:
+            return None, "OpenCode's dry run couldn't run"
+        if code == opencode.TIMED_OUT:
+            return None, "OpenCode's dry run did not answer within 30 s"
+        lines = output.splitlines()
         failed = next((line for line in lines if "failed to load plugin" in line), None)
         if failed is not None:
             return False, _opencode_failure(failed)
         if any("Transport:" in re.sub(r"\x1b\[[0-9;]*m", "", line) for line in lines):
-            return False, _opencode_run_failure(lines, done.returncode)
-        if done.returncode != 0:
-            return False, _opencode_run_failure(lines, done.returncode)
+            return False, _opencode_run_failure(lines, code)
+        if code != 0:
+            return False, _opencode_run_failure(lines, code)
         if not any('message="shutdown started"' in line for line in lines):
             return False, "OpenCode's dry run ended without its shutdown report"
         expected = _normalised_opencode_path(target)
@@ -270,15 +273,15 @@ def _opencode_activation(binary: str, target: Path,
             return False, "OpenCode's dry run did not report this plugin loading"
         return True, ""
 
-    try:
-        done = subprocess.run([binary, "debug", "config"], capture_output=True, text=True,
-                              check=False, timeout=10, env=env, cwd=target.parent,
-                              stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.SubprocessError) as exc:
-        return None, f"OpenCode's config report couldn't run ({exc})"
+    code, output = opencode.run_opencode(binary, ["debug", "config"], env=env,
+                                         cwd=str(target.parent), timeout_s=10)
+    if code == opencode.COULD_NOT_RUN:
+        return None, "OpenCode's config report couldn't run"
+    elif code == opencode.TIMED_OUT:
+        return None, "OpenCode's config report did not answer within 10 s"
     else:
         try:
-            config = json.loads(done.stdout) if done.returncode == 0 else None
+            config = json.loads(output) if code == 0 else None
         except ValueError:
             config = None
         origins = config.get("plugin_origins") if isinstance(config, dict) else None
@@ -288,7 +291,7 @@ def _opencode_activation(binary: str, target: Path,
             if target.as_uri() in specs:
                 return True, ""
             return False, "its debug config does not report this plugin active"
-        return None, (f"OpenCode's config report exited {done.returncode} without "
+        return None, (f"OpenCode's config report exited {code} without "
                       "plugin origins")
 
 
@@ -475,6 +478,6 @@ def row(env: Mapping[str, str] | None = None):
                "started with --pure")
 
 
-__all__ = ["HOST_ENV", "NOT_INSTALLED", "PING_SCRIPT", "PLUGIN_FILE", "PLUGIN_ID", "PLUGIN_SUBDIR", "ROW",
+__all__ = ["CONTACT_ENV", "HOST_ENV", "NOT_INSTALLED", "PING_SCRIPT", "PLUGIN_FILE", "PLUGIN_ID", "PLUGIN_SUBDIR", "ROW",
            "SETTINGS_FILE", "SKIPPED", "installed", "is_placed", "place", "ping_argv", "plugin_dir",
            "opencode_points", "plugin_source", "points", "remove", "row", "write_settings"]

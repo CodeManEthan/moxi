@@ -95,10 +95,14 @@ package name stops it there, before any step runs. Then, in order:
    outside every member, and every root path but those `READ_BY` and `PICKS_NOTHING`
    name, the lock, root `pyproject.toml` and `tools/web/client.d.ts` among them, picks
    every package. A page's generated `build-stamp.txt` picks its package. Then every
-   package that depends on a picked one, by its declared dependencies, optional
-   dependencies or dependency groups, is picked too, and so on until nothing is added: a
-   plain path filter would skip a dependent's tests and its contract check. An edge to
-   `moxi-dev` is left out of that, since every package lists it in its dev group.
+   package that depends on a picked one, by its declared dependencies or optional
+   dependencies, is picked too, and so on until nothing is added: a plain path filter
+   would skip a dependent's tests and its contract check. Last, each package whose
+   dependency groups name a package picked so far is picked, once: the change reaches
+   its tests but not what it ships, so nothing that depends on it is picked for it. A
+   break that only such a package's dependents would show is left to a run of every
+   package. An edge to `moxi-dev` is left out of both, since every package lists it in
+   its dev group.
    `--with-dependents` goes with `--base`, `--finding`, `--pick`, `--leave-out` and the
    merge queue's package jobs; with `--full`, `--static` or `--only` it is a usage
    error. `--full` picks every package.
@@ -435,7 +439,10 @@ class Package:
     dir: str                 # its directory under packages/
     dist: str                # its distribution name, normalized
     path: Path
-    requires: frozenset[str] = frozenset()   # the workspace packages it depends on
+    # the workspace packages its dependencies and optional dependencies name
+    requires: frozenset[str] = frozenset()
+    # those only its dependency groups name: what its own tests and tools use
+    dev_requires: frozenset[str] = frozenset()
     browser: bool = False    # it has browser tests or declares browser test tooling
     # its declarations name browser test tooling, whose fixtures start a Chromium in
     # every worker of its session
@@ -468,19 +475,28 @@ def requirement_extras(requirement: str) -> frozenset[str]:
                      if name.strip())
 
 
-def _requirement_strings(data: dict) -> list[str]:
+def _run_strings(data: dict) -> list[str]:
+    """The requirement strings of a package's dependencies and optional dependencies."""
     project = data.get("project", {})
     strings = list(project.get("dependencies", []))
     for extra in project.get("optional-dependencies", {}).values():
         strings += extra
-    for group in data.get("dependency-groups", {}).values():
-        # An {include-group = ...} entry names a group of the same file, read here anyway.
-        strings += [entry for entry in group if isinstance(entry, str)]
     return strings
 
 
-def _requirements(data: dict) -> set[str]:
-    return {name for name in map(requirement_name, _requirement_strings(data)) if name}
+def _group_strings(data: dict) -> list[str]:
+    """The requirement strings of a package's dependency groups."""
+    # An {include-group = ...} entry names a group of the same file, read here anyway.
+    return [entry for group in data.get("dependency-groups", {}).values()
+            for entry in group if isinstance(entry, str)]
+
+
+def _requirement_strings(data: dict) -> list[str]:
+    return _run_strings(data) + _group_strings(data)
+
+
+def _required(strings: Sequence[str]) -> set[str]:
+    return {name for name in map(requirement_name, strings) if name}
 
 
 def declares_browser(data: dict) -> bool:
@@ -526,13 +542,15 @@ def load_workspace(root: Path) -> list[Package]:
             raise CheckError(f"workspace member {member}: its pyproject.toml names no "
                              f"project") from exc
         declared = declares_browser(package_data)
-        loaded.append((path, normalize(name), _requirements(package_data),
+        loaded.append((path, normalize(name), _required(_run_strings(package_data)),
+                       _required(_group_strings(package_data)),
                        declared or has_browser_marker(path), declared))
-    dists = {dist for _, dist, _, _, _ in loaded}
+    dists = {dist for _, dist, _, _, _, _ in loaded}
     return [Package(dir=path.name, dist=dist, path=path,
-                    requires=frozenset((requires & dists) - {dist}), browser=browser,
-                    declares_browser=declared)
-            for path, dist, requires, browser, declared in loaded]
+                    requires=frozenset((run & dists) - {dist}),
+                    dev_requires=frozenset((dev & dists) - run - {dist}),
+                    browser=browser, declares_browser=declared)
+            for path, dist, run, dev, browser, declared in loaded]
 
 
 # The check's own distribution. Every package lists it in its dev group, so picking
@@ -659,9 +677,11 @@ def touch(packages: Sequence[Package], path: str) -> Touch:
 def pick(packages: Sequence[Package], paths: Sequence[str], *,
          with_dependents: bool) -> list[Package]:
     """The packages the changed paths pick: the touched ones (`touch`), or with
-    `with_dependents` the wider pick and every package that depends on one.
+    `with_dependents` the wider pick and the packages that depend on one.
 
-    A dependent is found through every edge a package declares but one to `CHECK_DIST`."""
+    The wider pick follows `Package.requires` from package to package until nothing is
+    added, then adds each package whose `Package.dev_requires` names one so reached, and
+    follows nothing on from those. An edge to `CHECK_DIST` counts in neither."""
     picked_dirs: set[str] = set()
     for path in paths:
         reading = touch(packages, path)
@@ -670,13 +690,17 @@ def pick(packages: Sequence[Package], paths: Sequence[str], *,
             return list(packages)
         picked_dirs |= reach
     picked = {package.dist for package in packages if package.dir in picked_dirs}
-    grew = with_dependents
-    while grew:
-        grew = False
-        for package in packages:
-            if package.dist not in picked and (package.requires - {CHECK_DIST}) & picked:
-                picked.add(package.dist)
-                grew = True
+    if with_dependents:
+        grew = True
+        while grew:
+            grew = False
+            for package in packages:
+                if (package.dist not in picked
+                        and (package.requires - {CHECK_DIST}) & picked):
+                    picked.add(package.dist)
+                    grew = True
+        picked |= {package.dist for package in packages
+                   if (package.dev_requires - {CHECK_DIST}) & picked}
     return [package for package in packages if package.dist in picked]
 
 
@@ -1839,9 +1863,10 @@ def _parser() -> argparse.ArgumentParser:
                         help="count the changes since HEAD left REV, and compare the "
                              "durations with REV's records (default: main)")
     parser.add_argument("--with-dependents", action="store_true",
-                        help="check every package that depends on a touched one as well, "
-                             "and every package when the lock or another root file "
-                             "changes, as CI does")
+                        help="check every package that depends on a touched one as well "
+                             "(through a dependency group, only the package that "
+                             "declares it), and every package when the lock or another "
+                             "root file changes, as CI does")
     parser.add_argument("--finding", metavar="L<n>", action="append", default=[],
                         help="run only the tests marked with this finding; may be given "
                              "more than once")

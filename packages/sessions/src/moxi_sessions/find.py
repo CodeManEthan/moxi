@@ -1592,6 +1592,19 @@ _CODEX_THREAD_RE = re.compile(
 )
 
 
+#: The folders Muse keeps its sessions under, below the root: a year, a month and a day.
+_MUSE_DATE_RES = (re.compile(r"[0-9]{4}"), re.compile(r"[0-9]{2}"), re.compile(r"[0-9]{2}"))
+
+
+def _muse_session(parts: tuple[str, ...]) -> str | None:
+    """The session folder's name in `YYYY/MM/DD/<session>/...`, None above it."""
+    depth = len(_MUSE_DATE_RES)
+    if len(parts) <= depth or not all(
+            date_re.fullmatch(part) for date_re, part in zip(_MUSE_DATE_RES, parts)):
+        return None
+    return parts[depth] if claude.SAFE_ID_RE.match(parts[depth]) else None
+
+
 def _plain_claude_session(parts: tuple[str, ...]) -> str | None:
     if len(parts) < 2:
         return None
@@ -1630,6 +1643,8 @@ def session_of(harness: str, root: str | os.PathLike,
         return match.group(1).lower() if match else None
     if harness == PI:
         return pi.session_id_of(parts[-1]) if len(parts) <= 2 else None
+    if harness == MUSE:
+        return _muse_session(parts)
     held_in = root_kind(harness, root_path)
     if held_in == CUT:
         cut_root = next((hr for hr in harness_roots(harness)

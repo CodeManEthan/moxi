@@ -293,7 +293,9 @@ def prompt(event):
             from . import feed
 
             if child.get("refire") == "feed":
-                queued = not feed.submit(job, feed.PROMPT, env=listeners.event_env(event))
+                queued = not feed.submit(job, feed.PROMPT,
+                                         own=getattr(event, "own", None) is True,
+                                         env=listeners.event_env(event))
             else:
                 _claim_feed(job, event)
         if queued:
