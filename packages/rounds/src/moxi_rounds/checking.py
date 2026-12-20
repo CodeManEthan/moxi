@@ -2049,10 +2049,11 @@ def _lane_request(found: _Look, lane: str, *, settings, wait: bool, poll: bool,
     return request, here, machine
 
 
-def run_held(taken: check_line.Taken, argv: Sequence[str], *, cwd: Path, output: Path,
-             timeout_s: float | None, fix: str = "", cap=None,
+def run_held(taken: check_line.Taken, argv: Sequence[str], *, cwd: Path,
+             output: Path | None, timeout_s: float | None, fix: str = "", cap=None,
              env: Mapping[str, str] | None = None) -> tuple[int | None, float]:
-    """Run `argv` in `cwd` under the place `taken` already held, its output to `output`:
+    """Run `argv` in `cwd` under the place `taken` already held, its output to `output`
+    (this process's own when None, and then the holder record names none):
     its exit code (None when ended at `timeout_s`) and duration, which counts the run
     only. The place's holder record names the output file, working directory and the
     command's first process once it starts, and holds its memory as sampled
@@ -2063,16 +2064,28 @@ def run_held(taken: check_line.Taken, argv: Sequence[str], *, cwd: Path, output:
     then SIGKILL `GRACE_S` later (read at the call). `cap`, when given, is the memory-cap
     plan made before the place was taken. Raises `RoundsError` with `fix` when the
     command can't be started."""
-    check_line.update_holder(taken.path, output=str(output), cwd=str(cwd))
+    check_line.update_holder(taken.path, cwd=str(cwd),
+                             **({} if output is None else {"output": str(output)}))
+    with check_line.sampling(taken.path, peak_runs=taken.limits.peak_runs):
+        return _run_to_end(argv, cwd=cwd, output=output, timeout_s=timeout_s, fix=fix,
+                           cap=cap, env=env, tag=taken.tag,
+                           on_start=functools.partial(check_line.name_first, taken.path))
+
+
+def _run_to_end(argv: Sequence[str], *, cwd: Path, output: Path | None,
+                timeout_s: float | None, fix: str, cap=None,
+                env: Mapping[str, str] | None = None, tag: str | None = None,
+                on_start: Callable[[proc.ProcId], None] | None = None
+                ) -> tuple[int | None, float]:
+    """The run itself, as `run_held` describes it, with no place of its own: without a
+    `tag`, only what stayed in the command's process group is ended with it."""
     started = time.monotonic()
     try:
-        with check_line.sampling(taken.path, peak_runs=taken.limits.peak_runs):
-            done = proc.run(list(argv), timeout_s=timeout_s,
-                            env=gitreads.git_env() if env is None else dict(env),
-                            cwd=cwd, output=output, first_signal="SIGINT",
-                            grace_s=GRACE_S, tag=taken.tag,
-                            on_start=functools.partial(check_line.name_first, taken.path),
-                            end_leftovers=True, cap=cap)
+        done = proc.run(list(argv), timeout_s=timeout_s,
+                        env=gitreads.git_env() if env is None else dict(env),
+                        cwd=cwd, output=output, capture=False, first_signal="SIGINT",
+                        grace_s=GRACE_S, tag=tag, on_start=on_start,
+                        end_leftovers=True, cap=cap)
         code: int | None = done.returncode
     except subprocess.TimeoutExpired:
         code = None
@@ -2080,6 +2093,99 @@ def run_held(taken: check_line.Taken, argv: Sequence[str], *, cwd: Path, output:
         raise RoundsError(f"the command {shlex.join(argv)} could not be started in "
                           f"{cwd}: {exc}", fix) from None
     return code, round(time.monotonic() - started, 3)
+
+
+class _Signalled(BaseException):
+    """A signal asked this process to end: its number `signum`."""
+
+    def __init__(self, signum: int):
+        super().__init__(signum)
+        self.signum = signum
+
+
+@contextmanager
+def _signals_raised() -> Iterator[None]:
+    """While the block runs, the first SIGTERM, SIGINT or SIGHUP raises `_Signalled` in it
+    and a later one does nothing, so what the block ends and removes on its way out is
+    not cut short. A signal this process ignores (`nohup`'s SIGHUP) stays ignored, and a
+    thread other than the main one, which can set no handler, changes nothing."""
+    import signal
+    import threading
+
+    raised = False
+
+    def on_signal(signum: int, _frame) -> None:
+        nonlocal raised
+        if not raised:
+            raised = True
+            raise _Signalled(signum)
+
+    before = {}
+    try:
+        if threading.current_thread() is threading.main_thread():
+            for name in ("SIGTERM", "SIGINT", "SIGHUP"):
+                signum = getattr(signal, name, None)
+                if signum is not None and signal.getsignal(signum) is not signal.SIG_IGN:
+                    before[signum] = signal.signal(signum, on_signal)
+        yield
+    finally:
+        for signum, handler in before.items():
+            signal.signal(signum, signal.SIG_DFL if handler is None else handler)
+
+
+def hold(repo: str, name: str, argv: Sequence[str], *, workers: int = 1,
+         wait_s: float | None = None, settings=None,
+         say: Callable[[str], None] | None = None) -> int:
+    """Run `argv` in the current folder in one place of the machine's check line
+    (`moxi rounds line --hold`), its input closed and its output this process's own, and
+    give the exit code to end with: the command's, 128 plus the signal's number where a
+    signal ended it, or 128 plus the number of the SIGTERM, SIGINT or SIGHUP that ended
+    this process's wait or run. It names no round and is recorded in none.
+
+    The ticket and the holder record carry step `hold`, the `repo` and the `name`, under
+    which its peaks are kept (`check_line.peaks_key`), `workers`, and the memory a run
+    beside others must declare (`declared_mib`). The run is bounded by the repo's check's
+    `timeout_s` (else `DEFAULT_TIMEOUT_S`), and everything it started is ended with it
+    (`run_held`). A caller that is in a place of the line already
+    (`check_line.inside`) runs the command at once, under the same bound and signals,
+    with no ticket and no record: the place it is in counts it.
+
+    Raises `Refused` when no place was given within `wait_s` seconds, or none in a line
+    that stands still (`check_line.STALL_S`), having run nothing; and `RoundsError` when
+    the command ran past its bound or could not be started."""
+    settings = own.load() if settings is None else settings
+    table = own.build_setting(settings, repo, "check")
+    table = table if isinstance(table, Mapping) else {}
+    timeout_s = _limit(None, table.get("timeout_s"))
+    path = lock_file()
+    run = {"cwd": Path.cwd(), "output": None, "timeout_s": timeout_s,
+           "fix": "give a command that can be run here after --"}
+    tag = check_line.new_tag()
+    with _signals_raised():
+        try:
+            if check_line.inside(path):
+                code, _duration_s = _run_to_end(argv, **run)
+            else:
+                fields = {**check_line.me(), "step": check_line.HOLD_STEP, "repo": repo,
+                          "name": name}
+                with check_line.slot(path, fields, memory_mib=declared_mib(settings, table),
+                                     workers=workers, root=run["cwd"], limit_s=wait_s,
+                                     limits=LockLimits(settings), say=say, tag=tag) as taken:
+                    code, _duration_s = run_held(taken, argv, **run)
+        except check_line.NotFree as exc:
+            raise Refused([Unmet(exc.words, "run it again once those are done, or leave "
+                                            "--wait-s out to wait in line")]) from None
+        except _Signalled as exc:
+            # One that came as the ticket was written found no wait yet to remove it.
+            for one in check_line.tickets(path):
+                if one.fields.get("run_tag") == tag:
+                    check_line.leave(path, one.path)
+            return 128 + exc.signum
+    if code is None:
+        raise RoundsError(f"{shlex.join(argv)} ran past its limit of {timeout_s:g} s and "
+                          "was ended", f"raise timeout_s in {repo}'s check table, or run "
+                                       "less in one command")
+    return code if code >= 0 else 128 - code
 
 
 # -- by CI -------------------------------------------------------------------------------
@@ -3030,5 +3136,5 @@ __all__ = ["CHECK", "RAN", "PLACEHOLDERS", "WITH_WORK", "OUTPUT", "DEFAULT_TIMEO
            "step_entry", "report_steps", "verdict_steps", "first_commit_at",
            "committed_stamp",
            "check_from_at",
-           "commission_of", "run_held",
+           "commission_of", "run_held", "hold",
            "Tip", "read_tip", "seen_of", "Ran", "CiChecked", "PUSH_TIMEOUT_S", "check"]

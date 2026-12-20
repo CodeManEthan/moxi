@@ -1602,15 +1602,14 @@ class Held:
         """Who holds it, in words."""
         if self.record is None:
             return f"check lock {self.k}'s holder"
-        return _run_name(self.record)
+        if self.record.get("step") == HOLD_STEP:
+            return _hold_name(self.record)
+        return f"{self.record.get('round')} {self.record.get('stage')}"
 
 
-def _run_name(record: Mapping) -> str:
-    """The run a record names, in words: its round and stage, or `hold NAME` for a held
-    command, which has neither."""
-    if record.get("step") == HOLD_STEP:
-        return f"hold {record.get('name')}"
-    return f"{record.get('round')} {record.get('stage')}"
+def _hold_name(record: Mapping) -> str:
+    """A held command in words, `hold NAME`: its record has no round and no stage."""
+    return f"hold {record.get('name')}"
 
 
 @dataclass(frozen=True)
@@ -2563,7 +2562,11 @@ def held_by(found: Mapping | None, pid: int | None) -> str:
     """Who holds the check lock, in words: from its holder record `found`, else the
     `pid` its file holds, else "no one"."""
     if found is not None:
-        return f"pid {found.get('pid')} ({_run_name(found)}, for {age(found.get('since'))})"
+        if found.get("step") == HOLD_STEP:
+            return (f"pid {found.get('pid')} ({_hold_name(found)}, for "
+                    f"{age(found.get('since'))})")
+        return (f"pid {found.get('pid')} ({found.get('round')} {found.get('stage')}, for "
+                f"{age(found.get('since'))})")
     return f"pid {pid}" if pid else "no one"
 
 

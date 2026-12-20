@@ -13,7 +13,9 @@
                       [--as NAME]
     moxi rounds claim [ROUND STAGE] [--role ROLE] [--as NAME]
     moxi rounds check [ROUND STAGE] [--step NAME | --full] [--timeout-s N] [--no-wait]
-                      [--urgent | --lane NAME] [--as NAME]
+                      [--urgent | --lane NAME] [--first] [--as NAME]
+    moxi rounds check [ROUND STAGE] --if-due [--early] [--first] [--timeout-s N]
+                      [--no-wait] [--as NAME]
     moxi rounds precheck [ROUND STAGE] [--part ID | --wait] [--as NAME]
     moxi rounds render [ROUND STAGE] [--max-pages N] [--at base] [--no-wait] [--as NAME]
     moxi rounds finish [ROUND STAGE] [--again ID | --urgent | --leave] [--as NAME]
@@ -60,6 +62,7 @@
     moxi rounds next [ROUND] [--json]
     moxi rounds queue [--repo KEY] [--resume | --drop-undelivered] [--as NAME]
     moxi rounds line --first ROUND STAGE [--as NAME]
+    moxi rounds line --hold REPO --name NAME [--workers N] [--wait-s S] -- COMMAND...
     moxi rounds land --repo KEY
     moxi rounds throughput [--repo KEY] [--days N] [--round ROUND | --since WHEN] [--json]
     moxi rounds serve [--probe]
@@ -243,14 +246,23 @@ duration; when the tip moved or the worktree changed while it ran, nothing is
 recorded. Run with no round in a build's worktree, it checks that build. A check
 counts for a gate only at the tip being finished, with the command the repo declares
 then.
+`check --if-due` runs nothing when the check already ran at the tip; else it runs every
+part the build's pre-check still owes, then the check. Where the project waits for a
+verdict it runs only the parts allowed before one until the build's verification counts,
+and `--early` runs those alone, never the check. `--first` puts the run's tickets ahead
+of every check waiting in the line.
 `precheck` runs one part of a build's pre-check at its tip through the command the
 repo's check table names in `precheck_run`, and records the part's result in the round's
 log: in the build's worktree, clean on the build's branch, with no `GIT_` variable, a new
 run id in `MOXI_ROUNDS_PRECHECK_RUN`, the parts recorded at the tip under its merge-base
 and the settings fingerprint read now on stdin, and its output in `precheck-<n>.log` in
-the scratch folder. It takes no place of the machine's check lock. A result is recorded
+the scratch folder. It holds one place of the machine's check lock for its run. A result is recorded
 only when it carries the run id rounds made for it; a part that runs on detached is
 recorded as started, and `--wait` records its result once it ends.
+`line --first` raises a waiting check in the machine's check line above its peers.
+`line --hold REPO --name NAME -- COMMAND...` waits for one place of that line, runs the
+command in it and exits with its exit code: for work as heavy as a check that rounds does
+not start itself.
 `render` runs the project's `render.command` for a build at its tip, in its worktree,
 under the machine's check lock, and records the run as `render.ran`: the screenshots of
 the pages the build changes go to rounds' `shots` store with an `index.json`, which it
@@ -3171,22 +3183,73 @@ def _queue(args, out) -> int:
 def _declare_line(verbs) -> None:
     from . import write
 
-    said = ("Raise a waiting check ticket above its peers in the machine's check line. "
-            "A running check is not changed.")
+    said = ("Raise a waiting check ticket above its peers in the machine's check line "
+            "(--first; a running check is not changed), or run a command of your own in "
+            "one place of the line (--hold).")
     parser = verbs.add_parser("line", help=said, description=said)
-    parser.add_argument("--first", action="store_true",
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument("--first", action="store_true",
                         help="raise the ticket's priority above the other waiting checks")
-    parser.add_argument(write.ROUND, metavar="ROUND", help="the round naming the ticket")
-    parser.add_argument("stage", metavar="STAGE", help="the stage naming the ticket")
+    action.add_argument("--hold", metavar="REPO",
+                        help="wait in line for one place, run the COMMAND after -- in it, in "
+                             "this folder, and exit with its exit code. It is bounded by the "
+                             "check's timeout_s of REPO, a project's key, and starts by "
+                             "memory, whatever the load. Inside a place of the line it runs "
+                             "at once")
+    parser.add_argument(write.ROUND, metavar="ROUND", nargs="?",
+                        help="with --first: the round naming the ticket")
+    parser.add_argument("stage", metavar="STAGE", nargs="?",
+                        help="with --first: the stage naming the ticket")
+    parser.add_argument("--name",
+                        help="with --hold: what the command is called in the line; the "
+                             "memory it reached is kept under this name")
+    parser.add_argument("--workers", metavar="N", type=int,
+                        help="with --hold: how many test workers the command uses (1 when "
+                             "left out)")
+    parser.add_argument("--wait-s", metavar="S", type=float, dest="wait_s",
+                        help="with --hold: give up after S seconds in line, with nothing "
+                             "run and exit code 3")
     _writes(parser)
+
+
+def _hold(args) -> int:
+    """`line --hold`: run the command after `--` in one place of the check line."""
+    from . import checking, write
+
+    usage = "moxi rounds line --hold REPO --name NAME -- COMMAND..."
+    if getattr(args, write.ROUND) is not None:
+        raise BadArgument("--hold names no round and no stage; its command goes after --",
+                          usage)
+    if args.actor is not None:
+        raise BadArgument("--hold records nothing in a round, so --as has nothing to say",
+                          f"name the command with --name: {usage}")
+    if args.name is None or not args.name.strip():
+        raise BadArgument("--hold needs a name for its command", usage)
+    if not args.command:
+        raise BadArgument("--hold has no command to run", usage)
+    if args.workers is not None and args.workers < 1:
+        raise BadArgument(f"{args.workers} is no number of workers", "give 1 or more")
+    if args.wait_s is not None and not args.wait_s >= 0:
+        raise BadArgument(f"{args.wait_s!r} is no time to wait",
+                          "give a number of seconds, 0 or more")
+    return checking.hold(args.hold, args.name, args.command,
+                         workers=1 if args.workers is None else args.workers,
+                         wait_s=args.wait_s,
+                         say=lambda line: print(line, file=sys.stderr, flush=True))
 
 
 def _line(args, out) -> int:
     from . import check_line, checking, write
 
-    if not args.first:
-        raise BadArgument("name the line action with --first",
-                          "moxi rounds line --first ROUND STAGE")
+    if args.hold is not None:
+        return _hold(args)
+    usage = "moxi rounds line --first ROUND STAGE"
+    if args.stage is None:
+        raise BadArgument("--first needs the round and the stage of the ticket", usage)
+    for flag, given in (("--name", args.name), ("--workers", args.workers),
+                        ("--wait-s", args.wait_s), ("a command after --", args.command)):
+        if given is not None:
+            raise BadArgument(f"{flag} goes with --hold", usage)
     actor = _actor(args)
     round_name = getattr(args, write.ROUND)
     try:
@@ -3647,12 +3710,24 @@ def _parser(prog: str) -> argparse.ArgumentParser:
     return parser
 
 
+def _split_command(argv: Sequence[str]) -> tuple[list[str], list[str] | None]:
+    """The words the parser reads, and the command `line` was given after its first `--`,
+    which the parser never sees; None for no `--`, and for every other verb."""
+    words = list(argv)
+    if words[:1] != ["line"] or "--" not in words:
+        return words, None
+    at = words.index("--")
+    return words[:at], words[at + 1:]
+
+
 def main(argv: Sequence[str] | None = None, *, prog: str = "moxi rounds") -> int:
     parser = _parser(prog)
+    words, command = _split_command(sys.argv[1:] if argv is None else argv)
     try:
-        args = parser.parse_args(argv)
+        args = parser.parse_args(words)
     except SystemExit as exc:
         return exc.code if isinstance(exc.code, int) else codes.USAGE
+    args.command = command
     if args.verb is None:
         parser.print_usage(sys.stderr)
         print(f"{prog}: name a verb", file=sys.stderr)

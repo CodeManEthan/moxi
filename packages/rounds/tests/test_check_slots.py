@@ -1002,14 +1002,14 @@ def command(name: str = "static") -> dict:
     return {**check_line.me(), "step": "hold", "repo": "proj-a", "name": name}
 
 
-def hold_as(holder, k: int, step: str, **more):
-    """A real process holding place `k` as a run of `step` whose record adds `more`."""
-    found = hold(holder, k, memory_mib=more.pop("memory_mib", 7168),
-                 name=more.pop("round", "proj-a/parts"))
+def hold_as(holder, k: int, step: str, *, run: str = "proj-a/parts", **more):
+    """A real process holding place `k` as a run of `step`, of the round `run`, whose
+    record adds `more`; a held command's names no round and no stage."""
+    found = hold(holder, k, memory_mib=more.pop("memory_mib", 7168), name=run)
     path = check_line.holder_file(check_line.slot_path(lock(), k))
     record = {**json.loads(path.read_text(encoding="utf-8")), "step": step, **more}
     if step == "hold":
-        del record["round"], record["stage"]
+        record = {key: value for key, value in record.items() if value not in (run, "B1")}
     path.write_text(json.dumps(record), encoding="utf-8")
     return found
 
@@ -1108,7 +1108,7 @@ def waiting_since(named: dict, seconds: float) -> None:
     """Make the ticket `named` names one taken `seconds` ago."""
     with check_line.changing(lock()):
         one = next(one for one in check_line.tickets(lock())
-                   if one.fields["round"] == named["round"])
+                   if named.items() <= one.fields.items())
         since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - seconds))
         check_line.files.atomic_write(one.path, json.dumps({**one.fields, "since": since}))
 
@@ -1157,7 +1157,8 @@ def test_a_held_command_keeps_the_spacing_and_the_floor_but_waits_for_no_load(
 # -- a run of several tickets --------------------------------------------------------------
 
 def rounds_in_line() -> list[str]:
-    return [one.fields["round"] for one in check_line.remove_dead(lock())]
+    return [check_line.Held(one.n, one.fields).name.removesuffix(" B1")
+            for one in check_line.remove_dead(lock())]
 
 
 def test_a_runs_later_part_goes_behind_waiting_whole_checks_and_ahead_of_later_runs(fenced):
@@ -1399,7 +1400,7 @@ def test_a_lander_with_no_wait_passes_a_waiting_part_but_not_a_waiting_lander(fe
 @pytest.mark.parametrize("k", [1, 2])
 def test_a_part_and_a_held_command_count_a_lander_like_a_whole_check(
         fenced, holder, named, k):
-    hold_as(holder, k, "merge", round="proj-a/lander", memory_mib=7296, expect_mib=9000,
+    hold_as(holder, k, "merge", run="proj-a/lander", memory_mib=7296, expect_mib=9000,
             use_mib=4000, workers=8)
     on = lander_limits(1, by_memory=True, workers_max=16)
 

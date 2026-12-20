@@ -1,13 +1,16 @@
 """`check --if-due`: the parts a build's pre-check owes run first, each in one place of the
-machine's check line, then the check; what waits for a verdict; every way a part ends; and
-the one place of a plain `precheck`. The gate, part, settings and check commands are fakes
-of the test's own project; every lock is in the test's own state folder."""
+machine's check line, then the check; what waits for a verdict; every way a part ends; the
+one place of a plain `precheck`; and a command held in a place by hand (`line --hold`).
+The gate, part, settings and check commands are fakes of the test's own project; every
+lock is in the test's own state folder."""
 
 from __future__ import annotations
 
 import json
 import re
 import shlex
+import signal
+import subprocess
 import sys
 import textwrap
 import time
@@ -216,8 +219,8 @@ def test_every_owed_part_runs_in_a_place_of_its_own_then_the_check(build, kit, h
     assert done.passed and kit.ran() == ["static:tags", "tests:a", "check"]
     for call in kit.calls("part"):
         [held] = call["held"]
-        assert (held["step"], held["part"], held["round"]) == (
-            "precheck", call["part"], ROUND)
+        assert (held["step"], held["part"]) == ("precheck", call["part"])
+        assert check_line.Held(1, held).name == f"{ROUND} B1"
         assert (held["workers"], held["memory_mib"]) == (3, 700)
         assert (held["expect_mib"], held["run_tag"]) == (9000, call["tag"])
         assert call["rest"] == ["3"] and call["tickets"] == 0
@@ -528,8 +531,8 @@ def test_a_raise_made_by_another_process_while_a_part_runs_reaches_the_rest(buil
 
 def test_line_first_says_a_raise_waits_for_the_next_ticket_of_a_part_that_runs(fenced,
                                                                               capsys):
-    with check_line.slot(checking.lock_file(), {
-            **check_line.me(), "round": ROUND, "stage": "B1", "step": "precheck"}) as taken:
+    fields = dict(check_line.me(), round=ROUND, stage="B1", step="precheck")
+    with check_line.slot(checking.lock_file(), fields) as taken:
         assert main(["line", "--first", ROUND, "B1", "--as", "lead"]) == 0
     assert capsys.readouterr().out == (
         f"raised {ROUND} B1, which holds place 1: its next ticket takes priority 1 "
@@ -553,8 +556,8 @@ def test_a_raise_made_while_a_part_waits_reaches_the_rest(build, kit, holder, mo
 
 
 def test_first_puts_every_ticket_of_the_run_ahead(build, kit):
-    check_line.take(checking.lock_file(), {**check_line.me(), "round": "proj-a/other",
-                                           "stage": "B1", "step": "check", "priority": 3})
+    check_line.take(checking.lock_file(), dict(
+        check_line.me(), round="proj-a/other", stage="B1", step="check", priority=3))
     kit.plan("tests:a")
     assert main(["check", ROUND, "B1", "--if-due", "--first", "--as", "lead"]) == 0
     for call in kit.calls():
@@ -564,8 +567,8 @@ def test_first_puts_every_ticket_of_the_run_ahead(build, kit):
 
 
 def test_first_puts_a_plain_check_ahead_too(build, kit):
-    check_line.take(checking.lock_file(), {**check_line.me(), "round": "proj-a/other",
-                                           "stage": "B1", "step": "check"})
+    check_line.take(checking.lock_file(), dict(
+        check_line.me(), round="proj-a/other", stage="B1", step="check"))
     assert check(if_due=False, first=True).passed
     assert kit.calls("check")[0]["held"][0]["priority"] == 1
 
@@ -622,3 +625,150 @@ def test_the_help_says_what_each_command_holds(capsys):
     for verb, words in (("precheck", "waits for one place"), ("check", "--early")):
         assert main([verb, "--help"]) == 0
         assert words in re.sub(r"\s+", " ", capsys.readouterr().out)
+
+
+# -- a command held in a place by hand --------------------------------------------------------
+
+def line_hold(kit, *options: str, command: tuple[str, ...] | None = None) -> int:
+    """`line --hold proj-a --name mine`, its command the fake check unless given."""
+    command = command or tuple(shlex.split(kit.words("check", ROUND, "B9", "--first")))
+    return main(["line", "--hold", "proj-a", "--name", "mine", *options, "--", *command])
+
+
+@pytest.mark.parametrize(("words", "says"), [
+    (["--first", "--hold", "proj-a", "--name", "mine", "--", "true"], "not allowed with"),
+    ([ROUND, "B1"], "required"),
+    (["--first"], "--first needs the round and the stage"),
+    (["--first", ROUND], "--first needs the round and the stage"),
+    (["--first", ROUND, "B1", "--name", "mine"], "--name goes with --hold"),
+    (["--first", ROUND, "B1", "--workers", "2"], "--workers goes with --hold"),
+    (["--first", ROUND, "B1", "--wait-s", "0"], "--wait-s goes with --hold"),
+    (["--first", ROUND, "B1", "--", "true"], "a command after -- goes with --hold"),
+    (["--hold", "proj-a", "--name", "mine", ROUND, "B1", "--", "true"], "names no round"),
+    (["--hold", "proj-a", "--name", "mine", "--as", "me", "--", "true"], "--as has nothing"),
+    (["--hold", "proj-a", "--", "true"], "needs a name"),
+    (["--hold", "proj-a", "--name", " ", "--", "true"], "needs a name"),
+    (["--hold", "proj-a", "--name", "mine"], "no command"),
+    (["--hold", "proj-a", "--name", "mine", "--"], "no command"),
+    (["--hold", "proj-a", "--name", "mine", "--workers", "0", "--", "true"], "no number"),
+    (["--hold", "proj-a", "--name", "mine", "--wait-s", "-1", "--", "true"], "no time"),
+])
+def test_line_takes_one_action_and_only_its_own_words(fenced, capsys, words, says):
+    assert main(["line", *words]) == 2
+    assert says in capsys.readouterr().err
+    assert no_places()
+
+
+def test_a_held_command_runs_in_one_place_that_names_it(kit):
+    kit.configure("memory_mib = 700")
+    assert line_hold(kit, "--workers", "3") == 0
+    [call] = kit.calls()
+    [held] = call["held"]
+    assert (held["step"], held["repo"], held["name"]) == ("hold", "proj-a", "mine")
+    assert (held["workers"], held["memory_mib"], held["run_tag"]) == (3, 700, call["tag"])
+    assert check_line.Held(1, held).name == "hold mine"
+    assert not {"stage", "first", "output"} & set(held)
+    assert (call["part"], call["rest"]) == (ROUND, ["B9", "--first"])
+    assert call["tickets"] == 0 and no_places()
+
+
+def test_a_held_command_starts_beside_a_whole_check(kit, holder):
+    kit.configure(after="[check_lock]\nat_once = 2\nneed_mib = 1\n")
+    path = checking.lock_file()
+    other = holder(path)
+    check_line.write_holder(path, dict(
+        pid=other.own_pid, created=proc.identity(other.own_pid).started, round=ROUND,
+        stage="B1", step="check", repo="proj-a", check_lock=1, memory_mib=1))
+    assert line_hold(kit, "--wait-s", "0") == 0
+    held = {one["check_lock"]: one for one in kit.calls()[0]["held"]}
+    assert (held[2]["step"], held[2]["memory_mib"], held[2]["workers"]) == ("hold", 1, 1)
+    assert held[2]["expect_mib"] == 1
+
+
+def test_a_held_commands_output_and_exit_code_are_the_commands(kit, capfd):
+    code = line_hold(kit, command=(sys.executable, "-c", "print('said'); raise SystemExit(7)"))
+    assert code == 7
+    assert capfd.readouterr().out.split() == ["said"]
+
+
+def test_a_hold_not_given_a_place_in_time_runs_nothing(kit, holder, capsys):
+    holder(checking.lock_file())
+    assert line_hold(kit, "--wait-s", "0") == 3
+    assert "still busy after" in capsys.readouterr().err
+    assert kit.calls() == [] and check_line.tickets(checking.lock_file()) == []
+
+
+def test_a_hold_inside_a_held_place_runs_at_once_with_no_ticket(kit, monkeypatch):
+    with check_line.slot(checking.lock_file(), {**check_line.me(), "step": "precheck",
+                                                "repo": "proj-a", "part": "lint"}) as taken:
+        monkeypatch.setenv(proc.RUN_TAG_ENV, taken.tag)
+        assert line_hold(kit, "--wait-s", "0") == 0
+        assert check_line.holder(taken.path)["part"] == "lint"
+    [call] = kit.calls()
+    [held] = call["held"]
+    assert (held["step"], call["tickets"], call["tag"]) == ("precheck", 0, taken.tag)
+
+
+@pytest.mark.parametrize("inside", [False, True], ids=["in its own place", "inside one"])
+def test_a_held_command_past_the_checks_time_limit_is_ended(kit, monkeypatch, capsys, inside):
+    kit.configure("timeout_s = 1")
+    if inside:
+        monkeypatch.setattr(check_line, "inside", lambda _path: True)
+    started = time.monotonic()
+    assert line_hold(kit, command=(sys.executable, "-c", "import time; time.sleep(300)")) == 1
+    assert time.monotonic() - started < 60
+    assert "ran past its limit of 1 s and was ended" in capsys.readouterr().err
+    assert no_places()
+
+
+def test_a_held_command_that_cannot_start_is_an_error(kit, capsys):
+    assert line_hold(kit, command=("no-such-command-here",)) == 1
+    assert "could not be started" in capsys.readouterr().err
+    assert no_places()
+
+
+#: A process that holds, as one started from a terminal: a test run started in the
+#: background may ignore SIGINT, and what it starts would too.
+HOLDS = ("import signal, sys; signal.signal(signal.SIGINT, signal.default_int_handler); "
+         "from moxi_rounds.cli import main; sys.exit(main(sys.argv[1:]))")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows ends a process with no signal")
+@pytest.mark.parametrize("name", ["SIGTERM", "SIGINT", "SIGHUP"])
+def test_a_hold_sent_a_signal_ends_its_command_and_lets_the_place_go(kit, tmp_path, name):
+    number = getattr(signal, name)
+    started = tmp_path / "started"
+    command = ("import os, sys, time; from pathlib import Path; "
+               "own = Path(sys.argv[1]); part = own.with_suffix('.part'); "
+               "part.write_text(str(os.getpid())); part.rename(own); time.sleep(300)")
+    with subprocess.Popen([sys.executable, "-c", HOLDS, "line", "--hold", "proj-a", "--name",
+                           "mine", "--", sys.executable, "-c", command, str(started)]) as run:
+        try:
+            until = time.monotonic() + 60
+            while not started.exists() and time.monotonic() < until:
+                time.sleep(0.02)
+            ran = proc.identity(int(started.read_text(encoding="utf-8")))
+            run.send_signal(number)
+            assert run.wait(timeout=60) == 128 + number
+        finally:
+            if run.poll() is None:
+                run.kill()
+    assert not proc.alive(ran) and no_places()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows ends a process with no signal")
+def test_a_waiting_hold_sent_a_signal_leaves_no_ticket(kit, holder):
+    holder(checking.lock_file())
+    with subprocess.Popen([sys.executable, "-c", HOLDS, "line", "--hold", "proj-a", "--name",
+                           "mine", "--", sys.executable, "-c", "pass"]) as run:
+        try:
+            until = time.monotonic() + 60
+            while (not check_line.tickets(checking.lock_file())
+                   and time.monotonic() < until):
+                time.sleep(0.02)
+            run.send_signal(signal.SIGTERM)
+            assert run.wait(timeout=60) == 128 + signal.SIGTERM
+        finally:
+            if run.poll() is None:
+                run.kill()
+    assert check_line.tickets(checking.lock_file()) == []
