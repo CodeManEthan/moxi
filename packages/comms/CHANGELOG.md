@@ -5,6 +5,8 @@
 - On Windows, an adapter whose bind is refused no longer runs through all three wrapper
   replacements. A refused bind starts nothing, and the next start or prompt asks the
   wrapper for one more; the same prompt-paced retry works past the wrapper's cap.
+- The Codex wrapper and comms doctor give turns' reason when turns says its Codex host
+  cannot start here.
 - With connector interface 9, the wake-up repair line reaches every Moxi tool answer,
   names the configured startup identity, and appears once. With an older connector,
   comms' four tools keep adding it themselves.

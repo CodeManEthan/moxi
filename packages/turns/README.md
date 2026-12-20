@@ -60,6 +60,21 @@ whether older output was cut, and the time of its newest output. The host keeps 
 64 tails in memory and drops each when its command ends; `complete` is false if the cap
 dropped one. Claude Code and OpenCode endpoints do not offer this capability.
 
+A Codex session without a window takes `clear`: the host opens a new thread on the same
+app-server and moves the session to it once Codex has taken the thread's first item. A
+clear that fails before that leaves the session on its old thread. The new thread's first
+turn gets the start text a cleared Claude Code session gets. `clear` and `compact` need to
+know that no subagent is at work. On a model whose subagents Codex reports in a form turns
+can't follow (Codex 0.153.0 does on `gpt-5.6-sol` and `gpt-5.6-terra`), both are refused
+`busy-agents` from the thread's first subagent on.
+
+Codex gives turns no way to read what is typed in its window. So with a window open, the
+host refuses a `clear`, and a delivery that asks not to land on a draft (`refuse_draft`),
+with `draft`. Everything else goes in without a look at the prompt box: `compact`, a
+delivery (comms mail, the launcher's note at the end of a run, a later brief handed to a
+running child) and turns' own lines about a child's report. `facts` reads `draft` false
+and `box` null there, which means not read.
+
 Each session turns can reach has an endpoint with a Unix socket and a ledger of the
 session's turns (a small process of its own for a Claude Code session, and part of the
 host turns runs for a Codex or OpenCode session), so whether a session is idle and whether
@@ -70,9 +85,10 @@ Claude Code plugins that ship inside the package; Codex sessions run under a hos
 launches, in its caller or as a process of its own (the internal entry
 `moxi-turns-codex-host`, installed with the `codex` extra), which starts a thread, resumes
 one (`--resume THREAD_ID`) or forks one (`--fork THREAD_ID`: a new thread holding a copy
-of its conversation, live or not); OpenCode sessions run under a host that is
-experimental: no real run has confirmed it yet. It too runs in its caller or as a process
-of its own, the internal entry `moxi-turns-opencode-host`, which starts a session, loads
+of its conversation, live or not). The Codex host's `session` answer carries the
+`sessions` folder of its Codex home as `cache_source`. OpenCode sessions run under an
+experimental host: no real run has confirmed it yet. It too runs in its caller or as a
+process of its own, the internal entry `moxi-turns-opencode-host`, which starts a session, loads
 one (`--resume SESSION`) or forks one (`--fork SESSION`), and shows it in
 `opencode attach` in its terminal unless it runs with `--no-window`. With no window it
 answers every permission ask of its session and its subagents' at once, `reject`
@@ -119,7 +135,29 @@ tool call or new usage, its sender is told that the agent gave no answer to it. 
 drops a text that starts with `/` and names no command this way. A resumed session's first
 prompt can be missed here, when its agent repeats an old usage reading the host never saw.
 
-turns ships two ACP profiles, OpenCode's and Muse Code's. OpenCode runs as `opencode acp`
+turns ships three ACP profiles: Codex's, OpenCode's and Muse Code's. Codex runs as
+`codex-acp` (tested on 2.12.1), using your installed `codex` by default; put `codex` in
+`acp.bundled_cli` to use the adapter's bundled CLI. The launch's `CODEX_CONFIG` is merged,
+not replaced. Moxi adds its process-wide hooks and per-launch trust there, keeps your hook
+groups and permission settings, carries tokened MCP servers by `bearer_token_env_var`, and
+keeps those token variables out of model-run shells. The hooks judge every `PreToolUse`
+from that app-server, including its title session, a subagent and a session left from before
+clear. A deny at a permission ask cancels the turn, for shell commands as for edits. The host
+checks the hook program before every prompt; if it is lost or fails in the middle of a turn,
+Codex runs a covered call with nothing judging it. A Codex you start from a shell of such a
+session is judged by your own Codex config's hook, as from any shell. A guard that names only
+ACP kinds of call judges Codex's tools of the kinds `edit`, `execute` and `other`; the launch
+names one whose kinds no Codex tool has, which judges a call only when Codex asks about it. A
+session over ACP gives no account rate limits.
+
+With a shell-command guard on, the launch sets `features.unified_exec_tty=false` and asks
+that Codex what took effect. When it stayed off, the session offers guards at the pre-tool
+point and checks again before every prompt. Otherwise it says that text typed into a running
+shell is unseen (and full-access asks nothing), offers only `interaction-guards`, and refuses
+`--needs-guards`. Turning terminal shells off removes terminal dialogue—prompts, REPLs,
+debuggers and full-screen programs—but keeps long commands, polling, Ctrl-C and large output.
+
+OpenCode runs as `opencode acp`
 (tested on 1.19.5). The host puts the session's instructions and Moxi's MCP servers in `OPENCODE_CONFIG_CONTENT`,
 over the object you export there: what Moxi doesn't set stays yours, and your instruction
 files follow the session's. A value that is not a JSON object refuses the launch and names
@@ -647,6 +685,9 @@ alone does this; no other guard does, yours included.
 - **Under turns' Codex host** the feature is off from the session's start, whatever your
   config or a project's says, and a launch whose options set it to true is refused. A guard
   turned on later reaches the session's typed text at its next start.
+- **Under the ACP Codex host** it is off for that launch when a shell-command guard is on
+  and that Codex confirms the switch took effect. The host checks again before each prompt;
+  otherwise it launches with `interaction-guards` and names the uncovered terminal input.
 - **In runs you start by hand** it comes from your Codex config. `moxi install turns` writes
   `unified_exec_tty = false` under `[features]` there and says so. It writes only where your
   Codex lists the feature and the file doesn't name it, so a value you set stays. Every

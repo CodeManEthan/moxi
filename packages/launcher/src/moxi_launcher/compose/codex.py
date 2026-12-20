@@ -96,8 +96,8 @@ HARNESS = "codex"
 ORDER = ("update_check",
          "model_auto_compact_token_limit",
          "model_context_window",
-         "cwd", "model", "sandbox", "approval", "skip_git_check", "profile", "search",
-         "add_dir", "config", "trust_cwd")
+         "cwd", "model", "sandbox", "approval", "access_mode", "skip_git_check", "profile",
+         "search", "add_dir", "config", "trust_cwd")
 HOST_ORDER = ("cwd", "model", "sandbox", "update_check",
               "model_auto_compact_token_limit",
               "model_context_window",

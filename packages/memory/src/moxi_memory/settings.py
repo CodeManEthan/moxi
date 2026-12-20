@@ -33,7 +33,7 @@ MODULE = "memory"
 SCHEMA_RESOURCE = "settings.toml"
 
 #: The harnesses memory can index, by sessions' names for them.
-HARNESSES = ("claude", "codex", "opencode", "pi")
+HARNESSES = ("claude", "codex", "opencode", "pi", "grok", "muse")
 #: The least each of these counts may be.
 FLOORS = {
     "recall.max_points": 1,
