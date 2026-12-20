@@ -1,0 +1,19 @@
+{
+  "tip": "b75527febd18b5e57110ab7a7530022d11df8dd9",
+  "base": "89c0c3282c3add94620a7f89eafc34fc37afcbb7",
+  "command": "MOXI_TEST_WORKERS=4 timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base 89c0c3282c3add94620a7f89eafc34fc37afcbb7",
+  "exit": 1,
+  "packages": {
+    "rounds": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/rounds/tests/test_check_slots.py::test_a_live_first_process_named_by_pid_and_start_time_is_the_run"
+  ],
+  "environment_failures": [],
+  "duration_s": 919,
+  "notes": "Only failure (rounds: 1 failed, 7852 passed, 5 skipped) passed alone on rerun; all static steps and web passed; Playwright chromium-1248 symlinked to preinstalled 1243. git 2.43.0 (PPA blocked), but no failure tied to it; npm ci ok.",
+  "failure_text": {
+    "packages/rounds/tests/test_check_slots.py::test_a_live_first_process_named_by_pid_and_start_time_is_the_run": "\n    @POSIX\n    def test_a_live_first_process_named_by_pid_and_start_time_is_the_run(started):\n        tag = a_tag()\n>       assert check_line.run_alive(record(started([PY, \"-c\", SLEEP], tag=tag), tag=tag))\nE       AssertionError: assert False\nE        +  where False = <function run_alive at 0x7f003dc072e0>({'run_tag': '67700c82e738430cb013e380bae46e6f', 'run_pid': 20993, 'run_started': 1797794331.95})\nE        +    where <function run_alive at 0x7f003dc072e0> = check_line.run_alive\nE        +    and   {'run_tag': '67700c82e738430cb013e380bae46e6f', 'run_pid': 20993, 'run_started': 1797794331.95} = record(<Popen: returncode: None args: ['/home/user/moxi/.moxi-dev/env-3.12/bin/pyth...>, tag='67700c82e738430cb013e380bae46e6f')\nE        +      where <Popen: returncode: None args: ['/home/user/moxi/.moxi-dev/env-3.12/bin/pyth...> = <function started.<locals>.start at 0x7f002d11b7e0>(['/home/user/moxi/.moxi-dev/env-3.12/bin/python', '-c', 'import time; time.sleep(120)'], tag='67700c82e738430cb013e380bae46e6f')\n\n\ntests/test_check_slots.py:896: AssertionError"
+  }
+}
