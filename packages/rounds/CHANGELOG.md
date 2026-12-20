@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `moxi rounds mark ROUND B<n> --hold|--release --record PTR` records that one
+  stage waits on purpose, and the project form covers every stage in the project,
+  including ones added later. A stage's own mark wins over the project's, and a
+  commission releases the stage. `next`, the list and the page show `on hold`, the
+  ruling pointer and whose mark it is. The new `hold.marked` log event is ignored by
+  older rounds versions, which keep reading the rest of the log and show no hold.
 - One unreadable queue file no longer ends the notice timer's pass. The timer skips that
   repo until the next pass, then continues retries for other repos, Landed lines and the
   self-start.
