@@ -1404,14 +1404,22 @@ def told_events(conn):
 
 
 def test_a_stamped_crossing_on_a_locked_store_raises_within_its_bound_and_is_told_next(
-        stamped, tmp_path):
+        stamped, tmp_path, monkeypatch):
     lock_conn = store.connect(tmp_path / "launcher.db")
     lock_conn.execute("BEGIN IMMEDIATE")
+    real, bounds = store.connect, []
+
+    def connect(*args, **kwargs):
+        bounds.append(kwargs.get("timeout"))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(store, "connect", connect)
     try:
-        began = time.monotonic()
+        # The lock is never let go, so only the store's own bound ends the wait. Opening
+        # the store takes a slow runner as long as it takes.
         with pytest.raises(store.Busy):
             recycle.on_crossing(crossing())
-        assert time.monotonic() - began < 0.5
+        assert bounds == [recycle.CROSSING_BUSY_S]
     finally:
         lock_conn.execute("ROLLBACK")
         lock_conn.close()
