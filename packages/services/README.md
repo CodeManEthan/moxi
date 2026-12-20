@@ -92,7 +92,8 @@ with the worst.
 row or Moxi unit holds. Its fix is a
 `moxi services add NAME --unit REF --timer --enable` command: `--timer` preserves its
 kind on every system, and `--enable` keeps the already-running schedule on while services
-registers it.
+registers it. When the account's armed timers can't all be read, or the read takes too
+long, one `timer inventory` warning says so and why.
 
 ## Alerts
 

@@ -16,6 +16,8 @@ services knows, and repeat none of those:
   `warn` for a key projects does not have.
 - `timer:<ref>`, one per armed timer no user row or Moxi unit holds: `warn`, with the
   command that registers it without turning it off.
+- `timer inventory`, only when the armed timers were not all read: `warn`, with why. The
+  timers that were read keep their rows.
 - `alerts`, the alert pass, read from its record and comms' settings (it never rings):
   `off` while `alerts.enabled` is false; `warn` with no comms, no queue owner (or a comms
   config that doesn't read, with its own fix), a record that doesn't read, or a ring of
@@ -25,8 +27,8 @@ services knows, and repeat none of those:
 They finish inside the doctor's limit whatever the row count: each supervisor read gets
 `STATUS_SECONDS` in a worker thread. A status read that overruns leaves every stored row
 `warn`, "unknown: the supervisor did not answer", and runs no health check; a timer
-inventory that overruns adds no inventory row. Otherwise every running daemon's health
-check starts at once, each under its own limit.
+inventory that overruns gives its one `timer inventory` row. Otherwise every running
+daemon's health check starts at once, each under its own limit.
 """
 
 from __future__ import annotations
@@ -47,6 +49,8 @@ from .errors import Busy, ServicesError, TooNew
 from .rows import MODULE, is_own_ref, own_units
 from .verdict import views, within
 
+#: The row that says the timer inventory was not read in full.
+TIMERS_ROW = "timer inventory"
 #: Seconds the doctor waits for the supervisor read.
 STATUS_SECONDS = 3.0
 #: The alert pass's row.
@@ -70,14 +74,18 @@ def rows() -> Iterator[Row]:
 
 
 def _unregistered_timer_rows() -> Iterator[Row]:
-    """One warning for each armed timer no user row or Moxi unit holds."""
+    """One warning for each armed timer no user row or Moxi unit holds, and one when the
+    armed timers were not all read."""
     try:
         found = store.read_rows()
     except ServicesError:
         return
     done, inventory = within(units.armed_timers, STATUS_SECONDS)
-    if not done or not inventory.ok:
+    if not done:
+        yield _unread_timers_row(f"the read timed out after {STATUS_SECONDS:g} s")
         return
+    if not inventory.ok:
+        yield _unread_timers_row(inventory.problem)
     windows = inventory.backend == "schtasks"
     held = {row.unit.casefold() if windows else row.unit
             for row in found if row.unit is not None}
@@ -90,6 +98,12 @@ def _unregistered_timer_rows() -> Iterator[Row]:
                         "--enable"])
         yield Row(MODULE, f"timer:{ref}", "warn",
                   f"{ref} is armed, but no services row holds it", fix)
+
+
+def _unread_timers_row(problem: str) -> Row:
+    return Row(MODULE, TIMERS_ROW, "warn",
+               "this account's armed timers were not all read, so one that no services row "
+               f"holds may be missing here: {problem}")
 
 
 def _register_name(ref: str, taken: set[str]) -> str:

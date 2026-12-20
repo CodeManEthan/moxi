@@ -5,7 +5,8 @@
 - `moxi doctor services` warns once for each armed timer this account owns that no
   services row or Moxi unit holds. Each row names the timer and gives a
   `moxi services add NAME --unit REF --timer --enable` command that keeps it running
-  while it is registered. This calls the core's timer inventory, so the services release
+  while it is registered. When the armed timers can't all be read, one `timer inventory`
+  warning says why. This calls the core's timer inventory, so the services release
   needs a core release that includes it.
 
 ## 0.1.3 (2026-12-18)

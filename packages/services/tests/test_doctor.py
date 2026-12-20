@@ -110,7 +110,7 @@ def test_windows_matches_a_rows_task_ref_without_case(fake):
     assert "timer:\\jobs\\nightly" not in by_name(doctor.rows())
 
 
-def test_a_timer_inventory_that_does_not_answer_adds_no_row(fake, monkeypatch):
+def test_a_timer_inventory_that_does_not_answer_is_one_warning(fake, monkeypatch):
     stuck = threading.Event()
     monkeypatch.setattr(fake, "armed_timers", lambda: stuck.wait(30))
     monkeypatch.setattr(doctor, "STATUS_SECONDS", 0.2)
@@ -119,6 +119,28 @@ def test_a_timer_inventory_that_does_not_answer_adds_no_row(fake, monkeypatch):
     took = time.monotonic() - began
     stuck.set()
     assert took < 2 and not [row for row in found if row.name.startswith("timer:")]
+    unread = by_name(found)["timer inventory"]
+    assert unread.state == "warn" and "timed out after 0.2 s" in unread.detail
+
+
+def test_a_timer_inventory_that_fails_is_one_warning_that_says_why(fake):
+    fake.armed_problem = "inventory denied"
+    found = list(doctor.rows())
+    assert [(row.name, row.state) for row in found] == [
+        ("store", "ok"), ("timer inventory", "warn"), ("alerts", "off")]
+    assert "not all read" in found[1].detail and "inventory denied" in found[1].detail
+
+
+def test_a_timer_inventory_read_in_part_keeps_the_timers_it_found(fake):
+    fake.armed = ("backup.timer",)
+    fake.armed_problem = "broken.plist cannot be read"
+    found = by_name(doctor.rows())
+    assert found["timer:backup.timer"].state == "warn"
+    assert "broken.plist" in found["timer inventory"].detail
+
+
+def test_a_timer_inventory_read_in_full_with_nothing_to_tell_adds_no_row(fake):
+    assert [row.name for row in doctor.rows()] == ["store", "alerts"]
 
 
 def test_the_limits_fit_inside_the_doctors():
