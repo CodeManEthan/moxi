@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -7,7 +8,6 @@ import pytest
 
 from fake_harness import FakeHarness
 from moxi import code as core_code
-from moxi.terminal import _view
 from moxi_turns import code as turns_code
 from moxi_turns import doctor
 from moxi_turns import module, old_code
@@ -81,12 +81,16 @@ def test_the_two_runners_name_the_copy_they_loaded():
 
 
 class ProcessView:
+    """Two processes as the core's walk reads them: a harness, 20, and its parent, 10."""
+
     windows = False
 
     def __init__(self, parent_argv):
+        # The walk climbs its own process type alone, which the core does not publish.
+        proc = importlib.import_module("moxi.terminal._view").Proc
         self.processes = {
-            20: _view.Proc(20, 10, 20.0, ("claude",), {}),
-            10: _view.Proc(10, 0, 10.0, parent_argv, {}),
+            20: proc(20, 10, 20.0, ("claude",), {}),
+            10: proc(10, 0, 10.0, parent_argv, {}),
         }
 
     def read(self, pid):
@@ -104,11 +108,11 @@ def test_the_old_code_line_is_a_per_launch_stamp_and_checks_above_its_harness(
         monkeypatch):
     assert old_code.OLD_CODE_LINE_ENV in module.INTERNAL_ENV
     assert old_code.OLD_CODE_LINE_ENV in module.SESSION_ENV
-    monkeypatch.setattr(_view, "default_view", lambda: ProcessView(("bash",)))
+    monkeypatch.setattr("moxi.terminal._view.default_view", lambda: ProcessView(("bash",)))
     assert old_code.Request({old_code.OLD_CODE_LINE_ENV: "move now"},
                             harness_pid=20).line == "move now"
     assert old_code.Request({}, harness_pid=20).line is None
-    monkeypatch.setattr(_view, "default_view", lambda: ProcessView(("claude",)))
+    monkeypatch.setattr("moxi.terminal._view.default_view", lambda: ProcessView(("claude",)))
     assert old_code.Request({old_code.OLD_CODE_LINE_ENV: "inherited"},
                             harness_pid=20).line is None
 
