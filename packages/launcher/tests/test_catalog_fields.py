@@ -20,7 +20,7 @@ def everything(module: str) -> bool:
 
 def test_the_modes_and_their_words_are_read_from_the_shipped_files():
     assert dict(catalog.MODES) == {"claude": ("interactive", "print"),
-                                   "codex": ("interactive", "exec", "host"),
+                                   "codex": ("interactive", "exec", "host", "acp"),
                                    **{h: catalog.MODES[h] for h in catalog.HARNESSES
                                       if h not in ("claude", "codex")}}
     assert catalog.COMMANDS["claude", "interactive"] == "claude"

@@ -3,8 +3,10 @@ headless agents it names), and a key's lock held in turn by threads of one proce
 
 import json
 import threading
+from types import SimpleNamespace
 
 import pytest
+from moxi import files
 
 from moxi_memory import recalls
 
@@ -74,3 +76,24 @@ def test_threads_of_one_process_take_a_keys_lock_in_turn():
     for t in threads:
         t.join()
     assert most[0] == 1
+
+
+def test_a_keys_lock_waits_again_when_a_timed_acquire_returns_early(monkeypatch):
+    """The lock asks again for the time left when its first timed acquire gives up with half the
+    budget left. The clock is the test's own, so no sleep's precision decides it."""
+    now_s = [100.0]
+    timeouts = []
+
+    class EarlyGate:
+        def acquire(self, *, timeout):
+            timeouts.append(timeout)
+            now_s[0] += timeout / 2 if len(timeouts) == 1 else timeout
+            return False
+
+    path = recalls.recall_dir() / recalls.LOCKS / f"{SESSION}.lock"
+    monkeypatch.setattr(recalls, "time", SimpleNamespace(monotonic=lambda: now_s[0]))
+    monkeypatch.setitem(recalls._thread_locks, str(path), EarlyGate())
+    with pytest.raises(files.LockTimeout), recalls.session_lock(SESSION, timeout_s=0.2):
+        pass
+    assert timeouts == pytest.approx([0.2, 0.1])
+    assert now_s[0] == pytest.approx(100.2)

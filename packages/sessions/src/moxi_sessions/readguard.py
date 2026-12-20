@@ -82,8 +82,9 @@ so is the text after each one, up to the next, when that starts with `/`, `~`, `
 `${HOME}`. A text past the reader's limits is judged by its paths as written.
 
 **The roots a call reaches (`named_under`).** The same reader, opened to other guards: it
-gives the roots of a list that a call's paths, as they are written, are at or under: a
-shell command's globs, variables and `cd` are not followed for it. Beside the guard's own
+gives the roots of a list that a call's paths, as they are written, are at or under, less
+any folder the caller names as an exception of a root. A shell command's globs, variables
+and `cd` are not followed for it. Beside the guard's own
 calls it reads every file a write call touches as turns' `touched_files` reads them
 (Claude Code's `Write`, `Edit`, `MultiEdit` and `NotebookEdit`, OpenCode's and Pi's
 `write` and `edit`, and each file of a Codex `apply_patch`, both ends of a move), which
@@ -92,8 +93,9 @@ a path the call searches below (a `Grep` or `Glob` path, Pi's `grep`, `find` and
 every shell word), and a shell command searches its working folder too. Paths and roots
 are compared as written and by their real paths, and on Windows and macOS in any case. A
 shell command passes as an escape only for the verbs its caller names, never by this
-guard's setting. The transcript-read guard does not call it, so what it refuses is
-unchanged.
+guard's setting. With `strict` it reads a call for a guard that must fail closed
+(`moxi_sessions.strictread`). The transcript-read guard does not call it, so what it
+refuses is unchanged.
 
 **Fail open.** Every error is logged once per kind and the call is allowed; the guard's
 `on_error` is `allow` as well, so one fault never refuses every read everywhere. sessions'
@@ -107,6 +109,7 @@ modules load at the first call that needs them.
 from __future__ import annotations
 
 import _thread
+import bisect
 import ntpath
 import os
 import posixpath
@@ -287,7 +290,9 @@ def decide(call, *, roots: Iterable[tuple] | None = None,
 
 
 def named_under(call, roots: Iterable[str | os.PathLike], *, reach: bool = False,
-                escapes: Iterable[str] = ()) -> tuple[str, ...]:
+                escapes: Iterable[str] = (),
+                exceptions: Mapping[str, Iterable[str | os.PathLike]] | None = None,
+                strict: bool = False) -> tuple[str, ...]:
     """The roots of `roots` that `call` (turns' `ToolCall`) reaches, in the order given,
     each once, as the transcript-read guard reads a call's paths as written: each root a
     path the call names is at or under, and for any other call each root a file it touches
@@ -297,18 +302,39 @@ def named_under(call, roots: Iterable[str | os.PathLike], *, reach: bool = False
     named in `escapes` (none by default) passes, as `escaped` reads it; the guard's own
     setting is not read. A path and a root are compared as written and by their real
     paths, and on Windows and macOS in any case; a root that isn't absolute is never
-    reached. A call of a tool or harness neither reader knows reaches nothing. Raises
-    ValueError for a Pi path its reader can't place, since where it points can't be told,
-    and LookupError when a call the guard doesn't read needs turns and turns can't be
+    reached.
+
+    `exceptions` maps a root, keyed by its text as `roots` gives it, to folders under it
+    that don't count: a path reaches that root only through a form of it, as written or
+    real, that is at or under the root and at or under none of the root's exceptions,
+    each compared as written and by its real path. A search below a path that holds the
+    root (`reach`) reaches it whatever its exceptions, since the search reaches the rest
+    of the root too. An exception that isn't absolute is never matched.
+
+    With `strict` the call is read for a guard that fails closed
+    (`moxi_sessions.strictread`): every tool by its input, every spelling of a path in a
+    shell word or a pattern, a `..` after a link as the system follows it, and an escaped
+    command's leading assignments and redirects judged like any command's. A call it
+    can't read, or one past its bounds, raises ValueError.
+
+    Without it a call of a tool or harness neither reader knows reaches nothing. Raises ValueError
+    for a Pi path its reader can't place, since where it points can't be told, and
+    LookupError when a call the guard doesn't read needs turns and turns can't be
     loaded."""
+    env = _env(getattr(call, "env", None))
+    home = _absolute(env.get("HOME") or (env.get("USERPROFILE") if _WINDOWS else None))
+    if strict:
+        from .strictread import named as strict_named
+
+        return _reached(strict_named(call, home=home, reach=reach,
+                                     escapes=frozenset(escapes)),
+                        roots, exceptions, reach=reach)
     tool = getattr(call, "tool", None)
     harness = getattr(call, "harness", None)
     tool_input = getattr(call, "input", None)
     if not isinstance(tool, str) or not isinstance(tool_input, Mapping):
         return ()
-    env = _env(getattr(call, "env", None))
     cwd = _absolute(getattr(call, "cwd", None))
-    home = _absolute(env.get("HOME") or (env.get("USERPROFILE") if _WINDOWS else None))
     named: list[tuple[str, bool]] = []
     if tool in CALLS.get(harness, ()):
         shell = _shell(harness, tool, tool_input, cwd, home)
@@ -327,22 +353,82 @@ def named_under(call, roots: Iterable[str | os.PathLike], *, reach: bool = False
                     else _pi_write(touched.path, cwd, env))
             if path is not None:
                 named.append((path, False))
-    if not named:
+    return _reached([({path, os.path.realpath(path)}, below)
+                     for path, below in dict.fromkeys(named)], roots, exceptions, reach=reach)
+
+
+def _reached(named: Iterable[tuple[Iterable[str], bool]],
+             roots: Iterable[str | os.PathLike],
+             exceptions: Mapping[str, Iterable[str | os.PathLike]] | None, *,
+             reach: bool) -> tuple[str, ...]:
+    """The roots of `roots` reached by the paths of `named`, each its forms (as written
+    and real) and whether the call searches below it, as `named_under` compares them. The
+    forms are kept sorted, so those under a root stand together and are found without
+    working any path out again."""
+    searched: set[str] = set()
+    seen: set[str] = set()
+    for forms, below in named:
+        keys = {_compared(form) for form in forms}
+        seen |= keys
+        if below:
+            searched |= keys
+    if not seen:
         return ()
+    ordered = sorted(seen)
     found: list[str] = []
     for root in roots:
         text = os.fspath(root)
         if not isinstance(text, str) or not _isabs(text) or text in found:
             continue
-        forms = {_normpath(text), os.path.realpath(_normpath(text))}
-        for path, below in named:
-            paths = {path, os.path.realpath(path)}
-            if (any(_within(p, f, fold=_MACOS) for p in paths for f in forms)
-                    or (reach and below
-                        and any(_within(f, p, fold=_MACOS) for p in paths for f in forms))):
-                found.append(text)
-                break
+        keys = {_compared(form) for form in _forms(text)}
+        if reach and any(not searched.isdisjoint(_above(key)) for key in keys):
+            found.append(text)
+            continue
+        held = {path for key in keys for path in _held(ordered, key)}
+        if not held:
+            continue
+        outs = {_compared(form) for each in (exceptions or {}).get(text, ())
+                for form in _forms(os.fspath(each))}
+        for out in outs:
+            held.difference_update(_held(ordered, out))
+        if held:
+            found.append(text)
     return tuple(found)
+
+
+def _held(ordered: list[str], key: str) -> list[str]:
+    """The compared paths of the sorted `ordered` that are `key` or lie under it."""
+    at = bisect.bisect_left(ordered, key)
+    out = [key] if ordered[at:at + 1] == [key] else []
+    under = key + _SEP
+    first = bisect.bisect_left(ordered, under)
+    stop = bisect.bisect_left(ordered, key + chr(ord(_SEP) + 1))
+    return out + ordered[first:stop]
+
+
+def _compared(path: str) -> str:
+    """A normalized path as `named_under` compares it: in any case on Windows and macOS,
+    with no separator at its end."""
+    key = _key(path)
+    return (key.casefold() if _MACOS else key).rstrip(_SEPS)
+
+
+def _above(key: str) -> tuple[str, ...]:
+    """A compared path and every folder above it."""
+    out = [key]
+    while (at := key.rfind(_SEP)) >= 0:
+        key = key[:at]
+        out.append(key)
+    return tuple(out)
+
+
+def _forms(text: object) -> set[str]:
+    """An absolute path's two forms compared: as written, normalized, and real; none
+    for anything else."""
+    if not isinstance(text, str) or not _isabs(text):
+        return set()
+    written = _normpath(text)
+    return {written, os.path.realpath(written)}
 
 
 def _pi_write(value: object, cwd: str | None, env: Mapping[str, str]) -> str | None:

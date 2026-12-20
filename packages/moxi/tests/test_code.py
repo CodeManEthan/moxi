@@ -111,6 +111,26 @@ def compared(held: code.Held) -> None:
         assert not worker.is_alive()
 
 
+def test_the_loaded_moxi_files_can_be_grouped(monkeypatch, tmp_path):
+    core = types.ModuleType("moxi.sample")
+    core.__file__ = str(tmp_path / "moxi" / "sample.py")
+    demo = types.ModuleType("moxi_demo")
+    demo.__file__ = None
+    other = types.ModuleType("outside")
+    other.__file__ = str(tmp_path / "outside.py")
+    monkeypatch.setattr(sys, "modules", {
+        "moxi.sample": core,
+        "moxi_demo": demo,
+        "outside": other,
+    })
+
+    assert code._module_files(moxi_only=True, grouped=True,
+                              include_missing=True) == {
+        "moxi": (os.path.normcase(tmp_path / "moxi" / "sample.py"),),
+        "moxi_demo": (None,),
+    }
+
+
 def settled(held: code.Held) -> dict:
     """The answer once the comparison a look starts has ended."""
     code.look(held)

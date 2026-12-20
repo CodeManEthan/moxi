@@ -17,6 +17,7 @@ from moxi.paths import Layout
 from moxi_launcher import store
 
 CLAUDE_ID = "0b6f4a52-6a1d-4d0e-9a51-0c7f6a3d2e11"
+OWNER_TABLE = "_moxi_store_owner"
 
 
 @pytest.fixture
@@ -60,10 +61,11 @@ def test_a_new_store_is_version_twelve_in_wal_and_private(tmp_path):
         assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
         tables = {name for (name,) in conn.execute(
             "SELECT name FROM sqlite_master WHERE type = 'table'")}
-        assert tables == {"launches", "session_ids", "events", "picks", "runs", "run_events",
-                          "pending_compacts", "warm_holds", "exits", "park_entries",
-                          "declarations", "queue_jobs", "queue_events", "queue_bases",
-                          "queue_base_demand", "sqlite_sequence"}
+        assert tables - {OWNER_TABLE} == {
+            "launches", "session_ids", "events", "picks", "runs", "run_events",
+            "pending_compacts", "warm_holds", "exits", "park_entries", "declarations",
+            "queue_jobs", "queue_events", "queue_bases", "queue_base_demand",
+            "sqlite_sequence"}
         indexes = {name for (name,) in conn.execute(
             "SELECT name FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL")}
         assert len(indexes) == 27
