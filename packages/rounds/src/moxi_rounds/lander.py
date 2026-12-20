@@ -48,13 +48,18 @@ The lander reads the install's source record when it starts. Before each pass it
 its quiet-gate ticket, reads pending and the record, and passes the ticket to every
 command the pass starts. If an update is live or the record changed, it removes the
 ticket, releases the lander lock, waits for the update to clear, starts its successor
-through `ensure`, and exits. A successful pass removes its ticket before the next wait.
+through `ensure`, and exits; a carry's check of its own it reads first, as below. A
+successful pass removes its ticket before the next wait.
 
 **A carry's check** runs in a thread of the lander, beside its passes
 (`batching._Pass.start_carry`), in the carry worktree `batching.CARRY_PLACE`, its tag in that
 worktree's git folder; each pass reads its end first. It holds a quiet ticket of its own
-until its background handle ends, so an install update waits for the check rather than
-making the lander exit around it. When the lander ends while the check runs (a crash, a
+until a pass has read its end, so an install update waits for the check and for its
+result. A lander that a waiting update holds back while such a check is unread keeps its
+lock, waits for the check, records its result and lands nothing
+(`batching.read_carry`), then stops as above; its successor lands a carried merge from
+that record. Where the install's record itself changed, the check is given up
+(`batching.release_carry`). When the lander ends while the check runs (a crash, a
 kill, a restart), the thread ends with it. In a transient unit
 systemd ends the check's processes with the unit; started detached, they run on with no
 limit, holding their place in the machine's check line. The next lander's first pass
@@ -254,7 +259,8 @@ def run(repo: str, *, say: Callable[[str], None] = print,
     Each pass takes a quiet ticket and compares the install's source record with the
     one read when this lander started. On a live update or a changed record, the pass
     does no work: this lander releases its lock, waits for the update to clear, starts
-    its successor through `ensure`, and exits."""
+    its successor through `ensure`, and exits. On a live update it first waits for a
+    carry's check it runs and records how that ended, which the update waits for."""
     step = step or (lambda _repo: None)
     start_stamp = quiet.record_stamp()
     try:
@@ -292,6 +298,8 @@ def _run(repo, *, say, step, poll_s, sleep, env, start_stamp) -> str:
 
 def _after_update(repo: str, *, say: Callable[[str], None], env) -> str:
     """Wait for an install update, ask `ensure` for a successor, and stop."""
+    # An update may wait on the ticket of a check nothing here reads any more.
+    batching.release_carry(repo)
     quiet.wait_clear(env=env)
     successor = ensure(repo, env=env)
     how = "successor started" if successor is not None else "no successor needed"
@@ -313,6 +321,10 @@ def _work(repo, *, step, poll_s, sleep, env, say, start_stamp) -> None:
         try:
             ticket = quiet.enter("land", start_stamp, repo=repo, env=env)
         except quiet.Blocked:
+            # With the record unchanged, the update waits on that check's own ticket.
+            if (batching.holds_carry(repo) and quiet.record_stamp() == start_stamp
+                    and batching.read_carry(repo, wait_s=poll_s, say=say, env=env)):
+                continue
             raise _QuietBlocked from None
         try:
             with quiet.passing(ticket):

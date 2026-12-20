@@ -7,7 +7,9 @@
   live process tickets. Both sides
   announce before they read, nested rounds commands share their holder's ticket, and a
   process that sees an update or a changed install record starts fresh. A lander starts
-  its successor without inheriting the old ticket. Hand install updates can use the same
+  its successor without inheriting the old ticket. A carry check that ends while an update
+  waits has its result recorded before the update runs, so the next lander lands from it
+  and the check is not run twice. Hand install updates can use the same
   gate, which waits politely for 30 minutes by default and exits 75 without running the
   command if live work remains at its give-up time.
 - One unreadable queue file no longer ends the notice timer's pass. The timer skips that

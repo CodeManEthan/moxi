@@ -1911,9 +1911,13 @@ Either way it runs the interpreter of its starter in the repo's root, with its s
 roots, `TMPDIR`, `TEMP`, `TMP` and every `MOXI_` variable except
 `MOXI_ROUNDS_QUIET_TICKET`, and appends its output to `lander.log` beside the lock. Each
 pass has its own quiet ticket, and a carry's background check holds a separate one until
-it ends. If a pass finds an update or a changed install record, the lander releases its
-lock, waits for the update to clear, starts its successor through the same `ensure` path
-used by `next` and `queue`, and exits. It otherwise exits once nothing keeps it (no member
+a pass has read its end. If a pass finds an update or a changed install record, the lander
+releases its lock, waits for the update to clear, starts its successor through the same
+`ensure` path used by `next` and `queue`, and exits. A lander an update holds back while
+such a check is unread first waits for the check and records its result, landing nothing,
+so the update runs once that is written and the successor lands the carried merge with no
+second check; where the install's record changed, the check is given up and run again. It
+otherwise exits once nothing keeps it (no member
 waits, no batch runs, no message is still being tried, no head it pushed for a full run
 still owed a read): it releases the
 lock, reads the queue again, and goes on if a member joined meanwhile and no other lander
