@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `moxi-dev check`'s release step refuses a `CHANGELOG.md` with no `## Unreleased`
+  heading, and its fix says how to add one. Such a file used to pass when its first
+  version heading was the package's version.
 - `moxi-dev check --with-dependents`, and `--pick` with it, no longer carries a change
   past a dependency group. It follows dependencies and optional dependencies from package
   to package as before, then adds each package whose dependency groups name one it
