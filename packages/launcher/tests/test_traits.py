@@ -442,8 +442,8 @@ SITES = {
                                            (True, True, False)),
 }
 #: The composer's sites: what composes a harness's launch, which `catalog.plain` names.
-COMPOSER_SITES = ("cli._catalog", "compose.compose", "compose.context",
-                  "presets._not_carried_problem", "presets.mode_of",
+COMPOSER_SITES = ("cli._catalog", "compose.acp.compose", "compose.compose",
+                  "compose.context", "presets._not_carried_problem", "presets.mode_of",
                   "tick.launch_request", "wrapup._first_turn_exit")
 
 
