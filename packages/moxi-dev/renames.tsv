@@ -1651,6 +1651,7 @@ launcher	packages/launcher/src/moxi_launcher/targets.py	sweep	name	folder	run_di
 launcher	packages/launcher/src/moxi_launcher/targets.py	notes["CLAUDE_TRUST_DIR"] = {"folder": str(seed.trust_root(launch.cwd)),	keep	folder	folder
 launcher	packages/launcher/src/moxi_launcher/targets.py	the home folder `env` names (`HOME`, else `USERPROFILE`); None when one is unset."""	keep	HOME	HOME
 launcher	packages/launcher/src/moxi_launcher/targets.py	trust = {"folder": seeded.root_dir, "file": seeded.file, "seed": seeded.outcome}	keep	folder	folder
+launcher	packages/launcher/src/moxi_launcher/tick.py	round_dirs = _ROUND_DIRS.set({})	keep	set	set
 launcher	packages/launcher/src/moxi_launcher/waits.py	Reads.shared	name	err	exc
 launcher	packages/launcher/src/moxi_launcher/waits.py	directed	name	err	exc
 launcher	packages/launcher/tests/launcher_child.py	main	name	error	exc
