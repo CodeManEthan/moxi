@@ -141,7 +141,8 @@ COMMAND_TAKES_NO = {
 }
 #: Settings an `--again` copy leaves behind: they belong to the job they were given to
 #: (`base` to the fork-base build a base job ran for, the wait clocks to its waits).
-NOT_COPIED = ("after", "declaration", "again_of", "first_rank", HANDOFF_OF,
+NOT_COPIED = ("after", "declaration", "declared_name", "again_of", "first_rank",
+              HANDOFF_OF,
               "held_from", "no_entry_since", "waits_since",
               "base",
               "check_owed",
@@ -999,6 +1000,34 @@ def _comms_installed(comms: Any) -> bool:
     return bool(comms)
 
 
+def _refuse_held(conn, declaration: str, what: str) -> None:
+    """Refuse `declaration-queued` when a job not yet ended holds `declaration`: a mark
+    is used once, and a queued job uses its mark on its first run."""
+    for other in queue_store.jobs(conn, tuple(s for s in queue_store.STATES
+                                              if s not in queue_store.ENDED)):
+        if other.settings.get("declaration") == declaration:
+            raise QueueRefused("declaration-queued", f"declaration {declaration} is held "
+                               f"by job {other.job_id}, which has not ended",
+                               f"run moxi launcher declare again for this {what}",
+                               row="declaration")
+
+
+def refuse_queued_declaration(declaration: str, *,
+                              env: Mapping[str, str] | None = None) -> None:
+    """The `run` verb's check that no job not yet ended holds `declaration`, refused as
+    `declaration-queued`; a launch log not made yet holds no job."""
+    from moxi import store as core_store
+
+    try:
+        conn = store.connect(env=env, create=False)
+    except core_store.StoreError:
+        return
+    try:
+        _refuse_held(conn, declaration, "launch")
+    finally:
+        conn.close()
+
+
 def _queue_owner(comms: Any) -> str:
     """The configured comms queue owner, or empty when comms or its owner interface is
     absent or unreadable."""
@@ -1581,5 +1610,6 @@ __all__ = ["BOUND_KEYS", "COMMAND_TAKES_NO", "DEVICE_NAMES", "HANDOFF_OF", "KILL
            "harness_column", "harness_list",
            "marks_words",
            "pulled_id",
+           "refuse_queued_declaration",
            "handoff_shown", "hold", "move_first", "off_posture", "release", "release_room", "remove", "run_still_runs",
            "show"]

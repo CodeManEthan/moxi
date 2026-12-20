@@ -650,6 +650,21 @@ def test_a_declaration_at_add_is_warned_and_not_kept(brief, capsys):
         conn.close()
 
 
+def test_again_leaves_behind_the_declaration_an_older_job_kept(brief, capsys):
+    added(capsys, "--brief-file", str(brief), "--id", "one")
+    conn = store.connect()
+    try:
+        job = queue_store.find(conn, "one")
+        queue_store.update(conn, job.seq, state="done", settings={
+            **job.settings, "declaration": "0123456789ab", "declared_name": "ops-helper"})
+    finally:
+        conn.close()
+    again = added(capsys, "--again", "one")
+    assert again["settings"]["again_of"] == "one"
+    assert "declaration" not in again["settings"]
+    assert "declared_name" not in again["settings"]
+
+
 def test_after_binds_to_the_job_holding_the_id_then(brief, capsys):
     added(capsys, "--brief-file", str(brief), "--id", "first")
     job = added(capsys, "--brief-file", str(brief), "--after", "first", "--after", "later")
