@@ -24,7 +24,7 @@ from moxi_turns.acp.profiles import test_profile as make_test_profile
 from moxi_turns.acp.wire import AcpError
 from moxi_turns.client import Session
 from moxi_turns.harness import CommandRequest
-from moxi_turns.results import Refused
+from moxi_turns.results import Lost, Refused
 
 FAKE = Path(__file__).with_name("fake_acp_agent.py")
 LIVE_S = 10.0
@@ -182,6 +182,129 @@ def test_a_delivery_is_queued_then_delivered_into_its_turn(turns_env, tmp_path):
         assert item["state"] == "delivered" and item["turn_id"]
         assert any(one.get("event") == "cancel" for one in items.values())
         assert any(one.get("text") == "answer:hello" for one in items.values())
+
+
+@pytest.mark.parametrize("space", ["", " ", "\t", "\n", "\u00a0", " \ufeff\t"])
+def test_an_agents_leading_slash_reaches_acp_as_plain_text(turns_env, tmp_path, space):
+    log = tmp_path / "agent.jsonl"
+    env = {**os.environ, "FAKE_ACP_LOG": str(log)}
+    original = f"{space}/review notes"
+    with hosted(tmp_path, env=env) as (host, endpoint):
+        delivery = endpoint.deliver(original, by="comms")
+        assert endpoint.wait(delivery.id, "ended", 5).outcome == "answer"
+        [prompt] = [frame for frame in logged(log)
+                    if frame.get("method") == "session/prompt"]
+        assert prompt["params"]["prompt"][0]["text"] == (
+            f"Message from comms:\n\n{original}")
+        item = latest(host.chat())[f"delivery:{delivery.id}"]
+        assert item["text"] == original
+
+
+def test_the_pages_leading_slash_stays_as_typed(turns_env, tmp_path):
+    log = tmp_path / "agent.jsonl"
+    env = {**os.environ, "FAKE_ACP_LOG": str(log)}
+    with hosted(tmp_path, env=env) as (_, endpoint):
+        delivery = endpoint.deliver("/review notes", by="page")
+        assert endpoint.wait(delivery.id, "ended", 5).outcome == "answer"
+        [prompt] = [frame for frame in logged(log)
+                    if frame.get("method") == "session/prompt"]
+        assert prompt["params"]["prompt"][0]["text"] == "/review notes"
+
+
+@pytest.mark.parametrize("text", ["see /home/x/file", "/home/x/file is the log"])
+def test_a_path_in_an_agents_message_arrives_whole(turns_env, tmp_path, text):
+    log = tmp_path / "agent.jsonl"
+    env = {**os.environ, "FAKE_ACP_LOG": str(log)}
+    with hosted(tmp_path, env=env) as (_, endpoint):
+        delivery = endpoint.deliver(text, by="agent\n\x00\u2028name")
+        assert endpoint.wait(delivery.id, "ended", 5).outcome == "answer"
+        [prompt] = [frame for frame in logged(log)
+                    if frame.get("method") == "session/prompt"]
+        sent = prompt["params"]["prompt"][0]["text"]
+        expected = text if not text.startswith("/") else (
+            f"Message from agentname:\n\n{text}")
+        assert sent == expected
+
+
+def prompts(log):
+    return [[block["text"] for block in frame["params"]["prompt"]]
+            for frame in logged(log) if frame.get("method") == "session/prompt"]
+
+
+def test_a_held_text_and_a_stop_reason_reach_acp_as_plain_text(turns_env, tmp_path):
+    log = tmp_path / "agent.jsonl"
+    with hosted(tmp_path, env={**os.environ, "FAKE_ACP_LOG": str(log)}) as (host, endpoint):
+        first = endpoint.deliver("hold-me", by="comms")
+        until(lambda: prompts(log))
+        held = endpoint.deliver("/held", by=None)
+        reasons = iter(["/stopped"])
+        host.endpoint.on_stop = lambda _facts: next(reasons, None)
+        host.cancel()
+        assert endpoint.wait(first.id, "ended", 5) is not None
+        assert endpoint.wait(held.id, "ended", 5).outcome == "answer"
+        sent = [texts[0] for texts in prompts(log)]
+        assert sent == ["hold-me", "Message:\n\n/held", "Message:\n\n/stopped"]
+
+
+def test_moxis_own_context_after_a_blank_text_is_never_a_command():
+    from moxi_turns.acp.host import _prompt_texts
+
+    assert _prompt_texts(" ", "page", ["/ctx"]) == [" ", "Message:\n\n/ctx"]
+    assert _prompt_texts("/mine", "page", ["/ctx"]) == ["/mine", "\n\n/ctx"]
+    assert _prompt_texts("/x", " \n", []) == ["Message:\n\n/x"]
+
+
+def test_moxis_context_starts_after_a_blank_line_when_the_texts_are_joined():
+    from moxi_turns.acp.host import _prompt_texts
+
+    assert "".join(_prompt_texts("the log", "comms", ["one", "two"])) == "the log\n\none\n\ntwo"
+    assert _prompt_texts("the log", "comms", []) == ["the log"]
+    assert _prompt_texts("", None, ["one", "two"]) == ["", "one", "\n\ntwo"]
+
+
+def test_moxis_context_never_joins_a_command_the_person_typed(turns_env, tmp_path):
+    log = tmp_path / "agent.jsonl"
+    with hosted(tmp_path, env={**os.environ, "FAKE_ACP_LOG": str(log)}) as (host, endpoint):
+        host._first_prompt_context = "from moxi"  # noqa: SLF001
+        for text in ("/review", "next"):
+            assert endpoint.wait(endpoint.deliver(text, by="page").id, "ended", 5)
+        assert prompts(log) == [["/review"], ["next", "\n\nfrom moxi"]]
+
+
+def test_a_usage_reading_given_again_is_no_answer(turns_env, tmp_path):
+    with hosted(tmp_path, env={**os.environ, "FAKE_ACP_SILENT": "usage"}) as (_, endpoint):
+        ends = [endpoint.wait(endpoint.deliver("text", by="page").id, "ended", 5)
+                for _ in range(2)]
+        assert ends[0].outcome == "answer" and isinstance(ends[1], Lost)
+
+
+def test_a_silent_prompt_is_told_before_a_stop_reason_is_sent(turns_env, tmp_path):
+    env = {**os.environ, "FAKE_ACP_SILENT": "empty"}
+    with hosted(tmp_path, env=env) as (host, endpoint):
+        reasons = iter(["go on"])
+        host.endpoint.on_stop = lambda _facts: next(reasons, None)
+        ended = endpoint.wait(endpoint.deliver("text", by="comms").id, "ended", 5)
+        assert isinstance(ended, Lost)
+
+
+@pytest.mark.parametrize(("activity", "lost"), [
+    ("empty", True),
+    ("metadata", True),
+    ("usage", False),
+    ("response-usage", False),
+])
+def test_only_a_completely_silent_acp_turn_is_reported_to_its_sender(
+        turns_env, tmp_path, activity, lost):
+    env = {**os.environ, "FAKE_ACP_SILENT": activity}
+    with hosted(tmp_path, env=env) as (_, endpoint):
+        delivery = endpoint.deliver("ordinary text", by="comms")
+        ended = endpoint.wait(delivery.id, "ended", 5)
+        if lost:
+            assert isinstance(ended, Lost)
+            assert ended.reason == "the agent gave no answer to it"
+            assert ended.delivery == delivery.id
+        else:
+            assert ended.outcome == "answer"
 
 
 class ChatFake(FakeHarness):

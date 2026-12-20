@@ -877,7 +877,8 @@ def read(name: str, *, settings=None, run_trial: bool = True) -> dict:
                       else {"waits": list(closing.waits(
                           found.state, on_closed=found.on_closed,
                           ratify=closing.ratify_of(settings, found.name), seen=seen))}),
-            "warnings": _warnings(found, seen), "stalls": notices.stalled_rows(found.name)}
+            "warnings": _warnings(found, seen),
+            "stalls": notices.stalled_rows(found.name, settings=settings)}
 
 
 # -- as lines ----------------------------------------------------------------------------

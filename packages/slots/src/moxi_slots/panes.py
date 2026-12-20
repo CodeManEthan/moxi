@@ -144,7 +144,7 @@ def _shell_name(path: str) -> str:
     return os.path.basename(path.strip())
 
 
-def _runs_shell(pane: Pane) -> bool:
+def runs_shell(pane: Pane) -> bool:
     """Whether the pane's foreground program is the shell the pane started with (a login
     shell's leading `-` aside), or the pane has died."""
     if pane.dead:
@@ -180,7 +180,7 @@ def facts(number: int, panes: list[Pane]) -> Facts:
     runs = [g for g in ordered if g[0].run]
     homes = [g for g in ordered if g[0].home and not g[0].run]
     home_runs_shell = (len(homes) == 1 and len(homes[0]) == 1
-                       and _runs_shell(homes[0][0]))
+                       and runs_shell(homes[0][0]))
     attached = panes[0].attached
     run = runs[0][0] if runs else None
     if not runs:
@@ -269,4 +269,5 @@ def listing(registry: Registry, now: float | None = None) -> Listing:
 
 
 __all__ = ["FIELDS", "FORMAT", "Pane", "ServerNow", "Facts", "parse", "read",
-           "read_server", "server_of", "facts", "sessions", "slot", "join", "listing"]
+           "read_server", "server_of", "runs_shell", "facts", "sessions", "slot", "join",
+           "listing"]

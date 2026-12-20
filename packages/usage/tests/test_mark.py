@@ -1852,3 +1852,342 @@ def test_a_cut_is_kept_on_disk_across_a_restart():
     mark.reset()
     assert mark.on_tool(s.event()) == "\n".join([
         mark.cut_line(1), f"subagent agent-a0190b00… {notice(101_000)}"])
+
+
+# --- a crossing's line, whatever went wrong the first time ------------------------------
+
+ONLY_CROSSING = {"MOXI_USAGE_WARN_AT": "off", "MOXI_USAGE_CROSSING_AT": "1x"}
+
+
+class Handler:
+    """A crossing handler whose answers the test gives: text, None, or an exception to
+    raise. With `held`, each ask waits for `go` first."""
+
+    def __init__(self, monkeypatch, *answers, held=False):
+        self.answers, self.got = list(answers), []
+        self.go, self.threads = threading.Event(), []
+        if not held:
+            self.go.set()
+        monkeypatch.setattr(mark, "handlers", lambda: [
+            SimpleNamespace(name="launcher", load=lambda: self)])
+
+    def __call__(self, crossing):
+        self.got.append(crossing)
+        self.threads.append(threading.current_thread())
+        assert self.go.wait(20)
+        answer = self.answers.pop(0)
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+    def finish(self):
+        """Let the held asks answer, and wait until usage has heard them."""
+        self.go.set()
+        for thread in self.threads:
+            thread.join(20)
+            assert not thread.is_alive()
+
+
+def crossed(env=ONLY_CROSSING, tokens=110_000):
+    s = Session()
+    s.settle(env)
+    s.context(tokens)
+    return s
+
+
+def short_wait(monkeypatch):
+    monkeypatch.setattr(mark, "handler_wait", lambda: 0.01)
+
+
+def on_disk():
+    return json.loads(mark.state_file("claude", SESSION).read_text())
+
+
+def below(s, env=ONLY_CROSSING):
+    """A compaction: the next reading is under the mark."""
+    s.t.compaction(pre_tokens=110_000)
+    s.context(S, read=P)
+
+
+def prompt(s, env=ONLY_CROSSING):
+    e = s.event(env=env)
+    e.event = "prompt"
+    return e
+
+
+def test_a_handler_that_answers_after_the_wait_is_heard_on_the_next_call(monkeypatch):
+    short_wait(monkeypatch)
+    handler = Handler(monkeypatch, "recycle", held=True)
+    s = crossed(BOTH)
+    assert mark.on_tool(timely(s.event(env=BOTH))) == notice(110_000)
+    assert mark.on_tool(timely(s.event(env=BOTH))) is None       # still at work: not asked again
+    handler.finish()
+    assert on_disk()["waiting"] == {"lines": ["recycle"], "dropped": 0}
+    assert mark.floor(s.event(env=BOTH)) == 0
+    assert mark.on_tool(timely(s.event(env=BOTH))) == "recycle"
+    assert mark.on_tool(timely(s.event(env=BOTH))) is None
+    assert len(handler.got) == 1 and "owed" not in on_disk() and "waiting" not in on_disk()
+
+
+def test_a_late_answer_outlives_an_endpoint_restart(monkeypatch):
+    short_wait(monkeypatch)
+    handler = Handler(monkeypatch, "recycle", held=True)
+    s = crossed()
+    assert mark.on_tool(s.event(env=ONLY_CROSSING)) is None
+    handler.finish()
+    mark.reset()                                  # a new endpoint process
+    said = [mark.on_tool(s.event(env=ONLY_CROSSING)) for _ in range(3)]
+    assert said == [None, "recycle", None]        # its first read catches up
+    assert len(handler.got) == 1
+
+
+def test_a_late_answer_after_the_context_fell_is_dropped_and_the_next_rise_asks_again(
+        monkeypatch, caplog):
+    short_wait(monkeypatch)
+    handler = Handler(monkeypatch, "first rise", "second rise", held=True)
+    s = crossed()
+    assert mark.on_tool(s.event(env=ONLY_CROSSING)) is None
+    below(s)
+    assert mark.on_tool(s.event(env=ONLY_CROSSING)) is None      # re-armed
+    handler.finish()
+    assert "its line is dropped" in caplog.text
+    for _ in range(4):
+        s.context(S, read=P)
+        assert mark.on_tool(s.event(env=ONLY_CROSSING)) is None
+    monkeypatch.setattr(mark, "handler_wait", lambda: 20.0)
+    s.context(120_000)
+    assert mark.on_tool(s.event(env=ONLY_CROSSING)) == "second rise"
+    assert [c.tokens for c in handler.got] == [110_000, 120_000]
+
+
+def test_a_late_line_that_waits_when_the_context_falls_is_dropped(monkeypatch, caplog):
+    short_wait(monkeypatch)
+    handler = Handler(monkeypatch, "recycle", held=True)
+    s = crossed()
+    assert mark.on_tool(s.event(env=ONLY_CROSSING)) is None
+    handler.finish()                              # it waits
+    below(s)
+    assert mark.on_tool(s.event(env=ONLY_CROSSING)) is None
+    assert mark.on_tool(s.event(env=ONLY_CROSSING)) is None
+    assert "waiting" not in on_disk() and "owed" not in on_disk()
+    assert "before its line went out" in caplog.text
+
+
+@pytest.mark.parametrize("source", ["compact", "clear"])
+def test_a_late_line_is_held_from_a_compaction_or_clear_until_a_reading_after_it(
+        monkeypatch, source):
+    import time
+
+    short_wait(monkeypatch)
+    handler = Handler(monkeypatch, "recycle", held=True)
+    s = crossed()
+    assert mark.on_tool(s.event(env=ONLY_CROSSING)) is None
+    handler.finish()
+    at = reader_of().at
+    monkeypatch.setattr(time, "time", lambda: at + 0.001)
+    mark.floor(_ready(source, ONLY_CROSSING))
+    # The harness has not written the new cycle's first request yet: the newest reading is
+    # still the old cycle's, so neither a tool call nor a prompt takes the line.
+    assert mark.on_prompt(prompt(s)) is None
+    assert mark.on_tool(s.event(env=ONLY_CROSSING)) is None
+    assert mark.on_prompt(prompt(s)) is None
+    below(s)
+    assert mark.on_tool(s.event(env=ONLY_CROSSING)) is None
+    assert mark.on_tool(s.event(env=ONLY_CROSSING)) is None
+
+
+def test_a_late_line_goes_out_when_a_compaction_left_the_context_past_the_mark(monkeypatch):
+    import time
+
+    short_wait(monkeypatch)
+    handler = Handler(monkeypatch, "recycle", held=True)
+    s = crossed()
+    assert mark.on_tool(s.event(env=ONLY_CROSSING)) is None
+    handler.finish()
+    at = reader_of().at
+    monkeypatch.setattr(time, "time", lambda: at + 0.001)
+    mark.floor(_ready("compact", ONLY_CROSSING))
+    s.context(111_000)
+    assert mark.on_tool(s.event(env=ONLY_CROSSING)) == "recycle"
+
+
+def test_a_late_answer_is_never_given_to_another_session(monkeypatch):
+    short_wait(monkeypatch)
+    handler = Handler(monkeypatch, "recycle", held=True)
+    s = crossed()
+    assert mark.on_tool(s.event(env=ONLY_CROSSING)) is None
+    other = Session("0190b000-0000-7000-8000-0000000004b2")
+    other.settle(ONLY_CROSSING)
+    handler.finish()
+    other.context(50_000)
+    assert mark.on_tool(other.event(env=ONLY_CROSSING)) is None
+    assert mark.on_prompt(prompt(other)) is None
+    assert mark.on_tool(s.event(env=ONLY_CROSSING)) == "recycle"
+
+
+def test_a_late_answer_after_gone_writes_no_file(monkeypatch):
+    short_wait(monkeypatch)
+    handler = Handler(monkeypatch, "recycle", held=True)
+    s = crossed()
+    assert mark.on_tool(s.event(env=ONLY_CROSSING)) is None
+    mark.gone(SimpleNamespace(event="gone", harness="claude", session_id=SESSION, env={}))
+    handler.finish()
+    assert not mark.state_file("claude", SESSION).exists()
+
+
+def test_a_handler_that_raised_is_asked_again_with_the_same_crossing(monkeypatch):
+    handler = Handler(monkeypatch, RuntimeError("busy"), RuntimeError("busy"), "recycle")
+    s = crossed(BOTH)
+    assert mark.on_tool(s.event(env=BOTH)) == notice(110_000)
+    assert mark.floor(s.event(env=BOTH)) == 0
+    s.context(111_000)
+    assert mark.on_tool(s.event(env=BOTH)) is None
+    assert mark.on_tool(s.event(env=BOTH)) == "recycle"
+    assert mark.on_tool(s.event(env=BOTH)) is None
+    assert len(handler.got) == 3 and handler.got[0] == handler.got[1] == handler.got[2]
+
+
+def test_a_handler_is_asked_three_times_in_all_then_one_line_says_it_is_lost(
+        monkeypatch, caplog):
+    handler = Handler(monkeypatch, *(RuntimeError(f"busy {n}") for n in range(9)))
+    s = crossed()
+    with caplog.at_level(logging.WARNING, logger="moxi.usage"):
+        for _ in range(6):
+            assert mark.on_tool(s.event(env=ONLY_CROSSING)) is None
+    assert len(handler.got) == 3
+    [said] = [r.getMessage() for r in caplog.records]
+    assert "launcher" in said and "is lost" in said and "RuntimeError: busy 2" in said
+    assert "owed" not in on_disk()
+
+
+def test_a_handler_that_raises_after_the_wait_is_asked_again_too(monkeypatch):
+    short_wait(monkeypatch)
+    handler = Handler(monkeypatch, RuntimeError("busy"), "recycle", held=True)
+    s = crossed()
+    assert mark.on_tool(s.event(env=ONLY_CROSSING)) is None
+    handler.finish()
+    monkeypatch.setattr(mark, "handler_wait", lambda: 20.0)
+    assert mark.on_tool(s.event(env=ONLY_CROSSING)) == "recycle"
+
+
+def test_a_handler_with_nothing_to_say_is_not_asked_again(monkeypatch):
+    handler = Handler(monkeypatch, None)
+    s = crossed()
+    for _ in range(3):
+        assert mark.on_tool(s.event(env=ONLY_CROSSING)) is None
+    assert len(handler.got) == 1
+
+
+def test_only_the_handler_that_raised_is_asked_again(monkeypatch):
+    asked, answers = [], [RuntimeError("busy"), "line b"]
+
+    def b(c):
+        asked.append("b")
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(mark, "handlers", lambda: [
+        SimpleNamespace(name="a", load=lambda: lambda c: asked.append("a") or "line a"),
+        SimpleNamespace(name="b", load=lambda: b)])
+    s = crossed()
+    assert mark.on_tool(s.event(env=ONLY_CROSSING)) == "line a"
+    assert mark.on_tool(s.event(env=ONLY_CROSSING)) == "line b"
+    assert asked == ["a", "b", "b"]
+
+
+def test_an_ask_owed_outlives_an_endpoint_restart(monkeypatch):
+    handler = Handler(monkeypatch, RuntimeError("busy"), "recycle")
+    s = crossed()
+    assert mark.on_tool(s.event(env=ONLY_CROSSING)) is None
+    mark.reset()                                  # a new endpoint process
+    said = [mark.on_tool(s.event(env=ONLY_CROSSING)) for _ in range(3)]
+    assert said == [None, "recycle", None]        # its first read catches up
+    assert handler.got[0] == handler.got[1]
+
+
+def test_an_ask_owed_ends_when_the_context_falls(monkeypatch):
+    handler = Handler(monkeypatch, RuntimeError("busy"), "recycle")
+    s = crossed()
+    assert mark.on_tool(s.event(env=ONLY_CROSSING)) is None
+    below(s)
+    assert mark.on_tool(s.event(env=ONLY_CROSSING)) is None
+    assert mark.on_tool(s.event(env=ONLY_CROSSING)) is None
+    assert len(handler.got) == 1 and on_disk()["readers"] == {}
+
+
+def test_the_next_prompt_takes_what_waits_and_asks_what_is_owed(monkeypatch):
+    short_wait(monkeypatch)
+    handler = Handler(monkeypatch, "recycle", held=True)
+    s = crossed()
+    assert mark.on_prompt(prompt(s)) is None
+    assert mark.on_tool(s.event(env=ONLY_CROSSING)) is None
+    assert mark.on_prompt(prompt(s)) is None      # the handler is still at work
+    handler.finish()
+    assert mark.on_prompt(prompt(s)) == "recycle"
+    assert mark.on_prompt(prompt(s)) is None
+    assert mark.on_tool(s.event(env=ONLY_CROSSING)) is None
+    assert "waiting" not in on_disk()
+
+
+def test_a_prompt_asks_a_handler_that_raised_again(monkeypatch):
+    Handler(monkeypatch, RuntimeError("busy"), "recycle")
+    s = crossed()
+    assert mark.on_tool(s.event(env=ONLY_CROSSING)) is None
+    assert mark.on_prompt(prompt(s)) == "recycle"
+    assert mark.on_tool(s.event(env=ONLY_CROSSING)) is None
+
+
+def test_a_prompt_with_no_mark_stamped_or_of_an_agent_adds_nothing():
+    s = Session()
+    assert mark.on_prompt(prompt(s, env={})) is None
+    assert mark._sessions == {}
+    e = prompt(s)
+    e.agent_id = AGENT
+    assert mark.on_prompt(e) is None
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_a_late_answer_and_the_next_calls_at_once_send_the_line_once(seed, monkeypatch):
+    import random
+    import time
+
+    rng = random.Random(seed)
+    short_wait(monkeypatch)
+    handler = Handler(monkeypatch, "recycle", held=True)
+    s = crossed()
+    said = [mark.on_tool(s.event(env=ONLY_CROSSING))]
+    start = threading.Barrier(6)
+
+    def call(pause):
+        start.wait(20)
+        time.sleep(pause)
+        for _ in range(5):
+            said.append(mark.on_tool(s.event(env=ONLY_CROSSING)))
+
+    workers = [threading.Thread(target=call, args=(rng.random() * 0.004,))
+               for _ in range(5)]
+    for w in workers:
+        w.start()
+    start.wait(20)
+    time.sleep(rng.random() * 0.004)
+    handler.finish()
+    for w in workers:
+        w.join(20)
+        assert not w.is_alive()
+    said.append(mark.on_tool(s.event(env=ONLY_CROSSING)))
+    assert [line for line in said if line] == ["recycle"]
+    assert len(handler.got) == 1
+    assert "waiting" not in on_disk() and "owed" not in on_disk()
+
+
+def test_a_crossings_line_past_the_cap_is_logged_as_lost(monkeypatch, caplog):
+    Handler(monkeypatch, "recycle")
+    s = crossed()
+    assert mark.on_tool(late(s.event(env=ONLY_CROSSING))) is None
+    session = mark._session("claude", SESSION)
+    with session.lock:
+        session.wait(["z" * 3999])
+    assert "a crossing's line of 7 characters is lost" in caplog.text
+    assert "recycle" not in caplog.text                           # never the line's own words
