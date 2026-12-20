@@ -11,8 +11,9 @@ A daemon switch, a switchless timer and a wrap's key have no entry.
 Its one key with no `/`, `"holds"`, maps `<backend>:<unit>` to `{"disabled": <bool>,
 "placed": <bool>, "at": <UTC>}`: a hold `moxi.units.hold` placed on a foreign daemon of
 launchd or Task Scheduler. `disabled` is whether the unit was already disabled before the
-hold, and `placed` is False only while the hold is being placed. systemd's hold is a marked
-file of its own and has no entry.
+hold, and `placed` is False while the hold is being placed, until the next status or
+release drops that entry. Only an entry with `placed` true is a hold. systemd's hold
+is a marked file of its own and has no entry.
 """
 
 from __future__ import annotations

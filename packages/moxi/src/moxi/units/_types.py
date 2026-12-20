@@ -214,7 +214,8 @@ class UnitState:
     `enabled` is whether it starts at login or on schedule, None when the backend cannot
     say. `held` is set only for a foreign daemon: whether a hold `moxi.units.hold` placed
     keeps its next start from using a changed definition, or None when it cannot be read.
-    A daemon a person disabled is not held, and neither is one a person enabled since.
+    A daemon a person disabled is not held, and neither is one a person enabled since,
+    nor one whose hold was never placed.
     `wrapped` is set only for a foreign timer that a module wrapped.
 
     A daemon with a `socket` has a second state, kind `socket`, under its name, right

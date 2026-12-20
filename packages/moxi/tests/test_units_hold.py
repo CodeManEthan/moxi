@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import json
+import os
 import plistlib
 import subprocess
+import sys
+import time
 
 import pytest
 
 from moxi import units
 from moxi.units import _backend, _state
-from moxi.units._launchd import LaunchdBackend
-from moxi.units._schtasks import SchtasksBackend
+from moxi.units._launchd import LaunchdBackend, _hold_key as _launchd_hold_key
+from moxi.units._schtasks import SchtasksBackend, _hold_key as _task_hold_key
 from moxi.units._systemd import SystemdBackend, hold_dropin_name
 
 
@@ -337,18 +340,150 @@ def test_a_release_the_supervisor_refuses_keeps_the_hold(world):
     assert world.release().ok and world.enabled
 
 
-def test_a_hold_stopped_after_its_disable_reads_held_and_is_released(world):
+def test_a_hold_stopped_before_it_was_placed_is_not_held(world):
+    """The disable ran and the unit is off, but the entry was never marked placed.
+    That is not a hold, so release leaves the unit disabled and the entry goes."""
     (key,) = _keys_after_hold(world)
     _state.record_hold(key, disabled=False, placed=False)
-    assert world.held() is True
-    assert world.release().ok and world.enabled and _state.holds() == {}
+    assert not world.enabled
+    assert world.held() is False and _state.holds() == {}
+    world.fake.calls.clear()
+    released = world.release()
+    assert released.ok and "is not held" in released.lines[0]
+    assert not world.enabled and world.fake.calls == []
 
 
-def test_status_leaves_the_record_of_a_hold_being_placed(world):
-    (key,) = _keys_after_hold(world)
-    _state.record_hold(key, disabled=False, placed=False)
-    world.person_sets(enabled=True)
-    assert world.held() is False and set(_state.holds()) == {key}
+def test_status_drops_an_unplaced_record_and_the_unit_stays_enabled(world):
+    _state.record_hold(_record_key(world), disabled=False, placed=False)
+    assert world.held() is False and world.enabled and _state.holds() == {}
+
+
+def test_a_person_disabling_after_an_unplaced_record_is_not_a_hold(world):
+    """A hold stopped after its record and before its disable. The unit is still on,
+    then a person turns it off. Status must not read that as Moxi's hold."""
+    _state.record_hold(_record_key(world), disabled=False, placed=False)
+    assert world.enabled
+    world.person_sets(enabled=False)
+    assert world.held() is False and not world.enabled and _state.holds() == {}
+
+
+def test_release_drops_an_unplaced_record_and_leaves_the_unit_disabled(world):
+    _state.record_hold(_record_key(world), disabled=False, placed=False)
+    world.person_sets(enabled=False)
+    world.fake.calls.clear()
+    released = world.release()
+    assert released.ok and "is not held" in released.lines[0]
+    assert not world.enabled and world.fake.calls == [] and _state.holds() == {}
+
+
+def test_a_hold_that_completes_still_reads_held(world):
+    assert world.hold().ok
+    assert world.held() is True and not world.enabled
+    assert world.release().ok and world.enabled and world.held() is False
+
+
+def test_a_status_beside_a_hold_between_its_steps_keeps_the_entry(world, tmp_path):
+    """While hold still has the core lock, between the unplaced record and the disable,
+    a status in another process must not drop the entry, even when it reads the unit
+    as disabled. Once the hold finishes, the unit reads held."""
+    ready = tmp_path / "ready"
+    go = tmp_path / "go"
+    result = tmp_path / "result"
+    agents = world.plist.parent if world.system == "launchd" else tmp_path
+    proc = subprocess.Popen(
+        [sys.executable, "-c", _BESIDE, world.system, world.ref, str(agents),
+         str(ready), str(go), str(result)],
+        env=os.environ.copy(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+    def runner(cmd, *, env=None, timeout=None):
+        args = tuple(cmd[1:])
+        pausing = (args[:1] == ("disable",) if world.system == "launchd"
+                   else "/disable" in args)
+        if pausing:
+            ready.write_text("ready")
+            deadline = time.monotonic() + 20
+            while not go.exists():
+                if proc.poll() is not None:
+                    raise AssertionError(proc.stderr.read())
+                if time.monotonic() >= deadline:
+                    raise AssertionError("the other status did not finish")
+                time.sleep(0.02)
+        return world.fake(cmd, env=env, timeout=timeout)
+
+    try:
+        acted = units.hold(world.ref, runner=runner)
+        out = proc.communicate(timeout=20)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+    assert proc.returncode == 0, out[1]
+    report = json.loads(result.read_text())
+    assert report["held"] is False and report["keys"] == [_record_key(world)]
+    assert acted.ok and world.held() is True and not world.enabled
+
+
+_BESIDE = """\
+import json, sys, time
+from pathlib import Path
+
+system, ref, agents, ready, go, result = sys.argv[1:7]
+ready_path, go_path, result_path = Path(ready), Path(go), Path(result)
+deadline = time.monotonic() + 20
+while not ready_path.exists():
+    if time.monotonic() >= deadline:
+        raise SystemExit("the hold did not reach its disable")
+    time.sleep(0.02)
+try:
+    import subprocess
+
+    from moxi import units
+    from moxi.units import _backend, _state
+
+    if system == "launchd":
+        from moxi.units._launchd import LaunchdBackend
+
+        class Runner:
+            def __call__(self, cmd, *, env=None, timeout=None):
+                text = ("gui/501 = {\\n\\tservices = {\\n"
+                        f"\\t\\t123 - {ref}\\n\\t}}\\n"
+                        "\\tdisabled services = {\\n"
+                        f'\\t\\t"{ref}" => disabled\\n'
+                        "\\t}}\\n}\\n")
+                return subprocess.CompletedProcess(cmd, 0, text, "")
+
+        backend = LaunchdBackend(agents=Path(agents), uid=501)
+    else:
+        from moxi.units._schtasks import SchtasksBackend
+
+        class Runner:
+            def __call__(self, cmd, *, env=None, timeout=None):
+                if cmd[0] == "powershell.exe":
+                    body = [{"path": "\\\\", "name": ref, "state": "Running",
+                             "enabled": False, "last_run": "2026-12-20T01:02:03",
+                             "last_result": 0}]
+                    return subprocess.CompletedProcess(cmd, 0, json.dumps(body), "")
+                return subprocess.CompletedProcess(cmd, 1, "", "not used")
+
+        backend = SchtasksBackend()
+    with _backend.use(backend):
+        state, = units.status([], foreign=[ref], kinds={ref: "daemon"}, runner=Runner())
+    result_path.write_text(json.dumps({
+        "held": state.held, "enabled": state.enabled, "state": state.state,
+        "detail": state.detail, "keys": sorted(_state.holds())}))
+except Exception as exc:
+    result_path.write_text(json.dumps({"error": f"{type(exc).__name__}: {exc}"}))
+    raise
+finally:
+    go_path.write_text("1")
+"""
+
+
+def _record_key(world):
+    if world.system == "launchd":
+        return _launchd_hold_key(world.ref)
+    ref = world.ref if world.ref.startswith("\\") else "\\" + world.ref
+    return _task_hold_key(ref)
 
 
 def _keys_after_hold(world):
