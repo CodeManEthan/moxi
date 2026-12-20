@@ -175,14 +175,15 @@ def _switches(folded: state.State):
     # too is loaded when a log is first read. Its reads of the core are not made here.
     from . import switches
     for one in switches.open_of(folded):
-        yield one.id, {"key": one.key, "what": one.what, "how": one.how,
-                       "needs": one.needs, "stage": one.stage, "answer": one.answer,
-                       "answered_by": one.answered_by, "install": one.install,
-                       "turned": one.turned,
-                       "step": one.step, "due": switches.is_due(folded, one),
-                       "by": one.by, "at": one.at, "kind": one.kind,
-                       "landing": one.landing, "repo": one.repo,
-                       "prefix": one.prefix, "host": one.host}
+        body = {"key": one.key, "what": one.what, "how": one.how,
+                "needs": one.needs, "stage": one.stage, "answer": one.answer,
+                "answered_by": one.answered_by, "install": one.install,
+                "turned": one.turned, "step": one.step,
+                "due": switches.is_due(folded, one), "by": one.by, "at": one.at}
+        if one.kind is not None:
+            body.update(kind=one.kind, landing=one.landing, repo=one.repo,
+                        prefix=one.prefix, host=one.host)
+        yield one.id, body
 
 
 def _waits(folded: state.State):
