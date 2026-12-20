@@ -764,6 +764,16 @@ def opencode_cli(monkeypatch):
         raise AssertionError(argv)
 
     monkeypatch.setattr(subprocess, "run", run)
+
+    def run_through_tree(binary, args, *, include_stderr=False, **_kwargs):
+        try:
+            done = run([binary, *args])
+        except OSError:
+            return opencode.COULD_NOT_RUN, ""
+        output = f"{done.stderr}\n{done.stdout}" if include_stderr else done.stdout
+        return done.returncode, output
+
+    monkeypatch.setattr(opencode, "run_opencode", run_through_tree)
     return report
 
 

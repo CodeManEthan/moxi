@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+- One unreadable queue file no longer ends the notice timer's pass. The timer skips that
+  repo until the next pass, then continues retries for other repos, Landed lines and the
+  self-start.
+- `notices.tell_stalls` (true by default) turns off the stall part of the notice timer
+  alone. While it is false the timer closes install steps, retries notices and starts
+  ready stages, but reads no round for stalls, and `next`, the list and the page show
+  none, those found before included.
+- The notice timer retries a repo's lander notices only when one is owed: comms has a
+  send left to try, holds a result the queue file lacks, a row was never submitted, or
+  comms can't say what it keeps. A pass with nothing owed reads each repo's queue file
+  and comms' record of its notices once.
+- The focused retest gives a result: its report goes to a temporary folder a test run may
+  write to, where rounds' state folder refused it, and a lander keeps the `TMPDIR`, `TEMP`
+  and `TMP` of whoever started it. `ci.retest` takes `workers`, the test workers one run
+  uses, which it declares to the check line and which fills `{workers}`; left out, it
+  counts as every CPU. A batch's waits for the line add up to at most ten minutes, and no
+  run starts once the retest has held the pass for twenty. A run that wrote no report is
+  recorded with the name of its log. Each run now starts from its commit with untracked
+  leftovers removed, and a lander whose inherited temporary folder disappears falls
+  back to the system temporary folder.
+- A lander pass reads the queue's record once, however many notices are kept: the lander
+  keeps the events it has parsed and parses only what was appended since, and folding
+  them takes time in step with the file. A notice's result is written only after a second
+  look under the file's lock, and after `--drop-undelivered` only a result that reached
+  someone is, so a dropped notice is not listed as undelivered again. Nothing is appended
+  to a queue file that ends in a line with no line end.
+
 ## 0.1.6 (2026-12-18)
 
 - A round's own step gets a scratch folder at `<cache dir>/step-scratch/<project>/<slug>/<step>`,

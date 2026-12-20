@@ -169,12 +169,17 @@ def test_no_opencode_host_module_names_a_raw_socket():
 def test_opencode_launch_config_is_public():
     from pathlib import Path as _Path
 
-    assert "launch_config" in opencode.__all__
+    assert {"config_content", "launch_config"} <= set(opencode.__all__)
     assert opencode.launch_config({"model": "p/m"}, None) == {"model": "p/m"}
     given = _Path("/x/instructions.md")
     assert opencode.launch_config({}, given) == {"instructions": [str(given)]}
     assert opencode.launch_config({}, given, ["/x/one.md", "/x/two.md"]) == {
         "instructions": [str(given), "/x/one.md", "/x/two.md"]}
+    assert opencode.launch_config(
+        {"mcp": {"moxi": {"type": "local"}}}, None,
+        base={"mcp": {"mine": {"type": "remote"}}, "theme": "mine"}) == {
+            "mcp": {"mine": {"type": "remote"}, "moxi": {"type": "local"}},
+            "theme": "mine"}
 
 
 # -- the window, in process ------------------------------------------------------------------

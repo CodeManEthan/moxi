@@ -152,7 +152,8 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     owned = {} if ctx.resume else {"session_id": ctx.session_id}
     fit = catalog.fit(HARNESS, mode_, {**values, **owned}, ctx.chosen)
     extra = [str(token) for token in values.get(catalog.EXTRA) or ()]
-    catalog.refuse_passthrough(HARNESS, extra, mode_)
+    catalog.refuse_passthrough(HARNESS, extra, mode_,
+                               off_posture=bool(values.get("off_posture")))
     additions = ctx.additions if (turns and not identity) else None
 
     rows = catalog.load(HARNESS).rows

@@ -25,7 +25,7 @@ PI = "pi"
 #: The harnesses whose sessions usage reads, in the order it asks and lists them.
 SESSIONS = (CLAUDE, CODEX, OPENCODE, MUSE, GROK, ANTIGRAVITY, PI)
 #: The harnesses whose plan limits usage reads, in the order it lists them.
-LIMITS = (CLAUDE, CODEX, GROK)
+LIMITS = (CLAUDE, CODEX, GROK, ANTIGRAVITY)
 
 __all__ = [
     "ANTIGRAVITY",

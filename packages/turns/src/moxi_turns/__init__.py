@@ -28,10 +28,13 @@ out of the harness. This package is turns' whole public API, the announcement's
 
     d = s.deliver(text, *, only_if_idle=False, if_turn_number=None, refuse_draft=False,
                   refuse_agents=False, ref=None, by=None, senders=())
-    d = s.steer(text, *, ref=None, by=None, senders=())
+    d = s.steer(text, *, ref=None, by=None, senders=(), restart_limit=False)
                              # by: the asking module; senders: the names the text speaks
                              # for; prompt listeners read them as delivery_by and
-                             # delivery_senders
+                             # delivery_senders; restart_limit: the text is a prompt the
+                             # person typed, so a reporting child's run limit counts its
+                             # seconds again
+    d.limit_restarted        # whether that steer started the seconds again
     d = s.fork(text, *, by, ref=None, keep=False, round_timeout_s=None, name=None,
                fresh=False, report=None)
                              # a fork of the main loop (capability fork), or a fresh

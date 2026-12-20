@@ -110,7 +110,7 @@ from typing import Any
 from moxi import paths, proc
 from moxi.paths import Layout
 
-from . import children, store
+from . import children, first, store
 from .first import MODULE
 
 log = logging.getLogger("moxi.launcher.firing")
@@ -991,11 +991,17 @@ def hand_later(turns: Any, job: Job, row: store.LaunchRow, session_id: str,
     """Hand the brief to the running with-parent child `row` as its next turn, carrying
     the job's invocation (turns' `deliver` with `invocation`) when the child reports to
     its parent, so its report duty moves to it; a child that reports to no one owes no
-    report, and takes the brief as a plain turn. A fresh child's context goes ahead of it
-    as at its first turn. Raises `LaunchFailed` with turns' reason."""
-    fresh = str(job.child.get("start") or "fork") == "fresh"
-    text = first_turn(job, brief) if fresh else brief
+    report, and takes the brief under the same launcher header as its first turn. A fresh
+    child's context goes ahead of it as at its first turn. Raises `LaunchFailed` with
+    turns' reason."""
     reports = (job.child.get("report") or {}).get("to") == "parent"
+    fresh = str(job.child.get("start") or "fork") == "fresh"
+    if fresh:
+        text = first_turn(job, brief)
+    elif reports:
+        text = brief
+    else:
+        text = first.text(by=BY, brief=brief) or brief
     try:
         session_obj = turns.find(session_id=session_id)
     except Exception as exc:  # noqa: BLE001 -- the hand-in's failure is the firing's end
