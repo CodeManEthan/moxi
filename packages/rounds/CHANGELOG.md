@@ -3,9 +3,10 @@
 ## Unreleased
 
 - The self-start passes over a stage that is `on hold`, including a hold marked after
-  the pass first read the stage and a start cut off after commission. If the project's
-  log cannot be read, it starts nothing in that project and continues with the others.
-  A named release lets its next pass proceed, and a hand commission still releases it.
+  the pass first read the stage, after commission but before its queued mark, and a
+  start cut off after commission. If the project's log cannot be opened or parsed, it
+  starts nothing in that project and continues with the others. A named release lets
+  its next pass proceed, and a hand commission or queued mark still works.
 - `moxi rounds mark ROUND B<n> --hold|--release --record PTR` records that one
   stage waits on purpose, and the project form covers every stage in the project,
   including ones added later. A stage's own mark wins over the project's, and a

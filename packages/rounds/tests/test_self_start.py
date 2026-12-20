@@ -330,8 +330,9 @@ def test_a_hold_marked_after_the_pass_read_is_refused_by_commission(
     assert comms.told == {}
 
 
+@pytest.mark.parametrize("broken", ["malformed", "unopenable"])
 def test_an_unreadable_project_log_stops_only_that_projects_starts(
-        planned, comms, repo, tmp_path, capsys):
+        planned, comms, repo, tmp_path, capsys, monkeypatch, broken):
     own_dir = planned()
     finished(own_dir)
     from moxi import cli
@@ -354,7 +355,17 @@ def test_an_unreadable_project_log_stops_only_that_projects_starts(
     finished(other_dir)
     capsys.readouterr()
     project_log = log.project_log(tmp_path / "notes" / "rounds")
-    project_log.write_text("not an event\n", encoding="utf-8")
+    if broken == "malformed":
+        project_log.write_text("not an event\n", encoding="utf-8")
+    else:
+        real_read = Path.read_bytes
+
+        def unreadable(path):
+            if path == project_log:
+                raise PermissionError(13, "Permission denied", str(path))
+            return real_read(path)
+
+        monkeypatch.setattr(Path, "read_bytes", unreadable)
 
     done = starting.start_ready(by="timer", comms=comms)
 
@@ -551,6 +562,79 @@ def test_a_project_log_damaged_after_the_pass_read_is_refused_by_commission(
     assert "the project's log could not be read" in done.line
     assert not events(own_dir, "build.commissioned")
     assert comms.told == {}
+
+
+def test_a_project_log_damaged_inside_the_queued_mark_waits_for_the_next_pass(
+        planned, comms, tmp_path, monkeypatch):
+    own_dir = planned()
+    starting.set_start(ROUND, "B2", queued=True, brief=body_file(tmp_path), by=LEAD)
+    finished(own_dir)
+    project_log = log.project_log(tmp_path / "notes" / "rounds")
+    real_mark = step_workers.mark
+
+    def raced(*args, **kwargs):
+        project_log.write_text("not an event\n", encoding="utf-8")
+        return real_mark(*args, **kwargs)
+
+    monkeypatch.setattr(step_workers, "mark", raced)
+
+    [waits] = start(comms)
+
+    [made] = events(own_dir, "build.commissioned")
+    scratch = Path(places_expand(made["scratch"]))
+    assert "the project's log could not be read" in waits.line
+    assert not events(own_dir, step_workers.EVENT)
+    assert not (scratch / starting.DONE_FILE).exists()
+    assert comms.told == {}
+
+    monkeypatch.setattr(step_workers, "mark", real_mark)
+    project_log.unlink()
+    [queued] = starting.start_ready(by="timer", comms=comms)
+
+    assert queued.outcome == starting.QUEUED
+    assert events(own_dir, step_workers.EVENT)[0]["queued"] is True
+    assert (scratch / starting.DONE_FILE).is_file()
+
+
+@pytest.mark.parametrize("resume", [False, True], ids=["fresh", "resume"])
+@pytest.mark.parametrize("target, stage", [(ROUND, "B2"), ("proj-a", None)],
+                         ids=["stage-hold", "project-hold"])
+def test_a_hold_marked_inside_the_queued_mark_waits_for_a_release(
+        planned, comms, tmp_path, monkeypatch, resume, target, stage):
+    own_dir = planned()
+    starting.set_start(ROUND, "B2", queued=True, brief=body_file(tmp_path), by=LEAD)
+    finished(own_dir)
+    if resume:
+        kill_once(monkeypatch, step_workers, "mark")
+        with pytest.raises(Killed):
+            start(comms)
+    real_mark = step_workers.mark
+
+    def raced(*args, **kwargs):
+        marking.set_hold(target, stage, held=True, record=PTR, by=LEAD)
+        return real_mark(*args, **kwargs)
+
+    monkeypatch.setattr(step_workers, "mark", raced)
+
+    [held] = starting.start_ready(by="timer", comms=comms) if resume else start(comms)
+
+    [made] = events(own_dir, "build.commissioned")
+    scratch = Path(places_expand(made["scratch"]))
+    register = (states.fold(log.read(log.project_log(tmp_path / "notes" / "rounds")))
+                if stage is None else states.State())
+    assert held.outcome == on_hold.WORDS
+    assert on_hold.of(folded(own_dir), register, "B2") is not None
+    assert not events(own_dir, step_workers.EVENT)
+    assert not (scratch / starting.DONE_FILE).exists()
+    assert comms.told == {}
+
+    monkeypatch.setattr(step_workers, "mark", real_mark)
+    marking.set_hold(target, stage, held=False, record=PTR, by=LEAD)
+    [queued] = starting.start_ready(by="timer", comms=comms)
+
+    assert queued.outcome == starting.QUEUED
+    assert events(own_dir, step_workers.EVENT)[0]["queued"] is True
+    assert (scratch / starting.DONE_FILE).is_file()
 
 
 def test_a_queued_start_cut_off_at_its_tell_is_told_and_not_queued_twice(

@@ -496,8 +496,12 @@ def _resume(ctx: _Context, commissioned: dict) -> Start:
 
 def _ended(start: Start, scratch: Path) -> Start:
     """Leave `DONE_FILE` in the build's scratch folder: the steps after the commission
-    ended, so no later pass takes them up. A file that can't be written leaves them to
-    the next pass, whose tells comms sends no second time."""
+    ended, so no later pass takes them up. A held stage or unreadable project log has
+    not ended these steps and leaves no file. A file that can't be written leaves them
+    to the next pass, whose tells comms sends no second time."""
+    if start.outcome == on_hold.WORDS or (start.outcome == NOT_STARTED
+                                          and start.step is None):
+        return start
     try:
         _write(scratch / DONE_FILE, f"{start.outcome}\n")
     except OSError:
@@ -543,9 +547,13 @@ def _carry(ctx: _Context, ahead: Given | None, *, build: str, scratch: Path,
         if not marked:
             step_workers.mark(ctx.name, steps.BUILD, stage=ctx.stage, queued=True,
                               brief=brief_file, harness=ahead.harness, by=ctx.by,
-                              settings=ctx.settings)
+                              settings=ctx.settings, self_start=True)
     except UnfencedTest:
         raise
+    except step_workers.SelfStartHeld as exc:
+        return _held(ctx, exc.hold)
+    except step_workers.SelfStartProjectUnreadable as exc:
+        return _unread(ctx, PROJECT_LOG, exc.unreadable)
     except Refused as exc:
         return _refused(ctx, MARK, None, [one.reason for one in exc.unmet],
                         build=build)

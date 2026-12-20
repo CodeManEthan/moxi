@@ -25,10 +25,12 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import (builds, ending, flows, folders, questions, sizing, steps, verdicts, write)
+from . import (builds, ending, flows, folders, on_hold, questions, sizing, steps,
+               verdicts, write)
 from . import settings as own
 from . import state as states
-from .errors import BadArgument, BadBlock, NoLog, NoRound, Problem, Unmet
+from .errors import (BadArgument, BadBlock, NoLog, NoRound, Problem, Refused, Unmet,
+                     Unreadable)
 
 #: The event that sets or clears who works a step.
 EVENT = "step.worker"
@@ -115,6 +117,24 @@ class MarkedStep:
     harness: str | None
     event: dict
     failed: tuple[tuple[Callable, Exception], ...] = ()
+
+
+class SelfStartHeld(Refused):
+    """A self-start's queued mark refused by the stage's standing hold."""
+
+    def __init__(self, unmet: Sequence[Unmet], *, hold: on_hold.Hold):
+        self.hold = hold
+        super().__init__(unmet)
+
+
+class SelfStartProjectUnreadable(Refused):
+    """A self-start's queued mark refused because its project log could not be read."""
+
+    def __init__(self, unreadable: Unreadable):
+        self.unreadable = unreadable
+        super().__init__([Unmet(
+            f"the project's log could not be read: {unreadable.reason}",
+            unreadable.fix or "repair the project's log, then run the self-start again")])
 
 
 # -- reading -----------------------------------------------------------------------------
@@ -255,17 +275,19 @@ def mark(target: str, step: str, *, stage: str | None = None,
          worker: str | None = None, queued: bool = False,
          brief: Path | str | None = None, harness: str | None = None,
          by: str, settings=None, wait_s: float = write.WAIT_S,
-         at: str | None = None) -> MarkedStep:
+         at: str | None = None, self_start: bool = False) -> MarkedStep:
     """Set or clear who works `step` (on `stage` for a stage step, None for a round's own
     step) of the round `target`: either `--worker NAME|none` or `--queued --brief FILE
-    [--harness H[,H...]]`.
+    [--harness H[,H...]]`. `self_start` marks the self-start's queued write, which is
+    refused while the stage is on hold or the project's log cannot be read.
 
     Raises `BadArgument` for missing or conflicting arguments, `BadBlock` for a brief
     that can't be read or fails block checks, `UnknownProject`, `NoFolder` or `NoRound`
     for a round that can't be found, and `Refused` when the round has ended, the step is
     not in the round's flow, `stage` is given for a round step or left out for a stage
     step, a stage step's stage is not commissioned or already ended, `--worker none` is
-    given for a build step (`needs-builder`), or a stage step's brief fails sizing.
+    given for a build step (`needs-builder`), a stage step's brief fails sizing, or the
+    self-start finds the stage on hold or the project's log unreadable.
     """
     if not isinstance(target, str) or "/" not in target:
         raise BadArgument(f"{target!r} is not a round",
@@ -309,6 +331,7 @@ def mark(target: str, step: str, *, stage: str | None = None,
     limit = own.round_setting(settings, home.project, sizing.LIMIT)
     show = f"moxi rounds show {name}"
     parsed: dict[str, object] = {}
+    blocked: on_hold.Hold | None = None
 
     def gates(view):
         unmet: list[Unmet] = []
@@ -365,6 +388,17 @@ def mark(target: str, step: str, *, stage: str | None = None,
                 parsed["round_brief"] = _read_brief(brief)
         return None
 
+    def self_start_clear(view):
+        nonlocal blocked
+        if not self_start or stage is None:
+            return None
+        blocked = on_hold.of(view.state, view.project_state, stage)
+        if blocked is None:
+            return None
+        return Unmet(
+            f"{stage} is {on_hold.WORDS}: {on_hold.said(blocked.data())}",
+            f"moxi rounds mark {name} {stage} --release --record PTR")
+
     def make_events(view, _result):
         role = role_of(view.state.steps, step)
         entries: list[write.Entry] = []
@@ -390,12 +424,21 @@ def mark(target: str, step: str, *, stage: str | None = None,
         entries.append(write.Entry(EVENT, fields))
         return entries
 
+    where = write.Where(home.project, home.rounds_dir, slug)
     try:
         written = write.record(
-            write.Where(home.project, home.rounds_dir, slug), by=by,
-            gates=[gates], event=make_events, wait_s=wait_s, at=at)
+            where, by=by, gates=[gates, self_start_clear], event=make_events,
+            with_project=self_start, wait_s=wait_s, at=at)
     except NoLog:
         raise NoRound(name) from None
+    except Refused as exc:
+        if blocked is not None:
+            raise SelfStartHeld(exc.unmet, hold=blocked) from None
+        raise
+    except Unreadable as exc:
+        if self_start and exc.file == where.project_log:
+            raise SelfStartProjectUnreadable(exc) from None
+        raise
     one = written.events[-1]
     return MarkedStep(
         name=name, step=step, stage=stage, role=one.get("role"),
@@ -405,4 +448,5 @@ def mark(target: str, step: str, *, stage: str | None = None,
 
 
 __all__ = ["EVENT", "NONE", "NEEDS_BUILDER", "WHAT", "BuildWorker", "StepWorker",
-           "MarkedStep", "role_of", "build_worker", "of_round", "queued_steps", "mark"]
+           "MarkedStep", "SelfStartHeld", "SelfStartProjectUnreadable", "role_of",
+           "build_worker", "of_round", "queued_steps", "mark"]
