@@ -177,6 +177,7 @@ class Row:
     usage_account_name: str | None = None
     source_root: str | None = None
     plan_epoch_id: int | None = None
+    signin_state: str | None = None
 
     @property
     def window(self) -> tuple[str, str, Any]:
@@ -207,6 +208,7 @@ class Row:
             "usage_account_name": self.usage_account_name,
             "source_root": self.source_root,
             "plan_epoch_id": self.plan_epoch_id,
+            "signin_state": self.signin_state,
         }
         unknown = [name for name, value in out.items() if value is UNKNOWN]
         for name in unknown:
@@ -438,18 +440,24 @@ def limits(*, harness: str | None = None, now: float | None = None, pull: bool =
 
     from . import signin
 
+    signin_by_account: dict[str, str] = {}
     for account in targets:
         facts = core_harnesses.built_in().get(account.harness)
         if facts is not None and facts.signin_status is not None:
-            result = signin.latest(account.id, env=env)
+            result = signin.effective(signin.latest(account.id, env=env), now=now)
             if result is None:
                 continue
+            signin_by_account[account.id] = result.state
             note = signin.words(result, name=f"{account.name} ({account.id})")
-            if (result is not None and result.state == signin.SIGNED_IN
+            if (result.state == signin.SIGNED_IN
                     and account.plan is not None and account.plan.tier is not None
                     and result.tier is not None and account.plan.tier != result.tier):
                 note += f"; configured tier {account.plan.tier} is not used"
             notes.append(note)
+    if signin_by_account:
+        rows = [replace(row, signin_state=signin_by_account.get(row.usage_account_id))
+                if row.usage_account_id in signin_by_account else row
+                for row in rows]
     return Limits(now=now, rows=tuple(rows), pull=pulled, notes=tuple(notes))
 
 
@@ -1559,10 +1567,14 @@ class WindowRoom:
 class Room:
     """Whether `harness` has room under its limit rule at `now`.
 
-    `has_room` is the answer. `reason` is `no-rule` or `under` when it does, `at-mark`,
-    `pace` or `no-reader` when it does not, and `stale`, `unread` or `unavailable` when
-    the deciding window cannot be told (room is then the rule's `when_unknown`).
-    `window` is the key of the window that decided, None for `no-rule` and `no-reader`.
+    `has_room` is the answer. `reason` is `no-rule` or `under` when it does,
+    `signed-out`, `at-mark`, `pace` or `no-reader` when it does not, and `stale`,
+    `unread` or `unavailable` when the deciding window cannot be told (room is then the
+    rule's `when_unknown`). `signed-out` holds room only while the account's stored
+    signed-out read is at most two hours old (`signin.SIGNED_OUT_MAX_AGE_S`); older reads count
+    as unknown and leave the limits decision unchanged.
+    `window` is the key of the window that decided, None for `signed-out`, `no-rule` and
+    `no-reader`.
     `used_percent`, `resets_at` and `age_s` are that window's, `UNKNOWN` where it was
     not read. `room_at` is when room is expected if only the clock moves, None when no
     mark is over. `wrap` is true when a wrap mark is over. `windows` is one
@@ -1612,13 +1624,17 @@ def room(harness: str, rule: Mapping[str, Any] | Rule | None = None, *,
     `rule` is a limit-rule mapping or a `Rule`. Its `plan` selects the harness whose
     readings, compatible account and wording are used; it defaults to `harness`.
     The answer's `harness` remains the harness being checked. An explicit
-    `usage_account` must belong to the selected plan harness. None, or a rule with no
-    marks and no wrap marks, is no rule: room, and no wrap. A bad rule raises
-    `RuleError`. A selected harness with no reader, or a main window its reader does
-    not give, answers `no-reader` and is not an error.
+    `usage_account` must belong to the selected plan harness. Before marks are
+    considered, a stored `signed-out` read at most two hours old (`signin.SIGNED_OUT_MAX_AGE_S`)
+    has no room, reason `signed-out` and no wrap, even with no rule; an older
+    `signed-out` read counts as `unknown` and changes no room. Otherwise, None, or a
+    rule with no marks and no wrap marks, is no rule: room, and no wrap. A bad rule
+    raises `RuleError`. A selected harness with no reader, or a main window its reader
+    does not give, answers `no-reader` and is not an error.
 
     A mark is over, under or cannot be told by `_mark_over`, and the wrap marks use
-    that same test. The first match decides room: no marks; no reader; some mark over
+    that same test. The first match decides room: a recent `signed-out` read; no marks;
+    no reader; some mark over
     (the one whose `room_at` is latest, a tie going to the first in the rule); some
     mark that cannot be told (the first, and room is `when_unknown`); else under, and
     the deciding mark is the one with the least room left. A known no beats a window
@@ -1643,7 +1659,7 @@ def room(harness: str, rule: Mapping[str, Any] | Rule | None = None, *,
             raise
         return _room_answer(harness, has_room=True, reason="no-rule", deciding=None,
                             wrap=False, built=[], now=now, why=_no_rule_why(harness))
-    status = signin.latest(account.id, env=env)
+    status = signin.effective(signin.latest(account.id, env=env), now=now)
     if status is not None and status.state == signin.SIGNED_OUT:
         return _room_answer(
             harness, has_room=False, reason="signed-out", deciding=None,

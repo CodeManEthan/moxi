@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Queue entries with no limit marks still ask usage's room check when usage is installed,
+  and hold only when the account's recent stored sign-in is `signed-out`. No usage
+  percentage hold is added, and launches outside the queue are not held.
+- The launcher's page server adds `GET /api/accounts`, returning each listed account with
+  its stored `signin_state` from usage when usage offers interface 14.
 - The queue asks rounds for a step's tier only when a lane could take the job, right before
   it starts. It asked for every waiting step at every tick, and each answer reads the
   round's builds in git. Until then a waiting job shows the tier it was last given, and may

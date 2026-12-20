@@ -272,24 +272,26 @@ def resolve(name: str, source_root: str | Path | None,
 
 
 def effective_plan(configured_plan: Plan | None, detected: Plan | None,
-                   signin_plan: Plan | None = None) -> tuple[Plan | None, bool]:
-    """Return the effective plan and whether authoritative facts mismatch config.
+                   signin_plan: Plan | None = None, *,
+                   open_windows: tuple[PlanWindow, ...] = (),
+                   ) -> tuple[Plan | None, bool]:
+    """Return the effective plan and whether authoritative window facts mismatch config.
 
     A confirmed sign-in supplies the tier and provider plan id. Configuration supplies
-    windows when it has them, otherwise a limits reading does. Without a sign-in, the
-    pre-sign-in rule remains: configured facts win and readings fill missing facts.
+    windows when it has them, otherwise a limits reading (or the open epoch's windows)
+    does. A configured tier that differs from the sign-in's is shown by callers and
+    never sets ``mismatch``; differing configured and detected windows still do.
+    Without a sign-in, the pre-sign-in rule remains: configured facts win and readings
+    fill missing facts.
     """
     if signin_plan is not None:
         configured_windows = () if configured_plan is None else configured_plan.windows
         detected_windows = () if detected is None else detected.windows
-        windows = configured_windows or detected_windows
-        mismatch = bool(
-            configured_plan is not None
-            and ((configured_plan.tier is not None
-                  and configured_plan.tier != signin_plan.tier)
-                 or (configured_plan.provider_plan_id is not None
-                     and configured_plan.provider_plan_id
-                     != signin_plan.provider_plan_id)))
+        windows = configured_windows or detected_windows or open_windows
+        configured_facts = {_window_fact(_window) for _window in configured_windows}
+        detected_facts = {_window_fact(_window) for _window in detected_windows}
+        mismatch = bool(configured_facts and detected_facts
+                        and configured_facts != detected_facts)
         return Plan(
             tier=signin_plan.tier,
             windows=windows,

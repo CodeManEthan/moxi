@@ -1,10 +1,13 @@
 """Account sign-in reads, their two-result history, and confirmed plan tier.
 
 A harness declares its status command and JSON fields in the core harness table. This
-module runs that command in one usage account's environment, reads stdout only, and
-keeps the account's two newest results in the limits store. A signed-in tier is
-confirmed immediately when the account has none; a different tier is confirmed only
-after two agreeing reads at least an hour apart.
+module runs that command through `moxi.proc.run` in one usage account's environment,
+reads UTF-8 JSON from stdout only, and keeps the account's two newest results in the
+limits store. A signed-in tier is confirmed immediately only when the account has no
+plan yet; changing from an existing configured, detected, or confirmed tier requires
+two agreeing reads at least an hour apart. A stored ``signed-out`` result counts as
+signed out for at most two hours (`SIGNED_OUT_MAX_AGE_S`), after which it counts as
+``unknown``.
 """
 
 from __future__ import annotations
@@ -14,10 +17,13 @@ import os
 import subprocess
 import time
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from moxi import harnesses as core_harnesses
+from moxi import proc
+from moxi.config import ConfigError
+from moxi.store import StoreTooNew
 
 from . import accounts, client, readings
 
@@ -28,6 +34,7 @@ STATES = (SIGNED_IN, SIGNED_OUT, UNKNOWN)
 TIMEOUT_S = 15.0
 READ_EVERY_S = 3600.0
 CONFIRM_AFTER_S = 3600.0
+SIGNED_OUT_MAX_AGE_S = 2 * READ_EVERY_S
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,9 +70,18 @@ def refresh_all(*, now: float | None = None, force: bool = False, persist: bool 
     ``unknown`` result and never stops the others.
     """
     when = time.time() if now is None else float(now)
-    return [refresh(account, now=when, force=force, persist=persist, env=env)
-            for account in accounts.all_accounts(env=env)
-            if _declaration(account.harness) is not None]
+    out: list[Result] = []
+    for account in accounts.all_accounts(env=env):
+        if _declaration(account.harness) is None:
+            continue
+        try:
+            out.append(refresh(account, now=when, force=force, persist=persist, env=env))
+        except (ConfigError, StoreTooNew):
+            raise
+        except Exception as exc:  # noqa: BLE001 -- one account's failure never stops the rest
+            out.append(Result(account.id, account.harness, UNKNOWN, when,
+                              reason=f"sign-in read failed: {exc}"))
+    return out
 
 
 def refresh(account: Any, *, now: float | None = None, force: bool = False,
@@ -110,6 +126,66 @@ def latest(usage_account_id: str, *, env: Mapping[str, str] | None = None,
     finally:
         conn.close()
     return None if row is None else Result(*row)
+
+
+def effective(result: Result | None, *, now: float | None = None) -> Result | None:
+    """``result`` with an aged-out ``signed-out`` read counted as ``unknown``.
+
+    A stored ``signed-out`` result holds room only while it is at most
+    ``SIGNED_OUT_MAX_AGE_S`` (two hours) old; an older one counts as ``unknown``.
+    """
+    if result is None:
+        return None
+    when = time.time() if now is None else float(now)
+    if result.state == SIGNED_OUT and when - result.observed_at > SIGNED_OUT_MAX_AGE_S:
+        return replace(result, state=UNKNOWN,
+                       reason="stored signed-out read is over two hours old")
+    return result
+
+
+def state_of(usage_account_id: str, *, now: float | None = None,
+             env: Mapping[str, str] | None = None) -> Result | None:
+    """The effective stored sign-in result for one account, without running a read."""
+    return effective(latest(usage_account_id, env=env), now=now)
+
+
+def stored_all(*, harness: str | None = None, now: float | None = None,
+               env: Mapping[str, str] | None = None) -> dict[str, Result]:
+    """Every stored sign-in result at ``now``, keyed by account id, without creating or
+    migrating a store or running a read."""
+    from moxi.store import StoreError, connect
+
+    target = readings.path(env)
+    if not target.exists():
+        return {}
+    try:
+        conn = connect(target, create=False)
+    except (StoreError, StoreTooNew):
+        return {}
+    try:
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        if version != len(readings.STEPS):
+            return {}
+        query = (
+            "SELECT usage_account_id, harness, state, observed_at, tier, "
+            "provider_plan_id, reason, exit_code, confirmed_tier, "
+            "confirmed_provider_plan_id, pending_tier, pending_provider_plan_id, "
+            "pending_at, last_tier_change FROM account_signins"
+        )
+        args: tuple[Any, ...] = ()
+        if harness is not None:
+            query += " WHERE harness = ?"
+            args = (harness,)
+        rows = conn.execute(query, args).fetchall()
+    finally:
+        conn.close()
+    when = time.time() if now is None else float(now)
+    out: dict[str, Result] = {}
+    for row in rows:
+        item = effective(Result(*row), now=when)
+        if item is not None:
+            out[item.usage_account_id] = item
+    return out
 
 
 def history(usage_account_id: str, *, env: Mapping[str, str] | None = None,
@@ -173,23 +249,36 @@ def _account_env(account: Any, env: Mapping[str, str] | None) -> dict[str, str]:
 
 def _run(account: Any, declaration: core_harnesses.SigninStatus, *, now: float,
          env: Mapping[str, str] | None) -> Result:
-    effective = _account_env(account, env)
-    program = core_harnesses.binary(account.harness, effective)
+    try:
+        effective_env = _account_env(account, env)
+    except (OSError, ValueError) as exc:
+        return Result(account.id, account.harness, UNKNOWN, now,
+                      reason=f"account environment could not be prepared: {exc}")
+    program = core_harnesses.binary(account.harness, effective_env)
     if program is None:
         return Result(account.id, account.harness, UNKNOWN, now,
                       reason=f"{account.harness} binary was not found")
     try:
-        completed = subprocess.run(
-            [program, *declaration.args], capture_output=True, check=False,
-            env=effective, text=True, timeout=TIMEOUT_S)
+        completed = proc.run(
+            [program, *declaration.args], timeout_s=TIMEOUT_S, env=effective_env)
     except subprocess.TimeoutExpired:
         return Result(account.id, account.harness, UNKNOWN, now,
                       reason=f"sign-in status timed out after {TIMEOUT_S:g} s")
     except OSError as exc:
         return Result(account.id, account.harness, UNKNOWN, now,
                       reason=f"sign-in status could not run: {exc}")
+    raw = completed.stdout
+    if isinstance(raw, bytes):
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            return Result(account.id, account.harness, UNKNOWN, now,
+                          reason="sign-in status printed undecodable output",
+                          exit_code=completed.returncode)
+    else:
+        text = raw or ""
     try:
-        data = json.loads(completed.stdout)
+        data = json.loads(text)
     except (TypeError, ValueError):
         data = None
     if not isinstance(data, dict):
@@ -235,6 +324,19 @@ def _store(result: Result, *, env: Mapping[str, str] | None) -> Result:
                 "ORDER BY observed_at DESC LIMIT 2)",
                 (result.usage_account_id, result.harness,
                  result.usage_account_id, result.harness))
+            try:
+                account = accounts.by_id(result.usage_account_id, env=env)
+            except ValueError:
+                account = None
+            active_epoch = conn.execute(
+                "SELECT id, tier FROM account_plan_epochs "
+                "WHERE usage_account_id = ? AND ended_at IS NULL",
+                (result.usage_account_id,)).fetchone()
+            configured_plan = None if account is None else getattr(account, "plan", None)
+            has_existing_plan = active_epoch is not None or configured_plan is not None
+            existing_tier = (active_epoch[1] if active_epoch is not None
+                             else (None if configured_plan is None
+                                   else configured_plan.tier))
             previous = conn.execute(
                 "SELECT confirmed_tier, confirmed_provider_plan_id, pending_tier, "
                 "pending_provider_plan_id, pending_at, last_tier_change "
@@ -243,20 +345,42 @@ def _store(result: Result, *, env: Mapping[str, str] | None) -> Result:
             confirmed, confirmed_id, pending, pending_id, pending_at, changed_at = (
                 previous if previous is not None else (None,) * 6)
             if result.state == SIGNED_IN and result.tier is not None:
-                candidate = (result.tier, result.provider_plan_id)
                 if confirmed is None:
-                    confirmed, confirmed_id = candidate
-                    changed_at = result.observed_at
+                    if not has_existing_plan:
+                        confirmed = result.tier
+                        confirmed_id = result.provider_plan_id
+                        changed_at = result.observed_at
+                        pending = pending_id = pending_at = None
+                    elif existing_tier == result.tier:
+                        confirmed = result.tier
+                        confirmed_id = result.provider_plan_id
+                        pending = pending_id = pending_at = None
+                    elif (result.tier == pending and pending_at is not None
+                          and result.observed_at - pending_at >= CONFIRM_AFTER_S):
+                        confirmed = result.tier
+                        confirmed_id = result.provider_plan_id
+                        changed_at = result.observed_at
+                        pending = pending_id = pending_at = None
+                    elif result.tier == pending:
+                        pending_id = result.provider_plan_id
+                    else:
+                        pending = result.tier
+                        pending_id = result.provider_plan_id
+                        pending_at = result.observed_at
+                elif result.tier == confirmed:
+                    confirmed_id = result.provider_plan_id
                     pending = pending_id = pending_at = None
-                elif candidate == (confirmed, confirmed_id):
-                    pending = pending_id = pending_at = None
-                elif (candidate == (pending, pending_id) and pending_at is not None
+                elif (result.tier == pending and pending_at is not None
                       and result.observed_at - pending_at >= CONFIRM_AFTER_S):
-                    confirmed, confirmed_id = candidate
+                    confirmed = result.tier
+                    confirmed_id = result.provider_plan_id
                     changed_at = result.observed_at
                     pending = pending_id = pending_at = None
-                elif candidate != (pending, pending_id):
-                    pending, pending_id = candidate
+                elif result.tier == pending:
+                    pending_id = result.provider_plan_id
+                else:
+                    pending = result.tier
+                    pending_id = result.provider_plan_id
                     pending_at = result.observed_at
             conn.execute(
                 "INSERT INTO account_signins "
@@ -278,10 +402,6 @@ def _store(result: Result, *, env: Mapping[str, str] | None) -> Result:
                  result.observed_at, result.tier, result.provider_plan_id,
                  result.reason, result.exit_code, confirmed, confirmed_id,
                  pending, pending_id, pending_at, changed_at))
-            try:
-                account = accounts.by_id(result.usage_account_id, env=env)
-            except ValueError:
-                account = None
             if account is not None:
                 readings.sync_plan_epoch(conn, account, observed_at=result.observed_at)
         held = latest(result.usage_account_id, env=env)
@@ -298,14 +418,18 @@ __all__ = [
     "Result",
     "SIGNED_IN",
     "SIGNED_OUT",
+    "SIGNED_OUT_MAX_AGE_S",
     "STATES",
     "TIMEOUT_S",
     "UNKNOWN",
     "confirmed_plan",
+    "effective",
     "history",
     "latest",
     "refresh",
     "refresh_all",
+    "state_of",
+    "stored_all",
     "words",
     # keep-sorted end
 ]

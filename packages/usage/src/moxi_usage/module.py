@@ -19,7 +19,9 @@
 #: passive job-observation protocol and launcher account contract: `begin_job`,
 #: `finish_job`, `JobStart`, `JobResult`, `account_home`, `state_home`, `AccountHome`,
 #: `ACCOUNT_ENV`, and `usage_account` on `limits` and `room`. Interface 13 is 12 plus
-#: `STOP_AT_COMMIT_ENV`, the commit switch's stamp. A caller that needs a name
+#: `STOP_AT_COMMIT_ENV`, the commit switch's stamp. Interface 14 is 13 plus the
+#: read-only stored sign-in reads: `signin_state`, `signin_states` and `SigninResult`.
+#: A caller that needs a name
 #: asks for the interface that adds it or a later one; one written against 1 still loads.
 INTERFACES = frozenset({
     1,
@@ -35,6 +37,7 @@ INTERFACES = frozenset({
     11,
     12,
     13,
+    14,
 })
 API = "moxi_usage.api"
 CLI = "moxi_usage.cli:main"

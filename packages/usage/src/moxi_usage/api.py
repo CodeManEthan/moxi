@@ -1,4 +1,4 @@
-"""usage's interfaces 1 to 13, the module other Moxi modules import (`moxi_usage.api`).
+"""usage's interfaces 1 to 14, the module other Moxi modules import (`moxi_usage.api`).
 
 Interface 2 is interface 1 plus four things, each marked below: `report`'s `work_dir`
 filter, the `projects` kind by folder, `saving` on a `terms` total, and `opened` on a
@@ -34,7 +34,9 @@ account contract: `begin_job`, `finish_job`, `JobStart`, `JobResult`, `account_h
 A caller that selects a usage account or brackets a queued run loads usage with
 `interface=12`. Interface 13 is interface 12 plus `STOP_AT_COMMIT_ENV`, the name of the
 commit switch's stamp, marked below. A caller that stamps the switch loads usage with
-`interface=13`.
+`interface=13`. Interface 14 is interface 13 plus the read-only stored sign-in reads,
+marked below: `signin_state`, `signin_states` and `SigninResult`. A caller that reads
+account sign-in state loads usage with `interface=14`.
 
 Model facts (`moxi_usage.models`):
 
@@ -98,8 +100,11 @@ Spend against a window (`moxi_usage.spend`):
 Room (under interface 6; `moxi_usage.limits`, and `windows` from `moxi_usage.windows`):
 
 * `room(harness, rule=None, *, usage_account=None, now=None, pull=True)`: whether `harness` has room under
-  a limit rule, as a `Room`. No rule, meaning no marks and no wrap marks, is room,
-  reason `no-rule`. A percent mark is over when the used percent is at or past its
+  a limit rule, as a `Room`. Before marks are considered, a stored `signed-out` read at
+  most two hours old has no room, reason `signed-out` (even with no rule); an older
+  `signed-out` read or an `unknown` read leaves the limits decision unchanged. Otherwise
+  no rule, meaning no marks and no wrap marks, is room, reason `no-rule`. A percent mark
+  is over when the used percent is at or past its
   percent, and a pace mark when the used percent is strictly above its line, a reset
   still ahead, however old the reading is. A window that has reset is under. A stale
   reading under its mark, a window with no reading, or a window with no percent, is
@@ -136,6 +141,15 @@ Launcher account selection (under interface 12; `moxi_usage.client`):
 * `ACCOUNT_ENV`: the launch stamp that records the selected account id.
 * `STATE_HOME_ENV`: the locator for the installation's canonical store, never an account
   selector.
+
+Stored sign-in state (under interface 14; `moxi_usage.signin`):
+
+* `signin_state(usage_account_id, *, now=None, env=None)`: the latest stored sign-in
+  state for one account as a `SigninResult`, or None when none is stored. A stored
+  `signed-out` read older than two hours counts as `unknown`. Never runs a command or
+  creates a store.
+* `signin_states(*, harness=None, now=None, env=None)`: every stored sign-in state
+  (filtered to `harness` when given), keyed by account id, with the same two-hour rule.
 
 Context (`moxi_usage.context`):
 
@@ -312,6 +326,7 @@ _HOMES: dict[str, str] = {
     **dict.fromkeys(("begin_job", "finish_job", "JobStart", "JobResult"), "jobs"),
     **dict.fromkeys(("account_home", "state_home", "AccountHome", "ACCOUNT_ENV",
                      "STATE_HOME_ENV"), "client"),
+    **dict.fromkeys(("signin_state", "signin_states", "SigninResult"), "signin"),
     **dict.fromkeys((
         "HandIn",
         "HandInStep",
@@ -327,6 +342,14 @@ _HOMES: dict[str, str] = {
 __all__ = [*_HOMES, "STATE_HOME_ENV", "UNKNOWN"]
 
 
+#: Names whose attribute in their home module differs from their public API name.
+_ALIASES: dict[str, str] = {
+    "SigninResult": "Result",
+    "signin_state": "state_of",
+    "signin_states": "stored_all",
+}
+
+
 def __getattr__(name: str) -> Any:
     if name == "UNKNOWN":
         from moxi_sessions.api import UNKNOWN
@@ -336,7 +359,8 @@ def __getattr__(name: str) -> Any:
         home = _HOMES.get(name)
         if home is None:
             raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-        unknown_value = getattr(importlib.import_module(f"{__package__}.{home}"), name)
+        attr = _ALIASES.get(name, name)
+        unknown_value = getattr(importlib.import_module(f"{__package__}.{home}"), attr)
     globals()[name] = unknown_value              # later lookups find it without coming here
     return unknown_value
 

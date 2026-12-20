@@ -41,6 +41,7 @@ PORT = 4321
 SID = "5f6e7d8c-9b0a-4c1d-8e2f-3a4b5c6d7e8f"
 ROUTES = [
     # keep-sorted start
+    "/api/accounts",
     "/api/agent-names",
     "/api/catalog",
     "/api/child-attachment",
@@ -278,6 +279,50 @@ def test_a_launch_request_takes_every_settable_catalog_key_and_no_other():
         assert item.type == ("list" if many else "string") and not item.required, name
     status, said = post("/api/preview", {"values": {"model": "opus", "nope": "x"}})
     assert (status, said) == (400, {"error": "unknown key: values.nope"})
+
+
+# --- /api/accounts ------------------------------------------------------------------------
+
+def test_accounts_route_lists_accounts_and_carries_signin_state_from_usage(
+        tmp_path, monkeypatch):
+    import moxi.config
+
+    backup = tmp_path / "backup"
+    moxi.config.set_value("moxi", "accounts", [
+        {"id": "main", "harness": "claude", "name": "Main", "home": "default"},
+        {"id": "backup", "harness": "claude", "name": "Backup",
+         "home": str(backup), "default": True},
+    ], by="test")
+
+    status, said, _ = get("/api/accounts", "harness=claude")
+    assert status == 200 and said["state"] == "up"
+    assert said["accounts"] == [
+        {"id": "main", "harness": "claude", "name": "Main", "default": False,
+         "configured": True, "signin_state": None, "signin_reason": None},
+        {"id": "backup", "harness": "claude", "name": "Backup", "default": True,
+         "configured": True, "signin_state": None, "signin_reason": None},
+    ]
+
+    installed(monkeypatch, "usage")
+    from types import SimpleNamespace
+
+    fake_usage = SimpleNamespace(
+        signin_states=lambda *, harness=None: {
+            "main": SimpleNamespace(state="signed-out", reason=None),
+            "backup": SimpleNamespace(state="signed-in", reason=None),
+        })
+    real_load = modules.load
+
+    def fake_load(name, **kwargs):
+        if name == "usage" and kwargs.get("interface") == 14:
+            return SimpleNamespace(ok=True, api=fake_usage, state=modules.PRESENT)
+        return real_load(name, **kwargs)
+
+    monkeypatch.setattr(modules, "load", fake_load)
+    status, said, _ = get("/api/accounts", "harness=claude")
+    assert status == 200 and said["state"] == "up"
+    assert [(row["id"], row["signin_state"]) for row in said["accounts"]] == [
+        ("main", "signed-out"), ("backup", "signed-in")]
 
 
 # --- /api/catalog -------------------------------------------------------------------------

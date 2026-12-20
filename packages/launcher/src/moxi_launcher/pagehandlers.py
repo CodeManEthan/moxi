@@ -183,6 +183,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from moxi import accounts as core_accounts
 from moxi import aio, files, modules, paths, proc
 from moxi import store as core_store
 from moxi.config import ConfigError
@@ -407,6 +408,47 @@ def fields(harness: str, available: Callable[[str], bool]) -> list[dict[str, Any
     in catalog order, with those this install doesn't offer marked so."""
     rows = [*catalog.launcher(), *catalog.load(harness)]
     return [field(row, available, harness) for row in rows if row.settable]
+
+
+def _usage_signins(harness: str | None) -> Mapping[str, Any]:
+    """Stored sign-in states from usage's interface 14, or empty when unavailable."""
+    if not _available()("usage"):
+        return {}
+    found = modules.load("usage", interface=14)
+    if not found.ok or found.api is None:
+        return {}
+    try:
+        return found.api.signin_states(harness=harness)
+    except Exception as exc:  # noqa: BLE001 -- unread sign-in leaves the field null
+        _log_once(exc, "reading account sign-in states from usage failed")
+        return {}
+
+
+def read_accounts(call: Any) -> dict[str, Any]:
+    """`GET /api/accounts`: each listed account (configured or implicit), with its
+    stored sign-in state from usage when usage offers interface 14 and a read exists."""
+    harness = call.query.get("harness")
+    with call.busy("read"):
+        try:
+            listed = [row for row in core_accounts.listed(harness)
+                      if row.harness in catalog.HARNESSES]
+            signins = _usage_signins(harness)
+            rows = []
+            for row in listed:
+                status = signins.get(row.id)
+                rows.append({
+                    "id": row.id,
+                    "harness": row.harness,
+                    "name": row.name,
+                    "default": bool(row.default),
+                    "configured": bool(row.configured),
+                    "signin_state": None if status is None else str(status.state),
+                    "signin_reason": (None if status is None or status.reason is None
+                                      else str(status.reason)),
+                })
+        except Exception as exc:  # noqa: BLE001 -- page route never raises on unexpected errors
+            return _failed(exc, "reading accounts failed", accounts=[])
+        return _up(accounts=rows)
 
 
 def read_catalog(call: Any) -> dict[str, Any]:
@@ -3094,6 +3136,7 @@ __all__ = [
     "preview",
     "previewed",
     "queue_job_detail",
+    "read_accounts",
     "read_catalog",
     "read_form",
     "read_last",

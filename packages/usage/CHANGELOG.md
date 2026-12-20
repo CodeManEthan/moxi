@@ -3,12 +3,15 @@
 ## Unreleased
 
 - `moxi usage accounts` reads each account's sign-in through the status command its
-  harness declares. Usage keeps the last two results, confirms a changed tier only
-  after two agreeing reads an hour apart, and takes tier and provider plan id from the
-  sign-in while configuration or limits readings keep supplying windows. Signed-out
-  accounts have no room; an unknown sign-in leaves the limits decision unchanged. The
-  notice tick refreshes sign-ins at most hourly, and the doctor and Usage page show the
-  state.
+  harness declares, run via `moxi.proc.run`. Usage keeps the last two results, confirms
+  a changed tier from an existing configured, detected, or confirmed plan only after two
+  agreeing reads an hour apart, keeps the open epoch's windows on sign-in reads, ignores
+  provider-plan-id changes alone for epoch closing, and shows configured-tier mismatches
+  without rejecting job measurements. A stored signed-out read holds room for at most
+  two hours; older reads and unknown sign-ins leave the limits decision unchanged. The
+  notice tick refreshes sign-ins at most hourly, doctor and `/api/limits` (`signin_state`)
+  show the state, and interface 14 exports `signin_state`, `signin_states` and
+  `SigninResult`.
 - `moxi usage limits` and the Usage page read Antigravity's plan limits from `agy usage
   --json` (agy 1.5.22 or later): the Gemini group's 5-hour and weekly windows as its
   main limit, and the Claude and GPT group as `5h 3p` and `7d 3p` (on the page,
