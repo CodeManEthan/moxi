@@ -2727,8 +2727,9 @@ reads the shared part from the prompt cache. It is off unless a rotation entry h
 
 Only an in-rotation Claude entry with the `headless` target takes a table
 (`fork-base-entry`). `work` must be one the entry accepts; `repo` a readable folder, the
-base's own place; `brief_file` and each input readable files; `ref` a ref that names a commit in `repo`
-(`fork-base-ref`); `builds_per_day` 1 to 96 (default 8). A table has no count of jobs and
+base's own place; `brief_file` and each input readable files; `ref` a ref that names a
+commit in `repo` (`fork-base-ref`); `builds_per_day` 1 to 96 (default 8). A table has no
+count of jobs and
 no age: `min_jobs` and `max_age_s`, which older launchers took, are each warned as ignored
 (`fork-base-ignored`), whatever their value, and neither is kept or used. A table written
 wrong refuses its entry. A
@@ -2751,8 +2752,8 @@ fits, the job starts fresh and names `model`. A table with no model resolves as 
 before this key existed. If that table and a later model table both resolve to the same
 model, the first serves every matching job, so the second base is never built.
 
-Sibling worktrees share one repository,
-matched by their Git common directory (by file identity where the system gives one, else
+Sibling worktrees count as one repository, matched by their Git common directory (by file
+identity where the system gives one, else
 by real path, without case on Windows and macOS). No job ever waits for a base: when the
 walk gives a job such an entry, the job launches in that tick, and:
 

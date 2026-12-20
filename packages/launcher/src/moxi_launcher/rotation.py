@@ -427,7 +427,8 @@ def fork_base_problems(item: Entry, harness: str | None) -> list[Problem]:
     the headless target (`fork-base-entry`), a work the entry does not accept, a `repo`,
     `brief_file` or input that is not an absolute path, a `ref` that is no ref's name, a
     number out of range, a model the harness refuses, and a second table for one
-    repository, work and model (`fork-base-twice`). Warnings, which leave the entry its work and send the table's
+    repository, work and model (`fork-base-twice`). Warnings, which leave the entry its
+    work and send the table's
     jobs fresh naming why: a `repo`, `brief_file` or input that is not a readable folder
     or file now (`fork-base-unreadable`), and a `ref` that does not resolve in `repo` now
     (`fork-base-ref`). A warning that changes nothing: `min_jobs` or `max_age_s` is
