@@ -2659,24 +2659,31 @@ fired continues (`context-stop`), and a `state: left` after either mark fired co
 as `left`. Each such continuation records `context_handoff` (`notice_at`, `stop_at`) and
 spends one of `queue.context_handoffs` (1 to 20, default 3), a total across the job that
 other outcomes in between don't reset; the one that reaches it fails the job
-`context-handoff-loop`. A fix job, read from the rounds fixed line with role fix in its
-brief, spends one only for a run with no known commit. A run that committed records
+`context-handoff-loop`. A fix or build job, read from the role in the rounds fixed line of
+its brief, spends one only for a run with no known commit. A run that committed records
 `spent: false` on that `context_handoff` and the count leaves it out; the job is told
 that it was not spent. A record with no `spent` key counts, and every other job spends
-on each such continuation. A `state: done` hand-off is `done` whatever fired. Off-branch,
-removal, a turn's failure or rate limit, a lost run, the wall-clock bound and `blocked`
-settle as before the marks are read. An unverified `state: left` keeps the
-three-in-a-row `hand-off-loop` behavior, where a run that committed breaks the row. The next run is a fresh session, or a fresh fork
-of its clean fork base, with the last hand-off when one was written, and gets its own
-marks from its own restart point; a stopped session is never resumed. A fork base whose
-run would continue fails `base-not-done`, as before.
+on each such continuation. A fix job also runs at most 10 sessions in total: a run that
+would continue it after its 10th, whatever that run ended with, fails the job
+`session-cap`, told with the run's reason and its hand-off file when it wrote one, and
+jobs bound `--after` it are held as after any failure. A 10th run that ends the job ends
+it as any run does. A build job has no session cap. A `state: done` hand-off is `done`
+whatever fired. Off-branch, removal, a turn's failure or rate limit, a lost run, the
+wall-clock bound and `blocked` settle as before the marks are read. An unverified
+`state: left` keeps the three-in-a-row `hand-off-loop` behavior, where a run that
+committed breaks the row. The next run is a fresh session, or a fresh fork of its clean
+fork base, with the last hand-off when one was written, and gets its own marks from its
+own restart point; a stopped session is never resumed. A fork base whose run would
+continue fails `base-not-done`, as before.
 
 In a git repository each run records the HEAD it ended on and its commits: the
 first-parent line from the HEAD it started on, so a merge it made counts once and a
 commit made before a hand-off is not counted again by the next run. `queue show` prints
 `commits: N` with the short ids. One job is meant to make one commit: when a job first
 settles `done` with none or more than one, its notify name is told once, with the count
-and the ids. The count is only reported; it never refuses, holds or changes a job.
+and the ids. A job whose brief carries rounds' fixed line with role build or fix commits
+once for each slice, so it is told only when it made none. The count is only reported; it
+never refuses, holds or changes a job.
 
 What a job leaves uncommitted is read the same way. At a job's first run, before any
 `--pre-merge`, the queue reads `git --no-optional-locks status --porcelain` in the run's
@@ -2737,13 +2744,14 @@ reads the shared part from the prompt cache. It is off unless a rotation entry h
     ref = "refs/heads/main"
     brief_file = "/home/you/briefs/check-base.md"
     inputs = ["/home/you/work/site/AGENTS.md", "/home/you/briefs/check-rule.md"]
+    model = "opus"
     builds_per_day = 8
 
 Only an in-rotation Claude entry with the `headless` target takes a table
-(`fork-base-entry`), with one table per repository and work (`fork-base-twice`). `work`
-must be one the entry accepts; `repo` a readable folder, the base's own place; `brief_file`
-and each input readable files; `ref` a ref that names a commit in `repo`
-(`fork-base-ref`); `builds_per_day` 1 to 96 (default 8). A table has no count of jobs and
+(`fork-base-entry`). `work` must be one the entry accepts; `repo` a readable folder, the
+base's own place; `brief_file` and each input readable files; `ref` a ref that names a
+commit in `repo` (`fork-base-ref`); `builds_per_day` 1 to 96 (default 8). A table has no
+count of jobs and
 no age: `min_jobs` and `max_age_s`, which older launchers took, are each warned as ignored
 (`fork-base-ignored`), whatever their value, and neither is kept or used. A table written
 wrong refuses its entry. A
@@ -2753,8 +2761,21 @@ table's jobs start fresh naming why, and the tick's output says so. The brief ho
 common to every job of that work; the queue appends the inputs to read and the ask to
 write `state: done`.
 
-A job uses a base only of its own entry, work and repository: sibling worktrees share one,
-matched by their Git common directory (by file identity where the system gives one, else
+`model` is optional. When present, it is checked as a launch's model and the base job
+runs on it. Write the value exactly as the jobs write it. An alias such as `opus` and a
+full model id are different values on purpose. An entry may have several tables for one
+repository and work when their `model` values differ. Repeating one model, or repeating a
+table with no model, is refused (`fork-base-twice`). A missing model counts as its own
+value.
+
+A job uses a base only of its own entry, work, repository and resolved model. Of the
+tables in file order, the first whose base resolves to the job's model serves it. If none
+fits, the job starts fresh and names `model`. A table with no model resolves as it did
+before this key existed. If that table and a later model table both resolve to the same
+model, the first serves every matching job, so the second base is never built.
+
+Sibling worktrees count as one repository, matched by their Git common directory (by file
+identity where the system gives one, else
 by real path, without case on Windows and macOS). No job ever waits for a base: when the
 walk gives a job such an entry, the job launches in that tick, and:
 
@@ -2785,8 +2806,8 @@ A job that starts fresh under a table records why on its run as `fresh_because`.
 continuation forks the base again, with the prior hand-off; it never resumes the session
 it ran in. No count of waiting jobs decides anything.
 
-A base is built only in a lane no job needs. The queue keeps one ask per entry, work and
-repository: the first asking job and its notify name, and the latest cause (`first`,
+A base is built only in a lane no job needs. The queue keeps one ask per entry, work,
+repository and table model: the first asking job and its notify name, and the latest cause (`first`,
 `expiry`, `generation`, `retry`). A base job counts against its entry while it launches
 or runs, or while it waits and the tick's read of presets.toml shows that entry accepts it
 (the entry is there, takes its work and keeps its table); at most one base counts per
@@ -2805,9 +2826,9 @@ base, and reads no ended build: base jobs wait as ordinary jobs wait. A second b
 waiting on an entry where another counts (one released by hand) waits
 `entry-has-base <entry>`. The base job is an
 ordinary queue job: `work` the table's, folder `repo`, the base brief, actor `queue`, its
-notices to the asking job's notify name, and no preset, model, effort, folders, budget,
-declaration or bound of its own, so it resolves as a job of that work with no settings of
-its own. It walks only its own entry, after every ordinary job, in added order, and passes
+notices to the asking job's notify name, the table's model when present, and no preset,
+effort, folders, budget, declaration or bound of its own. It walks only its own entry,
+after every ordinary job, in added order, and passes
 room, lane backoff, `max_running` and the folder gate (a job in `repo` itself makes it
 wait `folder-busy`; point `repo` at a worktree of its own to avoid that). Wrap marks and
 a switch-off never ask it to wrap up; it finishes its short run without a wrap steer. It
