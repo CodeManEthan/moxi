@@ -368,6 +368,19 @@ def test_rounds_is_asked_only_for_a_job_a_lane_could_take(rounds, brief, tmp_pat
     assert launcher.harnesses() == ["claude"] and rounds.asked == []
 
 
+def test_a_lane_with_a_place_and_no_usage_room_asks_rounds_nothing(
+        rounds, brief, tmp_path, monkeypatch):
+    write_rotation(("c1", "claude", 1))
+    two_steps(rounds, brief, tmp_path, "claude")
+    monkeypatch.setattr(tick._Tick, "_room", lambda _self, _item, _job: tick.room.Answer(
+        has_room=False, wrap=False, reason="limit", why="the week is used up"))
+    launcher = Launcher()
+    done = tick.tick(room_api=Usage(), teller=None, launch=launcher, rounds_api=rounds)
+    assert launcher.requests == [] and rounds.asked == []
+    assert [one["reasons"] for one in done.data["waiting"]] == [
+        ["no-room c1: the week is used up"]] * 2
+
+
 def test_a_launch_that_changes_the_tier_counts_for_the_next_job_of_the_same_tick(
         rounds, brief, tmp_path):
     write_rotation(("c1", "claude", 2), ("x1", "codex", 2))
