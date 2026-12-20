@@ -74,7 +74,7 @@ from ._backend import (
 from ._fence import Fence, Ran
 from ._fence import argv as _argv
 from ._home import home_tag
-from ._types import Acted, Definition, SearchPath, UnitChange, UnitState, Wrapped
+from ._types import Acted, ArmedTimers, Definition, SearchPath, UnitChange, UnitState, Wrapped
 
 #: The mark's comment, around `<module>/<name>`.
 MARK = "<!-- moxi unit: {} -->"
@@ -595,6 +595,9 @@ class LaunchdBackend:
             (ref, key, json.dumps(body[key], sort_keys=True, ensure_ascii=False,
                                   separators=(",", ":"), default=_plain))
             for key in sorted(body)))
+
+    def armed_timers(self, fence: Fence) -> ArmedTimers:
+        return ArmedTimers(self.name, problem="launchd timer inventory is unavailable")
 
     # -- a foreign timer's wrap: systemd only --------------------------------------------------
 

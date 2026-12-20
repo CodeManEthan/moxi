@@ -610,6 +610,11 @@ class FakeBackend:
 
         return Definition(ref, self.name, problem="the fake backend reads no definition")
 
+    def armed_timers(self, fence: Fence):
+        from moxi.units import ArmedTimers
+
+        return ArmedTimers(self.name, problem="the fake backend reads no timer inventory")
+
     def log(self, unit: UnitRef) -> str | None:
         if unit.kind == "socket":
             return "journalctl --user " + " ".join(f"-u {i}" for i in unit.ids)

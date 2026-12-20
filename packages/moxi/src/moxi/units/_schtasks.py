@@ -64,7 +64,7 @@ from ._backend import ApplyIO, ReadError, Rendered, RenderError, Schedule, Spec,
 from ._fence import Fence, Ran, default_runner, task_refs_env
 from ._home import home_tag
 from ._types import (
-    TASK_STATUS_CODES, Acted, DeclarationError, Definition, PathSource, SearchPath,
+    TASK_STATUS_CODES, Acted, ArmedTimers, DeclarationError, Definition, PathSource, SearchPath,
     UnitChange, UnitState, Wrapped)
 
 #: The task folder that is moxi's namespace on this backend.
@@ -690,6 +690,9 @@ class SchtasksBackend:
         if not text:
             return Definition(ref, self.name, problem=f"`{ran.command}` printed no XML")
         return Definition(ref, self.name, ((task, "xml", _definition_xml(text)),))
+
+    def armed_timers(self, fence: Fence) -> ArmedTimers:
+        return ArmedTimers(self.name, problem="Task Scheduler timer inventory is unavailable")
 
     # -- a foreign timer's wrap: systemd only ------------------------------------------------
 

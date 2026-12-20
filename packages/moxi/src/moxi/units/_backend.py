@@ -70,7 +70,8 @@ from typing import Protocol, runtime_checkable
 
 from ._fence import Fence, Ran
 from ._types import (
-    Acted, Applied, Definition, PathSource, SearchPath, UnitChange, UnitState, Wrapped)
+    Acted, Applied, ArmedTimers, Definition, PathSource, SearchPath, UnitChange, UnitState,
+    Wrapped)
 
 # The paths `backend()` reads. Tests point them into their tmp.
 _SYSTEMD_INIT = "/run/systemd/system"
@@ -679,6 +680,13 @@ class Backend(Protocol):
         systemd what the manager has loaded, with a pending reload kept and a wrap's
         gate left out; on launchd the plist; on Task Scheduler the task's XML. A unit it
         can't read gives a `Definition` with `problem` set, never an error."""
+        ...
+
+    def armed_timers(self, fence: Fence) -> ArmedTimers:
+        """The user's timers that are armed now, through read-only supervisor calls.
+
+        A failed inventory gives `ArmedTimers.problem`, never an empty successful read.
+        """
         ...
 
     def log(self, unit: UnitRef) -> str | None:
