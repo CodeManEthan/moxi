@@ -1312,7 +1312,9 @@ def test_the_stated_reset_passing_hands_one_probe(rig, adapter, endpoints, monke
                 resets_at=time.time() + 3600)
     assert wait_until(lambda: a.limit_hold)
     send(rig, "probe two"); assert wait_until(lambda: len(a.shim.queue) == 1)
-    assert len(ep.texts) == 1
+    skew[0] = 1800
+    assert not a.tick(), "nothing goes in before the reset"
+    assert a.limit_hold and len(a.shim.queue) == 1 and len(ep.texts) == 1
     skew[0] = 3601
     a.tick()
     assert wait_until(lambda: len(ep.texts) == 2, timeout=5), "one probe after the reset"
