@@ -45,6 +45,8 @@ launched.
     moxi launcher keep-warm --dry-run [--json]
     moxi launcher keep-warm hold NAME | release NAME | holds [--json]
     moxi launcher watch [--dry-run] [--json]
+    moxi launcher scratch list [--json]
+    moxi launcher scratch remove [--owner-gone] [--json]
     moxi launcher show [SESSION_ID|REQUEST_ID] [--json]
     moxi launcher show SESSION_ID|REQUEST_ID --machine NAME [--json]
     moxi launcher signins [--harness H]... [--machine NAME] [--json]
@@ -1358,6 +1360,20 @@ def _watch(args: argparse.Namespace, prog: str) -> int:
                  args)
 
 
+def _scratch(args: argparse.Namespace, prog: str) -> int:
+    from . import queue, scratch
+
+    if args.action == "list":
+        found = scratch.inspect()
+        return _said(queue.Said(tuple(found.lines()), found.as_json(), codes.OK),
+                     args, shown=True)
+    try:
+        found = scratch.sweep(include_owner_gone=args.owner_gone)
+    except scratch.ScratchBusy as exc:
+        return _said(queue.Said((str(exc),), {"outcome": "busy"}, exc.exit_code), args)
+    return _said(queue.Said(tuple(found.lines()), found.as_json(), codes.OK), args)
+
+
 # -- signins ------------------------------------------------------------------------------
 
 
@@ -1490,6 +1506,7 @@ VERBS: dict[str, Callable[[argparse.Namespace, str], int]] = {
     "restore": _restore,
     "resume": _resume,
     "run": _run,
+    "scratch": _scratch,
     "serve": _serve,
     "sessions": _sessions,
     "show": _state,
@@ -1920,6 +1937,7 @@ def _act_parsers(verbs) -> None:
     watch.add_argument("--json", action="store_true", help="print one JSON object")
 
     _queue_parsers(verbs)
+    _scratch_parsers(verbs)
 
     state = verbs.add_parser(
         "show", help="show a launched session's state", allow_abbrev=False,
@@ -1948,6 +1966,32 @@ def _signins_parser(verbs) -> None:
     signins.add_argument("--json", action="store_true", help="print one JSON object")
     signins.add_argument("--machine", metavar="NAME",
                          help="read the sign-ins of the recorded machine NAME, over ssh")
+
+
+def _scratch_parsers(verbs) -> None:
+    """The parsers of `scratch` and its actions (`list` and `remove`)."""
+    scratch_parser = verbs.add_parser(
+        "scratch", help="list or sweep owned launch and queue scratch folders",
+        allow_abbrev=False,
+        description="List or remove ended launches' and queue jobs' owned scratch "
+                    "folders under the launcher's cache directory.")
+    actions = scratch_parser.add_subparsers(dest="action", metavar="ACTION", required=True)
+    listed = actions.add_parser(
+        "list", help="list every folder under the scratch root and unfinished trash entries",
+        allow_abbrev=False,
+        description="List every folder under the launcher's scratch root with its owner, "
+                    "state, when it becomes removable and the first check that keeps it, "
+                    "and each unfinished trash entry.")
+    listed.add_argument("--json", action="store_true", help="print one JSON object")
+    remove = actions.add_parser(
+        "remove", help="sweep removable scratch folders and retry unfinished trash entries",
+        allow_abbrev=False,
+        description="Run the scratch sweep now under the same checks and time limit as "
+                    "the timer, and print what was removed and kept. Never takes a path.")
+    remove.add_argument("--owner-gone", action="store_true",
+                        help="also remove folders kept only because their owner row is "
+                             "gone, still under D1, D2, D5 and D6")
+    remove.add_argument("--json", action="store_true", help="print one JSON object")
 
 
 def _queue_parsers(verbs) -> None:

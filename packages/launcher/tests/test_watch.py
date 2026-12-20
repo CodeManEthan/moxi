@@ -114,9 +114,9 @@ def queue_pass(comms, *, now=NOW, dry_run=False, **kw):
 
 def test_the_watch_timer_is_declared_at_run_time_with_no_switch():
     assert module.UNITS_FROM == "moxi_launcher.watch:declared"
-    assert watch.declared() == {"timers": {"watch": {
+    assert watch.declared()["timers"]["watch"] == {
         "command": "moxi-launcher-watch", "every": "5m",
-        "doc": "tell when the queue stops or a round's lead goes cold with work out"}}}
+        "doc": "tell when the queue stops or a round's lead goes cold with work out"}
     found = units.declarations("launcher")
     assert dict(found.timers["watch"]) == watch.declared()["timers"]["watch"]
     assert "switch" not in found.timers["watch"] and not found.rejected

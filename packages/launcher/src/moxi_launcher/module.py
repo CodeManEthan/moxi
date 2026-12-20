@@ -204,16 +204,17 @@ ANNOUNCES = 3
 TIMERS = {"queue": {"command": "moxi-launcher-queue", "every": "1m",
                     "switch": "queue.enabled", "stop": "process",
                     "doc": "run the next queued jobs that have room"}}
-#: The watch's timer, `watch`, every 5 minutes, declared at run time because it has no
-#: switch: a config file the gate can't read would stop a gated timer with the queue's,
-#: so the watch reads `watch.enabled` itself (`moxi_launcher.watch`).
+#: The watch's timer (`watch`, every 5 minutes) and the scratch sweep's timer (`scratch`,
+#: every 15 minutes), declared at run time because neither has a switch: a config file
+#: the gate can't read would stop a gated timer with the queue's, so each reads its own
+#: `*.enabled` setting itself (`moxi_launcher.watch`, `moxi_launcher.scratch`).
 UNITS_FROM = "moxi_launcher.watch:declared"
 #: The launch log, the per-launch run files (prompt files and headless logs), the
 #: hash-named settings files of launches that keep skills, the handoff folder used when
-#: notes is absent, the queue tick's stamp and the watch's record. Each is made at its
-#: first write. The run files' and settings files' age is the shipped default of the
-#: `runs.keep_days` setting; the sweep that removes them reads the setting, so a user who
-#: changes it keeps them that long instead.
+#: notes is absent, the queue tick's stamp, the scratch sweep's trash log and the watch's
+#: record. Each is made at its first write. The run files' and settings files' age is the
+#: shipped default of the `runs.keep_days` setting; the sweep that removes them reads the
+#: setting, so a user who changes it keeps them that long instead.
 STORES = {
     "launches": {"root": "state", "path": "launcher.db", "kind": "sqlite",
                  "private": True, "retention": "keep", "rebuildable": False,
@@ -231,6 +232,9 @@ STORES = {
     "queue-tick": {"root": "state", "path": "queue-tick.json", "kind": "file",
                    "private": True, "retention": "keep", "rebuildable": True,
                    "lazy": True},
+    "scratch-sweep": {"root": "state", "path": "scratch-sweep.jsonl", "kind": "jsonl",
+                      "private": True, "retention": "2M", "rebuildable": False,
+                      "lazy": True},
     "watch": {"root": "state", "path": "watch.json", "kind": "file",
               "private": True, "retention": "keep", "rebuildable": True, "lazy": True},
 }

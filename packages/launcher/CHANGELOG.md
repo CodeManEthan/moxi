@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The launcher now sweeps owned scratch folders under `<launcher cache dir>/scratch` via
+  `moxi.owned`: marker validation, read-only store and owner-end checks, keep and quiet
+  windows, process-use checks, a trash log with retry (`scratch-sweep.jsonl`), an
+  unswitched 15-minute `scratch` timer (`moxi-launcher-scratch`), `moxi launcher scratch
+  list` and `moxi launcher scratch remove` (with `--owner-gone`), a `scratch` doctor row
+  for overdue removable and `owner gone` folders, and the four settings `scratch.enabled`,
+  `scratch.keep_days`, `scratch.done_keep_days` and `scratch.quiet_hours`.
 - An OpenCode launch whose `model` row names a model `keep_warm` or `recycle_on_expiry`
   can never act on says so in one warning line and goes on: a model cache has no lifetime
   for (the line names cache's `[[lifetime]]` rows), a free model, or, for `keep_warm` and

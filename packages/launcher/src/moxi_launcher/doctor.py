@@ -27,6 +27,11 @@ file, and `ok` when they agree. Its fix is the system's from `moxi.units.search_
 observed. It is `off` without usage or before the first queue tick, `warn` when they
 differ, and `ok` when they agree.
 
+`scratch` inspects the launcher's owned scratch root: `warn` when any removable folder
+has waited more than a day, when any `owner gone` folder is present, or when folders
+cannot be checked because the store is unreadable; `off` when `scratch.enabled` is off
+with nothing waiting or owner gone; and `ok` otherwise.
+
 With cache installed it adds `keep-warm.timer`: whether cache's watcher asks about the
 launched sessions, without which a session launched with keep-warm is not kept warm. The
 keep-warm subscription asks about every session cache times and needs nothing of a
@@ -73,6 +78,7 @@ from . import live
 from . import notices
 from . import presets
 from . import rotation
+from . import scratch
 from . import settings
 from . import store
 from . import usage_client
@@ -87,6 +93,7 @@ KEEP_WARM = "keep-warm.timer"
 QUEUE = "queue"
 QUEUE_PATH = "queue.path"
 RELAUNCH_FALLBACK = "relaunch.fallback"
+SCRATCH = "scratch"
 #: The restart of cache's watcher: by services where it runs the watcher, else by hand.
 RESTART = ("moxi services restart cache/watch, or without services stop moxi cache watch "
            "and start it again")
@@ -100,6 +107,7 @@ def rows(read: catalog.Reader | None = None) -> Iterator[Row]:
     yield queue_row()
     yield queue_path_row()
     yield relaunch_fallback_row()
+    yield scratch_row()
     yield usage_store_row()
     yield from account_conflict_rows()
     if (service_row := account_service_row()) is not None:
@@ -110,6 +118,50 @@ def rows(read: catalog.Reader | None = None) -> Iterator[Row]:
     if cache is not None:
         yield keep_warm_row(cache)
     yield from child_rows()
+
+
+def scratch_row(*, env: Mapping[str, str] | None = None,
+                now: float | None = None) -> Row:
+    """Whether any removable scratch folder has waited over a day or any owner-gone
+    folder sits under the scratch root."""
+    from moxi.config import ConfigError
+
+    try:
+        found = scratch.inspect(env=env, now=now)
+    except (ConfigError, OSError) as exc:
+        return Row(MODULE, SCRATCH, "warn",
+                   f"the launcher's config can't be read, so the scratch sweep can't "
+                   f"read its settings: {exc}")
+    if found.store_error and found.entries:
+        count = len(found.entries)
+        word = "folder" if count == 1 else "folders"
+        return Row(MODULE, SCRATCH, "warn",
+                   f"{count} scratch {word} could not be checked: {found.store_error}")
+    overdue = found.overdue
+    gone = found.owner_gone_entries
+    if overdue or gone:
+        parts = []
+        if overdue:
+            names = ", ".join(e.name for e in overdue[:SHOWN])
+            more = len(overdue) - SHOWN
+            if more > 0:
+                names += f" and {more} more"
+            word = "folder" if len(overdue) == 1 else "folders"
+            parts.append(f"{len(overdue)} removable scratch {word} waiting over a day: "
+                         f"{names}")
+        if gone:
+            names = ", ".join(e.name for e in gone)
+            word = "folder" if len(gone) == 1 else "folders"
+            parts.append(f"{len(gone)} owner gone scratch {word}: {names}")
+        if not found.enabled:
+            parts.append("scratch.enabled is off")
+        fix = ("moxi launcher scratch remove --owner-gone" if gone
+               else "moxi launcher scratch remove")
+        return Row(MODULE, SCRATCH, "warn", "; ".join(parts), fix)
+    if not found.enabled:
+        return Row(MODULE, SCRATCH, "off",
+                   "the scratch sweep timer is off (scratch.enabled); no folders waiting")
+    return Row(MODULE, SCRATCH, "ok", "no scratch folder waiting over a day or owner gone")
 
 
 def usage_store_row() -> Row:

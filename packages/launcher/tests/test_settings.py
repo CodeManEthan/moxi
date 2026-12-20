@@ -66,6 +66,10 @@ DEFAULTS = {
     "memory.job_swap_mib": 0,
     "memory.session_max_mib": 0,
     "memory.session_swap_mib": 0,
+    "scratch.enabled": True,
+    "scratch.keep_days": 3,
+    "scratch.done_keep_days": 0,
+    "scratch.quiet_hours": 1,
 }
 #: The list settings whose defaults are texts: checked for their count only.
 TEXTS = {"keep_warm.subagent_texts": 3, "keep_warm.director_texts": 2,
@@ -165,6 +169,8 @@ GROUPS = {
               "watch.queue_stop_to"],
     "Memory caps": ["memory.job_max_mib", "memory.job_swap_mib", "memory.session_max_mib",
                     "memory.session_swap_mib"],
+    "Scratch": ["scratch.enabled", "scratch.keep_days", "scratch.done_keep_days",
+                "scratch.quiet_hours"],
 }
 #: The keys edited on another page, which carry no label here.
 TEMPLATES = {"name.template", "name.templates"}
@@ -229,6 +235,8 @@ def test_show_json_gives_each_wait_and_count_its_unit(capsys):
             assert key["unit"] == "seconds", name
         elif name.endswith("_days"):
             assert key["unit"] == "days", name
+        elif name.endswith("_hours"):
+            assert key["unit"] == "hours", name
         elif name.endswith("_minutes"):
             assert key["unit"] == "minutes", name
         elif name.endswith("_cap"):

@@ -67,7 +67,7 @@ def test_one_row_per_harness_and_ok_when_the_help_matches():
     assert set(rows) == {"catalog.antigravity", "catalog.claude", "catalog.codex",
                          "catalog.copilot", "catalog.grok", "catalog.muse",
                          "catalog.opencode", "catalog.pi", "queue",
-                         "queue.path", "relaunch.fallback", "usage.store"}
+                         "queue.path", "relaunch.fallback", "scratch", "usage.store"}
     assert all(row.module == "launcher" for row in rows.values())
     assert all(row.state == "ok" for name, row in rows.items()
                if name not in ("queue", "queue.path", "usage.store"))
@@ -499,7 +499,7 @@ def test_the_row_follows_the_harness_rows_when_cache_is_there(monkeypatch, log):
     assert names == ["catalog.antigravity", "catalog.claude", "catalog.codex",
                      "catalog.copilot", "catalog.grok", "catalog.muse",
                      "catalog.opencode", "catalog.pi", "queue",
-                     "queue.path", "relaunch.fallback", "usage.store",
+                     "queue.path", "relaunch.fallback", "scratch", "usage.store",
                      "keep-warm.timer"]
 
 
