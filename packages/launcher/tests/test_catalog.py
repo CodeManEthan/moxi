@@ -32,9 +32,9 @@ CLAUDE_ROWS = {"model", "effort", "agent", "tools", "allowed_tools", "disallowed
                "permission_mode", "add_dir", "remote_control", "native_name",
                "mcp_config", "session_id", "append_system_prompt_file", "plugin_dir",
                "resume", "max_budget_usd", "settings", "strict_mcp_config"}
-CODEX_ROWS = {"model", "sandbox", "approval", "profile", "search", "add_dir", "config",
-              "cwd", "model_auto_compact_token_limit", "model_context_window",
-              "update_check", "skip_git_check", "trust_cwd"}
+CODEX_ROWS = {"model", "sandbox", "approval", "access_mode", "profile", "search",
+              "add_dir", "config", "cwd", "model_auto_compact_token_limit",
+              "model_context_window", "update_check", "skip_git_check", "trust_cwd"}
 PI_ROWS = {"model", "thinking", "tools", "exclude_tools", "context_files", "skill_discovery",
            "prompt_templates", "mcp", "session_dir", "session_id", "trust_cwd"}
 LAUNCHER_ROWS = {"harness", "cwd", "project", "scratch", "inbox", "account", "profile_dir",
@@ -103,6 +103,7 @@ def test_launcher_rows_have_no_flag_and_no_modes():
     ("claude", "settings", ""),
     ("codex", "sandbox", "workspace-write"),
     ("codex", "approval", "on-request"),
+    ("codex", "access_mode", "agent"),
     ("codex", "profile", ""),
     ("grok", "permission_mode", "default"),
     ("grok", "sandbox_profile", ""),
@@ -129,7 +130,8 @@ def test_only_the_posture_rows_are_posture():
     assert posture == {("claude", "permission_mode"), ("claude", "allowed_tools"),
                        ("claude", "disallowed_tools"), ("claude", "settings"),
                        ("codex", "sandbox"), ("codex", "profile"),
-                       ("codex", "approval"), ("codex", "search"),
+                       ("codex", "approval"), ("codex", "access_mode"),
+                       ("codex", "search"),
                        ("grok", "permission_mode"),
                        ("grok", "sandbox_profile"), ("muse", "session_mode"),
                        ("muse", "approval_mode"), ("muse", "approval_judge"),
@@ -699,7 +701,8 @@ def test_a_flag_without_a_row_that_sets_a_posture_rows_value_is_refused(argv):
         catalog.parse(argv, "codex", available=everything)
     assert raised.value.row == "sandbox" and raised.value.exit_code == 3
     assert raised.value.token == "--permissions" and raised.value.code == "owned"
-    assert "set sandbox with --sandbox" in raised.value.hint
+    assert "where sandbox is taken" in raised.value.hint
+    assert "set it with --sandbox" in raised.value.hint
     # Every flag, key and setting it names stands in for a posture row of its harness.
     for harness, flags in catalog.POSTURE_FLAGS.items():
         assert all(catalog.row(harness, row).posture for row in flags.values())
@@ -737,8 +740,9 @@ def test_with_the_mode_not_known_the_hint_names_where_the_row_is_taken():
                                  "check sees it")
     with pytest.raises(catalog.PostureKey) as raised:
         catalog.parse(["--", "-c", "sandbox_mode=read-only"], "codex", available=everything)
-    assert raised.value.hint == ("leave sandbox_mode out, and set sandbox with --sandbox "
-                                 "instead, so the posture check sees it")
+    assert raised.value.hint == ("leave sandbox_mode out; where sandbox is taken "
+                                 "(codex or codex exec or turns' Codex host), set it with "
+                                 "--sandbox instead, so the posture check sees it")
 
 
 @pytest.mark.parametrize("argv, key, row", [
@@ -845,6 +849,9 @@ modes = ["interactive"]
 [catalog.help.exec]
 command = ["codex", "exec", "--help"]
 modes = ["exec"]
+[catalog.help.acp]
+command = ["moxi-turns-acp-host", "--help"]
+modes = ["acp"]
 """
 
 GOOD = """
@@ -866,7 +873,7 @@ def test_a_well_formed_catalog_parses():
     parsed = parse_codex(GOOD)
     assert parsed.checked == "1.0.0"
     assert parsed["model"].modes["exec"] == Spelling("-m")
-    assert [h.name for h in parsed.helps] == ["codex", "exec"]
+    assert [h.name for h in parsed.helps] == ["codex", "exec", "acp"]
 
 
 BAD_ROWS = [
@@ -1220,18 +1227,20 @@ def test_hidden_rows_are_not_expected_and_the_host_is_not_diffed():
     (result,) = catalog.diff("claude", read=FakeHarness(matching("claude"))).helps
     assert "--append-system-prompt-file" not in result.removed
     commands = [h.command for h in catalog.load("codex").helps]
-    assert commands == [("codex", "--help"), ("codex", "exec", "--help")]
+    assert commands == [("codex", "--help"), ("codex", "exec", "--help"),
+                        ("moxi-turns-acp-host", "--help")]
 
 
 def test_a_row_newer_than_the_installed_harness_is_not_expected(monkeypatch):
     cat = parse_codex(GOOD.replace('flag = "-m"', 'flag = "-m"\nsince = "2.0.0"'))
     monkeypatch.setattr(catalog, "load", lambda harness: cat)
     helps = {("codex", "--help"): help_text({"-h"}),
-             ("codex", "exec", "--help"): help_text({"-h"})}
+             ("codex", "exec", "--help"): help_text({"-h"}),
+             ("moxi-turns-acp-host", "--help"): help_text({"-h"})}
     old_harness = catalog.diff("codex", read=FakeHarness(helps, version="1.5.0"))
     new_harness = catalog.diff("codex", read=FakeHarness(helps, version="2.1.0"))
     assert all(h.removed == () for h in old_harness.helps)
-    assert all(h.removed == ("-m",) for h in new_harness.helps)
+    assert [h.removed for h in new_harness.helps] == [("-m",), ("-m",), ()]
 
 
 def test_a_harness_not_on_path_is_missing_and_one_that_fails_says_why():
