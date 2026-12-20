@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- turns runs Codex over ACP (`codex-acp`, tested on 2.12.1), defaulting to the person's
+  installed Codex or the bundled CLI by setting. Its merged `CODEX_CONFIG` carries AIR,
+  block-form instructions, token-referenced MCP servers and process-wide trusted hooks.
+  A guarded launch turns terminal shells off only when that Codex confirms the switch,
+  and otherwise reports the uncovered input and offers interaction-point guards only.
 - turns runs Muse Code over ACP (`muse acp`, tested on 1.5.1). Its hooks go in a hook file
   of turns' own for the launch, beside yours, and judge every tool call; a launch whose
   calls a guard covers is refused where they can't be placed, and a turn ends when none

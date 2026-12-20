@@ -8,6 +8,7 @@ import contextlib
 import json
 import math
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -90,7 +91,7 @@ class _HookServer(codex_hooks.IpcHookServer):
         given = params.get("input")
         sid = given.get("session_id") if isinstance(given, dict) else None
         mine = sid == self.harness.session_id
-        if mine:
+        if self.harness.owns_session(sid):
             self.harness.hook_heard = True
         if params.get("event") != "SessionStart":
             return super().answer(params)
@@ -242,6 +243,8 @@ class AcpHost(Harness):
         self._sessions_resolved = profile.sessions
         self.mcp = mcp.Plan()
         self.process_config = ProcessConfig()
+        self._process_launch: ProcessLaunch | None = None
+        self._pre_tool_complete = profile.pre_tool_complete
         self.needs_guards = needs_guards
         self.guards = None
         self.exit_warning: str | None = None
@@ -399,6 +402,26 @@ class AcpHost(Harness):
         self._hook_snapshot = snapshot
         return tuple(flags)
 
+    def _cli_env(self, settings: Mapping[str, object]) -> dict[str, str]:
+        """The agent environment after an adapter's own-or-bundled CLI choice."""
+        env = dict(self.env)
+        choice = self.profile.own_cli
+        if choice is None:
+            return env
+        variable, command = choice
+        bundled = settings["acp.bundled_cli"] if "acp.bundled_cli" in settings else []
+        if isinstance(bundled, (list, tuple)) and self.name in bundled:
+            env.pop(variable, None)
+            return env
+        found = shutil.which(command, path=env.get("PATH"))
+        if found is None:
+            raise ValueError(
+                f"{self.profile.title} over ACP defaults to your own {command}, but it is "
+                f"not on PATH; install {command}, or add {self.name!r} to turns' "
+                "acp.bundled_cli setting")
+        env[variable] = found
+        return env
+
     def _guard_hook_reason(self, detail: str) -> str | None:
         """Why losing a hook path is fatal where a guard covers this harness."""
         covering = self._covering()
@@ -443,9 +466,12 @@ class AcpHost(Harness):
             raise ValueError(f"the {self.profile.title} ACP command is empty")
         argv = (*argv, *self.agent_args)
         servers, notes = self._mcp_servers()
-        agent_env = self._configure(argv, servers)
+        agent_env = self._configure(argv, servers, self._cli_env(settings))
         self._serve_plugin(agent_env)
         argv = (*argv, *self._register_hooks(agent_env))
+        self._process_launch = ProcessLaunch(
+            argv=argv, cwd=self.cwd, env=agent_env, runtime_dir=self.endpoint.dir,
+            servers=servers, guards=self.guards.entries if self.guards is not None else ())
         process = proc.tie(
             argv,
             stdin=subprocess.PIPE,
@@ -573,10 +599,12 @@ class AcpHost(Harness):
 
         return acp_servers(self.name, cwd=self.cwd, env=self.env, session_id=self.resume)
 
-    def _configure(self, argv: tuple[str, ...], servers: Mapping) -> dict[str, str]:
+    def _configure(self, argv: tuple[str, ...], servers: Mapping,
+                   base_env: Mapping[str, str] | None = None) -> dict[str, str]:
         """The agent's environment, with the profile's process config in it."""
+        base_env = self.env if base_env is None else dict(base_env)
         if self.profile.process_config is None:
-            return self.env
+            return dict(base_env)
         path = None
         if self.instructions and self.profile.instructions == "process-config":
             from moxi.files import atomic_write
@@ -584,7 +612,7 @@ class AcpHost(Harness):
             path = self.endpoint.dir / protocol.INSTRUCTIONS
             atomic_write(path, self.instructions)
         self.process_config = made = self.profile.process_config(ProcessLaunch(
-            argv=argv, cwd=self.cwd, env=self.env, instructions=path,
+            argv=argv, cwd=self.cwd, env=base_env, instructions=path,
             runtime_dir=self.endpoint.dir, servers=servers,
             guards=self.guards.entries if self.guards is not None else ()))
         if made.unforced:
@@ -594,7 +622,11 @@ class AcpHost(Harness):
                 else "judged only by turns' plugin"
             print(f"moxi-turns-acp-host: {how} in this launch: {detail}",
                   file=sys.stderr, flush=True)
-        env = {name: value for name, value in self.env.items() if name not in made.unset}
+        if made.guard_warning:
+            print(f"moxi-turns-acp-host: {made.guard_warning}", file=sys.stderr, flush=True)
+        if made.pre_tool_complete is not None:
+            self._pre_tool_complete = made.pre_tool_complete
+        env = {name: value for name, value in base_env.items() if name not in made.unset}
         return {**env, **made.env}
 
     def _plan_mcp(self, servers: dict, notes: tuple[str, ...]) -> mcp.Plan:
@@ -664,7 +696,10 @@ class AcpHost(Harness):
                 self._first_prompt_context = "\n\n".join(
                     p for p in (self._first_prompt_context, self.instructions) if p)
             if pieces and self._system_prompt_allowed():
-                params["systemPrompt"] = {"content": "\n\n".join(pieces), "mode": "append"}
+                text = "\n\n".join(pieces)
+                content: object = ([{"type": "text", "text": text}]
+                                   if self.profile.system_prompt_blocks else text)
+                params["systemPrompt"] = {"content": content, "mode": "append"}
             elif pieces:
                 self._first_prompt_context = "\n\n".join(
                     p for p in (self._first_prompt_context, *pieces) if p)
@@ -734,7 +769,7 @@ class AcpHost(Harness):
         offered.update(("cancel", "chat", "options"))
         if self.profile.self_start and self.profile.idle_signal is None:
             offered.add("turn-end")
-        if self._hooks_registered() and self.profile.pre_tool_complete:
+        if self._hooks_registered() and self._pre_tool_complete:
             offered.add("guards")
         else:
             offered.add("interaction-guards")
@@ -843,6 +878,11 @@ class AcpHost(Harness):
             self._end_prompt("error", error=unguarded)
             return
         try:
+            if self._pre_tool_complete and self.profile.prompt_guard is not None \
+                    and self._process_launch is not None:
+                reason = self.profile.prompt_guard(self._process_launch)
+                if reason is not None:
+                    raise _GuardHooksLost(reason)
             self._check_hook_ping()
         except _GuardHooksLost as exc:
             with self._lock:
@@ -1108,6 +1148,8 @@ class AcpHost(Harness):
             return False
         if not isinstance(self.profile.hooks, HookPath):
             return True
+        if self.profile.hooks_all_sessions:
+            return True
         with self._lock:
             return session_id in self._own_session_ids
 
@@ -1312,6 +1354,16 @@ class AcpHost(Harness):
             if action == "accept":
                 content = answer.get("content")
                 payload["content"] = content if isinstance(content, dict) else {}
+            with self._lock:
+                idle = self._turn_id is None
+            if self.profile.idle_question_prompt and idle and action == "accept":
+                text = json.dumps(payload["content"], ensure_ascii=False,
+                                  separators=(",", ":"))
+                if not self._answer_record(record, {"action": "cancel"},
+                                           how="answered", by=by):
+                    return False
+                self.endpoint.deliver(text, by=PAGE)
+                return True
         return self._answer_record(record, payload, how="answered", by=by)
 
     def _withdraw(self, params: dict) -> None:

@@ -1,0 +1,245 @@
+"""Codex over ACP: its process config, hooks, guard completeness and doctor rows."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import sys
+from collections.abc import Iterator, Mapping, MutableMapping
+
+from moxi_turns import codex_hooks, codex_tty
+
+from .profiles import HookLaunch, HookPath, HookUnplaced, Mcp, ProcessConfig, ProcessLaunch, Profile
+
+
+CONFIG_ENV = "CODEX_CONFIG"
+PATH_ENV = "CODEX_PATH"
+SYSTEMS = ("darwin", "linux", "win32")
+MODES = {
+    "read-only": "read-only",
+    "workspace-write": "workspace-write",
+    "agent": "agent",
+    "agent-full-access": "agent-full-access",
+}
+AIR = {
+    "jetbrains": {
+        "air": {
+            "version": 1,
+            "capabilities": [
+                "diffPatch",
+                "asyncTasks",
+                "agentFileChangeReport",
+                "sessionFailure",
+                "codexHooks",
+            ],
+        },
+    },
+}
+_LABELS = {event.event: event.label for event in (*codex_hooks.EVENTS,
+                                                   *codex_hooks.TOOL_EVENTS)}
+
+
+def command(_settings: Mapping[str, object], _env: Mapping[str, str]) -> tuple[str, ...]:
+    return ("codex-acp",)
+
+
+def _config(env: Mapping[str, str]) -> dict:
+    raw = env.get(CONFIG_ENV, "")
+    if not raw:
+        return {}
+    try:
+        value = json.loads(raw)
+    except ValueError as exc:
+        raise ValueError(f"{CONFIG_ENV} must be a JSON object") from exc
+    if not isinstance(value, dict):
+        raise ValueError(f"{CONFIG_ENV} must be a JSON object")
+    return value
+
+
+def _table(config: dict, name: str) -> dict:
+    value = config.get(name)
+    if value is None:
+        value = {}
+        config[name] = value
+    if not isinstance(value, dict):
+        raise ValueError(f"{CONFIG_ENV}.{name} must be an object")
+    return value
+
+
+def _shell_guarded(guards) -> bool:
+    return any(entry.step == "call" and entry.names("Bash", "execute") for entry in guards)
+
+
+def _terminal_answer(launch: ProcessLaunch):
+    program = launch.env.get(PATH_ENV) or shutil.which("codex", path=launch.env.get("PATH"))
+    if not program:
+        return codex_tty.Answer(codex_tty.UNKNOWN, "codex is not on PATH")
+    return codex_tty.terminal_shells(program, env=launch.env, cwd=launch.cwd)
+
+
+def _terminal_reason(answer) -> str | None:
+    why = codex_tty.why_unjudged(answer)
+    if why is None:
+        return None
+    return (f"a guard cannot see text typed into a running shell because {why[0]}; "
+            f"in full-access mode Codex asks nothing either; {why[1]}")
+
+
+def process_config(launch: ProcessLaunch) -> ProcessConfig:
+    """Lay Moxi's references and terminal-shell setting over the exported object."""
+    config = _config(launch.env)
+    mcp_servers = _table(config, "mcp_servers") if launch.servers else {}
+    token_names = []
+    for name, spec in launch.servers.items():
+        entry: dict[str, object] = {
+            "url": spec.url,
+            "default_tools_approval_mode": "approve",
+        }
+        if spec.token_env is not None:
+            entry["bearer_token_env_var"] = spec.token_env
+            token_names.append(spec.token_env)
+        mcp_servers[name] = entry
+    if token_names:
+        policy = _table(config, "shell_environment_policy")
+        excluded = policy.get("exclude", [])
+        if not isinstance(excluded, list) or not all(isinstance(item, str)
+                                                     for item in excluded):
+            raise ValueError(f"{CONFIG_ENV}.shell_environment_policy.exclude must be a list")
+        policy["exclude"] = list(dict.fromkeys([*excluded, *token_names]))
+
+    guarded = _shell_guarded(launch.guards)
+    if guarded and not codex_tty.turned_on(config):
+        features = _table(config, codex_tty.TABLE)
+        features[codex_tty.FEATURE] = False
+    encoded = json.dumps(config, separators=(",", ":"))
+    env = {**launch.env, CONFIG_ENV: encoded}
+    answer = _terminal_answer(ProcessLaunch(argv=launch.argv, cwd=launch.cwd, env=env,
+                                             guards=launch.guards)) if guarded else None
+    reason = None if answer is None else _terminal_reason(answer)
+    return ProcessConfig(
+        env={CONFIG_ENV: encoded},
+        unset=(CONFIG_ENV,),
+        pre_tool_complete=not guarded or reason is None,
+        guard_warning=reason,
+    )
+
+
+def prompt_guard(launch: ProcessLaunch) -> str | None:
+    """Before each prompt, confirm a guarded shell still has no terminal input path."""
+    if not _shell_guarded(launch.guards):
+        return None
+    reason = _terminal_reason(_terminal_answer(launch))
+    return None if reason is None else f"Codex's guarded launch changed: {reason}"
+
+
+def place(launch: HookLaunch) -> tuple[str, ...]:
+    """Append turns' process-wide hooks and their per-launch trust to CODEX_CONFIG."""
+    if not isinstance(launch.env, MutableMapping):
+        raise HookUnplaced("the Codex launch environment cannot hold its hooks")
+    config = _config(launch.env)
+    hooks = _table(config, "hooks")
+    state = hooks.get("state")
+    if state is None:
+        state = {}
+        hooks["state"] = state
+    if not isinstance(state, dict):
+        raise HookUnplaced(f"{CONFIG_ENV}.hooks.state must be an object")
+    for event, command_line, timeout in launch.commands:
+        groups = hooks.get(event)
+        if groups is None:
+            groups = []
+            hooks[event] = groups
+        if not isinstance(groups, list):
+            raise HookUnplaced(f"{CONFIG_ENV}.hooks.{event} must be a list")
+        one = {"type": "command", "command": command_line, "timeout": timeout,
+               "async": False}
+        matcher = codex_hooks.EVERY_TOOL if event == "PreToolUse" else None
+        group = {"hooks": [one]}
+        if matcher is not None:
+            group["matcher"] = matcher
+        index = len(groups)
+        groups.append(group)
+        label = _LABELS[event]
+        state[codex_hooks.hook_key(label, index, 0)] = {
+            "trusted_hash": codex_hooks.trusted_hash(label, one, matcher),
+        }
+    launch.env[CONFIG_ENV] = json.dumps(config, separators=(",", ":"))
+    return ()
+
+
+def reference(_name: str, _spec) -> Mapping[str, object]:
+    """The server is carried in CODEX_CONFIG, not the ACP mcpServers array."""
+    return {}
+
+
+def tool_name(call: Mapping[str, object]) -> str | None:
+    name = call.get("name")
+    if isinstance(name, str) and name:
+        return name
+    title = call.get("title")
+    if isinstance(title, str) and (title.startswith("mcp__")
+                                   or title.startswith("collaboration")):
+        return title
+    return {"execute": "Bash", "edit": "apply_patch"}.get(call.get("kind"))
+
+
+def tool_kind(tool: str) -> str:
+    if tool == "Bash":
+        return "execute"
+    if tool == "apply_patch":
+        return "edit"
+    return "other"
+
+
+def doctor_rows(env: Mapping[str, str]) -> Iterator[tuple[str, str, str]]:
+    program = env.get(PATH_ENV) or shutil.which("codex", path=env.get("PATH"))
+    if not program:
+        yield "ACP codex CLI", "off", "codex is not on PATH; use acp.bundled_cli or install it"
+    else:
+        answer = codex_tty.terminal_shells(program, env=env, cwd=os.getcwd(),
+                                           flags=codex_tty.OFF_FLAGS)
+        reason = _terminal_reason(answer)
+        if reason is None:
+            yield ("ACP codex terminal shells", "ok",
+                   "case 1: a guarded launch turns terminal shells off; prompts, REPLs, "
+                   "debuggers and full-screen terminal programs are unavailable, while long "
+                   "commands, polling, Ctrl-C and large output remain")
+        else:
+            yield "ACP codex terminal shells", "warn", f"case 2: {reason}"
+    yield ("ACP codex permissions", "ok",
+           "a deny at a permission ask cancels the turn, for a shell command as for an edit")
+
+
+PROFILE = Profile(
+    name="codex",
+    title="Codex",
+    command=command,
+    tested="2.12.1",
+    version_cmd=("codex-acp", "--version"),
+    server_name="@agentclientprotocol/codex-acp",
+    process_config=process_config,
+    client_meta=AIR,
+    system_prompt_blocks=True,
+    start_context="hook",
+    self_start=True,
+    hooks=HookPath(systems=SYSTEMS, place=place,
+                   shell="powershell" if sys.platform == "win32" else "posix"),
+    hooks_all_sessions=True,
+    own_cli=(PATH_ENV, "codex"),
+    mcp=Mcp(reference=reference, bridge=False, shell_filter=True),
+    tool_name=tool_name,
+    tool_kind=tool_kind,
+    reject_fallback="cancel",
+    pre_tool_complete=True,
+    prompt_guard=prompt_guard,
+    idle_question_prompt=True,
+    agents=("shell",),
+    modes=MODES,
+    doctor_rows=doctor_rows,
+)
+
+
+__all__ = ["AIR", "CONFIG_ENV", "MODES", "PATH_ENV", "PROFILE", "SYSTEMS",
+           "command", "doctor_rows", "place", "process_config", "prompt_guard",
+           "reference", "tool_kind", "tool_name"]
