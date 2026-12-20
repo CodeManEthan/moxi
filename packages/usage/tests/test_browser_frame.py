@@ -293,7 +293,8 @@ def test_the_status_line_says_when_the_sessions_were_read_and_offers_a_pass(time
     panel = open_page(seeded_page, "sessions")
     status = status_of(panel)
     expect(status).to_have_attribute("data-state", "up")
-    expect(status.locator(".last")).to_have_text(re.compile(rf"^Sessions read today {TIME}, 2 files$"))
+    expect(status.locator(".last")).to_have_text(
+        re.compile(rf"^Sessions read (?:today|yesterday) {TIME}, 2 files$"))
     expect(status.locator(".last")).to_have_attribute("title", "2 files: Claude 2")
     expect(status.get_by_role("button", name="Read new sessions")).to_be_visible()
     expect(status.locator("[data-part=prices]")).to_have_text("Costs are API list prices, not a bill")

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- For module authors: every test shell puts a failing stand-in for every core harness
+  program ahead of the machine's programs on `PATH`. A fake harness a test put first in
+  its temporary files still wins. Page servers and commands they start can no longer
+  reach a real harness merely because it is installed on the machine running the tests.
+
 ## 0.2.9 (2026-12-18)
 
 - A shell opened on a phone whose page another worker of the gateway controls

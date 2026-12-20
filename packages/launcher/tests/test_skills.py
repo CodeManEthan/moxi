@@ -147,7 +147,7 @@ def test_a_claude_launch_switches_off_the_skills_of_its_added_dirs(homes, tmp_pa
     skill(tmp_path / "extra" / ".claude" / "skills", "theta")
     skill(tmp_path / "passed" / ".claude" / "skills", "iota")
     got = compose_claude(homes, skills=["alpha"], add_dir=[str(tmp_path / "extra")],
-                         extra_flags=["--add-dir", str(tmp_path / "passed")])
+                         extra_flags=[f"--add-dir={tmp_path / 'passed'}"])
     off = own(json.loads(got.settings_file.text)[skills.OVERRIDES], homes)
     assert off == {"beta": "off", "gamma": "off", "theta": "off", "iota": "off"}
 

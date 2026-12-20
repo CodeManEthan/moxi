@@ -402,7 +402,7 @@ def device_label(module: str | None = None, env: Mapping[str, str] | None = None
 
     `create=False` only reads, for a reader such as a doctor: it gives None where
     `device_id()` would write the first id, and a state root it can't read raises
-    `OSError`.
+    `OSError`, on Windows after up to a second of trying again.
     """
     prefix = names.env_prefix(module) if module is not None else ""
     return _label(prefix, _env(env), create=create)
@@ -418,11 +418,27 @@ def _label(prefix: str, env: Mapping[str, str], *, create: bool = True) -> str |
 
 
 def _read_id(path: Path) -> str | None:
+    """The id in the file at `path`, or None where the file is missing or empty.
+
+    On Windows an open that meets another process renaming the file into place raises
+    `PermissionError`, so the read is then tried again for as long as `files.replace`
+    tries. `files` is imported only then, which keeps the usual read cheap for a hook.
+    """
+    def read() -> str:
+        return path.read_text(encoding="utf-8")
+
     try:
-        text = path.read_text(encoding="utf-8").strip()
+        try:
+            text = read()
+        except PermissionError:
+            if not _WINDOWS:
+                raise
+            from . import files
+
+            text = files._windows_retry(read)
     except FileNotFoundError:
         return None
-    return text or None
+    return text.strip() or None
 
 
 def _legacy_labels(prefix: str, env: Mapping[str, str]) -> list[str]:
