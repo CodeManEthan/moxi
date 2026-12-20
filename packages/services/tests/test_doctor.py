@@ -13,7 +13,7 @@ from moxi_services import alerts, awake, doctor, projects_link, state, store
 from moxi_services.errors import Busy
 
 from fake_units import Unit
-from services_kit import add, written
+from services_kit import add, adopted, written
 from test_alerts import BadConfig, FakeComms
 
 PY = sys.executable
@@ -83,6 +83,42 @@ def test_a_failing_health_check_fails_the_row(fake):
     fake.written["web"] = Unit("daemon", enabled=True, active=True)
     row = by_name(doctor.rows())["services/web"]
     assert (row.state, row.detail) == ("fail", "health check failed: 503")
+
+
+def test_each_armed_timer_no_row_holds_warns_with_its_register_line(fake):
+    add(**adopted("held", unit="held.timer", enabled=True))
+    add(**written("backup"))
+    fake.armed = ("backup.timer", "held.timer", "moxi-demo-own.timer",
+                  "Nightly Reports.timer")
+
+    found = by_name(doctor.rows())
+
+    assert "timer:held.timer" not in found and "timer:moxi-demo-own.timer" not in found
+    backup = found["timer:backup.timer"]
+    assert (backup.state, backup.detail, backup.fix) == (
+        "warn", "backup.timer is armed, but no services row holds it",
+        "moxi services add backup-2 --unit backup.timer --enable")
+    nightly = found["timer:Nightly Reports.timer"]
+    assert nightly.fix == ("moxi services add nightly-reports --unit "
+                           "'Nightly Reports.timer' --enable")
+
+
+def test_windows_matches_a_rows_task_ref_without_case(fake):
+    add(**adopted("held", unit="\\Jobs\\Nightly", enabled=True, platform="win32"))
+    fake.supervisor = "schtasks"
+    fake.armed = ("\\jobs\\nightly",)
+    assert "timer:\\jobs\\nightly" not in by_name(doctor.rows())
+
+
+def test_a_timer_inventory_that_does_not_answer_adds_no_row(fake, monkeypatch):
+    stuck = threading.Event()
+    monkeypatch.setattr(fake, "armed_timers", lambda: stuck.wait(30))
+    monkeypatch.setattr(doctor, "STATUS_SECONDS", 0.2)
+    began = time.monotonic()
+    found = list(doctor.rows())
+    took = time.monotonic() - began
+    stuck.set()
+    assert took < 2 and not [row for row in found if row.name.startswith("timer:")]
 
 
 def test_the_limits_fit_inside_the_doctors():

@@ -14,30 +14,38 @@ services knows, and repeat none of those:
 - `project:<key>`, for a project key rows carry: `off` while projects is not installed
   (the rows keep their keys; needing projects, unless it is there but won't load),
   `warn` for a key projects does not have.
+- `timer:<ref>`, one per armed timer no user row or Moxi unit holds: `warn`, with the
+  command that registers it without turning it off.
 - `alerts`, the alert pass, read from its record and comms' settings (it never rings):
   `off` while `alerts.enabled` is false; `warn` with no comms, no queue owner (or a comms
   config that doesn't read, with its own fix), a record that doesn't read, or a ring of
   the last day answered `off` or `failed`; `ok` otherwise, with the last day's alerts
   counted by reader.
 
-They finish inside the doctor's limit whatever the row count: the one supervisor read
-gets `STATUS_SECONDS` in a worker thread, past which every row is `warn`, "unknown: the
-supervisor did not answer", and no health check runs; otherwise every running daemon's
-health check starts at once, each under its own limit.
+They finish inside the doctor's limit whatever the row count: each supervisor read gets
+`STATUS_SECONDS` in a worker thread. A status read that overruns leaves every stored row
+`warn`, "unknown: the supervisor did not answer", and runs no health check; a timer
+inventory that overruns adds no inventory row. Otherwise every running daemon's health
+check starts at once, each under its own limit.
 """
 
 from __future__ import annotations
 
+import re
+import shlex
+import subprocess
+import sys
 import time
 from collections.abc import Iterator
 
 import moxi.config
+import moxi.units as units
 from moxi.doctor import Row
 
 from . import alerts, awake, projects_link, state, store
 from .errors import Busy, ServicesError, TooNew
-from .rows import MODULE, own_units
-from .verdict import views
+from .rows import MODULE, is_own_ref, own_units
+from .verdict import views, within
 
 #: Seconds the doctor waits for the supervisor read.
 STATUS_SECONDS = 3.0
@@ -57,7 +65,48 @@ RING_FAILED_FIX = ("the next pass rings again; moxi doctor comms shows the conne
 def rows() -> Iterator[Row]:
     """Every check's row."""
     yield from _store_rows()
+    yield from _unregistered_timer_rows()
     yield alerts_row()
+
+
+def _unregistered_timer_rows() -> Iterator[Row]:
+    """One warning for each armed timer no user row or Moxi unit holds."""
+    try:
+        found = store.read_rows()
+    except ServicesError:
+        return
+    done, inventory = within(units.armed_timers, STATUS_SECONDS)
+    if not done or not inventory.ok:
+        return
+    windows = inventory.backend == "schtasks"
+    held = {row.unit.casefold() if windows else row.unit
+            for row in found if row.unit is not None}
+    taken = {row.name for row in found} | set(own_units())
+    for ref in inventory.refs:
+        if is_own_ref(ref) or (ref.casefold() if windows else ref) in held:
+            continue
+        name = _register_name(ref, taken)
+        fix = _command(["moxi", "services", "add", name, "--unit", ref, "--enable"])
+        yield Row(MODULE, f"timer:{ref}", "warn",
+                  f"{ref} is armed, but no services row holds it", fix)
+
+
+def _register_name(ref: str, taken: set[str]) -> str:
+    """A valid unused services name derived from supervisor ref `ref`."""
+    base = ref.removesuffix(".timer").casefold()
+    base = re.sub(r"[^a-z0-9]+", "-", base).strip("-") or "timer"
+    name = base
+    place = 2
+    while name in taken:
+        name = f"{base}-{place}"
+        place += 1
+    taken.add(name)
+    return name
+
+
+def _command(argv: list[str]) -> str:
+    """One command line for this system's shell."""
+    return subprocess.list2cmdline(argv) if sys.platform == "win32" else shlex.join(argv)
 
 
 def _store_rows() -> Iterator[Row]:

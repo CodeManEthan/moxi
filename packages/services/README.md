@@ -88,6 +88,10 @@ Exit codes: 0 done; 1 an act failed, or the state read after it doesn't match; 2
 wrongly; 3 refused; 75 busy, try again. Given several ids, a verb acts on each and exits
 with the worst.
 
+`moxi doctor services` also warns for each timer this account has armed that no services
+row or Moxi unit holds. Its fix is a `moxi services add NAME --unit REF --enable` command:
+the `--enable` keeps the already-running schedule on while services registers it.
+
 ## Alerts
 
 services has one timer of its own, `alerts`, which runs a pass every 15 minutes once you
