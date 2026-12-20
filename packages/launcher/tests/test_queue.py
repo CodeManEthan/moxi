@@ -102,6 +102,22 @@ def test_a_job_is_queued_with_its_brief_copied_and_an_id_from_the_brief(
     assert (second["job_id"], second["harness"]) == ("fix-typo-2", "codex")
 
 
+def test_the_build_flags_are_kept_with_the_job_and_copied_by_again(tmp_path, capsys):
+    round_name, text = "p/r", "role build; lead planner; round folder /rounds/r.\n"
+    path = tmp_path / "slice.md"
+    path.write_text(f"Brief for round {round_name}, stage B1, {text}")
+    job = added(capsys, "--brief-file", str(path), "--hand-in-root", str(tmp_path),
+                "--stop-at-commit")
+    want = {"hand_in_root": str(tmp_path), "stop_at_commit": True}
+    assert {k: job["settings"][k] for k in want} == want
+    assert run("remove", job["job_id"]) == codes.OK
+    capsys.readouterr()
+    again = added(capsys, "--again", job["job_id"])
+    assert {k: again["settings"][k] for k in want} == want
+    plain = added(capsys, "--brief-file", str(path), "--id", "plain")
+    assert not set(want) & set(plain["settings"])
+
+
 def test_typed_rows_are_checked_by_the_catalog(brief, capsys):
     job = added(capsys, "--brief-file", str(brief), "--harness", "claude", "--model",
                 "opus", "--effort", "high", "--target", "slot")

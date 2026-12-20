@@ -665,6 +665,25 @@ def test_a_no_reuse_control_runs_fresh_beside_an_eligible_base_with_equal_rows(w
         assert ctl_row.values.get(name) == twin_row.values.get(name), name
 
 
+def test_a_forked_build_job_is_stamped_with_its_own_build_rows(world):
+    build = built(world)
+    root = world.root / "hand-in"
+    root.mkdir()
+    round_name = "p/r"
+    world.job_brief.write_text(
+        f"Brief for round {round_name}, stage B1, role build; lead planner; "
+        f"round folder {root}.\n\nBuild one slice.\n")
+    world.add("own", hand_in_root=str(root), stop_at_commit=True)
+    run(T0 + timedelta(seconds=120))
+    own = find("own")
+    assert own.last_run["fork_of"] == build.session_id
+    row = launch_row(own.last_run["request_id"])
+    assert (row.values["hand_in_root"], row.values["stop_at_commit"]) == (str(root), True)
+    assert row.env["MOXI_USAGE_STOP_ROOT"] == str(root)
+    assert row.env["MOXI_USAGE_STOP_AT_COMMIT"] == "1"
+    assert_queue_marks(row, own, own.last_run)
+
+
 def test_a_refused_fork_launches_the_same_run_fresh(world):
     built(world, ids=("a", "b", "c", "d", "e", "f"))
     world.add("g")

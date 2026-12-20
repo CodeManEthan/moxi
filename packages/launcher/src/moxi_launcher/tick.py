@@ -164,7 +164,7 @@ runs unmarked on the same entry and records the missing part as `marks_missing`,
 unbounded-run gap. A marked run's stop is the queue's: usage is given the run's exact
 hand-off file, and the run's way out is the queue's next run, never a self relaunch. A
 marked round job also gets its confirmed round directory as a stop root where usage
-offers it.
+offers it; a `hand_in_root` the job carries decides over that one.
 Each agent run in a git repository records the HEAD it ended on and its commits
 (`run_commits`); a job that first settles `done` with other than one commit across its
 runs tells its notify name once, and the count changes nothing else. A job's first run
@@ -377,7 +377,7 @@ def queue_stop_at(harness: str) -> str:
 #: `fired_purposes`; and the turns interface that delivers the notice and holds the stop.
 MARK_USAGE_INTERFACE = 9
 #: The usage interface that offers the stop's extra hand-in root.
-STOP_ROOT_USAGE_INTERFACE = 11
+STOP_ROOT_USAGE_INTERFACE = catalog.STOP_ROOT_USAGE_INTERFACE
 #: The rounds API's field for its confirmed directory.
 _ROUND_DIR_FIELD = "fol" + "der"
 MARK_TURNS_INTERFACE = 2
@@ -1757,9 +1757,11 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
     marked run (`mark_choice`) is
     typed `warn_at` 1x and its harness's queue stop over any preset, told the slice words
     (`CONTEXT_HANDOFF`), and its stop is the queue's (`queue_stop`, its hand-off file);
-    a marked round job also carries its confirmed round directory as usage's stop root;
-    an unmarked one carries none of them. Every headless run, marked or not, carries its
-    job id (`queue_job`), which stamps its session for the queue-foreground guard. A
+    a marked round job also carries its confirmed round directory as usage's stop root,
+    unless its own `hand_in_root` names one; an unmarked one carries none of them. A
+    `queue.BUILD_ROWS` row the entry's harness doesn't offer is left out. Every headless
+    run, marked or not, carries its job id (`queue_job`), which stamps its session for the
+    queue-foreground guard. A
     round step job with no model of its own runs on its tier's model for the entry's
     harness, and its row records its mark. A round job on a harness whose catalog
     names a `reach` row also carries its scratch folder (`queue_dirs`): its stage's
@@ -1791,8 +1793,9 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
                 typed["handoff"] = str(last_handoff)
     if not catalog.plain(item.harness) or plain.not_carried(item.harness, "posture") is None:
         typed["posture"] = "go"
+    unoffered = set(queue.BUILD_ROWS) - set(catalog.launcher().offered(harness=item.harness))
     for row in queue.TYPED_ROWS:
-        if found.get(row) is not None:
+        if found.get(row) is not None and row not in unoffered:
             typed[row] = found[row]
     tier_model = round_step.job_model(found, item.harness)
     if typed.get("model") is None and tier_model is not None:
@@ -1804,7 +1807,7 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
     stable_prefix = (claude_stable_prefix_supported()
                      if item.harness == "claude" else None)
     stamps = ({selected.stamp: selected.id} if selected is not None else {})
-    if marked:
+    if marked and not catalog.is_set(typed.get(catalog.HAND_IN_ROOT)):
         stamps.update(_round_stop_stamp(job))
     queue_dirs, queue_dirs_line = _queue_dirs(job, item, found)
     return api.LaunchRequest(

@@ -93,6 +93,8 @@ def run_tick(**kwargs):
     ("run_limit_s", 60, "command-takes-no-run-limit-s"),
     ("run_limit_calls", 1, "command-takes-no-run-limit-calls"),
     ("max_budget_usd", 1.0, "command-takes-no-max-budget-usd"),
+    ("hand_in_root", "notes", "command-takes-no-hand-in-root"),
+    ("stop_at_commit", True, "command-takes-no-stop-at-commit"),
     ("keep_open", True, "command-takes-no-keep-open"),
     ("declaration", "d1", "command-takes-no-declaration"),
     ("round", "p/r", "command-takes-no-round"),
