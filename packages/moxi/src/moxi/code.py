@@ -14,6 +14,9 @@ compares those files with the settled install and returns a JSON-ready mapping:
 ``why``
     Why the answer is ``unknown``, otherwise ``None``.
 
+``look`` never waits for a comparison.  While one is owed or running the answer is
+``unknown``, and a later look gives what it found.
+
 The optional ``files`` mapping names placed files a restart would load again, such as a
 harness plugin copy, by their package's short name.  Importing this module alone changes
 nothing; only constructing ``Held`` adds the finder.  Observation is fail-open: no fault
@@ -40,12 +43,16 @@ from types import ModuleType
 from typing import Any
 
 SETTLE_S = 60.0
+_COMPARING = "a Moxi update is being compared"
 _PROCESS_START_SLOP_S = 5.0
 
 _RUNS = re.compile(r"[-_.]+")
 _CURRENT = "current"
 _OLD = "old"
 _UNKNOWN = "unknown"
+
+#: Each package's or placed file's stamp, or None for a file that could not be read.
+_Stamps = dict[str, tuple[int, int, int, int] | None]
 
 
 def _wall_time() -> float:
@@ -218,6 +225,10 @@ class Held:
         self._why: str | None = None
         self._unrecoverable = False
         self._comparison: threading.Thread | None = None
+        #: The stamps the last unfinished comparison began from, and the monotonic time
+        #: from which another may begin though none of them moved.
+        self._compared_from: tuple[_Stamps, _Stamps] | None = None
+        self._compare_again_at = 0.0
         self._comparison_held: dict[str, set[str]] = {}
         self._capture_loads = False
         self._discover: set[str] = set()
@@ -364,25 +375,29 @@ class Held:
             self._note_loaded()
             self._comparison_held = {name: set(paths)
                                      for name, paths in self._held.items()}
-        self._start_comparison()
+        if self._state == _CURRENT:
+            self._unknown(_COMPARING)
+        self._start_comparison(observed)
 
-    def _start_comparison(self) -> None:
+    def _start_comparison(self, observed: tuple[_Stamps, _Stamps]) -> None:
+        """Start the comparison that is owed, unless one runs or the last must wait."""
         if self._comparison is not None:
+            return
+        if observed == self._compared_from and _monotonic() < self._compare_again_at:
             return
         worker = threading.Thread(target=self._compare_in_background,
                                   name="moxi-held-code", daemon=True)
         self._comparison = worker
         worker.start()
 
-    def _observed(self) -> tuple[dict[str, tuple[int, int, int, int] | None],
-                                 dict[str, tuple[int, int, int, int] | None]]:
-        records: dict[str, tuple[int, int, int, int] | None] = {}
+    def _observed(self) -> tuple[_Stamps, _Stamps]:
+        records: _Stamps = {}
         for name, package in self._packages.items():
             try:
                 records[name] = _stamp(package.record_path)
             except OSError:
                 records[name] = None
-        placed: dict[str, tuple[int, int, int, int] | None] = {}
+        placed: _Stamps = {}
         for label, path in self._placed.items():
             try:
                 placed[label] = _stamp(path)
@@ -417,15 +432,14 @@ class Held:
                 self._missing_at.pop(name, None)
         return found, missing
 
-    def _settled(self, packages: dict[str, _Package], missing: set[str], wall: float,
-                 monotonic: float) -> bool:
-        if packages and wall - max(p.record_mtime for p in packages.values()) < SETTLE_S:
-            return False
-        for name in missing:
-            _, first = self._missing(name, wall, monotonic)
-            if monotonic - first < SETTLE_S:
-                return False
-        return True
+    def _settles_in(self, packages: dict[str, _Package], missing: set[str], wall: float,
+                    monotonic: float) -> float:
+        """Seconds until these records count as fully written; zero or less once they do."""
+        waits = [SETTLE_S - (wall - package.record_mtime) for package in packages.values()]
+        waits += [SETTLE_S - (monotonic - self._missing(name, wall, monotonic)[1])
+                  for name in missing]
+        # A RECORD dated in the future is looked at again each minute.
+        return min(max(waits, default=0.0), SETTLE_S)
 
     def _compare(self, packages: dict[str, _Package], missing: set[str], wall: float) -> None:
         changed: set[str] = set()
@@ -443,7 +457,7 @@ class Held:
                 since.append(new.record_mtime)
 
         new_placed_hashes: dict[str, str] = {}
-        new_placed_stamps: dict[str, tuple[int, int, int, int] | None] = {}
+        new_placed_stamps: _Stamps = {}
         for label, path in self._placed.items():
             try:
                 digest = _file_hash(path)
@@ -469,6 +483,7 @@ class Held:
         self._missing_at = {key: value for key, value in self._missing_at.items()
                             if key in missing}
         self._pending = False
+        self._compared_from = None
         self._comparison_held = {}
         self._capture_loads = False
         self._current()
@@ -486,12 +501,18 @@ class Held:
                     if self._state == _OLD or self._unrecoverable:
                         return
                     names = tuple(dict.fromkeys((*self._packages, *sorted(self._discover))))
-                    placed_before = self._observed()[1]
-                wall = _wall_time()
-                monotonic = _monotonic()
+                    wall = _wall_time()
+                    monotonic = _monotonic()
+                    before = self._observed()
+                    # What a comparison that fails leaves behind; one that finds the
+                    # update still being written sets its own time below.
+                    self._compared_from = before
+                    self._compare_again_at = monotonic + SETTLE_S
                 packages, missing = self._rediscover(names, wall, monotonic)
-                if not self._settled(packages, missing, wall, monotonic):
+                wait = self._settles_in(packages, missing, wall, monotonic)
+                if wait > 0:
                     with self._lock:
+                        self._compare_again_at = monotonic + wait
                         self._unknown("a Moxi update may still be being written")
                     return
                 again, again_missing = self._rediscover(names, wall, monotonic)
@@ -505,9 +526,10 @@ class Held:
                                              for package in again.values())
                     except OSError:
                         records_stable = False
-                    if not records_stable or placed_before != placed_after:
+                    if not records_stable or before[1] != placed_after:
                         continue
-                    self._discover.difference_update(packages)
+                    # A name with no package by now was an import of one not installed.
+                    self._discover.difference_update(names)
                     self._compare(again, again_missing, wall)
                 return
         except Exception as exc:  # noqa: BLE001 -- observation must not break its caller
@@ -519,14 +541,13 @@ class Held:
 
 
 def look(held: Held) -> dict[str, Any]:
-    """Return whether ``held`` still matches this install; never raise."""
+    """Return what is known now of whether ``held`` matches this install.
+
+    Starts the comparison a moved stamp calls for, but never waits for it.  Never raises.
+    """
     try:
         with held._lock:
             held._observe()
-            worker = held._comparison
-        if worker is not None and worker is not threading.current_thread():
-            worker.join()
-        with held._lock:
             return held._answer()
     except Exception as exc:  # noqa: BLE001 -- callers must keep running on this fault
         held._failed("the held-code check failed", exc)

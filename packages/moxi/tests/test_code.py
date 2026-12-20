@@ -98,8 +98,51 @@ def install(tmp_path, monkeypatch):
             sys.modules.pop(name, None)
 
 
+def compared(held: code.Held) -> None:
+    """Wait for the comparison that runs, if one does."""
+    worker = held._comparison
+    if worker is not None:
+        worker.join(10)
+        assert not worker.is_alive()
+
+
+def settled(held: code.Held) -> dict:
+    """The answer once the comparison a look starts has ended."""
+    code.look(held)
+    compared(held)
+    return code.look(held)
+
+
 def current(held: code.Held) -> bool:
-    return code.look(held)["state"] == "current"
+    return settled(held)["state"] == "current"
+
+
+class Clock:
+    """Both of the module's clocks, moved by hand."""
+
+    def __init__(self, monkeypatch):
+        self.wall = time.time()
+        self.monotonic = 1000.0
+        monkeypatch.setattr(code, "_wall_time", lambda: self.wall)
+        monkeypatch.setattr(code, "_monotonic", lambda: self.monotonic)
+
+    def pass_s(self, seconds: float) -> None:
+        self.wall += seconds
+        self.monotonic += seconds
+
+
+@pytest.fixture
+def reads(monkeypatch):
+    """One entry for each time a comparison read the installed records."""
+    found: list[tuple[str, ...]] = []
+    rediscover = code.Held._rediscover
+
+    def counted(self, names, wall, monotonic):
+        found.append(names)
+        return rediscover(self, names, wall, monotonic)
+
+    monkeypatch.setattr(code.Held, "_rediscover", counted)
+    return found
 
 
 def test_a_changed_loaded_file_is_old(install):
@@ -110,7 +153,7 @@ def test_a_changed_loaded_file_is_old(install):
     install.put("moxi-demo", {"moxi_demo/__init__.py": "VALUE = 2\n"})
 
     assert module.VALUE == 1
-    assert code.look(held) | {"since": None} == {
+    assert settled(held) | {"since": None} == {
         "state": "old", "packages": ["demo"], "since": None, "why": None}
 
 
@@ -159,11 +202,11 @@ def test_a_file_loaded_while_the_update_is_written_is_compared(install):
 
     late = importlib.import_module("moxi_demo.late")
     assert module.VALUE == 1 and late.LATE == 2
-    assert code.look(held)["state"] == "unknown"
+    assert settled(held)["state"] == "unknown"
     record = install.infos["moxi-demo"] / "RECORD"
     then = time.time() - 120
     os.utime(record, (then, then))
-    assert code.look(held)["state"] == "old"
+    assert settled(held)["state"] == "old"
 
 
 def test_two_updates_before_the_first_answer_are_one_comparison(install):
@@ -171,9 +214,9 @@ def test_two_updates_before_the_first_answer_are_one_comparison(install):
     importlib.import_module("moxi_demo")
     held = code.Held()
     install.put("moxi-demo", {"moxi_demo/__init__.py": "VALUE = 2\n"}, age_s=0)
-    assert code.look(held)["state"] == "unknown"
+    assert settled(held)["state"] == "unknown"
     install.put("moxi-demo", {"moxi_demo/__init__.py": "VALUE = 3\n"})
-    assert code.look(held)["state"] == "old"
+    assert settled(held)["state"] == "old"
 
 
 def test_a_second_update_after_the_first_answer_uses_the_new_baseline(install):
@@ -193,7 +236,7 @@ def test_a_second_update_after_the_first_answer_uses_the_new_baseline(install):
         "moxi_demo/late.py": "VALUE = 3\n",
     })
     assert module.VALUE == 2
-    assert code.look(held)["state"] == "old"
+    assert settled(held)["state"] == "old"
 
 
 @pytest.mark.parametrize("version", ["1.0", "2.0"])
@@ -212,11 +255,12 @@ def test_a_package_gone_for_half_a_minute_waits_then_counts_as_changed(
     importlib.import_module("moxi_demo")
     held = code.Held()
     install.uninstall("moxi-demo")
-    clock = iter((100.0, 130.0, 161.0))
-    monkeypatch.setattr(code, "_monotonic", lambda: next(clock))
-    assert code.look(held)["state"] == "unknown"
-    assert code.look(held)["state"] == "unknown"
-    assert code.look(held)["state"] == "old"
+    clock = Clock(monkeypatch)
+    assert settled(held)["state"] == "unknown"
+    clock.pass_s(30)
+    assert settled(held)["state"] == "unknown"
+    clock.pass_s(31)
+    assert settled(held)["state"] == "old"
 
 
 def test_a_missing_record_that_returns_can_be_current(install):
@@ -224,7 +268,7 @@ def test_a_missing_record_that_returns_can_be_current(install):
     importlib.import_module("moxi_demo")
     held = code.Held()
     record, text = install.remove("moxi-demo")
-    assert code.look(held)["state"] == "unknown"
+    assert settled(held)["state"] == "unknown"
     record.write_text(text, encoding="utf-8")
     then = time.time() - 120
     os.utime(record, (then, then))
@@ -256,7 +300,7 @@ def test_an_unreadable_process_start_is_unknown(install, monkeypatch):
     assert "start time" in answer["why"]
 
 
-def test_record_comparison_runs_away_from_import_and_answer_threads(install, monkeypatch):
+def test_an_import_and_a_look_never_wait_for_the_comparison(install, monkeypatch):
     install.put("moxi-demo", {
         "moxi_demo/__init__.py": "",
         "moxi_demo/late.py": "VALUE = 1\n",
@@ -282,16 +326,81 @@ def test_record_comparison_runs_away_from_import_and_answer_threads(install, mon
     assert importlib.import_module("moxi_demo.late").VALUE == 2
     assert entered.wait(2)
 
-    answers = []
-    answerer = threading.Thread(target=lambda: answers.append(code.look(held)))
-    answerer.start()
-    time.sleep(0.02)
-    assert answerer.is_alive()
+    answer = code.look(held)
+    assert not release.is_set()
+    assert answer == {"state": "unknown", "packages": [], "since": None,
+                      "why": "a Moxi update is being compared"}
+
     release.set()
-    answerer.join(2)
-    assert not answerer.is_alive()
-    assert answers[0]["state"] == "current"
-    assert compared_on and importer not in compared_on and answerer.ident not in compared_on
+    compared(held)
+    assert code.look(held)["state"] == "current"
+    assert compared_on and importer not in compared_on
+
+
+def test_looks_within_the_minute_start_one_read_of_the_records(
+        install, monkeypatch, reads):
+    install.put("moxi-demo", {"moxi_demo/__init__.py": "VALUE = 1\n"})
+    importlib.import_module("moxi_demo")
+    held = code.Held()
+    clock = Clock(monkeypatch)
+    install.put("moxi-demo", {"moxi_demo/__init__.py": "VALUE = 2\n"}, age_s=0)
+
+    for _ in range(10):
+        assert settled(held)["state"] == "unknown"
+        clock.pass_s(5)
+    assert len(reads) == 1
+
+    clock.pass_s(11)
+    assert settled(held)["state"] == "old"
+
+
+def test_a_stamp_that_moves_within_the_minute_is_compared_at_once(
+        install, monkeypatch, reads):
+    files = {"moxi_demo/__init__.py": "VALUE = 1\n"}
+    install.put("moxi-demo", files)
+    importlib.import_module("moxi_demo")
+    held = code.Held()
+    Clock(monkeypatch)
+    install.put("moxi-demo", files, age_s=0)
+    assert settled(held)["state"] == "unknown"
+    assert len(reads) == 1
+
+    install.put("moxi-demo", files, age_s=90)
+    assert current(held)
+    assert len(reads) > 1
+
+
+def test_a_comparison_that_fails_is_tried_again_after_a_minute(
+        install, monkeypatch, reads):
+    install.put("moxi-demo", {"moxi_demo/__init__.py": "VALUE = 1\n"})
+    importlib.import_module("moxi_demo")
+    held = code.Held()
+    clock = Clock(monkeypatch)
+    install.put("moxi-demo", {"moxi_demo/__init__.py": "VALUE = 2\n"})
+    with monkeypatch.context() as patch:
+        patch.setattr(code, "_read_record",
+                      lambda dist: (_ for _ in ()).throw(PermissionError("refused")))
+        for _ in range(10):
+            assert "refused" in settled(held)["why"]
+        assert len(reads) == 1
+    clock.pass_s(61)
+    assert settled(held)["state"] == "old"
+
+
+def test_an_import_of_a_package_not_installed_is_settled_once(
+        install, monkeypatch, reads):
+    install.put("moxi-demo", {"moxi_demo/__init__.py": "VALUE = 1\n"})
+    held = code.Held()
+    clock = Clock(monkeypatch)
+    with pytest.raises(ModuleNotFoundError):
+        importlib.import_module("moxi_demo_absent")
+    assert settled(held)["state"] == "unknown"
+    clock.pass_s(61)
+    assert current(held)
+    before = len(reads)
+    for _ in range(10):
+        assert code.look(held)["state"] == "current"
+    assert len(reads) == before
 
 
 def test_an_editable_install_is_unknown(install):
@@ -310,7 +419,7 @@ def test_record_paths_with_spaces_and_non_ascii_are_compared(install, relpath):
     try:
         held = code.Held()
         install.put("moxi-demo", {relpath: "VALUE = 2\n"})
-        assert code.look(held)["state"] == "old"
+        assert settled(held)["state"] == "old"
     finally:
         sys.modules.pop(module.__name__, None)
 

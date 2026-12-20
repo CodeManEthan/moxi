@@ -56,11 +56,16 @@ def test_each_long_lived_process_reports_its_code(route, make_endpoint, monkeypa
 
 def test_the_runner_named_plugin_copy_is_part_of_the_reading(tmp_path, monkeypatch):
     monkeypatch.setattr(core_code, "SETTLE_S", 0.0)
+    monkeypatch.setattr(turns_code, "LOOK_EVERY_S", 0.0)
     plugin = tmp_path / "plugin copy.js"
     plugin.write_text("first\n")
     held = turns_code.Held("fake", {}, plugin_file=plugin)
     try:
         plugin.write_text("second\n")
+        held.look()
+        comparison = held.core._comparison
+        if comparison is not None:
+            comparison.join(10)
         answer = held.look()
         assert answer["state"] == "old" and answer["packages"] == ["turns"]
     finally:
