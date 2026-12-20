@@ -558,17 +558,17 @@ NO_SYSTEM = pytest.mark.skipif(sys.platform == "win32", reason="Grok has no syst
     pytest.param("managed_config.toml", "system", marks=NO_SYSTEM),
     pytest.param("requirements.toml", "system", marks=NO_SYSTEM)])
 def test_every_grok_admin_file_that_can_turn_asking_off_is_read(places, name, base):
-    folder = places.home / ".grok" if base == "home" else grok.SYSTEM_GROK
-    folder.mkdir(parents=True, exist_ok=True)
-    path = folder / name
+    grok_dir = places.home / ".grok" if base == "home" else grok.SYSTEM_GROK
+    grok_dir.mkdir(parents=True, exist_ok=True)
+    path = grok_dir / name
     path.write_text('[ui]\npermission_mode = "always-approve"\n', encoding="utf-8")
     assert str(path) in places.check()
 
 
 def test_own_permission_mode_overrides_the_managed_default(places):
-    folder = places.home / ".grok"
-    folder.mkdir(parents=True, exist_ok=True)
-    (folder / "managed_config.toml").write_text(
+    grok_dir = places.home / ".grok"
+    grok_dir.mkdir(parents=True, exist_ok=True)
+    (grok_dir / "managed_config.toml").write_text(
         '[ui]\npermission_mode = "always-approve"\n', encoding="utf-8")
     places.config('[ui]\npermission_mode = "ask"\n')
     assert places.check() is None
@@ -594,8 +594,8 @@ def test_permission_mode_ask_supersedes_a_legacy_always_switch(places, legacy):
     "yolo = false", "disable_bypass_permissions_mode = true"])
 def test_a_requirements_lock_keeps_always_approve_from_being_off_posture(places, lock):
     places.config('[ui]\npermission_mode = "always-approve"\n')
-    folder = places.home / ".grok"
-    (folder / "requirements.toml").write_text(f"[ui]\n{lock}\n", encoding="utf-8")
+    grok_dir = places.home / ".grok"
+    (grok_dir / "requirements.toml").write_text(f"[ui]\n{lock}\n", encoding="utf-8")
     assert places.check() is None
 
 
@@ -608,14 +608,14 @@ def test_a_requirements_lock_keeps_always_approve_from_being_off_posture(places,
     ("managed_config.toml", "config.toml"), ("requirements.toml", "config.toml")])
 def test_a_lock_outside_the_requirements_does_not_hide_always_approve(
         places, where, lock_in, always, lock):
-    folder = places.home / ".grok"
-    folder.mkdir(parents=True, exist_ok=True)
+    grok_dir = places.home / ".grok"
+    grok_dir.mkdir(parents=True, exist_ok=True)
     texts = {}
     for name, line in ((where, always), (lock_in, lock)):
         texts[name] = texts.get(name, "[ui]\n") + line + "\n"
     for name, text in texts.items():
-        (folder / name).write_text(text, encoding="utf-8")
-    assert "always-approve" in places.check() and str(folder / where) in places.check()
+        (grok_dir / name).write_text(text, encoding="utf-8")
+    assert "always-approve" in places.check() and str(grok_dir / where) in places.check()
 
 
 def test_a_macos_mdm_lock_keeps_always_approve_from_being_off_posture(places, monkeypatch):
@@ -627,13 +627,13 @@ def test_a_macos_mdm_lock_keeps_always_approve_from_being_off_posture(places, mo
 
 def test_an_always_approve_lock_does_not_hide_auto_mode(places):
     places.config('[ui]\npermission_mode = "auto"\n')
-    folder = places.home / ".grok"
-    (folder / "requirements.toml").write_text(
+    grok_dir = places.home / ".grok"
+    (grok_dir / "requirements.toml").write_text(
         "[ui]\ndisable_bypass_permissions_mode = true\n", encoding="utf-8")
     assert "permission_mode 'auto'" in places.check()
 
 
-def test_the_sandbox_environment_switch_is_off_posture(places):
+def test_the_sandbox_env_switch_is_off_posture(places):
     places.env["GROK_SANDBOX"] = "workspace"
     places.env["GROK_SANDBOX_AUTO_ALLOW_BASH"] = "true"
     assert "GROK_SANDBOX_AUTO_ALLOW_BASH" in places.check()
@@ -647,9 +647,9 @@ def test_auto_allow_bash_leaves_asking_on_without_a_sandbox(places):
 
 @pytest.mark.parametrize("name", ["config.toml", "managed_config.toml", "requirements.toml"])
 def test_an_unread_grok_file_is_never_taken_for_asking(places, name):
-    folder = places.home / ".grok"
-    folder.mkdir(parents=True, exist_ok=True)
-    path = folder / name
+    grok_dir = places.home / ".grok"
+    grok_dir.mkdir(parents=True, exist_ok=True)
+    path = grok_dir / name
     path.write_text("[broken", encoding="utf-8")
     assert str(path) in places.check() and "could not be read" in places.check()
 
@@ -677,9 +677,9 @@ def test_macos_mdm_refuses_an_unreadable_requirements_payload(monkeypatch):
 
 
 def test_posture_names_the_layer_that_supplied_the_effective_switch(places):
-    folder = places.home / ".grok"
-    folder.mkdir(parents=True, exist_ok=True)
-    managed = folder / "managed_config.toml"
+    grok_dir = places.home / ".grok"
+    grok_dir.mkdir(parents=True, exist_ok=True)
+    managed = grok_dir / "managed_config.toml"
     managed.write_text('[ui]\nyolo = true\n', encoding="utf-8")
     own = places.config('[models]\ndefault = "another"\n')
     said = places.check()
