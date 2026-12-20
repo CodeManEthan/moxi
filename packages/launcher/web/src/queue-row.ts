@@ -5,8 +5,9 @@
 // modules view.
 //
 // It reads `/api/queue` each time it is connected and each time the document is shown
-// again, and follows the topic `queue`. The phone reads no queue route, so there it
-// reports null. The line is worked out in `queue-model.ts`.
+// again, and follows the topic `queue`. When a read fails it keeps its last line until a
+// read succeeds. The phone reads no queue route, so there it reports null. The line is
+// worked out in `queue-model.ts`.
 
 import { LitElement } from "lit";
 import { api, gateway, subscribe } from "./client.ts";

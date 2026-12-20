@@ -3470,8 +3470,9 @@ the Sessions row and above the shell's Health row) says in one line how many que
 run, wait and are held by hand: `2 running · 3 waiting · 1 held`, naming only the counts
 above 0. A held job waits in its group but is counted as held, not as waiting; an ended
 job is not counted. Its report carries three count figures, `running`, `waiting` and
-`held`, zeros included, and never needs the user. With no such job, before the queue is
-read and when a read fails, it reports nothing and Home shows no row. The row neither
+`held`, zeros included, and never needs the user. With no such job, and until the queue is
+first read, it reports nothing and Home shows no row. When a later read fails, the row
+keeps its last line until a read succeeds, as the Sessions row does. The row neither
 opens nor links anywhere: the whole queue is still the `queue` block on the modules view.
 It reads `GET /api/queue` when it is placed and when the page is shown again, and follows
 the stream's topic `queue`. The phone's gateway reaches no queue route, so the phone's
