@@ -65,6 +65,25 @@ def test_ui_offers_interface_4_and_names_its_new_api():
     assert ui_api.person() is False
 
 
+def test_ui_api_all_is_sorted_one_entry_per_line():
+    import ast
+    from moxi_ui import api as ui_api
+
+    assert ui_api.__all__ == sorted(ui_api.__all__)
+    source = (ROOT / "src" / "moxi_ui" / "api.py").read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    all_node = next(
+        node.value for node in tree.body
+        if isinstance(node, ast.Assign)
+        and any(isinstance(target, ast.Name) and target.id == "__all__"
+                for target in node.targets)
+    )
+    assert isinstance(all_node, ast.List)
+    lines = [elt.lineno for elt in all_node.elts]
+    assert len(lines) == len(set(lines))
+    assert lines[0] > all_node.lineno
+
+
 def test_person_reads_the_shells_authenticated_session_when_no_proxy_header_exists():
     from moxi_ui import api as ui_api
     from moxi_ui.session import person_mark

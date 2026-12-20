@@ -39,7 +39,15 @@ from __future__ import annotations
 
 from .terminal import Where, check, where
 
-__all__ = ["PERSON_ENV", "PERSON_HEADER", "check", "person", "where", "Where", "loopback"]
+__all__ = [
+    "PERSON_ENV",
+    "PERSON_HEADER",
+    "Where",
+    "check",
+    "loopback",
+    "person",
+    "where",
+]
 
 #: The variable Settings puts on its own marked `moxi config` write child.
 PERSON_ENV = "MOXI_UI_PERSON"
