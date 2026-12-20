@@ -170,6 +170,8 @@ ENV_CLASS = MappingProxyType({
     "OPENAI_API_KEY": CREDENTIAL, "OPENAI_FEDERATION_RULE_ID": RECORDED,
     "OPENAI_IDENTITY_TOKEN_FILE": RECORDED, "OPENAI_WORKLOAD_IDENTITY_CONTEXT": CREDENTIAL,
     "CODEX_CA_CERTIFICATE": RECORDED,
+    # Muse: the person's own key, in a child only while `muse.use_api_key` is on.
+    "META_API_KEY": CREDENTIAL,
     # The providers the switches above pick: their region, profile, project and resource
     # names, and their keys, tokens and endpoints.
     "AWS_REGION": RECORDED, "AWS_DEFAULT_REGION": RECORDED, "AWS_PROFILE": RECORDED,

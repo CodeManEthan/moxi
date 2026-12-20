@@ -304,9 +304,10 @@ launcher muse.use_api_key true`. It is off by default. While it is on:
 - A queued job follows it too: the queue's own environment must hold the key. A lane whose
   runs bill the key is not held, wrapped up or cut off by Muse's plan limits. A `limit`
   that names another harness's `plan` still holds.
-- A relaunch or resume carries a key only by name, as for any credential: add
-  `META_API_KEY` to `relaunch.pass_env` (`relaunch.director_pass_env` for a director's).
-  Without it the new run uses the account.
+- Muse can't be relaunched, and only an ACP launch of it can be resumed. A resume carries
+  the key only by name, as for any credential: add `META_API_KEY` to `relaunch.pass_env`.
+  Without it the resumed run uses the account, and the resume warns that no sign-in
+  variable was passed.
 - `moxi doctor launcher` shows `muse.api-key`, which says what is billed. With the setting
   off it warns when a key is set that Muse launches won't get.
 

@@ -506,9 +506,12 @@ def test_a_replay_gets_the_key_only_by_its_listed_name(passed):
     use_key()
     config.set_value("launcher", "relaunch.pass_env", value=passed, by="test")
     request = SimpleNamespace(replay=True, fork_of=None, resume_of=None, director=False,
-                              row=SimpleNamespace(base_env={"PATH": "/bin"}, target="acp"))
-    child, _ = api._child_base(request, KEYED)
+                              row=SimpleNamespace(base_env=common.base_env(KEYED),
+                                                  target="acp"))
+    child, base = api._child_base(request, KEYED)
     assert own_key.kept("muse", child) == ("META_API_KEY" if passed else None)
+    # The key was there at launch: a resume that nothing passed it to says so.
+    assert base == ("row" if passed else "no-credentials")
     # The old run's record is worked out again, never copied.
     assert own_key.RECORD in api._NOT_REPLAYED
 
