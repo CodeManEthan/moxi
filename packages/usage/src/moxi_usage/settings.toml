@@ -72,6 +72,23 @@ label = "Ask Codex again after"
 group = "Limits"
 unit = "seconds"
 
+[limits.antigravity_pull_after_s]
+type = "int"
+default = 600
+doc = "Seconds after which the newest Antigravity limits reading counts as stale, so limits runs agy usage --json for a new one; 0 or more."
+read = "use"
+label = "Ask Antigravity again after"
+group = "Limits"
+unit = "seconds"
+
+[limits.pull_antigravity]
+type = "bool"
+default = true
+doc = "Run agy usage --json to read Antigravity's plan limits, with agy's self-update off for that one call; false starts no agy process for limits."
+read = "use"
+label = "Read Antigravity's limits"
+group = "Limits"
+
 [limits.grok_pull_after_s]
 type = "int"
 default = 3600

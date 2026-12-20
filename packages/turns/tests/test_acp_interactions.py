@@ -19,7 +19,7 @@ from moxi_turns.acp.hookcmd import form_command
 from moxi_turns.acp.host import launch
 from moxi_turns.acp.profiles import test_profile as make_test_profile
 from moxi_turns.guards import Allow, Found, Guard, Loaded, On
-from moxi_turns.guards.run import GuardRunner
+from moxi_turns.guards.run import GuardRunner, entry_for
 from moxi_turns.harness import Live
 from moxi_turns.results import Agent, Passed
 
@@ -353,3 +353,42 @@ def test_hook_commands_are_formed_for_each_shell():
     assert form_command(["a'b"], shell="powershell") == "& 'a''b'; exit $LASTEXITCODE"
     assert "\\\"" in form_command(['a"b'], shell="cmd") or '"' in form_command(
         ['a"b'], shell="cmd")
+
+
+def test_a_closed_permission_records_the_chosen_options_kind(turns_env, tmp_path):
+    host, endpoint = launch_test_host(cwd=tmp_path)
+    try:
+        delivery = endpoint.deliver("ask-permission", by="test")
+        record = wait_open(endpoint)
+        assert endpoint.answer_interaction(record["interaction"], {"option": "always"}) is True
+        closed = endpoint._interactions[record["interaction"]]  # noqa: SLF001
+        assert closed["chosen_kind"] == "allow_always"
+        assert endpoint.wait(delivery.id, "ended", 5).outcome == "answer"
+    finally:
+        endpoint.stop("the test ended")
+        assert endpoint.wait_closed(10)
+
+
+def test_a_guard_with_only_acp_kinds_is_matched_by_kind():
+    def entry(calls):
+        on = On(Found("t.g", Guard(name="g", calls=calls, deny="no"), "module"), ("list",))
+        return entry_for(on, "opencode", 1000, reads_name=True, acp_match=True)
+
+    by_kind = entry({"acp": ("execute",)})
+    assert by_kind.covers("bash", None, {}, kind="execute")
+    assert not by_kind.covers("execute", None, {}, kind="edit")
+    own = entry({"acp": ("execute",), "opencode": ("write",)})
+    assert not own.covers("bash", None, {}, kind="execute")
+
+
+def test_a_permission_option_is_read_by_its_acp_option_id(turns_env, tmp_path):
+    _host, endpoint = launch_test_host(cwd=tmp_path)
+    try:
+        endpoint.deliver("ask-permission", by="test")
+        options = wait_open(endpoint)["options"]
+        assert [(o["option"], o["kind"]) for o in options] == [
+            ("once", "allow_once"), ("always", "allow_always"), ("no", "reject_once")]
+        assert not any("optionId" in o for o in options)
+    finally:
+        endpoint.stop("the test ended")
+        assert endpoint.wait_closed(10)

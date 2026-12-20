@@ -64,8 +64,9 @@ def rows_for(read) -> dict[str, Row]:
 def test_one_row_per_harness_and_ok_when_the_help_matches():
     helps = every_matching()
     rows = rows_for(FakeHarness(helps, version="2.1.314"))
-    assert set(rows) == {"catalog.claude", "catalog.codex", "catalog.grok", "catalog.muse",
-                         "catalog.antigravity", "catalog.opencode", "catalog.pi", "queue",
+    assert set(rows) == {"catalog.antigravity", "catalog.claude", "catalog.codex",
+                         "catalog.copilot", "catalog.grok", "catalog.muse",
+                         "catalog.opencode", "catalog.pi", "queue",
                          "queue.path", "relaunch.fallback", "usage.store"}
     assert all(row.module == "launcher" for row in rows.values())
     assert all(row.state == "ok" for name, row in rows.items()
@@ -74,7 +75,7 @@ def test_one_row_per_harness_and_ok_when_the_help_matches():
     assert rows["catalog.codex"].detail == ("the catalog matches codex --help and codex "
                                             "exec --help (codex 2.1.314)")
     assert rows["catalog.muse"].detail == ("the catalog matches muse --help and muse exec "
-                                           "--help (muse 2.1.314)")
+                                           "--help and muse acp --help (muse 2.1.314)")
 
 
 def test_usage_store_warns_when_the_queue_observed_another_store(monkeypatch):
@@ -276,8 +277,8 @@ def test_the_announcement_names_these_rows():
     from moxi_launcher import module
 
     assert module.DOCTOR == "moxi_launcher.doctor:rows"
-    assert catalog.HARNESSES == ("claude", "codex", "grok", "muse", "antigravity",
-                                 "opencode", "pi")
+    assert catalog.HARNESSES == ("antigravity", "claude", "codex", "copilot", "grok",
+                                 "muse", "opencode", "pi")
 
 
 def test_antigravity_off_names_its_command():
@@ -495,8 +496,9 @@ def test_the_row_follows_the_harness_rows_when_cache_is_there(monkeypatch, log):
     monkeypatch.setattr(joiner, "cache_api", lambda: cache())
     helps = every_matching()
     names = [row.name for row in doctor.rows(read=FakeHarness(helps))]
-    assert names == ["catalog.claude", "catalog.codex", "catalog.grok", "catalog.muse",
-                     "catalog.antigravity", "catalog.opencode", "catalog.pi", "queue",
+    assert names == ["catalog.antigravity", "catalog.claude", "catalog.codex",
+                     "catalog.copilot", "catalog.grok", "catalog.muse",
+                     "catalog.opencode", "catalog.pi", "queue",
                      "queue.path", "relaunch.fallback", "usage.store",
                      "keep-warm.timer"]
 

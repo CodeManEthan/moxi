@@ -158,6 +158,28 @@ def usage_guard(fence, tmp_path):
         pytest.fail("usage's real-root guard: " + "; ".join(problems))
 
 
+@pytest.fixture(autouse=True)
+def no_real_harness(monkeypatch, tmp_path_factory):
+    """No test in this process starts a real harness's usage command: a program found
+    outside the tests' tmp reads as not installed, so a fake in the tmp still runs.
+
+    Browser shells are child processes and have their own harness-program stand-ins from
+    `moxi_ui.testing`.
+    """
+    from moxi_usage import limit_commands
+
+    real = limit_commands._resolve
+    base = Path(os.path.realpath(tmp_path_factory.getbasetemp()))
+
+    def resolve(reader, env):
+        found = real(reader, env)
+        if found is None:
+            return None
+        return found if base in Path(os.path.realpath(found)).parents else None
+
+    monkeypatch.setattr(limit_commands, "_resolve", resolve)
+
+
 # --- helpers --------------------------------------------------------------------------
 
 def stored(path) -> str:
@@ -187,12 +209,3 @@ def doc(models: dict | None = None, *, date: str = "2026-10-01", prefixes: dict 
             "variants": variants or {}, "prefixes": prefixes or {},
             "models": {key: {**row, "provenance": {"source": "litellm", "key": key}}
                        for key, row in (models or {}).items()}}
-
-
-@pytest.fixture(autouse=True)
-def _no_real_readers(monkeypatch):
-    """No test starts a real harness for its limits: the reader table is empty unless a
-    test sets its own rows."""
-    from moxi_usage import limit_commands
-
-    monkeypatch.setattr(limit_commands, "READERS", ())

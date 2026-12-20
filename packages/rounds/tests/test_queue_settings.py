@@ -214,6 +214,14 @@ def ci_with_retest(retest: str) -> str:
      "projects.proj-a.ci.retest.memory_mib", "whole number"),
     ('{ command = "pytest {tests} --xml {report}", timeout_s = 30, jobs = "scoped" }',
      "projects.proj-a.ci.retest.jobs", "not a list"),
+    ('{ command = "pytest {tests} --xml {report}", timeout_s = 30, workers = 0 }',
+     "projects.proj-a.ci.retest.workers", "whole number of at least 1"),
+    ('{ command = "pytest {tests} --xml {report}", timeout_s = 30, workers = true }',
+     "projects.proj-a.ci.retest.workers", "whole number of at least 1"),
+    ('{ command = "pytest {tests} --xml {report}", timeout_s = 30, workers = 1.5 }',
+     "projects.proj-a.ci.retest.workers", "whole number of at least 1"),
+    ('{ command = "pytest {tests} --xml {report}", timeout_s = 30, workers = "2" }',
+     "projects.proj-a.ci.retest.workers", "whole number of at least 1"),
     ('{ command = "pytest {tests} --xml {report}", timeout_s = 30, jobs = [""] }',
      "projects.proj-a.ci.retest.jobs", "non-empty"),
     ('{ command = "pytest {tests} --xml {report}", timeout_s = 30, extra = 1 }',
@@ -245,6 +253,20 @@ def test_retest_keeps_every_key_and_fills_its_memory_placeholder(write_config):
         "--dir={dir}", "--root={root}")
     assert (found.retest.timeout_s, found.retest.memory_mib, found.retest.jobs) == (
         12.5, 512, ("scoped", "browser *"))
+
+
+def test_retest_workers_fill_the_command_and_are_none_when_left_out(write_config):
+    table = '{ command = "runner -n {workers} {tests} --xml={report}", timeout_s = 12 }'
+    write_config(project(ci_with_retest(table)))
+    found = ci.declared(settings.load(), "proj-a")
+    assert found is not None and found.retest is not None
+    assert found.retest.workers is None and "{workers}" in found.retest.command
+
+    write_config(project(ci_with_retest(table.replace(" }", ", workers = 3 }"))))
+    found = ci.declared(settings.load(), "proj-a")
+    assert found is not None and found.retest is not None
+    assert found.retest.workers == 3
+    assert found.retest.command == ("runner", "-n", "3", "{tests}", "--xml={report}")
 
 
 def ci_with_move(move: str) -> str:

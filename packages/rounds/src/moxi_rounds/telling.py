@@ -9,6 +9,9 @@ The repo queue keeps each resolved recipient's newest outcome under a stable loc
 marks the configured owner, and retains earlier tries as history. With no comms it still
 records an unattempted owner obligation. `unresolved` reads failures from the full
 append-only record until a later result or explicit dropped row closes the same key.
+`Teller.retry` reads those rows once and answers from the newest of each key while it
+runs. A result is written only after a second look under the queue file's lock, and after
+a dropped row only a result that reached someone is.
 `handover` gives each unresolved pre-owner source to the first configured owner once;
 the source remains unresolved until the drop command records a person's resolution.
 
@@ -94,9 +97,19 @@ def _indexed_newest(queue: queue_file.Queue) -> list[tuple[int, dict]]:
     return list(newest.values())
 
 
+def _newest_of(queue: queue_file.Queue, key: str) -> dict | None:
+    """The newest record of the send `key`, None when there is none."""
+    return next((one for one in reversed(queue.told) if one.get("key") == key), None)
+
+
+def _reached(delivery: Any) -> bool:
+    """Whether `delivery` is the outcome of a send that reached a name."""
+    return delivery not in (*NOT_DELIVERED, *IGNORED)
+
+
 def _successful(one: dict) -> bool:
     """Whether a told record is a successful send for the queue's stale boundary."""
-    return one.get("delivery") not in (*NOT_DELIVERED, *IGNORED)
+    return _reached(one.get("delivery"))
 
 
 def message_of(record: dict) -> tuple:
@@ -241,6 +254,24 @@ def _needs_submission(record: dict) -> bool:
             and record.get("delivery") in (NOT_SENT, ERROR))
 
 
+def _waits_for_submission(newest: dict | None) -> bool:
+    """Whether a key's `newest` row is a local source that still needs submission."""
+    return newest is not None and _needs_submission(newest)
+
+
+def _new_result(delivery: str, attempt: int, why: str) -> Callable[[dict | None], bool]:
+    """Whether a key's newest row lacks this result. A row dropped by hand closes its
+    key, so after one only a result that reached someone is new."""
+    def owed(newest: dict | None) -> bool:
+        if newest is None:
+            return True
+        if newest.get("delivery") == DROPPED and not _reached(delivery):
+            return False
+        return (newest.get("delivery"), newest.get("teller_try"),
+                newest.get("why")) != (delivery, attempt, why)
+    return owed
+
+
 class Teller:
     """Send the lander's messages through comms' one durable retry state machine.
 
@@ -254,6 +285,8 @@ class Teller:
                  say: Callable[[str], None] = print):
         self.repo, self.env, self.clock, self.say = repo, env, clock, say
         self.comms = comms_api() if comms is LOAD else comms
+        #: The newest `told` row of each key while `retry` runs, None outside it.
+        self._kept_newest: dict[str, dict] | None = None
 
     def can_receive(self, name: str) -> bool:
         """Whether comms reads `name` held by a running session; a name comms does not
@@ -294,9 +327,12 @@ class Teller:
             return ""
 
     def record_of(self, key: str) -> dict | None:
-        """The newest record of the send `key`, None when there is none."""
-        return next((one for one in reversed(queue_file.read(self.repo, self.env).told)
-                     if one.get("key") == key), None)
+        """The newest record of the send `key`, None when there is none. While
+        `retry` runs, the rows it read once at its start answer; outside it the
+        file is read, as before."""
+        if self._kept_newest is not None:
+            return self._kept_newest.get(key)
+        return _newest_of(queue_file.read(self.repo, self.env), key)
 
     def tell(self, to: str | None, about: str, key: str, text: str, *,
              why_nobody: str = "", **fields) -> dict | None:
@@ -352,8 +388,20 @@ class Teller:
         """
         if self.comms is None:
             return []
-        told_by_key: dict[tuple[str, ...], Any] = {}
         queue = queue_file.read(self.repo, self.env)
+        self._kept_newest = {str(one.get("key")): one for one in queue.told}
+        try:
+            return self._retry_kept(queue, reread=reread)
+        finally:
+            self._kept_newest = None
+
+    def _retry_kept(self, queue: queue_file.Queue, *,
+                    reread: Callable[[Any, dict], str | None] | None = None
+                    ) -> list[dict]:
+        """The body of `retry`, while `_kept_newest` holds the `told` rows it read
+        once: submit what comms has not taken, retry what it holds, and reconcile
+        every result it reports."""
+        told_by_key: dict[tuple[str, ...], Any] = {}
         for source_row in unresolved(queue):
             if not _needs_submission(source_row):
                 continue
@@ -407,14 +455,12 @@ class Teller:
                                         fields=fields)
             written.extend(reconciled)
             if getattr(one, "sends", ()):
-                local = self.record_of(f"{source}:owner")
-                if local is not None and _needs_submission(local):
-                    written.append(self.record(
-                        f"{source}:owner", None, about, str(getattr(one, "text", "")),
-                        "reconciled", owner=True,
-                        teller_key=list(getattr(one, "key", self.key(source))),
-                        source_key=source, why="the shared teller holds the result",
-                        **fields))
+                written.extend(self._record_owed(
+                    _waits_for_submission, f"{source}:owner", None, about,
+                    str(getattr(one, "text", "")), "reconciled", owner=True,
+                    teller_key=list(getattr(one, "key", self.key(source))),
+                    source_key=source, why="the shared teller holds the result",
+                    **fields))
         return written
 
     def _records(self, *, key=None, prefix=None) -> tuple:
@@ -454,14 +500,12 @@ class Teller:
             local = f"{key}:owner"
             delivery = NOT_SENT if getattr(told, "state", "trying") == "trying" else NOBODY
             why = getattr(told, "why", "") or why_nobody or "no recipient resolved"
-            if self._changed(local, delivery, 0, why):
-                written.append(self.record(
-                    local, None, about, text, delivery, owner=True,
-                    retryable=getattr(told, "state", "") == "trying", teller_try=0,
-                    why=why,
-                    teller_key=list(getattr(told, "key", self.key(key))),
-                    source_key=key, **fields))
-            return written
+            return self._record_owed(
+                _new_result(delivery, 0, why), local, None, about, text, delivery,
+                owner=True, retryable=getattr(told, "state", "") == "trying",
+                teller_try=0, why=why,
+                teller_key=list(getattr(told, "key", self.key(key))),
+                source_key=key, **fields)
         for send in sends:
             tries = tuple(getattr(send, "tries", ()) or ())
             attempt = len(tries)
@@ -478,30 +522,50 @@ class Teller:
             for name in tuple(getattr(send, "to", ()) or ()):
                 name_delivery = str(deliveries.get(name) or delivery)
                 local = f"{key}:{name}"
-                if not self._changed(local, name_delivery, attempt, why):
-                    continue
-                written.append(self.record(
-                    local, name, about, text, name_delivery, owner=bool(owner and name == owner),
+                written.extend(self._record_owed(
+                    _new_result(name_delivery, attempt, why), local, name, about, text,
+                    name_delivery, owner=bool(owner and name == owner),
                     retryable=state in ("trying", "sending"), teller_try=attempt,
                     teller_key=list(getattr(told, "key", self.key(key))), why=why,
                     message_id=message_id, source_key=key, **fields))
         return written
 
-    def _changed(self, key: str, delivery: str, attempt: int, why: str) -> bool:
-        newest = self.record_of(key)
-        return newest is None or (newest.get("delivery"), newest.get("teller_try"),
-                                  newest.get("why")) != (delivery, attempt, why)
-
     def record(self, key: str, to: str | None, about: str, text: str, delivery: str,
                **fields) -> dict:
-        written = queue_file.append(self.repo, {
-            "event": queue_file.TOLD, "key": key, "to": to, "about": about, "text": text,
-            "delivery": delivery,
-            **{name: value for name, value in fields.items() if value is not None}},
-            self.env)
-        if delivery in NOT_DELIVERED:
-            self.say(f"lander of {self.repo}: {about} to {to or 'nobody'}: {delivery}"
-                     + (f" ({fields['why']})" if fields.get("why") else ""))
+        """Append the row of one send as given; the row as written."""
+        return self._wrote(queue_file.append(
+            self.repo, self._row(key, to, about, text, delivery, fields), self.env))
+
+    def _record_owed(self, owed: Callable[[dict | None], bool], key: str, to: str | None,
+                     about: str, text: str, delivery: str, **fields) -> list[dict]:
+        """Append the row of one result if `owed` says the newest row of `key` still
+        lacks it, asked first of `record_of`, then again under the queue file's lock, so
+        that a row another process wrote in between is seen; the row as written, or
+        nothing."""
+        if not owed(self.record_of(key)):
+            return []
+        with queue_file.appending(self.repo, self.env) as (queue, add):
+            if not owed(_newest_of(queue, key)):
+                return []
+            written = add(self._row(key, to, about, text, delivery, fields))
+        return [self._wrote(written)]
+
+    @staticmethod
+    def _row(key: str, to: str | None, about: str, text: str, delivery: str,
+             fields: dict) -> dict:
+        return {"event": queue_file.TOLD, "key": key, "to": to, "about": about,
+                "text": text, "delivery": delivery,
+                **{name: value for name, value in fields.items() if value is not None}}
+
+    def _wrote(self, written: dict) -> dict:
+        """Keep `written` as its key's newest row while `retry` runs, and say a send
+        that reached nobody."""
+        if self._kept_newest is not None:
+            self._kept_newest[str(written.get("key"))] = written
+        if written["delivery"] in NOT_DELIVERED:
+            self.say(f"lander of {self.repo}: {written['about']} to "
+                     f"{written['to'] or 'nobody'}: {written['delivery']}"
+                     + (f" ({written['why']})" if written.get("why") else ""))
         return written
 
 

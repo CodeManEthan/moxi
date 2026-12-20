@@ -1463,7 +1463,7 @@ def test_the_harness_table_s_skipped_keys_warn_on_moxi(pl):
     moxi.config.set_value("moxi", "harnesses", [
         {"name": "claude", "skills": "", "agents": "", "own_dir": "/else"},
         {"name": "codex", "programs": ["codex.exe"]},
-        {"name": "copilot", "programs": ["copilot"], "tool_marks": "COPILOT"},
+        {"name": "kilo", "programs": ["kilo"], "tool_marks": "KILO"},
     ], by="test")
     where = moxi.config.load("moxi", moxi.config._core_schema()).file
     rows = harness_rows(pl)
@@ -1491,8 +1491,8 @@ def test_a_program_in_this_tree_or_a_mark_in_this_start_env_warns(pl, monkeypatc
     from moxi.terminal import _walk
 
     moxi.config.set_value("moxi", "harnesses", [
-        {"name": "copilot", "display_name": "Copilot CLI", "programs": ["bash", "copilot"],
-         "tool_marks": ["PATH", "COPILOT_RUN"]},
+        {"name": "kilo", "display_name": "Kilo CLI", "programs": ["bash", "kilo"],
+         "tool_marks": ["PATH", "KILO_RUN"]},
         {"name": "claude", "programs": ["tmux"]}], by="test")
     asked = []
 
@@ -1504,15 +1504,15 @@ def test_a_program_in_this_tree_or_a_mark_in_this_start_env_warns(pl, monkeypatc
     monkeypatch.setattr(_mark, "start_names", frozenset({"PATH", "LANG"}))
     where = moxi.config.load("moxi", moxi.config._core_schema()).file
     rows = harness_rows(pl)
-    assert asked == [["tmux", "bash", "copilot"]]
+    assert asked == [["tmux", "bash", "kilo"]]
     assert [row.detail for row in rows] == [
         "harnesses row claude: every command run here reads as Claude Code's (program tmux "
         "is in this terminal's process tree)",
-        "harnesses row copilot: every command run here reads as Copilot CLI's (program "
+        "harnesses row kilo: every command run here reads as Kilo CLI's (program "
         "bash is in this terminal's process tree)",
-        "harnesses row copilot: every command run here reads as Copilot CLI's (tool mark "
+        "harnesses row kilo: every command run here reads as Kilo CLI's (tool mark "
         "PATH is in this command's environment)"]
-    assert rows[1].fix == f"if this terminal isn't Copilot CLI's, edit that row in {where}"
+    assert rows[1].fix == f"if this terminal isn't Kilo CLI's, edit that row in {where}"
 
 
 def test_a_shipped_program_or_mark_is_never_judged_for_a_lock_out(pl, monkeypatch):
@@ -1529,14 +1529,15 @@ def test_a_shipped_program_or_mark_is_never_judged_for_a_lock_out(pl, monkeypatc
 def test_the_ok_row_lists_the_known_harnesses(pl):
     row = pl.rows()[("moxi", "harness table")]
     assert (row.state, row.detail) == (
-        "ok", "harnesses: Claude Code, Codex, OpenCode, Grok Build, Muse Code, Antigravity, Pi")
+        "ok", "harnesses: Claude Code, Codex, Copilot CLI, OpenCode, Grok Build, "
+        "Muse Code, Antigravity, Pi")
     moxi.config.set_value("moxi", "harnesses", [
         {"name": "codex", "display_name": "My Codex"},
-        {"name": "copilot", "display_name": "Copilot CLI", "programs": ["copilot"]}],
+        {"name": "kilo", "display_name": "Kilo CLI", "programs": ["kilo"]}],
         by="test")
     row = pl.rows()[("moxi", "harness table")]
-    assert row.detail == ("harnesses: Claude Code, My Codex, OpenCode, Grok Build, Muse Code, "
-                          "Antigravity, Pi; yours: Copilot CLI")
+    assert row.detail == ("harnesses: Claude Code, My Codex, Copilot CLI, OpenCode, Grok Build, "
+                          "Muse Code, Antigravity, Pi; yours: Kilo CLI")
 
 
 def test_the_default_harness_table_gives_no_harness_rows(pl):

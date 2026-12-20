@@ -317,7 +317,11 @@ def test_no_token_and_a_wrong_token_get_401_before_any_tool_runs(serving, sessio
     for token in (None, "", tokens.mint(), "not a token at all"):
         status, headers, body = post(daemon, call("whoami"), token=token)
         assert status == 401, (token, body)
-        assert headers["www-authenticate"].startswith('Bearer error="invalid_token"')
+        challenge = headers["www-authenticate"]
+        assert challenge.startswith("Bearer ") and "resource_metadata=" in challenge
+        # mcp before 2.4 names the error for a request with no token as well.
+        if token:
+            assert 'error="invalid_token"' in challenge
     assert ran == []
 
 

@@ -22,6 +22,8 @@ DEFAULTS = {
     "limits.grok_pull_after_s": 3600,
     "limits.pull_grok": True,
     "limits.max_age_s": 900,
+    "limits.antigravity_pull_after_s": 600,
+    "limits.pull_antigravity": True,
     "limits.history_days": 8,
     "points.history_days": 90,
     "limits.projection_minutes": 60,
@@ -121,6 +123,7 @@ def test_the_default_mark_is_refused_saying_where_a_mark_is_set():
     ("[limits]\nprojection_minutes = 0\n", "limits.projection_minutes", "projection off"),
     ("[limits]\ncodex_pull_after_s = -1\n", "limits.codex_pull_after_s", "stale"),
     ("[limits]\nmax_age_s = -1\n", "limits.max_age_s", "below 0"),
+    ("[limits]\nantigravity_pull_after_s = -1\n", "limits.antigravity_pull_after_s", "stale"),
     ("[limits]\ngrok_pull_after_s = 899\n", "limits.grok_pull_after_s", "15 minutes"),
     ("[marks]\nmax_age_days = 0\n", "marks.max_age_days", "said again"),
     ("[marks]\nmax_age_days = -3\n", "marks.max_age_days", "said again"),
@@ -196,7 +199,8 @@ COMMON = ["claude.archive_roots", "usage_account", "prices.max_age_days", "ceili
 GROUPS = {
     "Prices": ["model", "prices.url"],
     "Reading": ["index.workers", "index.wait_s"],
-    "Limits": ["limits.codex_pull_after_s", "limits.grok_pull_after_s", "limits.pull_grok",
+    "Limits": ["limits.codex_pull_after_s", "limits.antigravity_pull_after_s",
+               "limits.pull_antigravity", "limits.grok_pull_after_s", "limits.pull_grok",
                "limits.max_age_s", "limits.history_days",
                "limits.projection_minutes", "points.history_days", "notices.enabled",
                "notice"],
@@ -209,8 +213,9 @@ GROUPS = {
 }
 #: The unit each key with one carries.
 UNITS = {"prices.max_age_days": "days", "index.wait_s": "seconds",
-         "limits.codex_pull_after_s": "seconds", "limits.grok_pull_after_s": "seconds",
-         "limits.max_age_s": "seconds",
+         "limits.codex_pull_after_s": "seconds",
+         "limits.antigravity_pull_after_s": "seconds",
+         "limits.grok_pull_after_s": "seconds", "limits.max_age_s": "seconds",
          "limits.history_days": "days", "points.history_days": "days",
          "limits.projection_minutes": "minutes", "marks.max_age_days": "days",
          "marks.handler_wait_ms": "ms",

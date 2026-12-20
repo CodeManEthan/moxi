@@ -51,6 +51,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -98,6 +99,8 @@ CODEX_START_CEILING = 4500
 CODEX_HOST = "moxi-turns-codex-host"
 #: turns' OpenCode host, which an OpenCode launch with turns runs under.
 OPENCODE_HOST = "moxi-turns-opencode-host"
+#: turns' shared ACP host.
+ACP_HOST = "moxi-turns-acp-host"
 #: The comms interface whose names the launcher calls: `identity_state`, and the Codex
 #: wrapper `moxi comms codex` that ships with it. An older comms offers neither.
 COMMS_INTERFACE = 2
@@ -177,6 +180,8 @@ class BadPreset(Refused):
 
     def __init__(self, problem: "Problem"):
         self.found = problem
+        if problem.code == "passed-prompt":
+            self.code = problem.code
         self.exit_code = problem.exit_code
         super().__init__(problem.key, f"{problem.where}: {problem.problem}", problem.hint)
 
@@ -194,10 +199,32 @@ class OffPosture(Refused):
                          "launch with --off-posture to allow it, or set it in [defaults]")
 
 
+class OffSettings(OffPosture):
+    """A `settings` row holding a key the launcher cannot judge, or that could not be
+    read, without `--off-posture`."""
+
+    def __init__(self, settings: catalog.Settings, source: str):
+        self.value, self.default, self.source = settings.value, "", source
+        whose = {TYPED: "typed", DEFAULTS: "from [defaults]"}.get(source, "the preset's")
+        key = settings.unjudged[0]
+        unread = key == catalog.COULDNT_BE_READ
+        why = settings.problem if unread else f"{key} is a key Moxi does not know"
+        Refused.__init__(self, "settings", f"settings {_show(settings.value)} ({whose}): "
+                                           f"{why}",
+                         catalog.unread_hint(settings.value) if unread else
+                         "launch with --off-posture to allow it, or leave it out")
+
+
 class NotYet(Refused):
     """A launch shape the links it needs do not take yet."""
 
     code = "not-yet"
+
+
+class LaunchRule(Refused):
+    """An ACP launch its harness's turns profile refuses, with the profile's reason."""
+
+    code = "launch-rule"
 
 
 class ScratchNotes(Refused):
@@ -898,12 +925,13 @@ def _bare_launch(defaults: Mapping[str, object], avail, *,
     return [*account_problems.values(), *out]
 
 
-def _check_defaults(table: Mapping[str, object], avail) -> tuple[dict, list[Problem]]:
+def _check_defaults(table: Mapping[str, object], avail, *,
+                    launching: bool = False) -> tuple[dict, list[Problem]]:
     """`[defaults]`: each key a launcher row or a row of some harness, its value checked
     against each such row; a row in `PER_SEAT` is refused by name (`per-seat`). A retired
     row or value (code `retired`) is a warning, not an error: `[defaults]` serves every
     launch, so it is left out of each launch with a warning naming the fix
-    (`layered`)."""
+    (`layered`). `launching` is as in `_passed_on_problem`."""
     values: dict = {}
     problems: list[Problem] = []
     where = "defaults"
@@ -936,8 +964,32 @@ def _check_defaults(table: Mapping[str, object], avail) -> tuple[dict, list[Prob
                          [h for h in catalog.HARNESSES if key in catalog.load(h)])
             if key == CONFIG:
                 harnesses = [h for h in harnesses if h != "muse"]
-            problem = _passed_on_problem(where, key, values[key],
-                                         harnesses)
+            if key == catalog.EXTRA:
+                refusing = [h for h in harnesses
+                            if _passed_on_problem(where, key, values[key], (h,),
+                                                  launching=launching) is not None]
+                if refusing and len(refusing) < len(harnesses):
+                    problems.append(Problem(
+                        where, key,
+                        f"a {', '.join(refusing)} launch would refuse this "
+                        f"{key} value; every other launch takes it as judged "
+                        "for its own harness",
+                        "leave it here for the launches that take it, or set "
+                        f"{key} = [] on each {refusing[0]} preset that must "
+                        "not carry it", "passed-prompt", WARNING))
+                elif refusing:
+                    found = [_passed_on_problem(where, key, values[key], (h,),
+                                                launching=launching)
+                             for h in harnesses]
+                    problem = next(
+                        (one for one in found if one is not None
+                         and one.code == "owned"),
+                        next(one for one in found if one is not None))
+            else:
+                problem = _passed_on_problem(where, key, values[key],
+                                             harnesses, launching=launching)
+            if problem is None and not launching:
+                problems += _judged_at_launch(where, key, values[key])
         if problem is not None:
             values.pop(key, None)
             if problem.code == RETIRED:
@@ -947,24 +999,48 @@ def _check_defaults(table: Mapping[str, object], avail) -> tuple[dict, list[Prob
     return values, problems
 
 
-def _passed_on_problem(where: str, key: str, value: object,
-                       harnesses: Sequence[str]) -> Problem | None:
+def _judged_at_launch(where: str, key: str, value: object) -> list[Problem]:
+    """The warning of settings a check leaves to the launch: a file whose name is
+    relative, or that is not there to read."""
+    given = catalog.read_settings("claude", {key: value}, cwd=None) if key in (
+        "settings", catalog.EXTRA) else None
+    if given is None or given.judged:
+        return []
+    return [Problem(where, key, f"the settings file {given.value} is judged at the launch, "
+                                "from the launch's own folder",
+                    "nothing to do, or name the file by its whole path to have it "
+                    "judged here", "judged-at-launch", WARNING)]
+
+
+def _passed_on_problem(where: str, key: str, value: object, harnesses: Sequence[str], *,
+                       launching: bool = False) -> Problem | None:
     """The refusal every launch of one of `harnesses` would meet at compose for `value`
     of `key`: flags passed on (`extra_flags`) that spell an owned or a posture row, or
     stand in for one, and config overrides (`config`) keyed as a posture row, with a
     key the harness holds (`catalog.HELD_KEYS`), or at a path a row, the posture or
-    an owner sets in the config object (`catalog.refuse_config_keys`)."""
+    an owner sets in the config object (`catalog.refuse_config_keys`). `launching` is
+    True for a launch's own reading of its layers, which leaves each word the launcher
+    cannot judge, and the launch's settings, to the launch's checks: they know the
+    launch's folder and whether it allows such words."""
+    source = "[defaults]" if where == DEFAULTS else f"preset {where}"
     for harness in harnesses:
         try:
             if key == catalog.EXTRA:
-                catalog.refuse_passthrough(harness, value)
+                settings = (catalog.SETTINGS_AT_LAUNCH if launching else
+                            catalog.read_settings(harness, {key: value}, cwd=None))
+                catalog.refuse_passthrough(harness, value, source=source,
+                                           off_posture=launching, settings=settings)
             elif key == CONFIG:
                 catalog.refuse_held_keys(harness, value)
                 catalog.refuse_posture_keys(harness, value)
                 catalog.refuse_config_keys(harness, value)
-            elif key == "settings":
-                catalog.refuse_posture_settings(harness, str(value))
-        except (Owned, catalog.NoPassthrough, catalog.ConfigKey) as exc:
+            elif key == "settings" and not launching:
+                settings = catalog.read_settings(harness, {key: value}, cwd=None)
+                if settings is not None:
+                    settings.refuse(harness, source=source,
+                                    allow_off_posture=where != DEFAULTS)
+        except (Owned, catalog.NoPassthrough, catalog.ConfigKey,
+                catalog.PassedPrompt, catalog.UnjudgedFlag) as exc:
             return Problem.of(where, key, exc)
     return None
 
@@ -1028,9 +1104,11 @@ def _contextual_default_problem(defaults: Mapping[str, object],
 
 
 def _check_preset(preset: Preset, base_harness: str, avail,
-                  harness: str | None = None) -> tuple[dict, list[Problem]]:
+                  harness: str | None = None, *,
+                  launching: bool = False) -> tuple[dict, list[Problem]]:
     """One preset's keys against its harness's rows and the launcher's. `harness`, when
-    given, is the harness the launch uses, which may differ from the preset's own."""
+    given, is the harness the launch uses, which may differ from the preset's own.
+    `launching` is as in `_passed_on_problem`."""
     where = preset.where
     problems: list[Problem] = []
     if not _NAME.fullmatch(preset.name):
@@ -1066,9 +1144,12 @@ def _check_preset(preset: Preset, base_harness: str, avail,
             continue
         values[key] = _checked(row, value)
         problem = (_not_carried_problem(where, key, values[key], harness)
-                   or _passed_on_problem(where, key, values[key], (harness,)))
+                   or _passed_on_problem(where, key, values[key], (harness,),
+                                         launching=launching))
         if problem is not None:
             problems.append(problem)
+        elif not launching and harness in catalog.POSTURE_SETTINGS:
+            problems += _judged_at_launch(where, key, values[key])
     for inline, from_file in TWO_SPELLINGS:
         if values.get(inline) and values.get(from_file):
             problems.append(Problem(where, inline, f"both {inline} and {from_file} are "
@@ -1118,27 +1199,22 @@ def _check_place(where: str, values: Mapping[str, object], *, allow_home: bool
     return []
 
 
-def _check_posture_brief(posture: str, values: Mapping[str, object], *,
-                         binds: bool, tail: Sequence[str]) -> None:
+def _check_posture_brief(posture: str, values: Mapping[str, object]) -> None:
     """The start posture's rule for the brief: a `go` launch needs a first turn to start
-    on (a brief, a brief file or a handoff, or, on a launch that binds no comms identity,
-    any words typed after `--` on the command line, flags included, which go last on the
-    harness's argv), and a launch under `with:<identity>` takes no brief, since its
+    on (a brief, a brief file or a handoff), and a launch under `with:<identity>` takes
+    no brief, since its
     director sends the first message; a handoff there is sent first, and the director's
-    message comes after it. `binds` says whether the launch binds a comms identity,
-    `tail` is the words typed after `--`. Flags passed on otherwise (an unknown flag typed
-    before `--`, a layer's `extra_flags`, the page's field) carry no first turn. A replay
+    message comes after it. Flags passed on carry no first turn. A replay
     (a relaunch or a resume) never comes here; a resume's brief is checked by
     `check_resume_brief`."""
     brief = bool(str(values.get("brief") or "").strip()) or catalog.is_set(
         values.get("brief_file"))
-    first = brief or catalog.is_set(values.get("handoff")) or (not binds and bool(tail))
+    first = brief or catalog.is_set(values.get("handoff"))
     if posture == "go" and not first:
         raise PostureBrief("brief", "posture go needs a brief: nobody is at this session "
                                     "to direct it, so with no first turn it sits idle",
-                           "give it --brief, --brief-file or --handoff"
-                           + ("" if binds else ", or its task after --")
-                           + ", or pick another posture")
+                           "give it --brief, --brief-file or --handoff, or pick another "
+                           "posture")
     if posture.startswith(WITH) and brief:
         who = posture[len(WITH):]
         raise PostureBrief("brief", f"posture {posture} takes no brief: {who} sends the "
@@ -2542,6 +2618,9 @@ class Resolved:
     #: The key of the name sequence a filled `identity` was drawn from
     #: (`agent_names.sequence_key`), None when the launch drew no name.
     name_sequence: str | None = None
+    #: The launch's settings as they were read once and judged (`catalog.Settings`),
+    #: which the composer builds the run file from; None when it gives none.
+    settings: catalog.Settings | None = None
 
     def values_json(self) -> dict:
         """The values the launch row records: every resolved value, with `mode` and
@@ -2622,7 +2701,7 @@ def layered(request, *, harness: str | None = None, presets: Presets | None = No
     left_out = _left_out([n for n in getattr(request, "left_out", None) or ()
                           if not n.startswith(CHILD_PREFIX)], typed)
 
-    defaults, problems = _check_defaults(found.defaults, avail)
+    defaults, problems = _check_defaults(found.defaults, avail, launching=True)
     errors = [p for p in problems if p.level == ERROR and p.code != "needs-module"]
     if errors:
         raise BadPreset(errors[0])
@@ -2656,7 +2735,8 @@ def layered(request, *, harness: str | None = None, presets: Presets | None = No
                         f"{contextual_left_out.problem}; {contextual_left_out.hint}")
     if preset is not None:
         chosen_preset, problems = _check_preset(preset, defaults.get("harness")
-                                                or shipped_harness, avail, harness=harness)
+                                                or shipped_harness, avail, harness=harness,
+                                                launching=True)
         errors = [p for p in problems if p.level == ERROR]
         if errors:
             raise BadPreset(errors[0])
@@ -2797,7 +2877,8 @@ def resolve(request, *, presets: Presets | None = None,
     warnings += _settle_stop(harness, values, sources, cwd=cwd, available=avail,
                              queue_stop=bool(getattr(request, "queue_stop", None)))
 
-    _check_posture_rows(harness, values, sources, laid.defaults, off_posture)
+    given = _launch_settings(harness, values, request, cwd)
+    _check_posture_rows(harness, values, sources, laid.defaults, off_posture, given=given)
     catalog.refuse_values(harness, values, chosen=chosen, available=avail)
 
     posture = values.get("posture") or ""
@@ -2825,9 +2906,7 @@ def resolve(request, *, presets: Presets | None = None,
     named = identity or (_STAND_IN if stand_in else None)
 
     if posture:
-        binds = bool(named) and avail("comms")
-        _check_posture_brief(posture, values, binds=binds,
-                             tail=tuple(getattr(request, "tail", None) or ()))
+        _check_posture_brief(posture, values)
 
     if named is None:
         # Only comms' wrapper takes these, and it runs only for a launch with an identity.
@@ -2861,7 +2940,24 @@ def resolve(request, *, presets: Presets | None = None,
         agents=tuple(project.agents) if project is not None else (),
         identity=identity, scope=scope, posture=str(posture), target=target,
         off_posture=off_posture, links=frozenset(links), warnings=tuple(warnings),
-        children=tuple(kids), name_sequence=name_sequence)
+        children=tuple(kids), name_sequence=name_sequence, settings=given)
+
+
+def _launch_settings(harness: str, values: Mapping[str, object], request,
+                     cwd: str | None) -> catalog.Settings | None:
+    """The settings a launch of `values` gives, read once from the launch's working
+    folder `cwd` (a scratch launch's is the one its name makes) and judged
+    (`catalog.read_settings`); None for a harness whose settings the launcher does not
+    judge by what they hold."""
+    if harness not in catalog.POSTURE_SETTINGS:
+        return None
+    if cwd is None:
+        from .compose.common import scratch_dir
+
+        cwd = str(scratch_dir(str(values.get("name") or "")))
+    extra = [*(values.get(catalog.EXTRA) or ()),  # type: ignore[misc]
+             *(getattr(request, "append_flags", None) or ())]
+    return catalog.read_settings(harness, {**values, catalog.EXTRA: extra}, cwd=cwd)
 
 
 def _children_on(request, *, found: Presets | None, preset: Preset | None, harness: str,
@@ -3149,6 +3245,19 @@ def mode_of(harness: str, target: str, *, identity: str | None = None,
     (`catalog.plain`): the mode whose targets hold `target`, never with turns, read first;
     `compose.plain.NoMode` when none does. A harness with no composer of its own and
     not plain raises `ValueError`, as `compose.compose` does."""
+    if target == "acp":
+        avail = _avail(available)
+        if not avail("turns"):
+            raise NotYet("target", "the ACP target needs turns, which is not installed",
+                         f"install {needed('turns')}, or launch with another target")
+        if acp_profile(harness) is None:
+            raise NotYet("target", f"turns has no ACP profile for {harness}",
+                         "launch with another target, or install a turns version that "
+                         f"supports {harness} over ACP")
+        if acp_host() is None:
+            raise NotYet("target", f"turns' ACP host ({ACP_HOST}) is not installed",
+                         f"install {needed('turns')}, or launch with another target")
+        return "acp", True, []
     if catalog.plain(harness):
         from .compose import plain
 
@@ -3186,6 +3295,9 @@ def mode_of(harness: str, target: str, *, identity: str | None = None,
     if harness == "pi":
         return ("print" if headless else "interactive"), turns, []
     if harness != "codex":
+        if harness in catalog.HARNESSES:
+            raise NotYet("harness", f"{harness} runs over ACP only, so it has no "
+                         f"{target} launch", "launch with --target acp")
         raise ValueError(f"no composer for harness {harness!r}")
     if identity:
         if not comms_codex():
@@ -3343,6 +3455,67 @@ def opencode_host() -> str | None:
     return str(script)
 
 
+def acp_host() -> str | None:
+    """turns' shared ACP host script, or None when it is not installed."""
+    from moxi import paths
+
+    try:
+        return str(paths.script(ACP_HOST))
+    except FileNotFoundError:
+        return None
+
+
+#: The turns interface that gives the ACP host's profile and command (`acp_profile`,
+#: `acp_command`).
+ACP_TURNS_INTERFACE = 7
+
+
+def _turns_acp():
+    """turns' API when it is installed and gives the ACP host's profile and command, else
+    None."""
+    if not modules.available("turns"):
+        return None
+    found = modules.load("turns", interface=ACP_TURNS_INTERFACE)
+    return found.api if found.ok else None
+
+
+def acp_profile(harness: str):
+    """turns' ACP profile for `harness`, or None when turns, an interface that gives it,
+    or the profile is absent. turns is an optional launcher dependency, reached only
+    through its API."""
+    api = _turns_acp()
+    return None if api is None else api.acp_profile(harness)
+
+
+def acp_command(harness: str, env: Mapping[str, str] | None = None) -> tuple[str, ...]:
+    """The command turns' ACP host would start for `harness`, read as the host reads it
+    (turns' `acp_command`: with its `acp.commands` override), so a launch is refused
+    before its row is written rather than when the host starts. Refuses a harness with
+    no profile, one the settings ask ACP v2 of, an empty command, and a command whose
+    first word is not found as the launch's environment would find it (`shutil.which`
+    on that environment's PATH, so a path, a PATH entry and a Windows extension are
+    read as the host's start would read them)."""
+    given = dict(os.environ if env is None else env)
+    profile = acp_profile(harness)
+    api = _turns_acp() if profile is not None else None
+    if profile is None or api is None:
+        raise NotYet("target", f"turns has no ACP profile for {harness}",
+                     "launch with another target, or install a turns version that "
+                     f"supports {harness} over ACP")
+    try:
+        command = tuple(api.acp_command(profile, given))
+    except ValueError as exc:
+        raise NotYet("target", str(exc),
+                     f"set a command for {harness} in turns' acp.commands, take it out of "
+                     "acp.v2_harnesses, or launch with another target") from None
+    if shutil.which(command[0], path=given.get("PATH")) is None:
+        raise NotYet("target", f"the ACP command for {harness} ({command[0]}) is not "
+                     "found on PATH, so turns' ACP host could not start it",
+                     f"install {command[0]}, put it on PATH, or set a command for "
+                     f"{harness} in turns' acp.commands that is installed")
+    return command
+
+
 def _host_installed() -> bool:
     return codex_host() is not None
 
@@ -3476,27 +3649,63 @@ def _home_path(home: str, what: str, problems: list | None) -> str | None:
 
 def off_posture_rows(harness: str, values: Mapping[str, object],
                      sources: Mapping[str, str],
-                     defaults: Mapping[str, object]) -> list[str]:
-    """The posture rows of a `harness` launch whose value, from the preset, typed or left
-    out, differs from its effective default: `defaults`' value (`Layered.defaults`), else
-    the shipped one. A launch without `off_posture` is refused on the first."""
-    return [row.name for row in catalog.load(harness)
-            if row.posture and row.name in values
+                     defaults: Mapping[str, object], *,
+                     given: catalog.Settings | None = None) -> list[str]:
+    """The rows of a `harness` launch that need `off_posture`: each posture row whose
+    value, from the preset, typed or left out, differs from its effective default
+    (`defaults`' value (`Layered.defaults`), else the shipped one), and the row that
+    gives the launch's settings when what they hold is off posture (`given`,
+    `catalog.Settings`), whichever layer they come from. A launch without `off_posture`
+    is refused on the first."""
+    rows = [row.name for row in catalog.load(harness)
+            if row.name in values
             and sources[row.name] in (PRESET, TYPED, LEFT_OUT)
-            and values[row.name] != _posture_default(row, defaults)]
+            and row_off_posture(harness, row, values[row.name],
+                                _posture_default(row, defaults))]
+    return rows + ([given.row] if given is not None and given.off_posture else [])
+
+
+def row_off_posture(harness: str, row: catalog.Row, value: object,
+                    default: object) -> bool:
+    """Whether one posture row's value is off its effective default. A `settings` row is
+    judged by what it holds instead where the launcher knows its keys
+    (`catalog.POSTURE_SETTINGS`), so it is never off posture here."""
+    return bool(row.posture) and value != default and not (
+        row.name == "settings" and harness in catalog.POSTURE_SETTINGS)
 
 
 def _posture_default(row, defaults: Mapping[str, object]):
     return _checked(row, defaults[row.name]) if row.name in defaults else row.default
 
 
-def _check_posture_rows(harness, values, sources, defaults, off_posture) -> None:
+def _check_posture_rows(harness, values, sources, defaults, off_posture, *,
+                        given: catalog.Settings | None = None) -> None:
+    if values.get("target") == "acp":
+        _check_launch_rule(harness, values)
+    in_row = given if given is not None and given.row == "settings" else None
+    if in_row is not None and in_row.posture:
+        in_row.refuse(harness)
     if off_posture:
         return
     for name in off_posture_rows(harness, values, sources, defaults)[:1]:
         raise OffPosture(name, values[name],
                          _posture_default(catalog.load(harness)[name], defaults),
                          sources[name])
+    if in_row is not None and in_row.unjudged:
+        raise OffSettings(in_row, sources["settings"])
+
+
+def _check_launch_rule(harness: str, values: Mapping[str, object]) -> None:
+    """Refuse an ACP launch its profile's `launch_rule` refuses. `--off-posture` does not
+    lift it; the host checks the same rule again at start, with the sign-in it reads."""
+    profile = acp_profile(harness)
+    rule = getattr(profile, "launch_rule", None)
+    if not callable(rule):
+        return
+    reason = rule(dict(values), None)
+    if reason:
+        raise LaunchRule("target", f"{harness} over ACP refuses this launch: {reason}",
+                         "change the launch, or launch with another target")
 
 
 def _checked(row, value):
@@ -3539,6 +3748,7 @@ __all__ = [
     "INLINE_TEXT",
     "KINDS",
     "LEFT_OUT",
+    "LaunchRule",
     "Layered",
     "NeedsProjects",
     "NotYet",

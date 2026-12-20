@@ -49,7 +49,9 @@ from typing import Any
 
 from moxi import proc
 
+from . import antigravity_limits
 from . import readings as store
+from .harnesses import ANTIGRAVITY
 from .readings import Reading
 
 log = logging.getLogger("moxi.usage")
@@ -89,10 +91,12 @@ class Refusal:
 @dataclass(frozen=True, kw_only=True, slots=True)
 class Decoded:
     """A decoder's answer: the readings it read, and the ids of the parts it
-    left out, by the harness's own window or bucket id."""
+    left out, by the harness's own window or bucket id. `outcome` names one of
+    the reader's own outcomes when the reply says why it holds no reading."""
 
     readings: tuple[Reading, ...] = ()
     left_out: tuple[str, ...] = ()
+    outcome: str | None = None
 
 
 #: A decoder: stdout, when the reply was got, and the account it belongs to.
@@ -121,6 +125,59 @@ class Reader:
     refusal_reasons: Mapping[str, str] = field(default_factory=dict)
     reasons: Mapping[str, str] = field(default_factory=dict)
     terminal: Callable[..., Any] | None = None
+
+
+def _no_decode(stdout: Any, **_: Any) -> Decoded:  # noqa: ARG001 - a screen row decodes no stdout
+    return Decoded()
+
+
+def _grok_screen(program: str, **kw: Any) -> Any:
+    from . import grok_screen
+
+    return grok_screen.read(program, **kw)
+
+
+#: Grok's words for its screen read's outcomes.
+_GROK_REASONS = {
+    "exited": "{program} dashboard exited before Moxi read its usage screen",
+    "grok-service": ("a Grok background service is running ({program} leader list); Moxi "
+                     "opens Grok's usage screen only while none runs, and tries again at "
+                     "the next read"),
+    "no-terminal": "reading Grok's usage screen needs a private terminal: {terminal}",
+    "no-weekly": "Grok's usage screen shows no weekly limit",
+    "not-ready": ("{program} dashboard did not show its dispatch box within 20 seconds; is "
+                  "Grok signed in, and is its dashboard on?"),
+    "not-started": "{program} dashboard could not be started",
+    "other-account": "{program} dashboard reads only the account Moxi runs as",
+    "screen-changed": ("Grok's usage screen did not look as Moxi expects{detail}; a Grok "
+                       "update may have changed it"),
+    "service-unknown": ("Moxi could not tell from {program} leader list whether a Grok "
+                        "background service is running, so it did not open Grok's usage "
+                        "screen"),
+    "too-old": ("{program} {version} is older than {min}, the first known to show its "
+                "usage screen; update Grok"),
+    "unread": ("Moxi could not read the weekly percent and reset on Grok's usage screen; a "
+               "Grok update may have changed it"),
+    "unsupported": "Moxi could not read Grok's usage screen",
+}
+
+#: Grok's row: its weekly limit read off `grok dashboard`'s `/usage` window.
+GROK_READER = Reader(
+    harness="grok", args=("dashboard",), min_version=(1, 0, 92),
+    pull_after_key="limits.grok_pull_after_s", switch_key="limits.pull_grok",
+    source="grok-screen", decode=_no_decode,
+    extra_env={"GROK_DISABLE_AUTOUPDATER": "1", "TERM": "xterm-256color"},
+    reasons=_GROK_REASONS, terminal=_grok_screen)
+
+#: The readers, one per harness. A harness reader adds its row here.
+READERS: tuple[Reader, ...] = (
+    Reader(harness=ANTIGRAVITY, args=("usage", "--json"), min_version=(1, 5, 22),
+           pull_after_key="limits.antigravity_pull_after_s",
+           switch_key="limits.pull_antigravity",
+           source=antigravity_limits.SOURCE, decode=antigravity_limits.decode,
+           extra_env={"AGY_CLI_DISABLE_AUTO_UPDATE": "true"}),
+    GROK_READER,
+)
 
 
 def reader_for(harness: str, readers: Sequence[Reader] | None = None) -> Reader | None:
@@ -375,6 +432,9 @@ def read_one(reader: Reader, *, usage_account_id: str, source_root: str,
             log.warning("usage command read failed: %s %s", reader.harness, UNSUPPORTED)
             return failed(UNSUPPORTED, version=version, version_ok=True,
                           exit_code=run.returncode)
+        if decoded.outcome is not None:
+            return failed(decoded.outcome, version=version, version_ok=True,
+                          exit_code=run.returncode)
         if not decoded.readings:
             return failed(UNSUPPORTED, version=version, version_ok=True,
                           exit_code=run.returncode)
@@ -500,52 +560,6 @@ def run_due(jobs: Sequence[Callable[..., Any]]) -> list[Any]:
     finally:
         pool.shutdown(wait=True)
     return results
-
-
-def _no_decode(stdout: Any, **_: Any) -> Decoded:  # noqa: ARG001 - a screen row decodes no stdout
-    return Decoded()
-
-
-def _grok_screen(program: str, **kw: Any) -> Any:
-    from . import grok_screen
-
-    return grok_screen.read(program, **kw)
-
-
-#: Grok's words for its screen read's outcomes.
-_GROK_REASONS = {
-    "exited": "{program} dashboard exited before Moxi read its usage screen",
-    "grok-service": ("a Grok background service is running ({program} leader list); Moxi "
-                     "opens Grok's usage screen only while none runs, and tries again at "
-                     "the next read"),
-    "no-terminal": "reading Grok's usage screen needs a private terminal: {terminal}",
-    "no-weekly": "Grok's usage screen shows no weekly limit",
-    "not-ready": ("{program} dashboard did not show its dispatch box within 20 seconds; is "
-                  "Grok signed in, and is its dashboard on?"),
-    "not-started": "{program} dashboard could not be started",
-    "other-account": "{program} dashboard reads only the account Moxi runs as",
-    "screen-changed": ("Grok's usage screen did not look as Moxi expects{detail}; a Grok "
-                       "update may have changed it"),
-    "service-unknown": ("Moxi could not tell from {program} leader list whether a Grok "
-                        "background service is running, so it did not open Grok's usage "
-                        "screen"),
-    "too-old": ("{program} {version} is older than {min}, the first known to show its "
-                "usage screen; update Grok"),
-    "unread": ("Moxi could not read the weekly percent and reset on Grok's usage screen; a "
-               "Grok update may have changed it"),
-    "unsupported": "Moxi could not read Grok's usage screen",
-}
-
-#: Grok's row: its weekly limit read off `grok dashboard`'s `/usage` window.
-GROK_READER = Reader(
-    harness="grok", args=("dashboard",), min_version=(1, 0, 92),
-    pull_after_key="limits.grok_pull_after_s", switch_key="limits.pull_grok",
-    source="grok-screen", decode=_no_decode,
-    extra_env={"GROK_DISABLE_AUTOUPDATER": "1", "TERM": "xterm-256color"},
-    reasons=_GROK_REASONS, terminal=_grok_screen)
-
-#: The readers, one per harness. A harness reader adds its row here.
-READERS: tuple[Reader, ...] = (GROK_READER,)
 
 
 def outcome_reason(reader: Reader, outcome: str, *, env: Mapping[str, str] | None,

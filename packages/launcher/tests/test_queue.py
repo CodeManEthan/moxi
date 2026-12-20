@@ -271,6 +271,20 @@ def test_an_entrys_own_preset_is_refused_on_a_job(brief, capsys):
     assert job["settings"]["preset"] == "project.plain"
 
 
+def test_the_queue_takes_a_preset_with_known_settings_content(brief, capsys, tmp_path):
+    given = tmp_path / "settings.json"
+    given.write_text('{"apiKeyHelper": "helper"}', encoding="utf-8")
+    write_presets(
+        f'[project.helper]\nharness = "claude"\nsettings = {json.dumps(str(given))}\n'
+        '\n[rotation.claude]\nharness = "claude"\n')
+    added(capsys, "--brief-file", str(brief), "--harness", "claude", "--preset",
+          "project.helper")
+    [job] = jobs()
+    found = presets.read()
+    [item] = rotation.entries(found)
+    assert tick.row_refused(job, item, found) is None
+
+
 def test_where_comms_is_installed_a_job_names_who_is_told(brief, capsys, monkeypatch):
     monkeypatch.setattr(queue, "_comms_installed", lambda comms: True)
     monkeypatch.setattr(queue, "_queue_owner", lambda comms: "")
@@ -548,6 +562,26 @@ def test_a_model_or_a_preset_takes_one_harness(brief, capsys):
     job = added(capsys, "--brief-file", str(brief), "--harness", "claude", "--preset",
                 "project.plain")
     assert job["settings"]["preset"] == "project.plain"
+
+
+def test_a_job_and_an_again_copy_refuse_a_presets_prompt_words(brief, capsys):
+    unsafe = PRESETS + '\n[project.unsafe]\nharness = "claude"\n' \
+        'extra_flags = ["build it"]\n'
+    write_presets(unsafe)
+    err = refused(capsys, "add", "--brief-file", str(brief), "--harness", "claude",
+                  "--preset", "project.unsafe", code="passed-prompt")
+    assert "preset project.unsafe" in err
+
+    write_presets()
+    added(capsys, "--brief-file", str(brief), "--harness", "claude", "--preset",
+          "project.plain", "--id", "old")
+    assert run("remove", "old") == codes.OK
+    capsys.readouterr()
+    write_presets(PRESETS.replace('[project.plain]\nharness = "claude"',
+                                  '[project.plain]\nharness = "claude"\n'
+                                  'extra_flags = ["build it"]'))
+    err = refused(capsys, "add", "--again", "old", code="passed-prompt")
+    assert "preset project.plain" in err
 
 
 def test_a_row_must_hold_on_every_harness_of_the_list(brief, capsys):

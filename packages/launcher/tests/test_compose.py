@@ -106,7 +106,7 @@ def test_every_claude_row_composed_at_once_in_its_order():
         allowed_tools=["Read"], disallowed_tools=["WebFetch"], mcp_config=["/m.json"],
         settings="/s/role.json", strict_mcp_config=True, add_dir=["/a"],
         native_name="lead", remote_control=True,
-        permission_mode="acceptEdits", extra_flags=["--verbose", "--debug", "api"])
+        permission_mode="acceptEdits", extra_flags=["--verbose", "--debug=api"])
     additions = Additions(argv=("--plugin-dir", "/p/runner", "--plugin-dir", "/p/gate"),
                           env={"MOXI_TURNS_COMMANDS": "exit"})
     got = claude.compose(values, ctx(modules=frozenset({"turns"}), additions=additions,
@@ -118,7 +118,7 @@ def test_every_claude_row_composed_at_once_in_its_order():
         "--plugin-dir", "/p/runner", "--plugin-dir", "/p/gate", "--mcp-config", "/m.json",
         "--settings", str(Path("/s/role.json")), "--strict-mcp-config", "--add-dir", "/a",
         "-n", "lead", "--remote-control",
-        "--permission-mode", "acceptEdits", "--verbose", "--debug", "api"]
+        "--permission-mode", "acceptEdits", "--verbose", "--debug=api"]
     # With turns the brief is the first turn, not the opening prompt.
     assert got.prompt is None and got.first == "Brief from launcher, launched by ann\n\nb"
     assert got.env == {"MOXI_TURNS_COMMANDS": "exit", "MOXI_USAGE_WARN_AT": "2x",
@@ -181,7 +181,7 @@ def test_compaction_off_applies_claudes_env_and_run_settings(target):
 
 def test_compaction_settings_override_the_launches_settings_and_merge_the_skip_key():
     values = claude_values(target="slot", permission_mode="bypassPermissions",
-                           extra_flags=["--settings", '{"autoCompactEnabled":true,"x":1}'])
+                           settings='{"autoCompactEnabled":true,"x":1}')
     got = claude.compose(values, ctx(compaction_enabled=False,
                                      user_settings={"autoCompactEnabled": True, "x": 1}))
     assert got.settings_file is not None
@@ -467,13 +467,13 @@ def test_a_codex_mcp_server_switch_composes_in_every_mode(mode):
 def test_every_codex_row_composed_at_once_in_each_mode():
     values = codex_values(model="gpt-5", sandbox="read-only", approval="never",
                           profile="fast", search=True, add_dir=["/a"], config=["x=1"],
-                          trust_cwd=True, extra_flags=["--image", "/i.png"])
+                          trust_cwd=True, extra_flags=["--image=/i.png"])
     got = codex.compose(values, ctx(session_id=None, brief="b"))
     assert list(got.argv) == [
         "codex", "Brief from launcher, launched by ann\n\nb", *CODEX_HEAD,
         "-m", "gpt-5", "-s", "read-only", "-a", "never", "-p", "fast", "--search",
         "--add-dir", "/a", "-c", "x=1", "-c", 'projects={"/work"={trust_level="trusted"}}',
-        "--image", "/i.png"]
+        "--image=/i.png"]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the names hold a quote")
@@ -827,7 +827,8 @@ PROMPT_CASES = [
 
 @pytest.mark.parametrize("harness, values, links, command", PROMPT_CASES)
 def test_the_opening_prompt_comes_before_every_flag(harness, values, links, command):
-    values = {"harness": harness, "cwd": "/work", "extra_flags": ["--x", "y"],
+    values = {"harness": harness, "cwd": "/work",
+              "extra_flags": ["--verbose"] if harness == "claude" else ["--json"],
               "mcp_config": ["/m.json"] if harness == "claude" else [], **values}
     got = compose.compose(values, ctx(modules=links, brief="-p --not-a-flag",
                                       session_id=SID if harness == "claude" else None))

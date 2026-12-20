@@ -247,6 +247,7 @@ CHAT = {
     "session": _MAYBE,
     "items": lb.Out("list", items=CHAT_ITEM),
     "cursor": lb.Out("int"),
+    "turn_self_started": _FLAG,
 }
 
 ANSWER_BODY = {

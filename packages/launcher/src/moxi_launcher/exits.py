@@ -134,7 +134,7 @@ def exit_session(session_id: str, *, dry_run: bool = False,
         row = target.resolve_launch(c, session_id, turns=turns)
         if row is None:
             raise target.NotLaunched()
-        if catalog.traits(row.harness).turns == "none":
+        if catalog.turns_by(row.harness, row.target) == "none":
             return end_plain(c, row, dry_run=dry_run, clock=clock, sleep=sleep)
         name = row.newest_session_id if row.request_id == session_id else session_id
         try:
@@ -532,12 +532,13 @@ class ExitRun(job.RelaunchJob):
 
 
 def codex_host(row: store.LaunchRow) -> proc.ProcId | None:
-    """The host process of a launch in mode `host` of a harness turns finds by its host
-    process (`catalog.traits`, `turns` of `host`; Codex's): the endpoint process its turns
-    claim names, which for the host is the host itself. None for any other launch, and
-    for a claim that names no start time."""
-    if (catalog.traits(row.harness).turns != "host" or row.values.get("mode") != "host"
-            or not row.endpoint):
+    """The host process of a launch turns finds by its host process
+    (`catalog.turns_by`, `host`): one in mode `host` (Codex's host) or `acp` (turns' ACP
+    host, any harness). It is the endpoint process its turns claim names, which for the
+    host is the host itself. None for any other launch, and for a claim that names no
+    start time."""
+    if (catalog.turns_by(row.harness, row.target) != "host"
+            or row.values.get("mode") not in ("acp", "host") or not row.endpoint):
         return None
     parsed = store.parse_endpoint(row.endpoint)
     if parsed is None or parsed[1] is None:

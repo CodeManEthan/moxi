@@ -2,6 +2,46 @@
 
 ## Unreleased
 
+- An OpenCode launch whose `model` row names a model `keep_warm` or `recycle_on_expiry`
+  can never act on says so in one warning line and goes on: a model cache has no lifetime
+  for (the line names cache's `[[lifetime]]` rows), a free model, or, for `keep_warm` and
+  `recycle_on_expiry = compact`, one whose cache lasts 360 s or less.
+- Muse launches on the `acp` target. `trust_cwd` and `disable_request_user_input` reach it
+  there, and the new posture row `session_mode` sets when Muse asks before a tool runs. A
+  row a harness's `acp` mode doesn't take is refused when you chose it.
+- OpenCode has an `acp` mode for turns' shared ACP host. It takes the launch directory and
+  compaction control, preserves the person's OpenCode config environment for the host to
+  resolve, records default rows the mode leaves out, and refuses chosen rows or extra flags
+  the ACP host cannot carry.
+- A self relaunch leaves a person `relaunch.person_s` from the end of the last turn no
+  delivery opened, where it counted from that turn's start and could exit right after a
+  long answer. Any turn after the one the agent asked in now calls the relaunch off: the
+  run ends `changed`, word `later-turn`, and the session is told to bring its handoff up
+  to date and run the command again, once no turn is open and unless it already has.
+- A launch set to relaunch itself is told so at its mark even when the launch log is busy
+  (usage asks again; needs a usage with this change) or was moved on by a newer launcher
+  while the session's endpoint ran (the log is then read without a write).
+- A prompt you typed, steered into a running child (`refire = "feed"`), now asks turns to
+  start the child's time limit again: the feeder passes turns' `restart_limit` with it.
+  turns does so for a Claude Code or Pi child in a session of its own that reports to its
+  parent; its README lists the cases where it doesn't, such as a Codex child. Either way
+  the prompt ends with a line telling the child it is a new question to search for and cover
+  in its final report, sending a new report if one is already held. Replies, asks, the
+  rest of a brief and the deliveries `own-and-deliveries` admits do neither, and a prompt
+  that starts a new child has no such line. With a turns older than interface
+  8 prompts are steered as before, and the feeder's log says so once a run.
+
+## 0.1.5 (2026-12-18)
+
+- Known problem: with turns' `codex` extra installed, a Codex launch on Windows fails in a
+  terminal or with a comms name, because turns' Codex host can't start there yet. A
+  headless launch with a comms name can still say it started and exit 0; the error is in
+  its run log.
+- `--target acp` starts a session under turns' ACP host, detached and with no window, for
+  a harness turns has an ACP profile for. The brief goes in as the first turn, and resume,
+  exit, steer and the wrap-up reach the session. A model, passed-on flags, a fork and a
+  comms name are refused on this target for now. GitHub's Copilot CLI is a new harness,
+  `copilot`, which launches on this target only. See "The ACP target" in the README.
 - A queued slot run held at a screen nobody answers is now ended by its waiter after
   `queue.held_screen_end_s` (1800 seconds by default; 0 only tells, otherwise read as
   60 to 86400) and its job fails `held-screen`, naming the screen, never later than
@@ -17,6 +57,14 @@
   already finished the job's brief, it writes `state: done` and returns. A
   `hand-off-loop` notice names the three hand-off files. A finished check whose run
   wrote `state: left` three times failed its job `hand-off-loop` before.
+- OpenCode launches take `keep_warm` and `recycle_on_expiry` where cache times
+  OpenCode sessions (cache's `TIMED_HARNESSES`; an older cache leaves both rows
+  unoffered, naming the act). OpenCode's `cache` trait is on: the launcher reads its
+  cache, transcripts and request history with the database and agent model turns'
+  live host reports, and grants the host `clear` or `compact` as
+  `recycle_on_expiry` names. Both rows are refused outside turns' host and on a launch
+  with a window, where OpenCode can't show a half-typed prompt. A clear skips an
+  OpenCode read whose code is `changed`.
 - An `until-report` child whose first turn ends while turns still has its report on the
   way (the `turn` event's `report_held`) is no longer ended at once: its detached
   `end-child` (now with `--report-deadline`) asks the parent's endpoint for the child's
@@ -341,8 +389,9 @@
   the end came from.
 - A queued Antigravity slot run is exited by its waiter once its own transcript shows
   its last turn has ended and no background command it started is still to come back,
-  read twice 30 seconds apart with the same last record. A run whose record can't be
-  read that way, or whose row has no start time, runs to its wall clock as before.
+  read twice 30 seconds apart with the same last record and tracking links. A run whose
+  record can't be read that way, or whose row has no start time, runs to its wall clock
+  as before.
 - Antigravity slot launches in linked worktrees add session-only read rules for the
   worktree's `.git` file and common git directory when git's files tie all paths together
   in both directions. Saved and per-launch permission rules are preserved, no write rule

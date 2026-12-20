@@ -393,6 +393,62 @@ def test_another_dev_group_edge_still_picks(dev_repo):
     assert picked(dev_repo) == ["ui", "connector"]
 
 
+# Dependency groups at the end and in the middle of a chain: cache's group takes launcher,
+# the core's takes cache, and comms names cache in an extra and in a group.
+EDGE_LAYOUT = {
+    "moxi": ("moxi", [], {}, {"dev": ["moxi-cache"]}),
+    "launcher": ("moxi-launcher", ["moxi"], {}, {}),
+    "rounds": ("moxi-rounds", ["moxi", "moxi-launcher"], {}, {}),
+    "cloud": ("moxi-cloud", ["moxi"], {"rounds": ["moxi-rounds"]}, {}),
+    "cache": ("moxi-cache", ["moxi"], {}, {"dev": ["moxi-launcher"]}),
+    "comms": ("moxi-comms", ["moxi"], {"cache": ["moxi-cache"]}, {"dev": ["moxi-cache"]}),
+    "notes": ("moxi-notes", ["moxi", "moxi-comms"], {}, {}),
+    "slots": ("moxi-slots", ["moxi"], {}, {}),
+}
+
+
+@pytest.fixture
+def edges(tmp_path):
+    write_workspace(tmp_path, EDGE_LAYOUT)
+    packages = check.load_workspace(tmp_path)
+
+    def of(name: str) -> list[str]:
+        return [p.dir for p in check.pick(packages, [f"packages/{name}/x.py"],
+                                          with_dependents=True)]
+
+    return of
+
+
+def test_a_package_reached_by_its_dev_group_is_picked_and_its_dependents_are_not(edges):
+    # cache by its dev group; not comms, which takes cache, nor the core, whose dev group
+    # takes it and which every package depends on.
+    assert "cache" in edges("launcher")
+    assert not {"moxi", "comms", "notes", "slots"} & set(edges("launcher"))
+
+
+def test_dependencies_and_extras_carry_a_change_on(edges):
+    assert edges("launcher") == ["launcher", "rounds", "cloud", "cache"]
+
+
+def test_a_package_named_by_an_extra_and_a_dev_group_carries_a_change_on(edges):
+    assert edges("cache") == ["moxi", "cache", "comms", "notes"]
+
+
+def test_a_dev_group_naming_a_package_reached_through_others_is_picked(edges):
+    # A change to the core reaches launcher by a dependency, whatever else names it.
+    assert edges("moxi") == list(EDGE_LAYOUT)
+    assert edges("rounds") == ["rounds", "cloud"]
+
+
+def test_the_two_kinds_of_edge_are_read_apart(tmp_path):
+    write_workspace(tmp_path, EDGE_LAYOUT)
+    read = {p.dir: (p.requires, p.dev_requires) for p in check.load_workspace(tmp_path)}
+    assert read["moxi"] == (frozenset(), {"moxi-cache"})
+    assert read["cache"] == ({"moxi"}, {"moxi-launcher"})
+    assert read["cloud"] == ({"moxi", "moxi-rounds"}, frozenset())
+    assert read["comms"] == ({"moxi", "moxi-cache"}, frozenset())
+
+
 def test_with_every_dev_group_naming_the_check_its_change_picks_every_package(dev_repo):
     commit_file(dev_repo, "packages/moxi-dev/x.py")
     assert picked(dev_repo) == list(DEV_LAYOUT)
@@ -498,10 +554,10 @@ def test_requirement_names_are_normalized():
     assert check.requirement_name("  ") is None
 
 
-def declared_dependents(root: Path, dist: str) -> set[str]:
-    """The folders of `dist`'s package and of every package that declares an edge to one
-    of them, directly or through another: its dependencies, extras and dependency groups,
-    read from each member's pyproject.toml. An edge to the check counts for nothing."""
+def declared_edges(root: Path) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
+    """The edges each member's pyproject.toml declares to another member, read here apart
+    from the check, as folders: those of its dependencies and extras, and those only its
+    dependency groups name. An edge to the check counts for nothing."""
     members = tomllib.loads((root / "pyproject.toml").read_text())[
         "tool"]["uv"]["workspace"]["members"]
 
@@ -509,27 +565,39 @@ def declared_dependents(root: Path, dist: str) -> set[str]:
         return re.sub(r"[-_.]+", "-", re.split(r"[\s\[;<>=!~(@,]", requirement.strip(),
                                                maxsplit=1)[0]).lower()
 
-    dists, edges = {}, {}
-    for member in members:
-        data = tomllib.loads((root / member / "pyproject.toml").read_text())
+    read = {Path(member).name: tomllib.loads((root / member / "pyproject.toml").read_text())
+            for member in members}
+    dirs = {name(data["project"]["name"]): package_dir
+            for package_dir, data in read.items()}
+    run, dev = {}, {}
+    for package_dir, data in read.items():
         project = data["project"]
         strings = list(project.get("dependencies", []))
         for extra in project.get("optional-dependencies", {}).values():
             strings += extra
-        for group in data.get("dependency-groups", {}).values():
-            strings += [entry for entry in group if isinstance(entry, str)]
-        package_dir = Path(member).name
-        dists[package_dir] = name(project["name"])
-        edges[package_dir] = {name(s) for s in strings} - {"moxi-dev", dists[package_dir]}
-    reached = {package_dir for package_dir, own in dists.items() if own == dist}
-    grew = True
-    while grew:
-        grew = False
-        for package_dir, needs in edges.items():
-            if package_dir not in reached and needs & {dists[f] for f in reached}:
-                reached.add(package_dir)
-                grew = True
+        grouped = [entry for group in data.get("dependency-groups", {}).values()
+                   for entry in group if isinstance(entry, str)]
+        own = {"moxi-dev", name(project["name"])}
+        run[package_dir] = {dirs[n] for n in set(map(name, strings)) - own if n in dirs}
+        dev[package_dir] = {dirs[n] for n in set(map(name, grouped)) - own
+                            if n in dirs} - run[package_dir]
+    return run, dev
+
+
+def reached_by(edges: dict[str, set[str]], start: set[str]) -> set[str]:
+    """`start` and every folder with an edge to one of them, directly or through another."""
+    reached = set(start)
+    while more := {one for one, needs in edges.items() if needs & reached} - reached:
+        reached |= more
     return reached
+
+
+def declared_dependents(root: Path, package_dir: str) -> set[str]:
+    """The folder, every one that reaches it by dependencies and extras, and each whose
+    dependency groups name one of those."""
+    run, dev = declared_edges(root)
+    reached = reached_by(run, {package_dir})
+    return reached | {one for one, needs in dev.items() if needs & reached}
 
 
 def test_the_real_workspace_picks_by_the_same_rule():
@@ -545,7 +613,7 @@ def test_the_real_workspace_picks_by_the_same_rule():
     assert {"moxi", "sessions", "turns", "cache", "comms", "moxi-dev"} <= set(dirs)
     # A root path a package's tests read picks that package and its dependents, not every
     # package; the rest of .github none.
-    memory_dependents = declared_dependents(REPO, "moxi-memory")
+    memory_dependents = declared_dependents(REPO, "memory")
     assert "memory" in memory_dependents
     assert set(of("README.md")) == memory_dependents
     assert "publishing" in of(".github/workflows/release.yml")
@@ -556,20 +624,47 @@ def test_the_real_workspace_picks_by_the_same_rule():
     # A sessions change picks sessions and every package that declares an edge to a
     # picked one, read here from the pyproject files themselves, so a dev group that
     # gains a member moves the expected set with it.
-    sessions_dependents = declared_dependents(REPO, "moxi-sessions")
+    sessions_dependents = declared_dependents(REPO, "sessions")
     assert {"sessions", "cache", "usage", "memory"} <= sessions_dependents
     assert set(of("packages/sessions/src/moxi_sessions/__init__.py")) == (
         sessions_dependents)
     assert of("packages/moxi/src/moxi/__init__.py") == dirs
     assert of("packages/moxi-dev/src/moxi_dev/check.py") == dirs
     assert of("uv.lock") == dirs
-    # A turns change picks its declared dependents, which may reach every package through
-    # a dev-group edge from the core package. Every package lists moxi-dev in its dev
-    # group, so only the edges to it would have carried publishing to every package.
+    # Every package lists moxi-dev in its dev group, so only the edges to it would have
+    # carried publishing to every package.
     assert set(of("packages/turns/src/moxi_turns/__init__.py")) == declared_dependents(
-        REPO, "moxi-turns")
+        REPO, "turns")
     assert len(of("packages/publishing/src/moxi_publishing/__init__.py")) < len(dirs)
     assert "connector" in of("packages/ui/src/moxi_ui/__init__.py")
+
+
+def test_only_what_lies_past_a_dependency_group_is_left_out_of_the_real_pick():
+    """For a change in each package of this repository, the pick against the one that
+    follows every edge, dependency groups too, from package to package. Each package left
+    out has no dependency or extra that leads to the change, and is reached only past a
+    package whose dependency group names one the pick followed."""
+    packages = _real_workspace()
+    run, dev = declared_edges(REPO)
+    every_edge = {one: run[one] | dev[one] for one in run}
+    for package in packages:
+        if package.dist == check.CHECK_DIST:
+            continue    # a change there picks every package
+        changed = package.dir
+        chosen = {p.dir for p in check.pick(packages, [f"packages/{changed}/src/x.py"],
+                                            with_dependents=True)}
+        carried = reached_by(run, {changed})
+        assert carried <= chosen, changed
+        # The dependency-group edges the pick stops at, `package -> what its group names`.
+        stops = {f"{one} -> {needed}" for one in chosen - carried
+                 for needed in dev[one] & carried}
+        past = reached_by(every_edge, {changed}) - chosen
+        assert not past or stops, changed
+        # With those edges taken away nothing past them is reached, so each package left
+        # out was reached through one of them.
+        cut = {one: {needed for needed in needs if f"{one} -> {needed}" not in stops}
+               for one, needs in every_edge.items()}
+        assert reached_by(cut, {changed}) == carried, (changed, sorted(past), sorted(stops))
 
 
 EVERY = "every package"

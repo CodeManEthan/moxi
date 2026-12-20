@@ -10,12 +10,13 @@
 `report` hands the text to this session's own endpoint, found by this process as turns
 finds any session, which keeps it for the check at the session's Stop: it prints
 `report held: the check runs when you stop. Stop now.` (a Claude Code fork is told
-`End with one word.` in place of `Stop now.`), or, with `--finding`, posts one unchecked
-finding at once. A duty that groups findings by topic takes `--topics` first, naming two
-or three topics, then each finding with `--topic TOPIC`, and one `--topic TOPIC --done`
-line for each finished topic; a refused step exits 3 with its reason. It refuses
-`no-report-owed` (exit 3) when the session owes no report now. Nothing in a final report
-is sent anywhere until the Stop accepts it. `reports` lists the recorded
+`End with one word.` in place of `Stop now.`; the first report after the person's next
+prompt reached the session says to search for it first), or, with `--finding`, posts one
+unchecked finding at once. A duty that groups findings by topic takes `--topics` first,
+naming two or three topics, then each finding with `--topic TOPIC`, and one
+`--topic TOPIC --done` line for each finished topic; a refused step exits 3 with its
+reason. It refuses `no-report-owed` (exit 3) when the session owes no report now. Nothing
+in a final report is sent anywhere until the Stop accepts it. `reports` lists the recorded
 outcomes of SESSION's children (default: this session's, or every session's outside
 one), oldest first; `--json` prints them as a list of objects with `at`, `parent`,
 `child`, `session`, `invocation`, `outcome`, `tries`, `reason`, `by` and `check_ms`.

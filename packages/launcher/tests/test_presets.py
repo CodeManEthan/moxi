@@ -65,6 +65,19 @@ def errors(text: str, available=NONE, **kw):
     return [p for p in problems(text, available, **kw) if p.level == presets.ERROR]
 
 
+def test_a_defaults_value_is_judged_for_the_launchs_own_harness():
+    text = '[defaults]\nextra_flags = ["--append-system-prompt=be brief"]\n'
+    assert errors(text) == []
+    warned = [p for p in problems(text) if p.key == "extra_flags"]
+    assert warned and warned[0].level == presets.WARNING
+    got = resolve(text, typed={"harness": "claude"})
+    assert got.values["extra_flags"] == ["--append-system-prompt=be brief"]
+    posture = '[defaults]\nextra_flags = ["--dangerously-skip-permissions"]\n'
+    assert len(errors(posture)) == 1
+    assert [p.level for p in problems(posture) if p.key == "extra_flags"] == [
+        presets.ERROR]
+
+
 # -- a fake projects module ---------------------------------------------------------------
 
 
@@ -267,7 +280,7 @@ def test_claude_launch_config_rows_follow_the_normal_layers():
     text = ('[defaults]\nsettings = "/config/default.json"\n'
             '[seat.builder]\nsettings = "/config/builder.json"\n'
             'strict_mcp_config = true\n')
-    got = resolve(text, seat="builder")
+    got = resolve(text, seat="builder", off_posture=True)
     assert got.values["settings"] == "/config/builder.json"
     assert got.values["strict_mcp_config"] is True
     assert got.sources["settings"] == presets.PRESET
@@ -275,11 +288,14 @@ def test_claude_launch_config_rows_follow_the_normal_layers():
 
 
 def test_a_settings_row_with_a_posture_entry_is_refused_in_a_preset():
-    with pytest.raises(presets.BadPreset) as caught:
-        resolve('[seat.s]\nsettings = \'{"permissions":{"defaultMode":"plan"}}\'\n',
-                seat="s")
-    assert caught.value.found.key == "settings"
-    assert caught.value.found.code == "owned"
+    text = '[seat.s]\nsettings = \'{"permissions":{"defaultMode":"plan"}}\'\n'
+    for off_posture in (False, True):
+        with pytest.raises(catalog.PostureKey) as caught:
+            resolve(text, seat="s", off_posture=off_posture)
+        assert caught.value.row == "permission_mode"
+    [problem] = problems(text)
+    assert (problem.key, problem.code, problem.level) == ("settings", "owned",
+                                                          presets.ERROR)
 
 
 def test_typed_flags_win_over_the_preset_through_the_parser():
@@ -339,8 +355,9 @@ def test_a_muse_clashing_defaults_config_is_left_out_only_for_muse():
     assert muse.warnings == (
         "config is left out: the config key sandbox_workspace_write.network_access "
         "sets what the posture row disable_sandbox sets, where the posture check can't "
-        "see it; leave sandbox_workspace_write.network_access out, and set "
-        "disable_sandbox with --disable-sandbox instead, so the posture check sees it",
+        "see it; leave sandbox_workspace_write.network_access out; where disable_sandbox "
+        "is taken (muse or muse exec), set it with --disable-sandbox instead, so the "
+        "posture check sees it",
     )
 
     [warning] = problems(text)
@@ -662,6 +679,33 @@ def test_codex_posture_rows():
     assert got.values["sandbox"] == "workspace-write"
 
 
+def test_a_settings_file_and_a_codex_profile_need_off_posture():
+    with pytest.raises(presets.OffPosture):
+        resolve('[seat.s]\nsettings = "/tmp/s.json"\n', seat="s")
+    got = resolve('[seat.s]\nsettings = "/tmp/s.json"\n', seat="s", off_posture=True)
+    assert got.values["settings"] == "/tmp/s.json"
+    with pytest.raises(presets.OffPosture):
+        resolve('[seat.c]\nharness = "codex"\nprofile = "work"\n', seat="c")
+    got = resolve('[seat.c]\nharness = "codex"\nprofile = "work"\n', seat="c",
+                  off_posture=True)
+    assert got.values["profile"] == "work"
+
+
+def test_known_settings_content_keeps_a_launch_on_its_posture(tmp_path):
+    given = tmp_path / "settings.json"
+    given.write_text('{"apiKeyHelper": "helper"}', encoding="utf-8")
+    text = f'[seat.s]\nsettings = {toml_string(given)}\n'
+    assert resolve(text, seat="s").values["settings"] == str(given)
+    assert resolve(typed={"settings": str(given)}).values["settings"] == str(given)
+    assert problems(text) == []
+
+
+def test_an_unknown_defaults_setting_names_its_source_without_a_launch_flag():
+    [problem] = problems('[defaults]\nsettings = \'{"hooks": {}}\'\n')
+    assert "from [defaults]" in problem.problem
+    assert "--off-posture" not in problem.hint
+
+
 def test_check_warns_of_a_preset_that_needs_off_posture():
     found = problems('[seat.s]\npermission_mode = "plan"\n')
     assert found == []  # a posture row's value is checked at launch, not here
@@ -730,15 +774,12 @@ def test_a_go_launch_with_a_first_turn_resolves(first):
     assert resolve(typed={"posture": "go", **first}).posture == "go"
 
 
-def test_a_go_launch_with_no_identity_starts_on_the_words_typed_after_the_dashes():
-    # On a launch that binds no comms identity, any words typed after `--` carry the
-    # task, flags alone included: they go last on the harness's argv.
+def test_a_go_launch_never_starts_on_words_passed_on():
     for tail in (["Carry on."], ["--verbose", "Carry on."], ["--verbose"]):
-        got = resolve(typed={"posture": "go"}, extra=tail, tail=tail)
-        assert got.posture == "go"
-    # comms not installed: the identity is ignored, so the launch binds none.
-    assert resolve(typed={"posture": "go", "identity": "builder"},
-                   extra=["Carry on."], tail=["Carry on."]).posture == "go"
+        with pytest.raises(presets.PostureBrief) as caught:
+            resolve(typed={"posture": "go"}, extra=tail, tail=tail)
+        assert caught.value.hint == (
+            "give it --brief, --brief-file or --handoff, or pick another posture")
 
 
 def test_a_go_launch_does_not_start_on_flags_passed_on_but_not_typed_after_the_dashes():
@@ -746,12 +787,14 @@ def test_a_go_launch_does_not_start_on_flags_passed_on_but_not_typed_after_the_d
     # tail), a preset's `extra_flags` and `[defaults]`' carry no first turn.
     with pytest.raises(presets.PostureBrief) as caught:
         resolve(typed={"posture": "go"}, extra=["--add-dir", "Carry on."])
-    assert "or its task after --" in caught.value.hint
-    with pytest.raises(presets.PostureBrief):
+    assert "after --" not in caught.value.hint
+    with pytest.raises(presets.BadPreset) as preset_refused:
         resolve('[seat.s]\nposture = "go"\nextra_flags = ["--add-dir", "/x"]\n', seat="s")
-    with pytest.raises(presets.PostureBrief):
+    assert preset_refused.value.code == "passed-prompt"
+    with pytest.raises(presets.PostureBrief) as defaults_refused:
         resolve('[defaults]\nextra_flags = ["--append-system-prompt", "be terse"]\n',
                 typed={"posture": "go"})
+    assert defaults_refused.value.code == "posture-brief"
 
 
 def test_a_go_launch_that_binds_an_identity_does_not_start_on_words_passed_on():
@@ -1273,6 +1316,17 @@ def test_a_presets_extra_flags_pass_through():
     assert got.values["extra_flags"] == ["--verbose"]
 
 
+def test_a_preset_save_refuses_prompt_words_without_changing_the_file():
+    before = '[seat.s]\nharness = "claude"\n'
+    write(before)
+    with pytest.raises(presets.Unsaved) as caught:
+        presets.save("seat", "s", {"extra_flags": ["build it"]})
+    assert caught.value.code == "passed-prompt"
+    assert caught.value.row == "extra_flags"
+    assert "preset seat.s" in caught.value.problem
+    assert presets.path().read_text(encoding="utf-8") == before
+
+
 def test_a_typed_row_this_install_does_not_offer_is_refused():
     with pytest.raises(catalog.NeedsModule):
         resolve(typed={"slot": "3"})
@@ -1337,10 +1391,6 @@ def test_a_good_file_checks_clean(tmp_path):
      "owned"),
     ('[seat.m]\nharness = "muse"\nconfig = ["contributor_mode=false"]\n', "seat.m",
      "config", "owned"),
-    ('[defaults]\nextra_flags = ["--dangerously-skip-permissions"]\n', "defaults",
-     "extra_flags", "owned"),
-    ('[defaults]\nextra_flags = ["--approve-for-me"]\n', "defaults", "extra_flags",
-     "owned"),
     ('[seat."a b"]\nmodel = "opus"\n', "seat.a b", None, "bad-name"),
     ('[seat.s]\nhome = ""\n', "seat.s", "home", "bad-value"),
     ('[seat.s]\nhome = "./rel"\n', "seat.s", "home", "bad-value"),
@@ -2377,7 +2427,9 @@ def test_check_warns_of_an_unplaced_item_a_bare_launch_fails(monkeypatch):
                       f"recycle_at_limit relaunch does nothing on {who} launch with no "
                       f"preset: it is a {harness} launch, and only a Claude session can be "
                       "exited and relaunched", "launch the seat on Claude")
-                     for who, harness in (("a Codex", "codex"), ("an OpenCode", "opencode"),
+                     for who, harness in (("a Codex", "codex"),
+                                          ("a Copilot CLI", "copilot"),
+                                          ("an OpenCode", "opencode"),
                                           ("a Pi", "pi"))]
 
 

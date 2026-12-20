@@ -21,8 +21,9 @@ reads the endpoint's own copy of the session's environment and answers at once.
 `usage.codex_limits` and `mcp.reload` (a Codex host's) run on a thread of their own: the
 first waits on one app-server request, the second on the host's MCP settle, which its
 deadline bounds. `usage.codex_limits` with `cached` answers from the host's record at once.
-`shells` reads the Codex host's memory at once. `report`, `report.accepted`, `report.ended`
-and `launched` read and write the endpoint's record of its invocations and answer at once,
+`shells` reads the Codex host's memory at once. `report`, `report.accepted`, `report.ended`,
+`launched` and `invocation.renew_life` read and write the endpoint's record of its
+invocations and answer at once,
 and `invocation` reads one invocation's state. `facts`, `agents` and `watch` await the
 endpoint's bounded live read, which runs on its reader threads, so they answer within the
 harness's live bound. A `wait` with
@@ -96,6 +97,7 @@ class Rpc:
             "fork.continue": self._fork_continue,
             "invocation": self._invocation_state,
             "invocation.register": self._invocation_register,
+            "invocation.renew_life": self._invocation_renew_life,
             "interaction.answer": self._interaction_answer,
             "interactions": self._interactions,
             "launched": self._launched,
@@ -242,11 +244,13 @@ class Rpc:
         text = _text(params)
         ref = _ref(params)
         by, senders = _by(params), _senders(params)
+        restart_limit = _bool(params, "restart_limit")
         self._needs("steer")
         placed = self._place(params, text, "steer", ref)
         if placed is not None:
             return self._handed(placed)
-        d = self.ep.steer(text, ref=ref, by=by, senders=senders)
+        d = self.ep.steer(text, ref=ref, by=by, senders=senders,
+                          restart_limit=restart_limit)
         await self._hook("steer", d)
         return self._handed(d)
 
@@ -457,6 +461,10 @@ class Rpc:
         return self.ep.invocations.launched(invocation, _opt_str(params, "launch"),
                                             session_id=_opt_str(params, "session_id"))
 
+    async def _invocation_renew_life(self, conn, params: dict) -> dict:
+        return self.ep.invocations.renew_life(_invocation(params),
+                                              check_only=_bool(params, "check_only"))
+
     async def _report(self, conn, params: dict) -> dict:
         """A report, a finding (with its `topic`), the named `topics`, or a topic's
         done line (`topic` with `done`); the last two take no `text`."""
@@ -487,7 +495,7 @@ class Rpc:
             elif finding:
                 answer = reporter.finding(text, topic=topic)
             else:
-                answer = reporter.hold(text)
+                answer = self.ep.hold_report(text)
         except report.NoReportOwed:
             return {"held": False, "reason": report.NO_REPORT_OWED,
                     "invocation": reporter.duty.invocation}
@@ -546,13 +554,16 @@ class Rpc:
 
     def _handed(self, d) -> dict:
         """A `deliver` or `steer` answer: the delivery's id, the caller's ref echoed, and
-        the refusal the endpoint decided from its own record, when it did."""
+        the refusal the endpoint decided from its own record, when it did. A steer asked
+        with `restart_limit` adds `limit_restarted`."""
         early = d.early
         if isinstance(early, Refused) and early.reason == REFUSED_GONE:
             raise gone(self.ep.gone_reason)
         answer: dict[str, Any] = {"delivery": d.id, "ref": d.ref}
         if early is not None:
             answer["result"] = d.stamp(early).to_wire()
+        if d.limit_restarted is not None:
+            answer["limit_restarted"] = d.limit_restarted
         return answer
 
 

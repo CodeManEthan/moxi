@@ -1,11 +1,14 @@
-"""The Codex seat listener: a Codex session's identity block and seat instructions, in
-start context.
+"""The seat listener: a Codex session's identity block and seat instructions, and an ACP
+session's launch lines, in start context.
 
 A Claude session carries both in the system prompt file its launch appends. A Codex session
 under turns' host gets them from this `start` row instead, at every source (startup,
-resume, clear, compaction), as Claude's appended prompt holds across all of them. It
-answers only for a Codex launch this endpoint holds (`listeners.claim`), and None for
-Claude and for an endpoint that did not claim.
+resume, clear, compaction), as Claude's appended prompt holds across all of them. A launch
+on the `acp` target, of any harness, has its standing instructions (the identity block,
+the seat's instructions and the posture line) in the host's instructions file already, so
+this row gives it only what that file can't hold: the session id the agent named. It
+answers only for a launch this endpoint holds (`listeners.claim`), and None for a Claude
+launch on another target and for an endpoint that did not claim.
 
 The instructions are the launch's `instructions` value, or the text of its
 `instructions_file`, read at each start. turns cuts start context at the launcher's share
@@ -17,7 +20,8 @@ turns imports this module in the endpoint process at its first `start` ask, insi
 ask's share of the listeners' time, and asks it at every start of every session, Claude's
 included. So it imports only the claim's module at the top; the composer's text helpers,
 which load the composer and the presets with them, and the handoff folders are imported
-once a Codex launch is held.
+once a launch is held. A start of a harness other than Codex reads the launch log first, to
+see whether its launch runs on the `acp` target.
 """
 
 from __future__ import annotations
@@ -48,20 +52,26 @@ def instructions(values) -> str | None:
 
 
 def answer(event) -> str | None:
-    """The identity block and instructions of a held Codex launch, or None."""
-    if event.event != "start" or event.harness != "codex":
+    """The identity block and instructions of a held Codex launch, the launch lines of a
+    held ACP launch, or None."""
+    if event.event != "start":
         return None
     conn = listeners.open_store()
     if conn is None:
         return None
     try:
+        if event.harness != "codex" and not _on_acp(event, conn):
+            return None
         row = listeners.claim(event, conn)
     finally:
         conn.close()
     if row is None:
         return None
+    session_id = getattr(event, "session_id", None) or row.session_id
+    if row.target == "acp":
+        return _launch_lines(session_id=session_id, posture="") or None
     from . import handoffs
-    from .compose.common import identity_block, launch_lines, seat_text
+    from .compose.common import identity_block, seat_text
 
     values = row.values
     key = handoffs.key_of_row(row)
@@ -71,12 +81,27 @@ def answer(event) -> str | None:
             handoff_dir = handoffs.handoff_dir_of_row(row)
     block = identity_block(cwd=row.cwd, project_key=row.project_key, identity=row.identity,
                            scope=row.scope, handoff_dir=handoff_dir)
-    launch = launch_lines(session_id=getattr(event, "session_id", None) or row.session_id,
-                          posture=row.posture)
+    launch = _launch_lines(session_id=session_id, posture=row.posture)
     # The launch lines go ahead of the instructions here, unlike in Claude's prompt file:
     # turns cuts an answer past the launcher's share from its end, and the session id and
     # posture must outlive that cut.
     return seat_text(f"{block}\n\n{launch}" if launch else block, instructions(values))
+
+
+def _on_acp(event, conn) -> bool:
+    """Whether the launch the event's session is stamped with runs on the `acp` target."""
+    from . import store
+
+    request_id = listeners.event_env(event).get(listeners.REQUEST_ENV)
+    row = store.get(conn, request_id) if request_id else None
+    return row is not None and row.target == "acp"
+
+
+def _launch_lines(*, session_id: str | None, posture: str) -> str:
+    """The launch lines (`compose.common.launch_lines`), imported once a launch is held."""
+    from .compose.common import launch_lines as lines
+
+    return lines(session_id=session_id, posture=posture)
 
 
 __all__ = ["answer", "instructions"]
