@@ -95,6 +95,25 @@ calls and its subagents' through turns' plugin (below, "Under turns' OpenCode ho
 `moxi_turns.opencode.launch_config(options, instructions_path)` gives the config
 object the host lays into its server.
 
+Each long-lived turns process also records the Moxi code and harness plugin copy it
+holds. The socket's `session` answer includes `code`: `current`, `old` or `unknown`, the
+packages that changed, the update time, why an answer is unknown, and the times this
+launch was asked to move to the new code. The answer never waits for installed files to be
+compared, so the first read after an update can be `unknown` while they are, and a read a
+moment later settles it. `moxi doctor turns` warns only for old code, or for an endpoint
+from before this reading existed that started before the last update; an unknown reading
+stays healthy and says why it cannot be judged.
+
+When `MOXI_TURNS_OLD_CODE_LINE` is set for a launch, an old process owes that line to
+its main agent. It goes with the next prompt or main-agent tool result and never opens a
+turn, wakes an idle session, or goes to a subagent. While it is owed, the floor map the
+runner gates on names `OLD_CODE_FLOOR_ROW` at 0, so it goes at any size of context. A
+prompt answer keeps it on loan until the runner accepts it; a late, abandoned, cancelled
+or failed answer restores it. The process may give it once more after two hours, and
+never a third time. A session started inside another agent session drops the inherited
+line. One edge remains: a tool result that leaves just inside the runner's time limit
+but is dropped on its way counts as given; the second request covers it.
+
 ACP sessions run under `moxi-turns-acp-host`. The host starts one agent process per
 session, speaks newline-framed JSON-RPC over its standard input and output, and serves the
 same turns endpoint as the other adapters. This path runs on Linux, macOS and Windows and

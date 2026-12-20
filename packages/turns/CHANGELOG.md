@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Every long-lived turns process now reports whether it holds Moxi code or a placed
+  harness plugin from before an update. The socket `session` answer carries `code`, and
+  `moxi doctor turns` warns for old sessions with their changed packages and request
+  times while leaving an unknown reading healthy. Neither waits for installed files to be
+  compared, so a first read after an update can be unknown and a later one settles it.
+- A launch may carry `MOXI_TURNS_OLD_CODE_LINE`. Once its code is old, turns gives the
+  line to the main agent with its next prompt or tool result, without opening a turn or
+  waking an idle session. Lost prompt answers restore it; it can be given twice, two
+  hours apart, and a nested agent session drops an inherited line.
 - turns runs Muse Code over ACP (`muse acp`, tested on 1.5.1). Its hooks go in a hook file
   of turns' own for the launch, beside yours, and judge every tool call; a launch whose
   calls a guard covers is refused where they can't be placed, and a turn ends when none
