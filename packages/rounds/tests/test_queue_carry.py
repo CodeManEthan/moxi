@@ -1172,9 +1172,69 @@ def test_a_check_that_fails_while_an_update_waits_keeps_its_result(
     assert len(fake.started) == 1
 
 
+def tickets_at(monkeypatch, at: dict[str, list[str]], name: str) -> None:
+    """Note in `at` which quiet tickets stand when `_Pass.name` has done its writes."""
+    real = getattr(batching._Pass, name)
+
+    def call(self, *args, **kwargs):
+        done = real(self, *args, **kwargs)
+        kind = args[1] if name == "run_event" else name
+        at.setdefault(kind, []).extend(one.verb for one in quiet.live_tickets())
+        return done
+
+    monkeypatch.setattr(batching._Pass, name, call)
+
+
+def test_a_member_that_leaves_while_an_update_waits_ends_the_batch_before_the_update(
+        repo, ready, fake, lander_pass, monkeypatch):
+    gated(fake)
+    moved(repo, ready, lander_pass)
+    at: dict[str, list[str]] = {}
+
+    def between():
+        monkeypatch.setattr(batching._Pass, "read_member", gone)
+        tickets_at(monkeypatch, at, "run_event")
+        tickets_at(monkeypatch, at, "departed")
+
+    def gone(_self, _member):
+        raise batching._MemberGone("its tip moved")
+
+    update = Updating(fake, monkeypatch, between)
+
+    assert update.stopped == "updated" and fake.started[0].ended()
+    ((_carried, _waits, stopped),) = update.ran
+    assert [one["why"] for one in stopped] == ["a member left"]
+    assert queue().batches[0].ended
+    assert at[batching.CARRY_CHECK_ENDED] == at["departed"] == ["carry check"]
+    assert quiet.live_tickets() == []
+
+
+def test_a_round_lock_busy_at_the_second_read_never_ends_the_lander(
+        repo, ready, fake, lander_pass, monkeypatch):
+    gated(fake)
+    moved(repo, ready, lander_pass)
+    reads: list[str] = []
+
+    def read_member(_self, member):
+        reads.append(member.name)
+        raise batching._MemberGone("its tip moved") if len(reads) == 1 \
+            else batching._MemberWait(member)
+
+    update = Updating(fake, monkeypatch, lambda: monkeypatch.setattr(
+        batching._Pass, "read_member", read_member))
+
+    assert update.stopped == "updated" and update.ensured == [True]
+    assert any("waits for its round lock; the next lander reads it again" in line
+               for line in update.said)
+    assert [one["why"] for one in ended_checks()] == ["a member left"]
+    assert quiet.live_tickets() == []
+
+
 def test_a_target_that_moves_while_an_update_waits_ends_the_check_and_frees_the_update(
         repo, ready, fake, lander_pass, monkeypatch):
     gated(fake)
+    at: dict[str, list[str]] = {}
+    tickets_at(monkeypatch, at, "run_event")
     _base, _candidate, _branch, head = moved(repo, ready, lander_pass)
 
     update = Updating(fake, monkeypatch,
@@ -1184,6 +1244,7 @@ def test_a_target_that_moves_while_an_update_waits_ends_the_check_and_frees_the_
     ((carried, waits, stopped),) = update.ran
     assert carried == [] and waits == []
     assert [one["why"] for one in stopped] == [f"the target moved off {head[:12]}"]
+    assert at[batching.CARRY_CHECK_ENDED] == ["carry check"]
     assert quiet.live_tickets() == []
 
 

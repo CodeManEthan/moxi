@@ -605,6 +605,8 @@ def read_carry(repo: str, *, wait_s: float, settings=None, env=None,
     with quiet.passing(held.ticket.ticket):
         try:
             one.resolve_carry(land=False)
+        except _MemberWait as exc:
+            say(f"lander of {repo}: {exc}; the next lander reads it again")
         except RoundsError as exc:
             say(f"lander of {repo}: {exc}")
             if held.handle.ended():
@@ -3506,8 +3508,7 @@ class _Pass:
             self.short = True
             return
         if gone:
-            self.end_carry(held, "a member left")
-            self.departed(batch)
+            self.end_carry(held, "a member left", then=lambda: self.departed(batch))
             return
         self.short = True
 
@@ -3574,22 +3575,27 @@ class _Pass:
                         "has no end recorded; ended what was left of it")
                      + ", and the batch is carried again")
 
-    def end_carry(self, held: _Carrying, why: str) -> None:
+    def end_carry(self, held: _Carrying, why: str, *,
+                  then: Callable[[], object] | None = None) -> None:
         """End the carry's check `held` (`queue_ci.Background.end`), record its end
-        (`carry check ended`, with `why`) on its batch, and say so once."""
+        (`carry check ended`, with `why`) on its batch, say so once, and do `then`. The
+        check's quiet ticket goes last: a lander that an install update holds back has no
+        other, and the update may run once it is gone."""
         _CARRYING.pop(str(self.carry_place), None)
         try:
             left = [] if held.handle is None else held.handle.end()
+            batch = queue_file.read(self.repo, self.env).batch(held.batch)
+            if batch is not None:
+                self.run_event(batch, CARRY_CHECK_ENDED, onto=held.onto, commit=held.commit,
+                               tag=None if held.handle is None else held.handle.tag, why=why)
+            self.say(f"lander of {self.repo}: batch {held.batch}: ended the check at "
+                     f"{held.commit[:12]}: {why}"
+                     + ("" if not left else
+                        f"; pid {', '.join(map(str, left))} could not be ended"))
+            if then is not None:
+                then()
         finally:
             held.release()
-        batch = queue_file.read(self.repo, self.env).batch(held.batch)
-        if batch is not None:
-            self.run_event(batch, CARRY_CHECK_ENDED, onto=held.onto, commit=held.commit,
-                           tag=None if held.handle is None else held.handle.tag, why=why)
-        self.say(f"lander of {self.repo}: batch {held.batch}: ended the check at "
-                 f"{held.commit[:12]}: {why}"
-                 + ("" if not left else
-                    f"; pid {', '.join(map(str, left))} could not be ended"))
 
     def member_gone(self, batch: queue_file.Batch) -> bool | None:
         """Whether a member has gone; None when its round lock is busy."""
