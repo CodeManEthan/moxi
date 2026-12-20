@@ -59,7 +59,10 @@ and the kinds of build that give them, each a table of named tables; a table set
 file replaces the whole shipped default. `check` holds them to the rules every reader
 leans on (`_check_levels`, `_check_kinds`): the order reads alone, then batched, then
 never; exactly one level is plain, batched and not asking; exactly one runs never; a
-kind names configured levels and a rank from `RANK_MIN` to `RANK_MAX`.
+kind names configured levels and a rank from `RANK_MIN` to `RANK_MAX`. What each level
+declares is read through `levels`. Under `moxi config rounds check` alone
+(`_under_file_check`), `check_text` also names each open build whose recorded level is
+gone or now declares other values (`levels.changed_notes`); that is never a refusal.
 
 A project's table is `[projects.<key>]`, and its name finds the project the way the
 projects list finds one: ignoring case. So `project_table` gives the same table for
@@ -121,6 +124,27 @@ def check_text(text: str) -> None:
     for line in (*lane_notes(checked), *machine_notes(checked),
                  *bookkeeping.legacy_notes(checked), *render_notes(checked)):
         print(line, file=sys.stderr)
+    if _under_file_check():
+        from . import levels
+
+        for line in levels.changed_notes(checked):
+            print(line, file=sys.stderr)
+
+
+def _under_file_check() -> bool:
+    """Whether this call came through the core's check of the config file as it is
+    (`moxi.config._check_config`, which `moxi config <module> check` runs), not through
+    `moxi config set` or `unset`, which check a draft. The doctor runs the same check,
+    and `check_text` returns before this under it."""
+    import inspect
+
+    frame = inspect.currentframe()
+    while frame is not None:
+        if (frame.f_globals.get("__name__") == "moxi.config"
+                and frame.f_code.co_name == "_check_config"):
+            return True
+        frame = frame.f_back
+    return False
 
 
 def _under_doctor() -> bool:
