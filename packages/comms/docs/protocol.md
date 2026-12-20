@@ -406,12 +406,15 @@ message is available to the connector on its next call.
 that reads cold is held: the message is posted, exit 0, and the output is the `sent
 <id>` line, one `held:` line per held recipient saying when its cache went cold, any
 NOTEs, and a last line that says when each held recipient reads it. A recipient whose
+session a usage limit has stopped (cache's read is `unknown`, code `limit-blocked`) is held
+the same way: its `held:` line says since when, and the message goes once the session makes
+a real request. A recipient whose
 read is `no-cache` for want of a clock (the cache module absent or not loading, an
 adapter kind comms has no clock for, a model with no lifetime row, a harness cache has
 no clock for) is delivered as a live one is, and the send reports it `unchecked`: a line
 "delivered now, unchecked: comms can't read <name>'s cache (<why>), so this may wake a
 cold session." follows the `held:` lines. A flagged send holds every recipient, so it
-prints no such line. A recipient comms cannot read (no session id reported yet, a
+prints no such line. Any other recipient comms cannot read (no session id reported yet, a
 transcript missing or unreadable, a failed `session` read, a name that unbound while the
 verb checked it) refuses the whole send, exit 75, nothing posted, `--held` included: the
 refusal's first line, "Nothing was sent: ...", names each one and why, and the cure is to

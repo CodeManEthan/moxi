@@ -389,7 +389,9 @@ price. A send to an agent whose cache has expired,
 on any adapter, is posted and held: it exits 0, prints a `held:` line for that
 recipient, and the agent reads the message at its next session start, `/clear`,
 compaction or turn (when you type into it, say). Nothing wakes it for that message
-alone. A `--held` send to a cold agent prints its `held:` line too. A send to an agent
+alone. A `--held` send to a cold agent prints its `held:` line too. A send to a session a
+usage limit has stopped (cache reads it `limit-blocked`) is held the same way, until the
+session makes a real request. Any other send to an agent
 whose cache comms cannot read is refused with exit 75, and the output says "Nothing was
 sent." first and last; send it again in a moment. An agent comms has no cache clock for
 (the cache module missing, an agent kind or a harness with no clock, a model with no
