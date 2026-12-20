@@ -249,6 +249,60 @@ def schema_6(conn: sqlite3.Connection) -> None:
     conn.execute(CLAIMED_6)
 
 
+def schema_7(conn: sqlite3.Connection) -> None:
+    """Version 7: an Antigravity request's key takes its conversation.
+
+    Each stored Antigravity row is rekeyed from ``planner:<turn_id, else its seq>:<seq>``
+    and its file's ``session_id``, or from its lane and path when the file names no
+    conversation. The claim is settled, in this step's transaction, over the keys it
+    replaces and the keys it writes. No transcript is read. Every row stays: a held row,
+    a row from another root and a row in a lane no pass lists are rekeyed with the rest.
+    Every other harness's key stays.
+    """
+    found = conn.execute(
+        "SELECT r.file_id, r.key, r.seq, r.turn_id, f.lane, f.path, f.session_id "
+        "FROM requests r JOIN files f ON f.id = r.file_id WHERE f.harness = ?",
+        ("antigravity",)).fetchall()
+    moves: list[tuple[int, int, int]] = []
+    touched: set[int] = set()
+    for row in found:
+        step = row["turn_id"] if row["turn_id"] is not None else row["seq"]
+        request_id = f"planner:{step}:{row['seq']}"
+        session = row["session_id"] if row["session_id"] else None
+        new_key = request_key("antigravity", request_id, lane=row["lane"], path=row["path"],
+                              session=session)
+        if new_key == row["key"]:
+            continue
+        moves.append((row["file_id"], row["key"], new_key))
+        touched.add(row["key"])
+        touched.add(new_key)
+    if not moves:
+        return
+    conn.execute("CREATE TEMP TABLE agy_rekey ("
+                 "file_id INTEGER NOT NULL, old_key INTEGER NOT NULL, "
+                 "new_key INTEGER NOT NULL)")
+    conn.executemany("INSERT INTO agy_rekey (file_id, old_key, new_key) VALUES (?, ?, ?)",
+                     moves)
+    clashes = conn.execute(
+        "SELECT file_id, new_key FROM agy_rekey "
+        "GROUP BY file_id, new_key HAVING count(*) > 1").fetchall()
+    if clashes:
+        raise StoreError("two Antigravity requests in one file would share a key")
+    columns = [info[1] for info in conn.execute("PRAGMA table_info(requests)")]
+    named = ", ".join("k.new_key AS key" if name == "key" else f"r.{name}"
+                      for name in columns)
+    conn.execute(f"CREATE TEMP TABLE agy_held AS SELECT {named} "
+                 "FROM requests r JOIN agy_rekey k "
+                 "ON k.file_id = r.file_id AND k.old_key = r.key")
+    conn.execute("DELETE FROM requests WHERE (file_id, key) IN "
+                 "(SELECT file_id, old_key FROM agy_rekey)")
+    inserted = ", ".join(columns)
+    conn.execute(f"INSERT INTO requests ({inserted}) SELECT {inserted} FROM agy_held")
+    conn.execute("DROP TABLE agy_held")
+    conn.execute("DROP TABLE agy_rekey")
+    claim(conn, touched)
+
+
 @dataclass(frozen=True)
 class Step:
     """One schema step: SQL text, or a callable given the connection inside the step's
@@ -267,6 +321,7 @@ STEPS: tuple[Step, ...] = (
     Step(SCHEMA_4),
     Step(SCHEMA_5),
     Step(schema_6),
+    Step(schema_7),
 )
 #: The step whose number gives `requests.carried` and `files.carried_read`.
 CARRIED_STEP = 4
@@ -617,7 +672,9 @@ def unknown_columns(value: str | None) -> list[str]:
 def request_row(request: Request, *, lane: str, path: str) -> RequestRow:
     """The row one sessions `Request` read from `path` in `lane` becomes.
 
-    The key is `keys.request_key` (a file-local id is qualified by `lane` and `path`).
+    The key is `keys.request_key`. A file-local id is qualified by `lane` and `path`. An
+    Antigravity id (`planner:`) is qualified by the request's `session_id`, and by
+    `lane` and `path` when it has none.
     `seq` orders the source's requests as sessions' `at` does: a file's request takes its
     line number; an OpenCode request (no line) takes its `start_time` in milliseconds,
     else its `time`, else 0. A token count sessions reports unknown, or as null, is NULL
@@ -631,7 +688,8 @@ def request_row(request: Request, *, lane: str, path: str) -> RequestRow:
     unknown = [column for column, name in TOKEN_COLUMNS.items()
                if not _is_count(getattr(request, name))]
     return RequestRow(
-        key=request_key(request.harness, request.request_id, lane=lane, path=path),
+        key=request_key(request.harness, request.request_id, lane=lane, path=path,
+                        session=_session_id(request.session_id)),
         seq=_seq(request),
         ts=_number(request.time),
         model=_text(request.model),
@@ -684,6 +742,13 @@ def _count(value: Any) -> int | None:
 def _number(value: Any) -> float | None:
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         return float(value)
+    return None
+
+
+def _session_id(value: Any) -> str | None:
+    """A conversation id a request key can qualify with, or None when `value` is none."""
+    if isinstance(value, str) and value:
+        return value
     return None
 
 

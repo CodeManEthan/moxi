@@ -15,7 +15,7 @@ from moxi_dev.testing import toml_string
 
 import moxi.files
 from moxi_sessions import api as sessions
-from moxi_usage import cli, index, store
+from moxi_usage import cli, index, keys, store
 
 from conftest import stored, write_config
 
@@ -595,6 +595,182 @@ def test_an_old_antigravity_child_row_takes_the_new_kind_without_a_reread(readin
         assert by_session[name]["agent_id"] == name
         assert by_session[name]["parent_session"] == "parent"
     assert index_totals() == (5, 1500, 165)
+
+
+def test_two_antigravity_conversations_at_one_step_and_line_both_count(readings):
+    root = Path(sessions.root("antigravity"))
+    antigravity_conversation(root, "one", step=3, entries=((100, 11),))
+    antigravity_conversation(root, "two", step=3, entries=((200, 22),))
+
+    run(readings, lanes=["antigravity"])
+
+    assert index_totals() == (2, 300, 33)
+
+
+def test_one_antigravity_conversation_in_two_lanes_counts_once(readings, tmp_path):
+    root = Path(sessions.root("antigravity"))
+    antigravity_conversation(root, "same", step=3, entries=((100, 11),))
+    run(readings, lanes=["antigravity"])
+    other = tmp_path / "other-home"
+    antigravity_conversation(other, "same", step=3, entries=((100, 11),))
+    write_config('[[usage_account]]\nid = "antigravity"\nname = "Antigravity"\n'
+                 'harness = "antigravity"\n'
+                 f'home = {toml_string(other)}\n')
+
+    run(readings, lanes=["account:antigravity"])
+
+    assert index_totals() == (1, 100, 11)
+    assert {row["lane"] for row in files()} == {"antigravity", "account:antigravity"}
+
+
+def antigravity_without_step(root, name, *, fresh, output):
+    """One conversation whose planner response names no step, so its request id uses
+    the line and the stored row's `turn_id` is NULL."""
+    path = root / "brain" / name / ".system_generated" / "logs" / "transcript.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = [{"type": "USER_INPUT", "created_at": "2026-12-01T01:02:03Z", "content": "go"},
+             {"type": "PLANNER_RESPONSE", "created_at": "2026-12-01T01:02:04Z",
+              "model": "model-a", "input_tokens": fresh, "output_tokens": output,
+              "status": "DONE", "source": "MODEL"}]
+    path.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
+    return path
+
+
+def old_antigravity_key(turn_id, seq):
+    """The key a version 6 index stored: the request id alone, with no conversation."""
+    step = turn_id if turn_id is not None else seq
+    return keys.digest(f"antigravity:planner:{step}:{seq}")
+
+
+def rewind_antigravity_keys_to_version_6():
+    """Put the indexed Antigravity rows back on version 6's keys and version."""
+    import moxi.store as core_store
+
+    conn = store.connect()
+    try:
+        found = list(conn.execute(
+            "SELECT r.file_id, r.key, r.seq, r.turn_id FROM requests r "
+            "JOIN files f ON f.id = r.file_id WHERE f.harness = 'antigravity'"))
+        touched = set()
+        with core_store.transaction(conn):
+            for file_id, key, seq, turn_id in found:
+                old = old_antigravity_key(turn_id, seq)
+                touched.add(key)
+                touched.add(old)
+                if old != key:
+                    conn.execute("UPDATE requests SET key = ? WHERE file_id = ? AND key = ?",
+                                 (old, file_id, key))
+            store.claim(conn, touched)
+        conn.execute("UPDATE meta SET value = '6' WHERE key = 'index_version'")
+        conn.execute("PRAGMA user_version = 6")
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def request_snapshot(harness):
+    return rows(
+        "SELECT f.lane, f.path, r.key, r.seq, r.turn_id, r.input, r.output, r.won "
+        "FROM requests r JOIN files f ON f.id = r.file_id "
+        "WHERE f.harness = ? ORDER BY f.lane, f.path, r.seq, r.key", harness)
+
+
+def counted(harness):
+    [row] = rows("SELECT count(*) AS n, COALESCE(sum(r.input), 0) AS input, "
+                 "COALESCE(sum(r.output), 0) AS output FROM requests r "
+                 "JOIN files f ON f.id = r.file_id WHERE r.won = 1 AND f.harness = ?",
+                 harness)
+    return (row["n"], row["input"], row["output"])
+
+
+def test_the_rekey_step_counts_stored_antigravity_rows(readings, tmp_path, monkeypatch):
+    root = Path(sessions.root("antigravity"))
+    antigravity_conversation(root, "shared", step=3, entries=((100, 11),))
+    antigravity_conversation(root, "other", step=3, entries=((200, 22),))
+    antigravity_without_step(root, "plain", fresh=50, output=7)
+    run(readings, lanes=["antigravity"])
+    other = tmp_path / "other-home"
+    antigravity_conversation(other, "shared", step=3, entries=((100, 11),))
+    write_config('[[usage_account]]\nid = "antigravity"\nname = "Antigravity"\n'
+                 'harness = "antigravity"\n'
+                 f'home = {toml_string(other)}\n')
+    run(readings, lanes=["account:antigravity"])
+    rewind_antigravity_keys_to_version_6()
+    assert counted("antigravity")[0] == 2
+    conn = store.connect()
+    try:
+        conn.execute("UPDATE files SET held = ? WHERE lane = ?",
+                     ("kept", "account:antigravity"))
+        conn.commit()
+    finally:
+        conn.close()
+    write_config("")
+    calls = []
+    real = sessions.records_since
+
+    def spy(source, cursor, **kw):
+        calls.append((source, cursor))
+        return real(source, cursor, **kw)
+
+    monkeypatch.setattr(sessions, "records_since", spy)
+    result = run(readings, lanes=["antigravity"])
+
+    assert result.migrated == (6, store.INDEX_VERSION) and result.read == 0
+    assert calls == []
+    assert counted("antigravity") == (3, 350, 40)
+    shared = rows("SELECT r.key, r.won, f.lane, f.held FROM requests r "
+                  "JOIN files f ON f.id = r.file_id WHERE f.session_id = 'shared' "
+                  "ORDER BY f.lane")
+    assert [row["lane"] for row in shared] == ["account:antigravity", "antigravity"]
+    assert shared[0]["key"] == shared[1]["key"] and shared[0]["held"] == "kept"
+    assert sum(row["won"] for row in shared) == 1
+    [plain] = [row for row in files("antigravity") if row["session_id"] == "plain"]
+    [plain_request] = rows(
+        "SELECT r.key, r.seq, r.turn_id FROM requests r JOIN files f ON f.id = r.file_id "
+        "WHERE f.path = ?", plain["path"])
+    assert plain_request["turn_id"] is None
+    assert plain_request["key"] == keys.request_key(
+        "antigravity", f"planner:{plain_request['seq']}:{plain_request['seq']}",
+        lane="antigravity", path=plain["path"], session="plain")
+    total = index_totals()
+    calls.clear()
+    again = run(readings, lanes=["antigravity"])
+    assert again.read == 0 and again.migrated is None and calls == []
+    assert index_totals() == total
+
+
+def test_the_rekey_step_gives_the_keys_a_read_gives(readings):
+    root = Path(sessions.root("antigravity"))
+    antigravity_conversation(root, "one", step=4, entries=((10, 1), (20, 2)))
+    antigravity_conversation(root, "two", step=4, entries=((30, 3),))
+    run(readings, lanes=["antigravity"])
+    rewind_antigravity_keys_to_version_6()
+
+    result = run(readings, lanes=["antigravity"])
+
+    assert result.migrated == (6, store.INDEX_VERSION) and result.read == 0
+    before = request_snapshot("antigravity")
+    rebuilt = run(readings, lanes=["antigravity"], rebuild=True)
+    assert rebuilt.read == 2
+    assert request_snapshot("antigravity") == before
+
+
+def test_the_rekey_step_leaves_other_harnesses_alone(readings, roots):
+    transcript(roots["claude"], SESSION_A).write()
+    rollout(roots["codex"], THREAD_A)
+    antigravity_conversation(Path(sessions.root("antigravity")), "one", step=1,
+                             entries=((9, 1),))
+    run(readings)
+    rewind_antigravity_keys_to_version_6()
+    before = {name: request_snapshot(name) for name in ("claude", "codex")}
+    agy_before = request_snapshot("antigravity")
+
+    result = run(readings, lanes=["antigravity"])
+
+    assert result.migrated == (6, store.INDEX_VERSION)
+    assert request_snapshot("claude") == before["claude"]
+    assert request_snapshot("codex") == before["codex"]
+    assert request_snapshot("antigravity") != agy_before
 
 
 # --- the codex lane ---------------------------------------------------------------------
