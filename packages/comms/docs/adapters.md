@@ -325,9 +325,13 @@ runs as a systemd service starts the new adapter in a scope of its own
 (`moxi-comms-adapter-<session id>.scope`, through `systemd-run --user --scope`), so a
 restart of the daemon's service doesn't kill it. When `systemd-run` fails, the daemon logs
 why and starts the adapter in its own cgroup instead: a restart of the daemon then ends
-that adapter, and the restarted daemon replaces it. The daemon replaces one session's
-adapter at most 3 times in 10 minutes; past that it logs once and leaves the session to
-its next start or prompt, which starts a new adapter itself.
+that adapter, and the restarted daemon replaces it. On Linux and macOS, the daemon
+replaces one session's adapter at most 3 times in 10 minutes; past that it logs once and
+leaves the session to its next start or prompt, which starts a new adapter itself. On
+Windows the session's wrapper replaces a lost adapter at once, at most 3 times in 10
+minutes by itself. A refused bind starts no new adapter on any system. On Windows, after
+a refusal or past the wrapper's cap, the next start or prompt asks the wrapper for one
+more outside the cap.
 
 The session is told at its next start or prompt, in one line before the start's layer one
 and roster or the prompt's roster changes, which it gets as it would with its adapter
