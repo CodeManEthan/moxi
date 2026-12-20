@@ -36,7 +36,8 @@
   readings store with a 10-second deadline, readers claimed in the store so
   two callers never run one twice in its period, due readers run side by side,
   and fixed outcome words when a read cannot be had. `moxi usage limits` makes
-  its name column as wide as the longest name it prints.
+  its name column as wide as the longest name it prints. No harness reader is
+  added yet, so no new command runs.
 
 - A limit rule may set `plan` to the harness whose plan readings it reads. Without it,
   the rule reads the entry harness as before. A cross-plan OpenCode rule can therefore
