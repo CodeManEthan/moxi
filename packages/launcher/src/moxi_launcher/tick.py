@@ -181,6 +181,14 @@ completes resets the entry's delay. An adapter that cannot identify a turn error
 rate-limited reports an ordinary failure, which is never retried and never releases jobs
 waiting with `--after`.
 
+A Claude run whose session has no model request and only synthetic API-error replies
+ends `synthetic-error`, never `done`. It writes a hand-off naming the reply and its reset,
+keeps jobs waiting with `--after` bound to it, and runs once more after usage's stated
+reset or the lane's same 60-to-900-second backoff. A second such run in a row fails the
+job and keeps the lane's backoff. A real model request anywhere in the session, a
+rate-limited adapter result, or a transcript read that cannot prove the result keeps its
+ordinary outcome.
+
 A command job never continues: status 0 is `done`; non-zero, a signal, `spawn-failed`, a
 wall clock or a lost waiter is `failed`, told with its first argv words and run log. Its
 bound is its `--wall-clock-s`, else `queue.command_wall_clock_s`.
@@ -1785,7 +1793,8 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
         # runs already hold this run, so it is not the last of them.
         prior = (job.runs[int(run["n"]) - 2]
                  if len(job.runs) >= int(run["n"]) - 1 else {})
-        if (prior.get("end") or {}).get("outcome") != "rate-limited":
+        if (prior.get("end") or {}).get("outcome") not in (
+                "rate-limited", "synthetic-error"):
             last_handoff = handoff_path(job, {"n": run["n"] - 1})
             if last_handoff.is_file():
                 typed["handoff"] = str(last_handoff)
@@ -2565,6 +2574,9 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
     retry_attempt = 0
     backoff_delay = 0
     backoff_until: datetime | None = None
+    synthetic_event: dict[str, Any] | None = None
+    synthetic_backoff: dict[str, Any] | None = None
+    synthetic_handoff_unwritten: str | None = None
     if moved:
         state, reason, outcome = "failed", "off-branch", "off-branch"
         tell, behind = f"failed (off-branch: {moved}).", True
@@ -2695,6 +2707,83 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
                 f"exit {status}" if status is not None else "exit unknown")
         state, reason, outcome = "failed", word, word
         tell, behind = f"failed ({word}).", True
+    session_id = ((row.session_id if row is not None else None)
+                  or run.get("session_id"))
+    synthetic = None
+    qualifies = (outcome == "done" or outcome in ("brief-failed", "turn-failed")
+                 and turn_result is not None and not turn_result.rate_limited)
+    if not job.is_command and row is not None and session_id and qualifies \
+            and not moved and handoff.state is None and not fired \
+            and not commits.get("commits"):
+        from . import api as launcher_api
+        from . import brief as brief_adapter
+
+        synthetic = brief_adapter.synthetic_only(
+            str(harness or row.harness), str(session_id), row,
+            env=launcher_api.launch_env(row))
+    if synthetic is not None:
+        synthetic_harness = str(harness or row.harness)
+        entry = str(run.get("entry") or job.entry or "")
+        account = run.get("usage_account")
+        reset_at = None
+        if account is not None:
+            reached = room.limit_reached(
+                synthetic_harness, usage_account=str(account), api=room_api)
+            if reached is not None:
+                reset_at = _future_room_at(reached.room_at, moment)
+        streak = lane_retry_streak(conn, entry)
+        if reset_at is not None:
+            synthetic_from = "usage"
+            synthetic_until = reset_at
+            reset_words = f"usage states room at {store.stamp(synthetic_until)}"
+        else:
+            synthetic_from = "backoff"
+            delay = min(BRIEF_BACKOFF_S * (2 ** streak), BRIEF_BACKOFF_MAX_S)
+            synthetic_until = moment + timedelta(seconds=delay)
+            reset_words = ("no reset stated; the lane waits until "
+                           f"{store.stamp(synthetic_until)}")
+        again = bool(runs[:-1] and
+                     (runs[-2].get("end") or {}).get("outcome") == "synthetic-error")
+        state = "failed" if again else "waiting"
+        reason = outcome = "synthetic-error"
+        behind = again
+        repeat_words = ("a second run in a row, so it is not run again by itself"
+                        if again else "requeued once")
+        own_handoff = handoff_path(job, run, env)
+        if not own_handoff.is_file():
+            line = (f'state: blocked: synthetic-error: {synthetic_harness}\'s only reply was '
+                    f'"{synthetic.words}", with no model turn; {reset_words}; '
+                    f'{repeat_words}\n')
+            try:
+                files.private_dir(own_handoff.parent)
+                files.atomic_write(own_handoff, line)
+            except OSError as exc:
+                synthetic_handoff_unwritten = _words(exc)
+        if again:
+            tell = (f'failed (synthetic-error: its run {run.get("n") or len(runs)} got '
+                    f'no model turn again; {synthetic_harness}\'s only reply was '
+                    f'"{synthetic.words}"; it is not run again by itself; queue it '
+                    f'again with --again {job.job_id}).')
+        else:
+            source_words = ("usage states the reset" if synthetic_from == "usage"
+                            else "no reset stated")
+            tell = (f'run {run.get("n") or len(runs)} got no model turn: '
+                    f'{synthetic_harness}\'s only reply was a synthetic error '
+                    f'("{synthetic.words}"). It is not counted as done and runs again '
+                    f'once its lane has room, not before {store.stamp(synthetic_until)} '
+                    f'({source_words}). Hand-off: {own_handoff}.')
+        synthetic_event = {
+            "request_id": request_id, "entry": entry, "harness": synthetic_harness,
+            "session_id": session_id, "words": synthetic.words,
+            "replies": synthetic.replies, "until": store.stamp(synthetic_until),
+            "from": synthetic_from, "again": again,
+        }
+        synthetic_backoff = {
+            "entry": entry, "request_id": request_id, "attempt": streak + 1,
+            "error": synthetic.words,
+            "delay_s": max(0, int((synthetic_until - moment).total_seconds())),
+            "until": store.stamp(synthetic_until),
+        }
     run.update(commits)
     if run and not job.is_command and run.get("dirty_at_start") == 0 and run.get("cwd"):
         # Only a job whose folder was clean at its first run is read: what is uncommitted
@@ -2718,8 +2807,12 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
                       "at": end.get("at") or store.now(),
                       **({"reason": cut["reason"]} if cut else {}),
                       **({"by": cut["by"]} if cut and "by" in cut else {})}
-        if turn_result is not None and turn_result.error:
+        if synthetic is not None:
+            run["end"]["error"] = synthetic.words
+        elif turn_result is not None and turn_result.error:
             run["end"]["error"] = turn_result.error
+        if synthetic_handoff_unwritten is not None:
+            run["end"]["handoff_unwritten"] = synthetic_handoff_unwritten
         if end.get("cause") == waiter.WALL_CLOCK and not cut:
             run["end"].update(reason=waiter.WALL_CLOCK, by=end.get("by") or "waiter")
         if quota_event is not None:
@@ -2743,7 +2836,11 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
                 run["usage_error"] = str(exc)
     events = [queue_store.NewEvent("ended", {"state": state, "cause": outcome,
                                              "request_id": request_id})]
-    if turn_result is not None and turn_result.brief_completed:
+    if synthetic_event is not None:
+        events.append(queue_store.NewEvent("synthetic-error", synthetic_event))
+    if synthetic_backoff is not None:
+        events.append(queue_store.NewEvent("lane-backoff", synthetic_backoff))
+    if synthetic is None and turn_result is not None and turn_result.brief_completed:
         events.append(queue_store.NewEvent("brief-completed", {
             "entry": run.get("entry") or job.entry, "request_id": request_id}))
     if backoff_until is not None:
@@ -2890,6 +2987,23 @@ def _session_ids(conn, row: store.LaunchRow | None) -> list[str | None]:
 #: The events a lane's retry hold and streak read: only these are fetched, so the read
 #: doesn't grow with the store's other events.
 LANE_KINDS = ("brief-completed", "lane-backoff", "retry")
+
+
+def _future_room_at(value: Any, moment: datetime) -> datetime | None:
+    """A usage reset strictly after `moment`, normalized to UTC, or None."""
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, datetime):
+        found = value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+    elif isinstance(value, (int, float)):
+        found = datetime.fromtimestamp(float(value), timezone.utc)
+    else:
+        try:
+            found = store.parse_time(str(value))
+        except (TypeError, ValueError):
+            return None
+    found = found.astimezone(timezone.utc)
+    return found if found > moment.astimezone(timezone.utc) else None
 
 
 def lane_retry_streak(conn, entry: str) -> int:

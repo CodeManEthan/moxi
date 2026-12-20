@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A queued run whose only reply is a synthetic API error, with no model turn (a credit
+  balance or a usage limit), ends `synthetic-error`, never done. It leaves a hand-off
+  line naming the error and its reset, and runs once more after its lane's backoff or the
+  stated reset; a second such run in a row fails the job.
 - An OpenCode launch whose `model` row names a model `keep_warm` or `recycle_on_expiry`
   can never act on says so in one warning line and goes on: a model cache has no lifetime
   for (the line names cache's `[[lifetime]]` rows), a free model, or, for `keep_warm` and

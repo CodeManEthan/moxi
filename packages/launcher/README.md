@@ -3004,6 +3004,15 @@ ends `failed`; its notice gives the turn's error in one line, and jobs waiting w
 queued-run adapter until the first turn error, which later answers do not replace. If an
 adapter cannot tell a rate limit from another turn error, the job fails without a retry.
 
+A queued Claude run whose session contains no model request and only synthetic API-error
+replies, such as a credit balance or usage-limit error, ends `synthetic-error`, never
+`done`. The queue writes a hand-off line naming the error and its reset, leaves jobs
+waiting with `--after` bound to it, and runs it once more after usage's stated reset or
+the lane's 60-to-900-second backoff. A second synthetic-only run in a row fails the job
+and tells its owner to queue it again with `--again`. A run with a real model request
+before or after the synthetic reply keeps its ordinary outcome, as does a transcript
+read that cannot prove the narrower result.
+
 A plain harness whose process exits 0, and a slot whose end is clean, succeeds regardless
 of free text in its run log. Only the harness's structured JSON output with `is_error`
 true or type `error`, or the queued-run adapter's recorded turn error, overrides that
