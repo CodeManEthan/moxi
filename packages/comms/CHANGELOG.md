@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `moxi comms acp` (also `moxi-comms-acp`) starts an ACP session with a comms name,
+  through turns' ACP host, for each harness turns has an ACP profile for. Mail goes in at
+  turn boundaries, and interrupt mail into a running turn where the session takes it.
+  `copilot`, `muse`, `antigravity` and `grok` are adapter kinds of their own; cache has no
+  clock for them, so their mail is never held for a cold cache.
+- When a session with a comms name opens a permission prompt or a question, comms sends
+  each of its directors one `[no reply]` notice: who is waiting, on what (never the tool's
+  input), and the Sessions page's address. It is answered there, not through comms.
 - With connector interface 9, the wake-up repair line reaches every Moxi tool answer,
   names the configured startup identity, and appears once. With an older connector,
   comms' four tools keep adding it themselves.

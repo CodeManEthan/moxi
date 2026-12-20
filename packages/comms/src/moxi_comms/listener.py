@@ -48,10 +48,16 @@ way to read the setting, so the bound is fixed, and `docs/configuration.md` asks
 
 from __future__ import annotations
 
-from .constants import NAME_ENV
-
+from collections import deque
+from collections.abc import Mapping
 import os
+import threading
 import time
+import tomllib
+from types import SimpleNamespace
+from urllib.parse import quote
+
+from .constants import CLAIM_SOCKET_ENV, GLOBAL_ENV, NAME_ENV, SCOPE_ENV
 
 TYPE_CHECKING = False
 if TYPE_CHECKING:
@@ -64,6 +70,20 @@ HARNESSES = ("claude",)
 QUERY_TIMEOUT = 1.5
 #: The session's roster memory, beside its claim socket.
 MEMORY = "roster.json"
+#: The browser UI shell's default loopback port when ui's config names none.
+DEFAULT_UI_PORT = 8460
+#: The harnesses the Sessions page opens a session of by address. Any other's notice
+#: names the page itself, whose list shows every request that waits.
+SESSION_VIEWS = ("antigravity", "claude", "codex", "grok", "muse", "opencode")
+#: The longest interaction title kept in a director notice, in characters.
+INTERACTION_TITLE_MAX_CHARS = 200
+#: How long one director notice send waits for comms, in seconds.
+INTERACTION_SEND_TIMEOUT_S = 5.0
+#: How many opened interaction ids this process remembers so each sends one notice.
+_SEEN_INTERACTIONS_CAP = 512
+
+_seen_lock = threading.Lock()
+_seen_interactions: deque[str] = deque(maxlen=_SEEN_INTERACTIONS_CAP)
 
 
 def memory_path(env) -> Path | None:
@@ -257,17 +277,143 @@ def mail_stopped_line(who: str, why: str, then: str = TRIES_AGAIN) -> str:
             f"{then}.")
 
 
+def _ui_port(env) -> int:
+    """The browser UI shell's configured loopback port, or `DEFAULT_UI_PORT`."""
+    from moxi import paths as moxi_paths
+
+    config_file = moxi_paths.Layout("ui").config_dir(env) / "config.toml"
+    try:
+        data = tomllib.loads(config_file.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return DEFAULT_UI_PORT
+    port = data.get("port")
+    if isinstance(port, int) and not isinstance(port, bool) and 1 <= port <= 65535:
+        return port
+    return DEFAULT_UI_PORT
+
+
+def sessions_page_url(harness: str | None, session_id: str | None, *, env=None) -> str:
+    """The Sessions page's address for one session, or the page's own where the session
+    has no id or the page has no view of its harness."""
+    port = _ui_port(env)
+    if harness in SESSION_VIEWS and isinstance(session_id, str) and session_id:
+        return (f"http://127.0.0.1:{port}/m/sessions/"
+                f"{quote(harness, safe='')}/{quote(session_id, safe='')}")
+    return f"http://127.0.0.1:{port}/m/sessions/"
+
+
+def _clean_title(value: object) -> str:
+    """One single-line interaction title, bounded and free of control characters."""
+    if not isinstance(value, str):
+        return ""
+    cleaned = " ".join("".join(" " if ord(ch) < 32 or ord(ch) == 127 else ch
+                               for ch in value).split())
+    if len(cleaned) <= INTERACTION_TITLE_MAX_CHARS:
+        return cleaned
+    return cleaned[:INTERACTION_TITLE_MAX_CHARS - 3].rstrip() + "..."
+
+
+def interaction_notice_text(who: str, record: Mapping[str, object], *,
+                            harness: str | None, session_id: str | None,
+                            env=None) -> str:
+    """One director notice for an opened interaction: who waits, on what, and the
+    Sessions page address. Never includes tool input or question schema values."""
+    kind = record.get("kind")
+    kind_words = "question" if kind == "question" else "permission prompt"
+    detail = record.get("detail")
+    raw_title = (record.get("title")
+                 or (detail.get("title") if isinstance(detail, Mapping) else None))
+    title = _clean_title(raw_title)
+    agent_id = record.get("agent_id")
+    subject = (f"{who} (subagent {agent_id})"
+               if isinstance(agent_id, str) and agent_id else who)
+    what = f"{kind_words}: {title}" if title else kind_words
+    sid = (session_id if isinstance(session_id, str) and session_id
+           else (record.get("session_id")
+                 if isinstance(record.get("session_id"), str) else None))
+    url = sessions_page_url(harness, sid, env=env)
+    return f"{subject} is waiting on a {what}. Answer on the Sessions page: {url}"
+
+
+def on_interaction(event) -> None:
+    """Send one notice to the session's directors when an interaction opens in a session
+    that holds a comms identity and at least one director. Observe only: returns None."""
+    if getattr(event, "event", None) != "interaction":
+        return None
+    record = getattr(event, "interaction", None)
+    if not isinstance(record, Mapping):
+        return None
+    if record.get("closed_at") is not None or record.get("how") is not None:
+        return None
+    env = dict(event.env) if getattr(event, "env", None) else dict(os.environ)
+    name = env.get(NAME_ENV)
+    if not name or not env.get(CLAIM_SOCKET_ENV):
+        return None
+    from . import directors as directors_mod
+    from .scoping import GLOBAL, qualify
+
+    targets = directors_mod.from_env(env)
+    if not targets:
+        return None
+    interaction_id = record.get("interaction")
+    if isinstance(interaction_id, str) and interaction_id:
+        with _seen_lock:
+            if interaction_id in _seen_interactions:
+                return None
+            _seen_interactions.append(interaction_id)
+    scope = GLOBAL if env.get(GLOBAL_ENV) else (env.get(SCOPE_ENV) or GLOBAL)
+    who = qualify(name, scope)
+    text = interaction_notice_text(
+        who, record, harness=getattr(event, "harness", None),
+        session_id=getattr(event, "session_id", None), env=env)
+    for target in targets:
+        _send_notice(env, who, target, text)
+    return None
+
+
+def _send_notice(env, who: str, target: str, text: str) -> None:
+    """Send one `[no reply]` notice to one director, so a director that can't be sent to
+    costs the others nothing. Never raises."""
+    import logging
+
+    from . import machine_line, sending
+
+    log = logging.getLogger("comms.listener")
+    args = SimpleNamespace(
+        text=text, posture=machine_line.POSTURE_NONE, cap=None, no_cap=False,
+        audience=None, new=True, held=False, standing=False, new_name=True,
+        interrupt=False, expires=None, ask=[], asks=[], see=[], on=None,
+        check=False, reply_to=None, message_id=None)
+    ctx = sending.Context(env=env, deadline=INTERACTION_SEND_TIMEOUT_S)
+    try:
+        result = sending.run(ctx, args, tags=[target])
+        if result.outcome != sending.OUTCOME_SENT:
+            log.warning("the interaction notice for %s was not sent to %s (%s)", who,
+                        target, result.outcome)
+    except Exception as exc:  # noqa: BLE001 -- an observe-only listener never raises
+        log.warning("the interaction notice for %s to %s failed: %s", who, target, exc)
+    finally:
+        ctx.close()
+
+
 __all__ = [
+    "DEFAULT_UI_PORT",
     "HARNESSES",
+    "INTERACTION_SEND_TIMEOUT_S",
+    "INTERACTION_TITLE_MAX_CHARS",
     "MEMORY",
     "QUERY_TIMEOUT",
+    "SESSION_VIEWS",
     "TRIES_AGAIN",
     "answer",
     "headless_ended_line",
+    "interaction_notice_text",
     "mail_stopped_line",
     "memory_path",
+    "on_interaction",
     "respawn_gone_adapter",
     "respawn_line",
     "session_dir_of",
+    "sessions_page_url",
     "take_note",
 ]

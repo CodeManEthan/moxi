@@ -1287,9 +1287,14 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
                          "MOXI_COMMS_BACKEND, then the config file, then local)")
     sub = ap.add_subparsers(dest="verb", required=True)
 
-    # `claude`, `codex`, `opencode` and `pi` are the wrappers (`adapters/session.py`,
-    # `adapters/codex_wrapper.py`, `adapters/opencode_wrapper.py`, `adapters/pi_wrapper.py`), each with a parser of its own;
+    # `acp`, `claude`, `codex`, `opencode` and `pi` are the wrappers (`adapters/acp_wrapper.py`,
+    # `adapters/session.py`, `adapters/codex_wrapper.py`, `adapters/opencode_wrapper.py`,
+    # `adapters/pi_wrapper.py`), each with a parser of its own;
     # `main` hands it every argument after the verb. Listed here so `--help` names them.
+    sub.add_parser("acp", add_help=False,
+                   help="start an ACP session with a comms identity, through turns' "
+                        "ACP host (`acp --help` for its options). The options of "
+                        "`moxi comms` itself, such as --backend, do not apply to it")
     sub.add_parser("claude", add_help=False,
                    help="start a Claude Code session with a comms identity "
                         "(`claude --help` for its options). The options of "
@@ -1606,6 +1611,9 @@ def main(argv=None, ctx: Context | None = None, *, prog: str = PROG) -> int:
     """`moxi comms <verb>`: the umbrella calls this in process as `main(argv,
     prog="moxi comms")`, so the usage and help lines name the command as typed."""
     argv = list(argv if argv is not None else sys.argv[1:])
+    if argv[:1] == ["acp"]:
+        from .adapters import acp_wrapper
+        return acp_wrapper.main(argv[1:], prog=f"{prog} acp")
     if argv[:1] == ["claude"]:
         from .adapters import session
         return session.main(argv[1:], prog=f"{prog} claude")
