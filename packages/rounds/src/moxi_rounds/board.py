@@ -818,13 +818,14 @@ def opened_at(state: states.State) -> str | None:
 
 def round_value(part_: Part, columns_: Sequence[Mapping], items: Items, *,
                 step: Mapping | None, counts: Mapping, stalls: Sequence[Mapping] = (),
+                on_hold: Sequence[Mapping] = (),
                 known: workers.Workers | None = None,
                 reader: needs.Reader | None = None) -> dict:
     """The round as the board shows it: what its show says of it, its lead, `step` and
-    `counts` as the rounds listing gives them, its group, phrase, lines and folds,
-    where its newest build was started (`started_in`), when it opened (`opened_at`)
-    and its frozen versions, each `{n, at}`, oldest first. `known` is as `staffed`
-    takes it, and `reader` as `stage_facts` does."""
+    `counts` as the rounds listing gives them, and its stages `on_hold`, its group,
+    phrase, lines and folds, where its newest build was started (`started_in`), when it
+    opened (`opened_at`) and its frozen versions, each `{n, at}`, oldest first. `known`
+    is as `staffed` takes it, and `reader` as `stage_facts` does."""
     state = part_.state
     found = cells(part_, items)
     made_lines, folds = lines(part_, columns_, items, found, known, reader)
@@ -835,6 +836,7 @@ def round_value(part_: Part, columns_: Sequence[Mapping], items: Items, *,
              "version": None if version is None else version.n,
              "step": None if step is None else dict(step), "counts": dict(counts),
              "stalls": [dict(one) for one in stalls],
+             "on_hold": [dict(one) for one in on_hold],
              "lead": part_.lead, "group": group(part_, found, items),
              "phrase": phrase(part_, found, items), "mine": items.count,
              "last_at": last_at(part_), "lines": made_lines, "folds": folds,

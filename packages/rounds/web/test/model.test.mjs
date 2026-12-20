@@ -4,7 +4,7 @@ import test from "node:test";
 import { duration, noRawTimes, timesFor } from "../../../ui/web/src/times.ts";
 
 import {
-  addressRoute, ageWord, arrange, cellTimes, KEY_COLUMNS, KEY_HERE, lineAge, markWord, stepCell, timesSection, failedWords, KEY_CODES, onWords, partCode, cardView, cellLabel, chips, closedWords, foldsOf, footWords, holdOf, isOpenNow,
+  addressRoute, ageWord, arrange, cellTimes, KEY_COLUMNS, KEY_HERE, lineAge, markWord, stepCell, timesSection, failedWords, KEY_CODES, onWords, partCode, cardView, cellLabel, chips, closedWords, foldsOf, footWords, holdLines, holdOf, isOpenNow,
   currentWorker, headingWorker, isShown, itemMarker, itemsOf, itemView, lineMotion, linesShown, liveMotion, markAttributes,
   markKey, moreLabel, noLongerOpen,
   parseAddress, parseMarkKey, lineBreak, passageText, phoneWaiting, phraseParts, pointerPath, popoverWidth,
@@ -897,4 +897,12 @@ test("the phone's sheet names each mark's state, so waiting, failed and owed ste
 test("the key says what the here mark's time and the age column mean", () => {
   assert.match(KEY_HERE, /On an owed step it shows how long the line has been on it/);
   assert.match(KEY_COLUMNS, /since its commission/);
+});
+
+test("stages on hold are said once for each mark, with whose it is and its pointer", () => {
+  const held = (stage, whose, record) => ({ stage, whose, record, by: "planner", at: null });
+  assert.deepEqual(holdLines([held("B1", "project", "comms:4"), held("B2", "stage", "comms:9"),
+                              held("B3", "project", "comms:4")]),
+    ["On hold: B1, B3 (project's mark, comms:4)", "On hold: B2 (stage's mark, comms:9)"]);
+  assert.deepEqual(holdLines(undefined), []);
 });

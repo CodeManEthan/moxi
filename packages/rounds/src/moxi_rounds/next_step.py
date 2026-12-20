@@ -57,6 +57,8 @@ What is read is one dict (`read`), printed as lines (`as_text`) or as JSON
   obligation the lead owes and each mark of an install question answered off, its
   step `switch N<n>`, its switch details and the mark command in `then`; the
   stall-notice clock reads it as any other group.
+- `on_hold`: in the group of a stage on hold (`on_hold.of`), whose mark holds it, the
+  mark's pointer, who made it and when. Nothing in the group waits for it.
 - `numbers`: in the `retro` group, the round's numbers as they stand now, counted from
   its log as its ending will count them, for the retrospective to read.
 - `close`: for an open round, `waits`, what its close waits for (`closing.waits`). It
@@ -100,7 +102,7 @@ from moxi import times
 
 from . import (answer_block, brake, builds, checking, checklist, ci, closing,
                commission_block, decisions, drift, finish_gates, flows, holds, leads, log,
-               model_tiers, notices, places, questions, queue_file, queue_view, render_step,
+               model_tiers, notices, on_hold, places, questions, queue_file, queue_view, render_step,
                rendering, report_block, showing, sizing, skips, stages, steps, switches,
                tracing, versions, waits as waiting_items)
 from . import numbers as counted
@@ -749,6 +751,11 @@ def _groups(found: showing.Shown, models, seen) -> list[dict]:
     every = steps.of(found.state, name=found.name, on_closed=found.on_closed,
                      register=found.register, seen=seen)
     found_groups = groups(found, every, models, seen)
+    for one in found_groups:
+        hold = (None if one["stage"] is None
+                else on_hold.of(found.state, found.register, one["stage"]))
+        if hold is not None:
+            one["on_hold"] = hold.data()
     if found.state.status == states.OPEN:
         found_groups += [switch_group(found.name, one, owed)
                          for one, owed in switch_steps(found.state)]
@@ -930,6 +937,8 @@ _CHECKLIST_KIND = {steps.DESIGN: checklist.DRAFTING, steps.VERIFIES: checklist.C
 
 def _group_lines(said: dict, group: dict) -> list[str]:
     lines = [_head(said, group)]
+    if group.get("on_hold") is not None:
+        lines.append(f"{on_hold.WORDS}: {on_hold.said(group['on_hold'])}")
     if group.get("stepped") is not None:
         lines.append(f"stepped up: from {group['stepped']['was']} at its opening, by the "
                      f"checklist marks {', '.join(group['stepped']['marked'])}")

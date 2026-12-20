@@ -98,11 +98,19 @@ def listed(summary, project) -> tuple[dict, ...]:
 # -- in words ----------------------------------------------------------------------------
 
 def said(hold: Mapping) -> str:
-    """Whose mark a hold is, and its pointer, as `next` and the list say it; `hold` is
-    what `Hold.data` gives."""
-    whose = "its own" if hold["whose"] == STAGE else "its project's"
-    return f"{whose} mark, record {hold['record']}"
+    """Whose mark a hold is, and its pointer, as `next` says it; `hold` is what
+    `Hold.data` gives."""
+    return f"{hold['whose']}'s mark, record {hold['record']}"
+
+
+def listed_said(held: Iterable[Mapping]) -> str:
+    """The stages `listed` gives, as a round's line of the list says them: the ones one
+    mark holds together, then whose mark it is."""
+    together: dict[str, list[str]] = {}
+    for one in held:
+        together.setdefault(said(one), []).append(one["stage"])
+    return "; ".join(f"{', '.join(ids)} ({mark})" for mark, ids in together.items())
 
 
 __all__ = ["STAGE", "PROJECT", "WORDS", "Hold", "of", "of_project", "items", "listed",
-           "said"]
+           "said", "listed_said"]
