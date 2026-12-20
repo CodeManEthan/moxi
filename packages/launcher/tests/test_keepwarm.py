@@ -7,6 +7,7 @@ the named holds across a launch chain."""
 from __future__ import annotations
 
 import os
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -14,7 +15,7 @@ from moxi import exit as codes
 from moxi import modules, paths, proc
 
 from moxi_launcher import (api, cachetimers, catalog, job, keepwarm, recycle, relaunch, store, target,
-                           waits)
+                           waits, watch)
 
 SID = "5f6e7d8c-9b0a-4c1d-8e2f-3a4b5c6d7e8f"
 NEW = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
@@ -468,6 +469,62 @@ def test_an_unknown_cache_is_told_once_until_a_read_closes_its_spell(conn):
     assert [event.kind for event in store.events(conn, "r1")] == [
         "keep-warm-unread", "keep-warm-read", "keep-warm-unread"]
     assert len(comms.tells) == len(comms.operators) == 2
+
+
+def test_an_ask_and_a_watch_pass_at_once_keep_one_spell_and_one_key(monkeypatch):
+    """Each caller is held once its first look has found no open spell, so both go on to
+    open one; the look under the write lock leaves one spell, told under one key."""
+    conn = store.connect()
+    try:
+        launched(conn, values={"director": ["director"]})
+    finally:
+        conn.close()
+    unknown = FakeCache(age=None, ttl=None, kind="unknown", code="read-failed",
+                        reason="the transcript is unreadable")
+    comms, errors, lines = FakeComms(), [], []
+    both, looks, real = threading.Barrier(2), threading.local(), store.last_event
+
+    def last_event(conn, request_id, kind):
+        found = real(conn, request_id, kind)
+        looks.count = getattr(looks, "count", 0) + 1
+        if looks.count == 2:  # the pair a look reads: the last unread, the last read
+            both.wait(timeout=30)
+        return found
+
+    def asking():
+        conn = store.connect()
+        try:
+            ask(conn, cache=unknown, comms=comms)
+        finally:
+            conn.close()
+
+    def watching():
+        watch.run(comms=comms, rounds_api=None, cache=unknown, say=lines.append)
+
+    def kept(call):
+        try:
+            call()
+        except BaseException as exc:  # noqa: BLE001 -- raised in the test's own thread
+            errors.append(exc)
+
+    monkeypatch.setattr(store, "last_event", last_event)
+    threads = [threading.Thread(target=kept, args=(call,)) for call in (asking, watching)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=60)
+    assert not any(thread.is_alive() for thread in threads)
+    assert errors == []
+    assert not any("can't be read" in line for line in lines)
+    conn = store.connect()
+    try:
+        [spell] = store.events(conn, "r1")
+    finally:
+        conn.close()
+    key = ("keep-warm-unread", "r1", SID, str(spell.id))
+    assert spell.kind == "keep-warm-unread"
+    assert {told.key for told in comms.tells} == {key}
+    assert {told.key for told in comms.operators} == {key + ("operator",)}
 
 
 def test_cache_unloadable_opens_a_spell_and_tells_the_operator_alone(conn):
