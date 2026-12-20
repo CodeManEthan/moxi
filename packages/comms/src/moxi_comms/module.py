@@ -92,9 +92,10 @@ CONFIG_CHECK = "moxi_comms.config:check_text"
 #: The non-expiring expiry notices comms sends to the configured queue owner.
 RESERVED_NAMES = ["comms-notices"]
 #: What comms keeps, for `moxi paths comms`, the doctor's checks and `moxi uninstall
-#: --purge`. comms.db is the one SQLite store; chat-address.json is the connector
-#: identity's chat address, written when a chat first gives `startup` its session id, and
-#: chat-address.json.lock the lock file its writes take; ring is the empty folder a ring
+#: --purge`. comms.db is the one SQLite store; chat-address.json is the default
+#: connector name's chat address, written when a chat first gives `startup` its session
+#: id, and chat-address.json.lock the lock file its writes take; chat-addresses holds
+#: every other listed name's address file and its lock; ring is the empty folder a ring
 #: runs `claude` in, which holds nothing private; the rest are folders a holder or an
 #: adapter makes on first use.
 STORES = {
@@ -114,6 +115,9 @@ STORES = {
     "chat-address-lock": {"root": "state", "path": "chat-address.json.lock",
                           "kind": "file", "private": True, "retention": "keep",
                           "rebuildable": True, "lazy": True},
+    "chat-addresses": {"root": "state", "path": "chat-addresses", "kind": "dir",
+                       "private": True, "retention": "keep", "rebuildable": False,
+                       "lazy": True},
     "ring": {"root": "state", "path": "ring", "kind": "dir", "private": False,
              "retention": "keep", "rebuildable": True, "lazy": True},
 }

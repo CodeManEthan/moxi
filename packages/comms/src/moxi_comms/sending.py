@@ -1334,7 +1334,8 @@ def _asleep(ctx, targets) -> dict:
     connector = config.load(env=ctx.env).connector
     if not connector.ring_chat or connector.identity not in bound:
         return {}
-    state = chat_address.wake_state(chat_address.read(ctx.env), connector.identity)
+    doc = chat_address.read(name=connector.identity, names=connector.names, env=ctx.env)
+    state = chat_address.wake_state(doc, connector.identity)
     return {connector.identity: CHAT_ASLEEP} if state in chat_address.CANT_WAKE else {}
 
 

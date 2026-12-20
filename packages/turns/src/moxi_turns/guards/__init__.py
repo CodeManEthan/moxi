@@ -72,7 +72,7 @@ a judge that asks where a call writes need not parse a Codex patch itself.
 judge (`read_shell`, `command_word_index`, `shell_scripts`), so a judge that asks what a
 command runs need not split shell text itself.
 
-It also holds turns' own `GUARDS`, the five it ships (removal, no-nested-agents and
+It also holds turns' own `GUARDS`, the six it ships (removal, kill, no-nested-agents and
 question mode, each off by default, and the tool-list and run-limit guards, each on only
 in a session whose launch stamped it), and `LISTENERS`, question mode's prompt reminder
 and the session id start line (`moxi_turns.startline`).
@@ -133,6 +133,36 @@ CODEX_ALIASES_VERSION = "0.153.0"
 FILE_SUFFIXES = (".toml", ".py")
 #: Where a guard came from: a module's entry, or a custom file of either form.
 SOURCES = ("module", "toml", "py")
+#: Command names the kill classifier can turn into an action. The kill guard's
+#: pre-filter builds its command-word expression from this same list.
+KILL_COMMAND_WORDS = (
+    "find",
+    "fuser",
+    "halt",
+    "invoke-cimmethod",
+    "kill",
+    "killall",
+    "launchctl",
+    "loginctl",
+    "logoff",
+    "osascript",
+    "pkill",
+    "poweroff",
+    "reboot",
+    "remove-ciminstance",
+    "restart-computer",
+    "screen",
+    "shutdown",
+    "spps",
+    "ssh",
+    "stop-computer",
+    "stop-process",
+    "systemctl",
+    "taskkill",
+    "tmux",
+    "wmic",
+    "xargs",
+)
 
 _NAME = re.compile(r"[a-z0-9-]+")
 _TARGET = re.compile(r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)*:[A-Za-z_]\w*")
@@ -976,6 +1006,24 @@ def judge_of(found: Found) -> Callable[[ToolCall], object]:
 #: run of `\`, `'` and `"` between its letters, since the judge also reads the command with
 #: those deleted. It passes every command the judge could refuse.
 REMOVAL_MATCH = r"""\b(r[\\'"]*m([\\'"]*d[\\'"]*i[\\'"]*r)?)(?![A-Za-z_])"""
+#: What the shell readers take out of a word before the judge names its command: quotes,
+#: the escapes of sh (a backslash), PowerShell (a backtick) and cmd (`^`), the `$` of `$'...'`
+#: and `$"..."`, and the newline a line continuation joins.
+_WORD_DROPS = r"""[\\'"`^$\r\n]*"""
+
+
+def _kill_match(words: Iterable[str]) -> str:
+    """The kill pre-filter for these command words: each word as the judge reads it, so
+    any run of what the readers take out of a word may stand between its letters."""
+    choices = "|".join(_WORD_DROPS.join(re.escape(c) for c in word) for word in words)
+    return (rf"(?:^|[^A-Za-z0-9_-])(?:{choices})(?:[.]exe)?"
+            rf"(?=$|[^A-Za-z0-9_-])")
+
+
+#: The kill guard's pre-filter: a classifier command word, read as the judge reads it,
+#: whatever quotes or escapes split it. It ignores shell shape: the judge parses the call
+#: and decides whether a matched word is a command.
+KILL_MATCH = _kill_match(KILL_COMMAND_WORDS)
 #: The no-nested-agents guard's refusal.
 NO_NESTED_AGENTS_DENY = (
     "Subagents may not start subagents. Finish what you can, then end your turn with a "
@@ -1009,6 +1057,14 @@ GUARDS = (
           doc="Refuse a shell command with a cd, an rm and a *, which Claude Code would stop "
               "for the user's approval even in bypass mode, and which with nobody watching "
               "can delete files in a folder nobody checked."),
+    Guard(name="kill",
+          calls={"claude": ("Bash", "Monitor", "PowerShell"), "codex": ("Bash",),
+                 "opencode": ("bash", "shell"), "pi": ("bash", "powershell")},
+          match={"command": KILL_MATCH}, match_flags="i",
+          judge="moxi_turns.guards.kill:judge", on_error="deny", deadline_ms=2000,
+          switch="kill_guard.enabled",
+          doc="Refuse a shell command that would end the session manager, the login, "
+              "another session, or a process this session did not start."),
     Guard(name="no-nested-agents",
           calls={"claude": ("Agent", "Task"),
                  "codex": ("spawn_agent", "collaborationspawn_agent"),
@@ -1050,4 +1106,5 @@ __all__ = ["GROUP", "ON_KEY", "MAX_WAIT_KEY", "HARNESSES", "WHO", "WANTS", "ON_E
            "Allow", "Deny", "Guard", "Found", "On", "Problem", "Loaded", "SwitchReader",
            "SessionsReader", "regex_problem", "compile_match", "is_file_entry", "load",
            "read_switch", "read_sessions", "TOUCH_KINDS", "TouchedFile", "touched_files",
-           "judge_of", "REMOVAL_MATCH", "NO_NESTED_AGENTS_DENY", "GUARDS", "LISTENERS"]
+           "judge_of", "REMOVAL_MATCH", "KILL_MATCH", "NO_NESTED_AGENTS_DENY", "GUARDS",
+           "LISTENERS"]
