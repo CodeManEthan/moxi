@@ -3,8 +3,10 @@ candidate, including reuse, fallbacks, flake records and source groups."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import subprocess
+import tempfile
 import xml.etree.ElementTree as ET
 from functools import partial
 from pathlib import Path
@@ -361,6 +363,83 @@ def test_a_run_end_falls_back_with_its_stable_reason(
         "fell back", why, end)
 
 
+@pytest.mark.parametrize("plan", [
+    {IN_SCOPED["test"]: retesting.PASSED},
+    {IN_SCOPED["test"]: retesting.FAILED},
+    "time",
+    "could not start",
+    "busy",
+], ids=["passed", "failed", "time", "could-not-start", "busy"])
+def test_each_report_place_is_fresh_for_a_run_and_gone_however_it_ends(
+        repo, ready, fake, lander_pass, configure, tmp_path, monkeypatch, plan):
+    configure_retest(configure, repo)
+    ready()
+    fake.word, fake.failed, fake.full_word = ci.RED, [IN_SCOPED], ci.ABSENT
+    temp = tmp_path / "system-temp"
+    temp.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(temp))
+    install_retest(fake, [plan] * 3)
+    planned, seen = fake.retest, []
+
+    def run(place, values, report, **kwargs):
+        seen.append((report.parent.parent, list(report.parent.iterdir())))
+        return planned(place, values, report, **kwargs)
+
+    fake.retest = run
+
+    drive_red(lander_pass)
+
+    assert seen and all(one == (temp, []) for one in seen)
+    assert list(temp.iterdir()) == []
+
+
+def test_no_temp_place_for_the_report_falls_back_and_says_why(
+        repo, ready, fake, lander_pass, configure, tmp_path, monkeypatch):
+    configure_retest(configure, repo)
+    ready()
+    fake.word, fake.failed, fake.full_word = ci.RED, [IN_SCOPED], ci.ABSENT
+    calls = install_retest(fake, [])
+    lander_pass(0.0)
+    lander_pass(0.0)
+    with monkeypatch.context() as gone:
+        gone.setattr(tempfile, "tempdir", str(tmp_path / "gone"))
+        lander_pass(batching.ABSENT_S)
+
+    retest = next(one for one in queue().batches[0].runs
+                  if one.get("kind") == batching.RETEST)
+    assert retest["state"] == "fell back" and calls == []
+    assert retest["why"].startswith("no temporary folder for the report: ")
+
+
+def test_an_excuse_s_record_names_every_test_its_results_and_both_commits(
+        repo, ready, fake, lander_pass, configure):
+    """What a wrong excuse is found by later."""
+    configure_retest(configure, repo)
+    repo.commit("tests/test_b.py", "def test_two(): pass")
+    main = repo.rev("main")
+    ready()
+    other = {"job": "scoped", "test": "tests/test_b.py::test_two"}
+    fake.word, fake.failed, fake.full_word = ci.RED, [IN_SCOPED, other], ci.ABSENT
+    install_retest(fake, [
+        {IN_SCOPED["test"]: retesting.FAILED, other["test"]: retesting.PASSED},
+        {IN_SCOPED["test"]: retesting.FAILED, other["test"]: retesting.FAILED},
+    ])
+
+    drive_red(lander_pass)
+
+    batch = queue().batches[0]
+    retest = next(one for one in batch.runs if one.get("kind") == batching.RETEST)
+    assert (retest["head"], retest["candidate"], retest["verdict"]) == (
+        main, batch.candidate, "excused")
+    assert [(one["test"], one["main"], one["class"]) for one in retest["tests"]] == [
+        (IN_SCOPED["test"], [retesting.FAILED, retesting.FAILED], retesting.FAILS_MAIN),
+        (other["test"], [retesting.PASSED, retesting.FAILED], retesting.FLAKY_MAIN)]
+    flaky = [one for one in queue().events if one.get("event") == queue_file.FLAKY]
+    assert [(one["test"], one["batch"], one["head"], one["candidate"])
+            for one in flaky] == [(other["test"], batch.id, retest["head"],
+                                   batch.candidate)]
+
+
 @pytest.mark.parametrize(("plan", "why"), [
     ({IN_SCOPED["test"]: retesting.SKIPPED}, "a test was skipped"),
     ({}, "no result for a test"),
@@ -487,6 +566,50 @@ def test_a_first_wait_that_runs_out_falls_back_in_that_pass_dated_from_its_start
     assert retest["why"] == "the check line stayed busy"
     assert any(one.get("kind") == batching.COMPARISON
                and one.get("state") == "requested" for one in batch.runs)
+
+
+@pytest.mark.parametrize("steps, wait_s, why", [
+    ([(250, 5), (250, 5), (250, 5)], [600, 350, 100], "the check line stayed busy"),
+    ([(0, 650), (0, 650)], [600, 550], "the retest held the pass for 20 minutes"),
+    ([(0, 1100), (200, 5)], [600, 100], "the retest held the pass for 20 minutes"),
+    ([(600, 650)], [600], "the retest held the pass for 20 minutes"),
+    ([(600, 5), (0, 5), (1, 5)], [600, 0, 0], "the check line stayed busy"),
+], ids=["waits-add-up", "no-run-after-20", "a-wait-ends-at-20", "both", "waits-used-up"])
+def test_a_retest_has_one_limit_for_all_its_waits_and_one_for_the_pass(
+        repo, ready, fake, configure, steps, wait_s, why):
+    """Each step is how long one run waits for its place, then how long it runs."""
+    configure_retest(configure, repo)
+    ready()
+    fake.word, fake.failed, fake.full_word = ci.RED, [IN_SCOPED], ci.ABSENT
+    clock = [0.0]
+    calls = install_retest(fake, [{IN_SCOPED["test"]: retesting.PASSED}] * len(steps))
+    planned, left = fake.retest, list(steps)
+
+    def run(place, values, report, *, wait_s):
+        waits, runs = left.pop(0)
+        if waits > wait_s:
+            clock[0] += wait_s
+            calls.append({"wait_s": wait_s})
+            raise check_line.NotFree("the check line is held", timed_out=True)
+        done = planned(place, values, report, wait_s=wait_s)
+        clock[0] += waits + runs
+        return dataclasses.replace(done, duration_s=float(runs))
+
+    fake.retest = run
+
+    def lander_pass(now: float) -> None:
+        clock[0] = now
+        batching.step("proj-a", candidate_ci=fake, comms=None, say=lambda _line: None,
+                      clock=lambda: clock[0])
+
+    drive_red(lander_pass)
+
+    assert [one["wait_s"] for one in calls] == wait_s and left == []
+    retest = next(one for one in queue().batches[0].runs
+                  if one.get("kind") == batching.RETEST)
+    assert (retest["state"], retest["why"]) == ("fell back", why)
+    assert any(one.get("kind") == batching.COMPARISON
+               and one.get("state") == "requested" for one in queue().batches[0].runs)
 
 
 def test_two_jobs_for_one_test_write_one_flaky_excuse(
