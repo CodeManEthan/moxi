@@ -22,7 +22,7 @@ const row = (request, more = {}) => ({
   request_id: request, created_at: at(26), updated_at: at(26), actor: "operator", harness: "claude", target: "slot",
   state: "first-sent", reason: null, posture: "operator", stale: false, preset_kind: "project", preset_name: "kestrel",
   slot: "3", cwd: "/work/kestrel", project_key: "kestrel", identity: "kestrel-lead", scope: null, session_id: `s-${request}`,
-  relaunch_of: null, resume_of: null, name: "kestrel-lead", model: "opus", effort: "high", ...more,
+  relaunch_of: null, resume_of: null, name: "kestrel-lead", model: "opus", effort: "high", run: "ended", ...more,
 });
 const feed = (value, extra = {}) => ({ loading: false, gone: false, failure: null, value, ...extra });
 const up = (rows) => feed({ state: "up", detail: null, launches: rows });
@@ -72,26 +72,41 @@ test("a launch made before today shows its date, with the year when that isn't t
   assert.equal(launchTime("not a time", TIMES, NOW), "");
 });
 
-test("a launch that has not started says its launch state; one that started says running or ended", () => {
-  assert.equal(stateWord(item({ state: "spawning" })), "spawning");
-  assert.equal(stateWord(item({ state: "spawning", stale: true })), "spawning (stale)");
-  assert.equal(stateWord(item({ state: "failed", reason: "occupied" })), "failed");
-  assert.equal(stateWord(item({ state: "first-sent" }, live("r1"))), "running");
-  assert.equal(stateWord(item({ state: "ready" }, live("r1"))), "running");
-  assert.equal(stateWord(item({ state: "first-sent" }, live("r2"))), "ended");
-  assert.equal(stateWord(item({ state: "first-sent" })), "ended");
+test("a launch that has not started says its launch state; one that started says its run", () => {
+  assert.equal(stateWord(item({ state: "spawning", run: "-" })), "spawning");
+  assert.equal(stateWord(item({ state: "spawning", stale: true, run: "gone" })), "spawning (stale)");
+  assert.equal(stateWord(item({ state: "failed", reason: "occupied", run: "-" })), "failed");
+  assert.equal(stateWord(item({ state: "first-sent", run: "running" }, live("r1"))), "running");
+  assert.equal(stateWord(item({ state: "ready", run: "running" })), "running");
+  assert.equal(stateWord(item({ state: "first-sent", run: "ended" }, live("r1"))), "ended");
+  assert.equal(stateWord(item({ state: "first-sent", run: "gone" })), "ended");
+  // A command launch reads its run like any other.
+  assert.equal(stateWord(item({ harness: "command", target: "headless", run: "running" })), "running");
   // A stale row that started says running or ended like any other: the mark is for a
   // launch that never started.
-  assert.equal(stateWord(item({ state: "sending", stale: true }, live("r1"))), "running");
-  assert.equal(stateWord(item({ state: "sending", stale: true })), "ended");
+  assert.equal(stateWord(item({ state: "sending", stale: true, run: "running" })), "running");
+  assert.equal(stateWord(item({ state: "sending", stale: true, run: "ended" })), "ended");
+});
+
+test("a started launch whose run is not known reads its launch state, never ended", () => {
+  // Before the live launches' states are read, or with them failed, the row's run decides.
+  const loading = feed(null, { loading: true });
+  const failed = feed(null, { failure: { status: 0, why: "no answer" } });
+  for (const states of [null, loading, failed, live()]) {
+    assert.equal(stateWord(item({ state: "ready", run: "running" }, states)), "running");
+  }
+  assert.equal(stateWord(item({ state: "ready", run: null })), "ready");
+  assert.equal(stateWord(item({ state: "started", run: undefined })), "started");
+  assert.equal(stateWord(item({ state: "first-sent", run: "-" }, live())), "first-sent");
 });
 
 test("a failed launch carries its reason and is marked; only a live one has a session for its state cell", () => {
   const failed = homeLaunch(item({ state: "failed", reason: "slots refused the slot" }), TIMES, NOW);
   assert.deepEqual([failed.failed, failed.reason, failed.session], [true, "slots refused the slot", null]);
-  const running = homeLaunch(item({}, live("r1")), TIMES, NOW);
+  const running = homeLaunch(item({ run: "running" }, live("r1")), TIMES, NOW);
   assert.deepEqual([running.failed, running.session], [false, "s-r1"]);
-  assert.equal(homeLaunch(item(), TIMES, NOW).session, null);
+  assert.equal(homeLaunch(item({ run: "running" }), TIMES, NOW).session, null);
+  assert.equal(homeLaunch(item({ run: "ended" }, live("r1")), TIMES, NOW).session, null);
 });
 
 // --- the row's line -------------------------------------------------------------------------
@@ -180,15 +195,15 @@ test("Resume shows only on an ended launch whose joined entry says resumable", (
     past("stale-live", { resumable: true }),
     past("failed", { state: "failed", resumable: true }),
   ]);
-  const ended = homeLaunch(item({ request_id: "r1", session_id: "s-old" }), TIMES, NOW, joined);
+  const ended = homeLaunch(item({ request_id: "r1", session_id: "s-old", run: "ended" }), TIMES, NOW, joined);
   assert.equal(ended.resume, "s-newest");
-  assert.equal(homeLaunch(item({ request_id: "live" }, live("live")), TIMES, NOW, joined).resume, null);
+  assert.equal(homeLaunch(item({ request_id: "live", run: "running" }, live("live")), TIMES, NOW, joined).resume, null);
   assert.equal(homeLaunch(item({ request_id: "live" }), TIMES, NOW, joined).resume, null);
   assert.equal(homeLaunch(item({ request_id: "headless", target: "headless", slot: null }), TIMES, NOW, joined).resume, null);
   assert.equal(homeLaunch(item({ request_id: "held" }), TIMES, NOW, joined).resume, null);
   assert.equal(homeLaunch(item({ request_id: "unread" }), TIMES, NOW, joined).resume, null);
   assert.equal(homeLaunch(item({ request_id: "nosid", session_id: null }), TIMES, NOW, joined).resume, null);
-  assert.equal(homeLaunch(item({ request_id: "stale-live" }, live("stale-live")), TIMES, NOW, joined).resume, null);
+  assert.equal(homeLaunch(item({ request_id: "stale-live", run: "running" }), TIMES, NOW, joined).resume, null);
   assert.equal(homeLaunch(item({ request_id: "failed", state: "failed", reason: "occupied" }), TIMES, NOW, joined).resume, null);
   assert.equal(homeLaunch(item({ request_id: "spawning", state: "spawning" }), TIMES, NOW,
                           pastByRequest([past("spawning")])).resume, null);
@@ -217,11 +232,19 @@ test("older pages pair launches and sessions on the same before and keep earlier
 });
 
 test("state transitions from running to ended and unseen launches trigger re-reads", () => {
-  const beforeView = launchesView(up([row("r1"), row("r2"), row("r3", { state: "spawning" })]), live("r1"), TIMES);
+  const beforeView = launchesView(up([row("r1", { run: "running" }), row("r2", { run: "ended" }),
+                                      row("r3", { state: "spawning" }), row("r5", { run: "running" })]), null, TIMES);
   const before = stateWords(beforeView.rows);
-  const afterView = launchesView(up([row("r1"), row("r2"), row("r3", { state: "failed" })]), live("r2"), TIMES);
-  // r1 went running -> ended; r2 went ended -> running; r3 went spawning -> failed.
+  const afterView = launchesView(up([row("r1", { run: "gone" }), row("r2", { run: "running" }),
+                                     row("r3", { state: "failed" }), row("r5", { run: null })]), null, TIMES);
+  // r1 went running -> ended; r2 went ended -> running; r3 went spawning -> failed; r5's
+  // run is only not known now, which turns nothing.
   assert.deepEqual(endedFromRunning(before, afterView.rows), ["r1"]);
+  // It keeps its last word, so a later end still counts.
+  const kept = stateWords(afterView.rows, before);
+  assert.equal(kept.get("r5"), "running");
+  const endedView = launchesView(up([row("r5", { run: "ended" })]), null, TIMES);
+  assert.deepEqual(endedFromRunning(kept, endedView.rows), ["r5"]);
 
   const seen = new Set(["r1", "r2"]);
   const arrived = unseenLaunches(seen, [row("r4", { resume_of: "r1" }), row("r2"), row("r1")]);

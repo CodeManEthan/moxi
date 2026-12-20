@@ -18,6 +18,11 @@ The first of these that holds gives its state:
 5. The status command exits 1: `signed-out`.
 6. Anything else, or the bound: `unknown`, with its last stderr line.
 
+A harness whose table names a `model_flag` (Pi's `pi auth check`, which needs a provider
+or a model) runs its status command with `<model_flag> <model>`, the launch's model,
+after the status arguments; a read with no model is `unknown`, with the fix "user
+required: pick a model, or run <login>", and runs no command past the search.
+
 A harness with no `[catalog.signin]` table reads `unknown`. The reading's `fix` says what
 the user does; a step only the person can do starts "user required:".
 """
@@ -77,10 +82,12 @@ def program(harness: str) -> str:
 
 
 def read(harness: str, env: Mapping[str, str], *, remote: bool = False,
-         where: str = "this machine", system: str | None = None) -> Reading:
+         where: str = "this machine", system: str | None = None,
+         model: str | None = None) -> Reading:
     """`harness`'s sign-in in `env` (see the module's text). `remote` adds the catalog's
     search folders after `PATH`; `where` names the machine in a fix; `system` is the
-    system the keychain table is read for (default this one's)."""
+    system the keychain table is read for (default this one's); `model` is the launch's
+    model, which a table with a `model_flag` passes to its status command."""
     table = catalog.load(harness).signin
     search_dirs = targets.search_dirs(harness, env) if remote else ()
     found = targets.locate(program(harness), env, search_dirs=search_dirs)
@@ -94,8 +101,15 @@ def read(harness: str, env: Mapping[str, str], *, remote: bool = False,
                        f"{harness}", None, found)
     run_env = (dict(env) if found.search_dir is None
                else targets.with_search_dir(env, found.search_dir))
-    status = " ".join((program(harness), *table.status))
-    code, said = _ask([found.path, *table.status], run_env)
+    asked = list(table.status)
+    if table.model_flag is not None:
+        if not model:
+            return Reading(harness, UNKNOWN, f"{harness}'s sign-in is read for a model, and "
+                           "the launch names none", f"{USER_REQUIRED}: pick a model, or run "
+                           f"{table.login}", found)
+        asked += [table.model_flag, model]
+    status = " ".join((program(harness), *asked))
+    code, said = _ask([found.path, *asked], run_env)
     if code == 0:
         return Reading(harness, SIGNED_IN, None, None, found, status)
     item = table.keychain.get(system or targets.SYSTEM)

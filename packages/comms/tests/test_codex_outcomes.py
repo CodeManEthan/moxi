@@ -238,6 +238,7 @@ def test_a_refusal_gone_is_unhandled_at_once_and_replays_at_the_next_release(
     assert frame_kinds(frames, "turn")[-1]["hand_in_failed"] is True
     assert not a.hands and not a.queue, "not put back by the adapter"
     running(a, ep)
+    rig.clock.advance(5)
     ep.end_turn("answer")                 # the next release point
     assert wait_until(lambda: len(ep.texts) == 1), "the digest replays, there"
     assert not a.gone.is_set()
@@ -258,6 +259,7 @@ def test_a_hand_in_never_written_is_unhandled_at_once(rig, adapter, endpoints, f
     assert ep.calls == [] and not a.hands
     a.session = live
     running(a, ep)
+    rig.clock.advance(5)
     ep.end_turn("answer")                 # the next release point
     assert wait_until(lambda: len(ep.texts) == 1), "the digest replays, there"
 

@@ -194,7 +194,9 @@ Route("/api/stop", "act", "moxi_usage.pagehandlers:stop",
   again is judged as new. A handler cut short by a stop keeps its key, with a 500, since it
   may have acted.
 - The export carries `confirmed` and `status` for every route, so the shell reads them as
-  data. A route without `confirmed` works exactly as before, and ignores the header.
+  data. A plain act may also carry one key of the same shape. The base checks it and puts
+  it in `call.key`, but keeps no replay result; the handler owns any replay rule. Without
+  the header, a plain act gets `call.key = None` and works as before.
 
 ### Upload routes
 

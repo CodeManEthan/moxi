@@ -246,6 +246,7 @@ def test_the_window_never_hands_an_id_its_frame_reported_unhandled(rig, seam, pe
     assert wait_until(lambda: peer.held() == [b], timeout=2.0)
     time.sleep(0.6)
     assert peer.held() == [b]
+    rig.clock.advance(5)
     peer.turn()
     assert peer.held() == [b, a]
 

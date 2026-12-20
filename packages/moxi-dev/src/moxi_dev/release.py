@@ -51,7 +51,6 @@ from __future__ import annotations
 
 import re
 import tomllib
-from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -60,6 +59,8 @@ from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
 from moxi_publishing import tags
+
+from .prose import prose_lines
 
 #: The core's distribution name; its package holds the catalogue.
 CORE = "moxi"
@@ -303,7 +304,6 @@ def requirement_problems(members: list[_Member]) -> list[Problem]:
 
 # --- 3. the metadata PyPI shows ---------------------------------------------------------------
 
-_FENCE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})")
 _CODE_SPAN = re.compile(r"(`+).*?\1")
 _LINKS = (
     re.compile(r"\]\(\s*<?([^)\s>]*)"),                          # [text](target), images too
@@ -311,23 +311,6 @@ _LINKS = (
     re.compile(r"""\b(?:href|src)[ \t]*=[ \t]*["']([^"']*)"""),  # <a href>, <img src>
 )
 _SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
-
-
-def prose_lines(text: str) -> Iterator[tuple[int, str]]:
-    """(line number, line) for each line of Markdown `text` outside a fenced code block.
-    A fence opens with three or more backticks or tildes and closes with a run of the same
-    character at least as long; the fence lines themselves are left out."""
-    fence = None
-    for number, line in enumerate(text.splitlines(), 1):
-        opened = _FENCE.match(line)
-        if fence is not None:
-            if opened and opened.group(1)[0] == fence[0] and len(opened.group(1)) >= len(fence):
-                fence = None
-            continue
-        if opened:
-            fence = opened.group(1)
-            continue
-        yield number, line
 
 
 def links(text: str) -> list[tuple[int, str]]:

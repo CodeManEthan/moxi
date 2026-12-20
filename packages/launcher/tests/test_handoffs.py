@@ -12,7 +12,7 @@ import pytest
 from moxi import modules
 from moxi.paths import Layout
 
-from moxi_launcher import handoffs, store
+from moxi_launcher import handoffs, parent_refuse, store
 from moxi_launcher.cli import command_line
 
 CLAUDE_ID = "5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f"
@@ -58,6 +58,30 @@ def test_the_key_of_a_session_by_hand_is_its_comms_name_without_the_scope():
 
 
 # -- file names ----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("refuse_env, named", [
+    (None, True),
+    ({}, True),
+    ("command:moxi sessions read", False),
+    ("command:moxi memory search", True),
+])
+def test_the_pointer_names_sessions_read_only_where_its_reader_may_run_it(
+        tmp_path, monkeypatch, refuse_env, named):
+    if isinstance(refuse_env, str):
+        real = pytest.importorskip("moxi_turns")
+        if not hasattr(real, "refused_command"):
+            pytest.skip("this turns has no refused_command")
+        monkeypatch.setattr(parent_refuse, "_api", lambda: real)
+        refuse_env = parent_refuse.launch_stamp(
+            {"children": [{"preset": "helper", "parent_refuse": [refuse_env]}]})
+    path = handoffs.write_pointer_handoff(
+        tmp_path, "lead", CLAUDE_ID, began_at="2026-12-11T18:00:00Z",
+        stopped_at="2026-12-12T17:30:00Z", sessions_installed=True,
+        at="2026-12-12T18:00:00Z", refuse_env=refuse_env)
+    text = path.read_text(encoding="utf-8")
+    assert (f"`moxi sessions read {CLAUDE_ID}`" in text) is named
+    assert f"session {CLAUDE_ID} stopped taking input" in text
 
 
 def test_file_names_take_a_count_from_the_second():

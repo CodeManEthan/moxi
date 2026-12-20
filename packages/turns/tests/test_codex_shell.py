@@ -339,7 +339,7 @@ def test_lookup_exception_is_unavailable():
 
 
 def test_opencode_pinned_selector_reads_configured_shell():
-    config = SimpleNamespace(returncode=0, stdout='{"shell": "/x/zsh"}')
+    config = (0, '{"shell": "/x/zsh"}')
     ran = codex_shell.Ran(0, "/x/moxi\n", "", None)
     found = opencode_shell.command_lookup(
         "opencode", "1.18.34", {"PATH": "/x"},
@@ -398,7 +398,7 @@ def test_opencode_empty_version_is_unpinned(version):
 
 
 def test_opencode_unreadable_config_uses_the_os_default():
-    config = SimpleNamespace(returncode=1, stdout="")
+    config = (1, "")
     ran = codex_shell.Ran(1, "", "", None)
     found = opencode_shell.command_lookup(
         "opencode", "1.18.34", {},

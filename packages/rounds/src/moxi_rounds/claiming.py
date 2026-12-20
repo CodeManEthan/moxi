@@ -13,7 +13,9 @@ session for it.
 `claim_step(name, step, role=...)` claims a round's own step (`design`, `verify-design`,
 `retro`, and so on) with no stage, writing `step.claimed` with the step, its role from
 the flow (or `--role`), the session, `act`, `sole`, and `launch` when stamped, and
-starting the same settler. A later claim for the same step replaces its active claim
+starting the same settler. After its event is written it makes the step's scratch
+folder (`step_scratch`), which the claim names in its `scratch_line` before the act
+line; a folder that can't be had never refuses the claim. A later claim for the same step replaces its active claim
 while keeping every claim in the round's log.
 
 **The roles** a build claim takes are the ones the round's flow gives one of a stage's
@@ -29,7 +31,8 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
-from . import acts, board, builds, ending, flows, folders, step_workers, steps, write
+from . import (acts, board, builds, ending, flows, folders, step_scratch, step_workers,
+               steps, write)
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, NoLog, NoRound, Unmet
@@ -83,7 +86,8 @@ class Claimed:
 class StepClaimed:
     """A round-step claim as recorded: the round's `name`, the `step`, the `role`,
     the `caller` the act found, the `act` id, the `event` written and the launcher's
-    request id (`launch`) when stamped."""
+    request id (`launch`) when stamped. `scratch` is the step's scratch folder, or
+    None where it could not be had, and `scratch_line` the line that names it."""
 
     name: str
     step: str
@@ -93,6 +97,8 @@ class StepClaimed:
     event: dict
     launch: str | None = None
     failed: tuple = ()
+    scratch: str | None = None
+    scratch_line: str = ""
 
     @property
     def line(self) -> str:
@@ -252,10 +258,13 @@ def claim_step(name: str, step: str, *, by: str, role: str | None = None,
     except NoLog:
         raise NoRound(name) from None
     one = written.events[-1]
+    made = step_scratch.make_for_claim(name, home.project, slug, step,
+                                       round_dir=home.round_dir(slug))
     acts.start_settler(name=name, stage=None, build=None, step=step, act=act,
                        verb="claim", caller_=caller_)
     return StepClaimed(name=name, step=step, role=resolved["role"], caller=caller_,
-                       act=act, event=one, launch=launch_val, failed=written.failed)
+                       act=act, event=one, launch=launch_val, failed=written.failed,
+                       scratch=made.scratch, scratch_line=made.line)
 
 
 def started_in(caller_: acts.Caller, act: str) -> dict | None:

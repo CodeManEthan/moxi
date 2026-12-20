@@ -194,7 +194,7 @@ profile = "fast"
 [project.there]
 cwd = {there}
 instructions = "the project's instructions"
-extra_flags = ["--verbose"]
+extra_flags = ["--help"]
 """
 
 
@@ -319,9 +319,11 @@ def test_the_pages_preview_is_the_command_lines_for_the_same_launch(
         rule_file, fixed_ids, monkeypatch, tmp_path, preset, change, empty, words):
     monkeypatch.setenv("PATH", str(tmp_path))  # a terminal launch's PATH is the user's
     body = edited(filled(preset), change, empty)
+    if preset == CODER:  # its profile is a posture row now
+        body = {**body, "off_posture": True}
     said = previewed(body)
     assert said["refused"] == [], said["refused"]
-    line = [*_preset_words(preset), *words]
+    line = [*_preset_words(preset), *(["--off-posture"] if preset == CODER else []), *words]
     request, composition = command_line_preview(line)
     assert page_shown(said) == shown(composition)
     assert said["left_out"] == list(request.left_out)
@@ -551,7 +553,7 @@ remote_control = false
 
 # --- every row, set by one layer: as filled, and emptied ---
 
-def _sample(row: catalog.Row, work: Path) -> tuple[object, dict]:
+def _sample(row: catalog.Row, work: Path, harness: str = "") -> tuple[object, dict]:
     """A value of `row` other than its shipped default, and the rows it needs beside it."""
     if row.name == "slot":
         return "3", {"target": "slot"}
@@ -571,8 +573,12 @@ def _sample(row: catalog.Row, work: Path) -> tuple[object, dict]:
                   if all(o is None or not o.values or v in o.values for o in others)]
         return (shared or values)[0], {}
     if row.name == catalog.EXTRA:
-        return ["--verbose"], {}
+        known = {"codex": "--ephemeral", "grok": "--debug",
+                 "muse": "--disable-web-tools", "opencode": "--mini"}
+        return [known.get(harness, "--verbose")], {}
     if row.type == "list" or row.repeatable:
+        if row.items == "setting" or row.name == "config":
+            return ["edit=deny"] if row.name == "permission" else ["x.y=1"], {}
         return [str(work), str(work / "b")], {}
     if row.type == "path":
         return str(work), {}
@@ -600,9 +606,13 @@ EVERY_ROW = [(harness, name, layer)
              if _has_other_value(harness, name)
              for layer in ("defaults", "seat")
              if not (layer == "defaults" and name in presets.PER_SEAT)
-             # A plain harness's seat keeping skills is refused at check.
-             if not (layer == "seat" and catalog.plain(harness)
-                     and name in presets.REFUSED_UNCARRIED)]
+             # A plain harness's seat keeping skills is refused at check, and so
+             # is an OpenCode seat's.
+             if not (layer == "seat" and name in presets.REFUSED_UNCARRIED
+                     and (catalog.plain(harness) or harness == "opencode"))
+             # A plain seat form cannot fill an unclassified passed-on sample.
+             if not (layer == "seat" and name == catalog.EXTRA
+                     and not catalog.PASSTHROUGH_FLAG_CLASSES.get(harness))]
 
 
 def _resolved(request) -> tuple:
@@ -619,7 +629,7 @@ def test_every_row_a_layer_sets_is_kept_as_filled_and_left_out_when_emptied(
         work, monkeypatch, harness, name, layer):
     monkeypatch.setattr(slots, "links", _every_module_but_projects)
     (work / "b").mkdir()
-    value, beside = _sample(catalog.row(harness, name), work)
+    value, beside = _sample(catalog.row(harness, name), work, harness)
     rows = {name: value, **beside}
     defaults = {} if set(presets.PLACE_ROWS) & set(rows) else {"cwd": str(work)}
     seat = {"harness": harness}
@@ -778,6 +788,20 @@ def test_the_page_server_writes_nothing_to_the_presets_file(rule_file, work, har
 
 
 # --- /api/preview ----------------------------------------------------------------------------
+
+def test_the_page_preview_names_its_extra_flags_field_and_issues_no_ticket(work, harness):
+    said = previewed(headless(work, extra_flags=["build it"]))
+    assert codes(said) == ["passed-prompt"]
+    assert "from the page" in said["refused"][0]["problem"]
+    assert said["refused"][0]["hint"] == "move the text from Extra flags to Brief"
+    assert said["ticket"] is None and said["request_id"] is None
+
+
+def test_the_page_names_where_an_unknown_word_came_from(work, harness):
+    said = previewed(headless(work, extra_flags=["--brand-new"]))
+    assert codes(said) == ["passed-prompt"]
+    assert "from the page" in said["refused"][0]["problem"]
+
 
 def test_a_preview_shows_the_launch_and_issues_a_ticket(work, harness):
     said = previewed(headless(work, model="opus"))

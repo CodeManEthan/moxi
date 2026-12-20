@@ -130,7 +130,7 @@ def reads(kind: str | None, age_s: float | None = None):
 
 
 class Room:
-    def room(self, harness, rule):
+    def room(self, harness, rule, *, usage_account=None):
         return {"has_room": True, "wrap": False, "reason": "room", "why": "room"}
 
     def check_rule(self, harness, rule):
@@ -224,7 +224,7 @@ def launch_row(request_id: str) -> store.LaunchRow:
 
 
 def assert_queue_marks(row: store.LaunchRow, job: queue_store.Job, run_) -> None:
-    """The run was given the 1x notice and the 1.5x queue stop, whose way out is the
+    """The run was given the queue marks, whose way out is the
     queue and whose hand-off file is the run's own."""
     assert (row.values["warn_at"], row.values["stop_at"]) == ("1x", "1.5x")
     assert run_["marks"] == {"warn_at": "1x", "stop_at": "1.5x"}
@@ -567,7 +567,7 @@ def test_a_base_job_never_continues(world):
 def test_a_wrap_mark_does_not_put_a_base_build_in_the_failure_wait_or_latch(
         world, monkeypatch):
     class WrapRoom(Room):
-        def room(self, harness, rule):
+        def room(self, harness, rule, *, usage_account=None):
             return {"has_room": True, "wrap": True, "reason": "room",
                     "why": "5h at 85%"}
 
@@ -695,7 +695,7 @@ def test_a_continuation_forks_the_base_again(world):
 
 
 def stopped(job: queue_store.Job, monkeypatch) -> None:
-    """End a job's last run as its 1.5x queue stop leaves it: the brief turn completed,
+    """End a job's last run as its queue stop leaves it: the brief turn completed,
     no hand-off written, and usage reading the stop fired inside the run."""
     run_ = job.last_run
     path = tick.handoff_path(job, run_)
@@ -1173,7 +1173,7 @@ def test_one_free_lane_makes_only_one_of_two_demanded_bases(world):
 
 
 class NoRoom(Room):
-    def room(self, harness, rule):
+    def room(self, harness, rule, *, usage_account=None):
         return {"has_room": False, "wrap": False, "reason": "at-mark", "why": "at mark"}
 
 

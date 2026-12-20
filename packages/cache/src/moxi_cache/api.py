@@ -16,7 +16,11 @@ that has cache as an optional module reaches this module only through
 * `last_requests(harness, session_id, ...)`: the times of a session's newest requests,
   its main conversation's (the clock's request) and each subagent's, as `Requests`
   (`read` or `unknown`, `REQUESTS_KINDS`; one `SubagentRequest` per subagent). Claude
-  sessions only. Never raises.
+  and OpenCode sessions. Never raises.
+* `lifetime_s(harness, provider, model)`: the seconds the lifetime table counts for a
+  model, 0 for a free one, None for one with no row.
+* `TIMED_HARNESSES`: the harnesses whose live sessions the watcher keeps clock records
+  for, so the timer asks about them.
 * `clock_records()`: every clock record the watcher keeps, as written, for display
   (`moxi cache timers` and cache's page both list them through it).
 * `asking(env)`: the names of the timer subscriptions a watcher started now would ask
@@ -43,6 +47,9 @@ from .drift import Store, open_store
 
 #: The harnesses `read` has a clock for.
 HARNESSES = (claude.HARNESS, codex.HARNESS, opencode.HARNESS, pi.HARNESS)
+#: The harnesses whose live sessions the watcher times: it keeps their clock records,
+#: and the timer asks about them.
+TIMED_HARNESSES = (claude.HARNESS, opencode.HARNESS)
 
 
 def read(harness, session_id, *, now=None, projects_root=None, turned=True,
@@ -118,7 +125,8 @@ def _read(harness, session_id, *, now, projects_root, turned, cache_source, new_
                  code=_clock.UNKNOWN_HARNESS)
 
 
-def last_requests(harness, session_id, *, projects_root=None, now=None) -> Requests:
+def last_requests(harness, session_id, *, projects_root=None, cache_source=None,
+                  now=None) -> Requests:
     """The times of a session's newest requests: the main conversation's (the request
     `read`'s clock reads) and each subagent's, read through sessions' `subagents` and
     `records_back`.
@@ -128,19 +136,42 @@ def last_requests(harness, session_id, *, projects_root=None, now=None) -> Reque
     or the subagents' folder that can't be read, a file with lines that will not parse
     and no request, among the rest `claude.last_requests` names. `projects_root` is the Claude projects root the session stated, as for `read`;
     with None, sessions' root. `now` (epoch seconds, default the time now) judges a stamp
-    written too far after it. Only a Claude session has subagent files: any other
-    `harness` reads `unknown`, code `unknown-harness`. An exception inside the read is
-    `unknown`, code `read-failed`.
+    written too far after it.
+
+    For an OpenCode session, `cache_source` is its database, as for `read`; the main
+    session's time is its clock's stamp and each child session's, at any depth, is a
+    subagent's (`opencode.last_requests`). Any other `harness` reads `unknown`, code
+    `unknown-harness`. An exception inside the read is `unknown`, code `read-failed`.
     """
-    if harness != claude.HARNESS:
+    if harness not in (claude.HARNESS, opencode.HARNESS):
         return unknown_requests(_clock.UNKNOWN_HARNESS, "cache reads the newest requests of "
-                                f"claude sessions only, not {harness or 'unknown'}")
+                                f"claude and opencode sessions only, not "
+                                f"{harness or 'unknown'}")
+    now = time.time() if now is None else now
     try:
-        return claude.last_requests(session_id, now=time.time() if now is None else now,
-                                    projects_root=projects_root)
+        if harness == opencode.HARNESS:
+            return opencode.last_requests(session_id, cache_source=cache_source, now=now)
+        return claude.last_requests(session_id, now=now, projects_root=projects_root)
     except Exception as exc:  # noqa: BLE001 -- any read failure becomes an unknown result
         return unknown_requests(_clock.READ_FAILED,
                                 f"the requests read failed ({type(exc).__name__}: {exc})")
+
+
+def lifetime_s(harness, provider, model) -> int | None:
+    """How long the lifetime table in force (the shipped rows and the user's own) counts a
+    model's prompt cache warm: its row's seconds, 0 for a free row (a cold cache costs
+    nothing there, so no lifetime is counted), or None when no row covers it.
+
+    It answers for a model, before any session runs on it. `read` answers for a session,
+    whose measured row a drift record may have lowered. Claude and Pi sessions' lifetimes
+    aren't in the table, so both give None. A table that can't be loaded raises
+    `table.TableError`, a `ValueError`: no lifetime is known then, which is not None's "no
+    row".
+    """
+    row = _table.load_table().lookup(harness, provider, model)
+    if row is None:
+        return None
+    return 0 if row.free else row.seconds
 
 
 def clock_records() -> list[dict]:
@@ -196,6 +227,23 @@ def projects_root(env=None) -> str:
     return str(_sessions_projects_root(env))
 
 
-__all__ = ["read", "KINDS", "CODES", "MISSING", "open_store", "projects_root", "Clock",
-           "HARNESSES", "clock_records", "asking", "segment", "Segment", "last_requests",
-           "Requests", "SubagentRequest", "REQUESTS_KINDS"]
+__all__ = [
+    "CODES",
+    "Clock",
+    "HARNESSES",
+    "KINDS",
+    "MISSING",
+    "REQUESTS_KINDS",
+    "Requests",
+    "Segment",
+    "SubagentRequest",
+    "TIMED_HARNESSES",
+    "asking",
+    "clock_records",
+    "last_requests",
+    "lifetime_s",
+    "open_store",
+    "projects_root",
+    "read",
+    "segment",
+]

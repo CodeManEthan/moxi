@@ -43,16 +43,20 @@ def wait_for(check, timeout: float = PROC_WAIT_S, step: float = 0.05):
 
 
 def read_pid(marker: Path) -> int:
-    assert wait_for(lambda: written(marker)), f"{marker} was never written"
-    return int(marker.read_text())
+    pid = wait_for(lambda: written(marker))
+    assert pid, f"{marker} was never written"
+    return pid
 
 
-def written(path: Path) -> bool:
-    """Whether `path` holds something: a write_text makes the file before it writes."""
+def written(path: Path) -> int | None:
+    """The pid `path` holds, or None while it holds none yet. A write_text makes the
+    file before it writes, so it can read empty or half-written; and on Windows a read
+    while the child still writes or renames it is refused with PermissionError."""
     try:
-        return bool(path.read_text())
-    except FileNotFoundError:
-        return False
+        text = path.read_text().strip()
+    except (FileNotFoundError, PermissionError):
+        return None
+    return int(text) if text.isdigit() else None
 
 
 def running(pid: int) -> proc.ProcId:

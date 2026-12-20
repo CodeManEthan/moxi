@@ -235,11 +235,11 @@ another shipped harness has is not read from any row. So no row makes the agent 
 fewer harnesses, or name another harness's process. To add a harness Moxi doesn't ship,
 give it a row with every key it has:
 
-    moxi config set moxi harnesses --add '{name = "copilot", display_name = "Copilot CLI", programs = ["copilot"], own_dir_env = "COPILOT_HOME", own_dir = "~/.copilot"}'
+    moxi config set moxi harnesses --add '{name = "kilo", display_name = "Kilo CLI", programs = ["kilo"], own_dir_env = "KILO_HOME", own_dir = "~/.kilo"}'
 
-From then on the agent test names a command its tools run `copilot`, the terminal record
-doesn't record from its shell, lines and pages call it Copilot CLI, and
-`moxi.harnesses.own_dir("copilot")` finds its folder. No module has an adapter for it:
+From then on the agent test names a command its tools run `kilo`, the terminal record
+doesn't record from its shell, lines and pages call it Kilo CLI, and
+`moxi.harnesses.own_dir("kilo")` finds its folder. No module has an adapter for it:
 launching it, reading its sessions and messaging it come from each module's own code.
 Its `own_dir_env` is not in the terminal record.
 
@@ -455,4 +455,4 @@ shortcut file, or reinstall.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-v0.1.14/packages/moxi/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-v0.1.15/packages/moxi/LICENSE).

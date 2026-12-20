@@ -130,7 +130,9 @@ class Mapper:
         if kind in {"user_message_chunk", "agent_message_chunk", "agent_thought_chunk"}:
             role = "user" if kind == "user_message_chunk" else "assistant"
             return Message(**common, role=role, text=_text(update),
-                           reasoning=kind == "agent_thought_chunk", injected=UNKNOWN)
+                           reasoning=kind == "agent_thought_chunk",
+                           # The store doesn't say who typed a prompt.
+                           injected=UNKNOWN if role == "user" else False)
         if kind == "tool_call":
             tool = meta.get("x.ai/tool") if isinstance(meta.get("x.ai/tool"), dict) else {}
             name = tool.get("name", update.get("title", UNKNOWN))

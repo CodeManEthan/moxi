@@ -382,8 +382,9 @@ def check_claim(row: store.LaunchRow, session: Any) -> None:
 def replaces(row: store.LaunchRow, endpoint: Any) -> bool:
     """Whether the endpoint process `endpoint` (a `moxi.proc.ProcId`) is one Claude Code
     started for the Claude launch `row`'s session: its parent is the launch's own `claude`
-    (`store.is_launch_parent`), a parent that started before it."""
-    if row.harness != "claude" or endpoint is None:
+    (`store.is_launch_parent`), a parent that started before it. Never on the `acp`
+    target, whose endpoint is turns' ACP host itself, as `store.claim` holds."""
+    if row.harness != "claude" or row.target == "acp" or endpoint is None:
         return False
     parent_pid = proc.parent(endpoint.pid)
     parent = proc.identity(parent_pid) if parent_pid else None
