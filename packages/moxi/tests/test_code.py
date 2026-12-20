@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from moxi import code
+from moxi import code, proc
 
 
 def digest(data: bytes) -> str:
@@ -42,19 +42,21 @@ class Install:
         for relpath, text in files.items():
             path = self.root / relpath
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text)
+            path.write_text(text, encoding="utf-8")
             data = text.encode()
             rows.append(f"{relpath},{digest(data)},{len(data)}")
         info = self.root / f"{normalized}-{version}.dist-info"
         info.mkdir()
         (info / "METADATA").write_text(
-            f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n")
+            f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n",
+            encoding="utf-8")
         if editable:
             (info / "direct_url.json").write_text(
-                '{"url":"file:///work","dir_info":{"editable":true}}')
+                '{"url":"file:///work","dir_info":{"editable":true}}',
+                encoding="utf-8")
         rows.append(f"{info.name}/RECORD,,")
         record = info / "RECORD"
-        record.write_text("\n".join(rows) + "\n")
+        record.write_text("\n".join(rows) + "\n", encoding="utf-8")
         then = time.time() - age_s
         os.utime(record, (then, then))
         self.infos[code._normalized(name)] = info
@@ -73,7 +75,7 @@ class Install:
     def remove(self, name: str) -> tuple[Path, str]:
         info = self.infos[code._normalized(name)]
         record = info / "RECORD"
-        text = record.read_text()
+        text = record.read_text(encoding="utf-8")
         record.unlink()
         return record, text
 
@@ -223,7 +225,7 @@ def test_a_missing_record_that_returns_can_be_current(install):
     held = code.Held()
     record, text = install.remove("moxi-demo")
     assert code.look(held)["state"] == "unknown"
-    record.write_text(text)
+    record.write_text(text, encoding="utf-8")
     then = time.time() - 120
     os.utime(record, (then, then))
     assert current(held)
@@ -232,9 +234,64 @@ def test_a_missing_record_that_returns_can_be_current(install):
 def test_a_process_started_during_an_update_is_old(install, monkeypatch):
     record = install.put("moxi-demo", {"moxi_demo/__init__.py": "VALUE = 1\n"})
     os.utime(record, (200.0, 200.0))
-    monkeypatch.setattr(code, "_wall_time", lambda: 100.0)
+    monkeypatch.setattr(proc, "identity", lambda pid: proc.ProcId(pid, 100.0))
     held = code.Held()
     assert code.look(held)["state"] == "old"
+
+
+def test_process_and_record_times_too_close_to_order_are_unknown(install, monkeypatch):
+    record = install.put("moxi-demo", {"moxi_demo/__init__.py": "VALUE = 1\n"})
+    os.utime(record, (102.0, 102.0))
+    monkeypatch.setattr(proc, "identity", lambda pid: proc.ProcId(pid, 100.0))
+    answer = code.look(code.Held())
+    assert answer["state"] == "unknown"
+    assert "too close to order" in answer["why"]
+
+
+def test_an_unreadable_process_start_is_unknown(install, monkeypatch):
+    install.put("moxi-demo", {"moxi_demo/__init__.py": "VALUE = 1\n"})
+    monkeypatch.setattr(proc, "identity", lambda pid: None)
+    answer = code.look(code.Held())
+    assert answer["state"] == "unknown"
+    assert "start time" in answer["why"]
+
+
+def test_record_comparison_runs_away_from_import_and_answer_threads(install, monkeypatch):
+    install.put("moxi-demo", {
+        "moxi_demo/__init__.py": "",
+        "moxi_demo/late.py": "VALUE = 1\n",
+    })
+    held = code.Held()
+    install.put("moxi-demo", {
+        "moxi_demo/__init__.py": "",
+        "moxi_demo/late.py": "VALUE = 2\n",
+    })
+    entered = threading.Event()
+    release = threading.Event()
+    compared_on: list[int] = []
+    rediscover = code.Held._rediscover
+
+    def blocked(self, names, wall, monotonic):
+        compared_on.append(threading.get_ident())
+        entered.set()
+        assert release.wait(2)
+        return rediscover(self, names, wall, monotonic)
+
+    monkeypatch.setattr(code.Held, "_rediscover", blocked)
+    importer = threading.get_ident()
+    assert importlib.import_module("moxi_demo.late").VALUE == 2
+    assert entered.wait(2)
+
+    answers = []
+    answerer = threading.Thread(target=lambda: answers.append(code.look(held)))
+    answerer.start()
+    time.sleep(0.02)
+    assert answerer.is_alive()
+    release.set()
+    answerer.join(2)
+    assert not answerer.is_alive()
+    assert answers[0]["state"] == "current"
+    assert compared_on and importer not in compared_on and answerer.ident not in compared_on
 
 
 def test_an_editable_install_is_unknown(install):

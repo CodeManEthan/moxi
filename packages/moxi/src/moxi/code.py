@@ -40,6 +40,7 @@ from types import ModuleType
 from typing import Any
 
 SETTLE_S = 60.0
+_PROCESS_START_SLOP_S = 5.0
 
 _RUNS = re.compile(r"[-_.]+")
 _CURRENT = "current"
@@ -78,6 +79,11 @@ def _path(path: os.PathLike[str] | str) -> str:
     return os.path.normcase(os.path.realpath(os.fspath(path)))
 
 
+def _listed_path(path: os.PathLike[str] | str) -> str:
+    """Normalize a RECORD or module path without resolving every listed file."""
+    return os.path.normcase(os.path.abspath(os.fspath(path)))
+
+
 def _file_hash(path: str) -> str:
     with open(path, "rb") as fh:
         return "sha256=" + hashlib.file_digest(fh, "sha256").hexdigest()
@@ -113,7 +119,7 @@ def _read_record(dist: importlib.metadata.Distribution) -> tuple[str, dict[str, 
     for fields in csv.reader(text.splitlines(), strict=True):
         if not fields or not fields[0]:
             continue
-        found = _path(dist.locate_file(fields[0]))
+        found = _listed_path(dist.locate_file(fields[0]))
         digest = fields[1] if len(fields) > 1 and fields[1] else ""
         if not digest and os.path.isfile(found):
             digest = _file_hash(found)
@@ -164,10 +170,10 @@ def _module_files() -> list[str]:
         path = getattr(module, "__file__", None)
         if not isinstance(path, str):
             continue
-        found.append(_path(path))
+        found.append(_listed_path(path))
         if path.endswith((".pyc", ".pyo")):
             try:
-                found.append(_path(importlib.util.source_from_cache(path)))
+                found.append(_listed_path(importlib.util.source_from_cache(path)))
             except (NotImplementedError, ValueError):
                 pass
     return found
@@ -198,7 +204,7 @@ class Held:
 
     def __init__(self, *, files: Mapping[str, os.PathLike[str] | str] | None = None):
         self._lock = threading.RLock()
-        self._started = _wall_time()
+        self._started: float | None = None
         self._packages: dict[str, _Package] = {}
         self._held: dict[str, set[str]] = {}
         self._placed = {_short(name): _path(path) for name, path in (files or {}).items()}
@@ -211,8 +217,22 @@ class Held:
         self._since: float | None = None
         self._why: str | None = None
         self._unrecoverable = False
+        self._comparison: threading.Thread | None = None
+        self._comparison_held: dict[str, set[str]] = {}
+        self._capture_loads = False
+        self._discover: set[str] = set()
         self._finder = _Finder(self)
 
+        try:
+            from . import proc
+
+            process = proc.identity(os.getpid())
+            if process is None:
+                raise OSError("this process's start time could not be read")
+            self._started = process.started
+        except Exception as exc:  # noqa: BLE001 -- startup must continue
+            self._failed("this process's start time could not be read", exc,
+                         unrecoverable=True)
         try:
             self._take_initial()
         except Exception as exc:  # noqa: BLE001 -- startup must continue
@@ -226,8 +246,12 @@ class Held:
 
     def _take_initial(self) -> None:
         for dist in _all_distributions():
+            found_name = dist.metadata.get("Name")
+            name = _normalized(found_name) if isinstance(found_name, str) else ""
+            if not _is_moxi_distribution(name) or name in self._packages:
+                continue
             package = _package(dist)
-            if package is not None and package.name not in self._packages:
+            if package is not None:
                 self._packages[package.name] = package
         for label, path in self._placed.items():
             try:
@@ -238,6 +262,15 @@ class Held:
                 self._placed_stamps[label] = None
         self._note_loaded()
 
+        if self._started is None:
+            self._unknown("this process's start time could not be read")
+            return
+        close_to_start = [package for package in self._packages.values()
+                          if self._started < package.record_mtime
+                          <= self._started + _PROCESS_START_SLOP_S]
+        if close_to_start:
+            self._unknown("the process start and Moxi RECORD times are too close to order")
+            return
         started_during = [package for package in self._packages.values()
                           if package.record_mtime > self._started]
         if started_during:
@@ -301,26 +334,45 @@ class Held:
 
     def _before_load(self, fullname: str) -> None:
         with self._lock:
-            self._check()
             top = fullname.partition(".")[0]
             if top.startswith("moxi_"):
-                self._ensure_package("moxi-" + top.removeprefix("moxi_"))
+                name = _normalized("moxi-" + top.removeprefix("moxi_"))
+                if name not in self._packages:
+                    self._discover.add(name)
+            self._observe()
 
-    def _ensure_package(self, name: str) -> None:
-        name = _normalized(name)
-        if name in self._packages:
+    def _observe(self) -> None:
+        """Notice changed stamps and start comparison without reading a RECORD."""
+        if self._state == _OLD or self._unrecoverable:
             return
-        try:
-            package = _package(_one_distribution(name))
-        except importlib.metadata.PackageNotFoundError:
+        observed = self._observed()
+        changed = self._changed_stamps(observed)
+        if not self._pending and not self._discover and not changed:
             return
-        except Exception as exc:  # noqa: BLE001 -- import remains fail-open
-            self._failed(f"{name}'s installed record could not be read", exc,
-                         unrecoverable=False)
+        if not self._pending:
+            self._pending = True
+            self._note_loaded()
+            self._comparison_held = {name: set(paths)
+                                     for name, paths in self._held.items()}
+            records, _ = observed
+            now = _wall_time()
+            self._capture_loads = any(
+                stamp is None or now - stamp[0] / 1_000_000_000 < SETTLE_S
+                for name, stamp in records.items()
+                if stamp != self._packages[name].stamp)
+        elif self._capture_loads:
+            self._note_loaded()
+            self._comparison_held = {name: set(paths)
+                                     for name, paths in self._held.items()}
+        self._start_comparison()
+
+    def _start_comparison(self) -> None:
+        if self._comparison is not None:
             return
-        if package is not None:
-            self._packages[name] = package
-            self._held.setdefault(name, set())
+        worker = threading.Thread(target=self._compare_in_background,
+                                  name="moxi-held-code", daemon=True)
+        self._comparison = worker
+        worker.start()
 
     def _observed(self) -> tuple[dict[str, tuple[int, int, int, int] | None],
                                  dict[str, tuple[int, int, int, int] | None]]:
@@ -348,11 +400,11 @@ class Held:
     def _missing(self, key: str, wall: float, monotonic: float) -> tuple[float, float]:
         return self._missing_at.setdefault(key, (wall, monotonic))
 
-    def _rediscover(self, wall: float, monotonic: float) -> tuple[dict[str, _Package],
-                                                                  set[str]]:
+    def _rediscover(self, names: tuple[str, ...], wall: float,
+                    monotonic: float) -> tuple[dict[str, _Package], set[str]]:
         found: dict[str, _Package] = {}
         missing: set[str] = set()
-        for name in self._packages:
+        for name in names:
             try:
                 package = _package(_one_distribution(name))
             except importlib.metadata.PackageNotFoundError:
@@ -379,7 +431,7 @@ class Held:
         changed: set[str] = set()
         since: list[float] = []
         for name, old in self._packages.items():
-            held = self._held.get(name, set())
+            held = self._comparison_held.get(name, set())
             new = packages.get(name)
             if new is None:
                 if held:
@@ -417,44 +469,64 @@ class Held:
         self._missing_at = {key: value for key, value in self._missing_at.items()
                             if key in missing}
         self._pending = False
+        self._comparison_held = {}
+        self._capture_loads = False
         self._current()
 
-    def _check(self) -> None:
-        if self._state == _OLD or self._unrecoverable:
-            return
-        observed = self._observed()
-        if not self._pending and not self._changed_stamps(observed):
-            return
-        self._pending = True
-        self._note_loaded()
-        wall = _wall_time()
-        monotonic = _monotonic()
+    @staticmethod
+    def _package_stamps(packages: dict[str, _Package]) -> dict[str, tuple[str, tuple[int, int, int, int]]]:
+        return {name: (package.record_path, package.stamp)
+                for name, package in packages.items()}
+
+    def _compare_in_background(self) -> None:
+        """Compare records away from the import and answer threads."""
         try:
-            packages, missing = self._rediscover(wall, monotonic)
-            if not self._settled(packages, missing, wall, monotonic):
-                self._unknown("a Moxi update may still be being written")
+            while True:
+                with self._lock:
+                    if self._state == _OLD or self._unrecoverable:
+                        return
+                    names = tuple(dict.fromkeys((*self._packages, *sorted(self._discover))))
+                    placed_before = self._observed()[1]
+                wall = _wall_time()
+                monotonic = _monotonic()
+                packages, missing = self._rediscover(names, wall, monotonic)
+                if not self._settled(packages, missing, wall, monotonic):
+                    with self._lock:
+                        self._unknown("a Moxi update may still be being written")
+                    return
+                again, again_missing = self._rediscover(names, wall, monotonic)
+                if (self._package_stamps(packages) != self._package_stamps(again)
+                        or missing != again_missing):
+                    continue
+                with self._lock:
+                    placed_after = self._observed()[1]
+                    try:
+                        records_stable = all(_stamp(package.record_path) == package.stamp
+                                             for package in again.values())
+                    except OSError:
+                        records_stable = False
+                    if not records_stable or placed_before != placed_after:
+                        continue
+                    self._discover.difference_update(packages)
+                    self._compare(again, again_missing, wall)
                 return
-            before = ({name: package.stamp for name, package in packages.items()},
-                      {label: (_stamp(path) if os.path.exists(path) else None)
-                       for label, path in self._placed.items()})
-            packages, missing = self._rediscover(wall, monotonic)
-            after = ({name: package.stamp for name, package in packages.items()},
-                     {label: (_stamp(path) if os.path.exists(path) else None)
-                      for label, path in self._placed.items()})
-            if before != after:
-                self._unknown("a Moxi update changed while it was being read")
-                return
-            self._compare(packages, missing, wall)
         except Exception as exc:  # noqa: BLE001 -- observation must not break its caller
             self._failed("the installed Moxi records could not be compared", exc,
                          unrecoverable=False)
+        finally:
+            with self._lock:
+                self._comparison = None
 
 
 def look(held: Held) -> dict[str, Any]:
     """Return whether ``held`` still matches this install; never raise."""
     try:
         with held._lock:
-            held._check()
+            held._observe()
+            worker = held._comparison
+        if worker is not None and worker is not threading.current_thread():
+            worker.join()
+        with held._lock:
             return held._answer()
     except Exception as exc:  # noqa: BLE001 -- callers must keep running on this fault
         held._failed("the held-code check failed", exc)

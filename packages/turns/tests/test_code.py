@@ -7,7 +7,7 @@ import pytest
 
 from fake_harness import FakeHarness
 from moxi import code as core_code
-from moxi import terminal
+from moxi.terminal import _view
 from moxi_turns import code as turns_code
 from moxi_turns import doctor
 from moxi_turns import module, old_code
@@ -48,7 +48,8 @@ def test_each_long_lived_process_reports_its_code(route, make_endpoint, monkeypa
     endpoint, _ = make_endpoint(harness)
 
     assert endpoint.session()["code"] == {
-        "state": "current", "packages": [], "since": None, "why": None}
+        "state": "current", "packages": [], "since": None, "why": None,
+        "asked": []}
     endpoint.stop("test")
     assert made[0].closed
 
@@ -74,15 +75,37 @@ def test_the_two_runners_name_the_copy_they_loaded():
     assert "'--plugin-file',\n    fileURLToPath(import.meta.url)" in pi
 
 
-def test_the_old_code_line_is_a_per_launch_stamp_and_not_kept_under_a_harness(
+class ProcessView:
+    windows = False
+
+    def __init__(self, parent_argv):
+        self.processes = {
+            20: _view.Proc(20, 10, 20.0, ("claude",), {}),
+            10: _view.Proc(10, 0, 10.0, parent_argv, {}),
+        }
+
+    def read(self, pid):
+        return self.processes[pid]
+
+    def parent(self, pid):
+        return self.processes[pid].parent
+
+    @staticmethod
+    def slots_loose():
+        return False
+
+
+def test_the_old_code_line_is_a_per_launch_stamp_and_checks_above_its_harness(
         monkeypatch):
     assert old_code.OLD_CODE_LINE_ENV in module.INTERNAL_ENV
     assert old_code.OLD_CODE_LINE_ENV in module.SESSION_ENV
-    monkeypatch.setattr(terminal, "agent", lambda: None)
-    assert old_code.Request({old_code.OLD_CODE_LINE_ENV: "move now"}).line == "move now"
-    assert old_code.Request({}).line is None
-    monkeypatch.setattr(terminal, "agent", lambda: "claude")
-    assert old_code.Request({old_code.OLD_CODE_LINE_ENV: "inherited"}).line is None
+    monkeypatch.setattr(_view, "default_view", lambda: ProcessView(("bash",)))
+    assert old_code.Request({old_code.OLD_CODE_LINE_ENV: "move now"},
+                            harness_pid=20).line == "move now"
+    assert old_code.Request({}, harness_pid=20).line is None
+    monkeypatch.setattr(_view, "default_view", lambda: ProcessView(("claude",)))
+    assert old_code.Request({old_code.OLD_CODE_LINE_ENV: "inherited"},
+                            harness_pid=20).line is None
 
 
 @pytest.mark.parametrize(("harness", "fix"), [
@@ -98,7 +121,7 @@ def test_doctor_words_an_old_endpoint_and_how_to_restart_it(monkeypatch, harness
              "since": 100.0, "why": None}
     words = doctor._code_warning(value, {}, None)
     assert words == ("runs Moxi from before the update at 2:57 PM "
-                     "(launcher and usage changed)")
+                     "(launcher and usage changed); it will be asked when it next runs")
     assert fix in doctor._restart_words(harness)
 
 
@@ -106,12 +129,26 @@ def test_doctor_words_an_unknown_reading_and_an_endpoint_from_before_the_feature
         monkeypatch):
     unknown = {"state": "unknown", "packages": [], "since": None,
                "why": "the RECORD cannot be read"}
-    assert doctor._code_warning(unknown, {}, None) == (
+    assert doctor._code_warning(unknown, {}, None) is None
+    assert doctor._code_detail(unknown) == (
         "whether its held Moxi code is current is not known: the RECORD cannot be read")
     monkeypatch.setattr(doctor.times, "moment", lambda at: "3:00 PM")
     assert doctor._code_warning(None, {"started": 100.0}, 200.0) == (
         "started before the last update at 3:00 PM; which parts changed is not known")
     assert doctor._code_warning(None, {"started": 300.0}, 200.0) is None
+
+
+def test_doctor_words_the_times_an_old_session_was_asked(monkeypatch):
+    monkeypatch.setattr(doctor.times, "moment", lambda at: {100.0: "2:57 PM",
+                                                            110.0: "3:10 PM",
+                                                            120.0: "5:20 PM"}[at])
+    value = {"state": "old", "packages": [], "since": 100.0, "why": None,
+             "asked": [110.0]}
+    assert doctor._code_warning(value, {}, None).endswith(
+        "asked at 3:10 PM to restart at its next pause")
+    value["asked"].append(120.0)
+    assert doctor._code_warning(value, {}, None).endswith(
+        "asked twice, the last at 5:20 PM, and still running: restart it when it suits you")
 
 
 def test_the_old_code_warning_makes_the_endpoint_row_warn(monkeypatch):
@@ -134,3 +171,23 @@ def test_the_old_code_warning_makes_the_endpoint_row_warn(monkeypatch):
     assert row.state == "warn"
     assert "runs Moxi from before the update" in row.detail
     assert "resume it in Claude Code" in row.fix
+
+
+def test_an_unknown_code_reading_keeps_the_endpoint_row_healthy(monkeypatch):
+    info = {"endpoint_version": "0.2.12", "mod_version": "0.1.0",
+            "started": 100.0, "code": {
+                "state": "unknown", "packages": [], "since": None,
+                "why": "this Moxi core has no held-code reader", "asked": []}}
+    session = SimpleNamespace(info=info, session_id="s-1", capabilities=frozenset(),
+                              harness="claude", pid=41, dir=Path("/made/up/claude"))
+    monkeypatch.setattr(doctor.client, "sessions", lambda: [session])
+    monkeypatch.setattr(doctor.client, "runtime_dir", lambda: Path("/made/up"))
+    monkeypatch.setattr(doctor, "_acp_agent_records", lambda: [])
+    monkeypatch.setattr(doctor, "_acp_rows", lambda settings, records: ())
+    monkeypatch.setattr(doctor, "_orphaned_acp_rows", lambda records, live: ())
+    monkeypatch.setattr(doctor.protocol, "v1_endpoint_dirs", lambda root: ())
+    monkeypatch.setattr(turns_code, "newest_record_mtime", lambda: 200.0)
+
+    row = next(row for row in doctor._endpoint_rows()
+               if row.name == "endpoint claude pid 41")
+    assert row.state == "ok" and "not known" in row.detail and row.fix is None

@@ -1962,7 +1962,7 @@ OLD_LINE = "finish, hand off and restart"
 
 def _arm_old_code(claude, monkeypatch, *, registry=None):
     monkeypatch.setattr(old_code_mod, "_line",
-                        lambda env: env.get(old_code_mod.OLD_CODE_LINE_ENV))
+                        lambda env, harness_pid: env.get(old_code_mod.OLD_CODE_LINE_ENV))
     env = dict(os.environ, **{old_code_mod.OLD_CODE_LINE_ENV: OLD_LINE})
     ep, runner = claude(registry=registry, env=env)
     ep._code.look = lambda: dict(OLD_READING)
@@ -1984,15 +1984,17 @@ def test_the_old_code_line_rides_only_a_main_tool_result_twice(claude, monkeypat
         "rows": [OLD_CODE_FLOOR_ROW]}) == {"ok": True, "context": OLD_LINE}
     assert runner.next_line() == {"op": "floors", "rows": {}}
     assert turns.find(session_id="s-1").facts().turn_number == 0
+    assert ep.session()["code"]["asked"] == ep._old_code.asked
 
-    ep._old_code.first_given_at -= old_code_mod.SECOND_REQUEST_AFTER_S
+    ep._old_code.asked[0] -= old_code_mod.SECOND_REQUEST_AFTER_S
     ep.refresh_code()
     assert runner.next_line() == {"op": "floors", "rows": {OLD_CODE_FLOOR_ROW: 0}}
     assert runner.post(leg.PATH_AFTER_TOOL, {
         "call": {"tool": "Bash", "agentId": None},
         "rows": [OLD_CODE_FLOOR_ROW]}) == {"ok": True, "context": OLD_LINE}
     assert runner.next_line() == {"op": "floors", "rows": {}}
-    ep._old_code.first_given_at -= old_code_mod.SECOND_REQUEST_AFTER_S
+    assert len(ep.session()["code"]["asked"]) == 2
+    ep._old_code.asked[0] -= old_code_mod.SECOND_REQUEST_AFTER_S
     ep.refresh_code()
     assert OLD_CODE_FLOOR_ROW not in ep.gate_floors()
     assert runner.post(leg.PATH_AFTER_TOOL, {

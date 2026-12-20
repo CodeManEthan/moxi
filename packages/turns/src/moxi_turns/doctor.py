@@ -416,8 +416,9 @@ def _endpoint_rows(settings=None) -> Iterator[moxi_doctor.Row]:
                   f"{info.get('endpoint_version')}{mod}")
         code_state = info.get("code")
         code_warning = _code_warning(code_state, info, newest_record)
-        if code_warning:
-            detail += f"; {code_warning}"
+        code_detail = code_warning or _code_detail(code_state)
+        if code_detail:
+            detail += f"; {code_detail}"
         if trouble:
             detail += f"; {trouble}"
         yield moxi_doctor.Row(MODULE, f"endpoint {s.harness} pid {s.pid}",
@@ -457,16 +458,34 @@ def _code_warning(value, info: dict, newest_record: float | None) -> str | None:
             names = [name for name in packages if isinstance(name, str)] \
                 if isinstance(packages, list) else []
             changed = f" ({' and '.join(names)} changed)" if names else ""
-            return f"runs Moxi from before the update at {when}{changed}"
-        why = value.get("why")
-        reason = why if isinstance(why, str) and why else "the endpoint gave no reason"
-        return f"whether its held Moxi code is current is not known: {reason}"
+            asked = value.get("asked")
+            times_asked = [at for at in asked if isinstance(at, (int, float))] \
+                if isinstance(asked, list) else []
+            if len(times_asked) >= 2:
+                request = (f"asked twice, the last at {times.moment(times_asked[-1])}, "
+                           "and still running: restart it when it suits you")
+            elif times_asked:
+                request = (f"asked at {times.moment(times_asked[0])} to restart at its "
+                           "next pause")
+            else:
+                request = "it will be asked when it next runs"
+            return f"runs Moxi from before the update at {when}{changed}; {request}"
+        return None
     started = info.get("started")
     if (isinstance(started, (int, float)) and newest_record is not None
             and started < newest_record):
         return (f"started before the last update at {times.moment(newest_record)}; "
                 "which parts changed is not known")
     return None
+
+
+def _code_detail(value) -> str | None:
+    """A healthy endpoint row's explanation for code that cannot be judged."""
+    if not isinstance(value, dict) or value.get("state") != "unknown":
+        return None
+    why = value.get("why")
+    reason = why if isinstance(why, str) and why else "the endpoint gave no reason"
+    return f"whether its held Moxi code is current is not known: {reason}"
 
 
 def _restart_words(harness: str) -> str:

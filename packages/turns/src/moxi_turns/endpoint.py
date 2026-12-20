@@ -410,7 +410,7 @@ class Endpoint:
         #: Whether the files already held by this process still match its install.
         self._code = turns_code.Held(harness.name, self.env, plugin_file=plugin_file)
         #: The update request this process may owe its main agent.
-        self._old_code = turns_old_code.Request(self.env)
+        self._old_code = turns_old_code.Request(self.env, harness_pid=self.harness.pid)
         #: The last presence of its floor handed to, or read by, the harness.
         self._old_code_waiting = False
         self.layout = Layout(turns_config.MODULE)
@@ -838,6 +838,7 @@ class Endpoint:
             waiting = self._old_code.waiting()
             changed = waiting != self._old_code_waiting
             self._old_code_waiting = waiting
+            reading["asked"] = list(self._old_code.asked)
         if changed:
             self._send_floors()
         return reading

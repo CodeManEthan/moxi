@@ -9,14 +9,15 @@ OLD_CODE_LINE_ENV = "MOXI_TURNS_OLD_CODE_LINE"
 SECOND_REQUEST_AFTER_S = 2 * 60 * 60
 
 
-def _line(env: Mapping[str, str]) -> str | None:
+def _line(env: Mapping[str, str], harness_pid: int) -> str | None:
     line = env.get(OLD_CODE_LINE_ENV)
     if not line:
         return None
     try:
         from moxi import terminal
 
-        if terminal.agent() is not None:
+        run = terminal.Run(harness_pid, "", "", None)
+        if terminal.agent(run=run) is not None:
             return None
     except Exception:  # noqa: BLE001 -- an unreadable process tree does not lose the line
         pass
@@ -26,12 +27,12 @@ def _line(env: Mapping[str, str]) -> str | None:
 class Request:
     """One process's line, given at most twice after its held code reads old."""
 
-    def __init__(self, env: Mapping[str, str]):
-        self.line = _line(env)
+    def __init__(self, env: Mapping[str, str], *, harness_pid: int):
+        self.line = _line(env, harness_pid)
         self.old = False
         self.loaned = False
         self.given = 0
-        self.first_given_at: float | None = None
+        self.asked: list[float] = []
 
     def refresh(self, reading: Mapping, *, now: float | None = None) -> bool:
         """Keep whether the code is old; return whether the floor's presence changed."""
@@ -46,8 +47,7 @@ class Request:
         if self.given == 0:
             return True
         at = time.time() if now is None else now
-        return self.first_given_at is not None \
-            and at - self.first_given_at >= SECOND_REQUEST_AFTER_S
+        return bool(self.asked) and at - self.asked[0] >= SECOND_REQUEST_AFTER_S
 
     def take(self, *, now: float | None = None) -> str | None:
         """Loan the due line to one answer, without counting it as given yet."""
@@ -62,8 +62,7 @@ class Request:
             return
         self.loaned = False
         self.given += 1
-        if self.first_given_at is None:
-            self.first_given_at = time.time() if now is None else now
+        self.asked.append(time.time() if now is None else now)
 
     def restore(self) -> None:
         """Put a cancelled, abandoned, failed or otherwise lost answer's loan back."""
