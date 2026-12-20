@@ -101,7 +101,7 @@ def test_limits_json_is_one_object(capsys):
     assert [(r["harness"], r["label"], r["state"]) for r in data["rows"]] == [
         ("claude", "5h", "fresh"), ("claude", "7d", "fresh"),
         ("codex", "5h", "fresh"), ("codex", "7d", "reset"),
-        ("grok", "7d", "unavailable"),
+        ("muse", "7d", "unavailable"), ("grok", "7d", "unavailable"),
         ("antigravity", "5h", "unavailable"), ("antigravity", "7d", "unavailable")]
     assert data["rows"][2]["fit"] == 3 and data["rows"][2]["full_at"] is not None
     assert data["pull"] is None
