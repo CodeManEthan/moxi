@@ -7,8 +7,9 @@
   in its pane, a `Most used` sort, and the skills loaded from outside your loadout with
   their counts. A skill no harness loaded reads `unused in 30 days`, and `Unused N`
   narrows the shelf to those and adds up their descriptions' characters. The page says so
-  only when usage read every transcript; otherwise a line names what it did not read. The
-  page asks usage to count again when the count is over 10 minutes old.
+  only when usage read every transcript; otherwise a line names what it did not read. A
+  skill placed in a harness whose skill loads usage doesn't count (Pi) never reads unused,
+  and its pane says so. The page asks usage to count again when the count is over 10 minutes old.
 - Fixed: `Claude only` and the Show lens on the page turn off again. Once on, they stayed
   on until you opened another address.
 

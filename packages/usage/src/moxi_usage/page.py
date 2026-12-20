@@ -715,9 +715,10 @@ RESTART_POINT = {"harness": _TEXT, "session": _TEXT, "model": _MAYBE,
                  "reason": _MAYBE_SAYS}
 
 #: The skill loads of the last 30 days (`reports.skills_answer`), and `running`, whether
-#: a pass this server started runs now. `dir` is the folder the harness loaded the skill
+#: a pass this server started runs now. `harnesses` are those whose skill loads it counts,
+#: which a lane in `/api/status` doesn't say. `dir` is the folder the harness loaded the skill
 #: from, `\` as `/`, no trailing `/`, lower-cased after a drive letter, and carries the
-#: mark `path`; names, counts, times, session ids and the `missing` codes carry none.
+#: mark `path`; names, harnesses, counts, times, session ids and the `missing` codes carry none.
 SKILL_LOAD_ROW = lb.Out("table", items={
     "harness": _TEXT,
     "name": _MAYBE,
@@ -734,6 +735,7 @@ SKILL_LOADS = {
     "rows": lb.Out("list", items=SKILL_LOAD_ROW),
     "sessions": lb.Out("list", items=lb.Out("table", items={
         "harness": _TEXT, "session": _TEXT})),
+    "harnesses": _WORDS,
     "complete": _BOOL,
     "missing": lb.Out("list", items=lb.Out("table", items={
         "code": _TEXT,

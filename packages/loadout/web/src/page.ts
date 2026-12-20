@@ -91,8 +91,8 @@ import type { Kept } from "./views.ts";
 import { keptView, shelf } from "./shelf-model.ts";
 import type { KeptView, ShelfRow, ShelfSort } from "./shelf-model.ts";
 import {
-  countedFrom, gapsLine, hasIndex, itemUseKey, OUTSIDE_LABEL, PassAsk, strayUseKey, unusedLine, UNUSED, USE_LEGEND,
-  useLine, usesOf, ZERO_LEGEND,
+  countedFrom, gapsLine, hasIndex, itemUseKey, OUTSIDE_LABEL, PassAsk, strayUseKey, uncountedLine, unusedLine, UNUSED,
+  USE_LEGEND, useLine, usesOf, ZERO_LEGEND,
 } from "./use-model.ts";
 import type { SkillUse, Uses, UseTimes } from "./use-model.ts";
 
@@ -623,7 +623,7 @@ export class LoadoutPage extends LitElement {
   #uses(view: View): Uses | null {
     const loads = this.#loads;
     if (loads === null || loads.gone) return null;
-    return usesOf(view, this.#facts?.value ?? null, loads.value, this.#lanes?.value?.lanes ?? null);
+    return usesOf(view, this.#facts?.value ?? null, loads.value);
   }
 
   /** Asks usage for a pass over the transcripts when its count is old, then reads the count
@@ -1068,8 +1068,8 @@ export class LoadoutPage extends LitElement {
         at % 2 === 1 ? html`<code>${part}</code>` : part)}</p>` : nothing}`;
   }
 
-  /** The skills harnesses loaded that nothing on the shelf or Codex's own holds, on the whole
-   * shelf only: a filter or a project leaves them out, and Find keeps the names it matches. */
+  /** The skills harnesses loaded that no row on the shelf holds, Codex's own among them, on
+   * the whole shelf only: a filter or a project leaves them out, and Find keeps the names it matches. */
   #outsideUse(uses: Uses | null) {
     if (uses === null || this.#at.only !== undefined || this.#filter !== null) return nothing;
     const find = this.#find.trim().toLowerCase();
@@ -1079,19 +1079,22 @@ export class LoadoutPage extends LitElement {
       </section>`;
   }
 
-  /** A skill's use in the pane: the line, the figure with its first and last day, and the
-   * harnesses usage reads. */
+  /** A skill's use in the pane: the line, the figure with its first and last day, the
+   * harnesses whose loads are counted, and those it stands in whose loads are not. */
   #paneUse(uses: Uses | null, at: Extract<Address, { piece: "item" | "global" | "stray" }>, kind: string) {
-    const use = uses === null || at.piece === "global" ? null : uses.skills.get(at.piece === "item"
-      ? itemUseKey(at.section, at.kind, at.name) : strayUseKey(at.harness, kind, at.name)) ?? null;
-    if (uses === null || use === null) return nothing;
-    const from = countedFrom(this.#lanes?.value?.lanes ?? []);
-    const line = useLine(use, USE_TIMES);
-    return html`<section data-part="pane-use"><h3>Use, last 30 days</h3><p>${line}</p>
-      ${use.loads > 0 ? html`<div class="use-fig"><moxi-ui-spark min="0" values=${use.counts.join(",")}
+    if (uses === null || at.piece === "global") return nothing;
+    const key = at.piece === "item" ? itemUseKey(at.section, at.kind, at.name) : strayUseKey(at.harness, kind, at.name);
+    const use = uses.skills.get(key) ?? null;
+    const uncounted = uses.uncountedOf.get(key) ?? [];
+    if (use === null && uncounted.length === 0) return nothing;
+    const from = use === null ? null : countedFrom(this.#loads?.value?.harnesses ?? null, this.#lanes?.value?.lanes ?? []);
+    return html`<section data-part="pane-use"><h3>Use, last 30 days</h3>${
+      use !== null ? html`<p>${useLine(use, USE_TIMES)}</p>` : nothing}
+      ${use !== null && use.loads > 0 ? html`<div class="use-fig"><moxi-ui-spark min="0" values=${use.counts.join(",")}
         label="Loads a day, last 30 days"></moxi-ui-spark><div class="ends cap"><span>${
         USE_TIMES.date(uses.days[0])}</span><span>${USE_TIMES.date(uses.days[uses.days.length - 1])}</span></div></div>` : nothing}
-      ${from !== null ? html`<p class="cap">${from}</p>` : nothing}</section>`;
+      ${from !== null ? html`<p class="cap">${from}</p>` : nothing}
+      ${uncounted.length > 0 ? html`<p class="cap" data-line="pane-uncounted">${uncountedLine(uncounted)}</p>` : nothing}</section>`;
   }
 
   #changed(at: string): string {

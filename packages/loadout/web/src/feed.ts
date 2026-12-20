@@ -349,6 +349,8 @@ export interface LoadsRead {
   days: string[];
   rows: LoadRow[];
   sessions: { harness: string; session: string }[];
+  /** The harnesses whose skill loads usage counts; null from a usage that doesn't say. */
+  harnesses: string[] | null;
   /** The count read every transcript in the window. */
   complete: boolean;
   missing: LoadGap[];
@@ -572,10 +574,11 @@ export function parseLoads(data: unknown): LoadsRead | null {
   if (!isObj(data) || !isStrings(data.days) || !isListOf(data.rows, isLoadRow)
       || !isListOf(data.sessions, (one: unknown): one is { harness: string; session: string } =>
         isObj(one) && isStr(one.harness) && isStr(one.session))
+      || !(data.harnesses === undefined || isStrings(data.harnesses))
       || !isBool(data.complete) || !isListOf(data.missing, isLoadGap)
       || !isNumOrNull(data.last_pass) || !isBool(data.running)) return null;
-  return { days: data.days, rows: data.rows, sessions: data.sessions, complete: data.complete,
-           missing: data.missing, last_pass: data.last_pass, running: data.running };
+  return { days: data.days, rows: data.rows, sessions: data.sessions, harnesses: data.harnesses ?? null,
+           complete: data.complete, missing: data.missing, last_pass: data.last_pass, running: data.running };
 }
 
 /** The lanes of usage's `/api/status`, or null when it isn't one. */

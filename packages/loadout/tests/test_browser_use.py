@@ -28,6 +28,10 @@ LOADS = "**/m/usage/api/skill-loads*"
 PASS = "**/m/usage/api/pass"
 
 
+#: Placing a skill for Pi makes Pi's folder, so the seeded home has Pi.
+PI_GAP = "Loads in Pi are not counted: skills placed there show no zero."
+
+
 def turn(n: int, name: str, skill_dir: str) -> list[dict]:
     """One prompt whose model loads the skill `name` from `skill_dir`, as Claude Code
     records it."""
@@ -88,6 +92,7 @@ def answer(shell, **over) -> dict:
     """A count of 12 loads of tidy-notes, not whole unless `over` says so."""
     days = [(dt.date(2026, 11, 21) + dt.timedelta(days=n)).isoformat() for n in range(30)]
     return {"tz": "UTC", "days": days, "sessions": [{"harness": "codex", "session": "s"}],
+            "harnesses": ["claude", "codex", "opencode"],
             "rows": [{"harness": "codex", "name": "tidy-notes", "via": "listed_read",
                       "dir": str(kit.target_of(shell, "skill", "tidy-notes", "codex")),
                       "counts": [0] * 29 + [12], "loads": 12, "last_at": time.time(), "in": [0]}],
@@ -107,7 +112,7 @@ def test_the_shelf_counts_each_skills_loads_and_names_the_unused(page):
     expect(panel.locator(".shelf-row", has_text="code-reviewer").locator('[data-part="use"]')).to_have_count(0)
     expect(panel.locator('[data-line="use-legend"]')).to_contain_text(
         "Unused in 30 days means no harness did. A skill only ever opened by its path is drawn unused.")
-    expect(panel.locator('[data-line="use-gaps"]')).to_have_count(0)
+    expect(panel.locator('[data-line="use-gaps"]')).to_have_text(PI_GAP)
     outside = panel.locator('[data-shelf-section="outside"]')
     expect(outside).to_contain_text("Also loaded in the last 30 days, from outside your loadout")
     expect(outside.locator("li")).to_have_text(["slides:deck 1"])
@@ -123,9 +128,10 @@ def test_the_unused_filter_has_an_address_and_turns_off_again(page):
     expect(shelf_row(panel, "review-diff")).to_be_visible()
     expect(shelf_row(panel, "tidy-notes")).to_have_count(0)
     expect(panel.locator('[data-shelf-section="outside"]')).to_have_count(0)
-    # review-diff, write-changelog and both release-checklists, each described "A skill."
-    expect(panel.locator('[data-line="unused"]')).to_contain_text("4 skills no harness loaded in the last 30 days.")
-    expect(panel.locator('[data-line="unused"]')).to_contain_text("32 characters together.")
+    # review-diff, which Pi doesn't get, and the release-checklist not placed yet, each
+    # described "A skill."
+    expect(panel.locator('[data-line="unused"]')).to_contain_text("2 skills no harness loaded in the last 30 days.")
+    expect(panel.locator('[data-line="unused"]')).to_contain_text("16 characters together.")
     page.reload()
     expect(unused).to_have_attribute("aria-pressed", "true")
     expect(shelf_row(panel, "tidy-notes")).to_have_count(0)
@@ -140,8 +146,10 @@ def test_the_pane_says_how_often_and_where_it_was_counted(page):
     expect(use).to_contain_text("Used 2 times in the last 30 days, in 1 session; last ")
     expect(use.get_by_role("img", name="Loads a day, last 30 days")).to_be_visible()
     expect(use).to_contain_text("Counted from Claude Code.")
+    expect(use).to_contain_text("Loads in Pi are not counted.")
     panel = kit.open_page(page, "item/user/skill/review-diff")
     expect(use).to_contain_text("Not used in the last 30 days.")
+    expect(use).not_to_contain_text("not counted")
     panel = kit.open_page(page, "item/user/agent/code-reviewer")
     expect(panel.locator('[slot="pane"] moxi-ui-markdown')).to_be_visible()
     expect(use).to_have_count(0)
@@ -157,14 +165,37 @@ def test_a_count_that_is_not_whole_draws_no_zero_and_says_what_it_missed(shell, 
     expect(panel.locator('[data-action="only-unused"]')).to_have_count(0)
     expect(panel.locator('[data-line="use-gaps"]')).to_have_text(
         "3 Codex rollouts are compressed and not read. "
-        "2 Codex skill reads could not be told apart: those skills show no zero.")
+        "2 Codex skill reads could not be told apart: those skills show no zero. " + PI_GAP)
     expect(panel.locator('[data-line="use-legend"]')).not_to_contain_text("Unused")
     # The filter comes back with a count that can say what went unused.
     found.update(complete=True, missing=[gap("unsure", harness="codex", count=2, name="review-diff")])
     page.reload()
     expect(panel.locator('[data-action="only-unused"]')).to_have_attribute("aria-pressed", "true")
-    expect(shelf_row(panel, "write-changelog")).to_be_visible()
+    expect(shelf_row(panel, "release-checklist")).to_be_visible()
     expect(shelf_row(panel, "review-diff")).to_have_count(0)
+
+
+def test_a_skill_placed_for_pi_is_never_called_unused_though_usage_has_a_lane_for_pi(page):
+    with page.expect_response("**/m/usage/api/status*") as status:
+        panel = kit.open_page(page)
+    assert "pi" in {lane["harness"] for lane in status.value.json()["lanes"]}
+    expect(use_of(panel, "review-diff")).to_have_text("unused in 30 days")
+    expect(shelf_row(panel, "write-changelog")).to_be_visible()
+    expect(use_of(panel, "write-changelog")).to_have_count(0)
+    panel = kit.open_page(page, "item/user/skill/write-changelog")
+    use = panel.locator('[data-part="pane-use"]')
+    expect(use.locator("p")).to_have_text(["Loads in Pi are not counted."])
+
+
+def test_codexs_own_skills_are_listed_with_those_from_outside(shell, page):
+    own = kit.target_of(shell, "skill", "tidy-notes", "codex").parent / ".system" / "imagegen"
+    own.mkdir(parents=True)
+    (own / "SKILL.md").write_text("---\nname: imagegen\ndescription: Draw.\n---\n", encoding="utf-8")
+    assert [one["name"] for one in kit.status(shell)["codex_skills"]] == ["imagegen"]
+    row = {**answer(shell)["rows"][0], "name": "imagegen", "dir": str(own)}
+    page.route(LOADS, lambda route: route.fulfill(json=answer(shell, rows=[row])))
+    panel = kit.open_page(page)
+    expect(panel.locator('[data-shelf-section="outside"] li')).to_have_text(["imagegen 12"])
 
 
 def test_an_old_count_asks_usage_for_one_pass(shell, page):
@@ -179,7 +210,7 @@ def test_an_old_count_asks_usage_for_one_pass(shell, page):
     page.route(LOADS, lambda route: route.fulfill(json=found))
     page.route(PASS, start)
     panel = kit.open_page(page)
-    expect(panel.locator('[data-line="use-gaps"]')).to_have_text("Still reading transcripts.")
+    expect(panel.locator('[data-line="use-gaps"]')).to_have_text("Still reading transcripts. " + PI_GAP)
     expect(use_of(panel, "tidy-notes")).to_contain_text("12")
     # The pass stopped short: the same count is old still, and is not asked about again.
     found.update(running=False)
