@@ -2,10 +2,12 @@
 starts sessions' real page server: which shells the session ran, each start and end a
 Background item among the records by time, one line on the end at `minimal` and a card
 each at `shown`; whether any runs, an open shell reading running in the dock's strip only
-while turns lists the session, and on Codex only while turns' whole agent list names it;
-and what each printed, in the shell pane, its tail stripped of the terminal's escapes,
-with turns' newer live tail for a running Codex shell and a read every 2 s while the pane
-is open on it. Without turns no shell runs and turns is not read; a small install, with ui
+while turns lists the session, and where the session offers `shells` (Codex) only while
+turns' whole agent list names it; and what each printed, in the shell pane, its tail
+stripped of the terminal's escapes, with turns' newer live tail for a running shell of a
+session offering `shells` and a read every 2 s while the pane is open on it. A Codex
+session that does not offer `shells` keeps sessions' tail and turns' shells are not read.
+Without turns no shell runs and turns is not read; a small install, with ui
 and sessions only, draws the shells and reads no other module; a failed shells read drops
 only the shells. Each at desk width and at 390 px.
 
@@ -163,10 +165,13 @@ class Shells(Around):
         self._json(route, {"entries": self.tails, "complete": True})
 
 
-def codex_session(*, names: list[str], complete: bool = True) -> dict:
-    """turns' session for the Codex thread, its agent list naming `names` as shells."""
+def codex_session(*, names: list[str], complete: bool = True, offers_shells: bool = True) -> dict:
+    """turns' session for the Codex thread, its agent list naming `names` as shells. It
+    offers `shells`, as a Codex session that serves turns' `/api/shells` does, unless
+    `offers_shells` is false."""
     session = turns_session(tid(21), agents=[])
-    session.update({"key": "codex-a", "harness": "codex"})
+    session.update({"key": "codex-a", "harness": "codex",
+                    "capabilities": ["agents", "shells"] if offers_shells else ["agents"]})
     session["agents"] = {"entries": [{"id": one, "kind": "shell", "state": "running", "final": False,
                                       "description": None, "parent_id": None} for one in names],
                          "complete": complete}
@@ -386,6 +391,33 @@ def test_a_slow_shells_read_still_lands_in_the_open_pane(full_shell, ui_contexts
     ui_width_check(page, width=PHONE)
 
 
+@pytest.mark.skipif(not has("turns"), reason="turns is not installed")
+def test_a_codex_session_without_shells_keeps_sessions_tail_and_reads_no_live_tail(full_shell, ui_contexts,
+                                                                                    ui_width_check):
+    page = ui_contexts(full_shell).pages[0]
+    stubs = Shells(page)
+    # The agent list names the process, and turns would give a newer tail, but the session
+    # does not offer `shells`: the capability decides, not the harness name.
+    stubs.live = [codex_session(names=[PROCESS], offers_shells=False)]
+    stubs.tails = [{"id": PROCESS, "tail": "live output\n", "tail_cut": False, "tail_at": time.time() + 60}]
+    open_thread(page, route=CODEX)
+    # Without `shells` every open shell of a session turns lists runs.
+    chips = dock_shells(page)
+    expect(chips).to_have_count(1)
+    chips.first.click()
+    view = pane(page)
+    expect(view.locator('[data-line="state"]')).to_have_text("running")
+    tail = view.locator('[data-part="tail"]')
+    expect(tail).to_have_attribute("data-live", "false")
+    expect(tail).to_contain_text("Serving on port 8000")
+    # The open pane's next 2 s read goes to sessions alone.
+    with page.expect_request(lambda request: "/m/sessions/api/shells?" in request.url, timeout=5_000):
+        pass
+    expect(tail).to_contain_text("Serving on port 8000")
+    assert [url for url in stubs.shells_asked if "/m/turns/" in url] == []
+    ui_width_check(page, width=PHONE)
+
+
 def test_without_turns_no_shell_runs_and_turns_is_not_read(no_turns_shell, ui_contexts, ui_width_check):
     page = ui_contexts(no_turns_shell).pages[0]
     asked: list[str] = []
@@ -450,49 +482,20 @@ def through_the_gateway(page: Any) -> None:
     page.route(re.compile(r"/m/sessions/(claude|codex)/"), serve)
 
 
-def test_on_the_phone_a_redacted_shell_reads_hidden_for_command_description_and_tail(
+def test_on_the_phone_the_thread_and_its_shells_are_not_drawn_or_read(
     full_shell, ui_contexts, ui_width_check,
 ):
     page = ui_contexts(full_shell, service_workers="block").pages[0]
-    Shells(page)
-    shown_levels(page)
-
     page.add_init_script(
         "if (navigator.serviceWorker) navigator.serviceWorker.register = () => Promise.resolve();")
     through_the_gateway(page)
-    page.route(
-        "**/m/sessions/api/shells?*",
-        lambda route: route.fulfill(
-            status=200,
-            content_type="application/json",
-            body=json.dumps({
-                "entries": [{
-                    "id": TESTS_TASK,
-                    "agent": None,
-                    "command": None,
-                    "description": None,
-                    "cwd": None,
-                    "started_at": T["tests"],
-                    "noted_at": T["tests"],
-                    "status": "completed",
-                    "ended_at": T["ended"],
-                    "exit_code": 0,
-                    "tail": None,
-                    "tail_cut": False,
-                    "tail_at": T["ended"],
-                }],
-                "complete": True,
-            }),
-        ),
-    )
-    thread = open_thread(page, route=CLAUDE)
+    asked: list[str] = []
+    page.on("request", lambda request: asked.append(request.url))
+    page.goto(f"/m/sessions/{CLAUDE}")
     expect(page.locator("html")).to_have_attribute("data-gateway", "on")
-    card = bg(thread).nth(1)
-    card.locator(".card-head").click()
-    expect(card.locator("pre.box")).to_have_text("(hidden)")
-    card.get_by_role("button", name="Show its output").click()
-    view = pane(page)
-    expect(view.locator('[data-line="command"]')).to_have_text("(hidden)")
-    expect(view.locator('[data-line="description"]')).to_have_text("(hidden)")
-    expect(view.locator('[data-part="tail"]')).to_have_text("(hidden)")
+    panel = page.locator(PANEL)
+    expect(panel.locator("moxi-sessions-waiting")).to_have_count(1)
+    expect(panel.locator("moxi-sessions-thread")).to_have_count(0)
+    expect(panel.locator("moxi-sessions-list")).to_have_count(0)
+    assert not [url for url in asked if "/m/sessions/api/" in url], asked
     ui_width_check(page, width=PHONE)

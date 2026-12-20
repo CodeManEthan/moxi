@@ -43,12 +43,13 @@ moxi doctor memory
 | `moxi memory status [--json]` | print the index's state (below) |
 | `moxi memory export [--root DIR] [--to DIR] [--no-push]` | write one project's past sessions, redacted again, to its export folder, and commit and push it (below) |
 | `moxi memory import DIR` | build the index from a project's export instead of from transcripts (below) |
+| `moxi memory snapshot add NAME --at TIME [--prompt-file FILE] [--markers FILE]... [--sweep-transcripts] [--exclude-session ID]... [--keep-session ID]... [--cut-session ID]... [--exclude-notes GLOB]... [--keep-notes PATH]... [--notes-dir DIR]...` | cut a memory snapshot: a frozen, read-only copy of what recall reads, as it stood just before TIME (below) |
 
 Exit codes: 0 a search that ran, with or without a hit, an ingest or rebuild asked for, a
 status with an index, and an export or import done; 1 no index, or one that can't be read,
 an export or import refused, an export whose commit or push failed, and an ingest or
 reindex while the index came from an export; 2 bad arguments or a setting
-memory can't use.
+memory can't use; 3 a snapshot cut refused.
 
 ### Search
 
@@ -343,6 +344,74 @@ transcripts.
 
 Export and import run where memory runs, Linux and macOS.
 
+### Memory snapshots
+
+A memory snapshot is a frozen copy of what recall reads, as it stood just before a moment:
+for a hand test whose prompt the sessions after that moment have already seen, a
+snapshot cut before the prompt was first planned lets a test session find the answer
+only by digging back on its own. It is cut once per prompt and read by any number of
+runs.
+
+```sh
+moxi memory snapshot add p5 --at "2026-12-09 14:02" --prompt-file ~/tests/p5.md \
+    --keep-session 0190b000-0000-7000-8000-00000000a001
+```
+
+Everything dated before `--at` is kept and everything at or after it left out. Set it at
+or before the first record you know of that planned or discussed the test, not at the
+prompt's own time. The snapshot is a folder in the `snapshots` folder of memory's data
+folder, named by a random id; its name is kept in its manifest. It holds:
+
+- a trimmed copy of the index: the rows and tool-result tails dated before the moment,
+  of the sessions the snapshot keeps, with the text the trims took out purged from the
+  file, so no byte of it holds that text;
+- a list of the transcript files as they stood (sessions' cut list), each with the byte
+  it is read to: Claude Code, Codex and Pi only, since their sessions are append-only
+  files with a time on each record. A record dated before the moment that sits after a
+  later-dated line is left out, from the list and the index alike;
+- the session table and the recall log as they stood, with the queues emptied;
+- each notes folder as it stood: from the last commit before the moment for a folder in
+  a git work tree, else the files last changed before it. The notes root always; another
+  folder only when `--notes-dir` or `snapshot.notes_dirs` names it;
+- copies of memory's, sessions' and notes' config, pointed at the frozen parts;
+- `snapshot.toml`, the manifest, and `excluded.jsonl`, what was left out and why. Neither
+  holds any record's text.
+
+The cut runs no ingest and writes nothing in the live index, state, notes or config. It
+refuses until the live index has read everything before the moment: each folder answered
+by a walk that started after it, nothing to read again and nothing waiting. Run
+`moxi memory ingest`, wait, and cut again. A cut that fails or is stopped leaves only a
+part folder, which a later cut removes. Every session that ran in a snapshot seat is left
+out of every later snapshot.
+
+**Markers** keep test material out. Each line of a file in `snapshot.marker_files` or
+named by `--markers` is a marker, and so is the prompt file's first twelve words; a line
+of fewer than `snapshot.marker_min_words` words stops the cut, naming its file and line,
+so a heading can't sweep away most sessions (blank lines are skipped). A session whose
+records before the moment hold a marker is cut just before the first one, keeping its
+lead-up; a notes file that holds one is left out. The index is searched by default; it
+holds only the end of each tool result, so `--sweep-transcripts` also reads every
+transcript file up to the moment, which takes minutes on a large machine. A marker in a
+message you typed (or one whose harness doesn't say who wrote it) is not cut alone, since
+it may be where you first said it: the cut refuses until you cut that session just before
+it (`--cut-session ID`), keep it to the moment with the marker not applied
+(`--keep-session ID`), or leave it out (`--exclude-session ID`).
+
+**The review** runs with `--prompt-file`. It reads the live index and the frozen notes
+over the `snapshot.review_days` before the moment and lists, oldest first, every record
+holding the prompt's opening and the `snapshot.review_shown` records that share most of
+its subject: each word of the prompt, glue words dropped, weighs more the fewer records
+hold it, and a record scores the weights of the words it holds. Each line shows the
+session or notes file, the time, who wrote it, the words it shares and a snippet. Until
+each listed record is settled, the cut refuses and prints them. Settle a session by
+leaving it out or keeping it as unrelated (`--exclude-session`, `--keep-session`), a notes
+file by `--exclude-notes PATH` or `--keep-notes PATH`, or move `--at` earlier. The review
+is an aid, not a proof: a plan that shares few of the prompt's words can go unlisted.
+The manifest keeps how each listed record was settled and a SHA-256 of the prompt, never
+its text.
+
+Memory runs on Linux and macOS, so snapshots do.
+
 ## What each session gets
 
 From the next session on, a Claude Code session, a Codex session started through turns'
@@ -408,6 +477,19 @@ returned, and turns can still drop a late answer. The state store keeps no promp
 text, removes its small outcome records after 90 days, and `moxi memory status` summarizes
 the last seven days. To compare noted sessions with others, keep `reminder.enabled` on: the
 note opens with the reminder's sentence, so both groups then see it.
+
+None of these tells a session to run a command its launch refuses it, as a launcher
+child's `parent_refuse` does for its parent session (turns' `refused_command` reads the
+session's refusal stamp):
+
+- refused `moxi memory search`: the start line keeps only its sentence about `moxi
+  sessions read`, and the prompt sends neither the reminder nor the note;
+- refused `moxi sessions read`: the start line keeps only its sentences about `moxi memory
+  search`, the lists are left out (the session's row and identity are still written), and
+  the note leaves out its closest sessions' read commands;
+- refused both: no start line, no lists and nothing at a prompt.
+
+A session with no refusal stamp, such as the child itself, gets everything above.
 
 A launch through turns also lets the two commands the start line names run without an
 approval prompt: Claude Code gets `Bash(moxi memory search:*)` and `Bash(moxi sessions
@@ -685,11 +767,24 @@ there is no prompt, it:
    the project's best hits and its notes directory's best files, then the whole index's
    best hits and the notes root's best files that the project's part didn't already
    show, each part under its own heading in the brief. The notes are read whole,
-   however many files there are, and a notes directory that doesn't exist counts as
-   none. A text with no keyword gets no first search;
+   however many files there are, each file once per first search, and a notes directory
+   that doesn't exist counts as none. A keyword matches with case ignored, except that a
+   letter outside ASCII that folds to ASCII letters (a long s, a sharp s, the Kelvin
+   sign, a ligature) doesn't match an ASCII keyword. The parts' session searches and the
+   notes scan run at once. A text with no keyword gets no first search;
 2. writes the brief with those hits, where the recall may look further, and how it
    answers: as soon as it has one useful point (from the first search alone when that
-   holds one), at most `recall.max_points` points, or the single word `NOTHING`.
+   holds one), at most `recall.max_points` points, or the single word `NOTHING`. A point
+   about a claim or an assumption quotes the statement in its speaker's own words, then
+   gives the verdict and what is true, with its source (`Claim "the release hasn't
+   shipped yet": false: version 2.3 shipped on March 4 [session <id>]`), and never
+   restates it with the verdict in front, which can turn its sense around.
+
+When the launcher can steer a later part into the child's open turn (a child with
+`refire = "feed"` and `lifetime = "until-report"` starting a new fork), the brief does
+not wait for the first search: the child starts with the brief, which says the first
+search's hits are on their way and not to wait for them, and the hits follow within
+seconds under "The rest of your brief:".
 
 With neither a prompt nor a caller's text there is no brief, and the child doesn't
 start. The brief reads memory's config at each firing; a config in error refuses the
@@ -826,6 +921,12 @@ effect at the next read.
 | `recall.chat.enabled` | `false` | whether the connector's `recall` tool starts recalls for a chat in the Claude apps; each recall spends tokens |
 | `recall.chat.running_max` | `2` | the most chat recalls of one conversation running at once, 1 to 5; past it a call starts none (`busy`) |
 | `recall.chat.drop_after_s` | `900` | how long a chat recall's piece waits to be handed over before it is dropped, in seconds, 60 to 86400 |
+| `snapshot.exclude_notes` | `[]` | globs under each notes folder that every memory snapshot leaves out: the folders that hold hand-test sets |
+| `snapshot.notes_dirs` | `[]` | notes folders outside the notes root that every snapshot also freezes; absolute or starting with `~` |
+| `snapshot.marker_files` | `[]` | files of marker lines, such as the prompts of each hand-test set; absolute or starting with `~` |
+| `snapshot.marker_min_words` | `8` | the fewest words a marker line may hold; at least 1 |
+| `snapshot.review_days` | `7` | how many days before a snapshot's moment the review reads; at least 1 |
+| `snapshot.review_shown` | `30` | how many of the records sharing most of the prompt's words the review lists; at least 1 |
 
 A config that still sets a retired key is refused, with what to set instead:
 
@@ -847,8 +948,10 @@ lists off, take `memory` off turns' `start.order`.
 memory reads no environment variable of its own. Its folders move with the core's, like
 every module's: the session table, the writer lock and the rebuild lock in its state
 folder (`~/.local/state/moxi/memory` by default), with the recall folder, `subconscious/`
-(the chat recall's state and the old log), there, and the index in the `index` folder
-of its cache folder (`~/.cache/moxi/memory/index`). `moxi paths memory` prints both.
+(the chat recall's state and the old log), there, the index in the `index` folder
+of its cache folder (`~/.cache/moxi/memory/index`), and the memory snapshots in the
+`snapshots` folder of its data folder (`~/.local/share/moxi/memory/snapshots`).
+`moxi paths memory` prints them.
 
 ## A recall child of your own
 
@@ -860,10 +963,15 @@ copy the values you want into a child preset of your own.
 Set `brief_from = "memory.recall"` on that preset for the first search, where to look
 further, and an answer of at most `recall.max_points` points or the single word
 `NOTHING`. Its tools, limits, triggers, delivery and lifetime are the preset's to set.
+The launcher's `brief_add` adds the preset's own text below the brief.
 
 A report's session reference is written `[session <id>]`, with any further note after
-a comma or a space. It is real when memory's index holds that id. A path reference is
-a backticked path, which turns checks.
+a comma or a space. It is real when memory's index holds that id: a main session, a
+subagent, a tool result's tail or a source memory has read. memory answers through the
+index's indexes, so the check stays quick on a large index. A generation made before
+those indexes gains them when memory next writes to it; until then an id that names no
+main session is looked for by reading the whole table. A path reference is a backticked
+path, which turns checks.
 
 **A recall on a topic.** With the child on, an agent asks it about a topic with
 `moxi launcher child NAME "TOPIC"`; the brief takes TOPIC as its text. No cap counts

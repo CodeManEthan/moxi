@@ -256,7 +256,7 @@ def test_what_the_command_leaves_ends_when_it_exits(child, tmp_path):
         kill(pid)
 
 
-# -- nothing is written to the input -------------------------------------------------------
+# -- without keys, nothing is written to the input ----------------------------------------
 
 def test_nothing_is_written_to_the_terminal_input(child):
     run = proc.run(child("--stdin-s", "1.5"), timeout_s=PROC_WAIT_S, terminal=True)
@@ -306,6 +306,203 @@ def test_a_windows_with_no_pseudo_console_is_refused_by_name(child, monkeypatch)
     assert "pseudo-console" in proc.terminal_here()
     with pytest.raises(proc.NoTerminal, match="pseudo-console"):
         proc.run(child(), timeout_s=PROC_WAIT_S, terminal=True)
+
+
+# -- keys ----------------------------------------------------------------------------------
+
+# The child keys type into: --line (say `line ready`, read a line, say what came, exit),
+# --raw (put its terminal in raw mode, say `raw ready`, then say each key it reads by its
+# number until it has had Ctrl+C and Esc, and exit), or --still (say `once`, then sleep
+# without reading). Text it got is said with ascii(), so the console's code page can't
+# change it.
+KEYS_CHILD = r"""
+import os, sys, time
+
+def say(text):
+    os.write(1, text.encode())
+
+mode = sys.argv[1]
+if mode == "--line":
+    say("line ready\n")
+    say("got %s\n" % ascii(input()))
+elif mode == "--raw":
+    if sys.platform == "win32":
+        import ctypes, msvcrt
+        kernel32 = ctypes.WinDLL("kernel32")
+        # No processed input: Ctrl+C is read as a key, not raised as a signal.
+        kernel32.SetConsoleMode(kernel32.GetStdHandle(-10), 0)
+        read = msvcrt.getwch
+    else:
+        import tty
+        tty.setraw(0)
+        read = lambda: os.read(0, 1).decode()
+    say("raw ready\n")
+    seen = set()
+    while not {3, 27} <= seen:
+        key = ord(read())
+        seen.add(key)
+        say("key %d\n" % key)
+    say("raw done\n")
+else:
+    say("once\n")
+    time.sleep(60)
+"""
+
+
+@pytest.fixture
+def keys_child(tmp_path: Path):
+    path = tmp_path / "keys_child.py"
+    path.write_text(textwrap.dedent(KEYS_CHILD))
+
+    def argv(mode: str) -> list[str]:
+        return [sys.executable, str(path), mode]
+
+    return argv
+
+
+def test_keys_types_a_line_the_child_reads(keys_child):
+    sent = []
+
+    def keys(text: str) -> str | None:
+        if "line ready" in text and not sent:
+            sent.append(text)
+            return "h\u00e9llo\r"
+        return None
+
+    run = proc.run(keys_child("--line"), timeout_s=PROC_WAIT_S, terminal=True, keys=keys)
+
+    assert run.ended == proc.ENDED_EXIT
+    assert run.code == 0
+    assert "got 'h\\xe9llo'" in lines(run.output)
+
+
+def test_keys_reach_a_raw_child_as_ctrl_c_and_esc(keys_child):
+    sent: list[bytes] = []
+
+    def keys(text: str) -> bytes | None:
+        # Each key once, the next only when the child said it read the one before.
+        shown = lines(text)
+        due = b"\x1b" if "key 3" in shown else b"\x03" if "raw ready" in shown else None
+        if due is None or due in sent:
+            return None
+        sent.append(due)
+        return due
+
+    run = proc.run(keys_child("--raw"), timeout_s=PROC_WAIT_S, terminal=True, keys=keys)
+
+    shown = lines(run.output)
+    assert run.ended == proc.ENDED_EXIT, run.output
+    assert "key 3" in shown
+    assert "key 27" in shown
+    assert "raw done" in shown
+
+
+def test_keys_giving_nothing_writes_nothing_and_is_called_on_a_still_screen(child):
+    seen: list[str] = []
+
+    def keys(text: str) -> bytes | None:
+        seen.append(text)
+        return b"" if len(seen) % 2 else None
+
+    run = proc.run(child("--stdin-s", "1.5"), timeout_s=PROC_WAIT_S, terminal=True,
+                   keys=keys)
+
+    assert run.ended == proc.ENDED_EXIT
+    assert "stdin 'nothing'" in lines(run.output)
+    # Two calls in a row with the same text: one came with nothing read between them.
+    assert any(first == second for first, second in zip(seen, seen[1:]))
+
+
+def test_watch_is_called_on_a_still_screen_and_ends_the_run_early(keys_child):
+    seen: list[str] = []
+
+    def watch(text: str) -> bool:
+        seen.append(text)
+        return "once" in text and len(seen) >= 2 and seen[-1] == seen[-2]
+
+    run = proc.run(keys_child("--still"), timeout_s=60, terminal=True, watch=watch)
+
+    assert run.ended == proc.ENDED_WATCH
+    assert run.elapsed_s < 20
+
+
+def test_keys_is_called_after_watch_and_not_once_watch_ends_the_run(keys_child):
+    calls: list[str] = []
+
+    def watch(text: str) -> bool:
+        calls.append("watch")
+        return calls.count("keys") >= 2
+
+    def keys(text: str) -> None:
+        calls.append("keys")
+
+    run = proc.run(keys_child("--still"), timeout_s=60, terminal=True, watch=watch,
+                   keys=keys)
+
+    assert run.ended == proc.ENDED_WATCH
+    assert calls[-1] == "watch"
+    assert calls[:-1] == ["watch", "keys"] * (len(calls) // 2)
+
+
+@pytest.mark.parametrize("given", [LookupError("keys failed"), 42, False, 0, []])
+def test_a_keys_that_raises_or_gives_something_else_ends_the_run_and_raises(keys_child,
+                                                                           given):
+    def keys(text: str):
+        if "once" in text:
+            if isinstance(given, Exception):
+                raise given
+            return given
+        return None
+
+    began = time.monotonic()
+    with pytest.raises(LookupError if isinstance(given, Exception) else TypeError):
+        proc.run(keys_child("--still"), timeout_s=60, terminal=True, keys=keys)
+    assert time.monotonic() - began < 30
+
+
+def test_keys_more_than_the_input_takes_never_hold_the_run_past_its_deadline(
+        keys_child, monkeypatch):
+    from moxi import _pty
+
+    writes: list[float] = []
+    if sys.platform == "win32":
+        from moxi import _win
+
+        write = _win.PseudoConsole.write
+
+        def counted(self, data):
+            writes.append(time.monotonic())
+            return write(self, data)
+
+        monkeypatch.setattr(_win.PseudoConsole, "write", counted)
+    else:
+        write = _pty._write
+
+        def counted(master, data):
+            writes.append(time.monotonic())
+            return write(master, data)
+
+        monkeypatch.setattr(_pty, "_write", counted)
+    started: list[float] = []
+    timeout_s = 2
+
+    run = proc.run(keys_child("--still"), timeout_s=timeout_s, terminal=True,
+                   on_start=lambda ident: started.append(time.monotonic()),
+                   keys=lambda text: b"x" * (8 << 20) if "once" in text else None)
+
+    assert run.ended == proc.ENDED_DEADLINE
+    assert run.elapsed_s < timeout_s + proc.KILL_GRACE + 20
+    assert writes, "nothing was typed"
+    # The run's deadline is no later than its start plus timeout_s.
+    assert all(at < started[0] + timeout_s for at in writes)
+    count = len(writes)
+    time.sleep(0.5)
+    assert len(writes) == count
+
+
+def test_keys_is_refused_without_terminal(child):
+    with pytest.raises(ValueError, match="keys"):
+        proc.run(child(), timeout_s=PROC_WAIT_S, keys=lambda text: None)
 
 
 # -- plain_text ----------------------------------------------------------------------------

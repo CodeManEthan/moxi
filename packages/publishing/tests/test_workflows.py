@@ -115,7 +115,7 @@ def test_each_job_holds_only_the_permissions_it_needs():
     assert [job for job, b in found.items() if "id-token: write" in b] == ["publish"]
     assert [job for job, b in found.items() if "contents: write" in b] == ["release"]
     assert sorted(job for job, b in found.items() if "actions: read" in b) == [
-        "gate", "verify"]
+        "build", "gate", "verify"]
     assert [job for job, b in found.items() if "environment: pypi" in b] == ["publish"]
     # The job holding the write token runs no code of the repo's.
     assert "uv " not in found["release"] and "actions/checkout" not in found["release"]

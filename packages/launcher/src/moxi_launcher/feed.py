@@ -4,6 +4,28 @@ The prompt listener, the by-name child command and the parent's reply listeners 
 short entries under one feed lock. A detached feeder owns a second lock for its life,
 steers entries into an open child, waits out an in-flight report, and starts a new firing
 only after the preceding invocation has ended. Reply entries never start a child.
+
+Every ask of a child that lives until its report goes through the feed, whatever its
+`refire`. Under `refire = "replace"` the prompt listener sets the feed's current firing to
+the one each prompt starts (`claim`), so an ask finds the fork the last prompt started.
+An ask, and every firing the feeder makes, registers with turns' `keep_open`
+(`firing.register_firing`): while an invocation of the child is `open` or `in-flight`,
+turns registers nothing and ends nothing, and names that invocation, which becomes the
+feed's current firing (`hand_back` for an ask), so the ask is steered into that fork or
+waits out its report. No ask and no queued entry ever ends a running fork.
+
+A firing whose brief comes in two parts appends the later part as a `brief` entry
+(`append_brief`), bound to its invocation: it is appended only while that invocation is
+the feed's current one, steered only into it, and dropped, never fired, once another
+invocation or none is current.
+
+A prompt the person typed, steered into a running child, asks turns to start the child's
+time limit again: the feeder passes turns' `restart_limit` with it, and the entry ends
+with `NEW_QUESTION`. Its entry carries the mark `own`, set where the prompt is queued. A
+prompt entry without the mark (another agent's message, or one a launcher without the
+mark queued) and every other kind are steered with neither, as is every entry when the
+installed turns is older than `RESTART_LIMIT_INTERFACE`. A prompt that starts a new child
+is that child's own task and has no such line.
 """
 
 from __future__ import annotations
@@ -20,7 +42,7 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
-from moxi import files, paths, proc, times
+from moxi import files, modules, paths, proc, times
 from moxi.paths import Layout
 
 from . import children
@@ -29,20 +51,30 @@ from .first import MODULE
 log = logging.getLogger("moxi.launcher.feed")
 
 FEEDS = "feeds"
-PROMPT, ASK, REPLY = "prompt", "ask", "reply"
-KINDS = (PROMPT, ASK, REPLY)
+PROMPT, ASK, REPLY, BRIEF = "prompt", "ask", "reply", "brief"
+KINDS = (PROMPT, ASK, REPLY, BRIEF)
 BY = {
     PROMPT: "launcher-prompt",
     ASK: "launcher-ask",
     REPLY: "launcher-reply",
+    BRIEF: "launcher-brief",
 }
 HEADINGS = {
     PROMPT: "The person's next prompt:",
     ASK: "The main agent asks:",
     REPLY: "The main agent's reply:",
+    BRIEF: "The rest of your brief:",
 }
 FEED_NOTICE = ("Later prompts from the person, replies from the main agent, and asks from "
                "the main agent will be steered into this turn under their headings.")
+ASK_NOTICE = ("Asks from the main agent will be steered into this turn under the heading "
+              f"\"{HEADINGS[ASK]}\".")
+#: The line a prompt the person typed ends with when it is steered into a running child.
+NEW_QUESTION = ("This is a new question: search for what it needs and cover it in your "
+                "final report. If your report is already held, do that search and send a "
+                "new report.")
+#: The first turns interface whose `Session.steer` takes `restart_limit`.
+RESTART_LIMIT_INTERFACE = 8
 STEP_S = 1.0
 STEER_WAIT_S = 5.0
 
@@ -95,11 +127,17 @@ def _write(state: Mapping[str, Any], env: Mapping[str, str] | None = None) -> No
                        json.dumps(dict(state), separators=(",", ":")))
 
 
-def _entry(kind: str, text: str, job: Any | None, at: float) -> dict[str, Any]:
+def _entry(kind: str, text: str, job: Any | None, at: float, *,
+           invocation: str | None = None, own: bool = False) -> dict[str, Any]:
     if kind not in KINDS:
         raise ValueError(f"unknown feed entry kind {kind!r}")
-    return {"id": uuid.uuid4().hex, "kind": kind, "text": text, "at": at,
+    made = {"id": uuid.uuid4().hex, "kind": kind, "text": text, "at": at,
             "job": asdict(job) if job is not None else None}
+    if kind == BRIEF:
+        made["invocation"] = invocation
+    if kind == PROMPT:
+        made["own"] = own
+    return made
 
 
 def _feeder_running(parent: str, child: str,
@@ -129,11 +167,12 @@ def _process_env(env: Mapping[str, str]) -> dict[str, str]:
     return process_env(env)
 
 
-def submit(job: Any, kind: str, *, env: Mapping[str, str] | None = None,
-           at: float | None = None,
+def submit(job: Any, kind: str, *, own: bool = False,
+           env: Mapping[str, str] | None = None, at: float | None = None,
            spawn: Callable[[str, str, Mapping[str, str]], None] = _spawn) -> bool:
     """Claim an empty feed for `job`'s invocation and answer true, or append `kind` and
-    answer false. A false answer starts a feeder when none owns the feeder lock."""
+    answer false. A false answer starts a feeder when none owns the feeder lock. `own`
+    marks a prompt the person typed (turns' `own`)."""
     whole = dict(os.environ if env is None else env)
     parent, child = str(job.parent), str(job.name)
     needs_feeder = False
@@ -147,12 +186,59 @@ def submit(job: Any, kind: str, *, env: Mapping[str, str] | None = None,
             return True
         state["parent_request"] = state.get("parent_request") or job.parent_request
         state["queue"].append(_entry(kind, job.prompt, job,
-                                     time.time() if at is None else at))
+                                     time.time() if at is None else at, own=own))
         needs_feeder = not _feeder_running(parent, child, whole)
         _write(state, whole)
     if needs_feeder:
         spawn(parent, child, whole)
     return False
+
+
+def claim(job: Any, *, env: Mapping[str, str] | None = None, at: float | None = None,
+          spawn: Callable[[str, str, Mapping[str, str]], None] = _spawn) -> None:
+    """Make `job`'s invocation this feed's current firing, in place of any earlier one, as
+    a prompt's firing under `refire = "replace"` does. The queue stays: entries in it go
+    to the new firing. Starts a feeder when entries wait and none owns the feeder lock."""
+    whole = dict(os.environ if env is None else env)
+    parent, child = str(job.parent), str(job.name)
+    with files.lock(lock_path(parent, child, whole)):
+        state = _read(parent, child, whole)
+        state.update(parent_request=job.parent_request, current=job.invocation,
+                     current_at=time.time() if at is None else at,
+                     launch_s=job.launch_s, flight_s=job.flight_s)
+        needs_feeder = bool(state["queue"]) and not _feeder_running(parent, child, whole)
+        _write(state, whole)
+    if needs_feeder:
+        spawn(parent, child, whole)
+
+
+def hand_back(job: Any, owed: str, *, env: Mapping[str, str] | None = None,
+              at: float | None = None,
+              spawn: Callable[[str, str, Mapping[str, str]], None] = _spawn) -> bool:
+    """Put the ask `job` at the front of the queue for the earlier invocation `owed`,
+    which turns kept because its fork still owes its report, and start a feeder when
+    none owns the feeder lock. While the feed's current is still `job`'s own invocation,
+    `owed` becomes current in its place, with a fresh launch bound and the ask's own
+    flight bound, so the feeder steers the ask into that fork or waits out its report. A
+    current some other firing set (a later prompt's) is kept, and with no current the
+    feeder's own registration finds the owed fork again. True when `owed` became
+    current."""
+    whole = dict(os.environ if env is None else env)
+    parent, child = str(job.parent), str(job.name)
+    now = time.time() if at is None else at
+    with files.lock(lock_path(parent, child, whole)):
+        state = _read(parent, child, whole)
+        pointed = state.get("current") == job.invocation
+        if pointed:
+            state.update(current=owed, current_at=now, launch_s=job.launch_s,
+                         flight_s=job.flight_s)
+        state["parent_request"] = state.get("parent_request") or job.parent_request
+        state["queue"].insert(0, _entry(ASK, job.prompt, job, now))
+        needs_feeder = not _feeder_running(parent, child, whole)
+        _write(state, whole)
+    if needs_feeder:
+        spawn(parent, child, whole)
+    return pointed
 
 
 def append_reply(parent: str, parent_request: str, child: str, text: str, *,
@@ -173,6 +259,33 @@ def append_reply(parent: str, parent_request: str, child: str, text: str, *,
         state["parent_request"] = state.get("parent_request") or parent_request
         state["queue"].append(_entry(REPLY, text, None,
                                      time.time() if at is None else at))
+        needs_feeder = not _feeder_running(parent, child, whole)
+        _write(state, whole)
+    if needs_feeder:
+        spawn(parent, child, whole)
+    return True
+
+
+def append_brief(parent: str, parent_request: str, child: str, invocation: str,
+                 text: str, *, env: Mapping[str, str] | None = None,
+                 at: float | None = None,
+                 spawn: Callable[[str, str, Mapping[str, str]], None] = _spawn) -> bool:
+    """Append the later part of `invocation`'s brief, only while `invocation` is the
+    feed's current firing, and start a feeder when none runs. True when appended; false
+    when another invocation or none is current."""
+    if not text:
+        return False
+    whole = dict(os.environ if env is None else env)
+    if not state_path(parent, child, whole).exists():
+        return False
+    needs_feeder = False
+    with files.lock(lock_path(parent, child, whole)):
+        state = _read(parent, child, whole)
+        if state.get("current") != invocation:
+            return False
+        state["parent_request"] = state.get("parent_request") or parent_request
+        state["queue"].append(_entry(BRIEF, text, None, time.time() if at is None else at,
+                                     invocation=invocation))
         needs_feeder = not _feeder_running(parent, child, whole)
         _write(state, whole)
     if needs_feeder:
@@ -216,12 +329,23 @@ def reset_current(parent: str, child: str, invocation: str, *,
             _write(state, whole)
 
 
-def format_entry(entry: Mapping[str, Any]) -> str:
-    """An entry as the child sees it: its exact heading, text and formatted sent time."""
+def format_entry(entry: Mapping[str, Any], *, restart_limit: bool = False) -> str:
+    """An entry as the child sees it: its exact heading, text and formatted sent time,
+    then `NEW_QUESTION` when it is steered with `restart_limit`."""
     kind = str(entry.get("kind") or "")
     heading = HEADINGS[kind]
-    return f"{heading}\n{entry.get('text') or ''}\n\nSent: " \
+    text = f"{heading}\n{entry.get('text') or ''}\n\nSent: " \
            f"{times.moment(float(entry.get('at') or 0), show_seconds=True)}"
+    return f"{text}\n\n{NEW_QUESTION}" if restart_limit else text
+
+
+def _takes_restart_limit(parent: str, child: str) -> bool:
+    """Whether the installed turns' `steer` takes `restart_limit`; logs why when not."""
+    found = modules.load("turns", interface=RESTART_LIMIT_INTERFACE)
+    if not found.ok:
+        log.info("child.feed-limit-kept parent=%s child=%s: prompts don't start the "
+                 "child's time limit again: %s", parent, child, found.reason)
+    return found.ok
 
 
 def _invocation(turns: Any, parent: str, invocation: str) -> tuple[str, dict | None]:
@@ -268,13 +392,17 @@ def _session_of(row: Any, turns: Any):
     return turns.find(session_id=session_id) if session_id else None
 
 
-def _steer(entry: Mapping[str, Any], row: Any, turns: Any) -> str:
+def _steer(entry: Mapping[str, Any], row: Any, turns: Any, *,
+           restart_limit: bool = False) -> str:
     session_obj = None
+    # An older turns' `steer` has no such parameter, so it is named only when it is on.
+    options = {"restart_limit": True} if restart_limit else {}
     try:
         session_obj = _session_of(row, turns)
         if session_obj is None:
             return "refused"
-        delivery = session_obj.steer(format_entry(entry), by=BY[str(entry["kind"])])
+        delivery = session_obj.steer(format_entry(entry, restart_limit=restart_limit),
+                                     by=BY[str(entry["kind"])], **options)
         while True:
             try:
                 result = delivery.wait_started(STEER_WAIT_S)
@@ -326,6 +454,9 @@ def _parent_values(parent_request: str):
 
 
 def _fire_front(parent: str, child: str, entry: Mapping[str, Any], turns: Any, env) -> bool:
+    """Fire the front entry as a new child, registered with turns' `keep_open`. True when
+    it fired, or when turns named an invocation of the child still owing its report,
+    which becomes current with the entry left at the front."""
     from . import firing
 
     raw = entry.get("job")
@@ -342,14 +473,18 @@ def _fire_front(parent: str, child: str, entry: Mapping[str, Any], turns: Any, e
             state = _read(parent, child, env)
             if state.get("current") or not _same_front(state, entry):
                 return False
-            parent_obj.register_invocation(
-                job.invocation, job.name, hold="none",
-                lifetime=str(job.child.get("lifetime") or "until-report"),
-                delivery=str(job.child.get("delivery") or "while-running"),
-                late_report=str(job.child.get("late_report") or "at-once"),
-                launch_s=job.launch_s,
+            answer = firing.register_firing(
+                parent_obj, job, keep_open=True,
                 life_s=children.report_life_s(job.child,
                                               _parent_values(job.parent_request)))
+            owed = firing.owed_invocation(answer)
+            if owed is not None:
+                state.update(current=owed, current_at=time.time(),
+                             launch_s=job.launch_s, flight_s=job.flight_s)
+                _write(state, env)
+                log.info("child.feed-owed parent=%s child=%s invocation=%s kind=%s",
+                         parent, child, owed, entry.get("kind"))
+                return True
             registered = True
             state.update(current=job.invocation, current_at=time.time(),
                          launch_s=job.launch_s, flight_s=job.flight_s)
@@ -404,6 +539,7 @@ def run(parent: str, child: str, *, turns: Any = None,
         claim.__exit__(None, None, None)
         log.error("child.feed-no-turns parent=%s child=%s", parent, child)
         return 1
+    takes_restart: bool | None = None  # asked once, at the first typed prompt steered
     try:
         while True:
             with files.lock(lock_path(parent, child, whole)):
@@ -418,6 +554,11 @@ def run(parent: str, child: str, *, turns: Any = None,
                 entry = dict(state["queue"][0])
                 current = state.get("current")
                 parent_request = str(state.get("parent_request") or "")
+            if entry.get("kind") == BRIEF and entry.get("invocation") != current:
+                _remove_front(parent, child, entry, whole)
+                log.info("child.feed-brief-dropped parent=%s child=%s invocation=%s "
+                         "current=%s", parent, child, entry.get("invocation"), current)
+                continue
             if not current:
                 if entry.get("kind") == REPLY:
                     _remove_front(parent, child, entry, whole)
@@ -428,7 +569,14 @@ def run(parent: str, child: str, *, turns: Any = None,
             state_name, _answer = _invocation(turns, parent, str(current))
             if state_name == "open":
                 row = _child_row(parent, parent_request, child, str(current), turns)
-                if row is not None and _steer(entry, row, turns) == "started":
+                restart_limit = False
+                if row is not None and entry.get("kind") == PROMPT \
+                        and entry.get("own") is True:
+                    if takes_restart is None:
+                        takes_restart = _takes_restart_limit(parent, child)
+                    restart_limit = takes_restart
+                if row is not None and _steer(entry, row, turns,
+                                              restart_limit=restart_limit) == "started":
                     _remove_front(parent, child, entry, whole)
                     log.info("child.feed-steered parent=%s child=%s invocation=%s kind=%s",
                              parent, child, current, entry.get("kind"))
@@ -457,16 +605,23 @@ def run(parent: str, child: str, *, turns: Any = None,
 __all__ = [
     # keep-sorted start
     "ASK",
+    "ASK_NOTICE",
+    "BRIEF",
     "BY",
     "FEED_NOTICE",
     "HEADINGS",
     "KINDS",
+    "NEW_QUESTION",
     "PROMPT",
     "REPLY",
+    "RESTART_LIMIT_INTERFACE",
+    "append_brief",
     "append_reply",
+    "claim",
     "ended",
     "feeder_lock_path",
     "format_entry",
+    "hand_back",
     "lock_path",
     "reset_current",
     "run",

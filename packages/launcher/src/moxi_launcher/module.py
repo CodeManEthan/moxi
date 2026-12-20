@@ -29,8 +29,9 @@ INTERFACES = frozenset({1, 2, 3, 4, 5, 6})
 API = "moxi_launcher.api"
 #: What `moxi launcher` runs, in process, as `main(argv, prog="moxi launcher")`.
 CLI = "moxi_launcher.cli:main"
-SUMMARY = ("Launch Claude Code and Codex sessions from presets over a per-harness flag "
-           "catalog, in this terminal, headless or in a slot, and log every launch.")
+SUMMARY = ("Launch Claude Code, Codex and other harnesses' sessions from presets over a "
+           "per-harness flag catalog, in this terminal, headless, in a slot or through "
+           "turns' ACP host, and log every launch.")
 OPTIONAL = {
     "turns": "Readiness and the first turn: the brief or handoff is delivered as the "
              "session's first turn once it is ready, Codex session ids are learned, a Codex "
@@ -63,7 +64,7 @@ OPTIONAL = {
              "Without it those rows and Keep warm aren't offered.",
     "usage": "Context warnings and queue observations: warn_at sets the mark where usage "
              "warns the session and stop_at holds a self-relaunching session to wrap up; "
-             "a queued Claude or build run gets a 1x notice and a 1.5x queue stop; "
+             "a queued Claude or build run gets a 1x notice and its harness's queue stop; "
              "a queue rotation entry may select a usage account and bracket its runs in "
              "usage's passive job log. Without usage those context rows aren't offered, "
              "queued runs run unmarked with the gap shown, and accountless queue entries "

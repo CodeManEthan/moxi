@@ -1,0 +1,31 @@
+# The Copilot flag catalog. One table per row, keyed by the launcher's name for it;
+# moxi_launcher.catalog documents the fields. Copilot runs over ACP only, under
+# turns' shared ACP host, so it has no composer of its own here and no mode but
+# the ACP host's. `moxi doctor` checks the rows against the installed
+# copilot --help.
+
+[model]
+type = "string"
+default = ""
+doc = "The model."
+fork = "copy"
+group = "model"
+label = "Model"
+flag = "--model"
+modes = ["acp"]
+
+[catalog]
+harness = "copilot"
+checked = "1.0.116"
+
+[catalog.traits]
+resume = true
+turns = "host"
+
+[catalog.modes.acp]
+words = "copilot --acp"
+
+[catalog.help.copilot]
+command = ["copilot", "--help"]
+modes = ["acp"]
+others = []

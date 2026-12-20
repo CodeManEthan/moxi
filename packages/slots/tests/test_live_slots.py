@@ -8,13 +8,17 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 import sys
 import time
+from functools import partial
 
 import pytest
 
+from moxi import proc
 from moxi.modules import Refused as UninstallRefused
+from moxi_dev.testing import PROC_WAIT_S
 from moxi_slots import backend, cli, doctor, places, registry, setup, slots, tmux
 from moxi_slots.errors import Refused, TmuxError, UsageError
 from moxi_slots.model import ENDED, FREE, MISSING, OCCUPIED, Last
@@ -149,6 +153,52 @@ def test_lowering_max_slots_removes_no_slot(server):
         slots.create()
     record("max_slots", 2)
     assert slots.create() == [2]
+
+
+@pytest.fixture
+def hold_start(server, monkeypatch):
+    """`hold_start(words)`: a new pane's first shell runs `words` before it execs
+    `moxi-slots-shell`. `create` then waits as long as a slow machine needs."""
+    monkeypatch.setattr(slots, "await_shells",
+                        partial(slots.await_shells, wait=PROC_WAIT_S))
+    was = tmux.call("show-options", "-gv", "default-command").out.strip()
+    assert was.startswith("exec ") and "moxi-slots-shell" in was
+
+    def hold(words: str) -> None:
+        tmux.call("set-option", "-g", "default-command", f"{words}; {was}")
+    return hold
+
+
+def home_words(number: int) -> list[str]:
+    """The command line of the program in the slot's home pane."""
+    return proc.cmdline(int(pane_field(f"=slot-{number}:", "pane_pid")))
+
+
+def test_create_waits_while_a_start_is_in_its_first_shell(hold_start):
+    hold_start("sleep 0.3")
+    assert slots.create(count=2) == [1, 2]
+    for number in (1, 2):
+        assert home_words(number)[1:] == ["-l"]
+        assert slots.show(number).idle
+
+
+def test_create_waits_while_a_start_is_in_python(hold_start, fence):
+    held = fence.short / "held.py"
+    held.write_text("import os, sys, time\ntime.sleep(0.3)\n"
+                    "os.execv('/bin/sh', ['sh', '-c', sys.argv[1]])\n")
+    was = tmux.call("show-options", "-gv", "default-command").out.strip()
+    hold_start(shlex.join(["exec", sys.executable, str(held), was]))
+    assert slots.create() == [1]
+    assert home_words(1)[1:] == ["-l"]
+    assert slots.show(1).idle
+
+
+def test_the_last_slot_made_can_be_removed_at_once(server, hold_start):
+    hold_start(f"[ \"$({server.tmux} display-message -p '#{{session_name}}')\" != slot-3 ]"
+               " || sleep 0.3")
+    slots.create(count=3)
+    assert home_words(3)[1:] == ["-l"]
+    assert slots.remove([2, 3]).removed == (2, 3)
 
 
 def test_one_listing_is_one_tmux_call(server, socket_fence):

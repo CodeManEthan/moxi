@@ -1,0 +1,33 @@
+# muse --help, version 1.5.1: one option per line
+-h, --help Print help
+-V, --version Print version
+--agents <JSON> Supply one ephemeral agent-definition overlay
+--provider <MODE> Startup provider: echo, meta, or local (default: meta)
+--preset <NAME> Run a built-in preset: native-basic, miniswe, empty, ac_orch
+--model <MODEL> Model id for non-echo providers
+--contributor-mode <on|off> Per-run contributor mode override (this run only; never persisted)
+-c, --config <KEY=VALUE> Set one setting for this run (repeatable; values are JSON). Secrets only as whole-value ${VAR}; unknown or clashing keys refuse the run.
+--reasoning-effort <EFFORT> Reasoning effort: none|minimal|low|medium|high|xhigh|max|ultra (default: high, or the Meta model's own default, usually its top served tier up to max; interactive sessions default to high on Anthropic models that take effort and to none on other providers; a tier saved in settings.json, for the model or for all models, wins over the default; alias: --effort)
+--base-url <URL> Override the Meta provider base URL
+--image <PATH> Attach a local image file to the next submitted prompt
+--workspace <PATH> Register policy-gated workspace tools rooted at PATH
+-w, --worktree [<MODE>] Session Git worktree: off|create|existing; a bare -w means create (default: off)
+--worktree-base <REF> Base ref for --worktree create (default: HEAD)
+--worktree-existing <PATH> Existing worktree path for --worktree existing
+--parallel-tool-calls Enable Meta API parallel tool calls
+--no-parallel-tool-calls Disable Meta API parallel tool calls
+--subagent-worktree-isolation Compatibility flag; capability defaults on. Only an affirmative per-child request asks for isolation; omission stays shared. Requests may reject when capability, provider, or Git prerequisites are unavailable.
+--approval-mode <MODE> Tool approval mode: untrusted|on-request|never (default: on-request)
+--permission-profile <ID> Select a named permission profile for this session.
+--approval-judge <off|on> LLM approval judge for Prompt-bound calls (default: on)
+--no-session-log Do not persist session event logs to disk
+--echo-delay-ms <MS> Deterministic echo reply delay (echo provider only)
+--yolo Disable approval and sandbox, trust this workspace, enable async questions (this run)
+--disable-request-user-input Withhold request_user_input for this run
+--trust-workspace Trust this workspace for this run (load its skills and rules); does not save trust
+--disable-approval Disable tool approval prompts for this workspace run
+--disable-sandbox Disable shell filesystem/network sandboxing for this run
+--sandbox-network <MODE> Sandbox network mode: restricted|enabled|proxy-only (default: proxy-only)
+--disable-write Disable non-shell workspace filesystem writes
+--disable-shell Disable workspace shell execution
+--enable-shell-tool Use the legacy shell tool instead of the managed platform shell
