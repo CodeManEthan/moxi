@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- `moxi-dev shots` screenshots the pages the commits since `--since` change, through each
+  package's render tests (`pytest -m render --ui-shots DIR`), with an empty-shell shot of
+  a changed module that has none and a capped sample when ui's shared kit changes, and
+  writes the `index.json` that `moxi rounds render` reads. The README shows a Moxi
+  checkout's render command.
+- The contract check counts `code` among the core modules another module may import.
+- A tick whose run exits 3 exits 0, so services doesn't read a run with no failures and
+  some tests not measured as failed. Its tick file keeps `run_exit` and `not_measured`.
+  `TICK_VERSION` is 7: run `schedule` again on each machine.
 - `moxi-dev check --with-dependents`, and `--pick` with it, no longer carries a change
   past a dependency group. It follows dependencies and optional dependencies from package
   to package as before, then adds each package whose dependency groups name one it

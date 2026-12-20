@@ -19,6 +19,7 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
 from conftest import CHECKS_MODE_BITS, FakeClock, wait_until
@@ -638,29 +639,87 @@ def test_where_the_wrapper_replaces_the_daemon_starts_none_and_says_so(starts, c
     assert caplog.text.count("the session's wrapper replaces its adapter itself") == 2
 
 
-def test_where_the_wrapper_replaces_the_listener_starts_none(monkeypatch, caplog):
+def test_where_the_wrapper_replaces_the_listener_asks_it_and_starts_none(
+        monkeypatch, caplog):
     claimfile.write(KEY, record_for())
     monkeypatch.setattr(respawn, "WRAPPER_REPLACES", True)
     monkeypatch.setattr(respawn, "respawn_adapter", lambda *a, **k: pytest.fail("started"))
     caplog.set_level(logging.INFO, logger="comms.listener")
-    assert listener.respawn_gone_adapter(session_env_for(KEY)) is None
+    env = session_env_for(KEY)
+    assert listener.respawn_gone_adapter(env) is None, "there is no session directory"
+    session_dir = respawn.session_dir(KEY, env)
+    assert listener.respawn_gone_adapter(env) == listener.respawn_line("planner", None)
+    ask = session_dir / respawn.ASK
+    assert ask.read_text() == "\n"
+    if CHECKS_MODE_BITS:
+        assert ask.stat().st_mode & 0o777 == 0o600
     assert "the session's wrapper replaces its adapter itself" in caplog.text
+
+
+def test_where_the_wrapper_replaces_a_headless_or_other_kind_claim_leaves_no_ask(
+        monkeypatch):
+    monkeypatch.setattr(respawn, "WRAPPER_REPLACES", True)
+    env = session_env_for(KEY)
+    ask = respawn.session_dir(KEY, env) / respawn.ASK
+    for record, text in (
+            (record_for(kind="another"), "a new one can't be started"),
+            ({**record_for(), "claim": {"qualified": "planner", "headless": True}},
+             "this headless session's comms adapter is gone")):
+        claimfile.write(KEY, record)
+        assert text in (listener.respawn_gone_adapter(env) or "")
+        assert not ask.exists()
+
+
+def test_a_take_is_not_blocked_by_a_leftover_or_a_failed_removal(
+        tmp_path, monkeypatch):
+    taken = tmp_path / f".{respawn.ASK}.taken.{os.getpid()}"
+    taken.write_text("leftover")
+    ask = tmp_path / respawn.ASK
+    ask.write_text("first")
+    original_unlink = Path.unlink
+
+    def refuse_unlink(path, *args, **kwargs):
+        if path == taken:
+            raise PermissionError("held")
+        return original_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", refuse_unlink)
+    assert listener.take_file(tmp_path, respawn.ASK) == "first"
+    assert not ask.exists() and taken.exists()
+    ask.write_text("second")
+    monkeypatch.setattr(Path, "unlink", original_unlink)
+    assert listener.take_file(tmp_path, respawn.ASK) == "second"
+    assert not taken.exists()
+    assert listener.take_file(tmp_path, respawn.ASK) is None
 
 
 # ------------------------------------------------------------------ the Windows wrapper
 
+class EndedAdapter:
+    """An ended adapter whose stdout already holds its one word."""
+
+    def __init__(self, answer):
+        read_fd, write_fd = os.pipe()
+        self.stdout = os.fdopen(read_fd, "rb")
+        if answer is None:
+            os.close(write_fd)
+        else:
+            word.teller(write_fd)(*answer)
+
+
 class Adapters:
     """A stand-in for the wrapper's start of a new adapter: records each `stopped_at`."""
 
-    def __init__(self, fail=None):
+    def __init__(self, fail=None, answers=None):
         self.calls: list = []
         self.fail = fail
+        self.answers = list(answers or [])
 
     def __call__(self, stopped_at):
         if self.fail is not None:
             raise self.fail
         self.calls.append(stopped_at)
-        return object()
+        return EndedAdapter(self.answers.pop(0)) if self.answers else object()
 
 
 def keeper(tmp_path, start, clock=None):
@@ -682,16 +741,28 @@ def test_the_wrapper_replaces_a_lost_adapter_at_most_three_times_in_ten_minutes(
         assert k.lost(at) is not None
         clock.advance(60)
     assert start.calls == ["1", "2", "3"]
+    original_say = k.say
+
+    def note_before_line(line):
+        if "mail has stopped" in line:
+            assert (tmp_path / "session" / respawn.REFUSED_NOTE).exists()
+        original_say(line)
+
+    k.say = note_before_line
     assert k.lost("4") is None
     clock.advance(respawn.RESPAWN_WINDOW_S)
     assert k.lost("5") is None, "past the cap it replaces it no more"
     assert start.calls == ["1", "2", "3"]
-    note = (tmp_path / "session" / respawn.NOTE).read_text()
+    note = (tmp_path / "session" / respawn.REFUSED_NOTE).read_text()
     assert note.startswith("comms: mail has stopped for planner.")
     assert "replaced 3 times in 10 minutes" in note
-    assert note.rstrip().endswith("relaunch the session to get its mail back.")
+    assert "replaces it no more by itself" in note
+    assert note.rstrip().endswith(listener.TRIES_AGAIN + ".")
+    assert k.asked() is not None, "a prompt's ask starts one past the unattended cap"
+    assert start.calls == ["1", "2", "3", "-"]
     log = (tmp_path / "claude.log").read_text()
     assert log.count("this wrapper starts a new one") == 3
+    assert log.count("the session asked for a new comms adapter") == 1
     assert log.count("mail has stopped") == 1
 
 
@@ -710,5 +781,51 @@ def test_a_new_adapter_the_wrapper_cannot_start_stops_mail_and_says_why(tmp_path
     claimfile.write(KEY, record_for())
     k = keeper(tmp_path, Adapters(fail=OSError("no interpreter")))
     assert k.lost("1") is None
-    note = (tmp_path / "session" / respawn.NOTE).read_text()
+    note = (tmp_path / "session" / respawn.REFUSED_NOTE).read_text()
     assert "a new one can't be started: no interpreter" in note
+    assert note.rstrip().endswith(listener.TRIES_AGAIN + ".")
+
+
+@pytest.mark.parametrize("refusal", [word.REFUSED, word.TRY_AGAIN])
+def test_a_refused_new_adapter_starts_nothing_and_a_crash_still_does(
+        tmp_path, refusal):
+    claimfile.write(KEY, record_for())
+    start = Adapters(answers=[(refusal, "held"), (word.BOUND, ""), None, None])
+    k = keeper(tmp_path, start)
+
+    refused = k.lost("1")
+    assert refused is not None
+    assert k.lost("2", ended=refused) is None
+    assert start.calls == ["1"]
+    assert not k.done
+    assert not (tmp_path / "session" / respawn.REFUSED_NOTE).exists()
+
+    asked = k.asked()
+    assert asked is not None and start.calls == ["1", "-"]
+    crashed = k.lost("3", ended=asked)
+    assert crashed is not None and start.calls == ["1", "-", "3"]
+    assert k.lost("4", ended=crashed) is not None
+    assert start.calls == ["1", "-", "3", "4"]
+    log = (tmp_path / "claude.log").read_text()
+    assert "was refused its bind" in log
+
+
+def test_the_wrapper_starts_none_for_an_ask_after_its_claim_was_let_go(tmp_path):
+    ask = tmp_path / "session" / respawn.ASK
+    ask.parent.mkdir()
+    ask.write_text("\n")
+    start = Adapters()
+    k = keeper(tmp_path, start)
+    assert k.take_ask()
+    assert k.asked() is None
+    assert start.calls == []
+
+
+def test_an_asked_adapter_that_cant_start_stops_mail_and_says_the_next_prompt_tries_again(
+        tmp_path):
+    claimfile.write(KEY, record_for())
+    k = keeper(tmp_path, Adapters(fail=OSError("no interpreter")))
+    assert k.asked() is None
+    note = (tmp_path / "session" / respawn.REFUSED_NOTE).read_text()
+    assert "a new one can't be started: no interpreter" in note
+    assert note.rstrip().endswith(listener.TRIES_AGAIN + ".")
