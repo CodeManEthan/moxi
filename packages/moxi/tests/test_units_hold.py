@@ -151,6 +151,7 @@ def test_launchd_hold_and_release_keep_the_loaded_process_and_digest(tmp_path):
 
 TASK_XML = """<?xml version="1.0" encoding="UTF-16"?>
 <Task xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <Triggers>{trigger}</Triggers>
   <Settings><Enabled>{enabled}</Enabled><RestartOnFailure><Interval>PT1M</Interval>
   <Count>3</Count></RestartOnFailure></Settings>
   <Actions><Exec><Command>C:\\backup.exe</Command></Exec></Actions>
@@ -163,11 +164,15 @@ class Tasks:
 
     def __init__(self):
         self.enabled = True
+        self.trigger = "<LogonTrigger><Enabled>true</Enabled></LogonTrigger>"
+        self.denied: set[str] = set()
         self.calls: list[tuple[str, ...]] = []
 
     def __call__(self, cmd, *, env=None, timeout=None):
         if cmd[0] == "powershell.exe":
             self.calls.append(("tasks",))
+            if "tasks" in self.denied:
+                return _ran(cmd, code=1, err="Get-ScheduledTask : Access denied")
             body = [{"path": "\\", "name": "Backup", "state": "Running",
                      "enabled": self.enabled, "last_run": "2026-12-20T01:02:03",
                      "last_result": 0x41301}]
@@ -175,7 +180,10 @@ class Tasks:
         args = tuple(cmd[1:])
         self.calls.append(args)
         if args[:3] == ("/query", "/tn", "\\Backup"):
-            return _ran(cmd, TASK_XML.format(enabled=str(self.enabled).lower()))
+            if "/query" in self.denied:
+                return _ran(cmd, code=1, err="ERROR: Access is denied.")
+            return _ran(cmd, TASK_XML.format(enabled=str(self.enabled).lower(),
+                                             trigger=self.trigger))
         if args[:3] == ("/change", "/tn", "\\Backup"):
             self.enabled = args[3] == "/enable"
             return _ran(cmd)
@@ -379,3 +387,111 @@ def test_a_task_is_one_unit_however_its_ref_is_written():
         assert units.hold("Backup", runner=tasks).ok
         assert units.release("\\Backup", runner=tasks).ok
     assert tasks.enabled and _state.holds() == {}
+
+
+# -- which units are daemons, and a denied task read ----------------------------------------------
+
+@pytest.mark.parametrize("trigger", [
+    "<TimeTrigger><Repetition><Interval>PT5M</Interval></Repetition></TimeTrigger>",
+    "<CalendarTrigger><ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay>"
+    "</CalendarTrigger>",
+    "<LogonTrigger /><TimeTrigger><Enabled>false</Enabled></TimeTrigger>",
+])
+def test_a_scheduled_task_is_refused_as_a_timer(trigger):
+    tasks = Tasks()
+    tasks.trigger = trigger
+    with _backend.use(SchtasksBackend()):
+        acted = units.hold("Backup", runner=tasks)
+    assert not acted.ok and acted.lines == ("Backup is a timer; hold takes a daemon",)
+    assert tasks.enabled and _state.holds() == {}
+
+
+@pytest.mark.parametrize("schedule", [
+    {"StartInterval": 300}, {"StartCalendarInterval": {"Hour": 3, "Minute": 0}}])
+def test_a_scheduled_label_is_refused_as_a_timer(tmp_path, schedule):
+    world = World("launchd", tmp_path)
+    world.write_plist(**schedule)
+    with _backend.use(world.backend):
+        acted = world.hold()
+    assert not acted.ok and acted.lines == (f"{world.ref} is a timer; hold takes a daemon",)
+    assert world.fake.calls == [] and _state.holds() == {}
+
+
+def test_a_held_task_given_a_schedule_is_still_released():
+    tasks = Tasks()
+    with _backend.use(SchtasksBackend()):
+        assert units.hold("Backup", runner=tasks).ok
+        tasks.trigger = "<TimeTrigger />"
+        assert units.release("Backup", runner=tasks).ok
+    assert tasks.enabled
+
+
+def test_status_reads_held_from_the_xml_where_the_task_read_is_denied(tmp_path):
+    world = World("schtasks", tmp_path)
+    world.fake.denied = {"tasks"}
+
+    def read():
+        state, = units.status([], foreign=["Backup"], kinds={"Backup": "daemon"},
+                              runner=world.fake)
+        return state
+
+    with _backend.use(world.backend):
+        before = read()
+        assert world.hold().ok
+        during = read()
+        assert world.release().ok
+        after = read()
+        world.person_sets(enabled=False)
+        by_hand = read()
+    assert [(s.enabled, s.held) for s in (before, during, after, by_hand)] == [
+        (True, False), (False, True), (True, False), (False, False)]
+    # The XML doesn't say whether the task runs, so the state stays unread.
+    assert during.state == "unknown" and "Access denied" in during.detail
+
+
+def test_status_reads_no_hold_where_both_task_reads_are_denied(tmp_path):
+    world = World("schtasks", tmp_path)
+    with _backend.use(world.backend):
+        assert world.hold().ok
+        world.fake.denied = {"tasks", "/query"}
+        assert world.held() is None
+    assert len(_state.holds()) == 1
+
+
+# -- systemd: the directory around the drop-in ----------------------------------------------------
+
+def test_systemd_release_leaves_a_dropin_dir_that_was_there_before(tmp_path):
+    manager = Manager(tmp_path)
+    manager.dropin.parent.mkdir()
+    with _backend.use(SystemdBackend(tmp_path)):
+        assert units.hold("backup.service", runner=manager).ok
+        assert units.hold("backup.service", runner=manager).ok
+        assert units.release("backup.service", runner=manager).ok
+    assert manager.dropin.parent.is_dir() and not manager.dropin.exists()
+
+
+def test_systemd_release_removes_the_dropin_dir_its_hold_made(tmp_path):
+    manager = Manager(tmp_path)
+    with _backend.use(SystemdBackend(tmp_path)):
+        assert units.hold("backup.service", runner=manager).ok
+        assert units.hold("backup.service", runner=manager).ok
+        assert units.release("backup.service", runner=manager).ok
+    assert not manager.dropin.parent.exists()
+
+
+def test_systemd_release_keeps_a_file_someone_put_beside_its_hold(tmp_path):
+    manager = Manager(tmp_path)
+    with _backend.use(SystemdBackend(tmp_path)):
+        assert units.hold("backup.service", runner=manager).ok
+        other = manager.dropin.with_name("10-mine.conf")
+        other.write_text("[Service]\n")
+        assert units.release("backup.service", runner=manager).ok
+    assert other.is_file() and not manager.dropin.exists()
+
+
+def test_systemd_release_with_no_hold_changes_nothing(tmp_path):
+    manager = Manager(tmp_path)
+    manager.dropin.parent.mkdir()
+    with _backend.use(SystemdBackend(tmp_path)):
+        assert units.release("backup.service", runner=manager).ok
+    assert manager.calls == [] and manager.dropin.parent.is_dir()

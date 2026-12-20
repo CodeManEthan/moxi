@@ -208,7 +208,8 @@ class UnitState:
     while the backend will run it at its next time, `inactive` when it won't, `failed` only
     when the schedule itself failed (a systemd `.timer` in `failed`), never because of a run.
     `unknown` means the supervisor read that covers the unit failed, on any backend, with
-    the failure in `detail`. `since` is a wall-clock time. `log` is the hint for reading
+    the failure in `detail`; a foreign daemon of Task Scheduler may still have `enabled` and
+    `held` then, from its task XML. `since` is a wall-clock time. `log` is the hint for reading
     the unit's output (`journalctl --user -u <unit>`, a log file's path), or None.
     `enabled` is whether it starts at login or on schedule, None when the backend cannot
     say. `held` is set only for a foreign daemon: whether a hold `moxi.units.hold` placed

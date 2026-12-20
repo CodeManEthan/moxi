@@ -339,9 +339,9 @@ behalf, and `moxi uninstall` removes what it wrote:
   get disabled overrides, and Moxi records each one in its state directory. `status(ref).held`
   reports only a hold Moxi placed, never a daemon you disabled yourself, and `release` leaves
   a daemon that was disabled before its hold disabled. If you enable a held daemon by hand,
-  it is no longer held. The hold does not change `definition(ref).digest`. After the current
-  process exits, systemd and Task Scheduler keep the daemon off; launchd may restart its old
-  loaded definition until the next login.
+  it is no longer held. `hold` refuses a timer. The hold does not change
+  `definition(ref).digest`. After the current process exits, systemd and Task Scheduler keep
+  the daemon off; launchd may restart its old loaded definition until the next login.
   Each file is marked as Moxi's, and a file Moxi didn't write is never touched unless
   `--replace` moves it aside. A link already pointing at the module's own skill (one you
   moved there by hand, say) is taken over as Moxi's, with no flag. A skill or agent file

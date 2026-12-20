@@ -75,6 +75,8 @@ MARK = "# moxi unit: "
 DISABLED = "# moxi: enabled = false"
 WRAP_MARK = "# moxi wrap: "
 HOLD_MARK = "# moxi hold: "
+#: The line of a hold drop-in whose `.d` directory the hold made.
+HOLD_MADE_DIR = "# moxi: made this directory"
 _WRAP_LINE = re.compile(r"# moxi: timer = (?P<ref>\S+), if = (?P<switch>\S+)")
 _DROPIN = re.compile(r"50-moxi-(?P<module>[^/]+)\.conf")
 HOLD_DROPIN = "80-moxi-hold.conf"
@@ -1411,7 +1413,8 @@ class SystemdBackend:
         return any(_read_hold(Path(path)) == ref for path in paths)
 
     def hold(self, ref: str, fence: Fence) -> Acted:
-        """Write a failing `ExecCondition` in its own marked drop-in, then reload."""
+        """Write a failing `ExecCondition` in its own marked drop-in, then reload. The
+        drop-in says whether its `.d` directory was made for it."""
         from .. import files
 
         def no(line: str) -> Acted:
@@ -1442,9 +1445,11 @@ class SystemdBackend:
             if marked != ref:
                 return no(f"{path} exists and was not written as {ref}'s moxi hold; "
                           "not changed")
+        made_dir = _hold_made_dir(path) or not path.parent.exists()
         path.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
-        files.atomic_write(path, _text([f"{HOLD_MARK}{ref}", "[Service]",
-                                       "ExecCondition=false"]), mode=0o644)
+        files.atomic_write(path, _text([
+            f"{HOLD_MARK}{ref}", *([HOLD_MADE_DIR] if made_dir else []), "[Service]",
+            "ExecCondition=false"]), mode=0o644)
         ran = fence.run("daemon-reload")
         if not ran.ok:
             return no(ran.failure() + f"; {path} is written, and applies at the next "
@@ -1453,7 +1458,8 @@ class SystemdBackend:
                      lines=(f"{ref}: its next start is held",))
 
     def release(self, ref: str, fence: Fence) -> Acted:
-        """Remove this backend's hold drop-in, then reload, without starting the unit."""
+        """Remove this backend's hold drop-in, and its `.d` directory when the hold made it
+        and nothing else is in it, then reload, without starting the unit."""
         path = self._hold_dropin(ref)
         if not (path.exists() or path.is_symlink()):
             return Acted(None, ref, "release", ok=True,
@@ -1461,7 +1467,7 @@ class SystemdBackend:
         if _read_hold(path) != ref:
             return Acted(None, ref, "release", ok=False, lines=(
                 f"{path} was not written as {ref}'s moxi hold; not removed",))
-        _delete(path)
+        _delete(path, remove_dir=_hold_made_dir(path))
         ran = fence.run("daemon-reload")
         lines = () if ran.ok else (ran.failure() + f"; {path} is removed, and applies at "
                                    "the next daemon-reload",)
@@ -1700,6 +1706,15 @@ def _read_hold(path: Path) -> str | None:
         return None
     ref = first.removeprefix(HOLD_MARK)
     return ref if first.startswith(HOLD_MARK) and ref.endswith(".service") else None
+
+
+def _hold_made_dir(path: Path) -> bool:
+    """Whether the hold drop-in at `path` says its `.d` directory was made for it."""
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return HOLD_MADE_DIR in text.splitlines()
 
 
 class SocketStarts:
@@ -2028,12 +2043,15 @@ def _keeps(change: UnitChange) -> bool:
     return change.kind == "daemon" and change.entry.get("upgrade") == "keep"
 
 
-def _delete(path: Path) -> None:
-    """Delete a drop-in, and its `.d` folder when that leaves it empty."""
+def _delete(path: Path, *, remove_dir: bool = True) -> None:
+    """Delete a drop-in, and, with `remove_dir`, its `.d` folder when that leaves it
+    empty."""
     try:
         os.unlink(path)
     except FileNotFoundError:
         pass
+    if not remove_dir:
+        return
     try:
         path.parent.rmdir()
     except OSError:

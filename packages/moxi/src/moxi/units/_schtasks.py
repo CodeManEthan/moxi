@@ -131,6 +131,12 @@ def _xml_enabled(root: ET.Element) -> bool:
     return not any(flag in ("false", "0") for flag in flags)
 
 
+def _xml_scheduled(root: ET.Element) -> bool:
+    """Whether task XML has a trigger that fires at a time, turned on or not."""
+    return any(_xml_name(trigger.tag) in ("TimeTrigger", "CalendarTrigger")
+               for part in root if _xml_name(part.tag) == "Triggers" for trigger in part)
+
+
 def _xml_name(tag) -> str:
     """An ElementTree tag's local name, or empty for a comment or instruction."""
     return tag.rpartition("}")[2] if isinstance(tag, str) else ""
@@ -617,7 +623,7 @@ class SchtasksBackend:
             if unit.marked:
                 out.append(self._marked_state(unit, listed, query, tasks, info, why))
             else:
-                out.append(self._foreign_state(unit, tasks, info, why, holds))
+                out.append(self._foreign_state(unit, tasks, info, why, holds, fence))
         return out
 
     def _marked_state(self, unit: UnitRef, listed, query, tasks, info, why) -> UnitState:
@@ -658,7 +664,7 @@ class SchtasksBackend:
         return UnitState(state=state, detail=detail, enabled=enabled,
                          log=self.log(unit), **more, **common)
 
-    def _foreign_state(self, unit: UnitRef, tasks, info, why, holds) -> UnitState:
+    def _foreign_state(self, unit: UnitRef, tasks, info, why, holds, fence) -> UnitState:
         """A task outside moxi's folder, from the PowerShell read. Read as a timer (the
         kind with no hint): `State` `Disabled` is `inactive`, any other `active` with the
         raw `State` in `detail` (so a run in progress still shows). `last` holds
@@ -667,10 +673,18 @@ class SchtasksBackend:
         see `_foreign_daemon_state`; its `held` is the core's own record of a hold (one of
         `holds`), true while the task is also disabled, so a task disabled with no record
         is not held. A ref the read doesn't find is `missing`; no
-        PowerShell, or a failed read, `unknown`."""
+        PowerShell, or a failed read, `unknown`. Then a daemon's `enabled` and `held` still
+        come from its task XML where that can be read; whether it runs is not in there."""
         common = dict(module=None, name=unit.name, kind=unit.kind, backend=self.name)
         if tasks is None:
-            return UnitState(state="unknown", detail=why or "the task read failed", **common)
+            read = UnitState(state="unknown", detail=why or "the task read failed", **common)
+            root = (self._read_xml(unit.ids[0], fence)[0] if unit.kind == "daemon"
+                    else None)
+            if root is None:
+                return read
+            enabled = _xml_enabled(root)
+            return _replaced(read, enabled=enabled, held=settle_hold(
+                holds, _hold_key(unit.ids[0]), enabled=enabled))
         if info is None:
             return UnitState(state="missing", detail=f"{unit.ids[0]} is not registered",
                              **common)
@@ -712,11 +726,15 @@ class SchtasksBackend:
     def hold(self, ref: str, fence: Fence) -> Acted:
         """Disable the task without ending a run in progress, and record the hold. What
         the task is now comes from its XML, which an account may read where PowerShell's
-        task read is denied."""
+        task read is denied. A task with a time or calendar trigger is a timer, and is
+        refused: the caller's word for its kind is not taken."""
         task = _path(ref)
         root, why = self._read_xml(task, fence)
         if root is None:
             return Acted(None, ref, "hold", ok=False, lines=(f"{why}; not held",))
+        if _xml_scheduled(root):
+            return Acted(None, ref, "hold", ok=False,
+                         lines=(f"{ref} is a timer; hold takes a daemon",))
         return place(ref, _hold_key(task), enabled=_xml_enabled(root),
                      disable=lambda: fence.run("/change", task, "/disable"))
 
