@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `moxi doctor launcher` warns when Claude Code, Codex, Grok or Muse has a setting saved in
+  its own config that lets calls run without asking (the rows `asking.<harness>`). The
+  warning names the file, the key and how to put it back, and says when your launch
+  defaults do the same.
 - An OpenCode launch whose `model` row names a model `keep_warm` or `recycle_on_expiry`
   can never act on says so in one warning line and goes on: a model cache has no lifetime
   for (the line names cache's `[[lifetime]]` rows), a free model, or, for `keep_warm` and

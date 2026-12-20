@@ -13,6 +13,21 @@ shipped flag catalog (`moxi_launcher.catalog.diff`).
 * `off`: the harness's command is not on PATH.
 * `ok`: every flag matches.
 
+`asking.<harness>`, for Claude Code, Codex, Grok and Muse, reads one key of the harness's
+own settings file (`SAVED`), in the folder this process's environment gives it, and says
+whether the saved value lets calls run that the harness would otherwise ask about:
+
+* `warn`: the key holds a value that was tried and let such a call run. The row names the
+  file, the key and the value, says when your launch defaults (`[defaults]`) do the same,
+  and how to put it back. A file that can't be read is a `warn` too.
+* `off`: the key holds a value nobody has tried, or the file wasn't looked at, since where
+  the harness keeps it on this system isn't confirmed (Muse on macOS).
+* `ok`: the file or the key isn't there, so the harness keeps its own default, or the
+  value was tried and let no such call run.
+
+It writes nothing, and reads no project's settings, no list of single calls you allowed
+and no sign-in file. OpenCode and Copilot have no row: their saved settings aren't read.
+
 `queue` says whether the run queue is on and whether anyone is told when it stops: `off`
 with `queue.enabled` off; `ok` with it on and the watch on (`watch.enabled`); `warn`, "on;
 nobody is told if it stops (watch.enabled is off)", with the queue on and the watch off;
@@ -50,16 +65,21 @@ A record is fresh when its `seen_at` is no older than its own `stale_after`.
 
 from __future__ import annotations
 
+import json
 import os
 import plistlib
 import shlex
 import sqlite3
 import subprocess
+import sys
 import time
-from collections.abc import Iterator, Mapping, Sequence
+import tomllib
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
-from moxi import harnesses as harness_table, modules, units
+from moxi import harnesses as harness_table, modules, paths, units
 from moxi.doctor import Row
 from moxi.store import StoreError
 
@@ -92,11 +112,142 @@ RESTART = ("moxi services restart cache/watch, or without services stop moxi cac
            "and start it again")
 
 
+def _in_own_dir(harness: str, name: str) -> Callable[[Mapping[str, str]], Path]:
+    def place(env: Mapping[str, str]) -> Path:
+        own_dir = harness_table.own_dir(harness, env)
+        assert own_dir is not None  # the core ships a folder for each harness named here
+        return own_dir / name
+    return place
+
+
+def _muse_settings(env: Mapping[str, str]) -> Path:
+    """Muse's settings file on Linux and Windows: in `muse` under `XDG_CONFIG_HOME`, else
+    under `.config` in `HOME`, else (Windows) in `USERPROFILE`."""
+    base = env.get("XDG_CONFIG_HOME")
+    home = env.get("HOME") or paths.home(env)
+    return (Path(base) if base else Path(home) / ".config") / "muse" / "settings.json"
+
+
+@dataclass(frozen=True)
+class SavedAsking:
+    """The key a harness saves its asking under, and what each value was seen to do: a
+    shell command and a file write the harness asks about by default, tried with that
+    value alone in the file. `unasked` values let one run with no request; `asks` values
+    let none. `still_asks` are the `unasked` values that let none run on a system
+    (`sys.platform`). `unconfirmed` are the systems where the file's place isn't known."""
+
+    harness: str
+    key: tuple[str, ...]
+    place: Callable[[Mapping[str, str]], Path]
+    load: Callable[[str], object]
+    unasked: tuple[str, ...]
+    asks: tuple[str, ...]
+    #: The value that has the harness ask again, or None where taking the key out does.
+    put_back: str | None
+    #: The `[defaults]` rows that do the same to a launch, each with its values.
+    launch_rows: Mapping[str, tuple[object, ...]]
+    still_asks: Mapping[str, tuple[str, ...]]
+    unconfirmed: tuple[str, ...] = ()
+
+
+#: The harnesses whose saved setting the doctor reads, in the order of their rows.
+SAVED = (
+    SavedAsking("claude", ("permissions", "defaultMode"),
+                _in_own_dir("claude", "settings.json"), json.loads,
+                unasked=("acceptEdits", "auto", "bypassPermissions"),
+                asks=("default", "dontAsk", "manual", "plan"), put_back="default",
+                launch_rows={"permission_mode": ("acceptEdits", "auto",
+                                                 "bypassPermissions")},
+                still_asks={}),
+    SavedAsking("codex", ("sandbox_mode",), _in_own_dir("codex", "config.toml"),
+                tomllib.loads,
+                unasked=("danger-full-access", "workspace-write"), asks=("read-only",),
+                put_back=None,
+                launch_rows={"sandbox": ("danger-full-access", "workspace-write")},
+                still_asks={"win32": ("workspace-write",)}),
+    SavedAsking("grok", ("ui", "permission_mode"), _in_own_dir("grok", "config.toml"),
+                tomllib.loads,
+                unasked=("always-approve", "auto", "bypassPermissions"),
+                asks=("ask", "default"), put_back="ask",
+                launch_rows={"permission_mode": ("bypassPermissions",)}, still_asks={}),
+    SavedAsking("muse", ("permissions", "default_profile"), _muse_settings, json.loads,
+                unasked=(":unrestricted",), asks=(":ask-me", ":auto-review", ":read-only"),
+                put_back=":ask-me",
+                launch_rows={"disable_approval": (True,),
+                             "permission_profile": (":unrestricted",),
+                             "session_mode": ("allow-all",)},
+                still_asks={}, unconfirmed=("darwin",)),
+)
+
+
+def asking_row(saved: SavedAsking, *, env: Mapping[str, str] | None = None,
+               system: str = sys.platform) -> Row:
+    """Whether a harness's own saved settings let calls run that it would ask about."""
+    effective_env = os.environ if env is None else env
+    row, name = f"asking.{saved.harness}", harness_table.display_name(saved.harness, env)
+    if system in saved.unconfirmed:
+        return Row(MODULE, row, "off", f"{name}'s saved settings were not looked at: where "
+                                       "it keeps them on this system is not confirmed")
+    key = ".".join(saved.key)
+    try:
+        file = saved.place(effective_env)
+        text = file.read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
+        return Row(MODULE, row, "ok", f"{file} is not there, so {name} keeps its own default")
+    except (LookupError, OSError, UnicodeDecodeError) as exc:
+        return _unread(row, name, f"could not be read ({exc})")
+    try:
+        value = saved.load(text)
+    except (ValueError, RecursionError) as exc:
+        return _unread(row, name, f"in {file} do not parse ({exc})")
+    for part in saved.key:
+        if not isinstance(value, Mapping):
+            return _unread(row, name, f"in {file} hold something else where the table with "
+                                      f"{part} belongs")
+        if part not in value:
+            return Row(MODULE, row, "ok",
+                       f"{file} sets no {key}, so {name} keeps its own default")
+        value = value[part]
+    holds = f"{file} sets {key} = {json.dumps(value, default=str)}"
+    if value in saved.asks or value in saved.still_asks.get(system, ()):
+        return Row(MODULE, row, "ok",
+                   f"{holds}, which lets no call run that {name} would otherwise ask about")
+    if value not in saved.unasked:
+        return Row(MODULE, row, "off", f"{holds}, a value Moxi has not tried, so whether "
+                                       f"{name} still asks is not known")
+    fix = (f"take {key} out of {file}" if saved.put_back is None
+           else f'set {key} to "{saved.put_back}" in {file}')
+    return Row(MODULE, row, "warn",
+               f"{holds}, which lets calls run that {name} would otherwise ask about, in "
+               f"every session that sets no other{_launches_too(saved, env)}", fix)
+
+
+def _unread(row: str, name: str, problem: str) -> Row:
+    return Row(MODULE, row, "warn", f"{name}'s saved settings {problem}, so whether it "
+                                    "still asks is not known")
+
+
+def _launches_too(saved: SavedAsking, env: Mapping[str, str] | None) -> str:
+    """What a warning adds when your launch defaults let calls run unasked too."""
+    from moxi.config import ConfigError
+
+    try:
+        defaults = presets.read(env=env).defaults
+    except (ConfigError, LookupError, OSError):
+        return "; your launch defaults could not be read"
+    same = [f"{name} = {json.dumps(defaults[name])}"
+            for name, values in saved.launch_rows.items()
+            if name in defaults and defaults[name] in values]
+    return f"; your launch defaults do the same ({', '.join(same)})" if same else ""
+
+
 def rows(read: catalog.Reader | None = None) -> Iterator[Row]:
     """Every row the launcher adds to `moxi doctor`. `read` stands in for running the
     harness in tests."""
     for harness in catalog.HARNESSES:
         yield from catalog_rows(catalog.diff(harness, read=read))
+    for saved in SAVED:
+        yield asking_row(saved)
     yield queue_row()
     yield queue_path_row()
     yield relaunch_fallback_row()
@@ -247,8 +398,6 @@ def _systemd_profile_dirs() -> list[tuple[str, str]]:
 def _launchd_profile_dirs() -> list[tuple[str, str]]:
     # launchd's unit files are the plists in ~/Library/LaunchAgents, one per
     # label `moxi.units` gives in `units.ids`.
-    from pathlib import Path
-
     agents = Path(os.path.expanduser("~")) / "Library" / "LaunchAgents"
     found: list[tuple[str, str]] = []
     for label in units.ids(MODULE, "queue", "timer"):
