@@ -70,7 +70,8 @@ nothing. With `--round R --step S [--stage B<n>]` either is for a round's step: 
 gives its folder (the build's worktree, or the round's folder for a round's own step)
 and its tier's model for the harness, under a typed `--model`; a typed place is refused
 (`moxi_launcher.round_step`). `declare` is the step an agent runs before it launches another agent: it tests
-the name the launch takes, checks who owns the work, records the answers and prints the
+the name the launch takes (against `declare.names`' patterns, when it holds any; a new
+lane needs `--approved`), checks who owns the work, records the answers and prints the
 mark `run --declaration ID` carries; under `declare.new_name = "approval"` a name no
 launch has used needs `--approved`, a pointer to where it was agreed. `log` lists
 launches, newest first, or with `--table` the runs, the exits, the holds, the
@@ -295,8 +296,12 @@ def _round_step(args: argparse.Namespace, typed: dict, harness: str) -> dict | N
 
 
 def _run(args: argparse.Namespace, prog: str) -> int:
-    from . import api
+    from . import api, declare_guard, queue
 
+    declaration = getattr(args, "declaration", None)
+    declare_guard.refuse_undeclared(declaration)
+    if declaration is not None:
+        queue.refuse_queued_declaration(declaration)
     result = api.launch(_request(args), warn=_warn)
     out = sys.stdout if result.exit_code == codes.OK else sys.stderr
     print(result.line, file=out)
@@ -1453,11 +1458,33 @@ def _print_answer(out: Sequence[str], err: Sequence[str]) -> None:
         print(line)
 
 
+def _declaration_in(words: Sequence[str]) -> str | None:
+    """The `--declaration` the words of `run --machine` give, read as
+    `remote.run_words` reads it: before any `--`, the last one given; None for none."""
+    end = words.index("--") if "--" in words else len(words)
+    found = None
+    at = 0
+    while at < end:
+        flag, eq, inline = words[at].partition("=")
+        value = inline if eq else (words[at + 1] if at + 1 < end else None)
+        if flag == "--declaration" and value:
+            found = value
+            at += 1 if eq else 2
+            continue
+        at += 1
+    return found
+
+
 def _run_on(name: str, request_id: str | None, words: Sequence[str], prog: str) -> int:
-    """`run --machine NAME`: the launch handed to the launcher there."""
-    from . import api
+    """`run --machine NAME`: the launch handed to the launcher there, after the same
+    declaration checks `run` makes here."""
+    from . import api, declare_guard, queue
 
     try:
+        declaration = _declaration_in(words)
+        declare_guard.refuse_undeclared(declaration)
+        if declaration is not None:
+            queue.refuse_queued_declaration(declaration)
         done = api.launch_on(name, words, request_id=request_id)
     except _errors() as exc:
         return _refuse(prog, "run", exc)

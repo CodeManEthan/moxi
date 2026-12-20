@@ -251,6 +251,44 @@ def against_config(records):
     return out
 
 
+def left_out(harnesses, env: Mapping[str, str] | None = None) -> frozenset[str]:
+    """Those of `harnesses` that setup, the doctor and the text of `moxi memory status`
+    say nothing of: each harness whose files memory reads whole (`ingest.WHOLE_READ`)
+    that has no live root on this machine and nothing in the index. A root that can't be
+    looked at counts as there."""
+    import sqlite3
+
+    from . import ingest
+
+    absent = [h for h in harnesses if h in ingest.WHOLE_READ and not has_root(h)]
+    if not absent:
+        return frozenset()
+    try:
+        with index.open_read(env) as reader:
+            return frozenset(h for h in absent if not any(
+                reader.conn.execute(f"SELECT 1 FROM {name} WHERE harness = ? LIMIT 1",
+                                    (h,)).fetchone()
+                for name in ("rows", "tails", "sources")))
+    except (index.IndexMissing, index.IndexUnreadable):
+        return frozenset(absent)
+    except sqlite3.DatabaseError:       # what it holds can't be told
+        return frozenset()
+
+
+def has_root(harness: str) -> bool:
+    """Whether the live root of `harness` is there, or can't be looked at. A sessions
+    that doesn't know the harness has no root for it."""
+    from moxi_sessions import api
+
+    try:
+        os.lstat(api.root(harness))
+    except (FileNotFoundError, NotADirectoryError, ValueError):
+        return False
+    except Exception:  # noqa: BLE001 - a root that can't be named or looked at isn't absent
+        return True
+    return True
+
+
 def backlog(conn, env: Mapping[str, str] | None = None) -> dict[str, int | None] | None:
     """Sources changed since the last walk, per harness in config `harnesses`: listed
     through sessions with `modified_since` the last walk, less those whose reuse keys
@@ -367,4 +405,4 @@ def status(env: Mapping[str, str] | None = None, *, with_backlog: bool = True) -
 
 
 __all__ = ["OK", "MISSING", "UNREADABLE", "NO_KIND", "Status", "against_config", "backlog",
-           "status"]
+           "has_root", "left_out", "status"]
