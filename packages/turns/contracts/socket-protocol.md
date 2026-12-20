@@ -477,7 +477,7 @@ own events without blocking the loop.
 
 Result: `{harness, pid, endpoint_pid, session_id, earlier, cwd, nonce, started,
 endpoint_version, mod_version, cache_source?, agent_model?, transport?, trouble?,
-after_tool_dropped?}`.
+after_tool_dropped?, code}`.
 
 - `harness` is one of the names under "Finding an endpoint". A caller with no note for a
   name treats it as a harness it knows nothing about and reads what the session offers
@@ -504,6 +504,14 @@ after_tool_dropped?}`.
 - `after_tool_dropped` is absent until an after-tool row that names a tool got a call of
   it without the call's input and result, because they would not fit a message; then it
   maps each such row's id to how many calls came so.
+- `code` is `{state, packages, since, why, asked}`. `state` is `current`, `old` or
+  `unknown`; `packages` lists the short names of changed packages when old; `since` is
+  the update's Unix time when known, and null unless old; `why` explains an unknown
+  reading and is null otherwise. The answer never waits for installed files to be
+  compared: while they are, `state` is `unknown`, and a later `session` gives what was
+  found. `hello.json` keeps the reading of when it was written. `asked` is a list of Unix
+  times; this version always sends it empty. A core from before held-code readings
+  reports `unknown` with its reason.
 
 `moxi_turns` calls `session` right after `rpc.hello` on every connection it opens.
 
