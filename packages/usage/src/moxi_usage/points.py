@@ -6,7 +6,7 @@ one quarter of a point at its bundle quantity.  Missing classes stay missing;
 they are never replaced by zero.
 
 The planner reads the account-aware token index and limits store as they stand.
-It changes neither B1 observations nor provider readings.
+It changes neither job observations nor provider readings.
 """
 
 from __future__ import annotations
@@ -197,11 +197,13 @@ class UsagePointJobs:
 
     since: float
     profiles: tuple[UsagePointProfile, ...]
+    observations: tuple[Mapping[str, Any], ...] = ()
     bundle_version: int = BUNDLE_VERSION
     bundle_fingerprint: str = BUNDLE_FINGERPRINT
 
     def as_dict(self) -> dict[str, Any]:
         return {"since": self.since, "profiles": [item.as_dict() for item in self.profiles],
+                "observations": list(self.observations),
                 "bundle_version": self.bundle_version,
                 "bundle_fingerprint": self.bundle_fingerprint}
 
@@ -250,22 +252,36 @@ class UsageWindowPoints:
     window_minutes: int
     used_percent: float | None
     resets_at: float | None
+    reading_age_s: float | None
+    provider_percent_per_hour: ProvenancedNumber
     calibration: Calibration
     capacity: ProvenancedNumber
+    capacity_conservative: ProvenancedNumber
+    capacity_optimistic: ProvenancedNumber
     usage_points_left: ProvenancedNumber
+    usage_points_left_conservative: ProvenancedNumber
+    usage_points_left_optimistic: ProvenancedNumber
     burn_per_hour: ProvenancedNumber
-    fills_at: float | None
+    fills_at: ProvenancedNumber
+    fill_reason: str
 
     def as_dict(self) -> dict[str, Any]:
         out = {
             "limit_id": self.limit_id, "name": self.name,
             "window_minutes": self.window_minutes,
             "used_percent": self.used_percent, "resets_at": self.resets_at,
+            "reading_age_s": self.reading_age_s,
+            "provider_percent_per_hour": self.provider_percent_per_hour.as_dict(),
             "calibration": self.calibration.as_dict(), "capacity": self.capacity.as_dict(),
+            "capacity_conservative": self.capacity_conservative.as_dict(),
+            "capacity_optimistic": self.capacity_optimistic.as_dict(),
             "usage_points_left": self.usage_points_left.as_dict(),
-            "burn_per_hour": self.burn_per_hour.as_dict(), "fills_at": self.fills_at,
+            "usage_points_left_conservative": self.usage_points_left_conservative.as_dict(),
+            "usage_points_left_optimistic": self.usage_points_left_optimistic.as_dict(),
+            "burn_per_hour": self.burn_per_hour.as_dict(),
+            "fills_at": self.fills_at.as_dict(), "fill_reason": self.fill_reason,
         }
-        unknown = [name for name in ("used_percent", "resets_at", "fills_at")
+        unknown = [name for name in ("used_percent", "resets_at", "reading_age_s")
                    if out[name] is None]
         for name in unknown:
             del out[name]
@@ -343,22 +359,60 @@ def usage_point_jobs(*, work: str | None = None, since: float | None = None,
             args.append(work)
         rows = conn.execute(
             "SELECT j.run_id, j.work, j.harness, t.inclusive_input, t.fresh_input, "
-            "t.cache_read, t.cache_write, t.output FROM usage_jobs j "
+            "t.cache_read, t.cache_write, t.output, j.usage_account_id, j.model, "
+            "j.started_at, j.ended_at, t.source_request_key, t.source_generation, "
+            "t.requested_at, t.model, t.service_tier, t.speed FROM usage_jobs j "
             "LEFT JOIN usage_job_tokens t ON t.run_id = j.run_id WHERE " + where +
             " ORDER BY j.work, j.run_id, t.requested_at, t.source_request_key", args
         ).fetchall()
     finally:
         conn.close()
     grouped: dict[tuple[str, str, str], list[NormalizedTokenVector]] = {}
+    job_facts: dict[tuple[str, str, str], tuple[Any, ...]] = {}
+    sources: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
     for row in rows:
         key = (row[0], row[1] or "unknown", row[2])
-        if row[3] is not None or any(value is not None for value in row[4:]):
-            grouped.setdefault(key, []).append(_stored_vector(row, 2))
+        job_facts[key] = row[8:12]
+        if row[3] is not None or any(value is not None for value in row[4:8]):
+            vector = _stored_vector(row, 2)
+            grouped.setdefault(key, []).append(vector)
+            sources.setdefault(key, []).append({
+                "source_request_key": row[12],
+                "source_generation": row[13],
+                "requested_at": row[14],
+                "model": row[15],
+                "service_tier": row[16],
+                "speed": row[17],
+                "tokens": vector.as_dict(),
+                "usage_points": job_usage_points(tokens=vector).points.as_dict(),
+            })
         else:
             grouped.setdefault(key, [])
+            sources.setdefault(key, [])
     by_work: dict[str, list[_Sum]] = {}
-    for (_, label, _), vectors in grouped.items():
-        by_work.setdefault(label, []).append(_sum_vectors(vectors, closed=True))
+    observations = []
+    for key, vectors in grouped.items():
+        run_id, label, harness = key
+        summed = _sum_vectors(vectors, closed=True)
+        labels = ("estimate",) if summed.absent else ("measured",)
+        job_points = ProvenancedNumber(
+            value=summed.value, provenance_labels=labels, absent_classes=summed.absent)
+        usage_account_id, job_model, started_at, ended_at = job_facts[key]
+        observations.append({
+            "run_id": run_id,
+            "work": label,
+            "usage_account_id": usage_account_id,
+            "harness": harness,
+            "model": job_model,
+            "started_at": started_at,
+            "ended_at": ended_at,
+            "usage_points": job_points.as_dict(),
+            "source_observations": sources[key],
+            "bundle_version": BUNDLE_VERSION,
+            "bundle_fingerprint": BUNDLE_FINGERPRINT,
+        })
+        if summed.value is not None:
+            by_work.setdefault(label, []).append(summed)
     profiles = []
     for label, sums in sorted(by_work.items()):
         known = sorted(item.value for item in sums if item.value is not None)
@@ -375,7 +429,8 @@ def usage_point_jobs(*, work: str | None = None, since: float | None = None,
                                     provenance_labels=labels, absent_classes=absent),
             jobs=len(sums),
         ))
-    return UsagePointJobs(since=cutoff, profiles=tuple(profiles))
+    return UsagePointJobs(since=cutoff, profiles=tuple(profiles),
+                          observations=tuple(observations))
 
 
 def usage_points(*, usage_account: str | None = None, harness: str | None = None,
@@ -419,7 +474,7 @@ def usage_points(*, usage_account: str | None = None, harness: str | None = None
     readings_conn.row_factory = sqlite3.Row
     try:
         out = tuple(_account_points(account, limit_rows, index_conn, readings_conn,
-                                    settings, at, window)
+                                    settings, at, window, env)
                     for account in selected)
     finally:
         if index_conn is not None:
@@ -432,6 +487,7 @@ def _account_points(account: accounts.UsageAccount, limit_rows: Mapping[tuple[st
                     index_conn: sqlite3.Connection | None,
                     readings_conn: sqlite3.Connection,
                     settings: Any, now: float, wanted_window: str | None,
+                    env: Mapping[str, str] | None,
                     ) -> UsageAccountPoints:
     epoch = readings_conn.execute(
         "SELECT * FROM account_plan_epochs WHERE usage_account_id = ? AND ended_at IS NULL "
@@ -452,9 +508,6 @@ def _account_points(account: accounts.UsageAccount, limit_rows: Mapping[tuple[st
     burn = _burn(effective_account, index_conn, now, float(settings["points.burn_hours"]))
     windows: list[UsageWindowPoints] = []
     for plan_window in plan_windows:
-        if wanted_window is not None and wanted_window not in (
-                plan_window.name, f"{plan_window.minutes}m"):
-            continue
         row = limit_rows.get((account.id, plan_window.id, plan_window.minutes))
         calibration = _calibrate(effective_account, plan_window, index_conn, readings_conn,
                                  epoch_id, epoch, now)
@@ -462,6 +515,7 @@ def _account_points(account: accounts.UsageAccount, limit_rows: Mapping[tuple[st
         if (plan_window.allowance is not None
                 and plan_window.unit != "usage_point"
                 and counter_key not in _PROVIDER_COUNTER_PERIODS
+                and row is None
                 and calibration.state != "ready"):
             calibration = replace(
                 calibration, state="unsupported-counter",
@@ -472,16 +526,29 @@ def _account_points(account: accounts.UsageAccount, limit_rows: Mapping[tuple[st
                         and age_s <= float(settings["limits.max_age_s"]))
         used = _known_number(row.used_percent) if row_is_fresh else None
         reset = _known_number(row.resets_at) if row_is_fresh else None
-        ppp = calibration.usage_points_per_percent
-        capacity = _scaled(ppp, 100.0, uncertainty=(MODEL_BLIND,))
-        left = _scaled(ppp, None if used is None else max(0.0, 100.0 - used),
+        if reset is None and plan_window.unit == "usage_point":
+            reset = _allowance_reset(plan_window, now)
+        provider_pace = _provider_pace(
+            effective_account, plan_window, row_is_fresh=row_is_fresh, now=now, env=env)
+        headroom = None if used is None else max(0.0, 100.0 - used)
+        capacity = _scaled(calibration.usage_points_per_percent, 100.0,
+                           uncertainty=(MODEL_BLIND,))
+        capacity_conservative = _scaled(calibration.conservative, 100.0,
+                                        uncertainty=(MODEL_BLIND,))
+        capacity_optimistic = _scaled(calibration.optimistic, 100.0,
+                                      uncertainty=(MODEL_BLIND,))
+        left = _scaled(calibration.usage_points_per_percent, headroom,
                        uncertainty=(MODEL_BLIND,))
+        left_conservative = _scaled(calibration.conservative, headroom,
+                                    uncertainty=(MODEL_BLIND,))
+        left_optimistic = _scaled(calibration.optimistic, headroom,
+                                  uncertainty=(MODEL_BLIND,))
         if (left.value is None and plan_window.allowance is not None
                 and plan_window.unit == "usage_point"):
             allowance = ProvenancedNumber(value=plan_window.allowance,
                                            provenance_labels=("configured",),
                                            uncertainty=(MODEL_BLIND,))
-            capacity = allowance
+            capacity = capacity_conservative = capacity_optimistic = allowance
             used_points = _flow_since_reset(effective_account, plan_window, index_conn, now)
             if used_points.value is not None:
                 labels = tuple(sorted(set(allowance.provenance_labels)
@@ -490,32 +557,90 @@ def _account_points(account: accounts.UsageAccount, limit_rows: Mapping[tuple[st
                     value=max(0.0, allowance.value - used_points.value),
                     provenance_labels=labels, uncertainty=(MODEL_BLIND,),
                     absent_classes=used_points.absent_classes)
-        fill = None
-        if left.value is not None and burn.value is not None and burn.value > 0:
-            fill = now + left.value / burn.value * 3600
+                left_conservative = left_optimistic = left
+        fill, fill_reason = _fill(left, burn, reset, now)
         windows.append(UsageWindowPoints(
             limit_id=plan_window.id, name=plan_window.name,
             window_minutes=plan_window.minutes, used_percent=used, resets_at=reset,
-            calibration=calibration, capacity=capacity, usage_points_left=left,
-            burn_per_hour=burn, fills_at=fill,
+            reading_age_s=age_s, provider_percent_per_hour=provider_pace,
+            calibration=calibration, capacity=capacity,
+            capacity_conservative=capacity_conservative,
+            capacity_optimistic=capacity_optimistic,
+            usage_points_left=left,
+            usage_points_left_conservative=left_conservative,
+            usage_points_left_optimistic=left_optimistic,
+            burn_per_hour=burn, fills_at=fill, fill_reason=fill_reason,
         ))
-    known_left = [(item.usage_points_left.value, item)
-                  for item in windows if item.usage_points_left.value is not None]
-    applicable_unknown = any(item.usage_points_left.value is None for item in windows)
+    known_left = [(item.usage_points_left_conservative.value, item)
+                  for item in windows if item.usage_points_left_conservative.value is not None]
+    applicable_unknown = any(item.usage_points_left_conservative.value is None
+                             for item in windows)
     if not windows or applicable_unknown:
         scalar = ProvenancedNumber(value=None, provenance_labels=("estimate", "local-only"),
                                     uncertainty=(MODEL_BLIND,),
                                     absent_classes=tuple(sorted({name for item in windows
-                                                                 for name in item.usage_points_left.absent_classes})))
+                                                                 for name in item.usage_points_left_conservative.absent_classes})))
         deciding = None
     else:
         _, chosen = min(known_left, key=lambda pair: pair[0])
-        scalar = chosen.usage_points_left
+        scalar = chosen.usage_points_left_conservative
         deciding = chosen.name
+    shown_windows = tuple(
+        item for item in windows
+        if wanted_window is None or wanted_window in (item.name, f"{item.window_minutes}m"))
     return UsageAccountPoints(
         id=account.id, name=account.name, harness=account.harness,
         plan=None if plan is None else plan.as_dict(), plan_epoch_id=epoch_id,
-        windows=tuple(windows), usage_points_left=scalar, deciding_window=deciding)
+        windows=shown_windows, usage_points_left=scalar, deciding_window=deciding)
+
+
+def _provider_pace(account: accounts.UsageAccount, window: accounts.PlanWindow, *,
+                   row_is_fresh: bool, now: float,
+                   env: Mapping[str, str] | None) -> ProvenancedNumber:
+    value = None
+    if row_is_fresh:
+        from . import limits
+
+        try:
+            found = limits.readings(
+                account.harness, window.id, window.minutes, now=now, env=env,
+                usage_account=account.id)
+        except ValueError:
+            found = None
+        if found is not None and found.paces:
+            value = _known_number(found.paces[0].per_hour)
+    return ProvenancedNumber(value=value, provenance_labels=("measured",))
+
+
+def _allowance_reset(window: accounts.PlanWindow, now: float) -> float | None:
+    if window.reset_anchor is None:
+        return None
+    duration_s = window.minutes * 60.0
+    cycles = math.floor((now - float(window.reset_anchor)) / duration_s)
+    start = float(window.reset_anchor) + cycles * duration_s
+    return start + duration_s
+
+
+def _fill(left: ProvenancedNumber, burn: ProvenancedNumber,
+          resets_at: float | None, now: float) -> tuple[ProvenancedNumber, str]:
+    labels = set(left.provenance_labels) | set(burn.provenance_labels) | {
+        "estimate", "local-only"}
+    labels.discard("measured")
+    absent = tuple(sorted(set(left.absent_classes) | set(burn.absent_classes)))
+    common = {"provenance_labels": tuple(sorted(labels)),
+              "uncertainty": (MODEL_BLIND,), "absent_classes": absent}
+    if left.value is None:
+        return ProvenancedNumber(value=None, **common), "usage points left are unknown"
+    if burn.value is None:
+        return ProvenancedNumber(value=None, **common), "burn is unknown"
+    if burn.value <= 0:
+        return ProvenancedNumber(value=None, **common), "burn is not positive"
+    projected = now + left.value / burn.value * 3600
+    if resets_at is None:
+        return ProvenancedNumber(value=projected, **common), "provider reset is unknown"
+    if resets_at <= projected:
+        return ProvenancedNumber(value=resets_at, **common), "resets first"
+    return ProvenancedNumber(value=projected, **common), "projected exhaustion"
 
 
 def _epoch_plan(epoch: Any) -> accounts.Plan | None:
@@ -792,9 +917,8 @@ def _flow_since_reset(account: accounts.UsageAccount, window: accounts.PlanWindo
         return ProvenancedNumber(value=None, provenance_labels=labels,
                                   uncertainty=(MODEL_BLIND,))
     duration = window.minutes * 60
-    start = float(window.reset_anchor)
-    while start + duration <= now:
-        start += duration
+    cycles = math.floor((now - float(window.reset_anchor)) / duration)
+    start = float(window.reset_anchor) + cycles * duration
     total, _ = _index_sum(conn, account, start, now)
     flow_labels = ("estimate", "local-only") if total.absent else ("local-only",)
     return ProvenancedNumber(value=total.value, provenance_labels=flow_labels,

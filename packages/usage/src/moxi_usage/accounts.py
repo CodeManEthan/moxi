@@ -470,6 +470,12 @@ def _window(value: Any, number: int, position: int, where: Any) -> PlanWindow:
         raise _refuse(where, number,
                       f"has plan window {position} provider unit without a period",
                       "give the documented provider counter period")
+    if (unit is not None and unit.strip() == "usage_point" and period is not None
+            and _period_minutes(period) != minutes):
+        raise _refuse(where, number,
+                      f"has plan window {position} period {period!r}, which does not "
+                      f"match its {minutes} minutes",
+                      "give the allowance the same period as its plan window")
     anchor = _number(reset_anchor)
     if reset_anchor is not None and anchor is None:
         raise _refuse(where, number,
@@ -482,6 +488,15 @@ def _window(value: Any, number: int, position: int, where: Any) -> PlanWindow:
     return PlanWindow(ident, name, minutes, amount,
                       unit.strip() if isinstance(unit, str) else None,
                       period.strip() if isinstance(period, str) else None, anchor)
+
+
+def _period_minutes(value: str) -> int | None:
+    matched = re.fullmatch(r"([1-9][0-9]*)([mhdw])", value.strip().lower())
+    if matched is None:
+        return None
+    amount = int(matched.group(1))
+    factor = {"m": 1, "h": 60, "d": 1_440, "w": 10_080}[matched.group(2)]
+    return amount * factor
 
 
 def _source_root(name: str, home: str,

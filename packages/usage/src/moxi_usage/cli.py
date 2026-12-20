@@ -483,13 +483,24 @@ def point_lines(result: Any) -> list[str]:
             continue
         for window in account.windows:
             used = "?" if window.used_percent is None else f"{window.used_percent:g}% used"
-            capacity = _point_cell(window.capacity)
-            left = _point_cell(window.usage_points_left)
+            capacity = _point_bounds(
+                window.capacity, window.capacity_conservative, window.capacity_optimistic)
+            left = _point_bounds(
+                window.usage_points_left, window.usage_points_left_conservative,
+                window.usage_points_left_optimistic)
             burn = _point_cell(window.burn_per_hour)
+            pace = _percent_rate_cell(window.provider_percent_per_hour)
+            reset = "?" if window.resets_at is None else times.moment(
+                window.resets_at, show_seconds=True)
+            age = "?" if window.reading_age_s is None else times.duration(
+                window.reading_age_s)
+            fills = _point_time(window.fills_at)
+            reasons = "; ".join((*window.calibration.reasons, window.fill_reason))
             lines.append(
                 f"{account.name}  {account.harness}  {plan}  {window.name}  {used}  "
                 f"capacity {capacity}  left {left}  burn {burn}/h  "
-                f"{window.calibration.state}")
+                f"provider pace {pace}  age {age}  reset {reset}  fills {fills}  "
+                f"{window.calibration.state}: {reasons}")
     lines.extend(f"note: {note}" for note in result.notes)
     return lines
 
@@ -512,14 +523,28 @@ def _point_cell(value: Any) -> str:
     return shown + " [" + ", ".join(value.provenance_labels) + "]"
 
 
+def _point_bounds(typical: Any, conservative: Any, optimistic: Any) -> str:
+    return (f"typical {_point_cell(typical)}, conservative {_point_cell(conservative)}, "
+            f"optimistic {_point_cell(optimistic)}")
+
+
+def _percent_rate_cell(value: Any) -> str:
+    shown = "?" if value.value is None else f"{value.value:.2f}%/h"
+    return shown + " [" + ", ".join(value.provenance_labels) + "]"
+
+
+def _point_time(value: Any) -> str:
+    shown = "?" if value.value is None else times.moment(value.value, show_seconds=True)
+    return shown + " [" + ", ".join(value.provenance_labels) + "]"
+
+
 def _point_since(value: str) -> float:
-    import datetime as dt
+    from . import reports
 
     text = _bound_text(value, utc=False)
-    parsed = dt.datetime.fromisoformat(text)
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=dt.datetime.now().astimezone().tzinfo)
-    return parsed.timestamp()
+    found = reports.bound(text, reports.Zone(), end=False)
+    assert found is not None
+    return found
 
 
 # --- room -----------------------------------------------------------------------------

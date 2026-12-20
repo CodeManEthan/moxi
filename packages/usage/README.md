@@ -347,20 +347,24 @@ For each account, usage pairs a provider window's climbs with all attributed ind
 requests in the same half-open intervals. A rate starts after five class-consistent
 intervals and at least three percentage points of movement. It fits token classes
 separately when their mix identifies them, and otherwise publishes a `single-rate`
-fallback. Plan changes never share a rate. Capacity and remaining points stay unknown
-while evidence is collecting, the plan is incomplete, or configured and detected plan
-facts disagree.
+fallback. A class fit publishes each class's percent-per-token and tokens-per-percent
+rate. Plan changes never share a rate. Each window publishes conservative, typical and
+optimistic capacity and remaining-point values. The account shorthand takes the least
+conservative remaining value across every window, even when `--window` narrows the rows
+shown. Capacity and remaining points stay unknown while evidence is collecting, the plan
+is incomplete, or configured and detected plan facts disagree.
 
 An account without a percentage window still has numeric local burn. Its plan may set a
 window allowance in `usage_point`; then usage can also show capacity and remaining
 points once the plan gives a reset anchor. Without that anchor, capacity is known but
-used flow and remaining points stay unknown. A provider-native allowance requires that
-counter's documented period and converts only with enough paired evidence; no current
-harness exposes such a qualifying counter. Unsupported provider fields remain absent.
+used flow and remaining points stay unknown. Provider-native allowances stay unknown;
+no current harness exposes a qualifying documented counter. Unsupported provider fields
+remain absent.
 
-`moxi usage points jobs` profiles completed queued jobs by work label. A profile is past
-work, not a prediction; it shows the median, low and high job cost and keeps the union of
-every contributing row's absent classes.
+`moxi usage points jobs` profiles completed queued jobs with numeric points by work
+label. A profile is past work, not a prediction; it shows the median, low and high job
+cost and keeps the union of every contributing row's absent classes. JSON also keeps
+every matching job and source observation, including its exact model audit fields.
 
 Every request every harness wrote is kept in one SQLite file, `STATE/usage/index.db`, so a
 report never reads the harnesses' files itself. A pass brings it up to date: it lists each
@@ -887,11 +891,13 @@ it resets, when it fills at the recent rate, and the age of the oldest reading o
 The age counts from the last report of that reading's figures.
 `--no-pull` never asks Codex for a new reading.
 
-`points` prints one row per account window: provider percent, common-point capacity and
-headroom, recent burn, and calibration state. It never turns unknown into zero. `jobs`
-prints recent work-label profiles. `--no-pass` reads the index as it is; `--no-pull`
-does not run a provider usage command. JSON keeps provenance labels, uncertainty,
-absent classes, bundle version and fingerprint as fields.
+`points` prints one row per account window: provider percent and pace, reading age,
+reset, conservative, typical and optimistic common-point capacity and headroom, recent
+burn, fill time and its reason, and calibration state. It never turns unknown into zero.
+`jobs` prints recent work-label profiles. `--no-pass` reads the index as it is;
+`--no-pull` does not run a provider usage command. JSON keeps provenance labels,
+uncertainty, absent classes, source observations, exact model audit fields, bundle
+version and fingerprint as fields.
 
 `room HARNESS` prints whether that harness has room under the marks you give, and `wrap`
 on its own line when a wrap mark is over. It exits 0 when there is room, 1 when there is

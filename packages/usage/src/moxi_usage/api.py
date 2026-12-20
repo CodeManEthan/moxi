@@ -137,7 +137,7 @@ Comparable usage points (under interface 14; `moxi_usage.points`):
   pull=True, now=None, env=None)`: account windows with provider percentage evidence,
   calibrated common-point capacity and headroom, burn and fill time as `UsagePoints`.
 * `usage_point_jobs(*, work=None, since=None, env=None)`: recent queued jobs grouped by
-  work label as `UsagePointJobs`.
+  work label as `UsagePointJobs`, with their source rows and exact model audit fields.
 * `BUNDLE_VERSION`, `BUNDLE_QUANTITIES`, and `BUNDLE_FINGERPRINT` are bundle v1's
   immutable public provenance.
 

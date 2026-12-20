@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pytest
 
 from conftest import write_config
 from moxi import modules
+from moxi import times
+from moxi.config import ConfigError
 from moxi_usage import accounts, api, cli, module, points, readings, spend, store
 
 
@@ -122,12 +126,12 @@ def test_provider_unit_allowance_stays_unknown_without_a_documented_counter():
     assert "no documented muse provider counter" in window.calibration.reasons[0]
 
 
-def _seed_calibration(interval_points):
+def _seed_calibration(interval_points, *, window_extra=""):
     write_config(
         '[[usage_account]]\n'
         'id = "codex"\nname = "Codex"\nharness = "codex"\nhome = "default"\n'
         'plan = { tier = "Team", windows = [{ id = "codex", name = "5h", '
-        'minutes = 300 }] }\n')
+        f'minutes = 300{window_extra} }}] }}\n')
     account = accounts.by_id("codex")
     conn = readings.open_store()
     try:
@@ -228,8 +232,12 @@ def test_public_usage_points_calibrates_five_same_epoch_climbs_from_whole_accoun
     assert window.calibration.intervals == 5
     assert window.calibration.usage_points_per_percent.value == pytest.approx(1 / 3)
     assert window.capacity.value == pytest.approx(100 / 3)
+    assert window.capacity_conservative.value == pytest.approx(25)
+    assert window.capacity_optimistic.value == pytest.approx(50)
     assert window.usage_points_left.value == pytest.approx(85 / 3)
-    assert account.usage_points_left.value == pytest.approx(85 / 3)
+    assert window.usage_points_left_conservative.value == pytest.approx(21.25)
+    assert window.usage_points_left_optimistic.value == pytest.approx(42.5)
+    assert account.usage_points_left.value == pytest.approx(21.25)
 
 
 def test_class_fit_publishes_scaled_per_class_rates():
@@ -369,21 +377,168 @@ def test_public_usage_points_withholds_a_rate_after_three_disjoint_new_climbs():
     assert window.usage_points_left.value is None
 
 
+def test_scalar_uses_every_windows_conservative_left_even_when_output_is_filtered():
+    write_config(
+        '[[usage_account]]\n'
+        'id = "codex"\nname = "Codex"\nharness = "codex"\nhome = "default"\n'
+        'plan = { tier = "Team", windows = ['
+        '{ id = "codex", name = "5h", minutes = 300 }, '
+        '{ id = "codex", name = "7d", minutes = 10080 }] }\n')
+    account = accounts.by_id("codex")
+    conn = readings.open_store()
+    try:
+        epoch_id, mismatch = readings.sync_plan_epoch(conn, account, observed_at=100)
+        assert epoch_id is not None and not mismatch
+        for minutes, step, reset in ((300, 3, 5_000), (10_080, 6, 20_000)):
+            for position in range(6):
+                conn.execute(
+                    "INSERT INTO readings (harness, limit_id, window_minutes, slot, "
+                    "used_percent, resets_at, observed_at, source, source_root, "
+                    "usage_account_id, plan_epoch_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    ("codex", "codex", minutes, "primary", position * step, reset,
+                     100 + position * 100, "rollout", account.source_root, account.id,
+                     epoch_id))
+        conn.commit()
+    finally:
+        conn.close()
+    conn = store.open_index()
+    try:
+        file_id = conn.execute(
+            "INSERT INTO files (lane, harness, path, part, rank, kind, first_ts, size, "
+            "read_at, source_root, usage_account_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            ("codex", "codex", "two-windows", "", 0, "rollout", 150, 1, 1_000,
+             account.source_root, account.id)).lastrowid
+        for position in range(5):
+            conn.execute(
+                "INSERT INTO requests (file_id, key, seq, ts, input, cache_read, "
+                "cache_write, output, sidechain, synthetic, won) "
+                "VALUES (?, ?, ?, ?, 11800, 10000, 800, 200, 0, 0, 1)",
+                (file_id, position + 1, position + 1, 150 + position * 100))
+        conn.commit()
+    finally:
+        conn.close()
+    result = points.usage_points(
+        window="5h", fresh=False, pull=False, now=650)
+    account_points = result.accounts[0]
+    assert [window.name for window in account_points.windows] == ["5h"]
+    assert account_points.deciding_window == "7d"
+    assert account_points.usage_points_left.value == pytest.approx(10)
+
+
+def test_no_index_leaves_burn_and_allowance_use_unknown():
+    write_config(
+        '[[usage_account]]\n'
+        'id = "muse"\nname = "Muse"\nharness = "muse"\nhome = "default"\n'
+        'plan = { tier = "Team", windows = [{ id = "plan", name = "7d", '
+        'minutes = 10080, allowance = 900, unit = "usage_point", period = "7d", '
+        'reset_anchor = 1000 }] }\n')
+    window = points.usage_points(
+        usage_account="muse", fresh=False, pull=False, now=700_100
+    ).accounts[0].windows[0]
+    assert window.capacity.value == 900
+    assert window.burn_per_hour.value is None
+    assert window.usage_points_left.value is None
+    assert window.fill_reason == "usage points left are unknown"
+
+
+def test_allowance_period_must_match_and_future_anchor_rolls_back():
+    write_config(
+        '[[usage_account]]\n'
+        'id = "muse"\nname = "Muse"\nharness = "muse"\nhome = "default"\n'
+        'plan = { tier = "Team", windows = [{ id = "plan", name = "7d", '
+        'minutes = 10080, allowance = 900, unit = "usage_point", period = "30d", '
+        'reset_anchor = 900000 }] }\n')
+    with pytest.raises(ConfigError, match="does not match"):
+        accounts.by_id("muse")
+
+    write_config(
+        '[[usage_account]]\n'
+        'id = "muse"\nname = "Muse"\nharness = "muse"\nhome = "default"\n'
+        'plan = { tier = "Team", windows = [{ id = "plan", name = "7d", '
+        'minutes = 10080, allowance = 900, unit = "usage_point", period = "7d", '
+        'reset_anchor = 900000 }] }\n')
+    account = accounts.by_id("muse")
+    conn = store.open_index()
+    try:
+        file_id = conn.execute(
+            "INSERT INTO files (lane, harness, path, part, rank, kind, first_ts, size, "
+            "read_at, source_root, usage_account_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            ("muse", "muse", "allowance", "", 0, "session", 700_000, 1,
+             700_100, account.source_root, account.id)).lastrowid
+        conn.execute(
+            "INSERT INTO requests (file_id, key, seq, ts, input, cache_read, cache_write, "
+            "output, sidechain, synthetic, won) VALUES (?, 1, 1, 700000, 11800, 10000, "
+            "800, 200, 0, 0, 1)", (file_id,))
+        conn.commit()
+    finally:
+        conn.close()
+    window = points.usage_points(
+        usage_account="muse", fresh=False, pull=False, now=700_100
+    ).accounts[0].windows[0]
+    assert window.usage_points_left.value == 899
+    assert window.resets_at == 900_000
+
+
+def test_provider_allowance_does_not_hide_percent_calibration_state():
+    now = _seed_calibration(
+        [1, 1], window_extra=', allowance = 900, unit = "credit", period = "5h"')
+    window = points.usage_points(
+        fresh=False, pull=False, now=now).accounts[0].windows[0]
+    assert window.calibration.state == "collecting"
+
+
+def test_fill_pace_age_bounds_and_reasons_are_in_json_and_real_text():
+    now = _seed_calibration([1, 1, 1, 1, 1])
+    result = points.usage_points(fresh=False, pull=False, now=now)
+    window = result.accounts[0].windows[0]
+    assert window.reading_age_s == 50
+    assert window.provider_percent_per_hour.value is not None
+    assert window.fills_at.value == 5_000
+    assert window.fills_at.provenance_labels == ("estimate", "local-only")
+    assert window.fills_at.uncertainty == ("model-blind",)
+    assert window.fill_reason == "resets first"
+    payload = window.as_dict()
+    assert payload["capacity_conservative"]["value"] == 25
+    assert payload["usage_points_left_optimistic"]["value"] == 42.5
+    assert payload["fills_at"]["value"] == 5_000
+    text = "\n".join(cli.point_lines(result))
+    assert "capacity typical" in text
+    assert "conservative 25.00 usage points" in text
+    assert "provider pace" in text and "age <1m" in text
+    assert "reset " in text and "fills " in text and "resets first" in text
+
+
+def test_points_since_uses_the_historical_local_offset():
+    times.use_run_zone("America/Chicago")
+    try:
+        expected = datetime(2026, 10, 20, tzinfo=ZoneInfo("America/Chicago")).timestamp()
+        assert cli._point_since("2026-10-20") == expected
+    finally:
+        times.use_run_zone(None)
+
+
 def test_recent_jobs_are_summed_by_rows_and_profiled_as_local_only():
     conn = readings.open_store()
     try:
         conn.execute(
             "INSERT INTO usage_jobs (run_id, kind, usage_account_id, harness, "
-            "source_root_key, started_at, ended_at, work, session_state, telemetry_state) "
-            "VALUES ('one', 'run', 'claude', 'claude', 'root', 1, 2, 'check', "
+            "source_root_key, started_at, ended_at, work, model, session_state, "
+            "telemetry_state) "
+            "VALUES ('one', 'run', 'claude', 'claude', 'root', 1, 2, 'check', 'opus', "
             "'matched', 'complete')")
+        conn.execute(
+            "INSERT INTO usage_jobs (run_id, kind, usage_account_id, harness, "
+            "source_root_key, started_at, ended_at, work, model, session_state, "
+            "telemetry_state) VALUES ('empty', 'run', 'claude', 'claude', 'root', "
+            "1, 2, 'check', 'sonnet', 'matched', 'empty')")
         for key in ("a", "b"):
             conn.execute(
                 "INSERT INTO usage_job_tokens (run_id, source_request_key, "
-                "source_generation, inclusive_input, fresh_input, cache_read, "
-                "cache_write, output, completeness, provenance) "
-                "VALUES ('one', ?, 'g', 11800, 1000, 10000, 800, 200, "
-                "'complete', '{}')", (key,))
+                "source_generation, requested_at, model, service_tier, speed, "
+                "inclusive_input, fresh_input, cache_read, cache_write, output, "
+                "completeness, provenance) VALUES ('one', ?, 'g', 1.5, 'opus', "
+                "'priority', 'fast', 11800, 1000, 10000, 800, 200, 'complete', '{}')",
+                (key,))
         conn.commit()
     finally:
         conn.close()
@@ -393,6 +548,12 @@ def test_recent_jobs_are_summed_by_rows_and_profiled_as_local_only():
     assert profile.work == "check" and profile.jobs == 1
     assert profile.typical.value == profile.low.value == profile.high.value == 2
     assert profile.typical.provenance_labels == ("local-only",)
+    assert len(result.observations) == 2
+    one = next(item for item in result.observations if item["run_id"] == "one")
+    assert one["model"] == "opus"
+    assert one["source_observations"][0]["model"] == "opus"
+    assert one["source_observations"][0]["service_tier"] == "priority"
+    assert one["bundle_fingerprint"] == points.BUNDLE_FINGERPRINT
 
 
 def test_interface_14_exports_the_bundle_and_planner_names():
