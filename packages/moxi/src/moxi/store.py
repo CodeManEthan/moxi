@@ -276,7 +276,8 @@ def migrate(conn: sqlite3.Connection,
 
     A store whose version is past `len(steps)` was written by a newer version of its
     module: `StoreTooNew`. Loose code that does not own a store with a pending step
-    raises `StoreUpgradeRefused` before the step runs.
+    raises `StoreUpgradeRefused` before the step runs. A new store is never refused, also
+    when another process began it or an earlier run stopped before its last step.
     """
     from . import _store_claim
 
@@ -288,7 +289,8 @@ def migrate(conn: sqlite3.Connection,
         if version == known:
             _store_claim.claim_current(conn, known)
             return known
-        found = _store_claim.source()  # the filesystem look is before the write lock
+        found = _store_claim.source()  # every filesystem look is before the write lock
+        test_owned = _store_claim.test_owned(conn, found, version)
         conn.execute("BEGIN IMMEDIATE")
         try:
             version = _version(conn)
@@ -302,7 +304,7 @@ def migrate(conn: sqlite3.Connection,
                 conn.execute("COMMIT")
                 return known
             _store_claim.before_step(conn, found, version, known,
-                                     StoreUpgradeRefused)
+                                     StoreUpgradeRefused, test_owned=test_owned)
             step = steps[version]
             if callable(step):
                 step(conn)
@@ -312,6 +314,7 @@ def migrate(conn: sqlite3.Connection,
             if not conn.in_transaction:
                 raise StoreError(f"migration step {version + 1} ended its own transaction")
             conn.execute(f"PRAGMA user_version = {version + 1}")
+            _store_claim.after_step(conn, found, version + 1)
             conn.execute("COMMIT")
         except BaseException:
             if conn.in_transaction:
@@ -335,13 +338,14 @@ def may_change(conn: sqlite3.Connection, *, known: int) -> Iterator[sqlite3.Conn
     if version > known:
         raise StoreTooNew(_db_path(conn), version, known)
     found = _store_claim.source()
+    test_owned = _store_claim.test_owned(conn, found, version)
     conn.execute("BEGIN IMMEDIATE")
     try:
         version = _version(conn)
         if version > known:
             raise StoreTooNew(_db_path(conn), version, known)
         _store_claim.before_step(conn, found, version, known,
-                                 StoreUpgradeRefused)
+                                 StoreUpgradeRefused, test_owned=test_owned)
         yield conn
         if not conn.in_transaction:
             raise StoreError("the schema repair ended its own transaction")

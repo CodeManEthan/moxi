@@ -12,7 +12,13 @@ pending step or possible installed claim. The filesystem look is always before t
 store's write lock.
 
 The claim is one row in ``_moxi_store_owner``, outside every module's numbered schema.
-Older Moxi copies ignore it. A missing or unreadable claim never grants an upgrade.
+Older Moxi copies ignore it. A missing or unreadable claim never grants an upgrade, and
+one that can't be written never stops an installed copy.
+
+A new store is never gated, and it stays new until it reaches the version its maker knew.
+A maker that owns no store leaves the ``new`` mark with that version in the same row, so
+another process, or the next run after one that stopped halfway, carries the store on.
+The mark goes with the step that reaches the version; from then on the gate holds.
 """
 
 from __future__ import annotations
@@ -27,6 +33,7 @@ OWNER_TABLE = "_moxi_store_owner"
 _INSTALLED = "installed"
 _CHECKOUT = "checkout"
 _LOOSE = "loose"
+_NEW = "new"
 
 
 @dataclass(frozen=True)
@@ -91,21 +98,32 @@ def core_may_be_installed() -> bool:
 
 
 def owner(conn) -> Owner | None:
-    """Read the store's claim, or None when its reserved table or row is absent."""
+    """Read the store's claim, or None when there is none or it can't be read."""
+    row = _row(conn)
+    return None if row is None or row[0] not in (_INSTALLED, _CHECKOUT) else Owner(*row)
+
+
+def _row(conn) -> tuple[str, str] | None:
+    """The reserved table's row. A table of another shape, such as a later core's, reads
+    as no row."""
     import sqlite3
 
     try:
-        row = conn.execute(
-            f"SELECT kind, root FROM {OWNER_TABLE} LIMIT 1"
-        ).fetchone()
-    except sqlite3.OperationalError as exc:
-        if "no such table" in str(exc):
-            return None
-        raise
-    if (row is None or len(row) != 2 or row[0] not in (_INSTALLED, _CHECKOUT)
-            or not isinstance(row[1], str)):
+        row = conn.execute(f"SELECT kind, root FROM {OWNER_TABLE} LIMIT 1").fetchone()
+    except sqlite3.DatabaseError:
         return None
-    return Owner(row[0], row[1])
+    if row is None or not all(isinstance(value, str) for value in row):
+        return None
+    return row[0], row[1]
+
+
+def _being_made(conn, version: int) -> bool:
+    """Whether the store is new and hasn't reached the version its maker knew."""
+    if version == 0:
+        return True
+    row = _row(conn)
+    return (row is not None and row[0] == _NEW and row[1].isdecimal()
+            and version < int(row[1]))
 
 
 def claim_current(conn, known: int) -> None:
@@ -144,31 +162,58 @@ def claim_current(conn, known: int) -> None:
             pass
 
 
-def before_step(conn, found: Source, version: int, known: int, refusal) -> None:
+def test_owned(conn, found: Source, version: int) -> bool | None:
+    """Whether a test owns the store, looked up before the write lock; None where the gate
+    has no need to ask."""
+    if (found.kind == _INSTALLED or _checkout_store_upgrade or _being_made(conn, version)
+            or _own(owner(conn), found)):
+        return None
+    return _test_owns(_db_path(conn))
+
+
+def before_step(conn, found: Source, version: int, known: int, refusal, *,
+                test_owned: bool | None = None) -> None:
     """Gate one pending numbered step under its write lock and update its claim.
 
     ``refusal`` builds the public exception without this private module importing
-    ``moxi.store`` back through a cycle.
+    ``moxi.store`` back through a cycle. ``test_owned`` is the answer found before the
+    lock; only a claim that changed in between leaves it to be asked here.
     """
     path = _db_path(conn)
     current = owner(conn)
-    if version == 0:
+    if _being_made(conn, version):
         if found.kind in (_INSTALLED, _CHECKOUT):
             _set_owner(conn, found)
+        elif version == 0:
+            _set_owner(conn, Source(_NEW, str(known)))
         return
     if found.kind == _INSTALLED:
         if current is None or current.kind != _INSTALLED:
             _set_owner(conn, found)
         return
+    if _own(current, found):
+        return
     if _checkout_store_upgrade:
         _set_owner(conn, found if found.kind == _CHECKOUT else None)
         return
-    if _test_owns(path):
-        return
-    if (found.kind == _CHECKOUT and current is not None
-            and current.kind == _CHECKOUT and _same(current.root, found.root)):
+    if _test_owns(path) if test_owned is None else test_owned:
         return
     raise refusal(path, version, known, found, current)
+
+
+def after_step(conn, found: Source, version: int) -> None:
+    """Take the ``new`` mark off, in the step's own transaction, once the store reached
+    the version its maker knew."""
+    if found.kind == _LOOSE and not _being_made(conn, version):
+        row = _row(conn)
+        if row is not None and row[0] == _NEW:
+            _set_owner(conn, None)
+
+
+def _own(current: Owner | None, found: Source) -> bool:
+    """Whether the claim ``current`` is that of the very checkout ``found``."""
+    return (found.kind == _CHECKOUT and current is not None
+            and current.kind == _CHECKOUT and _same(current.root, found.root))
 
 
 def _package_source(files: tuple[str | None, ...]) -> Source:
@@ -176,7 +221,7 @@ def _package_source(files: tuple[str | None, ...]) -> Source:
     for path in files:
         if path is not None and _file_is_installed(path):
             continue
-        if path is None or not os.path.isdir(os.path.dirname(path)):
+        if path is None or _in_archive(path):
             loose_roots.add(None)
             continue
         from ._guard_impl import checkout_of
@@ -190,11 +235,20 @@ def _package_source(files: tuple[str | None, ...]) -> Source:
 
 
 def _file_is_installed(path: str) -> bool:
-    parent = os.path.dirname(path)
-    if not os.path.isdir(parent):
+    """Whether the loaded file lies in a site folder. Its own folder may be gone: an
+    upgrade can remove it while the process that loaded it runs on."""
+    if _in_archive(path):
         return False
-    found = _resolved(parent)
+    found = _resolved(os.path.dirname(path))
     return found is not None and any(_within(found, site_dir) for site_dir in _site_dirs())
+
+
+def _in_archive(path: str) -> bool:
+    """Whether the nearest thing above ``path`` that exists is a file, such as a zip."""
+    above = os.path.dirname(path)
+    while not os.path.lexists(above) and os.path.dirname(above) != above:
+        above = os.path.dirname(above)
+    return os.path.isfile(above)
 
 
 def _site_dirs() -> tuple[str, ...]:
@@ -225,15 +279,26 @@ def _site_dirs() -> tuple[str, ...]:
 
 
 def _set_owner(conn, found: Source | None) -> None:
-    conn.execute(
-        f"CREATE TABLE IF NOT EXISTS {OWNER_TABLE} ("
-        "kind TEXT NOT NULL, root TEXT NOT NULL, "
-        "CHECK (kind IN ('installed', 'checkout')))"
-    )
-    conn.execute(f"DELETE FROM {OWNER_TABLE}")
-    if found is not None and found.root is not None:
-        conn.execute(f"INSERT INTO {OWNER_TABLE} (kind, root) VALUES (?, ?)",
-                     (found.kind, found.root))
+    """Replace the store's row inside the caller's transaction. A table this code can't
+    write, such as a later core's, is left as it is: that reads as no claim."""
+    import sqlite3
+
+    conn.execute("SAVEPOINT _moxi_store_claim")
+    try:
+        conn.execute(
+            f"CREATE TABLE IF NOT EXISTS {OWNER_TABLE} ("
+            "kind TEXT NOT NULL, root TEXT NOT NULL, "
+            "CHECK (kind IN ('installed', 'checkout', 'new')))"
+        )
+        conn.execute(f"DELETE FROM {OWNER_TABLE}")
+        if found is not None and found.root is not None:
+            conn.execute(f"INSERT INTO {OWNER_TABLE} (kind, root) VALUES (?, ?)",
+                         (found.kind, found.root))
+    except (sqlite3.OperationalError, sqlite3.IntegrityError):
+        if not conn.in_transaction:  # the error ended it: nothing is left to keep
+            raise
+        conn.execute("ROLLBACK TO _moxi_store_claim")
+    conn.execute("RELEASE _moxi_store_claim")
 
 
 def _test_owns(path: str) -> bool:

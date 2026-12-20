@@ -101,13 +101,100 @@ def test_a_new_store_is_not_gated_and_only_an_owner_claims_it(tmp_path, monkeypa
     root.mkdir()
     monkeypatch.setattr(_store_claim, "source", lambda: source(kind, root))
     conn = store.connect(tmp_path / "store.db")
+    steps = ["CREATE TABLE made (value)", "SELECT 2", "SELECT 3"]
 
-    assert store.migrate(conn, ["CREATE TABLE made (value)"]) == 1
+    assert store.migrate(conn, steps) == 3
     assert conn.execute("SELECT name FROM sqlite_master WHERE name = 'made'").fetchone()
     found = owner(conn)
     assert (None if found is None else found[0]) == (
         kind if kind in ("installed", "checkout") else None)
+    assert _store_claim._row(conn) == found
+    if kind == "loose":
+        with pytest.raises(store.StoreUpgradeRefused):
+            store.migrate(conn, [*steps, pytest.fail])
+    else:
+        assert store.migrate(conn, [*steps, "SELECT 4"]) == 4
     conn.close()
+
+
+def stops(_conn):
+    raise RuntimeError("stopped here")
+
+
+@pytest.mark.parametrize("next_kind", ["loose", "checkout", "installed"])
+def test_a_new_store_left_halfway_is_carried_on(tmp_path, monkeypatch, next_kind):
+    conn = store.connect(tmp_path / "store.db")
+    monkeypatch.setattr(_store_claim, "source", lambda: source("loose"))
+    with pytest.raises(RuntimeError):
+        store.migrate(conn, ["SELECT 1", "SELECT 2", stops])
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+    assert owner(conn) is None
+
+    root = None if next_kind == "loose" else tmp_path / next_kind
+    monkeypatch.setattr(_store_claim, "source", lambda: source(next_kind, root))
+    steps = ["SELECT 1", "SELECT 2", "SELECT 3"]
+    assert store.migrate(conn, steps) == 3
+    found = owner(conn)
+    assert (None if found is None else found[0]) == (None if root is None else next_kind)
+    conn.close()
+
+
+def test_a_newer_plain_copy_finishes_a_new_store_and_is_then_refused(tmp_path, monkeypatch):
+    conn = store.connect(tmp_path / "store.db")
+    monkeypatch.setattr(_store_claim, "source", lambda: source("loose"))
+    with pytest.raises(RuntimeError):
+        store.migrate(conn, ["SELECT 1", stops])
+
+    with pytest.raises(store.StoreUpgradeRefused) as caught:
+        store.migrate(conn, ["SELECT 1", "SELECT 2", pytest.fail])
+    assert (caught.value.version, caught.value.known) == (2, 3)
+    assert _store_claim._row(conn) is None
+    conn.close()
+
+
+def test_a_repair_leaves_a_new_store_new(tmp_path, monkeypatch):
+    conn = store.connect(tmp_path / "store.db")
+    monkeypatch.setattr(_store_claim, "source", lambda: source("loose"))
+    with pytest.raises(RuntimeError):
+        store.migrate(conn, ["SELECT 1", stops])
+    with store.may_change(conn, known=2):
+        conn.execute("CREATE TABLE repair (value)")
+    assert store.migrate(conn, ["SELECT 1", "SELECT 2"]) == 2
+    conn.close()
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_a_claim_table_of_another_shape_never_stops_an_installed_copy(
+        tmp_path, monkeypatch, version):
+    conn = seeded(tmp_path / "store.db", version)
+    conn.execute(f"CREATE TABLE {_store_claim.OWNER_TABLE} (owner_kind TEXT, place TEXT)")
+    conn.execute(f"INSERT INTO {_store_claim.OWNER_TABLE} VALUES ('installed', 'there')")
+    monkeypatch.setattr(_store_claim, "core_may_be_installed", lambda: True)
+    monkeypatch.setattr(_store_claim, "source",
+                        lambda: source("installed", tmp_path / "venv"))
+    assert store.migrate(conn, ["SELECT 1", "SELECT 2"]) == 2
+    assert conn.execute(f"SELECT * FROM {_store_claim.OWNER_TABLE}").fetchall() \
+        == [("installed", "there")]
+
+    monkeypatch.setattr(_store_claim, "source", lambda: source("checkout", tmp_path))
+    with pytest.raises(store.StoreUpgradeRefused):
+        store.migrate(conn, ["SELECT 1", "SELECT 2", pytest.fail])
+    conn.close()
+
+
+def test_the_test_fence_is_judged_before_the_lock_and_not_for_an_own_store(
+        tmp_path, monkeypatch):
+    asked: list[bool] = []
+    monkeypatch.setattr(_store_claim, "source", lambda: source("checkout", tmp_path))
+    own = seeded(tmp_path / "own.db", 1, source("checkout", tmp_path))
+    foreign = seeded(tmp_path / "foreign.db", 1, source("installed", tmp_path / "venv"))
+    for conn in (own, foreign):
+        monkeypatch.setattr(
+            _store_claim, "_test_owns",
+            lambda path, at=conn: (asked.append(at.in_transaction), True)[1])
+        assert store.migrate(conn, ["SELECT 1", "SELECT 2"]) == 2
+        conn.close()
+    assert asked == [False]
 
 
 def test_a_refusal_changes_no_store_byte_and_runs_no_step(tmp_path, monkeypatch):
@@ -440,21 +527,39 @@ def test_an_answer_lasts_for_a_checkout_and_is_asked_again_of_a_plain_copy(
         conn.close()
 
 
-def test_two_processes_run_one_step_once(tmp_path):
+def test_an_installed_package_stays_installed_when_its_files_are_gone(tmp_path, monkeypatch):
+    packages = tmp_path / "site-packages"
+    site_lists(monkeypatch, prefix=tmp_path / "venv", purelib=packages, platlib=packages,
+               shared=[], user=tmp_path / "user")
+    file = Path(package_file(packages))
+    file.unlink()
+    file.parent.rmdir()
+    assert _store_claim._package_source((str(file),)).kind == "installed"
+
+    archive = packages / "moxi_demo.zip"
+    archive.write_bytes(b"")
+    inside = archive / "moxi_demo" / "__init__.py"
+    assert _store_claim._package_source((str(inside),)).kind == "loose"
+
+
+@pytest.mark.parametrize("made_by", ["checkout", "loose"])
+def test_two_processes_run_one_step_once(tmp_path, made_by):
     path = tmp_path / "store.db"
-    checkout = source("checkout", tmp_path / "checkout")
-    seeded(path, 1, checkout).close()
+    checkout = source(made_by, tmp_path / "checkout" if made_by == "checkout" else None)
+    if made_by == "checkout":
+        seeded(path, 1, checkout).close()
     code = textwrap.dedent(f"""
         import sys
         from moxi import _store_claim, store
-        _store_claim.source = lambda: _store_claim.Source("checkout", {checkout.root!r})
+        _store_claim.source = lambda: _store_claim.Source({made_by!r}, {checkout.root!r})
+        _store_claim._test_owns = lambda path: False
         conn = store.connect({str(path)!r})
         print("ready", flush=True)
         sys.stdin.readline()
         def step(conn):
             conn.execute("CREATE TABLE IF NOT EXISTS runs (value)")
             conn.execute("INSERT INTO runs VALUES (1)")
-        print(store.migrate(conn, ["SELECT 1", step]), flush=True)
+        print(store.migrate(conn, ["SELECT 1", step, "SELECT 3"]), flush=True)
     """)
     both = [subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE,
                              stdout=subprocess.PIPE, text=True) for _ in range(2)]
@@ -463,7 +568,7 @@ def test_two_processes_run_one_step_once(tmp_path):
         for process in both:
             process.stdin.write("go\n")
             process.stdin.flush()
-        assert [p.communicate(timeout=60)[0].strip() for p in both] == ["2", "2"]
+        assert [p.communicate(timeout=60)[0].strip() for p in both] == ["3", "3"]
     finally:
         for process in both:
             if process.poll() is None:
@@ -473,7 +578,7 @@ def test_two_processes_run_one_step_once(tmp_path):
             process.stdout.close()
     conn = store.connect(path)
     assert conn.execute("SELECT count(*) FROM runs").fetchone()[0] == 1
-    assert owner(conn) == ("checkout", checkout.root)
+    assert owner(conn) == (None if made_by == "loose" else ("checkout", checkout.root))
     conn.close()
 
 

@@ -41,6 +41,9 @@ that checkout made, but it refuses a pending schema upgrade of an installed Moxi
 another checkout's store, or an older store with no owner claim. The refusal changes
 nothing and names both ways forward: use or upgrade the Moxi that owns the store, or run
 the one command again with `MOXI_CHECKOUT_STORE_UPGRADE=1` to let this code upgrade it.
+A copy of Moxi without its `.git`, such as an unpacked archive, can make new stores but
+owns none, so it is refused at every later upgrade, also of a store it made, until you
+give that answer again.
 That answer applies only to the command; Moxi removes it before starting agents, hosts or
 other children. A module's setup child during `moxi install` is part of the same command
 and receives the answer.
