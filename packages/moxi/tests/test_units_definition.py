@@ -562,7 +562,7 @@ def _unusable_keep(tmp_path, how):
 
 
 @pytest.mark.parametrize("how", ["a file", "under a file"])
-def test_put_back_returns_a_problem_for_a_keep_folder_it_cannot_make(tmp_path, how):
+def test_put_back_returns_a_problem_for_a_keep_dir_it_cannot_make(tmp_path, how):
     service, _ = _edited_service(tmp_path)
     keep = _unusable_keep(tmp_path, how)
     calls = []
@@ -575,7 +575,7 @@ def test_put_back_returns_a_problem_for_a_keep_folder_it_cannot_make(tmp_path, h
     assert not any("daemon-reload" in call for call in calls)
 
 
-def test_put_back_makes_a_missing_keep_folder(tmp_path):
+def test_put_back_makes_a_missing_keep_dir(tmp_path):
     service, saved = _edited_service(tmp_path)
     keep = tmp_path / "not" / "yet"
     with _backend.use(SystemdBackend(root=tmp_path)):
@@ -584,7 +584,7 @@ def test_put_back_makes_a_missing_keep_folder(tmp_path):
     assert result.copies == (keep / service.name,) and service.read_text() == saved
 
 
-def test_systemd_put_back_refuses_the_units_own_folder_as_keep(tmp_path):
+def test_systemd_put_back_refuses_the_units_own_dir_as_keep(tmp_path):
     service, _ = _edited_service(tmp_path)
     with _backend.use(SystemdBackend(root=tmp_path)):
         result = units.put_back("demo", "backup", keep=tmp_path, runner=_systemd_runner())
@@ -593,7 +593,7 @@ def test_systemd_put_back_refuses_the_units_own_folder_as_keep(tmp_path):
     assert service.read_text() == "[Service]\nExecStart=/opt/edited\n"
 
 
-def test_launchd_put_back_refuses_the_units_own_folder_and_an_unusable_keep(tmp_path):
+def test_launchd_put_back_refuses_the_units_own_dir_and_an_unusable_keep(tmp_path):
     ref = "moxi.demo.backup"
     path = tmp_path / f"{ref}.plist"
     saved = plistlib.dumps({"Label": ref, "ProgramArguments": ["/opt/backup"]}).decode()
@@ -632,7 +632,7 @@ def _task_record(tmp_path):
     return path, saved, run, calls
 
 
-def test_task_put_back_refuses_the_units_own_folder_and_an_unusable_keep(tmp_path):
+def test_task_put_back_refuses_the_units_own_dir_and_an_unusable_keep(tmp_path):
     path, saved, run, calls = _task_record(tmp_path)
     with _backend.use(SchtasksBackend(user=r"PC\ana")):
         own = units.put_back("demo", "backup", keep=tmp_path, runner=run)
