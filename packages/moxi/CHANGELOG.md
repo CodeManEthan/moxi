@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- New `moxi.units.hold(ref)` and `release(ref)` keep a foreign daemon's changed
+  definition from its next start without stopping its current process. systemd uses a
+  marked failing condition; launchd and Task Scheduler use disabled overrides.
+  `status(ref).held` reports the hold, and the hold leaves `definition(ref).digest`
+  unchanged. launchd may restart the old loaded definition until the next login; the
+  other two keep the daemon off after its current process exits.
+
 ## 0.1.15 (2026-12-19)
 
 - On Windows, Moxi commands started together on a new machine no longer fail with
