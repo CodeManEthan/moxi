@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -88,15 +89,52 @@ def _start(usage, brief, tmp_path, launcher=None):
     return launcher, job, row
 
 
-def _settle(job, row, usage, at):
+def _settle(job, row, usage, at, *, status=0, slot=False):
     conn = store.connect()
     try:
         return tick.settle(
             conn, job, row,
-            {"status": 0, "signal": None, "at": store.stamp(at)},
+            {"status": status, "signal": None, "slot": slot, "at": store.stamp(at)},
             room_api=usage, at=at)
     finally:
         conn.close()
+
+
+def _events(job):
+    conn = store.connect()
+    try:
+        return queue_store.events(conn, job.seq)
+    finally:
+        conn.close()
+
+
+def _with_account(job, *, source, account="account-1"):
+    runs = [dict(run) for run in job.runs]
+    runs[-1].update(usage_account=account, account_source=source)
+    conn = store.connect()
+    try:
+        return queue_store.update(conn, job.seq, runs=runs)
+    finally:
+        conn.close()
+
+
+def _with_settings(row, tmp_path, content):
+    path = tmp_path / "run-settings.json"
+    path.write_text(json.dumps(content))
+    return dataclasses.replace(
+        row, argv_json=json.dumps(["claude", "--settings", str(path)]))
+
+
+class ResetUsage(Usage):
+    def __init__(self, reset_at):
+        super().__init__()
+        self.reset_at = reset_at
+
+    def room(self, harness, rule, *, usage_account=None):
+        self.asked_accounts.append(usage_account)
+        if any(mark.get("percent") == 100 for mark in rule.get("marks", [])):
+            return {"reason": "at-mark", "room_at": self.reset_at}
+        return super().room(harness, rule, usage_account=usage_account)
 
 
 def test_the_reader_returns_the_newest_synthetic_api_error(sessions, tmp_path):
@@ -173,10 +211,55 @@ def test_an_unproved_synthetic_error_keeps_the_existing_outcome(sessions, tmp_pa
             return SimpleNamespace(request=None, ended="limit")
 
         def records_back(self, source, *, kinds=None):
-            raise AssertionError("a bounded request read does not read messages")
+            return [SimpleNamespace(
+                agent_id=None, role="assistant", synthetic=True, flags=FLAGS,
+                time=1.0, text=ERROR)]
 
     assert brief_result.synthetic_only(
         "claude", "session-1", row, sessions=Limited()) is None
+
+
+@pytest.mark.parametrize(("compressed", "agent_id"), [
+    (True, None),
+    (False, "subagent-1"),
+])
+def test_compressed_and_subagent_hits_are_skipped(
+        tmp_path, compressed, agent_id):
+    conn = store.connect(tmp_path / "launcher.db")
+    try:
+        store.insert(
+            conn, request_id="r1", by="test", harness="claude", target="slot",
+            cwd=str(tmp_path), values={}, argv=["claude"], env={}, posture="go",
+            session_id="session-1",
+            base_env={"CLAUDE_CONFIG_DIR": str(tmp_path / "cfg"),
+                      "HOME": str(tmp_path)})
+        row = store.get(conn, "r1")
+    finally:
+        conn.close()
+
+    ignored = SimpleNamespace(agent_id=agent_id, name="ignored")
+    main = SimpleNamespace(agent_id=None, name="main")
+
+    class Reader:
+        def find(self, harness, session_id, *, root=None):
+            return SimpleNamespace(hits=(
+                SimpleNamespace(compressed=compressed, source=ignored),
+                SimpleNamespace(compressed=False, source=main),
+            ))
+
+        def last_request(self, source):
+            if source is ignored:
+                raise AssertionError("an ignored hit was read")
+            return SimpleNamespace(request=None, ended="start")
+
+        def records_back(self, source, *, kinds=None):
+            return [SimpleNamespace(
+                agent_id=None, role="assistant", synthetic=True, flags=FLAGS,
+                time=1.0, text=ERROR)]
+
+    assert brief_result.synthetic_only(
+        "claude", "session-1", row, sessions=Reader()) == brief_result.Synthetic(
+            ERROR, 1)
 
 
 def test_a_slot_run_with_only_a_credit_error_is_requeued_once(
@@ -187,7 +270,7 @@ def test_a_slot_run_with_only_a_credit_error_is_requeued_once(
     _transcript(sessions, tmp_path, row.session_id)
     now = datetime(2026, 12, 20, 12, tzinfo=timezone.utc)
 
-    settled = _settle(job, row, usage, now)
+    settled = _settle(job, row, usage, now, status=None, slot=True)
 
     assert (settled.state, settled.reason, settled.runs[0]["end"]["outcome"]) == (
         "waiting", "synthetic-error", "synthetic-error")
@@ -211,6 +294,116 @@ def test_a_slot_run_with_only_a_credit_error_is_requeued_once(
     notices = [event.detail["text"] for event in events if event.kind == "notice"]
     assert len(notices) == 1 and "not counted as done" in notices[0]
     assert launcher.requests[0].typed.get("handoff") is None
+
+
+def test_the_lane_stays_held_until_its_backoff_ends(
+        sessions, usage, brief, tmp_path, monkeypatch):
+    monkeypatch.setattr(tick, "marks_fired", lambda *args, **kwargs: tick.MarksFired())
+    launcher, job, row = _start(usage, brief, tmp_path)
+    _transcript(sessions, tmp_path, row.session_id)
+    now = datetime(2026, 12, 20, 12, tzinfo=timezone.utc)
+    _settle(job, row, usage, now, status=None, slot=True)
+
+    run_tick(usage, launcher, at=now + timedelta(seconds=59))
+    assert find("j").state == "waiting" and len(launcher.requests) == 1
+    assert "backoff" in (find("j").reason or "")
+    run_tick(usage, launcher, at=now + timedelta(seconds=60))
+    assert len(launcher.requests) == 2
+
+
+@pytest.mark.parametrize(("real_before", "real_after"), [
+    (True, False),
+    (False, True),
+])
+def test_a_real_turn_keeps_the_slot_end_done(
+        sessions, usage, brief, tmp_path, monkeypatch, real_before, real_after):
+    monkeypatch.setattr(tick, "marks_fired", lambda *args, **kwargs: tick.MarksFired())
+    _, job, row = _start(usage, brief, tmp_path)
+    _transcript(sessions, tmp_path, row.session_id,
+                real_before=real_before, real_after=real_after)
+    now = datetime(2026, 12, 20, 12, tzinfo=timezone.utc)
+
+    settled = _settle(job, row, usage, now, status=None, slot=True)
+
+    assert settled.state == "done"
+    assert "brief-completed" in [event.kind for event in _events(settled)]
+    assert "synthetic-error" not in [event.kind for event in _events(settled)]
+
+
+@pytest.mark.parametrize("guard", ["marks", "commits"])
+def test_a_run_with_marks_or_commits_keeps_its_existing_outcome(
+        sessions, usage, brief, tmp_path, monkeypatch, guard):
+    _, job, row = _start(usage, brief, tmp_path)
+    _transcript(sessions, tmp_path, row.session_id)
+    if guard == "marks":
+        monkeypatch.setattr(
+            tick, "marks_fired", lambda *args, **kwargs: tick.MarksFired(notice=1.0))
+    else:
+        monkeypatch.setattr(tick, "marks_fired", lambda *args, **kwargs: tick.MarksFired())
+        monkeypatch.setattr(tick, "run_commits", lambda run: {"commits": ["abc123"]})
+    now = datetime(2026, 12, 20, 12, tzinfo=timezone.utc)
+
+    settled = _settle(job, row, usage, now, status=None, slot=True)
+
+    assert settled.state == "done"
+    assert "synthetic-error" not in [event.kind for event in _events(settled)]
+
+
+def test_a_run_handoff_keeps_its_existing_outcome(
+        sessions, usage, brief, tmp_path, monkeypatch):
+    monkeypatch.setattr(tick, "marks_fired", lambda *args, **kwargs: tick.MarksFired())
+    _, job, row = _start(usage, brief, tmp_path)
+    _transcript(sessions, tmp_path, row.session_id)
+    handoff = tick.handoff_path(job, job.last_run)
+    handoff.parent.mkdir(parents=True, exist_ok=True)
+    handoff.write_text("state: done\n")
+    now = datetime(2026, 12, 20, 12, tzinfo=timezone.utc)
+
+    settled = _settle(job, row, usage, now, status=None, slot=True)
+
+    assert settled.state == "done"
+    assert handoff.read_text() == "state: done\n"
+    assert "synthetic-error" not in [event.kind for event in _events(settled)]
+
+
+def test_a_stateless_run_handoff_is_never_overwritten(
+        sessions, usage, brief, tmp_path, monkeypatch):
+    monkeypatch.setattr(tick, "marks_fired", lambda *args, **kwargs: tick.MarksFired())
+    _, job, row = _start(usage, brief, tmp_path)
+    _transcript(sessions, tmp_path, row.session_id)
+    handoff = tick.handoff_path(job, job.last_run)
+    handoff.parent.mkdir(parents=True, exist_ok=True)
+    handoff.write_text("work in progress\n")
+    now = datetime(2026, 12, 20, 12, tzinfo=timezone.utc)
+
+    settled = _settle(job, row, usage, now, status=None, slot=True)
+
+    assert settled.state == "waiting"
+    assert handoff.read_text() == "work in progress\n"
+
+
+def test_the_lane_backoff_is_capped_at_900_seconds(
+        sessions, usage, brief, tmp_path, monkeypatch):
+    monkeypatch.setattr(tick, "marks_fired", lambda *args, **kwargs: tick.MarksFired())
+    _, job, row = _start(usage, brief, tmp_path)
+    conn = store.connect()
+    try:
+        for number in range(4):
+            queue_store.add_event(
+                conn, job, "lane-backoff",
+                {"entry": "a1", "request_id": f"prior-{number}",
+                 "until": "2026-12-20T12:00:00Z"})
+    finally:
+        conn.close()
+    _transcript(sessions, tmp_path, row.session_id)
+    now = datetime(2026, 12, 20, 12, tzinfo=timezone.utc)
+
+    settled = _settle(job, row, usage, now, status=None, slot=True)
+
+    [backoff] = [event for event in _events(settled)
+                 if event.kind == "lane-backoff"
+                 and event.detail.get("request_id") == job.request_id]
+    assert backoff.detail["delay_s"] == 900
 
 
 def test_a_second_synthetic_only_run_fails_and_holds_its_waiter(
@@ -273,31 +466,19 @@ def test_a_different_outcome_between_synthetic_errors_resets_the_count(
         "waiting", "synthetic-error", "synthetic-error")
 
 
-def test_a_usage_reset_holds_the_lane_until_that_time(
-        sessions, usage, brief, tmp_path, monkeypatch):
-    class ResetUsage(Usage):
-        def __init__(self, reset):
-            super().__init__()
-            self.reset = reset
-
-        def room(self, harness, rule, *, usage_account=None):
-            self.asked_accounts.append(usage_account)
-            if any(mark.get("percent") == 100 for mark in rule.get("marks", [])):
-                return {"reason": "at-mark", "room_at": self.reset}
-            return super().room(harness, rule, usage_account=usage_account)
-
+@pytest.mark.parametrize("account_source", [
+    "the command",
+    "the preset's account",
+    "the rotation entry's usage_account",
+])
+def test_a_pinned_account_reset_holds_the_lane_until_that_time(
+        sessions, usage, brief, tmp_path, monkeypatch, account_source):
     monkeypatch.setattr(tick, "marks_fired", lambda *args, **kwargs: tick.MarksFired())
     now = datetime(2026, 12, 20, 12, tzinfo=timezone.utc)
     reset = now + timedelta(hours=1)
     usage = ResetUsage(reset.timestamp())
     _, job, row = _start(usage, brief, tmp_path)
-    runs = [dict(run) for run in job.runs]
-    runs[-1]["usage_account"] = "account-1"
-    conn = store.connect()
-    try:
-        job = queue_store.update(conn, job.seq, runs=runs)
-    finally:
-        conn.close()
+    job = _with_account(job, source=account_source)
     _transcript(sessions, tmp_path, row.session_id)
     usage.asked_accounts.clear()
 
@@ -313,6 +494,46 @@ def test_a_usage_reset_holds_the_lane_until_that_time(
     assert usage.asked_accounts == ["account-1"]
     assert "usage states room at" in tick.handoff_path(
         settled, settled.last_run).read_text()
+
+
+def test_an_unpinned_account_never_asks_usage_for_a_synthetic_end(
+        sessions, brief, tmp_path, monkeypatch):
+    monkeypatch.setattr(tick, "marks_fired", lambda *args, **kwargs: tick.MarksFired())
+    now = datetime(2026, 12, 20, 12, tzinfo=timezone.utc)
+    usage = ResetUsage((now + timedelta(days=3)).timestamp())
+    _, job, row = _start(usage, brief, tmp_path)
+    assert job.last_run["account_source"] not in {
+        "the command", "the preset's account", "the rotation entry's usage_account"}
+    _transcript(sessions, tmp_path, row.session_id)
+    usage.asked_accounts.clear()
+
+    settled = _settle(job, row, usage, now, status=None, slot=True)
+
+    [event] = [event for event in _events(settled)
+               if event.kind == "synthetic-error"]
+    assert event.detail["from"] == "backoff"
+    assert event.detail["until"] == store.stamp(now + timedelta(seconds=60))
+    assert usage.asked_accounts == []
+
+
+def test_a_pinned_account_with_an_api_key_helper_uses_the_backoff(
+        sessions, brief, tmp_path, monkeypatch):
+    monkeypatch.setattr(tick, "marks_fired", lambda *args, **kwargs: tick.MarksFired())
+    now = datetime(2026, 12, 20, 12, tzinfo=timezone.utc)
+    usage = ResetUsage((now + timedelta(days=3)).timestamp())
+    _, job, row = _start(usage, brief, tmp_path)
+    job = _with_account(job, source="the preset's account")
+    row = _with_settings(row, tmp_path, {"apiKeyHelper": "print-key"})
+    _transcript(sessions, tmp_path, row.session_id)
+    usage.asked_accounts.clear()
+
+    settled = _settle(job, row, usage, now, status=None, slot=True)
+
+    [event] = [event for event in _events(settled)
+               if event.kind == "synthetic-error"]
+    assert event.detail["from"] == "backoff"
+    assert event.detail["until"] == store.stamp(now + timedelta(seconds=60))
+    assert usage.asked_accounts == []
 
 
 @pytest.mark.parametrize(("adapter_error", "expected"), [

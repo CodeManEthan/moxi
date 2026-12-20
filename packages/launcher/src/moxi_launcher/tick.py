@@ -296,6 +296,13 @@ COMMAND_WALL_CLOCK_DEFAULT_S = 14400
 BRIEF_RETRIES = 5
 BRIEF_BACKOFF_S = 60
 BRIEF_BACKOFF_MAX_S = 900
+#: Account choices that the queued run deliberately pinned. A resolved default account
+#: is not enough to make a synthetic API-key failure wait for subscription usage.
+_SYNTHETIC_USAGE_ACCOUNT_SOURCES = frozenset({
+    "the command",
+    "the preset's account",
+    "the rotation entry's usage_account",
+})
 #: Characters whose meaning in `cmd.exe` prevents a batch file from preserving an argv
 #: word boundary. Plain spaces are safe because `subprocess.list2cmdline` quotes them.
 BATCH_ARGV_SPECIAL = frozenset('&|<>^%!"()\r\n')
@@ -2753,7 +2760,7 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
     if synthetic is not None:
         synthetic_harness = str(harness or row.harness)
         entry = str(run.get("entry") or job.entry or "")
-        account = run.get("usage_account")
+        account = _synthetic_usage_account(run, row, synthetic_harness)
         reset_at = None
         if account is not None:
             reached = room.limit_reached(
@@ -3033,6 +3040,28 @@ def _future_room_at(value: Any, moment: datetime) -> datetime | None:
             return None
     found = found.astimezone(timezone.utc)
     return found if found > moment.astimezone(timezone.utc) else None
+
+
+def _synthetic_usage_account(
+        run: Mapping[str, Any], row: store.LaunchRow | None, harness: str,
+) -> str | None:
+    """The pinned subscription account whose reset may hold a synthetic retry.
+
+    A resolved default is not a pin. A launch that actually ran with an API key helper
+    also uses the lane backoff, even when its account was pinned, because subscription
+    usage does not state when that key has room.
+    """
+    account = run.get("usage_account")
+    if not isinstance(account, str) or not account \
+            or run.get("account_source") not in _SYNTHETIC_USAGE_ACCOUNT_SOURCES \
+            or row is None:
+        return None
+    settings = catalog.read_settings(
+        harness, {catalog.EXTRA: row.argv}, cwd=row.cwd)
+    if settings is not None:
+        if settings.content is None or settings.content.get("apiKeyHelper"):
+            return None
+    return account
 
 
 def lane_retry_streak(conn, entry: str) -> int:
