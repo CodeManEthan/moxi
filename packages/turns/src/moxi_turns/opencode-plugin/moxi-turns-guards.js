@@ -48,13 +48,15 @@
 
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { closeSync, mkdirSync, openSync, readFileSync, renameSync, statSync, writeSync } from 'node:fs'
+import { closeSync, mkdirSync, openSync, readFileSync, renameSync, statSync, writeFileSync, writeSync } from 'node:fs'
 import { open, readdir, stat, unlink, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 /** The variable naming turns' OpenCode host, set in the environment of the server it runs. */
 const HOST_ENV = 'MOXI_TURNS_OPENCODE_HOST'
+/** A per-launch path and random value proving this plugin ran before the first session. */
+const CONTACT_ENV = 'MOXI_TURNS_OPENCODE_PLUGIN_CONTACT'
 /** The file beside this one that names the ping's command and the record's path. */
 const SETTINGS_FILE = 'moxi-turns-guards.json'
 /** How long the plugin waits for the ping's answer, in milliseconds. */
@@ -94,6 +96,17 @@ function readJson(path) {
   } catch {
     return null
   }
+}
+
+/** Tell an ACP host this exact plugin loaded. Other OpenCode runs name no contact. */
+function contact() {
+  const mark = readJsonEnv(CONTACT_ENV)
+  if (!mark || typeof mark.path !== 'string' || typeof mark.value !== 'string') return
+  try { writeFileSync(mark.path, mark.value, { encoding: 'utf8', mode: 0o600 }) } catch {}
+}
+
+function readJsonEnv(name) {
+  try { return JSON.parse(process.env[name] ?? '') } catch { return null }
 }
 
 /** The portable file-name part for a session id. */
@@ -363,6 +376,7 @@ export default {
   id: 'moxi.turns.guards',
   /** OpenCode 1: the hooks for one run. */
   async server({ client, directory }) {
+    contact()
     const loaded = readJson(join(HERE, SETTINGS_FILE)) ?? {}
     void sweep(loaded.hook_results)
     return {
@@ -387,6 +401,7 @@ export default {
   },
   /** OpenCode 2: registers the tool hook for one run. */
   async setup(ctx) {
+    contact()
     const loaded = readJson(join(HERE, SETTINGS_FILE)) ?? {}
     void sweep(loaded.hook_results)
     await ctx.tool.hook('execute.before', async (event) => {

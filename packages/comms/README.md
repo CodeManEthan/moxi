@@ -21,7 +21,8 @@ moxi comms reply 4611686018427387905 "Looks good; one nit on line 40."
 ```
 
 No account and nothing off the machine: comms keeps everything in one SQLite file in
-your home directory, and the CLI and the adapters reach the daemon over Unix sockets.
+your home directory, and the CLI and the adapters reach the daemon over a local socket
+(a Unix socket on Linux and macOS, a named pipe on Windows).
 The daemon also serves comms' tools to sessions over MCP on `127.0.0.1:8450`, a loopback
 TCP port on by default; every request needs the token minted for one session, and
 `[mcp] enabled = false` in the config file and a daemon restart turn it off. Any account
@@ -52,13 +53,27 @@ as directives, and every other message as information from a peer.
 
 ## Install
 
-Python 3.12 or later, and [uv](https://docs.astral.sh/uv/). On Windows the daemon
-and the `moxi comms` commands run, and you start the daemon yourself (`moxi-comms-daemon`;
-no service is written, and Ctrl+Break in its console stops it cleanly). A Claude Code
-session there reads the roster at its start, but no mail is delivered into it yet:
-delivery goes through turns' Claude leg, which is POSIX only. The OpenCode wrapper runs
-on Linux, macOS and Windows. The Codex wrapper runs on Linux and macOS; on Windows it
-doesn't work yet, because turns' Codex host can't start there.
+Linux or macOS, Python 3.12 or later, and [uv](https://docs.astral.sh/uv/). On Windows a
+part of comms works:
+
+- **macOS.** The daemon under launchd, mail between two Claude Code sessions, and a lost
+  adapter's replacement have been checked on a real Mac. Not checked there yet: that the
+  daemon comes back after you log out and in, and the keychain in a desktop login. Over
+  SSH the login keychain can be locked, so a step that writes a credential to it fails:
+  run `security unlock-keychain` in that SSH session, then try again.
+- **Windows.** The daemon and the `moxi comms` commands run. `moxi comms claude` starts a
+  session, holds its name, replaces a lost adapter and ends with its console, but no mail
+  is delivered into the session yet: delivery goes through turns' Claude leg, which is
+  POSIX only. The Codex wrapper doesn't work yet, because turns' Codex host can't start
+  there, and Codex's sandbox isn't proved to let the agent's shell reach comms' pipe (it
+  was refused when checked over SSH). The OpenCode wrapper opens the real OpenCode's
+  window and ends with its console; mail through it has been checked only with a stand-in
+  for OpenCode. Also not checked yet: that the daemon comes back after you log off and on.
+- **The daemon on Windows.** Ctrl+Break in its console stops it cleanly; Task Scheduler
+  ends it with no clean stop, and the next start closes what was open and says so. No
+  supervisor holds comms' tools port while the daemon is down, so on a machine other
+  people log in to, keep the daemon running or set `[mcp] enabled = false` (see
+  [docs/security.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.3/packages/comms/docs/security.md)).
 
 ```sh
 uv tool install moxi
@@ -79,11 +94,12 @@ command if you want one.
   file, the backend (`local`) and where that choice came from, the provisioned
   identities, and whether the daemon answers. It writes nothing.
 - `moxi install comms` also writes the daemon as a unit of your system's supervisor (a
-  systemd user unit on Linux) and starts it. On its first start the daemon provisions
+  systemd user unit on Linux, a launchd agent on macOS, a Task Scheduler task on
+  Windows) and starts it. On its first start the daemon provisions
   itself: the operator identity. Nothing else needs setting up. The unit runs the
   `moxi-comms-daemon` of the environment comms is installed in. Stop and start it with
-  `moxi services` (when services is installed) or `systemctl --user`, and check it with
-  `moxi comms doctor`.
+  `moxi services` (when services is installed) or your supervisor's own command
+  (`systemctl --user` on Linux), and check it with `moxi comms doctor`.
 
 The daemon also runs fine in the foreground, which is the simplest way to watch it.
 `moxi install comms` puts it in the `moxi` tool's environment, whose scripts uv doesn't put
@@ -93,10 +109,10 @@ on PATH, so run it by its path there:
 "$(uv tool dir)/moxi/bin/moxi-comms-daemon"
 ```
 
-The unit's `ExecStart=` names the same path, and `moxi modules --json` names the
+The unit names the same path, and `moxi modules --json` names the
 environment as `prefix`.
 
-The user service stops when you log out. To keep it running, enable lingering for your
+On Linux the user service stops when you log out. To keep it running, enable lingering for your
 user (`loginctl enable-linger $USER`); comms doesn't do that for you, because it changes
 your login policy for the whole machine.
 
@@ -132,6 +148,10 @@ refused (`cache-unread`) until its adapter finds the session's turns endpoint. A
 so these two are `planner` and `reviewer`; add `@scope` only to keep apart two agents of
 one name in different projects. Each session is shown a short block at start explaining
 how to send and reply, and the current roster.
+
+The lower-level `moxi comms claude` and `moxi comms pi` wrappers pass everything after
+`--` to their harness unchanged and do not apply the launcher's permission or prompt
+checks. The launcher checks its own launches before they reach either wrapper.
 
 That block uses bare `moxi` only when the wrapper's lookup positively identifies this
 install. Otherwise it gives this install's absolute command in the agent shell's syntax.
@@ -175,18 +195,19 @@ mark, and that read clears the message's wait.
 | Local backend (SQLite record), daemon, `moxi comms` CLI | supported |
 | Claude Code sessions through `moxi comms claude` | supported, through Moxi turns: the session must load turns' Claude plugin; until its adapter finds the session's turns endpoint, mail to it waits and a send says `waiting` |
 | A headless Claude Code, Codex or OpenCode session (`--headless`), ended by its exit rule | supported for Claude Code, through Moxi turns' Claude host; experimental for Codex and OpenCode |
-| The daemon as a systemd user unit, written by `moxi install comms` | supported |
+| The daemon as a unit of your supervisor, written by `moxi install comms` | supported with systemd on Linux; with launchd on macOS and Task Scheduler on Windows, its return after you log out and in isn't checked yet |
 | Held mail, catch-up on start, delivery at turn boundaries | supported |
 | Attribution and the binding history | supported |
 | Reply enforcement for the operator's and directors' messages | supported |
 | Codex adapter (`moxi-comms-codex`) | experimental |
 | OpenCode adapter (`moxi-comms-opencode`) | experimental |
 | Cold-cache hold: a message to an agent whose prompt cache is cold waits for its next session start, /clear, compaction or turn, on any adapter and from any sender; a send comms cannot read the cache for is refused; checked on send and again by the daemon at delivery | experimental |
-| Windows: the daemon (started by hand) and the `moxi comms` commands, sending from your own terminal | supported |
-| Windows: delivery into Claude Code sessions | not yet |
+| Windows: the daemon and the `moxi comms` commands, sending from your own terminal | supported |
+| Windows: delivery into Claude Code sessions | not yet: turns' Claude leg is POSIX only |
 | Windows: the Codex wrapper | not yet: turns' Codex host can't start there |
-| Windows: the OpenCode wrapper | experimental |
-| macOS: the daemon, commands, and Codex and OpenCode wrappers | experimental |
+| Windows: the OpenCode wrapper | experimental: the window is checked with the real OpenCode, mail only with a stand-in |
+| macOS: the daemon, the `moxi comms` commands and Claude Code sessions | supported |
+| macOS: the Codex and OpenCode wrappers | experimental, not checked with the real programs yet |
 
 ## Commands
 
@@ -812,7 +833,9 @@ next `check_messages`. A ring is one run of the `claude` command on this machine
   - Each answer of comms' four tools ends with one line in that chat: that mail can't wake
     it, and to call `startup` with its own current session id. It also shows when a
     refused id gave way to the one before it, and not when only the `claude` command is
-    the trouble. No other Moxi tool's answer carries it.
+    the trouble. With connector interface 9, every Moxi tool's answer carries the same
+    line; comms' own four leave it to the connector so it appears once. With an older
+    connector, the four add it themselves.
   - A send to the name answers `waiting`, not `live`, and says the chat can't be woken and
     reads the message when it next checks. The mail is handed over as before.
   - `policy.queue_owner` and the names in `connector.ring_alert_to` get one message, also

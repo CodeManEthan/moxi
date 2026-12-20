@@ -1,9 +1,11 @@
 """A small `muse acp`: a mode option, calls named apart from their permission request, a
-prompt refused as busy, and an exit code."""
+prompt refused as busy, a call it never answers, a prompt it runs nothing for, and an
+exit code."""
 
 import json
 import os
 import sys
+import time
 
 if code := os.environ.get("FAKE_MUSE_EXIT"):
     sys.exit(int(code))
@@ -30,6 +32,8 @@ def options():
 for line in sys.stdin:
     msg = json.loads(line)
     method, params, n = msg.get("method"), msg.get("params") or {}, msg.get("id")
+    if method is not None and method == os.environ.get("FAKE_MUSE_NO_ANSWER"):
+        continue
     if method == "initialize":
         send(id=n, result={"protocolVersion": 1,
                            "agentInfo": {"name": "muse", "version": "1.5.1"},
@@ -63,10 +67,14 @@ for line in sys.stdin:
         else:
             update(sessionUpdate="tool_call", toolCallId="h-1", title="hook", kind="other",
                    _meta={"dev.muse": {"unknownItemKind": "hookRun"}})
-            update(sessionUpdate="agent_message_chunk",
-                   content={"type": "text", "text": json.dumps(params["prompt"])})
+            if not os.environ.get("FAKE_MUSE_SILENT"):
+                update(sessionUpdate="agent_message_chunk",
+                       content={"type": "text", "text": json.dumps(params["prompt"])})
             send(id=n, result={"stopReason": "end_turn"})
     elif n == "p-1":
         update(sessionUpdate="agent_message_chunk",
                content={"type": "text", "text": json.dumps(msg["result"])})
         send(id=asked, result={"stopReason": "end_turn"})
+
+if os.environ.get("FAKE_MUSE_OUTLIVE_EOF"):
+    time.sleep(60)

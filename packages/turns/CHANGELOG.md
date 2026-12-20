@@ -7,6 +7,19 @@
   calls a guard covers is refused where they can't be placed, and a turn ends when none
   of them runs. `moxi-turns-acp-host` takes `--mode` and `--agent-arg`, sends a prompt
   Muse refused as busy again, and says in plain words why Muse would not start.
+- A delivery to an ACP session that isn't from the Sessions page and starts with `/` goes
+  in as plain text, under a line naming its sender. What you type on the page goes as typed.
+  A prompt that ends with nothing from the agent is reported to its sender as unanswered.
+- OpenCode runs under the shared ACP host. Its profile lays the session's instructions, MCP
+  servers and guarded permissions over the `OPENCODE_CONFIG_CONTENT` you export and loosens
+  no ask or deny of yours; a value that isn't a JSON object refuses the launch. Permission
+  answers carry ACP's `optionId`. Call-step guards match OpenCode's tools by name, and a
+  guard with only an `acp` row by the call's kind.
+- An OpenCode ACP launch is refused before anything starts when a call-step guard covers one
+  of OpenCode's own tools and turns' OpenCode plugin won't load in it. The launch and
+  `moxi doctor turns` give the same reason and the way out. A launch waits up to 180 seconds
+  for OpenCode to install what its plugins need.
+- A time limit on an OpenCode command ends everything the command started, on Windows too.
 
 ## 0.2.12 (2026-12-19)
 

@@ -22,6 +22,7 @@ from moxi_turns.guards import Found, Guard, Loaded, On
 from moxi_turns.guards import removal
 from moxi_turns.guards import run as guard_run
 from moxi_turns.harness import CommandRequest
+from moxi_turns.results import Lost
 
 FAKE = str(Path(__file__).with_name("fake_muse_acp.py"))
 REAL_RUNNER = guard_run.GuardRunner
@@ -225,14 +226,119 @@ def test_a_refused_start_says_why(start, env, resume, said):
         start(env=env, resume=resume)
 
 
-def test_a_silent_start_timeout_has_a_plain_reason(start, monkeypatch):
-    def silent(_conn, method, _params=None, *, timeout_s=30):
-        assert method == "initialize"
-        raise TimeoutError
+@pytest.mark.parametrize("method", ["initialize", "session/new"])
+def test_a_silent_start_timeout_has_a_plain_reason(start, monkeypatch, method):
+    monkeypatch.setattr(acp_host, "STEP_WAIT_S", 1.0)
+    with pytest.raises(TimeoutError) as caught:
+        start(env={"FAKE_MUSE_NO_ANSWER": method})
+    assert str(caught.value) == f"ACP {method} timed out after 1 s"
 
-    monkeypatch.setattr(acp_host.Connection, "call", silent)
-    with pytest.raises(TimeoutError, match="ACP initialize timed out after 30 s"):
-        start()
+
+def test_a_silent_mode_change_at_the_start_has_the_same_plain_reason(start, monkeypatch):
+    call = acp_host.Connection.call
+    monkeypatch.setattr(acp_host.Connection, "call", lambda conn, method, params=None, *,
+                        timeout_s=None: call(conn, method, params, timeout_s=0.5))
+    with pytest.raises(TimeoutError) as caught:
+        start(mode="allow-all", env={"FAKE_MUSE_NO_ANSWER": "session/set_config_option"})
+    assert str(caught.value) == "ACP session/set_config_option timed out after 30 s"
+
+
+def sent_by(host, monkeypatch):
+    """What the host checks and sends, in order: "ping", then each prompt's texts."""
+    seen = []
+    request, check = host._request, host._check_hook_ping  # noqa: SLF001
+
+    def asked(method, params=None):
+        if method == "session/prompt":
+            seen.append([block["text"] for block in params["prompt"]])
+        return request(method, params)
+
+    monkeypatch.setattr(host, "_request", asked)
+    monkeypatch.setattr(host, "_check_hook_ping", lambda: (seen.append("ping"), check())[1])
+    return seen
+
+
+def test_an_agents_slash_stays_plain_text_each_time_a_busy_muse_is_asked(start, monkeypatch):
+    monkeypatch.setattr(acp_host, "BUSY_WAITS", (0.02, 0.02))
+    host, endpoint = start(env={"FAKE_MUSE_BUSY": "2"}, instructions="the seat")
+    seen = sent_by(host, monkeypatch)
+    got = endpoint.wait(endpoint.deliver("/review notes", by="comms").id, "ended", 5)
+    texts = ["Message from comms:\n\n/review notes", "\n\nthe seat"]
+    assert got.outcome == "answer" and [b["text"] for b in json.loads(got.answer)] == texts
+    assert seen == ["ping", texts] * 3
+
+
+def test_the_pages_slash_reaches_muse_as_typed_and_the_instructions_wait(start, monkeypatch):
+    host, endpoint = start(instructions="the seat")
+    seen = sent_by(host, monkeypatch)
+    for text in ("/review", "next"):
+        assert endpoint.wait(endpoint.deliver(text, by="page").id, "ended", 5)
+    assert seen == ["ping", ["/review"], "ping", ["next", "\n\nthe seat"]]
+
+
+def test_a_stop_reason_reaches_muse_as_plain_text_after_the_ping_check(start, monkeypatch):
+    host, endpoint = start()
+    seen = sent_by(host, monkeypatch)
+    reasons = iter(["/go on"])
+    host.endpoint.on_stop = lambda _facts: next(reasons, None)
+    assert ended(endpoint, "hello").outcome == "answer"
+    assert seen == ["ping", ["hello"], "ping", ["Message:\n\n/go on"]]
+
+
+def test_a_prompt_muse_only_ran_a_hook_for_is_told_to_its_sender(start):
+    _, endpoint = start(env={"FAKE_MUSE_SILENT": "1"})
+    got = ended(endpoint, "hello")
+    assert isinstance(got, Lost) and got.reason == acp_host.NO_ANSWER
+
+
+def test_an_unguarded_turn_ends_once_with_its_reason_and_takes_no_more_prompts(
+        start, monkeypatch):
+    host, endpoint = start(guard=DENY)
+    seen, lost, stops = sent_by(host, monkeypatch), [], []
+    tell = host.endpoint.lost
+    monkeypatch.setattr(host.endpoint, "lost", lambda *a: (lost.append(a), tell(*a))[1])
+    monkeypatch.setattr(host.endpoint, "on_stop", lambda facts: stops.append(facts))
+    got = ended(endpoint, "hello")
+    assert got.outcome == "error" and "ran none of turns' hooks" in got.error
+    assert seen == ["ping", ["hello"]] and not lost and not stops
+
+
+def test_a_session_found_unguarded_in_a_busy_wait_is_not_asked_again(start, monkeypatch):
+    monkeypatch.setattr(acp_host, "BUSY_WAITS", (0.5,))
+    host, endpoint = start(guard=DENY, env={"FAKE_MUSE_BUSY": "1"})
+    seen = sent_by(host, monkeypatch)
+    delivery = endpoint.deliver("hello", by="test")
+    until = time.monotonic() + 5
+    while host._retry is None and time.monotonic() < until:  # noqa: SLF001
+        time.sleep(0.01)
+    host._update({"sessionUpdate": "agent_message_chunk",  # noqa: SLF001
+                  "content": {"type": "text", "text": "x"}}, session_id=host.session_id)
+    got = endpoint.wait(delivery.id, "ended", 5)
+    assert got.outcome == "error" and "ran none of turns' hooks" in got.error
+    assert seen == ["ping", ["hello"]]
+
+
+def test_only_sessions_this_host_opened_are_judged_by_its_hooks(start):
+    host, _ = start(guard=DENY)
+    assert host.owns_session(host.session_id)
+    assert not host.owns_session("someone-elses") and not host.owns_session(None)
+
+
+def test_a_stop_ends_an_agent_that_keeps_running_and_the_hook_server(start, monkeypatch):
+    from moxi import proc
+
+    host, endpoint = start(guard=DENY, env={"FAKE_MUSE_OUTLIVE_EOF": "1"})
+    agent = proc.ProcId(host.agent_pid, host.agent_started)
+    lifeline = host._proc.lifeline  # noqa: SLF001 -- held, so only the host's stop ends it
+    monkeypatch.setattr(host._proc, "lifeline", None)  # noqa: SLF001
+    began = time.monotonic()
+    try:
+        endpoint.stop("the test ended")
+        assert endpoint.wait_closed(20) and time.monotonic() - began < 30
+        assert not proc.alive(agent)
+    finally:
+        lifeline.close()
+    assert not host.hook_server._thread.is_alive()  # noqa: SLF001 -- it serves no more
 
 
 def launch_of(tmp_path, **env):

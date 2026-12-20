@@ -5,6 +5,10 @@
 - Muse launches on the `acp` target. `trust_cwd` and `disable_request_user_input` reach it
   there, and the new posture row `session_mode` sets when Muse asks before a tool runs. A
   row a harness's `acp` mode doesn't take is refused when you chose it.
+- OpenCode has an `acp` mode for turns' shared ACP host. It takes the launch directory and
+  compaction control, preserves the person's OpenCode config environment for the host to
+  resolve, records default rows the mode leaves out, and refuses chosen rows or extra flags
+  the ACP host cannot carry.
 - A launch set to relaunch itself is told so at its mark even when the launch log is busy
   (usage asks again; needs a usage with this change) or was moved on by a newer launcher
   while the session's endpoint ran (the log is then read without a write).

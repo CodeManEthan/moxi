@@ -68,6 +68,22 @@ def registry(monkeypatch):
     return holder
 
 
+def test_the_transcript_mark_row_reads_the_last_record(monkeypatch):
+    from moxi_turns import claude_host
+
+    monkeypatch.setattr(claude_host, "read_field_record", lambda env=None: None)
+    row = doctor._field_row()
+    assert (row.state, row.detail) == ("ok", "not seen yet")
+    monkeypatch.setattr(claude_host, "read_field_record",
+                        lambda env=None: {"version": "2.1.999", "marked": True})
+    row = doctor._field_row()
+    assert row.state == "ok" and "2.1.999" in row.detail
+    monkeypatch.setattr(claude_host, "read_field_record",
+                        lambda env=None: {"version": "2.1.999", "marked": False})
+    row = doctor._field_row()
+    assert row.state == "warn" and "2.1.999" in row.detail
+
+
 def test_the_announcement_declares_the_doctor_budget_and_store():
     modules.reset()
     found = modules.load("turns", interface=2)
@@ -235,6 +251,8 @@ def test_an_override_replaces_a_separate_default_version_command(
         doctor, "_found_command",
         lambda word: word if os.path.dirname(word) else f"/tools/{word}",
     )
+    monkeypatch.setattr(profiles.shutil, "which", lambda word, path=None: word
+                        if os.path.dirname(word) else f"/tools/{word}")
     seen = []
 
     def run(cmd, **_kwargs):

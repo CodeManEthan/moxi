@@ -12,12 +12,13 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 import uuid
-from collections.abc import Mapping
-from concurrent.futures import Future
+from collections.abc import Iterable, Mapping
+from concurrent.futures import Future, wait as wait_for
 from pathlib import Path
 
-from moxi_turns import codex_hooks
+from moxi_turns import codex_hooks, protocol
 from moxi_turns.endpoint import Endpoint, package_version
 from moxi_turns.harness import CommandRequest, Delivery, Harness, Live
 from moxi_turns.results import Agent, Agents, Passed, Ran, Refused, StopFacts
@@ -25,7 +26,8 @@ from moxi_turns.results import Agent, Agents, Passed, Ran, Refused, StopFacts
 from . import mcp
 from .chat import Chat
 from .hookcmd import form_command
-from .profiles import HookLaunch, HookPath, HookUnplaced, Profile, get
+from .profiles import (HookLaunch, HookPath, HookUnplaced, ProcessConfig, ProcessLaunch,
+                       Profile, get)
 from .wire import AcpError, Connection, ProtocolError, Reply
 
 OUTCOMES = {
@@ -36,6 +38,17 @@ OUTCOMES = {
     "refusal": "refusal",
 }
 WORK_UPDATES = frozenset({"agent_message_chunk", "agent_thought_chunk", "plan", "tool_call"})
+#: The updates that show the agent acted on the open prompt. A new usage reading does too.
+ANSWER_UPDATES = WORK_UPDATES | {"subagent_update", "tool_call_update"}
+#: What a sender reads of a prompt that ended with nothing from the agent.
+NO_ANSWER = "the agent gave no answer to it"
+#: Who a delivery is from when a person typed it: the Sessions page.
+PAGE = "page"
+#: How long a step of the start waits where the profile sets no deadline, and the least a
+#: session open gets, in seconds.
+STEP_WAIT_S = 30.0
+#: How long the start is quiet before it says what it waits for, in seconds.
+WAITING_AFTER_S = 5.0
 METADATA_UPDATES = frozenset({
     "available_commands_update",
     "config_option_update",
@@ -56,6 +69,11 @@ CALL_FIELDS = ("name", "title", "kind", "rawInput", "locations")
 
 class _GuardHooksLost(RuntimeError):
     """A covering guard lost the hook path that lets it judge calls."""
+
+
+def _timed_out(method: str, timeout_s: float) -> str:
+    """Why a call the agent never answered ended, for a person."""
+    return f"ACP {method} timed out after {timeout_s:g} s"
 
 
 def _system_name(system: str) -> str:
@@ -79,6 +97,41 @@ class _HookServer(codex_hooks.IpcHookServer):
         context = self.harness.take_start_context() if mine else None
         return {"ok": True, "block": False, "line": codex_hooks.render_claude(
             "SessionStart", {"context": context})}
+
+
+def _starts_with_slash(text: str) -> bool:
+    """Whether `text` starts with `/` once white space and byte order marks are past: what
+    a harness can read as one of the person's commands."""
+    first = next((c for c in text if not c.isspace() and c != "\ufeff"), "")
+    return first == "/"
+
+
+def _as_plain_text(text: str, by: str | None) -> str:
+    """`text` under a line of the host's own, so that it can't be read as a command."""
+    name = "".join(c for c in by or ""
+                   if unicodedata.category(c) not in ("Cc", "Zl", "Zp")).strip()
+    return f"Message from {name}:\n\n{text}" if name else f"Message:\n\n{text}"
+
+
+def _prompt_texts(text: str, by: str | None, context: Iterable[str]) -> list[str]:
+    """The texts of one prompt: what was sent, then Moxi's own `context`. An agent may read
+    them joined with nothing between, so the first that isn't blank goes in as plain text
+    where it starts with a slash, unless a person typed it on the page, and each one after
+    it starts after a blank line. What was sent is never changed at its end."""
+    texts = [text, *context]
+    first = next((at for at, one in enumerate(texts) if one.replace("\ufeff", "").strip()), None)
+    if first is None:
+        return texts
+    if _starts_with_slash(texts[first]) and (first > 0 or by != PAGE):
+        texts[first] = _as_plain_text(texts[first], by if first == 0 else None)
+    return texts[:first + 1] + [f"\n\n{one}" for one in texts[first + 1:]]
+
+
+def _counted(usage: object) -> bool:
+    """Whether a usage reading holds any number above zero."""
+    if isinstance(usage, Mapping):
+        return any(_counted(one) for one in usage.values())
+    return isinstance(usage, (int, float)) and not isinstance(usage, bool) and usage > 0
 
 
 def _option(given: dict) -> dict:
@@ -127,7 +180,10 @@ class AcpHost(Harness):
         self.mode = mode
         #: Whether a stricter mode the person set in the harness stays.
         self.keep_stricter = keep_stricter
-        self.hook_server: _HookServer | None = None
+        #: The server turns' hooks or plugin ask, once one is started.
+        self.hook_server: codex_hooks.IpcHookServer | None = None
+        #: The name of its address.
+        self.hooks: str | None = None
         #: Whether a hook of this launch has reached the host.
         self.hook_heard = False
         self._hook_launch: HookLaunch | None = None
@@ -137,8 +193,10 @@ class AcpHost(Harness):
         #: Why the session ends once its turn does: its hooks never ran.
         self._unguarded: str | None = None
         self._calls: dict[str, dict] = {}
+        #: The title of each running call's first update, by call id.
+        self._call_titles: dict[str, str] = {}
+        #: What the open prompt sent, for a busy agent to be sent again.
         self._blocks: list[dict] = []
-        self._delivery_id: str | None = None
         self._retry: threading.Timer | None = None
         self._busy_tries = 0
         self.name = profile.name
@@ -162,12 +220,17 @@ class AcpHost(Harness):
         self._lock = threading.RLock()
         self._pending: Future | None = None
         self._turn_id: str | None = None
+        self._delivery_id: str | None = None
+        self._turn_activity = False
+        #: The last usage the agent gave: it gives it again after a prompt it dropped.
+        self._usage: dict | None = None
         self._turn_self_started = False
         self._last_closed_at: float | None = None
         self._answer: list[str] = []
         self._first_prompt_context: str | None = None
         self._start_context: str | None = None
         self._closed = False
+        self._started = False
         self._stop_held = False
         self._replaying = False
         self._recording_replay = False
@@ -179,6 +242,7 @@ class AcpHost(Harness):
         self._opening_updates: list[tuple[dict, str]] | None = None
         self._sessions_resolved = profile.sessions
         self.mcp = mcp.Plan()
+        self.process_config = ProcessConfig()
         self.needs_guards = needs_guards
         self.guards = None
         self.exit_warning: str | None = None
@@ -212,9 +276,10 @@ class AcpHost(Harness):
         from moxi_turns.guards.run import GuardRunner
 
         self.guards = GuardRunner(self.name, env=endpoint.env,
-                                  reads_name=self.profile.tool_name is not None,
+                                  reads_name=self.profile.reads_name,
                                   acp_match=True)
         self.guards.reload()
+        self.hooks = codex_hooks.hooks_name(endpoint.name)
         if isinstance(self.profile.hooks, HookPath) and (left := self._not_covering()):
             print(f"moxi-turns-acp-host: {', '.join(left)} name no {self.profile.title} "
                   "tool, so they judge none of this session's calls", file=sys.stderr,
@@ -258,7 +323,26 @@ class AcpHost(Harness):
         return [] if self.guards is None else \
             [e.id for e in self.guards.entries if e.step == "call"]
 
-    def _register_hooks(self) -> tuple[str, ...]:
+    def _serve_plugin(self, agent_env: dict[str, str]) -> None:
+        """Serve the guard table the agent's plugin asks, where the launch needs one, and
+        name its address in `agent_env`."""
+        if self.process_config.plugin_contact is None:
+            return
+        assert self.hooks is not None
+        server = codex_hooks.IpcHookServer(self, self.hooks,
+                                           render=codex_hooks.render_opencode)
+        try:
+            server.start()
+        except OSError as exc:
+            reason = self.process_config.plugin_failure or "the plugin is required"
+            raise ValueError(f"{reason}; turns could not serve its guard table: {exc}") \
+                from exc
+        self.hook_server = server
+        from moxi_turns.opencode_plugin import HOST_ENV
+
+        agent_env[HOST_ENV] = self.hooks
+
+    def _register_hooks(self, agent_env: Mapping[str, str]) -> tuple[str, ...]:
         """Serve this launch's hooks and return the flags that name them. Where they can't
         be placed, a launch some guard covers is refused, and any other goes on without."""
         path = self.profile.hooks
@@ -271,7 +355,8 @@ class AcpHost(Harness):
 
             entries = self.guards.entries if self.guards is not None else ()
             wait_s = max([HOOK_WAIT_S, *(e.deadline_ms / 1000 + 1 for e in entries)])
-            name = codex_hooks.hooks_name(self.endpoint.name)
+            name = self.hooks
+            assert name is not None
             table = codex_hooks.refuse_table([e for e in entries if e.step == "call"])
             ping = script(codex_hooks.PING_SCRIPT)
             commands = []
@@ -282,7 +367,7 @@ class AcpHost(Harness):
                     words += ["--refuse-unanswered", table]
                 commands.append((event, form_command(words, shell=path.shell),
                                  math.ceil(wait_s + HOOK_MARGIN_S)))
-            launch = HookLaunch(self.env, str(self.endpoint.dir), tuple(commands))
+            launch = HookLaunch(agent_env, str(self.endpoint.dir), tuple(commands))
             flags = path.place(launch)
             snapshot = path.snapshot(launch) if path.snapshot is not None else None
             server = _HookServer(self, name)
@@ -343,14 +428,18 @@ class AcpHost(Harness):
         argv = self.profile.argv(settings, self.env)
         if not argv:
             raise ValueError(f"the {self.profile.title} ACP command is empty")
-        argv = (*argv, *self.agent_args, *self._register_hooks())
+        argv = (*argv, *self.agent_args)
+        servers, notes = self._mcp_servers()
+        agent_env = self._configure(argv, servers)
+        self._serve_plugin(agent_env)
+        argv = (*argv, *self._register_hooks(agent_env))
         process = proc.tie(
             argv,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=None,
             cwd=self.cwd,
-            env=self.env,
+            env=agent_env,
         )
         assert process.stdin is not None and process.stdout is not None
         self._proc = process
@@ -359,7 +448,8 @@ class AcpHost(Harness):
         self.agent_started = None if identity is None else identity.started
         self._conn = Connection(process.stdout, process.stdin, handler=self._incoming)
         self._write_agent_record()
-        initialized = self._call("initialize", self._initialize_params())
+        initialized = self._start_call("initialize", self._initialize_params(),
+                                       self._start_left_s())
         if not isinstance(initialized, dict):
             raise ProtocolError("initialize returned no object")
         selected = initialized.get("protocolVersion")
@@ -377,9 +467,10 @@ class AcpHost(Harness):
         if self.profile.server_name and self.agent_info.get("name") != self.profile.server_name:
             raise ProtocolError(f"expected {self.profile.server_name}, got "
                                 f"{self.agent_info.get('name') or 'an unnamed agent'}")
+        self._confirm_plugin()
         self._write_agent_record()
         self._resolve_sessions()
-        self.mcp = self._plan_mcp()
+        self.mcp = self._plan_mcp(servers, notes)
         self._write_agent_record()
         start_context = self.endpoint.ready("startup" if self.resume is None else "resume",
                                             None, announce=False)
@@ -397,11 +488,47 @@ class AcpHost(Harness):
         self.session_id = session_id
         self._apply_mode()
         self._write_agent_record()
+        self._started = True
         self.endpoint.identify(session_id, ready="startup" if self.resume is None else "resume")
         self._set_capabilities()
         threading.Thread(target=self._watch_agent, name="moxi-acp-agent-wait",
                          daemon=True).start()
         return session_id
+
+    def _start_left_s(self) -> float:
+        """What is left of the profile's start deadline, or one step's wait without one."""
+        deadline = self.process_config.start_deadline
+        return STEP_WAIT_S if deadline is None else max(0.05, deadline - time.monotonic())
+
+    def _start_call(self, method: str, params: object, timeout_s: float) -> object:
+        """One call of the start. It says what the profile says it waits for once the call
+        has taken `WAITING_AFTER_S`, and gives the profile's reason past `timeout_s`."""
+        future = self._request(method, params)
+        waiting = self.process_config.start_waiting
+        ends = time.monotonic() + timeout_s
+        if waiting is not None and timeout_s > WAITING_AFTER_S:
+            if wait_for([future], timeout=WAITING_AFTER_S).not_done:
+                print(waiting, file=sys.stderr, flush=True)
+        if wait_for([future], timeout=max(0.0, ends - time.monotonic())).not_done:
+            raise TimeoutError(self.process_config.start_timeout_failure
+                               or _timed_out(method, timeout_s))
+        return future.result()
+
+    def _confirm_plugin(self) -> None:
+        """Read and remove the per-launch mark turns' OpenCode plugin wrote at load."""
+        contact = self.process_config.plugin_contact
+        if contact is None:
+            return
+        path, wanted = contact
+        try:
+            got = path.read_text(encoding="utf-8")
+        except OSError:
+            got = None
+        with contextlib.suppress(OSError):
+            path.unlink()
+        if got != wanted:
+            raise ValueError(self.process_config.plugin_failure
+                             or "turns' OpenCode plugin did not load")
 
     def _initialize_params(self) -> dict:
         capabilities = {"elicitation": {"form": {}}, "plan": {}, "subagents": {}}
@@ -427,12 +554,38 @@ class AcpHost(Harness):
                 "capabilities": sorted(str(name) for name in self.agent_capabilities),
                 "authMethods": list(self.auth_methods), "signIn": self.sign_in}
 
-    def _plan_mcp(self) -> mcp.Plan:
-        """The paths Moxi's MCP servers take on this agent's session calls."""
+    def _mcp_servers(self) -> tuple[dict, tuple[str, ...]]:
+        """Moxi's MCP servers for this launch, and the notes for what is left out."""
         from moxi_turns.additions import acp_servers
 
-        servers, notes = acp_servers(self.name, cwd=self.cwd, env=self.env,
-                                     session_id=self.resume)
+        return acp_servers(self.name, cwd=self.cwd, env=self.env, session_id=self.resume)
+
+    def _configure(self, argv: tuple[str, ...], servers: Mapping) -> dict[str, str]:
+        """The agent's environment, with the profile's process config in it."""
+        if self.profile.process_config is None:
+            return self.env
+        path = None
+        if self.instructions and self.profile.instructions == "process-config":
+            from moxi.files import atomic_write
+
+            path = self.endpoint.dir / protocol.INSTRUCTIONS
+            atomic_write(path, self.instructions)
+        self.process_config = made = self.profile.process_config(ProcessLaunch(
+            argv=argv, cwd=self.cwd, env=self.env, instructions=path,
+            runtime_dir=self.endpoint.dir, servers=servers,
+            guards=self.guards.entries if self.guards is not None else ()))
+        if made.unforced:
+            detail = "; ".join(f"{tool} ({why})"
+                               for tool, why in sorted(made.unforced.items()))
+            how = "unguarded" if made.plugin_contact is None \
+                else "judged only by turns' plugin"
+            print(f"moxi-turns-acp-host: {how} in this launch: {detail}",
+                  file=sys.stderr, flush=True)
+        env = {name: value for name, value in self.env.items() if name not in made.unset}
+        return {**env, **made.env}
+
+    def _plan_mcp(self, servers: dict, notes: tuple[str, ...]) -> mcp.Plan:
+        """The paths Moxi's MCP servers take on this agent's session calls."""
         bridge = mcp.bridge_command() if servers else None
         planned = mcp.plan(self.profile, servers, self.agent_capabilities, bridge=bridge,
                            notes=notes)
@@ -475,7 +628,7 @@ class AcpHost(Harness):
         params: dict[str, object] = {"cwd": self.cwd, "mcpServers": self.mcp.servers(self.env)}
         way = self.profile.start_context
         if way == "hook":
-            way = "hook" if self.hook_server is not None else "first-prompt"
+            way = "hook" if self._hook_launch is not None else "first-prompt"
         with self._lock:
             self._hook_context = start_context if way == "hook" else None
         if resume:
@@ -517,7 +670,7 @@ class AcpHost(Harness):
                 self._chat_replay_needed = True
             self._replaying = True
             try:
-                response = self._call(method, params)
+                response = self._open_call(method, params)
             finally:
                 self._replaying = False
             self._check_hook_file()
@@ -525,7 +678,7 @@ class AcpHost(Harness):
         with self._lock:
             self._opening_updates = []
         try:
-            response = self._call("session/new", params)
+            response = self._open_call("session/new", params)
         except BaseException:
             with self._lock:
                 self._opening_updates = None
@@ -541,6 +694,13 @@ class AcpHost(Harness):
         for queued_update, queued_session_id in queued:
             self._update(queued_update, session_id=queued_session_id)
         return response
+
+    def _open_call(self, method: str, params: dict):
+        """Open a session: within the start's own limit, or as any other call once the
+        first session is up."""
+        if self._started:
+            return self._call(method, params)
+        return self._start_call(method, params, max(STEP_WAIT_S, self._start_left_s()))
 
     def _hooks_registered(self) -> bool:
         hooks = self.profile.hooks
@@ -585,6 +745,10 @@ class AcpHost(Harness):
         if self.mcp.carried or self.mcp.notes:
             record["mcp"] = self.mcp.paths()
             record["mcp_notes"] = list(self.mcp.notes)
+        if self.process_config.unforced:
+            key = "unguarded" if self.process_config.plugin_contact is None \
+                else "plugin_judged"
+            record[key] = dict(self.process_config.unforced)
         data = json.dumps(record, sort_keys=True) + "\n"
         atomic_write(path, data)
 
@@ -622,13 +786,14 @@ class AcpHost(Harness):
                                            delivery_id=delivery.id)
             self._turn_id = turn_id
             self._delivery_id = delivery.id
+            self._turn_activity = False
             self._turn_self_started = False
             self._stop_held = False
             self._answer = []
             self.chat_delivery(delivery, "delivered")
             self._chat.change(f"delivery:{delivery.id}", turn_id=turn_id)
             self.endpoint.turn_started(turn_id, delivery.id)
-            self._send_prompt(delivery.text, context)
+            self._send_prompt(delivery.text, context, by=delivery.by)
 
     def chat_delivery(self, delivery: Delivery, state: str,
                       reason: str | None = None) -> None:
@@ -641,18 +806,29 @@ class AcpHost(Harness):
                        delivery=delivery.id, state=state, reason=reason, by=delivery.by,
                        session_id=self.session_id, turn_id=self._turn_id)
 
-    def _send_prompt(self, text: str, context: str | None) -> None:
-        blocks = [{"type": "text", "text": text}]
-        if self._first_prompt_context is not None:
-            blocks.append({"type": "text", "text": self._first_prompt_context})
-            self._first_prompt_context = None
+    def _send_prompt(self, text: str, context: str | None, *, by: str | None = None) -> None:
+        more = [] if self._first_prompt_context is None else [self._first_prompt_context]
         if context and self.profile.prompt_context(self.sign_in) == "inline":
-            blocks.append({"type": "text", "text": context})
-        self._blocks = blocks
+            more.append(context)
+        self._first_prompt_context = None
+        if more and by == PAGE and _starts_with_slash(text):
+            # An agent reads a prompt's texts joined, so Moxi's would become part of the
+            # command the person typed, or its arguments. It goes with the next prompt.
+            self._first_prompt_context = "\n\n".join(more)
+            more = []
+        self._blocks = [{"type": "text", "text": one}
+                        for one in _prompt_texts(text, by, more)]
         self._busy_tries = 0
         self._send_blocks()
 
     def _send_blocks(self) -> None:
+        """Send the open prompt, as it was first put together. A session whose guards can't
+        judge its calls takes no prompt: the turn ends with the reason."""
+        with self._lock:
+            unguarded = self._unguarded
+        if unguarded is not None:
+            self._end_prompt("error", error=unguarded)
+            return
         try:
             self._check_hook_ping()
         except _GuardHooksLost as exc:
@@ -719,9 +895,18 @@ class AcpHost(Harness):
             return
         stop_reason = response.get("stopReason") if isinstance(response, dict) else None
         outcome = OUTCOMES.get(stop_reason, "error")
-        if outcome == "answer":
+        with self._lock:
+            unguarded = self._unguarded is not None
+        # A turn ended as unguarded has that reason: it isn't an answer, nor unanswered.
+        if outcome == "answer" and not unguarded:
             with self._lock:
                 held = self._stop_held
+                # A prompt the agent ran answers with its usage, if only of no tokens.
+                unanswered = None if self._turn_activity or "usage" in response \
+                    else self._delivery_id
+                self._delivery_id = None
+            if unanswered is not None:
+                self.endpoint.lost(unanswered, NO_ANSWER)
             facts = StopFacts(turn_id=self._turn_id, session_id=self.session_id,
                               stop_hook_active=held)
             reason = self.endpoint.on_stop(facts)
@@ -747,6 +932,8 @@ class AcpHost(Harness):
                 outcome, error = "error", unguarded
             self._pending = None
             self._turn_id = None
+            self._delivery_id = None
+            self._turn_activity = False
             self._stop_held = False
             self._last_closed_at = time.monotonic()
         self.endpoint.turn_ended(turn_id, outcome, answer=answer, error=error,
@@ -859,22 +1046,37 @@ class AcpHost(Harness):
             with contextlib.suppress(Exception):
                 self._call("session/close", {"sessionId": self.session_id}, timeout_s=2)
         process = self._proc
-        if process is not None:
-            lifeline = getattr(process, "lifeline", None)
-            if lifeline is not None:
-                with contextlib.suppress(OSError):
-                    lifeline.close()
-            try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                self._stop_hooks()
-                return
-        self._stop_hooks()
+        try:
+            if process is not None:
+                self._end_agent(process)
+        finally:
+            self._stop_hooks()
         if self._conn is not None:
             self._conn.close()
+        if self.process_config.plugin_contact is not None:
+            with contextlib.suppress(OSError):
+                self.process_config.plugin_contact[0].unlink()
         if process is not None:
             with contextlib.suppress(OSError):
                 (self.endpoint.dir / "agent.json").unlink()
+
+    def _end_agent(self, process: subprocess.Popen) -> None:
+        """End the agent: close its input, then end its whole process tree where it
+        outlives that."""
+        lifeline = getattr(process, "lifeline", None)
+        if lifeline is not None:
+            with contextlib.suppress(OSError):
+                lifeline.close()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            from moxi import proc
+
+            identity = proc.identity(process.pid)
+            if identity is not None:
+                proc.end_tree(identity, grace_s=2)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                process.wait(timeout=2)
 
     def _stop_hooks(self) -> None:
         if self.hook_server is not None:
@@ -882,13 +1084,22 @@ class AcpHost(Harness):
 
     # -- hooks ------------------------------------------------------------------
 
-    def foreign_hook(self, _event: object, _session_id: object) -> None:
-        return
-
     def owns_session(self, session_id: object) -> bool:
-        """Whether this process opened `session_id`, including one replaced by clear."""
+        """Whether this host judges a call of `session_id`. A harness that runs turns' own
+        hooks names the session it opened in each, so only those this process opened count,
+        one replaced by clear included. Every session that reaches a plugin's private
+        address counts: the agent process holds only its own sessions, and reports a
+        subagent's to no one. What the agent's own shells start inherits the address and is
+        judged here too."""
+        if not isinstance(session_id, str) or not session_id:
+            return False
+        if not isinstance(self.profile.hooks, HookPath):
+            return True
         with self._lock:
-            return isinstance(session_id, str) and session_id in self._own_session_ids
+            return session_id in self._own_session_ids
+
+    def foreign_hook(self, _event: object, _session_id: object) -> None:
+        """Nothing to do for a hook of a session that isn't this host's (`owns_session`)."""
 
     def take_start_context(self) -> str | None:
         """The start context a `SessionStart` hook carries, once per session."""
@@ -897,7 +1108,8 @@ class AcpHost(Harness):
         return context
 
     def pre_tool(self, frame: dict) -> dict:
-        """One `PreToolUse`: the call-step guards judge it before it runs."""
+        """One call before it runs, from turns' hook or plugin: this host's call-step
+        guards judge it."""
         from moxi_turns.guards import ToolCall
         from moxi_turns.guards.run import decide
 
@@ -907,27 +1119,42 @@ class AcpHost(Harness):
         agent_id = frame.get("agent_id")
         agent_id = agent_id if isinstance(agent_id, str) and agent_id else None
         given = frame.get("tool_input")
-        given = given if isinstance(given, dict) else {}
-        if self.profile.tool_input is not None:
+        given = dict(given) if isinstance(given, dict) else {}
+        if isinstance(self.profile.hooks, HookPath) and self.profile.tool_input is not None:
+            # A plugin gives the tool's own input, judged as it is.
             given = dict(self.profile.tool_input(tool, given))
-        found = decide(self.guards.entries, tool, agent_id, given, step="call")
+        kind = None if self.profile.tool_kind is None else self.profile.tool_kind(tool)
+        found = decide(self.guards.entries, tool, agent_id, given, step="call", kind=kind)
         if found.deny is not None:
+            from moxi_turns import run_limit
+
+            if found.deny == run_limit.NO_GUARD:
+                run_limit.mark_refused(self.name, self.session_id, env=self.endpoint.env)
             return {"deny": found.deny}
         if not found.ask:
             return {}
-        answer = self.guards.ask(ToolCall(
+        cwd = frame.get("cwd")
+        call = ToolCall(
             harness=self.name, session_id=self.session_id, agent_id=agent_id, tool=tool,
-            input=given, cwd=self.cwd, env=self.env), found.ask, step="call")
+            tool_use_id=frame.get("tool_use_id") or None, input=given,
+            cwd=cwd if isinstance(cwd, str) and os.path.isabs(cwd) else self.cwd,
+            env=self.endpoint.env)
+        answer = self.guards.ask(call, found.ask, step="call")
         if answer.deny is not None:
             return {"deny": answer.deny}
         lines = [*answer.lines, *answer.broken]
         return {"context": "\n".join(lines)} if lines else {}
 
+    @staticmethod
+    def post_tool(_frame: dict) -> dict:
+        """No after-tool row is told over ACP."""
+        return {}
+
     def _check_hooks(self, kind: object) -> None:
         """End a turn whose agent works though no hook of the launch was ever heard, where
         a guard covers its calls: nothing would judge them."""
         with self._lock:
-            if self.hook_server is None or self.hook_heard or self._unguarded is not None \
+            if self._hook_launch is None or self.hook_heard or self._unguarded is not None \
                     or kind not in WORK_UPDATES or self._turn_id is None:
                 return
             covering = self._covering()
@@ -960,6 +1187,10 @@ class AcpHost(Harness):
     def _tool_call_of(self, params: dict) -> dict:
         call = params.get("toolCall")
         call = call if isinstance(call, dict) else {}
+        if self.profile.names_call_by_title:
+            # Its request says all it can but the tool's name. A field it leaves out is
+            # not the call's: another ask about the same call must not read as the call's.
+            return dict(call)
         with self._lock:
             known = dict(self._calls.get(str(call.get("toolCallId")), {}))
         return {**known, **{k: v for k, v in call.items() if v is not None}}
@@ -972,6 +1203,10 @@ class AcpHost(Harness):
             except Exception:  # noqa: BLE001 -- a profile reader that fails reads no name
                 name = None
             if isinstance(name, str) and name:
+                return name, True
+        if self.profile.names_call_by_title:
+            name = self._call_titles.get(str(call.get("toolCallId")))
+            if name is not None:
                 return name, True
         kind = call.get("kind")
         return (kind if isinstance(kind, str) and kind else "unknown"), False
@@ -1004,6 +1239,8 @@ class AcpHost(Harness):
             record["schema"] = schema or {}
         with self._lock:
             self._interactions[interaction_id] = record
+            if turn_id is not None:
+                self._turn_activity = True
         self.endpoint.interaction_opened(record)
         self._chat.add("interaction", item_id=f"interaction:{interaction_id}",
                        interaction=copy.deepcopy(record), state="open",
@@ -1111,6 +1348,11 @@ class AcpHost(Harness):
                 call_step = type(call_step)(call_step.covering, deny=answer.deny,
                                             ask=())
         deny = call_step.deny
+        if deny is None and tc.agent_id is None and reads_name \
+                and self.profile.policy_allows is not None \
+                and self.profile.policy_allows(self.process_config, tool, kind):
+            # The person's config allows this call: no ask-step guard judges it.
+            return self._allow_interaction(record)
         allowed = False
         if deny is None:
             ask_step = decide(entries, tool, tc.agent_id, tool_input, step="ask",
@@ -1240,16 +1482,33 @@ class AcpHost(Harness):
 
     def _remember_call(self, update: dict) -> None:
         """Keep what a call's updates say of it until it ends, for a permission request
-        that names the call by its id alone."""
+        that names the call by its id alone, and the title of its first update, which is
+        the tool's name where the profile says so."""
         call_id = update.get("toolCallId")
         if not isinstance(call_id, str):
             return
         with self._lock:
             if update.get("status") in ("completed", "failed"):
                 self._calls.pop(call_id, None)
+                self._call_titles.pop(call_id, None)
                 return
             self._calls.setdefault(call_id, {}).update(
                 {k: update[k] for k in CALL_FIELDS if update.get(k) is not None})
+            title = update.get("title")
+            if update.get("sessionUpdate") == "tool_call" and isinstance(title, str) and title:
+                self._call_titles.setdefault(call_id, title)
+
+    def _note_answer(self, update: dict, kind: object) -> None:
+        """Note that the agent acted on the open prompt, where `update` shows it. Holds
+        the lock."""
+        acted = kind in ANSWER_UPDATES
+        if kind == "usage_update":
+            usage = {key: value for key, value in update.items()
+                     if key not in ("_meta", "sessionUpdate", "size")}
+            acted = usage != self._usage and _counted(usage)
+            self._usage = usage
+        if acted and self._turn_id is not None and not self._replaying:
+            self._turn_activity = True
 
     def _route_update(self, update: dict, *, session_id: object = None,
                       ) -> tuple[bool, str | None]:
@@ -1262,6 +1521,7 @@ class AcpHost(Harness):
         kind = update.get("sessionUpdate")
         with self._lock:
             turn_id = self._turn_id
+            self._note_answer(update, kind)
             if self._replaying:
                 return False, turn_id
             if kind == "subagent_update":
@@ -1483,7 +1743,7 @@ class AcpHost(Harness):
         try:
             return self._connection.call(method, params, timeout_s=timeout_s)
         except TimeoutError as exc:
-            raise TimeoutError(f"ACP {method} timed out after {timeout_s:g} s") from exc
+            raise TimeoutError(_timed_out(method, timeout_s)) from exc
 
     def _request(self, method: str, params: object = None) -> Future:
         return self._connection.request(method, params)

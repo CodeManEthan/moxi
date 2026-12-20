@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `moxi slots create` returns only once each new slot's own shell runs, so a slot just made
+  is never refused as "not idle" while it is still starting.
 ## 0.1.2 (2026-12-18)
 
 - `AGY_QUOTA` recognizes Antigravity CLI's quota card at the transcript's foot, in

@@ -177,7 +177,7 @@ modes = ["exec"]
 
 [catalog]
 harness = "muse"
-checked = "1.4.25"
+checked = "1.5.1"
 composer = "plain"
 command = "muse"
 links = ["slots", "projects"]
