@@ -118,4 +118,5 @@ def test_a_record_that_cannot_be_read_fails_with_a_command_to_run():
     path.write_text("[]", encoding="utf-8")
     found = row()
     assert found.state == "fail" and "can't be read" in found.detail
+    assert "the next hourly pass replaces it" in found.detail
     assert found.fix == "moxi install remote"

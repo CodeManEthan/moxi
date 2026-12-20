@@ -52,7 +52,8 @@ def rows() -> Iterator[Row]:
     try:
         found = sweep.read_timed()
     except (OSError, ValueError) as exc:
-        yield Row(MODULE, ROW, "fail", f"the last timed sweep can't be read: {exc}",
+        yield Row(MODULE, ROW, "fail", f"the last timed sweep's record can't be read: {exc}; "
+                  "the next hourly pass replaces it",
                   SET_UP)
         return
     if found is None:
