@@ -2444,9 +2444,38 @@ The settings, each a flag of `queue add`:
 | `--wall-clock-s N` | the rotation entry's `wall_clock_s` | how long each of the job's runs may last, in seconds, 60 to 86400, before its waiter ends it |
 | `--round R --step S [--stage B<n>]` | none | queue a round's step (below): its folder, work, notify name and tier's model come from rounds |
 | `--again JOB` | none | copy an ended job's brief and settings, its harness list included, then lay the flags given over them; a `--harness` given replaces the whole list. A base job's copy is an ordinary job: its fork-base build is not copied |
+| `--handoff-of JOB` | none | replace an unended fix job of the same round and stage from its newest `state: left` hand-off; the old job must be continuing or held after a run. The new job needs its own id and takes the old job's chain and waiters. `--again` does not copy this mark; a command job takes none |
 | `--declaration ID` | none | accepted for older callers with a warning, but not checked or kept; it stays unused, and the queue declares each run for the entry that takes it |
 | `--urgent` | off | mark the job urgent: the pick takes it ahead of every job in its group that is not urgent; an `--again` copy keeps the mark |
 | `--no-reuse` | off | launch every run fresh: the job never forks a fork base or asks for one, and is never made to wait or end for one (below). It is a queue setting, not a launch row, so the job's rows are the same as without it; `queue show` names it. A command job takes none (`command-takes-no-reuse`) |
+
+### One fix job per build
+
+A brief written by rounds carries a fixed line naming its round, stage and role. When
+that role is `fix`, `queue add` allows at most one job for that round and stage that has
+not ended. Waiting, held, launching, running and continuing fix jobs all count. A second
+add is refused `fixer-in-queue`, names the job in the way and tells the lead either to
+let it go on, replace it from a hand-off, remove it where its newest run left no
+`state: left` hand-off, or wait for it to end. This also means that
+groups from a deliberately split fix are added one at a time; `--after` does not reserve
+a later group while the earlier one remains in the queue.
+
+`--handoff-of JOB` is the one replacement. JOB must be a fix job of the same round and
+stage, must have finished a run and now be continuing or held, and its newest hand-off
+must begin `state: left`. The new id must differ, and the new job takes no `--after JOB`
+(`after-its-handoff`). In one store write, JOB ends `removed`
+with reason `handed-off`, jobs waiting `--after JOB` wait after the replacement instead,
+and the replacement keeps JOB's chain and hand-off path. Its first run starts from that
+file when it remains; if the file has gone, the run starts without it and its launch
+event records `handoff_missing`. A later run starts from it the same way while every run
+before it ended rate-limited. `queue show --json` exposes the replacement's
+`handoff_of` setting. A failed add changes none of these jobs.
+
+The guard reads only rounds' fixed line. A hand-written brief with no such line, a fix
+started outside the queue, and command jobs are outside it. It keys a build by round and
+stage, so an old unended fixer for a dropped build still blocks a later build of that
+stage until it ends or is removed. Fix jobs already queued before this behavior was
+installed are not changed; only later adds are checked.
 
 ### A round's step
 
