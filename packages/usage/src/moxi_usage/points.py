@@ -452,6 +452,7 @@ def usage_points(*, usage_account: str | None = None, harness: str | None = None
     if harness is not None:
         selected = [account for account in selected if account.harness == harness]
     limit_rows: dict[tuple[str, str, int], Any] = {}
+    lengthless: set[str] = set()
     notes: list[str] = []
     from . import limits
 
@@ -469,12 +470,18 @@ def usage_points(*, usage_account: str | None = None, harness: str | None = None
             minutes = _known_int(row.window_minutes)
             if minutes is not None:
                 limit_rows[(account.id, row.limit_id, minutes)] = row
+            elif _known_number(row.used_percent) is not None:
+                lengthless.add(account.id)
+        if account.id in lengthless:
+            notes.append(f"{account.name}: a window was read with no length, so it can't be "
+                         "valued and what the account has left is unknown")
     index_conn = _index_conn(env)
     readings_conn = readings.open_store(env)
     readings_conn.row_factory = sqlite3.Row
     try:
         out = tuple(_account_points(account, limit_rows, index_conn, readings_conn,
-                                    settings, at, window, env)
+                                    settings, at, window, env,
+                                    lengthless=account.id in lengthless)
                     for account in selected)
     finally:
         if index_conn is not None:
@@ -487,7 +494,7 @@ def _account_points(account: accounts.UsageAccount, limit_rows: Mapping[tuple[st
                     index_conn: sqlite3.Connection | None,
                     readings_conn: sqlite3.Connection,
                     settings: Any, now: float, wanted_window: str | None,
-                    env: Mapping[str, str] | None,
+                    env: Mapping[str, str] | None, *, lengthless: bool = False,
                     ) -> UsageAccountPoints:
     epoch = readings_conn.execute(
         "SELECT * FROM account_plan_epochs WHERE usage_account_id = ? AND ended_at IS NULL "
@@ -575,7 +582,7 @@ def _account_points(account: accounts.UsageAccount, limit_rows: Mapping[tuple[st
                   for item in windows if item.usage_points_left_conservative.value is not None]
     applicable_unknown = any(item.usage_points_left_conservative.value is None
                              for item in windows)
-    if not windows or applicable_unknown:
+    if not windows or applicable_unknown or lengthless:
         scalar = ProvenancedNumber(value=None, provenance_labels=("estimate", "local-only"),
                                     uncertainty=(MODEL_BLIND,),
                                     absent_classes=tuple(sorted({name for item in windows

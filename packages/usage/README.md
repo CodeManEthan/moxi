@@ -383,6 +383,8 @@ collecting, because nothing says what a point costs. The account shorthand takes
 conservative remaining value across every window, even when `--window` narrows the rows
 shown. Capacity and remaining points stay unknown while evidence is collecting, the plan
 is incomplete, or configured and detected plan facts disagree.
+A window that was read with no length can't be valued: the shorthand is unknown then, and
+a note says so.
 
 An account without a percentage window still has numeric local burn. Its plan may set a
 window allowance in `usage_point`; then usage can also show capacity and remaining

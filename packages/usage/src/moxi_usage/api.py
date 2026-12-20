@@ -1,4 +1,4 @@
-"""usage's interfaces 1 to 13, the module other Moxi modules import (`moxi_usage.api`).
+"""usage's interfaces 1 to 14, the module other Moxi modules import (`moxi_usage.api`).
 
 Interface 2 is interface 1 plus four things, each marked below: `report`'s `work_dir`
 filter, the `projects` kind by folder, `saving` on a `terms` total, and `opened` on a

@@ -387,6 +387,31 @@ def test_public_usage_points_withholds_a_rate_after_three_disjoint_new_climbs():
     assert window.usage_points_left.value is None
 
 
+def test_a_read_window_with_no_length_makes_the_account_figure_unknown():
+    now = _seed_calibration([1, 1, 1, 1, 1])
+    before = points.usage_points(fresh=False, pull=False, now=now)
+    assert before.accounts[0].usage_points_left.value is not None
+    account = accounts.by_id(before.accounts[0].id)
+    conn = readings.open_store()
+    try:
+        conn.execute(
+            "INSERT INTO readings (harness, limit_id, window_minutes, slot, "
+            "used_percent, resets_at, observed_at, source, source_root, "
+            "usage_account_id, plan_epoch_id) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (account.harness, "codex", "secondary", 95, now + 5_000, now, "rollout",
+             account.source_root, account.id, before.accounts[0].plan_epoch_id))
+        conn.commit()
+    finally:
+        conn.close()
+    result = points.usage_points(fresh=False, pull=False, now=now)
+    account_points = result.accounts[0]
+    assert account_points.windows[0].usage_points_left.value is not None
+    assert account_points.usage_points_left.value is None
+    assert account_points.deciding_window is None
+    assert any(account.name in note and "no length" in note for note in result.notes)
+    assert not any("no length" in note for note in before.notes)
+
+
 def test_scalar_uses_every_windows_conservative_left_even_when_output_is_filtered():
     write_config(
         '[[usage_account]]\n'
