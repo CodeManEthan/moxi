@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Interface 7 adds `stage_jobs(ended_since)`: each queue job still open or ended after
+  the given time, with its state, folder, recorded round step and end time as plain
+  values. It opens the launch log read-only, changes no schema and returns an empty tuple
+  without creating a store when no queue exists.
 - An OpenCode launch whose `model` row names a model `keep_warm` or `recycle_on_expiry`
   can never act on says so in one warning line and goes on: a model cache has no lifetime
   for (the line names cache's `[[lifetime]]` rows), a free model, or, for `keep_warm` and

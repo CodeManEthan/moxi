@@ -1505,6 +1505,19 @@ launch is no fork, one no launch holds, and a resume whose first launch the log 
 holds answer None, as does every id with no launch log. It writes nothing but an older
 log's schema update; a log held past `timeout_s` (1 second) raises `Busy`.
 
+Interface 7 gives another module the queue jobs that may still hold work.
+`stage_jobs(ended_since)` returns each open job and each job that ended after the given
+UTC ISO 8601 time, in added order. Every item is an ordinary dictionary with `job_id`,
+`state`, `folder`, `round`, `stage`, `step` and `ended_at`. `round`, `stage` and `step`
+are None when the job records no round step. `ended_at` is None for an open job. Open
+means every state other than `done`, `failed` and `removed`, including `waiting`, `held`,
+`launching`, `running` and `continuing`.
+
+The read opens an existing launch log read-only and does not migrate it. With no launch
+log, or one from before the queue existed, it returns an empty tuple and creates no file
+or folder. A log held past `timeout_s` (1 second) raises `Busy`, and a log written by a
+newer launcher raises `moxi.store.StoreTooNew`.
+
 ## Handoffs
 
 A handoff is a short file a session writes for the next session of its seat. Its key is
