@@ -1190,7 +1190,10 @@ state is `done`, it marks done each open install step of every open round whose 
 and host are this environment's and whose landing the record carries. It prints each
 step it closed (`closed alpha/search N3 B1: the install at /opt/app on build-host is
 at abcdef123456`) and `nothing closed` when it closed none. A missing, unreadable or
-not-done record closes nothing. The notices timer runs the same close on each pass.
+not-done record closes nothing. A run that closes steps sends one `Installed:` line to
+their projects' `landed_to` names, listing every round, stage and switch it closed and
+the installed commit. It sends no separate `On:` line for a stage whose only open
+switch was that install step. The notices timer runs the same close on each pass.
 `mark ROUND N1 --done` on an install step does that read and refuses while this
 environment does not carry the landing, naming the record's commit. `--record PTR`
 marks a landing that was installed elsewhere and does not read the record.
@@ -1214,8 +1217,9 @@ step that turns a switch off again, and for a `needs = "lead"` key the core read
 answered `off` (the step is done, and the lead marks it). A `needs = "lead"` switch with
 no answer stays off at landing: the operator is asked on or off, and the step is the
 operator's until an answer stands. A key the core reads answered as an install question
-counts as answered. `moxi rounds next` names each due step the lead owes, with its `how`
-and the mark command.
+counts as answered. An install step is the director's third kind of obligation, never
+the operator's. `moxi rounds next` names each due step the lead or director owes, with
+its `how`; an install step names `moxi rounds installed` as what follows.
 
 **What the operator hears.** A finish that lands a stage with switches says so in its
 Landed line (see The merge queue), sent to every `landed_to` name whenever it says
@@ -1232,13 +1236,19 @@ stage once they are due, sends `On: alpha/search B1, N1 N2 done.`. An `off` ruli
 closes the last step sends no On line. With `landed_to` empty, as shipped, none of these
 lines goes anywhere: the switches still show wherever the operator looks.
 
+An open install step comes first instead: `Landed, not installed yet: <round> <stage>
+is on <target> (<commit>, batch <id>). The install at <prefix> doesn't carry it yet
+(N<n>); <how>.` Other open switches follow in the groups above. The closing run sends
+`Installed: <round> <stage> (N<n>); the install at <prefix> is at <commit>.`.
+
 **Where the operator sees them.** Every open switch with no answer, due or not, and
 every due step that is the operator's, each once, is listed with what waits on the
 operator: `list --waiting` (under `Waiting on you`, each with its `how` and the `rule`
 or `mark` command that answers it), its `--summary` count, the read API's `waiting()`
 and `operator_items()`, the page's `waiting` and its `yours` group and close cell, and
 in the Claude apps the `startup` section and `open_questions`. A step the lead owes and
-a closed switch are not listed. When the log has no answer for a key, these lists read
+a closed switch and an install step owed by the director are not listed. When the log
+has no answer for a key, these lists read
 the key from the core, one `moxi config <module> show --json` per module in a listing;
 if its install question is answered, they list nothing for it.
 For an unanswered due key, they also read the core's timer fence to decide who owes the
@@ -2215,7 +2225,8 @@ unseen.
 `Landed: <round> <stage> is on <target> (<commit>, batch <id>).`, to the comms names
 `defaults.landed_to` lists (a project's own `landed_to` replaces it). Where the stage has
 switches the line names them, and starts `Landed, still off:` while a step is open (see
-Switches). A plain `moxi
+Switches). An open install step instead makes its first clause `Landed, not installed
+yet:` and names the install prefix, switch and update line. A plain `moxi
 rounds finish` sends it once `finish.done` is recorded and a merge action is `ok` or
 `found`, to every name, with no batch, and prints `Landed line:` with the names comms
 reached; a finish with no merge on its target sends none. The lander sends it after a
@@ -2282,6 +2293,14 @@ operator's answer among it. Open stalls appear in `moxi rounds list`, `moxi roun
 next --json` and the Rounds page even when comms is unavailable. The timer is off until
 `notices.timer = true` is set in rounds' config. While it is off, a failed notice waits
 for a later lander to retry it, and no stall is found or told.
+
+An install step is not operator work. The timer keeps one clock for each install prefix
+and host that is behind, from its oldest open install step. Its one notice names every
+round and stage that install does not carry and both the recorded update line and `moxi
+rounds installed`. A later landing adds another step to `next` and `show` but sends no
+second notice. Once an installed run closes all of that install's steps, its next
+landing starts a new clock. The queue owner receives the notice, with the project's
+director as the named copy, or the oldest step's round lead when no director is set.
 
 `notices.tell_stalls` (true by default) is the switch of the stall part alone. Set it to
 false and the timer still closes install steps, retries lander notices, Landed lines and

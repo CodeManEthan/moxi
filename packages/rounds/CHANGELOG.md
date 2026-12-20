@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Open install steps belong to the project's director, or the round lead when no
+  director is set, and no longer appear as work waiting on the operator. A Landed line
+  leads with its not-installed clause; an installed run sends one `Installed:` summary
+  and no redundant `On:` line. The stall timer sends one notice for each install that
+  is behind, listing every missing stage, and does not send again for later landings
+  until an installed run brings it current.
 - One unreadable queue file no longer ends the notice timer's pass. The timer skips that
   repo until the next pass, then continues retries for other repos, Landed lines and the
   self-start.

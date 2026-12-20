@@ -3,9 +3,12 @@
 from types import SimpleNamespace
 
 import pytest
+from test_switch_shown import finished as switch_stage_finished
+from test_switch_shown import folded as switch_state
+from test_switch_shown import install as install_switch
 
 from moxi_rounds import (decisions, install_steps, next_step, notice_timer, notices, starting,
-                         state, steps)
+                         state, steps, switches)
 from moxi_rounds.errors import Unmet
 
 
@@ -62,7 +65,7 @@ class FakeComms:
 
 def settings(minutes=60, *, tell_stalls=True):
     return {"defaults.stall_notice_minutes": minutes, "notices.tell_stalls": tell_stalls,
-            "projects": {}, "models": {}}
+            "defaults.director": "", "projects": {}, "models": {}}
 
 
 def group(stage="B1", *, state="waiting", reason="a check is owed"):
@@ -85,6 +88,37 @@ def install_round(monkeypatch, groups):
     return folded
 
 
+def install_group(switch_id, stage, *, prefix="/opt/app", host="build-host",
+                  recorded_at="2026-12-20T00:00:00Z", recorded_n=1):
+    return {"step": f"switch {switch_id}", "stage": stage, "state": "ready",
+            "by": "director-a", "questions": [], "waits": [], "causes": [],
+            "switch": {"id": switch_id, "line": "the install carries it",
+                       "how": "update the install with the runbook", "turns": "on",
+                       "kind": "install", "prefix": prefix, "host": host,
+                       "stage": stage,
+                       "recorded_at": recorded_at, "recorded_n": recorded_n}}
+
+
+def install_rounds(monkeypatch, current):
+    home = SimpleNamespace(project="proj-a", rounds_dir=SimpleNamespace())
+    states = {name: SimpleNamespace(history=[]) for name in current}
+    monkeypatch.setattr(notice_timer.folders, "homes", lambda _settings: ([home], []))
+    monkeypatch.setattr(notice_timer.folders, "slugs", lambda _rounds_dir: [
+        name.split("/", 1)[1] for name in current])
+
+    def shown(name, **_kwargs):
+        return SimpleNamespace(state=states.setdefault(name, SimpleNamespace(history=[])),
+                               project_lead=f"{name.rsplit('/', 1)[1]}-lead")
+
+    monkeypatch.setattr(notice_timer.showing, "show", shown)
+    monkeypatch.setattr(notice_timer.next_step, "read",
+                        lambda name, **_kwargs: {"groups": current[name]})
+    monkeypatch.setattr(notice_timer.checking, "seen_of", lambda *_args, **_kwargs: {})
+    monkeypatch.setattr(notice_timer, "_lander_retries", lambda **_kwargs: None)
+    monkeypatch.setattr(notice_timer, "_close_installed", lambda **_kwargs: None)
+    monkeypatch.setattr(notice_timer, "_start_ready", lambda **_kwargs: None)
+
+
 def test_unchanged_obligation_is_told_once_after_its_threshold(monkeypatch):
     current = [group()]
     install_round(monkeypatch, lambda: current)
@@ -105,6 +139,48 @@ def test_unchanged_obligation_is_told_once_after_its_threshold(monkeypatch):
             {"to": "owner-a", "delivery": "live", "owner": True, "why": "",
              "message_id": "m-1"}] }]
     assert notice_timer.scan(settings=settings(), comms=comms, clock=lambda: 7200) == []
+
+
+def test_each_behind_install_gets_one_notice_until_it_is_current(monkeypatch):
+    first_id, second_id, third_id, fourth_id = ("N" + str(one) for one in range(1, 5))
+    current = {
+        "proj-a/one": [install_group(first_id, "B1", recorded_n=1)],
+        "proj-a/two": [install_group(second_id, "B2", recorded_n=2)],
+        "proj-a/three": [install_group(third_id, "B3", recorded_n=3)],
+        "proj-a/other": [install_group(first_id, "B4", prefix="/srv/moxi",
+                                         recorded_n=1)],
+    }
+    install_rounds(monkeypatch, current)
+    comms = FakeComms()
+    configured = settings()
+    configured["projects"] = {"proj-a": {"director": "director-a"}}
+
+    seen = notice_timer.scan(settings=configured, comms=comms, clock=lambda: 0)
+    assert [one["event"] for one in seen] == [notices.SEEN, notices.SEEN]
+    notice_timer.scan(settings=configured, comms=comms, clock=lambda: 3600)
+
+    assert len(comms.calls) == 2
+    main_call = next(one for one in comms.calls if "/opt/app" in one[4])
+    assert main_call[3] == ("director-a", "owner-a")
+    assert all(words in main_call[4] for words in (
+        f"proj-a/one B1 ({first_id})", f"proj-a/two B2 ({second_id})",
+        f"proj-a/three B3 ({third_id})", "moxi rounds installed")), main_call[4]
+
+    current["proj-a/four"] = [install_group(
+        fourth_id, "B4", recorded_at="2026-12-20T01:00:00Z", recorded_n=4)]
+    assert notice_timer.scan(settings=configured, comms=comms, clock=lambda: 3660) == []
+    assert len(comms.calls) == 2
+
+    current.clear()
+    cleared = notice_timer.scan(settings=configured, comms=comms, clock=lambda: 3720)
+    assert [one["event"] for one in cleared] == [notices.CLEARED, notices.CLEARED]
+
+    current["proj-a/new"] = [install_group(
+        first_id, "B5", recorded_at="2026-12-21T00:00:00Z", recorded_n=5)]
+    assert [one["event"] for one in notice_timer.scan(
+        settings=configured, comms=comms, clock=lambda: 4000)] == [notices.SEEN]
+    notice_timer.scan(settings=configured, comms=comms, clock=lambda: 7600)
+    assert len(comms.calls) == 3
 
 
 def test_two_stages_keep_independent_revisions(monkeypatch):
@@ -166,6 +242,15 @@ def test_only_durable_operator_work_is_exempt():
     assert unasked["causes"] == [
         {"kind": "question", "id": "Q2", "state": None, "event": 0}]
     assert not notices.operator_wait(unasked, asked)
+
+
+def test_an_install_step_is_not_operator_work():
+    folded = switch_state(install_switch(), switch_stage_finished("B1"))
+    one = switches.find(folded, "N1")
+    assert one is not None
+    group_ = {"causes": [{"kind": "switch", "id": one.id}]}
+
+    assert not notices.operator_wait(group_, folded)
 
 
 def test_ready_ratification_and_recorded_waits_use_exact_authoritative_sets(monkeypatch):

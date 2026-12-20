@@ -714,6 +714,9 @@ def switch_group(name: str, one: switches.Switch,
     detail = ({"id": one.id, "line": one.line(), "mark": switches.OFF}
               if owed.what == switches.MARK_OWED else
               {"id": one.id, "line": one.line(), "how": owed.how, "turns": one.step})
+    if one.kind == switches.INSTALL:
+        detail.update(kind=one.kind, prefix=one.prefix, host=one.host,
+                      stage=one.stage, recorded_at=one.at, recorded_n=one.raised)
     then = ("moxi rounds installed" if one.kind == switches.INSTALL
             else switches.mark_line(name, one.id))
     return {"step": f"switch {one.id}", "stage": one.stage, "state": steps.READY,

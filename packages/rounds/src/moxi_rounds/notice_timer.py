@@ -11,6 +11,7 @@ when the lead's copy is held because its session is cold, or no session holds it
 
 from __future__ import annotations
 
+import hashlib
 import sys
 import time
 
@@ -237,6 +238,40 @@ def _lead(name: str, settings) -> str | None:
     return None if lead is None else str(lead["name"])
 
 
+def _director(name: str, settings) -> str | None:
+    """The project's director, or the round's lead when no director is set."""
+    project = name.split("/", 1)[0]
+    return own.build_setting(settings, project, "director") or _lead(name, settings)
+
+
+def _install_current(found: dict[tuple[str, str], list[tuple]], settings,
+                     prior: dict) -> dict:
+    """One synthetic stall obligation for each install that is behind."""
+    current = {}
+    for (prefix, host), rows in found.items():
+        rows.sort(key=lambda row: (str(row[0].get("recorded_at") or ""), row[1],
+                                   int(row[0].get("recorded_n") or 0)))
+        first, name, state, seen = rows[0]
+        identity = "\0".join((prefix, host, name, str(first.get("id") or ""),
+                               str(first.get("recorded_at") or ""),
+                               str(first.get("recorded_n") or 0)))
+        revision = hashlib.sha256(identity.encode()).hexdigest()
+        steps = [{**one, "round": round_name} for one, round_name, _state, _seen in rows]
+        group = {"step": "update", "stage": None, "state": "ready",
+                 "by": "director", "questions": [], "waits": [], "causes": [],
+                 "install_steps": steps, "install_prefix": prefix,
+                 "install_host": host}
+        existing = next(((key, row) for key, row in prior.items()
+                         if row.get("cleared") is None
+                         and (row.get("group") or {}).get("install_prefix") == prefix
+                         and (row.get("group") or {}).get("install_host") == host), None)
+        key = (name, f"install at {prefix}", host) if existing is None else existing[0]
+        if existing is not None:
+            revision = str(existing[1].get("revision") or revision)
+        current[key] = (group, state, seen, revision, _director(name, settings))
+    return current
+
+
 def _start_ready(*, settings, env, comms) -> None:
     """The self-start's pass: every stage that reads ready in a project where it is on
     is started (`starting.start_ready`), before the obligations are read, so a stage
@@ -278,7 +313,10 @@ def scan(*, settings=None, env=None, comms=telling.LOAD,
     _start_ready(settings=settings, env=env, comms=api)
     if not settings["notices.tell_stalls"]:
         return written
-    current: dict[tuple[str, str, str], tuple[dict, object, object]] = {}
+    prior = notices.folded(env=env)
+    current: dict[tuple[str, str, str], tuple[dict, object, object, str | None,
+                                              str | None]] = {}
+    install_current: dict[tuple[str, str], list[tuple]] = {}
     for home in folders.homes(settings)[0]:
         for slug in folders.slugs(home.rounds_dir):
             name = f"{home.project}/{slug}"
@@ -293,10 +331,17 @@ def scan(*, settings=None, env=None, comms=telling.LOAD,
             for group in data.get("groups") or ():
                 if notices.operator_wait(group, found.state):
                     continue
+                install = group.get("switch") or {}
+                if install.get("kind") == "install":
+                    place = (str(install.get("prefix") or ""),
+                             str(install.get("host") or ""))
+                    install_current.setdefault(place, []).append(
+                        (install, name, found.state, seen.get(group.get("stage"))))
+                    continue
                 current[notices.obligation(name, group)] = (
-                    group, found.state, seen.get(group.get("stage")))
+                    group, found.state, seen.get(group.get("stage")), None, None)
 
-    prior = notices.folded(env=env)
+    current.update(_install_current(install_current, settings, prior))
     for key, row in prior.items():
         if row.get("cleared") is None and key not in current:
             written.append(notices.append({"event": notices.CLEARED,
@@ -304,10 +349,11 @@ def scan(*, settings=None, env=None, comms=telling.LOAD,
                                            "revision": row.get("revision")},
                                           env=env, now=now))
 
-    for key, (group, state, seen) in current.items():
+    for key, (group, state, seen, held_revision, copy) in current.items():
         minutes = own.round_setting(settings, key[0].split("/", 1)[0],
                                     "stall_notice_minutes")
-        revision = notices.revision(group, state, name=key[0], seen=seen, env=env)
+        revision = (held_revision or
+                    notices.revision(group, state, name=key[0], seen=seen, env=env))
         row = prior.get(key)
         if row is None or row.get("revision") != revision or row.get("cleared") is not None:
             row = notices.append({"event": notices.SEEN, "obligation": list(key),
@@ -329,12 +375,26 @@ def scan(*, settings=None, env=None, comms=telling.LOAD,
                     for one in delivery))
         if not needs_attempt:
             continue
-        waits = "; ".join(str(one.get("reason")) for one in group.get("waits") or ())
         elapsed = max(minutes, int(notices.elapsed(str(row.get("at")), now) // 60))
-        text = (f"{key[0]} {key[1]} step {key[2]} has been unchanged for {elapsed} "
-                f"minutes" + (f": {waits}." if waits else ".")
-                + f" Read it with: moxi rounds next {key[0]}")
-        lead = _lead(key[0], settings)
+        installs = group.get("install_steps") or ()
+        if installs:
+            missing = ", ".join(
+                f"{one['round']}{' ' + str(one.get('stage')) if one.get('stage') else ''} "
+                f"({one['id']})" for one in installs)
+            how = "; ".join(dict.fromkeys(
+                str(one.get("how") or "update the install").rstrip(".")
+                for one in installs))
+            text = (f"The install at {group['install_prefix']} on "
+                    f"{group['install_host']} has been behind for {elapsed} minutes. "
+                    f"It does not carry: {missing}. {how}. Then close the steps with: "
+                    "moxi rounds installed")
+        else:
+            waits = "; ".join(str(one.get("reason"))
+                              for one in group.get("waits") or ())
+            text = (f"{key[0]} {key[1]} step {key[2]} has been unchanged for {elapsed} "
+                    f"minutes" + (f": {waits}." if waits else ".")
+                    + f" Read it with: moxi rounds next {key[0]}")
+        lead = copy or _lead(key[0], settings)
         try:
             delivery = _tell_stall(api, key, revision, lead, text, interface=interface)
         except UnfencedTest:
