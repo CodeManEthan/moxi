@@ -205,7 +205,7 @@ FLAGGED = "flagged"
 SLOT_MADE = "slot-made"
 #: The reason a Claude slot launch the run queue made ends `failed` with, before it takes
 #: a slot, when Claude Code does not trust its folder and `startup.trust_dialog` is off.
-FOLDER_UNTRUSTED = "folder-untrusted"
+NOT_TRUSTED = "folder-untrusted"
 #: The event of a queued slot launch's end at a startup screen, with what came of it.
 SCREEN_ENDED = "screen-ended"
 #: The startup watch's findings that flag a relaunch: its session is running, held on a
@@ -1452,7 +1452,7 @@ def _trust_check(conn: sqlite3.Connection, request_id: str, launch: Launch,
     # Trust given in a terminal lasts only that session in the home folder.
     once = "" if found.why == seed.HOME_WHY else \
         "; or trust the folder once in a terminal session"
-    return fail(conn, request_id, FOLDER_UNTRUSTED,
+    return fail(conn, request_id, NOT_TRUSTED,
                 f"the folder {found.root_dir} is not trusted by Claude Code ({found.file}) "
                 "and startup.trust_dialog is off, so this queued launch was refused before "
                 f"it took a slot: {startup.HINTS['CLAUDE_TRUST_DIR']}{once}")

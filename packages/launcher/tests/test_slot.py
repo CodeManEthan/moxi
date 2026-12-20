@@ -839,12 +839,12 @@ def pane(rig):
     process.wait()
 
 
-def claude_trusts(*folders: object, text: str | None = None) -> Path:
+def claude_trusts(*trusted_dirs: object, text: str | None = None) -> Path:
     path = Path(os.environ["CLAUDE_CONFIG_DIR"]) / ".claude.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text if text is not None else json.dumps(
-        {"projects": {str(folder): {"hasTrustDialogAccepted": True}
-                      for folder in folders}}), encoding="utf-8")
+        {"projects": {str(trusted_dir): {"hasTrustDialogAccepted": True}
+                      for trusted_dir in trusted_dirs}}), encoding="utf-8")
     return path
 
 
@@ -903,9 +903,9 @@ def test_queued_untrusted_refused_before_slot(work, harness, rig):
     path = claude_trusts("/elsewhere")
     got = api.launch(queued(work))
     assert (got.state, got.reason, got.exit_code) == (
-        "failed", targets.FOLDER_UNTRUSTED, exits.REFUSED)
+        "failed", targets.NOT_TRUSTED, exits.REFUSED)
     assert rig.calls("start") == [] and rig.calls("respawn") == []
-    assert (row().state, row().reason, row().slot) == ("failed", targets.FOLDER_UNTRUSTED,
+    assert (row().state, row().reason, row().slot) == ("failed", targets.NOT_TRUSTED,
                                                        None)
     assert str(work) in got.line and str(path) in got.line
     assert "moxi config set launcher startup.trust_dialog true; or trust the folder once " \

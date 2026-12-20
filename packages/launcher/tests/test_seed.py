@@ -245,9 +245,9 @@ def test_a_file_changed_twice_is_not_written_and_keeps_the_other_writers_bytes(t
 # -- reading a folder's trust -----------------------------------------------------------------
 
 
-def trusting(*folders: object) -> dict:
-    return {"projects": {str(folder): {"hasTrustDialogAccepted": True}
-                         for folder in folders}}
+def trusting(*trusted_dirs: object) -> dict:
+    return {"projects": {str(trusted_dir): {"hasTrustDialogAccepted": True}
+                         for trusted_dir in trusted_dirs}}
 
 
 def read_unwritten(cwd, env, **kw) -> seed.TrustRead:
@@ -273,8 +273,8 @@ def test_trusted_cwd_entry(tmp_path, env):
     repo = git_repo(tmp_path / "repo")
     inner = repo / "a" / "b"
     inner.mkdir(parents=True)
-    for folder in (inner, inner.parent):
-        write_config(config_of(env), trusting(folder))
+    for trusted_dir in (inner, inner.parent):
+        write_config(config_of(env), trusting(trusted_dir))
         assert read_unwritten(inner, env).verdict == seed.TRUSTED
 
 
@@ -287,7 +287,7 @@ def test_trusted_cwd_when_root_is_home(env):
     assert (found.verdict, found.root_dir) == (seed.TRUSTED, str(home))
 
 
-def test_trusted_folder_above(tmp_path, env):
+def test_trusted_above(tmp_path, env):
     repo = git_repo(tmp_path / "above" / "repo")
     write_config(config_of(env), trusting(repo.parent))
     assert read_unwritten(repo, env).verdict == seed.TRUSTED

@@ -213,9 +213,9 @@ def read_trust(cwd: str | os.PathLike, env: Mapping[str, str], *,
     trusting = [key for key, entry in projects.items()
                 if isinstance(entry, dict) and entry.get(KEY) is True]
 
-    def entry_for(folder: str) -> str | None:
+    def entry_for(checked_dir: str) -> str | None:
         kind = PureWindowsPath if is_windows else PurePath
-        above = [str(part) for form in folder_trust._forms(folder)
+        above = [str(part) for form in folder_trust._forms(checked_dir)
                  for part in (kind(form), *kind(form).parents)]
         return next((key for key in trusting for part in above
                      if folder_trust._same(key, part, is_windows=is_windows)), None)
