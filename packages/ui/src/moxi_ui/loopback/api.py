@@ -51,7 +51,8 @@ read a page as data without importing handler code.
   its `Field`s can't refuse alone); `busy(name)` holds the idle exit; `Topics` and
   `Snapshot` feed the page's one stream route. A confirmed act (`Route(...,
   confirmed=True, status=...)`) needs an `Idempotency-Key`, runs at most once per key,
-  gets the key as `call.key` and returns `Accepted(...)`. An upload route
+  gets the key as `call.key` and returns `Accepted(...)`. A plain act may carry a key too;
+  the base checks it and puts it in `call.key`, but its handler owns replay. An upload route
   (`Route(..., "upload", ..., upload_cap_bytes=..., upload_dir=...)`) takes a file as its
   body, streamed to a new owner-only file in that folder under the module's state
   directory, and its handler gets it as `call.upload`, an `Upload` with its `path` and

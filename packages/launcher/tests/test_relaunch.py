@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -323,6 +324,7 @@ def test_a_self_arm_writes_its_run_starts_its_job_and_prints_the_armed_text(conn
         run=run.run_id, slot="3", person="2 minutes", model="opus", how="the row's").splitlines())
     assert result.lines[0].startswith(f"armed {run.run_id}: this session exits")
     assert "on opus (the row's)." in result.lines[2]
+    assert "Any turn after this one" in " ".join(result.lines)
     assert result.lines[-1] == "End your turn now and make no further tool call."
     assert session.closed == 1
 
@@ -338,8 +340,31 @@ def test_the_self_arm_finds_the_session_above_this_process(conn, tmp_path):
                                             (90, "90 seconds")])
 def test_the_armed_text_names_the_person_window(conn, tmp_path, seconds, words):
     result = arm(conn, handoff(tmp_path), settings={"relaunch.person_s": seconds})
-    assert f"sent it a message for {words}; then it comes back in slot 3" in \
-        " ".join(result.lines)
+    said = " ".join(result.lines)
+    assert f"nobody has used its pane for {words}; a turn a person opened leaves them " \
+           f"{words} from its end. Then it comes back in slot 3" in said
+
+
+@pytest.mark.parametrize("opening, command, no_delivery", [
+    (None, None, True), (SimpleNamespace(id="d-1"), None, False), (None, "compact", False)])
+def test_a_self_arm_records_whether_a_delivery_opened_the_turn_it_was_asked_in(
+        conn, tmp_path, opening, command, no_delivery):
+    session = FakeSession(turn_open=True)
+    read = session.facts()
+    read.turn = SimpleNamespace(opening=opening, command=command, started_at=1.0)
+    session.facts = lambda: read
+    result = arm(conn, handoff(tmp_path), session=session)
+    [event] = store.run_events(conn, result.run.run_id)
+    assert event.kind == relaunch.ASKED_IN
+    assert event.detail == {"turn_number": 4, "no_delivery": no_delivery}
+
+
+@pytest.mark.parametrize("turn_open", [True, False])
+def test_a_self_arm_whose_turn_is_not_tied_yet_records_its_opener_as_not_known(
+        conn, tmp_path, turn_open):
+    result = arm(conn, handoff(tmp_path), session=FakeSession(turn_open=turn_open))
+    [event] = store.run_events(conn, result.run.run_id)
+    assert event.detail == {"turn_number": 4, "no_delivery": None}
 
 
 def test_a_dry_run_arm_writes_nothing(conn, tmp_path):
@@ -918,7 +943,7 @@ def test_a_job_that_does_not_start_ends_the_run_not_started(conn, tmp_path, slot
     assert result.exit_code == 1 and result.data["outcome"] == "not-started"
     run = result.run
     assert not run.open and run.outcome == "not-started" and words in run.detail
-    assert [e.kind for e in store.run_events(conn, run.run_id)] == ["ended"]
+    assert [e.kind for e in store.run_events(conn, run.run_id)] == ["asked-in", "ended"]
     assert words in result.lines[0]
     # The run is not left open: the session can arm again at once.
     assert arm(conn, handoff(tmp_path)).data["outcome"] == "armed"
@@ -1545,6 +1570,27 @@ def test_with_no_handoff_given_and_none_fresh_waiting_the_call_is_refused(
     nothing_written(conn, slots_api)
 
 
+@pytest.mark.parametrize("entries, named", [
+    (["command:moxi sessions read"], False),
+    (["command:moxi memory search"], True),
+])
+def test_the_refusals_hint_leaves_out_sessions_read_for_a_caller_refused_it(
+        conn, tmp_path, monkeypatch, entries, named):
+    real = pytest.importorskip("moxi_turns")
+    if not hasattr(real, "refused_command"):
+        pytest.skip("this turns has no refused_command")
+    monkeypatch.setattr(relaunch.parent_refuse, "_api", lambda: real)
+    monkeypatch.setenv(real.REFUSE_ENV, real.refuse_stamp([("helper", entries)]))
+    waiting_in(monkeypatch, tmp_path)
+    available = relaunch.modules.available
+    monkeypatch.setattr(relaunch.modules, "available",
+                        lambda name: True if name == "sessions" else available(name))
+    with pytest.raises(relaunch.Refused) as caught:
+        call(conn, handoff=None, slots_api=FakeSlots())
+    assert caught.value.code == "handoff"
+    assert ("moxi sessions read" in caught.value.hint) is named
+
+
 def test_a_waiting_handoff_already_given_is_not_used_again(conn, tmp_path, monkeypatch):
     handoff_dir = waiting_in(monkeypatch, tmp_path)
     given = handoff(handoff_dir, name="2026-11-24-planner.md")
@@ -1621,6 +1667,31 @@ def test_an_outside_relaunch_writes_a_checked_pointer_handoff(conn, tmp_path,
     text = chosen.read_text(encoding="utf-8")
     assert f"newest earlier handoff is {earlier}" in text
     assert f"`moxi sessions read {SID}`" in text
+
+
+def test_an_outside_pointer_leaves_out_sessions_read_when_the_launch_refuses_it(
+        conn, tmp_path, monkeypatch):
+    real = pytest.importorskip("moxi_turns")
+    if not hasattr(real, "refused_command"):
+        pytest.skip("this turns has no refused_command")
+    monkeypatch.setattr(relaunch.parent_refuse, "_api", lambda: real)
+    handoff_dir = waiting_in(monkeypatch, tmp_path)
+    available = relaunch.modules.available
+    monkeypatch.setattr(relaunch.modules, "available",
+                        lambda name: True if name == "sessions" else available(name))
+    row = store.get(conn, "r1")
+    refusing = replace(row, values_json=json.dumps(
+        {**row.values,
+         "children": [{"preset": "helper", "parent_refuse": ["command:moxi sessions read"]}]}))
+    monkeypatch.setattr(relaunch, "check_handoff", lambda path, *_args, **_kw: Path(path))
+
+    chosen = relaunch.prepare_outside_handoff(
+        conn, refusing, SID, stopped_at="2026-12-12T17:30:00Z", sessions=None)
+
+    assert chosen.parent == handoff_dir
+    text = chosen.read_text(encoding="utf-8")
+    assert "moxi sessions read" not in text
+    assert f"session {SID} stopped taking input" in text
 
 
 def test_an_outside_relaunch_with_no_handoff_dir_leaves_the_job_to_hold(

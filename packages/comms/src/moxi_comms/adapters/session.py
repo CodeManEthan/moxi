@@ -249,8 +249,10 @@ class Session:
                  global_=False, project=None, directors=(), native=None, comms=None,
                  path_class=None, policy_directors=(),
                  exit_rule: headless_mod.ExitRule | None = None,
-                 brief: str | None = None):
+                 brief: str | None = None, harness: str = "claude"):
         self.id = session_id
+        #: The harness this launch runs (`claude`, or `pi` for a Pi launch).
+        self.harness = harness
         #: A headless launch's exit rule and brief; None for a launch with a person.
         self.exit_rule = exit_rule
         self.brief = brief
@@ -329,7 +331,7 @@ class Session:
 
     def log_path(self) -> Path:
         """Where the session's adapter writes its log."""
-        return log_dir() / f"claude-{self.id}.log"
+        return log_dir() / f"{self.harness}-{self.id}.log"
 
     def host_argv(self, host, extra=(), *, cwd: str, claude: str = "claude") -> list[str]:
         """A headless launch's line: turns' Claude host with the session's working
@@ -480,10 +482,11 @@ def launch_session_id(passthrough, own=None):
     return named, ["--session-id", named]
 
 
-def additions_for(session: Session, env: dict, cwd=None):
-    """turns' launch additions for this Claude launch: `moxi_turns.launch_additions` with
+def additions_for(session: Session, env: dict, cwd=None, harness: str | None = None):
+    """turns' launch additions for this launch: `moxi_turns.launch_additions` with
     the stamped environment, the launch's working directory and the id it names to
-    `claude` (None for an unnamed resume). Raises what that call raises
+    the harness (None for an unnamed resume). `harness` is the launch's harness
+    (`session.harness` when not given). Raises what that call raises
     (`moxi_turns.TurnsError`, `ValueError`).
 
     **The grant is bound to the id this wrapper passes to `claude`.** A launcher that
@@ -495,7 +498,8 @@ def additions_for(session: Session, env: dict, cwd=None):
     (an unnamed resume) the grant stays bare. A grant that is already bound passes
     whole."""
     import moxi_turns
-    return moxi_turns.launch_additions("claude", cwd=os.getcwd() if cwd is None else cwd,
+    return moxi_turns.launch_additions(harness or session.harness,
+                                       cwd=os.getcwd() if cwd is None else cwd,
                                        env=env, session_id=session.stated_id,
                                        commands=granted_commands(env))
 

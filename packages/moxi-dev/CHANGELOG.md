@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+- `moxi-dev check --with-dependents`, and `--pick` with it, no longer carries a change
+  past a dependency group. It follows dependencies and optional dependencies from package
+  to package as before, then adds each package whose dependency groups name one it
+  reached, and nothing that depends on a package added that way. A break that only those
+  would show is found by a run of every package. The lock, the root files and the check's
+  own code still pick every package, and the pick without the flag is unchanged.
+
+## 0.1.2 (2026-12-18)
+
+- What other packages' tests take from moxi-dev imports without moxi-publishing,
+  moxi-secrets or Ruff, as a release test's fence (moxi-dev installed without its
+  requirements) has it: `moxi_dev.keep_sorted` reads Markdown's prose lines from the new
+  `moxi_dev.prose`, not from the release step, `moxi_dev.check` imports the release and
+  tag steps where they run, `moxi_dev.ruff_check` imports Ruff where it runs it, and
+  `moxi_dev.machine_text` imports secrets where it reads the private-names list. Without
+  moxi-secrets installed there is no list: one file's check (`check_text`) finds no
+  private name, and the machine-text step stops with exit 2. The two fence tests that
+  need moxi-launcher and moxi-memory, which only the dev group installs, skip without
+  them, and the one that imports every workspace plugin skips without moxi-ui too.
+- `moxi-dev check`'s web step runs every web workspace's Node tests (`npm test
+  --workspaces --if-present`, the merge queue's web job's line) after a passing `npm run
+  check`, in a scoped check whose changed paths hold a web input and in a `--full` check.
+  A failing test reads `web fail` and stops the check before the sync; a change with no
+  web input, and a `--package` check without `--full`, run no Node tests. The pre-check's
+  stamps part hands the step its changed paths, so it runs the same tests the check
+  would, and, like the check, fails a web change where Node can't run.
 - Rounds' Windows and macOS jobs run three legs (`first`, `second`, `rest`): the old
   first leg's files are split between the first two by hosted-scaled time, so each leg
   stays well inside its hour on a hosted runner; `rest` still runs every other file.

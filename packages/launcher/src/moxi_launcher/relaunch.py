@@ -44,7 +44,10 @@ modified after the session's current id began (`began`), so a stale one is refus
 notes installed, in notes' handoff folder for the launch), and no live subagent (a
 background shell never refuses: the exit dialog stops it). Then it prints the armed text
 and the agent ends its turn, making no further tool call; the job waits for the session
-to be quiet. The armed text names the model the session comes back on.
+to be quiet. The run records the turn the agent asked in and whether a delivery opened it
+(the event `ASKED_IN`), since the job may start after that turn has ended: where none did,
+or turns can't say yet, the person has `relaunch.person_s` from its end. Any later turn calls the run off, and the
+agent brings its handoff up to date and arms again. The armed text names the model the session comes back on.
 
 **A director's call** needs comms: the caller's identity, proven by its session's claim
 (never a variable it sets); the target by session id (anything shaped like a UUID, found
@@ -124,8 +127,8 @@ from moxi import times
 from moxi import store as core_store
 from moxi.paths import Layout
 
-from . import (catalog, first, handoffs, job, notices, pin, quiet, recycle, selfrecycle, slots,
-               store, target)
+from . import (catalog, first, handoffs, job, notices, parent_refuse, pin, quiet, recycle,
+               selfrecycle, slots, store, target)
 from .compose import common
 
 #: The job script every relaunch run runs as.
@@ -138,9 +141,12 @@ FOLLOW_POLL_S = 1.0
 REACHABLE = ("warm", "fresh")
 
 ARMED = ("armed {run}: this session exits once its turn has ended and nobody has used its "
-         "pane or\nsent it a message for {person}; then it comes back in slot {slot} with "
-         "your handoff,\non {model} ({how}). `moxi launcher relaunch --status {run}` shows "
-         "what it is waiting on.\nEnd your turn now and make no further tool call.")
+         "pane for\n{person}; a turn a person opened leaves them {person} from its end. Then "
+         "it comes back in\nslot {slot} with your handoff, on {model} ({how}). Any turn after "
+         "this one, a background\nshell's or a subagent's notice too, calls this off: then "
+         "bring your handoff up to date and\nrun this command again. `moxi launcher relaunch "
+         "--status {run}` shows what it is waiting on.\nEnd your turn now and make no further "
+         "tool call.")
 
 #: What the job records as comms' state of the identity when its read failed, before
 #: the reason.
@@ -193,7 +199,8 @@ def arm_self(handoff: str, *, dry_run: bool = False,
             may_recycle(row, slots_here=lambda: True)    # `offered` asked slots already
             _no_open_run(c, row, api)
             path = check_handoff(handoff, c, row, sid, sessions=sessions, env=env)
-            number = _no_live_agents(found.session)
+            facts = _no_live_agents(found.session)
+            number = getattr(facts, "turn_number", None)
             chosen = _pin(row, sid, sessions, env)
             data = {"session_id": sid, "request_id": row.request_id, "slot": row.slot,
                     "handoff": str(path), "turn_number": number,
@@ -212,6 +219,10 @@ def arm_self(handoff: str, *, dry_run: bool = False,
                 pane_id=row.pane_id, turn_number=number,
                 job=f"slots:{job.job_name('relaunch', run_id)}",
                 gone=lambda j: job.gone(j, slots_api=api), run_id=run_id)
+            store.add_run_event(c, run.run_id, ASKED_IN,
+                                {"turn_number": number,
+                                 "no_delivery": None if facts.turn is None
+                                 else quiet.person_turn(facts.turn)})
             failed = start_job(c, run, "relaunch", api, env)
             if failed is not None:
                 return failed
@@ -317,7 +328,8 @@ def director_handoff(handoff: str | None, conn: sqlite3.Connection, row: store.L
     a relative path read from this process's working directory; else the seat's newest
     waiting handoff (`handoffs.waiting`), when it was written after the session began.
     With neither, refused `handoff`, naming `moxi sessions read` when sessions is
-    installed. Returns its absolute path."""
+    installed and the caller's session (`env`, else this process's) is not refused it.
+    Returns its absolute path."""
     if handoff is not None:
         return check_handoff(handoff, conn, row, session_id, sessions=sessions, env=env,
                              by_director=True)
@@ -333,7 +345,8 @@ def director_handoff(handoff: str | None, conn: sqlite3.Connection, row: store.L
             return check_handoff(str(found.path), conn, row, session_id, sessions=sessions,
                                  env=env, by_director=True)
     hint = "write one and pass --handoff FILE"
-    if modules.available("sessions"):
+    if modules.available("sessions") and parent_refuse.refused(
+            os.environ if env is None else env, first.SESSIONS_READ_COMMAND) is None:
         hint += f"; moxi sessions read {session_id} shows how it ended"
     raise Refused("handoff", f"session {session_id} has no handoff written since it began",
                   hint)
@@ -385,6 +398,7 @@ def prepare_outside_handoff(conn: sqlite3.Connection, row: store.LaunchRow,
         began_at=began_at,
         stopped_at=stopped_at or store.now(),
         sessions_installed=modules.available("sessions"),
+        refuse_env=parent_refuse.launch_stamp(row.values),
     )
     return check_handoff(str(path), conn, row, session_id, sessions=sessions, env=env,
                          by_director=True)
@@ -463,9 +477,9 @@ def _transcript_began(row: store.LaunchRow, session_id: str, sessions: Any,
     return min(times) if times else None
 
 
-def _no_live_agents(session: Any) -> int | None:
+def _no_live_agents(session: Any) -> Any:
     """Refuse a session with a live subagent or teammate (a shell never refuses), and
-    return its turn number."""
+    return its facts."""
     try:
         agents = session.agents()
         facts = session.facts()
@@ -480,7 +494,7 @@ def _no_live_agents(session: Any) -> int | None:
         kinds = ", ".join(sorted({a.kind for a in live}))
         raise Refused("subagents", f"{len(live)} still working in this session ({kinds})",
                       "wait for them to finish, or stop them, then arm the relaunch again")
-    return getattr(facts, "turn_number", None)
+    return facts
 
 
 # -- the director's call ----------------------------------------------------------------
@@ -771,6 +785,10 @@ def run_next(run: store.Run) -> str | None:
 
 #: The run event naming an entry turns judged stale that the relaunch went past.
 PASSED_STALE = "passed-stale"
+#: The run event naming the turn a self relaunch was asked in, and whether it is one no
+#: delivery opened (`no_delivery`; None when turns could not say: the turn not yet tied to
+#: what opened it, or none open).
+ASKED_IN = "asked-in"
 
 
 def _old_endpoint(session: Any, session_id: str, reading: quiet.Reading) -> None:
@@ -1134,9 +1152,10 @@ def from_record(run_id: str, *, follow: bool = True,
 def offered(found: target.Target, slots_api: Any | None = None) -> Any:
     """Refuse a target relaunch is not offered for: slots not installed or not running
     here, a launch not in a slot, a session not live, or one whose turns session offers
-    no `exit`, and a plain harness's launch first (`catalog.PlainHarness`). Returns
-    slots' API."""
-    catalog.refuse_plain(found.row.harness, "relaunch")
+    no `exit`, and first a launch of a harness the launcher doesn't resume
+    (`catalog.traits`, `resume`; `catalog.not_reached`). Returns slots' API."""
+    if not catalog.traits(found.row.harness).resume:
+        raise catalog.not_reached(found.row.harness, "relaunch")
     api = slots_api if slots_api is not None else slots.api()
     if api is None:
         raise Refused("no-slots", "relaunch needs slots, which is not installed",

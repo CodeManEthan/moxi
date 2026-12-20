@@ -7,9 +7,6 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path, PurePath
 
-import ruff
-
-
 _RULE = re.compile(r"^([A-Z][A-Z0-9]+) (.+)$")
 _LOCATION = re.compile(r"^\s*-->\s+(.+):(\d+):(\d+)$")
 
@@ -29,6 +26,10 @@ class Hit:
 
 def scan(root: Path | str) -> list[Hit]:
     """Run the Ruff binary installed beside moxi-dev and return each finding."""
+    # Imported here, so a release test's fence (moxi-dev installed without its
+    # requirements) imports `check`, which imports this module, without Ruff.
+    import ruff
+
     root = Path(root)
     command = [ruff.find_ruff_bin(), "check", "--no-cache", "."]
     done = subprocess.run(command, cwd=root, capture_output=True, text=True, check=False)

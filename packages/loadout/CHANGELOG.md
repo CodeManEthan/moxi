@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.1.6 (2026-12-18)
+
+- Pi is a shipped loadout adapter. Its agent folder, including `PI_CODING_AGENT_DIR`
+  and Pi's `file://` path form, takes the managed `AGENTS.md`, user skills and
+  `mcp.json`; project skills default to `.pi/skills`. Pi has no loadout agent, hook or
+  permission form. With the optional turns link, loadout refuses MCP names a launch
+  registers, including each contributing module's own name even in a plain shell.
 - When `push.sets` leaves out `private-names`, `moxi loadout push` checks whether any of
   the remote's push URLs reads without credentials. A public destination is also scanned
   for private names without private allowances; a private or unknown destination keeps

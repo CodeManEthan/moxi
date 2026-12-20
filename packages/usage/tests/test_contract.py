@@ -14,6 +14,12 @@ def test_the_repo_keeps_the_module_contract():
     assert [str(finding) for finding in check(ROOT)] == []
 
 
+def test_the_allowlist_exports_are_sorted():
+    from moxi_usage import allowlist
+
+    assert allowlist.__all__ == sorted(allowlist.__all__)
+
+
 def test_interface_11_exports_the_stops_hand_in_names():
     from moxi import modules
     from moxi_usage import module, stop

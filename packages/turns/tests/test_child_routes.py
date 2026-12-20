@@ -11,6 +11,7 @@ import time
 import pytest
 
 from fake_harness import FakeHarness
+from moxi_turns import report as rp
 from moxi_turns.client import Session
 from moxi_turns.invocations import ENDED
 from moxi_turns.listeners import Listener, Registry
@@ -268,6 +269,12 @@ def _wait_forked(harness, count=1):
     assert len(harness.forked) >= count
 
 
+def _rows(invocation="s1"):
+    """The outcome rows of `invocation`: one per end, whoever wrote it."""
+    return [(r["outcome"], r.get("by")) for r in rp.outcomes()
+            if r.get("invocation") == invocation]
+
+
 def _fork(ep, harness, spec=SPEC, *, delivery="while-running", late_report="at-once"):
     ep.register_child(str(spec["invocation"]), "sub", delivery=delivery,
                       late_report=late_report, launch_s=30)
@@ -285,6 +292,7 @@ def test_a_subagent_answer_is_checked_and_placed(parent):
     assert ep.fork_ended(d.id, "found: the thing") == "accepted"
     assert ep.wait(d.id, "ended", 5).answer == "found: the thing"
     assert ep.invocations.state("s1")["end"] == "passed"
+    assert _rows() == [("passed", "endpoint")]
 
 
 def test_a_subagent_final_report_uses_the_hidden_wake(parent):
@@ -367,6 +375,7 @@ def test_a_terminal_report_retry_settles_the_original_and_invocation(parent, ter
     ended = ep.wait(d.id, "ended", 5)
     assert type(ended).__name__ in {"Lost", "Refused"}
     assert ep.invocations.state("s1")["end"] == "failed"
+    assert _rows() == [("failed", "endpoint")]
 
 
 def test_a_subagent_nothing_found_with_delivery_off_is_only_logged(parent):
@@ -375,6 +384,7 @@ def test_a_subagent_nothing_found_with_delivery_off_is_only_logged(parent):
     ep.fork_started(d.id, "a1")
     assert ep.fork_ended(d.id, "NOTHING") == "nothing-found"
     assert ep.invocations.state("s1")["end"] == "nothing-found"
+    assert _rows() == [("nothing-found", "endpoint")]
 
 
 def test_a_subagent_nothing_found_with_delivery_on_travels(parent):
@@ -384,6 +394,48 @@ def test_a_subagent_nothing_found_with_delivery_on_travels(parent):
     ep.fork_started(d.id, "a1")
     assert ep.fork_ended(d.id, "NOTHING") == "nothing-found"
     assert ep.invocations.state("s2")["end"] == "passed"
+
+
+def _end_before_the_answer(ep, end):
+    """End invocation s1 by `end` before its subagent's answer is checked; return the
+    parent's row it should leave."""
+    if end == "superseded":
+        ep.register_child("newer", "sub", delivery="while-running", launch_s=30)
+        return ("superseded", "endpoint")
+    if end == "capped":
+        ep.invocations.ended("s1", "capped", "the hold ended", by="hold")
+        return ("capped", "hold")
+    ep.invocations.ended("s1", "no-word", "no word", by="endpoint")
+    return ("no-word", "endpoint")
+
+
+@pytest.mark.parametrize("end", ["superseded", "capped", "no-word"])
+@pytest.mark.parametrize("answer", ["failed", "nothing-found"])
+def test_a_subagent_end_the_table_did_not_take_writes_no_row(parent, end, answer):
+    ep, harness = parent, parent.harness
+    d = _fork(ep, harness, {**SPEC, "tries": 1})
+    ep.fork_started(d.id, "a1")
+    if answer == "failed":
+        assert ep.fork_ended(d.id, "no field here") == "retry"
+        _wait_forked(harness, 2)
+        d = harness.forked[1]
+        ep.fork_started(d.id, "a1")
+    parent_row = _end_before_the_answer(ep, end)
+    assert ep.invocations.state("s1")["end"] == end
+    assert ep.fork_ended(d.id, "no field here" if answer == "failed"
+                         else "NOTHING") == answer
+    assert ep.invocations.state("s1")["end"] == end
+    assert _rows() == [parent_row]
+
+
+@pytest.mark.parametrize("end", ["superseded", "capped", "no-word"])
+def test_a_subagent_answer_after_its_end_writes_a_late_row_with_its_sender(parent, end):
+    ep, harness = parent, parent.harness
+    d = _fork(ep, harness)
+    ep.fork_started(d.id, "a1")
+    parent_row = _end_before_the_answer(ep, end)
+    assert ep.fork_ended(d.id, "found: stale") == "retired"
+    assert _rows() == [parent_row, ("late", "endpoint")]
 
 
 def test_a_capped_subagent_before_it_starts_is_cancelled_when_it_starts(parent):

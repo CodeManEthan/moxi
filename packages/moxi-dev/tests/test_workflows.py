@@ -235,6 +235,19 @@ def test_needs_of_reads_each_form_of_needs():
     assert needs_of("    needs: [\n      pick,\n      scoped]\n    if: x") == ["pick", "scoped"]
 
 
+def test_the_comms_smoke_gates_a_landing_on_linux_as_in_ci():
+    """The queue's scoped job for comms runs the smoke step ci.yml's linux job runs, and
+    nothing lets its failure pass."""
+    def smoke(block: str) -> list[str]:
+        [step] = [step for step in steps(block) if "name: the comms smoke" in step]
+        return [line for line in step.strip().splitlines() if "if:" not in line]
+
+    scoped = jobs("queue.yml")["scoped"]
+    assert smoke(scoped) == smoke(jobs("ci.yml")["linux"])
+    assert "        if: matrix.package == 'comms'\n" in scoped
+    assert "continue-on-error" not in scoped
+
+
 def test_no_scoped_job_waits_for_another_and_a_failed_pick_skips_them():
     found = jobs("queue.yml")
     scoped = [key for key in found if key.startswith("scoped")]

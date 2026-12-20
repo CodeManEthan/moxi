@@ -10,6 +10,7 @@ the seats, the project presets and `[defaults]`:
     accepts = ["build", "check", "recheck", "draft", "bookkeeping", "trial", "command"]
 
     [rotation.codex.limit]           # the limit rule: its keys and shape are usage's
+    plan = "codex"                    # optional: read another harness's plan
     marks = [{ window = "5h", percent = 90 }, { window = "7d", percent = 97 }]
     wrap_marks = [{ window = "5h", percent = 92 }]
 
@@ -29,13 +30,15 @@ in one repository shares; a job of that work then forks it instead of starting f
 Each `[[rotation.NAME.fork_base]]` table (`FORK_BASE_KEYS`) names `work` (a work the
 entry accepts), `repo` (a folder in the repository; the base runs there), `ref` (the ref
 whose commit the base read, resolved in `repo`), `brief_file` (the base's own reading
-brief), `inputs` (the files it reads) and `builds_per_day` (how many bases the table may
-build in any 24 hours, 1 to 96, default 8). A table has no count of jobs and no age: a
+brief), `inputs` (the files it reads), optional `model` (the model the base runs on) and
+`builds_per_day` (how many bases the table may build in any 24 hours, 1 to 96, default
+8). A table has no count of jobs and no age: a
 table written for an older launcher may still set `min_jobs` or `max_age_s`
 (`IGNORED_FORK_BASE_KEYS`), each warned as ignored (`fork-base-ignored`) whatever its
-value, and neither is kept or used. Only an in-rotation Claude entry with the
-`headless` target takes one, and one table per repository and work. `moxi_launcher.forkbase`
-builds and serves the bases.
+value, and neither is kept or used. Only an in-rotation Claude entry with the `headless`
+target takes one. Tables for one repository and work may name different models; a model
+value may appear only once, with a missing model counting as a value.
+`moxi_launcher.forkbase` builds and serves the bases.
 
 `check(presets)` checks every entry and `check_entry` one; each problem is a
 `presets.Problem` whose `where` is `rotation.NAME`. An entry with an error gets no work;
@@ -55,10 +58,10 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
 
-from moxi import files
+from moxi import files, harnesses as harness_table
 from moxi.config import ConfigError
 
-from . import catalog, presets
+from . import accounts, catalog, presets
 from .catalog import BadValue, Refused
 from .presets import ERROR, WARNING, Problem
 
@@ -68,7 +71,8 @@ WORKS = ("build", "check", "recheck", "draft", "bookkeeping", "trial", "command"
 KEYS = ("harness", "usage_account", "in_rotation", "preset", "off_posture",
         "max_running", "accepts", "target", "wall_clock_s", "limit", "fork_base")
 #: A fork-base table's keys.
-FORK_BASE_KEYS = ("work", "repo", "ref", "brief_file", "inputs", "builds_per_day")
+FORK_BASE_KEYS = ("work", "repo", "ref", "brief_file", "inputs", "model",
+                  "builds_per_day")
 #: Keys an older launcher's fork-base table took, accepted now and ignored with a warning.
 IGNORED_FORK_BASE_KEYS = ("max_age_s", "min_jobs")
 #: The warning code of an ignored fork-base key.
@@ -82,7 +86,12 @@ REF_WAIT_S = 10.0
 #: read now.
 UNREADABLE = "fork-base-unreadable"
 #: The keys of a limit rule the launcher writes; their meaning and checks are usage's.
-LIMIT_KEYS = ("marks", "wrap_marks", "when_unknown")
+LIMIT_KEYS = (
+    "marks",
+    "plan",
+    "when_unknown",
+    "wrap_marks",
+)
 #: The targets a queued run may take.
 TARGETS = ("headless", "slot")
 MAX_RUNNING = (1, 20)
@@ -99,11 +108,13 @@ class ForkBase:
     ref: str
     brief_file: str
     inputs: tuple[str, ...]
+    model: str | None = None
     builds_per_day: int = BUILDS_PER_DAY_DEFAULT
 
     def as_json(self) -> dict:
         return {"work": self.work, "repo": self.repo, "ref": self.ref,
                 "brief_file": self.brief_file, "inputs": list(self.inputs),
+                "model": self.model,
                 "builds_per_day": self.builds_per_day}
 
 
@@ -119,6 +130,7 @@ def fork_base(values: Mapping[str, object]) -> ForkBase:
         work=str(get("work") or ""), repo=str(get("repo") or ""), ref=str(get("ref") or ""),
         brief_file=str(get("brief_file") or ""),
         inputs=tuple(str(p) for p in inputs) if isinstance(inputs, list) else (),
+        model=get("model") if isinstance(get("model"), str) and get("model") else None,
         builds_per_day=get("builds_per_day") if _whole(get("builds_per_day"))
         else BUILDS_PER_DAY_DEFAULT)
 
@@ -159,7 +171,7 @@ class Entry:
         return next((b for b in self.fork_bases if b.work == work), None)
 
     def fork_bases_for(self, work: str) -> tuple[ForkBase, ...]:
-        """The entry's fork-base tables for `work`, one per repository, in file order."""
+        """The entry's fork-base tables for `work`, in file order."""
         return tuple(b for b in self.fork_bases if b.work == work)
 
     def as_json(self) -> dict:
@@ -226,18 +238,20 @@ def check(found: presets.Presets | None = None, *, env: Mapping[str, str] | None
     out: list[Problem] = []
     for item in entries(found):
         out += check_entry(item, found, check_rule=check_rule,
-                           check_account=check_account, available=available)
+                           check_account=check_account, available=available, env=env)
     return out
 
 
 def check_entry(item: Entry, found: presets.Presets, *,
                 check_rule: Checker | None = None,
                 check_account: AccountChecker | None = None,
-                available: Callable[[str], bool] | None = None) -> list[Problem]:
+                available: Callable[[str], bool] | None = None,
+                env: Mapping[str, str] | None = None) -> list[Problem]:
     """One entry's problems: an unknown key, a harness the catalog lacks
     (`unknown-harness`), a preset that is missing or of another harness, a preset whose
     posture rows differ from `[defaults]` without
-    `off_posture` (`off-posture-preset`), a value of the wrong type or out of range, and
+    `off_posture` (`off-posture-preset`), one whose settings can't be read, which no launch
+    of it takes (`settings-unread`), a value of the wrong type or out of range, and
     what `check_rule` says of the limit rule. A `check_rule` that raises `LookupError`
     (usage missing) gives the warning `usage-missing`, any other raise `usage-error`.
     `wrap_marks` whose steer can't reach the entry's runs (`steer_unreachable`) give the
@@ -269,6 +283,12 @@ def check_entry(item: Entry, found: presets.Presets, *,
             or not values["usage_account"].strip()):
         bad("usage_account", f"usage_account is {values['usage_account']!r}, not an "
             "account id", "write a non-empty usage account id")
+    elif harness is not None and accounts.configured(harness, env):
+        ids = [account.id for account in accounts.configured(harness, env)]
+        if item.usage_account is not None and item.usage_account not in ids:
+            bad("usage_account", f"usage_account names {item.usage_account!r}, not a "
+                f"listed {harness} account", f"use one of {', '.join(ids)}",
+                "usage-account")
     elif harness is not None and check_account is not None:
         try:
             account_problems = check_account(harness, item.usage_account)
@@ -309,6 +329,16 @@ def check_entry(item: Entry, found: presets.Presets, *,
             f"a queued run's target is {' or '.join(TARGETS)}")
     if "preset" in values:
         out += _preset_problems(item, found, harness)
+        if harness is not None and item.usage_account and accounts.configured(harness, env):
+            kind, _, name = str(item.preset).partition(".")
+            held = found.table(kind).get(name) if kind in presets.KINDS else None
+            if held is not None:
+                pinned = accounts.pin_id({**found.defaults, **held.values}, harness, env)
+                if pinned is not None and pinned != item.usage_account:
+                    bad("usage_account", f"usage_account names {item.usage_account}, but "
+                        f"preset {item.preset} pins {pinned}",
+                        "make the rotation entry and its preset name the same account, "
+                        "or keep one of the pins", "account-conflict")
     limit_s = run_limit_of(item, found)
     if limit_s is not None and item.wall_clock_s <= limit_s:
         bad("wall_clock_s", f"wall_clock_s {item.wall_clock_s} would end each run before "
@@ -333,13 +363,23 @@ def check_entry(item: Entry, found: presets.Presets, *,
         limit = values["limit"]
         if not isinstance(limit, Mapping):
             bad("limit", f"limit is {limit!r}, not a table",
-                f"write it as [rotation.{item.name}.limit] with marks, wrap_marks and "
-                "when_unknown")
+                f"write it as [rotation.{item.name}.limit] with plan, marks, "
+                "wrap_marks and when_unknown")
         else:
             for key in limit:
                 if key not in LIMIT_KEYS:
                     bad(f"limit.{key}", f"limit.{key} is not a limit rule's key",
                         f"a rule's keys are {', '.join(LIMIT_KEYS)}", "unknown-key")
+            plan = limit.get("plan")
+            if isinstance(plan, str) and harness is not None and plan != harness:
+                shown = harness_table.display_name(harness)
+                bad("limit.plan",
+                    f"limit.plan reads {plan}'s plan for {shown}; this is correct only "
+                    f"when {shown} spends the same account's plan, and Moxi cannot "
+                    f"inspect {shown}'s sign-in",
+                    f"sign {shown} in to the account whose {plan} plan this rule reads; "
+                    "another account, an API key or another provider spends a different "
+                    "limit", "plan-account-unchecked", WARNING)
             if check_rule is not None and harness is not None and item.has_rule:
                 try:
                     found_problems = check_rule(harness, dict(limit))
@@ -363,10 +403,11 @@ def check_entry(item: Entry, found: presets.Presets, *,
 def steer_unreachable(harness: str, target: str, *,
                       available: Callable[[str], bool] | None = None) -> str | None:
     """Why a wrap-up steer can't reach a queued run of `harness` on `target` here, or None
-    when turns can reach it: turns reaches no plain harness's session; without turns
-    nothing is reached; and a headless Codex run is reached only under turns' Codex host,
-    which needs turns' codex extra and, headless, Unix sockets (none on Windows)."""
-    if catalog.plain(harness):
+    when turns can reach it: turns reaches no session of a harness whose traits say so
+    (`catalog.traits`, `turns` of `none`); without turns nothing is reached; and a
+    headless Codex run is reached only under turns' Codex host, which needs turns' codex
+    extra and, headless, Unix sockets (none on Windows)."""
+    if catalog.traits(harness).turns == "none":
         return f"turns reaches no {harness} session"
     if not presets._avail(available)("turns"):
         return "turns is not installed"
@@ -385,8 +426,9 @@ def fork_base_problems(item: Entry, harness: str | None) -> list[Problem]:
     list of tables, an unknown key, an entry that is not an in-rotation Claude entry with
     the headless target (`fork-base-entry`), a work the entry does not accept, a `repo`,
     `brief_file` or input that is not an absolute path, a `ref` that is no ref's name, a
-    number out of range, and a second table for one repository and work
-    (`fork-base-twice`). Warnings, which leave the entry its work and send the table's
+    number out of range, a model the harness refuses, and a second table for one
+    repository, work and model (`fork-base-twice`). Warnings, which leave the entry its
+    work and send the table's
     jobs fresh naming why: a `repo`, `brief_file` or input that is not a readable folder
     or file now (`fork-base-unreadable`), and a `ref` that does not resolve in `repo` now
     (`fork-base-ref`). A warning that changes nothing: `min_jobs` or `max_age_s` is
@@ -401,7 +443,7 @@ def fork_base_problems(item: Entry, harness: str | None) -> list[Problem]:
                            "headless target takes a fork base",
                            "move the table to such an entry, or remove it",
                            "fork-base-entry"))
-    seen: dict[tuple[str, str], int] = {}
+    seen: dict[tuple[str, str, str | None], int] = {}
     for n, table in enumerate(value):
         def bad(key: str, problem: str, hint: str, code: str = "bad-value",
                 n: int = n, level: str = ERROR) -> None:
@@ -467,13 +509,27 @@ def fork_base_problems(item: Entry, harness: str | None) -> list[Problem]:
             bad("builds_per_day", f"builds_per_day is {table['builds_per_day']!r}, not a "
                 f"whole number from {low} to {high}",
                 f"write builds_per_day = {BUILDS_PER_DAY_DEFAULT}")
+        model = table.get("model")
+        if "model" in table:
+            row = catalog.row(str(harness), "model") if harness is not None else None
+            try:
+                if row is None:
+                    raise BadValue("model", f"model is not a {harness} row",
+                                   "leave model out")
+                row.check(model)
+            except Refused as exc:
+                bad("model", exc.problem, exc.hint, exc.code)
         if repo_ok and isinstance(work, str):
             from . import forkbase
 
-            key = (work, forkbase.common_dir(str(repo)) or os.path.realpath(str(repo)))
+            key = (work, forkbase.common_dir(str(repo)) or os.path.realpath(str(repo)),
+                   model if isinstance(model, str) and model else None)
             if key in seen:
-                bad("repo", f"tables {seen[key]} and {n} both serve work {work!r} in one "
-                    "repository", "keep one table per repository and work",
+                model_words = (f" and model {model!r}" if model is not None
+                               else " with no model")
+                bad("model", f"tables {seen[key]} and {n} both serve work {work!r} in one "
+                    f"repository{model_words}",
+                    "keep one table per repository, work and model",
                     "fork-base-twice")
             seen.setdefault(key, n)
     return out
@@ -601,6 +657,10 @@ def _preset_problems(item: Entry, found: presets.Presets, harness: str | None
     if harness is not None and own != harness:
         return [Problem(where, "preset", f"preset {value} launches {own}, not {harness}",
                         "name a preset of the entry's harness", "preset-harness")]
+    given = preset_settings(held, found.defaults, harness or str(own))
+    if given is not None and given.problem is not None:
+        return [Problem(where, "preset", f"preset {value}: {given.problem}",
+                        catalog.unread_hint(given.value), "settings-unread")]
     off = off_posture_rows(held, found.defaults, harness or str(own))
     if off and not item.off_posture:
         return [Problem(where, "preset", f"preset {value} sets posture row(s) "
@@ -612,19 +672,38 @@ def _preset_problems(item: Entry, found: presets.Presets, harness: str | None
 
 def off_posture_rows(preset: presets.Preset, defaults: Mapping[str, object],
                      harness: str) -> list[str]:
-    """The posture rows `preset` sets to a value other than its effective default (the
-    `[defaults]` value, else the catalog's)."""
+    """The rows of `preset` a launch would need `off_posture` for: each posture row set
+    to a value other than its effective default (the `[defaults]` value, else the
+    catalog's), and the row that gives the launch's settings, the preset's or else
+    `[defaults]`', when they hold a key that is off posture. There is no launch yet, so a
+    settings file the check can't place or find is left to the launch
+    (`catalog.read_settings`), and is not among them."""
     out = []
     for key, value in preset.values.items():
         try:
             row = catalog.row(harness, key)
         except ValueError:
             row = None
-        if row is None or not getattr(row, "posture", False):
-            continue
-        if value != defaults.get(key, row.default):
+        if row is not None and presets.row_off_posture(
+                harness, row, value, defaults.get(key, row.default)):
             out.append(key)
+    given = preset_settings(preset, defaults, harness)
+    if given is not None and given.off_posture:
+        out.append(given.row)
     return out
+
+
+def preset_settings(preset: presets.Preset, defaults: Mapping[str, object],
+                    harness: str) -> catalog.Settings | None:
+    """The settings a launch of `preset` would give, the preset's or else `[defaults]`',
+    judged with no launch yet (`catalog.read_settings`). None when it gives none, gives
+    them twice (which the launch refuses), or its harness's are not judged by key."""
+    if harness not in catalog.POSTURE_SETTINGS:
+        return None
+    try:
+        return catalog.read_settings(harness, {**defaults, **preset.values}, cwd=None)
+    except catalog.Refused:
+        return None
 
 
 # -- writing ----------------------------------------------------------------------------
@@ -653,7 +732,7 @@ def parse_value(key: str, text: str) -> object:
         return [word.strip() for word in text.split(",") if word.strip()]
     if key.startswith("limit."):
         inner = key.split(".", 1)[1]
-        if inner == "when_unknown" and not text.lstrip().startswith('"'):
+        if inner in ("plan", "when_unknown") and not text.lstrip().startswith('"'):
             return text.strip()
         return _toml(key, text)
     if key == "fork_base":
@@ -661,8 +740,8 @@ def parse_value(key: str, text: str) -> object:
                        "write each as [[rotation.NAME.fork_base]] in presets.toml")
     if key == "limit":
         raise BadValue(key, "limit is set one key at a time",
-                       "give limit.marks='[...]', limit.wrap_marks='[...]' or "
-                       "limit.when_unknown=wait|go")
+                       "give limit.plan=HARNESS, limit.marks='[...]', "
+                       "limit.wrap_marks='[...]' or limit.when_unknown=wait|go")
     return text
 
 
@@ -837,6 +916,7 @@ __all__ = [
     "parse_value",
     "preset_run_limit",
     "preset_run_limits",
+    "preset_settings",
     "ref_commit",
     "remove",
     "run_limit_of",
