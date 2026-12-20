@@ -1,7 +1,7 @@
-"""The declare check in the verbs: `run` and `queue add` of an agent job refuse an agent's
-launch with no `--declaration` while `declare_guard.enabled` is on and comms can be asked,
-writing nothing; a command job, a process with no tool mark, the setting off and comms
-absent let it through, and so do the launches the launcher makes itself."""
+"""The declare check in the verbs: `run` refuses an agent's launch with no `--declaration`
+while `declare_guard.enabled` is on and comms can be asked, writing nothing; a process with
+no tool mark, the setting off and comms absent let it through. `queue add` never makes the
+check, nor do the launches the launcher makes itself."""
 
 from __future__ import annotations
 
@@ -325,16 +325,10 @@ def test_the_launcher_s_own_launches_are_not_refused(work, seat, no_exec, check_
 
 # -- queue add -----------------------------------------------------------------------------
 
-def test_queue_add_of_an_agent_job_by_an_agent_is_refused_writing_nothing(
-        brief, check_on, comms, started_with, quiet_queue, capsys):
-    started_with("CLAUDECODE")
-    assert cli.main(["queue", "add", "--brief-file", str(brief)]) == exits.REFUSED
-    assert "[no-declaration]" in capsys.readouterr().err
-    assert jobs() == []
-
-
-def test_queue_add_of_an_agent_job_in_your_own_terminal_is_queued(
-        brief, check_on, comms, quiet_queue):
+@pytest.mark.parametrize("marks", [("CLAUDECODE",), ()], ids=["agent", "own-terminal"])
+def test_queue_add_of_an_agent_job_with_no_declaration_is_queued(
+        brief, check_on, comms, started_with, quiet_queue, marks):
+    started_with(*marks)
     file = presets.path()
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text('[rotation.claude]\nharness = "claude"\n')

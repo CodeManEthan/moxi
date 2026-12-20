@@ -319,49 +319,19 @@ def test_a_declaration_at_add_is_warned_and_not_kept(brief, capsys):
         conn.close()
 
 
-def declaration_for(name: str) -> str:
+def test_again_leaves_behind_the_declaration_an_older_job_kept(brief, capsys):
+    added(capsys, "--brief-file", str(brief), "--id", "one")
     conn = store.connect()
     try:
-        return store.add_declaration(conn, name=name, by="ann", owner="none",
-                                     kind="one-off", seat=False, new=True).declaration_id
+        job = queue_store.find(conn, "one")
+        queue_store.update(conn, job.seq, state="done", settings={
+            **job.settings, "declaration": "0123456789ab", "declared_name": "ops-helper"})
     finally:
         conn.close()
-
-
-def test_a_job_with_no_preset_keeps_the_declared_name_and_show_prints_it(brief, capsys):
-    mark = declaration_for("ops-helper")
-    job = added(capsys, "--brief-file", str(brief), "--id", "j", "--declaration", mark)
-    assert job["settings"]["declared_name"] == "ops-helper"
-    assert run("show", "j") == codes.OK
-    out = capsys.readouterr().out
-    assert f"  declared: ops-helper (declaration {mark})\n" in out
-    assert "settings:" not in out or "declaration" not in out.split("settings:")[1]
-
-
-def test_a_job_with_a_preset_binds_the_declaration_to_its_seat(brief, capsys):
-    write_presets(PRESETS + '\n[seat.ops-helper]\nharness = "claude"\n')
-    other = declaration_for("docs-helper")
-    refused(capsys, "add", "--brief-file", str(brief), "--declaration", other,
-            "--harness", "claude", "--preset", "seat.ops-helper",
-            code="declaration-other-name")
-    mark = declaration_for("ops-helper")
-    job = added(capsys, "--brief-file", str(brief), "--declaration", mark,
-                "--harness", "claude", "--preset", "seat.ops-helper")
-    assert job["settings"]["declared_name"] == "ops-helper"
-
-
-def test_a_declaration_a_job_not_ended_holds_is_refused(brief, capsys):
-    mark = declaration_for("ops-helper")
-    added(capsys, "--brief-file", str(brief), "--id", "one", "--declaration", mark)
-    err = refused(capsys, "add", "--brief-file", str(brief), "--declaration", mark,
-                  code="declaration-queued")
-    assert "job one" in err
-    assert run("remove", "one") == codes.OK
-    capsys.readouterr()
     again = added(capsys, "--again", "one")
+    assert again["settings"]["again_of"] == "one"
     assert "declaration" not in again["settings"]
     assert "declared_name" not in again["settings"]
-    added(capsys, "--brief-file", str(brief), "--declaration", mark)
 
 
 def test_after_binds_to_the_job_holding_the_id_then(brief, capsys):

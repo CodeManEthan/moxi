@@ -15,7 +15,7 @@ from moxi import modules
 
 import launcher_fake_turns as fake_turns
 from launcher_fake_harness import Harness
-from moxi_launcher import api, cli, presets, queue, store, targets
+from moxi_launcher import api, cli, presets, queue, queue_store, store, targets
 from moxi_launcher.api import LaunchRequest, ReplayRequest
 
 SID = "5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f"
@@ -244,18 +244,29 @@ def test_run_uses_a_declaration_once(work, seat, no_exec, capsys, monkeypatch):
     assert len(launch_rows()) == 1
 
 
-def test_run_refuses_a_declaration_a_job_not_ended_holds(work, seat, no_exec, capsys,
-                                                         monkeypatch):
-    monkeypatch.chdir(work)
-    monkeypatch.setattr(queue, "_comms_installed", lambda comms: False)
+def older_job_holding(work, mark: str) -> None:
+    """Queue job `one` and keep `mark` in its settings, as a job queued before the queue
+    declared its own runs does."""
     with presets.path().open("a", encoding="utf-8") as presets_fh:
         presets_fh.write('\n[rotation.claude]\nharness = "claude"\n')
     brief = work / "brief.md"
     brief.write_text("Fix the typo.\n")
-    mark = declare("ops-lead")
     assert cli.main(["queue", "add", "--brief-file", str(brief), "--id", "one",
-                     "--harness", "claude", "--preset", "seat.ops-lead",
-                     "--declaration", mark]) == exits.OK
+                     "--harness", "claude", "--preset", "seat.ops-lead"]) == exits.OK
+    conn = store.connect()
+    try:
+        job = queue_store.find(conn, "one")
+        queue_store.update(conn, job.seq, settings={**job.settings, "declaration": mark})
+    finally:
+        conn.close()
+
+
+def test_run_refuses_a_declaration_a_job_not_ended_holds(work, seat, no_exec, capsys,
+                                                         monkeypatch):
+    monkeypatch.chdir(work)
+    monkeypatch.setattr(queue, "_comms_installed", lambda comms: False)
+    mark = declare("ops-lead")
+    older_job_holding(work, mark)
     capsys.readouterr()
     assert cli.main(["run", "--seat", "ops-lead", "--declaration", mark]) == exits.REFUSED
     err = capsys.readouterr().err
@@ -273,14 +284,8 @@ def test_run_on_another_machine_refuses_a_declaration_a_job_not_ended_holds(
     monkeypatch.setattr(queue, "_comms_installed", lambda comms: False)
     sent: list = []
     monkeypatch.setattr(api, "launch_on", lambda machine, words, **kw: sent.append(words))
-    with presets.path().open("a", encoding="utf-8") as presets_fh:
-        presets_fh.write('\n[rotation.claude]\nharness = "claude"\n')
-    brief = work / "brief.md"
-    brief.write_text("Fix the typo.\n")
     mark = declare("ops-lead")
-    assert cli.main(["queue", "add", "--brief-file", str(brief), "--id", "one",
-                     "--harness", "claude", "--preset", "seat.ops-lead",
-                     "--declaration", mark]) == exits.OK
+    older_job_holding(work, mark)
     capsys.readouterr()
     assert cli.main(["run", "--machine", "box-a", "--seat", "ops-lead",
                      f"--declaration={mark}"]) == exits.REFUSED
