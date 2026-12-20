@@ -13,6 +13,8 @@
   brief, a split fix and a merge are written as before.
 - A render's lock wait no longer gives up a few ms early on Windows under Python 3.13
   and later.
+- A lane that can't be reached is told with ssh's own words again on a loaded machine:
+  rounds reads ssh's stderr to its end before it says why.
 - One unreadable queue file no longer ends the notice timer's pass. The timer skips that
   repo until the next pass, then continues retries for other repos, Landed lines and the
   self-start.
