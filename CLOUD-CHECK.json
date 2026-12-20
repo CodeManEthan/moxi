@@ -1,0 +1,21 @@
+{
+  "tip": "6655d62be61a5fa35b6f43c735adc7c5894a1d41",
+  "base": "22843df4bec8c7838db244de3619c1aa65420e25",
+  "command": "MOXI_TEST_WORKERS=4 timeout -s INT -k 30 3600 runuser -u checker -- env PATH=/usr/local/bin:/usr/bin:/bin:/home/checker/.local/bin SSL_CERT_FILE=/usr/local/share/ca-bundle.crt HOME=/home/checker UV_PYTHON=3.12 MOXI_TEST_WORKERS=4 tini -s -- uv run --locked moxi-dev check --base 22843df4bec8c7838db244de3619c1aa65420e25",
+  "exit": 1,
+  "packages": {
+    "launcher": "failed",
+    "usage": "passed",
+    "moxi-dev": "passed"
+  },
+  "failed_ids": [
+    "lint launcher: another module's internals (import-linter: tests.test_tick -> moxi_usage, l.4471)"
+  ],
+  "flaky": [],
+  "environment_failures": [],
+  "failure_text": {
+    "lint launcher: another module's internals (import-linter: tests.test_tick -> moxi_usage, l.4471)": "an optional module is reached only through moxi.modules.load\n------------------------------------------------------------\n\ntests is not allowed to import moxi_usage:\n\n-   tests.test_tick -> moxi_usage (l.4471)"
+  },
+  "duration_s": 288,
+  "notes": "Static gate failed: packages/launcher/tests/test_tick.py:4471 'from moxi_usage import signin' is new in this build (not in base); failed again on solo rerun. Because the lint gate failed, NO test suites ran (incl. browser) for any package, so usage/moxi-dev 'passed' covers static steps only. git 2.43.0 (PPA blocked); npm ci ok; Chromium symlinked 1243->1248."
+}
