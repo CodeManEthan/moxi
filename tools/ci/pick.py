@@ -69,7 +69,7 @@ GROUP_BOUNDS: dict[tuple[str | None, str], int] = {
 #: The package that runs in its own jobs, one per system, each in the legs named here.
 ROUNDS = "rounds"
 ROUNDS_JOBS = {"windows-latest": "rounds-windows", "macos-latest": "rounds-macos"}
-ROUNDS_LEGS = ("first", "rest")
+ROUNDS_LEGS = ("first", "second", "rest")
 
 #: The packages `every-os` runs alone, with only the package and what it needs
 #: installed, on each of `SYSTEMS`.

@@ -8,6 +8,7 @@ One file, `chat-address.json` in comms' state folder (`paths.state_dir()`), hold
 * `at`, when startup last gave it, and `changed_at`, when the session last changed (UTC,
   `YYYY-MM-DDTHH:MM:SSZ`);
 * `stale`, null, or `{"at": ..., "reason": ...}` once a ring found the session gone;
+* the wake state's fields, `WAKE_FIELDS` (below);
 * the ring's delivery state: `messages`, `floor`, `attempt`, `seq`, `fails`,
   `next_ring_at` and `last_at`.
 
@@ -15,12 +16,45 @@ Every change is one write: the file is read, changed and replaced whole under it
 file, `chat-address.json.lock` (`moxi.files.update`), so two processes never interleave
 one. Nothing holds the lock for longer than that read and write.
 
+**Whether the chat can be woken** is one word, `wake_state`, which the line in comms' own
+tools, the sender's word and the alert all read:
+
+* `works`: the last ring to this id was accepted;
+* `untried`: startup gave an id no ring has settled yet;
+* `failing`: rings end without being accepted, in no way that says the session is gone:
+  the first such end for an id that never worked, the third in a row (`BAD_ENDS`) for
+  one that has;
+* `stale`: the id was refused as archived or not found, and no earlier id was kept;
+* `fell-back`: an id that never worked was refused that way, and the kept one is back;
+* `missing`: no id is recorded;
+* `no-command`: the `claude` command can't be found or started.
+
+`CANT_WAKE` names the four that mean the chat can't be woken. `failing` and `no-command`
+end with an accepted ring, `fell-back` with the first accepted ring to the kept id. The
+fields behind it: `wake`, the word (`stale` and `missing` are read from `stale` and
+`session`; a file without `wake` reads `works`); `worked`, whether a ring to this id was
+ever accepted; `accepted`, whether the last one was, as far as this file saw it; `bad`, its
+ends in a row that weren't; `lost`, the word to return to when a command that couldn't be
+found is found again; `kept`, the id that works, held beside
+one that hasn't yet; `refused`, the last id refused as archived or not found; `alert`,
+the alert still to be posted; and `alerted`, the kinds of trouble told this time. `ended`
+writes how a ring ended, and counts it only when the ring went to the id now recorded or
+to the kept one.
+
 `record_session` is what startup's hand-off calls (`on_chat_session`). It writes only the
 address fields; the ring state stays as it was, an open attempt included. The newest call
 wins: an id for the same session (the text after the first `_` matches, so the `session_`
 and `cse_` forms of one session are the same session) refreshes `at`, keeps the form
-given and clears `stale`; an id for another session also sets `changed_at`. When the file
-holds another identity's address, the call writes this identity's in its place.
+given and clears `stale`; an id for another session also sets `changed_at`, is `untried`,
+and leaves an id that works in `kept`. When the file holds another identity's address, the
+call writes this identity's in its place.
+
+It answers what the file then says of the id, one of four words for startup to show
+(`startup_word`): `works`, its last ring was accepted; `refused-before`, it is the last id
+refused as archived or not found; `no-command`, the `claude` command couldn't be found or
+started when last tried, so nothing can ring it; `not-tested`, anything else, an id from a
+file without `accepted` included until a ring to it is accepted. Nothing is rung to find
+out.
 
 Nothing shows the id: `status_rows` says whether an address is recorded, when, when it
 last changed and whether it is stale, never the id itself. A text that may hold an id, a
@@ -43,8 +77,30 @@ log = logging.getLogger("comms.chat_address")
 
 #: The address file's name in comms' state folder.
 FILE = "chat-address.json"
+#: The wake state's fields, with what a first id starts them at.
+WAKE_DEFAULTS = {"wake": "untried", "worked": False, "accepted": False, "bad": 0,
+                 "lost": None, "kept": None, "refused": None, "alert": None, "alerted": []}
+WAKE_FIELDS = tuple(WAKE_DEFAULTS)
 #: The address fields startup writes; every other field is the ring's.
-ADDRESS_FIELDS = ("identity", "session", "at", "changed_at", "stale")
+ADDRESS_FIELDS = ("identity", "session", "at", "changed_at", "stale", *WAKE_FIELDS)
+#: The wake states.
+WORKS, UNTRIED, FAILING, STALE = "works", "untried", "failing", "stale"
+FELL_BACK, MISSING, NO_COMMAND = "fell-back", "missing", "no-command"
+#: What startup says of an id, with `WORKS` and `NO_COMMAND`.
+REFUSED_BEFORE, NOT_TESTED = "refused-before", "not-tested"
+#: The states in which nothing can wake the chat.
+CANT_WAKE = frozenset({FAILING, MISSING, NO_COMMAND, STALE})
+#: The states that raise an alert when the address comes to one.
+ALERTS = frozenset({FAILING, FELL_BACK, NO_COMMAND, STALE})
+#: What each of them is about. An alert of one kind says nothing of another, but two
+#: states of one kind ask for the same thing.
+ALERT_KINDS = {FAILING: "session", STALE: "session", FELL_BACK: "other chat",
+               NO_COMMAND: "command"}
+#: How a ring may end, for `ended`: accepted; refused as archived or not found; any other
+#: end of a `claude` that ran; and a `claude` that couldn't be started.
+ENDS = (ACCEPTED, GONE, BAD, NO_START) = ("accepted", "gone", "bad", "no-start")
+#: Ends in a row, none accepted, after which an id that has worked is failing.
+BAD_ENDS = 3
 #: The ring state a new file starts with.
 RING_DEFAULTS = {"messages": {}, "floor": 0, "attempt": None, "seq": 0, "fails": 0,
                  "next_ring_at": None, "last_at": None}
@@ -149,31 +205,206 @@ def update(fn: Callable[[dict | None], dict | None], env=None) -> dict | None:
     return written
 
 
+def wake_state(doc: dict | None, identity: str) -> str:
+    """The one word for whether `identity`'s chat can be woken (the module's list)."""
+    if not doc or doc.get("identity") != identity or not doc.get("session"):
+        return MISSING
+    if doc.get("stale"):
+        return STALE
+    word = doc.get("wake")
+    return word if word in (UNTRIED, FAILING, FELL_BACK, NO_COMMAND) else WORKS
+
+
+def _worked(doc: dict) -> bool:
+    """Whether a ring to the recorded id was ever accepted; a file from before this field
+    says so by not being stale."""
+    return bool(doc.get("worked", not doc.get("stale")))
+
+
+def _become(doc: dict, word: str, now: float) -> None:
+    """Put `doc` in state `word`. Each kind of trouble (`ALERT_KINDS`) owes one alert
+    until the address works or startup gives a new id. An alert still to be posted when
+    the trouble changes says the new one."""
+    doc.update(wake=word, lost=None)
+    if word == WORKS:
+        doc["alerted"] = []
+    elif word in ALERTS:
+        told, owed = list(doc.get("alerted") or ()), doc.get("alert")
+        kind = ALERT_KINDS[word]
+        if kind not in told or (owed and owed.get("state") != word):
+            doc.update(alerted=told if kind in told else [*told, kind],
+                       alert={"state": word, "at": stamp(now),
+                              "seq": int(doc.get("seq") or 0)})
+
+
 def with_session(old: dict | None, identity: str, session: str, now: float) -> dict:
     """The fields after startup gives `identity`'s chat the id `session` at `now`: the
-    address fields change, the ring state is kept as it was."""
+    address fields change, the ring state is kept as it was.
+
+    The id of another session is untried, and an id that works is kept beside it. The
+    recorded id given again is untried too when it was failing or stale; one that works
+    still does, and one that came back (`fell-back`) is now the chat's own. Giving an id
+    changes nothing about a `claude` command that can't run."""
     doc = dict(RING_DEFAULTS)
     doc["messages"] = {}
+    doc.update(WAKE_DEFAULTS)
+    at = stamp(now)
     if old is not None:
         doc.update({k: v for k, v in old.items() if k not in ADDRESS_FIELDS})
-    at = stamp(now)
-    same = (old is not None and old.get("identity") == identity
-            and same_session(old.get("session"), session))
+    mine = old is not None and old.get("identity") == identity
+    if mine:
+        doc.update({k: old[k] for k in WAKE_FIELDS if k in old})
+        doc["worked"] = _worked(old)
+        stale = old.get("stale")
+        if stale and not doc["refused"]:            # a file from before `refused`
+            doc["refused"] = {"session": old.get("session"),
+                              "at": stale.get("at") if isinstance(stale, dict) else None}
+    same = mine and same_session(old.get("session"), session)
     doc.update(identity=identity, session=session, at=at, stale=None,
                changed_at=old.get("changed_at", at) if same else at)
+    state = wake_state(old, identity)
+    if same:
+        if state in (WORKS, FELL_BACK):
+            _become(doc, WORKS, now)
+        elif state != NO_COMMAND:
+            _become(doc, UNTRIED, now)
+        return doc
+    kept, refused = doc["kept"], doc["refused"]
+    if kept and same_session(kept.get("session"), session):
+        doc.update(worked=True, accepted=bool(kept.get("accepted")),
+                   bad=int(kept.get("bad") or 0), kept=None)
+        _become(doc, WORKS, now)
+        return doc
+    if doc["worked"] and state in (WORKS, FELL_BACK, NO_COMMAND):
+        doc["kept"] = {"session": old["session"], "at": old.get("at"),
+                       "accepted": bool(doc["accepted"]), "bad": int(doc["bad"] or 0)}
+    doc.update(worked=False, accepted=False, bad=0)
+    _become(doc, UNTRIED, now)
+    if not (refused and same_session(refused.get("session"), session)):
+        doc["alerted"] = []
     return doc
 
 
+def ended(doc: dict, session: str | None, end: str, now: float,
+          reason: str | None = None) -> bool:
+    """Write into `doc` that a ring to `session` ended as `end` (one of `ENDS`) at `now`;
+    `reason` is a refusal's, already without its id. True when the kept id took the place
+    of the refused one. A ring to an id startup has since replaced changes nothing, but
+    for the kept id, whose own count it moves, or which it drops."""
+    gone = {"session": session, "at": stamp(now)}
+    if not same_session(doc.get("session"), session):
+        kept = doc.get("kept")
+        if kept and same_session(kept.get("session"), session):
+            bad = int(kept.get("bad") or 0) + 1
+            if end == GONE:
+                doc.update(kept=None, refused=gone)
+            elif end == ACCEPTED:
+                doc["kept"] = {**kept, "accepted": True, "bad": 0}
+            elif end == BAD:
+                doc["kept"] = ({**kept, "accepted": False, "bad": bad} if bad < BAD_ENDS
+                               else None)
+        return False
+    worked, kept, refused = _worked(doc), doc.get("kept"), doc.get("refused")
+    if end != NO_START:
+        doc["accepted"] = end == ACCEPTED
+    if end == ACCEPTED:
+        doc.update(worked=True, bad=0, kept=None)
+        if refused and same_session(refused.get("session"), session):
+            doc["refused"] = None
+        _become(doc, WORKS, now)
+    elif end == NO_START:
+        doc["worked"] = worked
+        _become(doc, NO_COMMAND, now)
+    elif end == GONE:
+        doc["refused"] = gone
+        if kept:
+            doc.update(session=kept["session"], at=kept.get("at"), changed_at=stamp(now),
+                       worked=True, accepted=bool(kept.get("accepted")),
+                       bad=int(kept.get("bad") or 0), kept=None)
+            _become(doc, FELL_BACK, now)
+            return True
+        doc.update(worked=worked, stale={"at": stamp(now), "reason": reason})
+        _become(doc, STALE, now)
+    else:
+        doc.update(worked=worked, bad=int(doc.get("bad") or 0) + 1)
+        if not worked or doc["bad"] >= BAD_ENDS:
+            _become(doc, FAILING, now)
+        elif doc.get("wake") == NO_COMMAND:
+            _become(doc, WORKS, now)
+    return False
+
+
+def command_seen(doc: dict, identity: str, now: float, *, found: bool) -> bool:
+    """Write into `doc` that a look found the `claude` command, or didn't. True when it
+    changed the state. A stale or missing address stays so: the chat can repair that."""
+    state = wake_state(doc, identity)
+    lost = doc.get("lost")
+    if found and state == NO_COMMAND and lost:
+        _become(doc, lost, now)
+        return True
+    if found or state in (MISSING, STALE) or (state == NO_COMMAND and lost):
+        return False
+    _become(doc, NO_COMMAND, now)
+    doc["lost"] = state
+    return True
+
+
+def wake_line(identity: str, env=None, *, max_chars: int | None = None) -> str | None:
+    """The one line an answer to `identity`'s chat ends with while mail can't wake it, and
+    how to turn that on again, or None. Never the id. Without the `claude` command there is
+    none: the chat can't repair that. A line over `max_chars` shows the start of the
+    identity and `…`, so a long name never costs the words."""
+    said = {
+        FAILING: "Mail can't wake this chat: the last ring to it failed.",
+        FELL_BACK: "Mail may wake another chat, not this one: the session id last given "
+                   "was refused as archived or not found.",
+        MISSING: "Mail can't wake this chat: no session id is recorded for it.",
+        STALE: "Mail can't wake this chat: the session id last given was refused as "
+               "archived or not found.",
+    }.get(wake_state(read(env), identity))
+    if said is None:
+        return None
+    before = f"{said} If your startup identifier is "
+    after = (", call startup with this chat's own current session id to turn it on "
+             "again.")
+    if max_chars is not None and len(before) + len(identity) + len(after) > max_chars:
+        identity = identity[:max(0, max_chars - len(before) - len(after) - 1)] + "…"
+    return before + identity + after
+
+
+def startup_word(doc: dict, before: str | None = None) -> str:
+    """What `doc`, just written with startup's id, says of that id: `WORKS`,
+    `REFUSED_BEFORE`, `NO_COMMAND` or `NOT_TESTED`. `before` is the wake state before
+    that write: a new id starts untried, but a command that can't run still can't."""
+    if same_session((doc.get("refused") or {}).get("session"), doc.get("session")):
+        return REFUSED_BEFORE
+    if NO_COMMAND in (before, doc.get("wake")):
+        return NO_COMMAND
+    if doc.get("wake") == WORKS and doc.get("accepted"):
+        return WORKS
+    return NOT_TESTED
+
+
 def record_session(identity: str, session: str, *, env=None,
-                   clock: Callable[[], float] = time.time) -> None:
-    """Keep `session` as `identity`'s chat address: one write under the file's lock."""
-    update(lambda old: with_session(old, identity, session, clock()), env)
+                   clock: Callable[[], float] = time.time) -> str:
+    """Keep `session` as `identity`'s chat address, in one write under the file's lock.
+    Returns what that write says of the id (`startup_word`)."""
+    before = None
+
+    def given(old: dict | None) -> dict:
+        nonlocal before
+        before = wake_state(old, identity)
+        return with_session(old, identity, session, clock())
+
+    doc = update(given, env)
     log.info("chat address: recorded for %s", identity)
+    return startup_word(doc or {}, before)
 
 
 def status_rows(identity: str, env=None) -> list[tuple[str, str, str]]:
     """The address row, `chat address`: whether one is recorded for `identity`, when,
-    when it last changed, and whether it is stale. Never the id."""
+    when it last changed, whether it is stale, and what else keeps mail from waking the
+    chat. Never the id."""
     doc = read(env)
     if doc is None or doc.get("identity") != identity or not doc.get("session"):
         return [("chat address", "ok",
@@ -188,9 +419,19 @@ def status_rows(identity: str, env=None) -> list[tuple[str, str, str]]:
         return [("chat address", "warn",
                  f"{text}; stale since {since}" + (f": {reason}" if reason else "")
                  + "; the chat's next startup with its session id records it again")]
-    return [("chat address", "ok", text)]
+    why = {FAILING: "the last ring to it failed, so the chat can't be woken",
+           FELL_BACK: "the id last given was refused, so the one before it is back",
+           NO_COMMAND: "the claude command can't be found or started, so the chat can't "
+                       "be woken"}.get(wake_state(doc, identity))
+    return [("chat address", "warn", f"{text}; {why}") if why
+            else ("chat address", "ok", text)]
 
 
-__all__ = ["ADDRESS_FIELDS", "FILE", "RING_DEFAULTS", "SESSION_ID", "TAIL_MIN_CHARS",
-           "address_path", "form", "hide_session", "parse", "read", "record_session",
-           "same_session", "stamp", "status_rows", "update", "with_session"]
+__all__ = ["ACCEPTED", "ADDRESS_FIELDS", "ALERTS", "BAD", "BAD_ENDS", "CANT_WAKE", "ENDS",
+           "FAILING", "FELL_BACK", "FILE", "GONE", "MISSING", "NOT_TESTED", "NO_COMMAND",
+           "NO_START", "REFUSED_BEFORE", "RING_DEFAULTS", "SESSION_ID", "STALE",
+           "TAIL_MIN_CHARS", "UNTRIED",
+           "WAKE_DEFAULTS", "WAKE_FIELDS", "WORKS", "address_path", "command_seen", "ended",
+           "form", "hide_session", "parse", "read", "record_session", "same_session",
+           "stamp", "startup_word", "status_rows", "update", "wake_line", "wake_state",
+           "with_session"]

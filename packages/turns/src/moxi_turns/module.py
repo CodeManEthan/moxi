@@ -10,12 +10,18 @@ read-only.
 #: Interface 3 adds the fork-parent stamp; interface 4 adds the Codex and OpenCode
 #: agent-shell command lookups used by wrappers that must compare a bare command;
 #: interface 5 adds the run limit's hand-off file in its stamp, `run_limit_reached` and
-#: `run_limit_covers`.
+#: `run_limit_covers`; interface 6 adds `adapter_capabilities`; interface 7 adds
+#: `acp_profile` and `acp_command`, the ACP host's profile and command as it reads them;
+#: interface 8 adds `restart_limit` on `Session.steer`, `Delivery.limit_restarted` and
+#: `Session.renew_life`.
 INTERFACES = frozenset({
     2,
     3,
     4,
     5,
+    6,
+    7,
+    8,
 })
 API = "moxi_turns"
 CLI = "moxi_turns.cli:main"
@@ -83,7 +89,8 @@ SETTINGS = "settings.toml"
 #: the installer asks as "turns: <text>? [y/N]", or "[Y/n]" for a key in QUESTIONS_YES.
 QUESTIONS = {
     "guards.removal": "the removal guard (refuse a shell command with a cd, an rm and a "
-                      "*, in Claude Code, Codex and OpenCode sessions alike)",
+                      "*, in Claude Code, Codex and OpenCode sessions alike; while it is "
+                      "on, Codex agents can't answer prompts or use terminal programs)",
     "guards.no_nested_agents": "the no-nested-agents guard (stop subagents from starting "
                                "subagents of their own)",
     "guards.question_mode": "question mode (let agents ask you questions only in a turn "
@@ -144,4 +151,7 @@ STORES = {
                 "retention": "30d", "rebuildable": False, "lazy": True},
     "guards-seen": {"root": "state", "path": "guards-seen.json", "kind": "file",
                     "retention": "keep", "rebuildable": True, "lazy": True},
+    "codex-terminal-shells": {"root": "state", "path": "codex-terminal-shells.json",
+                              "kind": "file", "retention": "keep", "rebuildable": False,
+                              "lazy": True},
 }

@@ -1,19 +1,29 @@
 """turns' page: the routes its page server answers, declared as data.
 
-    GET /api/events     the stream; its one topic, `sessions`, is the same list without
-                        `now`, sent whole at each change
-    GET /api/hooks      kept OpenCode hook results for one session
-    GET /api/sessions   every session turns can reach, now, with the server's `now`
-    GET /api/shells     running Codex shell tails for one live session
+    POST /api/answer        answer one interaction from the desk
+    POST /api/answer-phone  answer one interaction through the phone's confirmed act
+    GET  /api/answer-status the result of a confirmed phone answer
+    POST /api/cancel        cancel one running ACP turn
+    GET  /api/chat          one live ACP session's in-memory chat changes
+    GET  /api/events        the sessions, interactions and open-chat stream
+    GET  /api/hooks         kept OpenCode hook results for one session
+    GET  /api/interactions  open interactions across live sessions
+    POST /api/interrupt     cancel, then deliver a message for the next turn
+    POST /api/next          deliver a message for the next turn
+    GET  /api/options       one ACP agent's picker definitions
+    POST /api/options/set   set one picker through the ACP agent
+    POST /api/release       release a self-started turn with no known idle signal
+    POST /api/send          steer where offered, otherwise deliver
+    GET  /api/sessions      every session turns can reach, with the server's `now`
+    GET  /api/shells        running Codex shell tails for one live session
 
-The page is read-only: it has no act. Putting input into a session from the page would be
-a new way in, and turns offers none.
+Every act goes through turns' endpoint, so turns remains the one way into a session.
 
-Both routes answer from the live list `moxi_turns.pagereader` keeps in the page server's
-process; `pagehandlers` starts it on the page's first read or subscribe. Every route is a
-read, and none is the gateway's. `cwd` and `home` are marked `path`; `trouble`, an
-agent's `description` and the `typed_name`, which the harness or the person writes and
-which can name a path, are marked `redact`.
+The state routes answer from the live list `moxi_turns.pagereader` keeps in the page
+server's process; `pagehandlers` starts it on the page's first read or subscribe. The
+phone reaches the stream, chat and interactions reads and only the confirmed answer act.
+`cwd` and `home` are marked `path`; tool input is marked `redact`; text the agent or the
+person writes is marked `scrub` or `redact` according to its shape.
 
 The page's assets are what the repository's web build writes from `packages/turns/web/`
 into this package's `web/`: `page.js`, the panel, and its build stamp.
@@ -82,6 +92,7 @@ FACTS = lb.Out("table", nullable=True, items={
     "at": _WHEN,
     "ended_at": _MAYBE_WHEN,
     "live_error": _MAYBE,
+    "interactions": lb.Out("int", nullable=True),
 })
 
 #: One subagent, teammate or background shell, as `agents()` gives it.
@@ -117,7 +128,7 @@ SHELLS = {
 }
 
 SHELLS_QUERY = {
-    "harness": lb.Field("enum", values=("claude", "codex", "opencode", "pi")),
+    "harness": lb.Field("string"),
     "session": lb.Field("string"),
 }
 
@@ -132,7 +143,8 @@ SHELLS_QUERY = {
 #: turn number, else null. `typed_name` is the name the person typed for the session in
 #: the harness (Claude Code's `--name` or `/rename`), null when there is none or it can't
 #: be read. `has_box` is true when turns reads the harness's prompt box, so `facts.draft` can
-#: be true for a draft; on the other harnesses `draft` is always false. `unread_since` is
+#: be true for a draft; on the other harnesses `draft` is false, or true for a box turns
+#: can't read (an OpenCode window's). `unread_since` is
 #: the page server's wall-clock time when a run of unread readings began (a facts or
 #: agents read failed, or the facts reading has `agents` null), null when none runs.
 SESSION = lb.Out("table", items={
@@ -145,6 +157,7 @@ SESSION = lb.Out("table", items={
     "capabilities": lb.Out("list", items=_TEXT),
     "endpoint_version": _MAYBE,
     "mod_version": _MAYBE,
+    "transport": _MAYBE,
     "trouble": lb.Out("string", mark="redact", nullable=True),
     "facts": FACTS,
     "agents": AGENTS,
@@ -175,6 +188,81 @@ LIST = {
 }
 
 TOPIC = "sessions"
+CHAT_TOPIC = "chat"
+INTERACTIONS_TOPIC = "interactions"
+
+LOCATION = lb.Out("table", items={"path": lb.Out("string", mark="path")})
+#: One interaction's fields, shared by its own rows and the chat item that holds it.
+_INTERACTION_FIELDS = {
+    "interaction": _TEXT,
+    "session_id": _MAYBE,
+    "agent_id": _MAYBE,
+    "kind": _TEXT,
+    "title": lb.Out("string", mark="scrub"),
+    "detail": lb.Out("table", items={
+        "title": lb.Out("string", mark="scrub", nullable=True),
+        "kind": _MAYBE,
+        "locations": lb.Out("list", items=LOCATION),
+        "rawInput": lb.Out("string", mark="redact", nullable=True),
+    }),
+    "options": lb.Out("list", items=lb.Out("table", items={
+        "option": _TEXT, "name": lb.Out("string", mark="scrub"), "kind": _TEXT,
+    })),
+    "schema": lb.Out("string", mark="scrub", nullable=True),
+    "turn_id": _MAYBE,
+    "opened_at": _WHEN,
+    "closed_at": _MAYBE_WHEN,
+    "how": _MAYBE,
+    "by": _MAYBE,
+}
+INTERACTION = lb.Out("table", items=_INTERACTION_FIELDS)
+
+CHAT_ITEM = lb.Out("table", items={
+    "id": _TEXT,
+    "cursor": lb.Out("int"),
+    "kind": _TEXT,
+    "at": _WHEN,
+    "role": _MAYBE,
+    "text": lb.Out("string", mark="scrub", nullable=True),
+    "state": _MAYBE,
+    "reason": lb.Out("string", mark="scrub", nullable=True),
+    "by": _MAYBE,
+    "session_id": _MAYBE,
+    "agent_id": _MAYBE,
+    "turn_id": _MAYBE,
+    "delivery": _MAYBE,
+    "event": _MAYBE,
+    "title": lb.Out("string", mark="scrub", nullable=True),
+    "tool_kind": _MAYBE,
+    "status": _MAYBE,
+    "input": lb.Out("string", mark="redact", nullable=True),
+    "content": lb.Out("string", mark="scrub", nullable=True),
+    "locations": lb.Out("list", items=LOCATION),
+    "plan": lb.Out("string", mark="scrub", nullable=True),
+    "interaction": lb.Out("table", nullable=True, items=_INTERACTION_FIELDS),
+    "collapsed": lb.Out("bool", nullable=True),
+})
+
+CHAT = {
+    "session": _MAYBE,
+    "items": lb.Out("list", items=CHAT_ITEM),
+    "cursor": lb.Out("int"),
+    "turn_self_started": _FLAG,
+}
+
+ANSWER_BODY = {
+    "session": lb.Field("string", max=256),
+    "interaction": lb.Field("string", max=256),
+    "option": lb.Field("string", required=False, max=256),
+    "action": lb.Field("string", required=False, max=32),
+    "content": lb.Field("string", required=False, max=65536),
+}
+MESSAGE_BODY = {
+    "session": lb.Field("string", max=256),
+    "text": lb.Field("string", max=262144),
+}
+SESSION_BODY = {"session": lb.Field("string", max=256)}
+OPTIONS = {"options": lb.Out("list", items=lb.Out("string", mark="scrub"))}
 
 #: The hook-results read accepts absent and unknown words so it can answer an empty list.
 HOOKS_QUERY = {key: lb.Field("string", required=False)
@@ -198,10 +286,45 @@ PAGE = lb.Page(
     budget=BUDGET,
     routes=(
         # keep-sorted start
+        lb.Route("/api/answer", "act", _target("answer"), body=ANSWER_BODY,
+                 returns={"taken": _FLAG}),
+        lb.Route("/api/answer-phone", "act", _target("answer_phone"), body=ANSWER_BODY,
+                 returns={}, confirmed=True, status="/api/answer-status", gateway=True),
+        lb.Route("/api/answer-status", "read", _target("answer_status"),
+                 query={"job": lb.Field("string", max=64)},
+                 returns={"taken": lb.Out("bool", nullable=True)}, gateway=True),
+        lb.Route("/api/cancel", "act", _target("cancel"), body=SESSION_BODY,
+                 returns={"result": _TEXT}),
+        lb.Route("/api/chat", "read", _target("chat"),
+                 query={"session": lb.Field("string", max=256),
+                        "since": lb.Field("int", required=False)},
+                 returns=CHAT, gateway=True),
         lb.Route("/api/events", "read", _target("events"), stream=True,
-                 topics={TOPIC: lb.Out("table", items=LIST)}),
+                 topics={CHAT_TOPIC: lb.Out("list", items=lb.Out("table", items=CHAT)),
+                         INTERACTIONS_TOPIC: lb.Out("list", items=INTERACTION),
+                         TOPIC: lb.Out("table", items=LIST)}, gateway=True),
         lb.Route("/api/hooks", "read", _target("hooks"), query=HOOKS_QUERY,
                  returns={"records": lb.Out("list", items=HOOK_RESULT)}),
+        lb.Route("/api/interactions", "read", _target("interactions"),
+                 returns={"interactions": lb.Out("list", items=INTERACTION)}, gateway=True),
+        lb.Route("/api/interrupt", "act", _target("interrupt"), body=MESSAGE_BODY,
+                 returns={"delivery": _MAYBE, "state": _TEXT}),
+        lb.Route("/api/next", "act", _target("next_turn"), body=MESSAGE_BODY,
+                 returns={"delivery": _MAYBE, "state": _TEXT}),
+        lb.Route("/api/options", "read", _target("options"),
+                 query={"session": lb.Field("string", max=256)},
+                 returns=OPTIONS),
+        lb.Route("/api/options/set", "act", _target("option_set"), body={
+            "session": lb.Field("string", max=256),
+            "config_id": lb.Field("string", max=256),
+            "value": lb.Field("string", max=65536),
+        }, returns={"taken": _FLAG}),
+        lb.Route("/api/release", "act", _target("release"), body={
+            "session": lb.Field("string", max=256),
+            "turn_id": lb.Field("string", max=256),
+        }, returns={"taken": _FLAG}),
+        lb.Route("/api/send", "act", _target("send"), body=MESSAGE_BODY,
+                 returns={"delivery": _MAYBE, "state": _TEXT}),
         lb.Route("/api/sessions", "read", _target("sessions"),
                  returns={"now": _WHEN, **LIST}),
         lb.Route("/api/shells", "read", _target("shells"), query=SHELLS_QUERY,
@@ -214,11 +337,18 @@ __all__ = [
     # keep-sorted start
     "AGENT",
     "AGENTS",
+    "ANSWER_BODY",
     "BUDGET",
+    "CHAT",
+    "CHAT_ITEM",
+    "CHAT_TOPIC",
     "FACTS",
     "HOOKS_QUERY",
     "HOOK_RESULT",
+    "INTERACTION",
+    "INTERACTIONS_TOPIC",
     "LIST",
+    "OPTIONS",
     "PAGE",
     "REACH",
     "READY",

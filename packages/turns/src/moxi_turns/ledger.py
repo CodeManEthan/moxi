@@ -50,7 +50,8 @@ class Turn:
     #: The session's turn number this turn took when it opened.
     turn_number: int = 0
     #: The wall-clock time (Unix seconds) the ledger opened the turn. A turn held for its
-    #: tie keeps it once tied.
+    #: tie keeps it once tied. For a carried turn it is the time of the carry, not of the
+    #: turn's start.
     started_at: float = 0.0
     #: The turns command the harness ran this turn for (`compact`), or None.
     command: str | None = None
@@ -59,6 +60,14 @@ class Turn:
     answer: str | None = None
     #: The harness's error for this turn, or None where it gave none.
     error: str | None = None
+    #: Whether the turn ended on a synthetic reply with no real model request.
+    synthetic: bool = False
+    #: The API error's kind for a synthetic turn, or None.
+    error_kind: str | None = None
+    #: The limit's stated reset for a synthetic turn (Unix seconds), or None.
+    resets_at: float | None = None
+    #: The ACP stop reason for this turn, or None on another transport.
+    stop_reason: str | None = None
     #: The turn's events wait for a decision about which delivery, if any, it took:
     #: the ledger has it open or ended, `watch()` has not seen it yet.
     held: bool = False
@@ -67,6 +76,9 @@ class Turn:
     #: The harness was told the turn may end (a Codex Stop answered unblocked). The turn
     #: stays open until the harness says it ended, but takes no more steers.
     ending: bool = False
+    #: The turn was opened at a carry (`Endpoint.turn_carried`): a load of the harness's
+    #: plugin took it over from an earlier load, and its start was never seen here.
+    carried: bool = False
     #: True when the person's own prompt opened or joined this turn.
     own: bool = False
     #: The turn's visible assistant text captured at its end for asking `turn` rows, or
@@ -74,6 +86,15 @@ class Turn:
     reply_text: str | None = None
     #: The `id()`s of `turn` rows that asked for `reply_text` at this turn's end.
     reply_text_askers: frozenset[int] = field(default_factory=frozenset, repr=False)
+    #: When each steer that started the run limit's seconds again did so (wall clock), by
+    #: delivery id. A steer the harness does not take is removed from it.
+    limit_restarts: dict[str, float] = field(default_factory=dict, repr=False)
+
+    @property
+    def limit_started_at(self) -> float | None:
+        """The latest time the run limit's seconds started again in this turn, or None
+        when they count from `started_at`."""
+        return max(self.limit_restarts.values(), default=None)
 
 
 class TurnLedger:

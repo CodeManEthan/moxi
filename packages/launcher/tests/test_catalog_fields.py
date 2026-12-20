@@ -41,8 +41,8 @@ def test_every_shipped_catalog_loads_with_a_words_line_per_mode(harness):
 def test_claude_and_codex_keep_their_own_composer_and_every_default(harness):
     cat = catalog.load(harness)
     assert not catalog.plain(harness)
-    assert (cat.composer, cat.command, cat.links, cat.passthrough,
-            cat.env_remove) == (None, None, None, True, ())
+    assert (cat.composer, cat.command, cat.links, cat.passthrough, cat.reach,
+            cat.env_remove) == (None, None, None, True, None, ())
     assert catalog.linked(harness) is None and catalog.passes_on(harness)
 
 
@@ -75,6 +75,49 @@ def test_a_plain_catalog_parses_with_its_fields():
             single.prompt_flag) == ("toy --prompt-file", ("--quiet",), ("headless",),
                                     "file", "--prompt-file")
     assert cat.modes["interactive"].prompt == "argv"
+
+
+REACH_ROW = """
+[add_dir]
+type = "list"
+default = []
+items = "path"
+repeatable = true
+doc = "Another workspace folder."
+fork = "copy"
+flag = "--add-dir"
+modes = ["interactive"]
+"""
+
+
+def test_a_plain_catalog_takes_a_path_list_row_as_reach():
+    cat = kit.parse(meta='reach = "add_dir"', rows=REACH_ROW)
+    assert cat.reach == "add_dir"
+
+
+@pytest.mark.parametrize(("reach", "rows", "said"), [
+    ("missing", REACH_ROW, "names no harness row"),
+    ("model", REACH_ROW, "is not a list of paths"),
+    ("names", """
+[names]
+type = "list"
+default = []
+doc = "Some names."
+fork = "copy"
+flag = "--name"
+modes = ["interactive"]
+""", "is not a list of paths"),
+])
+def test_reach_must_name_a_path_list_row(reach, rows, said):
+    with pytest.raises(CatalogError, match=said):
+        kit.parse(meta=f'reach = "{reach}"', rows=rows)
+
+
+def test_reach_is_only_for_a_plain_harness():
+    rows = kit.parse().rows
+    with pytest.raises(CatalogError, match="reach is only for a plain harness"):
+        catalog._meta({"harness": "toy", "reach": "model"}, "toy", "toy.toml",
+                      ("interactive",), rows)
 
 
 TRUST_ROW = """
@@ -285,11 +328,22 @@ def test_a_plain_modes_compaction_control_is_read_from_its_table():
     assert cat.modes["two"].compaction_off is None
 
 
-def test_a_harness_with_its_own_composer_takes_no_compaction_control():
-    with pytest.raises(CatalogError, match="takes only words"):
+def test_a_harness_with_its_own_composer_reads_its_modes_compaction_control():
+    cat = catalog.parse_text(codex_text('[catalog.modes.interactive]\nwords = "codex"\n'
+                                        'compaction_off = { env = { TOY_COMPACT = "off" } }\n'),
+                             harness="codex")
+    assert cat.modes["interactive"].compaction_off == catalog.CompactionControl(
+        env={"TOY_COMPACT": "off"})
+    assert cat.modes["exec"].compaction_off is None
+    with pytest.raises(CatalogError, match="sets neither args nor env"):
         catalog.parse_text(codex_text('[catalog.modes.interactive]\nwords = "codex"\n'
-                                      'compaction_off = { args = ["-x"] }\n'),
-                           harness="codex")
+                                      'compaction_off = { args = [] }\n'), harness="codex")
+
+
+def test_pis_modes_stamp_turns_compaction_variable():
+    control = catalog.CompactionControl(env={"MOXI_TURNS_PI_COMPACTION": "off"})
+    assert {name: mode.compaction_off for name, mode in catalog.load("pi").modes.items()} == {
+        "interactive": control, "print": control}
 
 
 def test_a_plain_harness_needs_its_command_and_its_modes():
@@ -311,11 +365,11 @@ def codex_text(extra_meta: str) -> str:
               '[catalog.help.exec]\ncommand = ["codex", "exec", "--help"]\nmodes = ["exec"]\n')
 
 
-def test_a_harness_with_its_own_composer_takes_no_command_and_only_words():
+def test_a_harness_with_its_own_composer_takes_no_command_and_no_plain_mode_field():
     with pytest.raises(CatalogError, match="only a plain harness takes"):
         catalog.parse_text(codex_text('command = "codex"\n[catalog.modes.interactive]\n'
                                       'words = "codex"\n'), harness="codex")
-    with pytest.raises(CatalogError, match="takes only words"):
+    with pytest.raises(CatalogError, match="takes only compaction_off, words"):
         catalog.parse_text(codex_text('[catalog.modes.interactive]\nwords = "codex"\n'
                                       'targets = ["terminal"]\n'), harness="codex")
 

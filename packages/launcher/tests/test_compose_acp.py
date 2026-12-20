@@ -1,0 +1,135 @@
+"""The ACP composer: a launch on the `acp` target runs turns' shared ACP host with only
+the host's own flags, its first turn owed once the session is ready."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from moxi_launcher import api, catalog, compose, presets
+from moxi_launcher.compose import Context, NotYet, acp
+
+HOST = "/env/bin/moxi-turns-acp-host"
+SID = "5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f"
+IF = str(Path("/state/runs") / "r1.instructions.md")
+
+
+def ctx(**fields) -> Context:
+    base = {"request_id": "r1", "actor": "ann", "runs_dir": "/state/runs", "moxi": "moxi",
+            "acp_host": HOST}
+    base.update(fields)
+    return Context(**base)
+
+
+def values(**more):
+    return {"harness": "claude", "cwd": "/work", "target": "acp", **more}
+
+
+def test_an_acp_launch_runs_the_host_with_no_session_id_and_its_brief_owed_first():
+    got = compose.compose(values(posture="go"), ctx(brief="fix the build"))
+    assert (got.harness, got.mode, got.target) == ("claude", "acp", "acp")
+    assert list(got.argv) == [HOST, "--harness", "claude", "--cwd", "/work",
+                              "--instructions-file", got.instructions_file.path]
+    assert got.prompt is None and "fix the build" in got.first
+    assert got.instructions_file.text.endswith("start posture: go")
+    assert got.values["mode"] == "acp"
+
+
+def test_a_resume_passes_the_stored_session_id():
+    got = compose.compose(values(), ctx(session_id=SID, resume=True))
+    assert list(got.argv[-2:]) == ["--resume", SID]
+
+
+def test_the_acp_target_wins_over_a_plain_harness_composer(monkeypatch):
+    monkeypatch.setattr(catalog, "plain", lambda _harness: True)
+    got = compose.compose(values(harness="grok"), ctx())
+    assert got.argv[:3] == (HOST, "--harness", "grok")
+
+
+@pytest.mark.parametrize("given, row", [({"model": "opus"}, "model"),
+                                        ({catalog.EXTRA: ["--x"]}, catalog.EXTRA)])
+def test_a_row_the_host_takes_no_flag_for_is_refused(given, row):
+    with pytest.raises(acp.NotCarried) as caught:
+        compose.compose(values(**given), ctx())
+    assert caught.value.row == row
+
+
+def test_a_fork_is_not_composed_yet():
+    with pytest.raises(NotYet):
+        compose.compose(values(), ctx(fork_of=SID))
+
+
+def test_a_fresh_acp_launch_is_minted_no_session_id():
+    resolved = SimpleNamespace(values={"harness": "claude", "target": "acp"})
+    request = SimpleNamespace(replay=False)
+    assert api._with_ids(request, "claude", api._target_of(resolved)).session_id is None
+    assert api._with_ids(request, "claude", "slot").session_id
+
+
+class _Profile:
+    def __init__(self, reason):
+        self.reason, self.seen = reason, None
+
+    def launch_rule(self, launch, sign_in):
+        self.seen = (dict(launch), sign_in)
+        return self.reason
+
+
+def test_the_posture_check_refuses_with_the_profiles_launch_rule(monkeypatch):
+    profile = _Profile("bypass as root needs IS_SANDBOX")
+    monkeypatch.setattr(presets, "acp_profile", lambda _harness: profile)
+    with pytest.raises(presets.LaunchRule) as caught:
+        presets._check_posture_rows("claude", {"target": "acp"}, {}, {}, off_posture=True)
+    assert "IS_SANDBOX" in caught.value.problem and caught.value.code == "launch-rule"
+    assert profile.seen == ({"target": "acp"}, None)
+
+
+def test_a_profile_with_no_rule_or_no_reason_lets_the_launch_on(monkeypatch):
+    monkeypatch.setattr(presets, "acp_profile", lambda _harness: _Profile(None))
+    presets._check_posture_rows("claude", {"target": "acp"}, {}, {}, off_posture=True)
+    monkeypatch.setattr(presets, "acp_profile", lambda _harness: object())
+    presets._check_posture_rows("claude", {"target": "acp"}, {}, {}, off_posture=True)
+
+
+def test_another_target_never_asks_a_profile(monkeypatch):
+    monkeypatch.setattr(presets, "acp_profile", lambda _harness: pytest.fail("asked"))
+    presets._check_posture_rows("claude", {"target": "slot"}, {}, {}, off_posture=True)
+
+
+def test_the_acp_target_needs_turns_a_profile_and_the_host(monkeypatch):
+    with pytest.raises(presets.NotYet, match="needs turns"):
+        presets.mode_of("claude", "acp", available=lambda _name: False)
+    monkeypatch.setattr(presets, "acp_profile", lambda _harness: None)
+    with pytest.raises(presets.NotYet, match="no ACP profile"):
+        presets.mode_of("claude", "acp", available=lambda _name: True)
+    monkeypatch.setattr(presets, "acp_profile", lambda _harness: object())
+    monkeypatch.setattr(presets, "acp_host", lambda: None)
+    with pytest.raises(presets.NotYet, match="ACP host"):
+        presets.mode_of("claude", "acp", available=lambda _name: True)
+    monkeypatch.setattr(presets, "acp_host", lambda: HOST)
+    assert presets.mode_of("claude", "acp", available=lambda _name: True) == (
+        "acp", True, [])
+
+
+@pytest.mark.parametrize("kind", ["resume_of", "relaunch_of"])
+def test_a_replay_keeps_the_rows_values_target_and_off_posture(monkeypatch, kind):
+    from moxi_launcher import store
+
+    monkeypatch.setattr(presets, "acp_profile", lambda _harness: object())
+    monkeypatch.setattr(presets, "acp_host", lambda: HOST)
+    conn = store.connect()
+    try:
+        row = store.insert(conn, request_id="r1", by="ann", harness="claude", target="acp",
+                           cwd="/work", values={"mode": "acp", "posture": "go",
+                                                "off_posture": True, "keep_warm": "on"},
+                           argv=[HOST, "--harness", "claude"], env={}, posture="go",
+                           session_id=SID).row
+    finally:
+        conn.close()
+    replayed = api._replayed(api.ReplayRequest(row, request_id="r2", session_id=SID,
+                                               actor="ann", **{kind: "r1"}))
+    assert (replayed.target, replayed.mode, replayed.off_posture) == ("acp", "acp", True)
+    assert replayed.values["keep_warm"] == "on"
+    assert replayed.posture == "go"

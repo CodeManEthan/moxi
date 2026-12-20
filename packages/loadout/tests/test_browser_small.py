@@ -54,7 +54,7 @@ def test_small_install_reads_an_item_and_its_harness_lanes(world):
     shelf_row(panel, "tidy-notes").click()
     pane = panel.locator('[slot="pane"]')
     expect(pane.get_by_role("heading", name="tidy-notes")).to_be_visible()
-    expect(pane.locator(".lane")).to_have_count(3)
+    expect(pane.locator(".lane")).to_have_count(4)
     expect(pane.get_by_role("tab", name="Codex")).to_be_visible()
     expect(pane.locator("moxi-ui-markdown")).to_be_visible()
 

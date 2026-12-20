@@ -395,13 +395,13 @@ def test_the_words_for_a_row_of_yours_and_its_mark():
     from moxi.terminal import _lines
 
     moxi.config.add_item("moxi", "harnesses", {
-        "name": "copilot", "display_name": "Copilot CLI", "programs": ["copilot"],
-        "tool_marks": ["COPILOT_RUN"]}, by="test")
-    what, _ = _lines.found_words(found(ME, SHELL, p(["copilot"]), *PERSON[1:]))
-    assert what.startswith("this command runs under Copilot CLI (pid 102), an agent")
-    what, _ = _lines.found_words(Evidence("E2", RUN, "moxi", "COPILOT_RUN"))
-    assert what.startswith("this command runs in a Copilot CLI tool command (its "
-                           "environment carries COPILOT_RUN)")
+        "name": "kilo", "display_name": "Kilo CLI", "programs": ["kilo"],
+        "tool_marks": ["KILO_RUN"]}, by="test")
+    what, _ = _lines.found_words(found(ME, SHELL, p(["kilo"]), *PERSON[1:]))
+    assert what.startswith("this command runs under Kilo CLI (pid 102), an agent")
+    what, _ = _lines.found_words(Evidence("E2", RUN, "moxi", "KILO_RUN"))
+    assert what.startswith("this command runs in a Kilo CLI tool command (its "
+                           "environment carries KILO_RUN)")
     what, _ = _lines.found_words(Evidence("E2", RUN, "moxi", "nobody"))
     assert what.startswith("this command runs under nobody (pid 100)")
 
@@ -1099,19 +1099,19 @@ def test_on_windows_pi_under_node_is_named_by_its_mark():
 
 def test_a_row_of_yours_names_its_program_and_its_mark(monkeypatch):
     moxi.config.add_item("moxi", "harnesses", {
-        "name": "copilot", "programs": ["copilot"], "tool_marks": ["COPILOT_RUN"]}, by="test")
-    assert agent_found(ME, SHELL, p(["copilot", "x"]), *PERSON[1:]) == "copilot"
-    assert found(ME, SHELL, p(["copilot"]), *PERSON[1:]) == Evidence(
-        "E2", RUN + 2, "copilot", "copilot")
-    monkeypatch.setattr(_mark, "start_names", frozenset({"COPILOT_RUN"}))
+        "name": "kilo", "programs": ["kilo"], "tool_marks": ["KILO_RUN"]}, by="test")
+    assert agent_found(ME, SHELL, p(["kilo", "x"]), *PERSON[1:]) == "kilo"
+    assert found(ME, SHELL, p(["kilo"]), *PERSON[1:]) == Evidence(
+        "E2", RUN + 2, "kilo", "kilo")
+    monkeypatch.setattr(_mark, "start_names", frozenset({"KILO_RUN"}))
     monkeypatch.delenv(_mark.TEST_RUN_PID_ENV, raising=False)
     view = Table(chain(ME, *PERSON))
     here = Run.here()
-    assert _walk.agent(view, here) == "copilot" and view.reads == [here.pid]
+    assert _walk.agent(view, here) == "kilo" and view.reads == [here.pid]
     import dataclasses
 
     assert walk(view, dataclasses.replace(here, started_by=None)).detail == (
-        "COPILOT_RUN")
+        "KILO_RUN")
 
 
 def test_a_program_and_mark_a_row_adds_to_a_shipped_harness_name_it(monkeypatch):
@@ -1126,12 +1126,12 @@ def test_a_program_and_mark_a_row_adds_to_a_shipped_harness_name_it(monkeypatch)
 
 def test_a_persons_tool_mark_does_not_relabel_a_shipped_harness():
     moxi.config.add_item("moxi", "harnesses", {
-        "name": "copilot", "programs": ["copilot"], "tool_marks": ["CODEX_RUN"]},
+        "name": "kilo", "programs": ["kilo"], "tool_marks": ["CODEX_RUN"]},
         by="test")
     marked = run(tool_marks=("CODEX_RUN",))
     assert _walk.agent(Table(chain(ME, SHELL, p(["codex"]), *PERSON[1:])), marked) == (
         "codex")
-    assert _walk.agent(Table(chain(ME, *PERSON)), marked) == "copilot"
+    assert _walk.agent(Table(chain(ME, *PERSON)), marked) == "kilo"
 
 
 def test_a_row_can_t_take_another_harness_s_program():
@@ -1141,11 +1141,11 @@ def test_a_row_can_t_take_another_harness_s_program():
 
 
 def test_an_unreadable_config_leaves_the_shipped_rows():
-    moxi.config.add_item("moxi", "harnesses", {"name": "copilot", "programs": ["copilot"]},
+    moxi.config.add_item("moxi", "harnesses", {"name": "kilo", "programs": ["kilo"]},
                          by="test")
-    assert agent_found(ME, SHELL, p(["copilot"]), *PERSON[1:]) == "copilot"
+    assert agent_found(ME, SHELL, p(["kilo"]), *PERSON[1:]) == "kilo"
     paths.core().config_file().write_text("harnesses = [\n", encoding="utf-8")
-    assert agent_found(ME, SHELL, p(["copilot"]), *PERSON[1:]) is None
+    assert agent_found(ME, SHELL, p(["kilo"]), *PERSON[1:]) is None
     assert agent_found(ME, SHELL, p(["grok"]), *PERSON[1:]) == "grok"
     assert found(ME, SHELL, p(["muse"]), *PERSON[1:]).kind == "E2"
 

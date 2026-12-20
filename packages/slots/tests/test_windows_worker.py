@@ -790,6 +790,9 @@ def _one_slot_world(monkeypatch, sid: str, *, worker_proc: ProcRef | None,
     """Slot 1 with a home tab (pane 10) and a run tab (pane 20) on server `sid`."""
     monkeypatch.setattr(support, "system", lambda *a: support.WINDOWS)
     monkeypatch.setattr(wezterm, "live_server", lambda timeout_s=2.0: ServerNow(1, 100.0, sid))
+    monkeypatch.setattr(wezterm, "read_homes", lambda server_now, pane_ids, shell: {
+        pane_id: wezterm.HomeRead(idle=True) for pane_id in pane_ids
+    })
     monkeypatch.setattr(watcher, "ensure", lambda wait_s=5.0: 1)
     panes_json = json.dumps([
         {"window_id": 1, "tab_id": 1, "pane_id": 10, "workspace": "moxi-slot-1",
@@ -930,8 +933,13 @@ def test_reconcile_reads_a_launch_being_placed_as_occupied_until_its_bound():
             backend=BackendRow(kind="wezterm", server=sid, home_pane_id="10",
                                run_pane_id="20", worker_proc=ProcRef(5, 1.0), **be_fields),
         )})
-        return wezterm.reconcile(reg, panes, [], ServerNow(1, 1.0, sid), now=1000.0,
-                                 shell="cmd.exe", alive_fn=lambda ref: ref is not None).find(1).state
+        return wezterm.reconcile(
+            reg, panes, [], ServerNow(1, 1.0, sid), now=1000.0, shell="cmd.exe",
+            alive_fn=lambda ref: ref is not None,
+            home_fn=lambda server_now, pane_ids, shell: {
+                pane_id: wezterm.HomeRead(idle=True) for pane_id in pane_ids
+            },
+        ).find(1).state
 
     assert listing(990.0) == "occupied"
     assert listing(1000.0 - wezterm.LAUNCH_IN_FLIGHT_S - 1) == "ended"

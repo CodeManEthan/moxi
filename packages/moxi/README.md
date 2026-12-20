@@ -177,13 +177,17 @@ commit)` answers whether the install holds a commit, and `moxi.source.behind()` 
 commits on each source's branch since its commit change its paths, each by asking git in
 the source repo.
 
-A module that keeps an act for the person at the keyboard asks `moxi.terminal.agent()`,
-which names the harness whose session started the run (a row's name in the harness table
-below), or None. It reads the process tree and the tool marks a harness sets, on Windows,
-macOS and Linux. It is a fence, not a lock: a process that clears its environment and
-runs outside the agent's process tree is not caught. Inside a pytest run that a test kit
-names, by its pid, in `MOXI_TEST_RUN_PID`, it names no harness, so a test run started in
-an agent's session answers as one in CI; a process merely called `pytest` passes nothing.
+A module asks `moxi.terminal.person()` whether a run is at a person's own terminal. It
+is true only with terminals on both standard input and output, no agent harness above
+the run, and a process walk that can place the run and finds nothing Moxi or an agent
+started above it. A module that only needs the harness asks
+`moxi.terminal.agent()`, which names the harness whose session started the run (a row's
+name in the harness table below), or None. The tests read the process tree and the tool
+marks a harness sets, on Windows, macOS and Linux. They are fences, not locks: a process
+that clears its environment and runs outside the agent's process tree is not caught.
+Inside a pytest run that a test kit names, by its pid, in `MOXI_TEST_RUN_PID`, `agent()`
+names no harness, so a test run started in an agent's session answers as one in CI; a
+process merely called `pytest` passes nothing.
 
 ## The harness table
 
@@ -231,11 +235,11 @@ another shipped harness has is not read from any row. So no row makes the agent 
 fewer harnesses, or name another harness's process. To add a harness Moxi doesn't ship,
 give it a row with every key it has:
 
-    moxi config set moxi harnesses --add '{name = "copilot", display_name = "Copilot CLI", programs = ["copilot"], own_dir_env = "COPILOT_HOME", own_dir = "~/.copilot"}'
+    moxi config set moxi harnesses --add '{name = "kilo", display_name = "Kilo CLI", programs = ["kilo"], own_dir_env = "KILO_HOME", own_dir = "~/.kilo"}'
 
-From then on the agent test names a command its tools run `copilot`, the terminal record
-doesn't record from its shell, lines and pages call it Copilot CLI, and
-`moxi.harnesses.own_dir("copilot")` finds its folder. No module has an adapter for it:
+From then on the agent test names a command its tools run `kilo`, the terminal record
+doesn't record from its shell, lines and pages call it Kilo CLI, and
+`moxi.harnesses.own_dir("kilo")` finds its folder. No module has an adapter for it:
 launching it, reading its sessions and messaging it come from each module's own code.
 Its `own_dir_env` is not in the terminal record.
 
@@ -451,4 +455,4 @@ shortcut file, or reinstall.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-v0.1.14/packages/moxi/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-v0.1.15/packages/moxi/LICENSE).

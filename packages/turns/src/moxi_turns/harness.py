@@ -78,7 +78,9 @@ happened comes back through the endpoint's adapter-side calls:
     endpoint.lost(delivery_id, reason)    the adapter cannot say which turn, if any,
                                           took a delivery (reason `untied: …`)
     endpoint.learn_session(session_id)    the adapter learned the session's id
-    endpoint.turn_ended(turn_id, outcome) the open main-loop turn ended
+    endpoint.turn_ended(turn_id, outcome, stop_reason=None)
+                                          the open main-loop turn ended; an ACP adapter
+                                          gives its protocol stop reason
     endpoint.entering(delivery_id) -> str | None
                                           a delivery is about to take effect: an
                                           only-if-idle one is re-checked against the
@@ -224,6 +226,10 @@ class Live:
     #: read (it could not be, or the harness has no box to read). Last, so a positional
     #: `Live(agents, draft, shells)` keeps its meaning.
     box: str | None = None
+    #: Work the profile declares unreported: it never keeps the session busy.
+    unreported: int = 0
+    #: Of `unreported`, the background shells: left out once, not twice.
+    unreported_shells: int = 0
 
     @classmethod
     def of(cls, agents: Agents, *, draft: bool = False) -> Live:
@@ -242,7 +248,10 @@ class Live:
         command with `stop_shells` reads it."""
         if self.agents is None:
             return include_shells or self.without_shells is None or self.without_shells > 0
-        return self.agents - (0 if include_shells else max(0, self.shells)) > 0
+        counted = self.agents - max(0, self.unreported)
+        if not include_shells:
+            counted -= max(0, self.shells - max(0, self.unreported_shells))
+        return counted > 0
 
 
 @dataclass(frozen=True)
@@ -317,6 +326,14 @@ class Harness:
     mod_version: str | None = None
     #: How long the core waits for `live()` before it reads the live facts as unreadable.
     live_wait_s: float = 2.0
+    #: The longest a Stop can take before the harness lets it pass unanswered, or None
+    #: when it sets none. The endpoint keeps its Stop bound, plus the `STOP_MARGIN_S`
+    #: each layer above it waits, within it.
+    stop_ceiling_s: float | None = None
+    #: Whether the calls this harness gives turns' guards read when the run limit's
+    #: seconds last started (`ToolCall.limit_started_at`). Where they don't, the guard
+    #: counts from the turn's start, so the endpoint never starts the limit again.
+    guards_read_restarts: bool = False
 
     def attach(self, endpoint) -> None:
         self.endpoint = endpoint
@@ -334,7 +351,9 @@ class Harness:
     def tool_points() -> dict[str, bool]:
         """Where this harness lets turns act at a tool call and put text the model reads:
         `pre`, before the call runs (where guards run), and `after`, once it ran. The
-        base has neither. A static method, so the doctor can read it off the class."""
+        base has neither. A static method, so the doctor can read it off the class. A
+        harness whose points depend on a file placed for the account reads it for the
+        process's own environment."""
         return {"pre": False, "after": False}
 
     def after_tool_point(self) -> str | None:

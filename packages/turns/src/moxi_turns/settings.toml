@@ -7,13 +7,42 @@
 # install suggests the removal guard on, and the no-nested-agents guard and question mode
 # off.
 
+[acp.v2_harnesses]
+type = "list"
+items = "str"
+default = []
+doc = "The ACP harnesses that request protocol v2 once turns ships a v2 layer; until then, naming a harness refuses its launch."
+read = "start"
+label = "ACP v2 harnesses"
+line = "Takes effect once turns ships an ACP v2 layer; until then, a named harness does not launch."
+group = "ACP"
+
+[acp.commands]
+type = "table"
+default = {}
+doc = "Per ACP harness, the exact command words that replace its profile's default command."
+read = "start"
+label = "ACP commands"
+line = "Per harness, the command and arguments used in place of its default."
+group = "ACP"
+
+[acp.bundled_cli]
+type = "list"
+items = "str"
+default = []
+doc = "The ACP harnesses whose adapter runs its bundled vendor CLI instead of your installed CLI."
+read = "start"
+label = "Bundled ACP CLIs"
+line = "Every other adapter that bundles a vendor CLI uses your installed CLI."
+group = "ACP"
+
 [guards.removal]
 type = "bool"
 default = false
-doc = "Run the removal guard: refuse a shell command with a cd, an rm and a *, which Claude Code would stop for approval."
+doc = "Run the removal guard: refuse a shell command with a cd, an rm and a *, which Claude Code would stop for approval. While it is on, Codex agents can't answer a prompt or use a program that needs a terminal: a session under turns' Codex host from its next start, and Codex runs you start by hand from the next moxi install turns."
 read = "use"
 label = "Removal guard"
-line = "Refuses shell removals that Claude Code would stop for approval."
+line = "Refuses removals Claude Code would stop for approval. While on, Codex agents can't use a terminal; after a change, moxi install turns updates your own runs."
 common = true
 group = "Guards"
 hurts = { when = "off", says = "turns this guard off", confirm = "From its next tool call, an agent in any session can run a shell removal with a cd, an rm and a * without this guard stopping it." }
@@ -58,6 +87,15 @@ default = 3000
 doc = "The most any guard's judge may take on one tool call, in milliseconds; a guard's own deadline is clamped to it."
 read = "use"
 label = "The most a guard may take"
+group = "Waits"
+unit = "ms"
+
+[report.await_wait_ms]
+type = "int"
+default = 60000
+doc = "The most a reporting child's Stop waits for the main agent's awaited reply before it refuses once, in milliseconds; the run limit ends the wait sooner; 0 waits only within stop_handler.wait_ms."
+read = "start"
+label = "For a child's awaited reply"
 group = "Waits"
 unit = "ms"
 
@@ -179,11 +217,11 @@ line = "{limit}, {calls}, {seconds} and {handoff} are filled in. Empty, turns' o
 [prompt.own_origins]
 type = "list"
 items = "str"
-default = ["composer", "bridge"]
-doc = "The prompt origins that count as the person's own, which question mode and every prompt listener read (composer is a prompt typed at this terminal, bridge one sent from the Claude apps through Remote Control)."
+default = ["composer", "bridge", "page"]
+doc = "The prompt origins that count as the person's own, which question mode and every prompt listener read (composer is typed at this terminal, bridge comes from the Claude apps through Remote Control, and page from the Sessions page)."
 read = "use"
 label = "Prompts that count as yours"
-line = "composer is a prompt typed at this terminal, bridge one sent from the Claude apps through Remote Control."
+line = "composer is typed at this terminal, bridge comes from the Claude apps through Remote Control, and page from the Sessions page."
 
 [question_mode.prose_words]
 type = "list"

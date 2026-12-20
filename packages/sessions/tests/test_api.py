@@ -22,8 +22,8 @@ CODEX_NAMES = {"TOP_KINDS", "EVENT_KINDS", "RESPONSE_KINDS", "META_KEYS", "HISTO
                "CHECKED_VERSIONS"}
 
 
-def test_the_announcement_offers_interfaces_2_to_9():
-    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9})
+def test_the_announcement_offers_interfaces_2_to_12():
+    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13})
     assert module.API == "moxi_sessions.api"
     assert module.CLI == "moxi_sessions.cli:main"
     assert module.SETTINGS == "settings.toml"
@@ -63,8 +63,11 @@ def test_load_finds_the_module_and_its_api():
     assert modules.load("sessions", interface=6).ok
     assert modules.load("sessions", interface=7).ok
     assert modules.load("sessions", interface=8).ok
-    assert modules.load("sessions", interface=9).ok
-    assert not modules.load("sessions", interface=10).ok
+    assert modules.load("sessions", interface=10).ok
+    assert modules.load("sessions", interface=11).ok
+    assert modules.load("sessions", interface=12).ok
+    assert modules.load("sessions", interface=13).ok
+    assert not modules.load("sessions", interface=14).ok
 
 
 def test_interface_3_adds_retention():
@@ -84,6 +87,28 @@ def test_interface_9_adds_turn_end():
     from moxi_sessions import turnend
     assert {"turn_end", "TurnEnd"} <= set(api.__all__)
     assert api.turn_end is turnend.turn_end and api.TurnEnd is turnend.TurnEnd
+
+
+def test_interface_11_adds_the_muse_builder_and_checked_versions():
+    from moxi_sessions import muse
+    from moxi_sessions import testing
+
+    assert api.muse is muse
+    assert api.muse.CHECKED_VERSIONS == ("1.4.25",)
+    assert api.testing.MuseSession is testing.MuseSession
+
+
+def test_interface_12_adds_the_cut_list():
+    from moxi_sessions import cutlist
+
+    names = {"make_cut_list", "CutListMade", "find_markers", "MarkerHits", "MarkerHit"}
+    assert names <= set(api.__all__)
+    for name in names:
+        assert getattr(api, name) is getattr(cutlist, name), name
+    assert list(inspect.signature(api.make_cut_list).parameters) == [
+        "at", "dest", "exclude_sessions", "session_cuts", "harnesses"]
+    assert list(inspect.signature(api.find_markers).parameters) == [
+        "at", "markers", "harnesses"]
 
 
 def test_interface_8_holds_pis_session_file_reader():
@@ -166,7 +191,9 @@ def test_the_schema_holds_the_roots_the_guards_switch_and_escapes_and_the_recent
                                  "antigravity.sessions", "pi.root",
                                  "archives.answer_wait_s", "guard.transcript_read",
                                  "guard.transcript_read_escapes", "list.recent_s",
-                                 "cowork.enabled", "cowork.desktop_dirs"]
+                                 "cowork.enabled", "cowork.desktop_dirs", "cut_list"]
+    key = schema.keys["cut_list"]
+    assert (key.type, key.default, key.read, key.env) == ("path", "", "use", None)
     for name in ("claude.archives", "codex.archives"):
         key = schema.keys[name]
         assert (key.type, key.items, key.default, key.read) == ("list", "str", [], "use")
@@ -203,7 +230,7 @@ def test_interface_2_reads_and_holds_the_shape():
         assert getattr(api, name) is getattr(shape, name), name
     assert api.SHAPE == 1
     assert set(api.KINDS) == {"request", "message", "tool_call", "tool_result", "marker",
-                              "limits", "hook", "malformed", "other", "skill_load"}
+                              "limits", "hook", "malformed", "other", "skill_load", "unmapped"}
     sig = inspect.signature(api.records_since)
     assert list(sig.parameters)[:4] == ["source", "cursor", "kinds", "max_bytes"]
     assert list(inspect.signature(api.last_request).parameters)[:3] == [

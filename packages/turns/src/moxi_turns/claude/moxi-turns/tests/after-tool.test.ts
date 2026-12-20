@@ -57,6 +57,16 @@ describe('the after-tool ask', () => {
     expect(r.text).toBe('ok')
   })
 
+  test('a finding rides the tool result as context and never becomes a prompt', async ($: E, on) => {
+    const w = world(on)
+    await attached($, w)
+    w.answers['/ask/after-tool'] = { context: 'Finding from sub:\nthe hidden fact' }
+    const r = await $.tool.call({ tool: 'Read', tool_use_id: 'u1', file_path: '/x' })
+    expect(r.context).toEqual(['Finding from sub:\nthe hidden fact'])
+    expect(contextAsks(w)).toEqual([])
+    expect(w.submits).toEqual([])
+  })
+
   test('the ask is made only once the tool has run', async ($: E, on) => {
     const w = world(on)
     await attached($, w)
@@ -246,6 +256,21 @@ describe('the floors', () => {
     await measure($, 1200, ['context'])
     await $.tool.call({ tool: 'Bash', tool_use_id: 'u1', command: 'ls' })
     expect(afterAsks(w)).toEqual([])
+  })
+
+  test('a waiting finding rides the tool result when every listener floor skips', async ($: E, on) => {
+    const w = world(on)
+    await attached($, w, { floors: { 'usage.rows:after': 50_000, 'turns.wake': 0 } })
+    await measure($, 1200, ['context'])
+    w.answers['/ask/after-tool'] = { context: 'Finding from sub:\nthe hidden fact' }
+    const r = await $.tool.call({ tool: 'Read', tool_use_id: 'u1', file_path: '/x' })
+    expect(afterAsks(w)).toEqual([{
+      call: { tool: 'Read', tool_use_id: 'u1', agentId: null, is_error: false },
+      rows: ['turns.wake'],
+    }])
+    expect(r.context).toEqual(['Finding from sub:\nthe hidden fact'])
+    expect(contextAsks(w)).toEqual([])
+    expect(w.submits).toEqual([])
   })
 
   test('an agent\'s call is never gated', async ($: E, on) => {
@@ -445,5 +470,19 @@ describe('what the context asks carry', () => {
     await w.line({ op: 'submit', delivery: 'd1', kind: 'deliver', text: 'from comms', nonce: 'n1' })
     expect(contextAsks(w)).toHaveLength(1)
     expect(contextAsks(w)[0]!.origin).toBeNull()
+  })
+
+  test('a wake exposes only its short line and keeps the finding in added context', async ($: E, on) => {
+    const w = world(on)
+    w.classicInSubmit = text => $.classic.UserPromptSubmit({ prompt: text })
+    w.answers['/ask/context'] = { context: 'Finding from sub:\nthe hidden fact' }
+    await attached($, w)
+    await w.line({ op: 'submit', delivery: 'wake-1', kind: 'deliver', text: 'Message from sub', nonce: 'n1' })
+    expect(w.submits).toEqual(['moxi-turns-window: n1\nMessage from sub'])
+    expect(contextAsks(w)).toEqual([{
+      event: 'prompt', source: null, session_id: expect.any(String),
+      text: 'moxi-turns-window: n1\nMessage from sub', origin: null, opens: true,
+    }])
+    expect(JSON.stringify(contextAsks(w))).not.toContain('the hidden fact')
   })
 })

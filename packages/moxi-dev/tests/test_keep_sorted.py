@@ -8,9 +8,10 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
-from moxi_dev import keep_sorted, release
+from moxi_dev import keep_sorted, prose
 
 MARK = "keep-sorted"
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def block(*entries: str, indent: str = "    ", comment: str = "#") -> str:
@@ -29,6 +30,17 @@ def git_repo(root: Path) -> Path:
     root.mkdir(parents=True, exist_ok=True)
     subprocess.run(["git", "init", "-q"], cwd=root, check=True)
     return root
+
+
+def test_the_core_module_tables_are_guarded():
+    targets = (
+        ("src/moxi_dev/contract.py", "CORE_MODULES = frozenset({"),
+        ("tests/test_contract_rules.py", "    shared = ("),
+    )
+    for path, start in targets:
+        source = (ROOT / path).read_text(encoding="utf-8")
+        block_source = source.split(start, 1)[1]
+        assert block_source.lstrip("\n").splitlines()[0].strip() == "# keep-sorted start"
 
 
 # --- refused ------------------------------------------------------------------------------
@@ -186,14 +198,14 @@ def test_additions_in_one_gap_conflict(tmp_path):
                   block('"b",', '"cc",', '"d",', '"f",')) > 0
 
 
-# --- release.prose_lines ------------------------------------------------------------------
+# --- prose.prose_lines --------------------------------------------------------------------
 
 
 def test_prose_lines_leave_out_fences_of_backticks_and_tildes():
     text = "a\n```\nb\n````\nc\n~~~\nd\n```\ne\n~~~\nf\n   ```py\ng\n```\nh\n"
-    assert list(release.prose_lines(text)) == [(1, "a"), (5, "c"), (11, "f"), (15, "h")]
+    assert list(prose.prose_lines(text)) == [(1, "a"), (5, "c"), (11, "f"), (15, "h")]
 
 
 def test_prose_lines_close_a_fence_only_with_its_own_character_at_least_as_long():
     text = "````\n```\n~~~~\n````\nout\n"
-    assert list(release.prose_lines(text)) == [(5, "out")]
+    assert list(prose.prose_lines(text)) == [(5, "out")]

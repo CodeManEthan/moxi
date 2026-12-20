@@ -16,9 +16,11 @@ where a test once undid its own redirect and wrote into the real state tree:
   catches a subprocess a test started with the redirect gone. It leaves out the stores
   usage declares in its state directory (`STORES` in `moxi_usage.module`: the readings,
   the index, the marks, the ceiling records, the stop latches, the restart point) and
-  SQLite's files beside them. usage's running parts on this machine write those while a run goes on (a reading
-  every interval, a mark or a ceiling record as a session crosses one), and a change to
-  them says nothing about the suite. The audit hook still fails a test that writes one.
+  SQLite's files beside them, the core's state files and folder and their locks, and the
+  notice lock. usage's running parts on this machine write those while a run goes on (a
+  reading every interval, a mark or a ceiling record as a session crosses one, and a
+  notice pass every five minutes), and a change to them says nothing about the suite.
+  The audit hook still fails a test that writes one.
 """
 
 from __future__ import annotations
@@ -29,9 +31,10 @@ from pathlib import Path
 
 import pytest
 
+from moxi.modules import CORE_STATE_DIRS, CORE_STATE_FILES
 from moxi.paths import Layout
 from moxi_sessions import api as sessions
-from moxi_usage import accounts, harnesses
+from moxi_usage import accounts, harnesses, notices
 from moxi_usage.module import STORES
 
 MODULE = "usage"
@@ -57,6 +60,11 @@ def _live_stores() -> list[Path]:
         found.append(state / store["path"])
         if store["kind"] == "sqlite":
             found.extend(state / (store["path"] + end) for end in _SQLITE_SIDECARS)
+    for name in CORE_STATE_FILES:
+        found.append(state / name)
+        found.append(state / (name + ".lock"))
+    found.extend(state / name for name in CORE_STATE_DIRS)
+    found.append(state / notices.lock_path().name)
     return found
 
 
@@ -148,6 +156,28 @@ def usage_guard(fence, tmp_path):
                             "environment put back by hand?")
     if problems:
         pytest.fail("usage's real-root guard: " + "; ".join(problems))
+
+
+@pytest.fixture(autouse=True)
+def no_real_harness(monkeypatch, tmp_path_factory):
+    """No test in this process starts a real harness's usage command: a program found
+    outside the tests' tmp reads as not installed, so a fake in the tmp still runs.
+
+    Browser shells are child processes and have their own harness-program stand-ins from
+    `moxi_ui.testing`.
+    """
+    from moxi_usage import limit_commands
+
+    real = limit_commands._resolve
+    base = Path(os.path.realpath(tmp_path_factory.getbasetemp()))
+
+    def resolve(reader, env):
+        found = real(reader, env)
+        if found is None:
+            return None
+        return found if base in Path(os.path.realpath(found)).parents else None
+
+    monkeypatch.setattr(limit_commands, "_resolve", resolve)
 
 
 # --- helpers --------------------------------------------------------------------------
