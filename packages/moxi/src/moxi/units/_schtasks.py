@@ -691,6 +691,20 @@ class SchtasksBackend:
             return Definition(ref, self.name, problem=f"`{ran.command}` printed no XML")
         return Definition(ref, self.name, ((task, "xml", _definition_xml(text)),))
 
+    # -- holding a foreign daemon -----------------------------------------------------------
+
+    def hold(self, ref: str, fence: Fence) -> Acted:
+        """Disable the task without ending a run in progress."""
+        task = _path(ref)
+        ran = fence.run("/change", task, "/disable")
+        return Acted(None, ref, "hold", ran.ok, () if ran.ok else (ran.failure(),))
+
+    def release(self, ref: str, fence: Fence) -> Acted:
+        """Enable the task without starting it."""
+        task = _path(ref)
+        ran = fence.run("/change", task, "/enable")
+        return Acted(None, ref, "release", ran.ok, () if ran.ok else (ran.failure(),))
+
     # -- a foreign timer's wrap: systemd only ------------------------------------------------
 
     def wrap(self, ref: str, *, module: str, key: str, name: str, fence: Fence) -> Acted:
@@ -973,7 +987,7 @@ def _foreign_daemon_state(info: dict, last: dict, common: dict) -> UnitState:
     else:
         state, detail = "unknown", f"Task Scheduler reads {raw or 'no state'}"
     return UnitState(state=state, detail=detail, last=last, enabled=enabled, since=since,
-                     **common)
+                     held=not enabled, **common)
 
 
 def _failure(code: int | None) -> bool:

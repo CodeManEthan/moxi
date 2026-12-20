@@ -569,10 +569,12 @@ class LaunchdBackend:
             else:
                 state, detail = "missing", f"no plist at {path}"
             enabled = None if state in ("missing", "unknown") else disabled.get(label, True)
+            held = (not enabled if unit.module is None and unit.kind == "daemon"
+                    and enabled is not None else None)
             out.append(UnitState(unit.module, unit.name, unit.kind, self.name, state,
                                  pid=pid, since=since, last=last, detail=detail,
                                  log=None if state == "missing" else _log(body),
-                                 enabled=enabled))
+                                 enabled=enabled, held=held))
         return out
 
     def log(self, unit: UnitRef) -> str | None:
@@ -595,6 +597,22 @@ class LaunchdBackend:
             (ref, key, json.dumps(body[key], sort_keys=True, ensure_ascii=False,
                                   separators=(",", ":"), default=_plain))
             for key in sorted(body)))
+
+    # -- holding a foreign daemon -----------------------------------------------------------
+
+    def hold(self, ref: str, fence: Fence) -> Acted:
+        """Set launchd's disabled override without unloading the running job."""
+        path = self.plist(ref)
+        if not path.is_file():
+            return Acted(None, ref, "hold", ok=False,
+                         lines=(f"{ref} has no plist at {path}; not held",))
+        ran = fence.run("disable", self.target(ref))
+        return Acted(None, ref, "hold", ran.ok, () if ran.ok else (ran.failure(),))
+
+    def release(self, ref: str, fence: Fence) -> Acted:
+        """Clear launchd's disabled override without loading the job."""
+        ran = fence.run("enable", self.target(ref))
+        return Acted(None, ref, "release", ran.ok, () if ran.ok else (ran.failure(),))
 
     # -- a foreign timer's wrap: systemd only --------------------------------------------------
 

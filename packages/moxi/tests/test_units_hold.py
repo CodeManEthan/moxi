@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import json
+import plistlib
 import subprocess
 
 from moxi import units
 from moxi.units import _backend
+from moxi.units._launchd import LaunchdBackend
+from moxi.units._schtasks import SchtasksBackend
 from moxi.units._systemd import SystemdBackend, hold_dropin_name
 
 
@@ -93,3 +97,104 @@ def test_systemd_hold_never_takes_a_timer_or_moxis_unit(tmp_path):
         own = units.hold("moxi-demo-relay.service", runner=manager)
     assert not timer.ok and "timer" in timer.lines[0]
     assert not own.ok and "own unit namespace" in own.lines[0]
+
+
+class Launchctl:
+    """The launchd calls used by hold, release and status."""
+
+    domain = "gui/501"
+
+    def __init__(self, label):
+        self.label = label
+        self.disabled = False
+        self.calls: list[tuple[str, ...]] = []
+
+    def __call__(self, cmd, *, env=None, timeout=None):
+        args = tuple(cmd[1:])
+        self.calls.append(args)
+        if args[0] == "disable":
+            self.disabled = True
+        elif args[0] == "enable":
+            self.disabled = False
+        elif args[0] == "print":
+            flag = (f'\t\t"{self.label}" => disabled\n' if self.disabled else "")
+            return _ran(cmd, f"{self.domain} = {{\n\tservices = {{\n"
+                        f"\t\t123 - {self.label}\n\t}}\n"
+                        f"\tdisabled services = {{\n{flag}\t}}\n}}\n")
+        else:
+            raise AssertionError(args)
+        return _ran(cmd)
+
+
+def test_launchd_hold_and_release_keep_the_loaded_process_and_digest(tmp_path):
+    label = "com.example.backup"
+    path = tmp_path / f"{label}.plist"
+    path.write_bytes(plistlib.dumps({"Label": label,
+                                     "ProgramArguments": ["/opt/backup"],
+                                     "KeepAlive": {"SuccessfulExit": False}}))
+    launchctl = Launchctl(label)
+    backend = LaunchdBackend(agents=tmp_path, uid=501)
+    with _backend.use(backend):
+        before = units.definition(label, runner=launchctl).digest
+        held = units.hold(label, runner=launchctl)
+        state, = units.status([], foreign=[label], runner=launchctl)
+        during = units.definition(label, runner=launchctl).digest
+        released = units.release(label, runner=launchctl)
+        after = units.definition(label, runner=launchctl).digest
+    assert held.ok and released.ok
+    assert state.state == "active" and state.pid == 123 and state.held is True
+    assert before == during == after
+    assert [call[0] for call in launchctl.calls] == ["disable", "print", "enable"]
+
+
+TASK_XML = """<?xml version="1.0" encoding="UTF-16"?>
+<Task xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <Settings><Enabled>{enabled}</Enabled><RestartOnFailure><Interval>PT1M</Interval>
+  <Count>3</Count></RestartOnFailure></Settings>
+  <Actions><Exec><Command>C:\\backup.exe</Command></Exec></Actions>
+</Task>
+"""
+
+
+class Tasks:
+    """The Task Scheduler calls used by hold, release, status and definition."""
+
+    def __init__(self):
+        self.enabled = True
+        self.calls: list[tuple[str, ...]] = []
+
+    def __call__(self, cmd, *, env=None, timeout=None):
+        if cmd[0] == "powershell.exe":
+            self.calls.append(("tasks",))
+            body = [{"path": "\\", "name": "Backup", "state": "Running",
+                     "enabled": self.enabled, "last_run": "2026-12-20T01:02:03",
+                     "last_result": 0x41301}]
+            return _ran(cmd, json.dumps(body))
+        args = tuple(cmd[1:])
+        self.calls.append(args)
+        if args[:3] == ("/query", "/tn", "\\Backup"):
+            return _ran(cmd, TASK_XML.format(enabled=str(self.enabled).lower()))
+        if args[:3] == ("/change", "/tn", "\\Backup"):
+            self.enabled = args[3] == "/enable"
+            return _ran(cmd)
+        raise AssertionError(args)
+
+
+def test_task_hold_and_release_keep_the_running_task_and_digest():
+    tasks = Tasks()
+    with _backend.use(SchtasksBackend()):
+        before = units.definition("Backup", runner=tasks).digest
+        held = units.hold("Backup", runner=tasks)
+        state, = units.status([], foreign=["Backup"], kinds={"Backup": "daemon"},
+                              runner=tasks)
+        during = units.definition("Backup", runner=tasks).digest
+        released = units.release("Backup", runner=tasks)
+        after = units.definition("Backup", runner=tasks).digest
+    assert held.ok and released.ok
+    assert state.state == "active" and state.held is True
+    assert before == during == after
+    assert not any(call[0] in ("/run", "/end") for call in tasks.calls)
+    assert [call for call in tasks.calls if call[0] == "/change"] == [
+        ("/change", "/tn", "\\Backup", "/disable"),
+        ("/change", "/tn", "\\Backup", "/enable"),
+    ]
