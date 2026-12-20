@@ -8,7 +8,9 @@ Each test runs on one fresh loop and stops every child it started before it retu
 
 from __future__ import annotations
 
+import ast
 import asyncio
+import inspect
 import json
 import os
 import secrets
@@ -351,7 +353,7 @@ def test_a_confirmed_act_upstream_gets_the_key_and_no_other_browser_header():
 
 def test_the_header_helpers():
     assert upstream_headers([(b"Accept", b"*/*"), (b"Host", b"evil"), (b"Cookie", b"c")],
-                            host="localhost", token="T" * 43) == [
+                            host="localhost", token="T" * 43, person=False) == [
         (b"host", b"localhost"), (b"x-moxi-token", b"T" * 43), (b"Accept", b"*/*")]
     assert upstream_headers([(PERSON_HEADER.encode(), b"0")], host="localhost",
                             token="T" * 43, person=True) == [
@@ -631,7 +633,7 @@ def test_the_client_alone_gives_a_stream_that_a_drain_ends():
             starters = FakeStarters(up)
             client = Client(starters)
             response = await client.request("pxfake", "GET", "/api/events?topics=tick",
-                                            streaming=True)
+                                            streaming=True, person=False)
             async with response:
                 chunks = response.chunks()
                 assert b"tick" in await anext(chunks)
@@ -643,7 +645,8 @@ def test_the_client_alone_gives_a_stream_that_a_drain_ends():
             release.set()
             with pytest.raises(UpstreamError) as failed:
                 await Client(FakeStarters(fail=StartFailed("pxfake", "x", exit_code=1, log=LOG))
-                             ).request("pxfake", "GET", "/api/events", streaming=True)
+                             ).request("pxfake", "GET", "/api/events", streaming=True,
+                                       person=False)
             assert failed.value.status == 502
 
     run(body)
@@ -662,7 +665,7 @@ def test_a_stream_cancelled_while_its_connection_is_proved_is_not_counted():
 
             server.connect = slow
             request = asyncio.ensure_future(Client(starters).request(
-                "pxfake", "GET", "/api/events?topics=tick", streaming=True))
+                "pxfake", "GET", "/api/events?topics=tick", streaming=True, person=False))
             await until(lambda: server.streams == 1, what="the stream's count")
             request.cancel()
             await asyncio.gather(request, return_exceptions=True)
@@ -687,9 +690,14 @@ _check = _server.check
 
 
 def _record(view, profile):
-    with open(os.path.join(os.environ["PX_DIR"], "seen.jsonl"), "a") as out:
-        out.write(json.dumps({"path": view.raw_path.decode(),
-                              "names": [name.decode() for name, _ in view.headers]}) + "\\n")
+    with open(os.path.join(os.environ["PX_DIR"], "seen.jsonl"), "a") as fh:
+        fh.write(json.dumps({
+            "method": view.method,
+            "path": view.raw_path.decode(),
+            "names": [name.decode() for name, _ in view.headers],
+            "person": [value.decode() for name, value in view.headers
+                       if name.lower() == b"x-moxi-person"],
+        }) + "\\n")
     return _check(view, profile)
 
 
@@ -700,7 +708,12 @@ PAGE = Page(
     routes=(
         Route("/api/echo", "read", H + ":echo", query={"n": Field("int", required=False)},
               returns={"n": Out("int")}),
-        Route("/api/person", "read", H + ":person", returns={"person": Out("bool")}),
+        Route("/api/person", "read", H + ":person", gateway=True,
+              returns={"person": Out("bool")}),
+        Route("/api/job", "read", H + ":job", gateway=True,
+              query={"job": Field("string")}, returns={"person": Out("bool")}),
+        Route("/api/confirm", "act", H + ":confirm", gateway=True, confirmed=True,
+              status="/api/job", returns={}),
         Route("/api/crash", "read", H + ":crash", returns={"n": Out("int")}),
         Route("/api/act", "act", H + ":act", body={"n": Field("int", required=False)},
               returns={"count": Out("int")}),
@@ -714,10 +727,11 @@ PAGE = Page(
 
 HANDLERS = '''
 import asyncio
+import json
 import os
 
 from moxi_ui import api as ui_api
-from moxi_ui.loopback.server import Topics
+from moxi_ui.loopback.server import Accepted, Topics
 
 TOPICS = Topics("tick")
 
@@ -727,10 +741,10 @@ def _path(name):
 
 
 def _acted():
-    with open(_path("acts"), "a") as out:
-        out.write("act\\n")
-    with open(_path("acts")) as read:
-        return len(read.read().splitlines())
+    with open(_path("acts"), "a") as fh:
+        fh.write("act\\n")
+    with open(_path("acts")) as fh:
+        return len(fh.read().splitlines())
 
 
 def echo(call):
@@ -739,6 +753,26 @@ def echo(call):
 
 def person(call):
     return {"person": ui_api.person()}
+
+
+def confirm(call):
+    jobs_path = _path("jobs.json")
+    if os.path.exists(jobs_path):
+        with open(jobs_path) as fh:
+            data = json.loads(fh.read())
+    else:
+        data = {}
+    job_id = f"j{len(data) + 1}"
+    data[job_id] = ui_api.person()
+    with open(jobs_path, "w") as fh:
+        fh.write(json.dumps(data))
+    return Accepted(f"/api/job?job={job_id}")
+
+
+def job(call):
+    with open(_path("jobs.json")) as fh:
+        data = json.loads(fh.read())
+    return {"person": data[call.query["job"]]}
 
 
 def crash(call):
@@ -912,9 +946,365 @@ def test_a_module_gets_the_sessions_person_mark_not_the_browsers(shell, tmp_path
         assert got.status == 200 and got.json() == {"person": marked}
         seen = [row for row in rig.seen() if row["path"] == "/api/person"]
         assert len(seen) == 1
-        assert (PERSON_HEADER.lower() in seen[0]["names"]) is marked
+        assert seen[0]["person"] == (["1"] if marked else [])
 
     drive(rig, body)
+
+
+@pytest.mark.parametrize("marked", [False, True])
+def test_phone_module_read_and_confirmed_act_carry_only_the_devices_person_mark(
+        shell, tmp_path, marked):
+    from moxi_ui.gateway import Parts
+    from moxi_ui.gateway import audit as audit_mod
+    from moxi_ui.gateway.access import COOKIE, Access
+    from moxi_ui.gateway.acts import Acts
+    from moxi_ui.gateway.address import Kept
+    from moxi_ui.gateway.mount import Mount
+    from moxi_ui.gateway.router import GatewayRouter, mark, watch
+    from moxi_ui.loopback.api import gateway, guard
+    from moxi_ui.router import fallback, worker_layer
+
+    runtime_dir, state_dir, files_dir, mounts = shell
+    gw_host = "gw.example.test"
+    gw_origin = f"https://{gw_host}"
+    kept = Kept("r1.1", gw_host, 443, "cloudflare")
+    gw_state_dir = tmp_path / "gw-state"
+    gw_runtime_dir = tmp_path / "gw-run"
+    gw_runtime_dir.mkdir(mode=0o700, parents=True)
+
+    starters = Starters(runtime_dir=runtime_dir, state_dir=state_dir,
+                        log=state_dir / "logs" / "shell.log")
+    writer = audit_mod.Audit(gw_state_dir)
+    access = Access(state_dir=gw_state_dir, runtime_dir=gw_runtime_dir,
+                    kept=lambda: kept)
+    key = b"k" * 32
+    mount = Mount(mounted=True, reason=None)
+    acts = Acts(mounts=lambda: mounts, on_mounted=lambda: True, client=Client(starters),
+                audit=writer, key=lambda: key, device_of=access.device_of)
+    gw_router = GatewayRouter(access, mounts=lambda: mounts,
+                              table=lambda: profile.table, mount=lambda: mount,
+                              page=None, push=None, starters=starters, acts=acts,
+                              key=lambda: key)
+    parts = access.parts(Parts(table=gw_router.build, router=gw_router, fallback=fallback))
+    parts.router = mark(parts.router)
+    profile = gateway(parts.table(mount), session=parts.session, host=gw_host, port=443,
+                      fallback=parts.fallback)
+    asgi = worker_layer(watch(guard(parts.router, lambda: profile), lambda: profile, writer,
+                              device_of=access.device_of))
+
+    device = access.devices.add(name="Pixel", credential=None, public_key=None, sign_count=0,
+                                host=gw_host, provider="cloudflare", change="r1.1",
+                                person=marked)
+    status, headers, raw = access._sign_in(device)
+    assert status == 200
+    cookie_value = next(v.decode() for k, v in headers if k.lower() == b"set-cookie")
+    session_cookie = cookie_value.split(";", 1)[0].split("=", 1)[1]
+    session_key = json.loads(raw)["key"]
+    forged = b"0" if marked else b"1"
+
+    async def phone_call(method: str, path: str, body: dict | None = None) -> Answer:
+        raw_path, _, query = path.partition("?")
+        payload = b"" if body is None else json.dumps(body).encode()
+        req_headers = [
+            (b"host", gw_host.encode()),
+            (b"sec-fetch-site", b"same-origin"),
+            (b"cookie", f"{COOKIE}={session_cookie}".encode()),
+            (b"x-moxi-key", session_key.encode()),
+            (PERSON_HEADER.encode(), forged),
+        ]
+        if method != "GET":
+            req_headers += [
+                (b"origin", gw_origin.encode()),
+                (b"content-type", b"application/json"),
+                (b"content-length", str(len(payload)).encode()),
+            ]
+        sc = {
+            "type": "http", "method": method, "path": raw_path,
+            "raw_path": raw_path.encode(), "query_string": query.encode(),
+            "scheme": "http", "http_version": "1.1", "headers": req_headers,
+            "client": ("127.0.0.1", 50000), "server": ("127.0.0.1", 8461),
+        }
+        return await Browser(asgi, sc, payload).start().answer()
+
+    async def run_body():
+        try:
+            read_ans = await phone_call("GET", "/m/pxpage/api/person")
+            assert read_ans.status == 200 and read_ans.json() == {"person": marked}
+
+            prep = await phone_call("POST", "/gw/act/prepare",
+                                    {"module": "pxpage", "path": "/api/confirm", "body": {}})
+            assert prep.status == 200, prep.body
+            act_id = prep.json()["act"]
+
+            committed = await phone_call("POST", "/gw/act/commit", {"act": act_id})
+            assert committed.status == 202, committed.body
+            outcome = committed.json()
+            assert outcome["outcome"] == "accepted"
+
+            status_ans = await phone_call("GET", "/m/pxpage" + outcome["status"])
+            assert status_ans.status == 200 and status_ans.json() == {"person": marked}
+        finally:
+            await starters.aclose()
+            writer.close()
+
+    asyncio.run(asyncio.wait_for(run_body(), 40.0))
+
+    seen = [json.loads(line) for line in (files_dir / "seen.jsonl").read_text().splitlines()]
+    expected = ["1"] if marked else []
+    read_seen = [row for row in seen if row["path"] == "/api/person"]
+    act_seen = [row for row in seen if row["path"] == "/api/confirm"]
+    assert len(read_seen) == 1 and read_seen[0]["person"] == expected
+    assert len(act_seen) == 1 and act_seen[0]["method"] == "POST"
+    assert act_seen[0]["person"] == expected
+
+
+def test_every_page_server_request_call_site_sets_the_person_mark_explicitly(tmp_path):
+    from moxi_ui import api as ui_api
+    from moxi_ui.gateway import audit as audit_mod
+    from moxi_ui.gateway.acts import Acts
+    from moxi_ui.gateway.mount import Mount
+    from moxi_ui.gateway.router import GatewayRouter
+    from moxi_ui.loopback.api import call as loopback_call
+    from moxi_ui.push import Push
+    from moxi_ui.router import Router
+    from moxi_ui.session import admitted, person_mark
+
+    # 1. Both Client.request and upstream_headers require person explicitly.
+    for fn in (Client.request, upstream_headers):
+        param = inspect.signature(fn).parameters["person"]
+        assert param.kind is inspect.Parameter.KEYWORD_ONLY
+        assert param.default is inspect.Parameter.empty
+    with pytest.raises(TypeError):
+        upstream_headers([], host="localhost", token="T" * 43)
+
+    # 2. Walk every source file in packages/ui/src/moxi_ui (outside testing/) so no
+    # page-server request call site can be added without accounting for the person mark.
+    src_root = Path(__file__).resolve().parents[1] / "src" / "moxi_ui"
+    client_sites: dict[tuple[str, str], list[str | None]] = {}
+    call_sites: set[tuple[str, str]] = set()
+    open_sites: set[tuple[str, str]] = set()
+    h11_request_sites: set[tuple[str, str]] = set()
+
+    for path in sorted(src_root.rglob("*.py")):
+        rel = path.relative_to(src_root).as_posix()
+        if rel.startswith("testing/"):
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        imports_call = any(
+            isinstance(node, ast.ImportFrom) and node.module and "loopback" in node.module
+            and any(alias.name == "call" for alias in node.names)
+            for node in ast.walk(tree)
+        )
+
+        def walk(node: ast.AST, scope_names: list[str]) -> None:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                scope_names = [*scope_names, node.name]
+            if isinstance(node, ast.Call):
+                fn_node = node.func
+                qual = ".".join(scope_names)
+                if isinstance(fn_node, ast.Attribute) and fn_node.attr == "request":
+                    target_text = ast.unparse(fn_node.value)
+                    if "client" in target_text.lower():
+                        client_sites[(rel, qual)] = [kw.arg for kw in node.keywords]
+                elif imports_call and isinstance(fn_node, ast.Name) and fn_node.id == "call":
+                    call_sites.add((rel, qual))
+                elif isinstance(fn_node, ast.Name) and fn_node.id == "open_connection":
+                    open_sites.add((rel, qual))
+                elif (isinstance(fn_node, ast.Attribute) and fn_node.attr == "Request"
+                      and isinstance(fn_node.value, ast.Name) and fn_node.value.id == "h11"):
+                    h11_request_sites.add((rel, qual))
+            for child in ast.iter_child_nodes(node):
+                walk(child, scope_names)
+
+        walk(tree, [])
+
+    assert set(client_sites) == {
+        ("proxy.py", "Proxy.__call__"),
+        ("gateway/router.py", "GatewayRouter._read"),
+        ("gateway/acts.py", "Acts._exchange"),
+        ("push.py", "_Upstream._run"),
+    }
+    assert all("person" in kws for kws in client_sites.values()), client_sites
+    assert call_sites == {
+        ("cli.py", "probe"),
+        ("cli.py", "cmd_status"),
+        ("cli.py", "cmd_stop"),
+        ("cli.py", "cmd_signout"),
+        ("health.py", "_servers"),
+        ("starter.py", "_health_open"),
+    }
+    assert open_sites == {
+        ("starter.py", "Server.connect"),
+        ("starter.py", "Starter._held"),
+    }
+    assert h11_request_sites == {
+        ("proxy.py", "Response._send"),
+        ("loopback/transport.py", "_prove_request"),
+        ("loopback/transport.py", "call"),
+    }
+
+    # 3. Exercise every listed call site against a real listener or in-process page app.
+    person_header = PERSON_HEADER.lower().encode()
+
+    async def body():
+        with pytest.raises(TypeError):
+            await Client(FakeStarters()).request("pxfake", "GET", "/api/read")
+
+        async def answer(seen, reply):
+            if seen.target.startswith("/api/events"):
+                conn, writer = reply.conn, reply.writer
+                writer.write(conn.send(h11.Response(status_code=200, headers=[
+                    (b"content-type", b"text/event-stream"),
+                    (b"transfer-encoding", b"chunked")])))
+                writer.write(conn.send(h11.Data(data=b"event: tick\ndata: {\"n\":1}\n\n")))
+                await writer.drain()
+                await reply.reader.read()
+                return False
+            if seen.method == "POST":
+                await reply(202, [(b"content-type", b"application/json")],
+                            b'{"status":"/api/read?job=1"}')
+                return
+            await reply(200, [(b"content-type", b"application/json")], b'{"ok":true}')
+
+        async with Upstream(answer) as up:
+            starters = FakeStarters(up)
+            px = fake_proxy(starters)
+            # Proxy.__call__ (desktop proxy and gateway asset proxy).
+            for marked in (False, True):
+                tok = person_mark.set(marked)
+                try:
+                    forged = b"0" if marked else b"1"
+                    got = await Browser(px, fake_scope(
+                        "GET", "/m/pxfake/api/read",
+                        [(person_header, forged)])).start().answer()
+                    assert got.status == 200
+                finally:
+                    person_mark.reset(tok)
+                vals = [v for k, v in up.requests[-1].headers if k == person_header]
+                assert vals == ([b"1"] if marked else [])
+
+            # GatewayRouter._read.
+            gw_export = {
+                "format": 1,
+                "routes": [
+                    {"path": "/api/read", "kind": "read", "gateway": True,
+                     "returns": {"ok": {"type": "bool", "mark": None,
+                                        "nullable": False, "items": None}}},
+                    {"path": "/api/confirm", "kind": "act", "gateway": True,
+                     "confirmed": True, "status": "/api/read", "returns": {},
+                     "body": {}},
+                    {"path": "/api/events", "kind": "read", "stream": True,
+                     "gateway": True,
+                     "topics": {"tick": {"type": "table", "mark": None,
+                                         "nullable": False, "items": {}}}},
+                ],
+                "assets": [],
+            }
+            writer = audit_mod.Audit(tmp_path / "audit")
+            key = b"k" * 32
+            acts = Acts(mounts=lambda: {"pxfake": gw_export}, on_mounted=lambda: True,
+                        client=Client(starters), audit=writer, key=lambda: key,
+                        device_of=lambda _id: "dev-1")
+            gw_router = GatewayRouter(
+                phone=None, mounts=lambda: {"pxfake": gw_export},
+                table=lambda: gw_router.build(Mount(mounted=True, reason=None)),
+                mount=lambda: Mount(mounted=True, reason=None),
+                page=None, push=None, starters=starters, acts=acts, key=lambda: key)
+            for marked in (False, True):
+                tok = person_mark.set(marked)
+                try:
+                    forged = b"0" if marked else b"1"
+                    ans = await gw_router._read(
+                        "pxfake",
+                        fake_scope("GET", "/m/pxfake/api/read", [(person_header, forged)]),
+                        None)
+                    assert ans[0] == 200
+                finally:
+                    person_mark.reset(tok)
+                vals = [v for k, v in up.requests[-1].headers if k == person_header]
+                assert vals == ([b"1"] if marked else [])
+
+            # Acts._exchange.
+            for marked in (False, True):
+                tok_a = admitted.set("sess-1")
+                tok_p = person_mark.set(marked)
+                try:
+                    prep = await acts.prepare(json.dumps({
+                        "module": "pxfake", "path": "/api/confirm", "body": {}}).encode())
+                    assert prep[0] == 200
+                    act_id = json.loads(prep[2])["act"]
+                    comm = await acts.commit(json.dumps({"act": act_id}).encode())
+                    assert comm[0] == 202
+                finally:
+                    person_mark.reset(tok_p)
+                    admitted.reset(tok_a)
+                vals = [v for k, v in up.requests[-1].headers if k == person_header]
+                assert vals == ([b"1"] if marked else [])
+            writer.close()
+
+            # Push (_Upstream._run): shared across sessions, so unmarked even when a
+            # marked session subscribes.
+            push = Push(starters, mounts={"pxfake": gw_export})
+            before = len(up.requests)
+            tok = person_mark.set(True)
+            try:
+                stream = Browser(push, fake_scope(
+                    "GET", "/m/ui/api/push", query=b"topics=pxfake.tick")).start()
+                await until(lambda: len(up.requests) > before,
+                            what="push upstream request")
+                stream.leave()
+                await stream.answer()
+            finally:
+                person_mark.reset(tok)
+                await push.aclose()
+            push_req = up.requests[-1]
+            assert push_req.target.startswith("/api/events")
+            assert [v for k, v in push_req.headers if k == person_header] == []
+
+            # loopback.transport.call: CLI/health/starter token call, never carries mark.
+            tok = person_mark.set(True)
+            try:
+                status, data = await asyncio.to_thread(loopback_call, up.info(), "GET",
+                                                       "/api/read")
+                assert status == 200 and data == {"ok": True}
+            finally:
+                person_mark.reset(tok)
+            assert [v for k, v in up.requests[-1].headers if k == person_header] == []
+
+        # In-process shell page (/m/ui/...): Router step 6 and GatewayRouter._own both
+        # strip client person headers and expose only person_mark via ui_api.person().
+        seen_inproc: list[tuple[list[bytes], bool]] = []
+
+        async def fake_page(sc, receive, send):
+            names = [k.lower() for k, _ in sc.get("headers") or ()]
+            seen_inproc.append((names, ui_api.person()))
+            await send({"type": "http.response.start", "status": 200,
+                        "headers": [(b"content-type", b"application/json")]})
+            await send({"type": "http.response.body", "body": b'{"ok":true}'})
+
+        desk_router = Router(Harness(tmp_path / "desk").sessions, page=fake_page)
+        own_gw_router = GatewayRouter(
+            phone=None, mounts=lambda: {}, table=lambda: shell_table(),
+            mount=lambda: Mount(mounted=False, reason="off"),
+            page=fake_page, push=None, starters=None, acts=None, key=lambda: b"k" * 32)
+        for marked in (False, True):
+            forged = b"0" if marked else b"1"
+            tok = person_mark.set(marked)
+            try:
+                got = await Browser(desk_router, fake_scope(
+                    "GET", "/m/ui/api/read", [(person_header, forged)])).start().answer()
+                assert got.status == 200
+                ans = await own_gw_router._own(
+                    fake_scope("GET", "/m/ui/api/read", [(person_header, forged)]),
+                    lambda: asyncio.sleep(0), None)
+                assert ans[0] == 200
+            finally:
+                person_mark.reset(tok)
+            for names, got_mark in seen_inproc[-2:]:
+                assert person_header not in names
+                assert got_mark is marked
+
+    run(body)
 
 
 def test_a_path_missing_from_the_export_is_a_404_and_starts_nothing(shell, tmp_path):

@@ -118,10 +118,12 @@ class _NoAnswer(Exception):
 
 
 def upstream_headers(headers: Iterable[tuple[bytes, bytes]], *, host: str, token: str,
-                     person: bool = False
-                     ) -> list[tuple[bytes, bytes]]:
-    """The headers a page server gets: `Host` and the token first, then the browser's
-    headers of the allowlist, in order. A browser's own `Host` or token never passes."""
+                     person: bool) -> list[tuple[bytes, bytes]]:
+    """The headers a page server gets: `Host` and the token first, then `X-Moxi-Person: 1`
+    when `person` is true, then the browser's headers of the allowlist, in order. A
+    browser's own `Host`, token or person header never passes."""
+    if not isinstance(person, bool):
+        raise TypeError("person must be a bool")
     marked = [(PERSON_HEADER.lower().encode("ascii"), b"1")] if person else []
     return [(b"host", host.encode("ascii")), (b"x-moxi-token", token.encode("ascii")),
             *marked, *forwarded(headers)]
@@ -310,11 +312,14 @@ class Client:
         self.starters = starters
 
     async def request(self, module: str, method: str, target: str, *,
+                      person: bool,
                       headers: Iterable[tuple[bytes, bytes]] = (),
                       body: bytes | AsyncIterable[bytes] = b"", act: bool = False,
-                      streaming: bool = False, person: bool = False) -> Response:
+                      streaming: bool = False) -> Response:
         """Send one request to `module`'s server and return its `Response` once the
-        answer's head is in. `target` is the upstream path and query. `headers` are the
+        answer's head is in. `target` is the upstream path and query. `person` is required
+        and decides whether `X-Moxi-Person: 1` is sent for a marked session or device;
+        requiring it ensures no caller omits the mark by default. `headers` are the
         browser's; only the allowlist of them is sent. `act` sends it on a newly proved
         connection within 0.25 s of the proof; `streaming` gives it a connection of its own,
         no read deadline, and the drain's cut.
@@ -323,6 +328,8 @@ class Client:
         `BrowserGone` when the body ran out from under it. The caller ends the returned
         `Response` with `aclose()`, so a drain can go on.
         """
+        if not isinstance(person, bool):
+            raise TypeError("person must be a bool")
         browser = list(headers)
         retry_unsent = True
         retry_sent = method == "GET" and isinstance(body, (bytes, bytearray))
