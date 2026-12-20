@@ -684,6 +684,11 @@ def _entry(harness: str, spec: McpServer) -> dict[str, object]:
     return entry
 
 
+def codex_server(spec: McpServer) -> dict[str, object]:
+    """One server as Codex's config takes it, its token as the name of its variable."""
+    return _entry("codex", spec)
+
+
 def opencode_server(spec: McpServer) -> dict[str, object]:
     """One server as OpenCode's config takes it, its token as `{env:VAR}`."""
     return _entry("opencode", spec)

@@ -168,10 +168,18 @@ label = "Port for agents' tools"
 [connector.identity]
 type = "string"
 default = "claude-app"
-doc = "The global comms name comms' tools in the Claude apps send and receive as, through the connector. Provisioned as a standing name when the connector starts them."
+doc = "The default global comms name comms' tools in the Claude apps send and receive as, through the connector. Provisioned as a standing name when the connector starts them."
 read = "start"
 label = "The name the Claude apps send as"
-line = "The global comms name comms' tools in the Claude apps use, through the connector."
+line = "The default global comms name comms' tools in the Claude apps use, through the connector."
+
+[connector.identities]  # noqa: MX4 -- the connector's list of names; archive.identities is an older record's file path, a different table's key
+type = "list"
+default = []
+doc = "More global comms names comms' tools in the Claude apps act for, each a Moxi identifier a chat passes to startup; at most 7, beside connector.identity."
+read = "start"
+label = "More names the Claude apps act for"
+line = "Each a Moxi identifier, beside the default name; empty acts for that name alone."
 
 [connector.wait_default_s]
 type = "int"

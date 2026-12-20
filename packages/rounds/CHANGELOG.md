@@ -12,6 +12,15 @@
   including ones added later. A stage's own mark wins over the project's, and a
   commission releases the stage. The new `hold.marked` log event is ignored by
   older rounds versions, which keep reading the rest of the log and show no hold.
+- A round whose stage needs another round's stage no longer folds that round's log again
+  for every need, step and past event in one call: `moxi rounds next` on such a round at
+  its retro took minutes and now takes seconds. A fold no longer copies each frozen
+  version's design block. The read API offers `reading()` (interface 9).
+- `moxi rounds brief --role build` writes one brief, `brief-<b>-build-<n>.md`, holding
+  every line of `--slices` in order, where it wrote one brief per line. Its stop line has
+  the builder commit each slice and hand off between slices, once the session says the
+  context passed its mark or where the next slice works in another area. The stage's base
+  brief, a split fix and a merge are written as before.
 - One unreadable queue file no longer ends the notice timer's pass. The timer skips that
   repo until the next pass, then continues retries for other repos, Landed lines and the
   self-start.
