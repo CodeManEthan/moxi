@@ -19,6 +19,7 @@ from typing import Any
 
 import pytest
 from moxi_dev.testing import console_script, short_dir, wait_for
+from moxi_ui import testing as kit
 from moxi_ui.session import LIMIT
 from moxi_ui.testing import LANDING_PATH, WAIT_S
 from moxi_ui.testing.shell import Session
@@ -665,6 +666,42 @@ def test_the_clip_check_reads_each_width_with_the_band_hidden_and_shown(ui_page,
     assert [(one["width"], one["band"]) for one in read] == [
         (width, state) for width in (1280, 1440, 1920, 390) for state in states]
     expect(ui_page.locator("#moxi-pages")).to_be_hidden()
+
+
+@pytest.mark.browser
+@IN_PAGE
+def test_the_stored_sign_in_matches_the_state_a_browser_stores_for_its_own_session(
+        ui_browser, ui_contexts, ui_shells, fixture_site):
+    shell = ui_shells(site=[fixture_site])
+    built = kit._stored_sign_in(shell)
+    context = ui_contexts(shell, sign_in=False, service_workers="block")
+    context.route(kit._another_modules, lambda route: route.abort())
+    page = context.new_page()
+    shell.sign_in(page)
+    stored = context.storage_state()
+    page.goto(LANDING_PATH)
+
+    [built_cookie], [stored_cookie] = built["cookies"], stored["cookies"]
+    [built_origin], [stored_origin] = built["origins"], stored["origins"]
+    [built_key], [stored_key] = built_origin["localStorage"], stored_origin["localStorage"]
+    assert built_cookie["value"] != stored_cookie["value"]
+    assert built_key["value"] != stored_key["value"]
+    assert abs(built_cookie["expires"] - stored_cookie["expires"]) < 2
+    built_cookie = {**built_cookie, "value": "session", "expires": 0}
+    stored_cookie = {**stored_cookie, "value": "session", "expires": 0}
+    built_key = {**built_key, "value": "key"}
+    stored_key = {**stored_key, "value": "key"}
+    assert built_cookie == stored_cookie
+    assert {**built_origin, "localStorage": [built_key]} == {
+        **stored_origin, "localStorage": [stored_key]}
+
+
+@pytest.mark.browser
+@IN_PAGE
+def test_the_stored_sign_in_starts_no_page_server(ui_browser, ui_shells, fixture_site):
+    shell = ui_shells(site=[fixture_site])
+    kit._stored_sign_in(shell)
+    assert {row["module"]: row["starts"] for row in shell.servers() if row["starts"]} == {}
 
 
 @pytest.mark.browser
