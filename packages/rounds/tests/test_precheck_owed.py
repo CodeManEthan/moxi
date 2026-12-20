@@ -526,6 +526,17 @@ def test_a_raise_made_by_another_process_while_a_part_runs_reaches_the_rest(buil
     assert kit.calls("check")[0]["held"][0]["priority_by"] == "lead"
 
 
+def test_line_first_says_a_raise_waits_for_the_next_ticket_of_a_part_that_runs(fenced,
+                                                                              capsys):
+    with check_line.slot(checking.lock_file(), {
+            **check_line.me(), "round": ROUND, "stage": "B1", "step": "precheck"}) as taken:
+        assert main(["line", "--first", ROUND, "B1", "--as", "lead"]) == 0
+    assert capsys.readouterr().out == (
+        f"raised {ROUND} B1, which holds place 1: its next ticket takes priority 1 "
+        "(by lead)\n")
+    assert taken.left["priority"] == 1
+
+
 def test_a_raise_made_while_a_part_waits_reaches_the_rest(build, kit, holder, monkeypatch):
     monkeypatch.setattr(check_line, "LINE_POLL_S", 0.01)
     kit.plan("tests:a", "tests:b")

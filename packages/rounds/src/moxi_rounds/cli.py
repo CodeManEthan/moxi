@@ -3190,11 +3190,15 @@ def _line(args, out) -> int:
     actor = _actor(args)
     round_name = getattr(args, write.ROUND)
     try:
-        ticket = check_line.prioritize(checking.lock_file(), round_name, args.stage, by=actor)
+        raised = check_line.prioritize(checking.lock_file(), round_name, args.stage, by=actor)
     except ValueError as exc:
         raise BadArgument(str(exc), "wait until that check has a live ticket") from None
+    if isinstance(raised, check_line.Held):
+        print(f"raised {round_name} {args.stage}, which holds place {raised.k}: its next "
+              f"ticket takes priority {raised.record['priority']} (by {actor})", file=out)
+        return codes.OK
     print(f"prioritized {round_name} {args.stage} in the check line at priority "
-          f"{ticket.fields['priority']} (by {actor})", file=out)
+          f"{raised.fields['priority']} (by {actor})", file=out)
     return codes.OK
 
 
