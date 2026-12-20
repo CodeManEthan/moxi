@@ -314,7 +314,7 @@ def test_accounts_route_lists_accounts_and_carries_signin_state_from_usage(
     real_load = modules.load
 
     def fake_load(name, **kwargs):
-        if name == "usage" and kwargs.get("interface") == 14:
+        if name == "usage" and kwargs.get("interface") == 15:
             return SimpleNamespace(ok=True, api=fake_usage, state=modules.PRESENT)
         return real_load(name, **kwargs)
 

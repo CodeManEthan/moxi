@@ -1,4 +1,4 @@
-"""usage's interfaces 1 to 14, the module other Moxi modules import (`moxi_usage.api`).
+"""usage's interfaces 1 to 13 and 15, the module other Moxi modules import (`moxi_usage.api`).
 
 Interface 2 is interface 1 plus four things, each marked below: `report`'s `work_dir`
 filter, the `projects` kind by folder, `saving` on a `terms` total, and `opened` on a
@@ -34,9 +34,9 @@ account contract: `begin_job`, `finish_job`, `JobStart`, `JobResult`, `account_h
 A caller that selects a usage account or brackets a queued run loads usage with
 `interface=12`. Interface 13 is interface 12 plus `STOP_AT_COMMIT_ENV`, the name of the
 commit switch's stamp, marked below. A caller that stamps the switch loads usage with
-`interface=13`. Interface 14 is interface 13 plus the read-only stored sign-in reads,
+`interface=13`. Interface 15 is interface 13 plus the read-only stored sign-in reads,
 marked below: `signin_state`, `signin_states` and `SigninResult`. A caller that reads
-account sign-in state loads usage with `interface=14`.
+account sign-in state loads usage with `interface=15`.
 
 Model facts (`moxi_usage.models`):
 
@@ -143,7 +143,7 @@ Launcher account selection (under interface 12; `moxi_usage.client`):
 * `STATE_HOME_ENV`: the locator for the installation's canonical store, never an account
   selector.
 
-Stored sign-in state (under interface 14; `moxi_usage.signin`):
+Stored sign-in state (under interface 15; `moxi_usage.signin`):
 
 * `signin_state(usage_account_id, *, now=None, env=None)`: the latest stored sign-in
   state for one account as a `SigninResult`, or None when none is stored. A stored

@@ -2,7 +2,7 @@
 
     GET  /api/accounts  each listed account (configured or implicit) by id, harness,
                         name, default and configured flags, with its stored sign-in
-                        state from usage when usage offers interface 14 and a read is
+                        state from usage when usage offers interface 15 and a read is
                         stored (null otherwise)
     GET  /api/agent-names
                         each project preset's comms name sequence in order through one

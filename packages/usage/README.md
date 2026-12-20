@@ -337,7 +337,7 @@ changed provider plan id with the same tier closes nothing. The sign-in supplies
 and provider plan id and keeps the open epoch's windows; configuration supplies windows
 when present, otherwise limits readings do. A configured tier that differs is shown but
 not used and never rejects job measurements; differing windows still may. Usage's
-interface 14 exports read-only `signin_state`, `signin_states` and `SigninResult`, and
+interface 15 exports read-only `signin_state`, `signin_states` and `SigninResult`, and
 `/api/limits` carries `signin_state` on each window row.
 
 Before the core list has a row for a harness, usage keeps reading its old account rows

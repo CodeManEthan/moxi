@@ -411,10 +411,10 @@ def fields(harness: str, available: Callable[[str], bool]) -> list[dict[str, Any
 
 
 def _usage_signins(harness: str | None) -> Mapping[str, Any]:
-    """Stored sign-in states from usage's interface 14, or empty when unavailable."""
+    """Stored sign-in states from usage's interface 15, or empty when unavailable."""
     if not _available()("usage"):
         return {}
-    found = modules.load("usage", interface=14)
+    found = modules.load("usage", interface=15)
     if not found.ok or found.api is None:
         return {}
     try:
@@ -426,7 +426,7 @@ def _usage_signins(harness: str | None) -> Mapping[str, Any]:
 
 def read_accounts(call: Any) -> dict[str, Any]:
     """`GET /api/accounts`: each listed account (configured or implicit), with its
-    stored sign-in state from usage when usage offers interface 14 and a read exists."""
+    stored sign-in state from usage when usage offers interface 15 and a read exists."""
     harness = call.query.get("harness")
     with call.busy("read"):
         try:

@@ -374,16 +374,17 @@ def test_the_announcement_offers_the_page_its_blocks_its_row_and_the_ui_extra():
     assert set(found.components) == {"page", "limits", "cost", "row", "project-facts"}
 
 
-def test_usage_offers_interfaces_1_to_14_and_no_other():
+def test_usage_offers_interfaces_1_to_13_and_15_and_no_other():
     from moxi_usage import api, module
 
-    assert module.INTERFACES == {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14}
-    for interface in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14):
+    assert module.INTERFACES == {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15}
+    for interface in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15):
         found = modules.load("usage", interface=interface)
         assert found.ok, found.reason
         assert found.api is api
-    assert not modules.load("usage", interface=15).ok
-    # what interface 14 adds is the read-only stored sign-in reads
+    for interface in (14, 16):
+        assert not modules.load("usage", interface=interface).ok
+    # what interface 15 adds is the read-only stored sign-in reads
     assert callable(api.signin_state) and callable(api.signin_states)
     assert "state" in api.SigninResult.__slots__
     # what interface 13 adds is the commit switch's stamp

@@ -49,12 +49,12 @@ def test_interface_13_exports_the_commit_switchs_stamp():
     assert "MOXI_USAGE_STOP_AT_COMMIT" in module.SESSION_ENV
 
 
-def test_interface_14_exports_read_only_signin_state():
+def test_interface_15_exports_read_only_signin_state():
     from moxi import modules
     from moxi_usage import module, signin
 
-    assert 14 in module.INTERFACES
-    found = modules.load("usage", interface=14)
+    assert 15 in module.INTERFACES
+    found = modules.load("usage", interface=15)
     assert found.ok, found.state
     assert found.api.signin_state is signin.state_of
     assert found.api.signin_states is signin.stored_all

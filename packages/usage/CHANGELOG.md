@@ -10,7 +10,7 @@
   without rejecting job measurements. A stored signed-out read holds room for at most
   two hours; older reads and unknown sign-ins leave the limits decision unchanged. The
   notice tick refreshes sign-ins at most hourly, doctor and `/api/limits` (`signin_state`)
-  show the state, and interface 14 exports `signin_state`, `signin_states` and
+  show the state, and interface 15 exports `signin_state`, `signin_states` and
   `SigninResult`.
 - `moxi usage limits` and the Usage page read Muse's plan limits from `muse usage
   --json` (Muse 1.5.0 or later): its weekly window, and its shorter window as one row
