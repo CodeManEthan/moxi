@@ -34,6 +34,7 @@ provider_api = _host.api
 Result = provider_api.Result
 SRC = Path(__file__).resolve().parents[1] / "src" / "moxi_comms"
 ME = "claude-app"
+NAMES = (ME,)
 
 
 class Ctx:
@@ -1075,7 +1076,7 @@ CHAT = "session_" + "a1" * 12
 
 def in_wake_state(word):
     """The address file in wake state `word`, as a ring or a look would leave it."""
-    address.record_session(ME, "session_" + "d4" * 12)
+    address.record_session(ME, "session_" + "d4" * 12, names=NAMES)
     end = {"failing": address.BAD, "stale": address.GONE, "works": address.ACCEPTED,
            "no-command": address.NO_START, "fell-back": address.GONE}.get(word)
 
@@ -1087,14 +1088,15 @@ def in_wake_state(word):
             address.ended(doc, doc["session"], end, 0, "archived")
         return doc
 
-    address.update(change)
+    address.update(change, name=ME, names=NAMES)
     if word == "missing":
-        address.address_path().unlink()
-    assert address.wake_state(address.read(), ME) == word
+        address.address_path(name=ME, names=NAMES).unlink()
+    assert address.wake_state(address.read(name=ME, names=NAMES), ME) == word
 
 
 def ringing(tools, identity=ME):
-    tools.ringer = SimpleNamespace(identity=identity, env=None, kick=lambda: None)
+    tools.ringer = SimpleNamespace(identity=identity, names=(identity,), env=None,
+                                   kick=lambda: None)
     return tools
 
 
@@ -1116,7 +1118,7 @@ def test_each_of_the_four_tools_ends_with_the_line_while_mail_cant_wake_the_chat
         rig, tools, word):
     planner(rig)
     in_wake_state(word)
-    line = address.wake_line(ME)
+    line = address.wake_line(ME, names=NAMES)
     for got in each_tool(rig, ringing(tools)):
         assert got.text.endswith("\n" + line) and got.text.count(line) == 1
         assert got.structured["wake"] == line
@@ -1155,6 +1157,6 @@ def test_the_line_goes_once_startup_gives_an_id(rig, tools):
     ringing(tools)
     got, _ = call(tools, "check_messages")
     assert "wake" in got.structured
-    address.record_session(ME, CHAT)
+    address.record_session(ME, CHAT, names=NAMES)
     got, _ = call(tools, "check_messages")
     assert "wake" not in got.structured

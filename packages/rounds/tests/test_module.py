@@ -15,7 +15,7 @@ from moxi_rounds import ci_times, module, notices, paths, render_step, sweeping,
 
 
 def test_the_module_loads_at_interface_one_with_its_read_api():
-    for iface in (1, 2, 3, 4, 5, 6, 7, 8, 10):
+    for iface in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10):
         found = modules.load("rounds", interface=iface)
         assert found.state == modules.PRESENT, found.reason
         assert found.api is moxi_rounds.api

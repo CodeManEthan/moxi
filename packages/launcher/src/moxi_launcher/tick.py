@@ -229,6 +229,7 @@ import sys
 import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import AbstractContextManager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -504,9 +505,12 @@ def tick(*, env: Mapping[str, str] | None = None, room_api: Any = ...,
             try:
                 conn = store.connect(env=env)
                 try:
-                    done = _Tick(conn, env=env, room_api=room_api, teller=teller,
-                                 launch=launch, at=at, rounds_api=rounds_api,
-                                 check_api=check_api, result_api=result_api).run()
+                    ticking = _Tick(conn, env=env, room_api=room_api,
+                                    teller=teller, launch=launch, at=at,
+                                    rounds_api=rounds_api, check_api=check_api,
+                                    result_api=result_api)
+                    with _rounds_reading(ticking.rounds_api, ticking.check_api):
+                        done = ticking.run()
                 finally:
                     conn.close()
             finally:
@@ -517,6 +521,18 @@ def tick(*, env: Mapping[str, str] | None = None, room_api: Any = ...,
                       {"outcome": "busy"})
     finally:
         _ROUND_DIRS.reset(round_dirs)
+
+
+def _rounds_reading(rounds_api: Any, check_api: Any) -> AbstractContextManager[Any]:
+    """The block the tick's whole pass runs in, so its calls of rounds' read API share
+    one read of each round: rounds' `reading()` on `rounds_api`, else on `check_api`
+    where it is an API object, when that API offers it; a block that does nothing
+    otherwise."""
+    api = rounds_api if rounds_api is not None else check_api
+    if api is None or api is ...:
+        return nullcontext()
+    reading = getattr(api, "reading", None)
+    return reading() if callable(reading) else nullcontext()
 
 
 def write_stamp(done: Ticked | None, *, env: Mapping[str, str] | None = None) -> None:
@@ -1644,14 +1660,19 @@ class _Tick:
                          **({"usage_started_at": time.time()} if selected else {}),
                          **git_at(cwd), **baseline, **_reuse_marks(planned, fresh_why),
                          **marks_choice.as_run(item.harness)})
+            launch_detail = {"request_id": request_id, "entry": item.name,
+                             "harness": item.harness, "run": len(runs)}
+            inherited_handoff = _inherited_handoff(job, len(runs))
+            if inherited_handoff is not None:
+                launch_detail["handoff"] = inherited_handoff
+                if "handoff" not in request.typed:
+                    launch_detail["handoff_missing"] = True
             stored = queue_store.update(
                 self.conn, job.seq, expect=queue_store.PICKABLE, state="launching",
                 reason=None, request_id=request_id, entry=item.name, place=place,
                 runs=runs, settings={k: v for k, v in job.settings.items()
                                      if k not in WAIT_KEYS},
-                events=[queue_store.NewEvent("launch", {
-                    "request_id": request_id, "entry": item.name,
-                    "harness": item.harness, "run": len(runs)})])
+                events=[queue_store.NewEvent("launch", launch_detail)])
             if stored is None:
                 return None
             job = stored
@@ -1815,6 +1836,20 @@ class _Tick:
 # -- the pieces a tick and a waiter share ------------------------------------------------
 
 
+def _inherited_handoff(job: queue_store.Job, run_n: int) -> str | None:
+    """The hand-off path a replacement fix job's run `run_n` inherits from the job it
+    replaced: its first run's, and a later run's while every run before it ended
+    rate-limited, as none of those carried the work on."""
+    found = job.settings.get(queue.HANDOFF_OF)
+    if not isinstance(found, Mapping):
+        return None
+    if any((run.get("end") or {}).get("outcome") != "rate-limited"
+           for run in job.runs[:run_n - 1]):
+        return None
+    path = found.get("handoff")
+    return str(path) if isinstance(path, str) and path else None
+
+
 def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, *,
                    first: bool, run_n: int | None = None,
                    selected: usage_client.Selected | None = None,
@@ -1851,7 +1886,10 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
         "handoff_to": str(handoff_path(job, run)),
         "target": found.get("target") or item.target,
     }
-    if not first and run["n"] > 1:
+    inherited_handoff = _inherited_handoff(job, int(run["n"]))
+    if inherited_handoff is not None and Path(inherited_handoff).is_file():
+        typed["handoff"] = inherited_handoff
+    elif not first and run["n"] > 1:
         # The run before this one: on a launch made again with its request id, the job's
         # runs already hold this run, so it is not the last of them.
         prior = (job.runs[int(run["n"]) - 2]

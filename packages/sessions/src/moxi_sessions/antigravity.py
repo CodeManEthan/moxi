@@ -61,6 +61,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import stat
 from pathlib import Path
 from typing import Any
 
@@ -211,10 +212,12 @@ class TrackingLink:
 class Tracking:
     """A conversation's tracking links, in name order: every `entries` entry the rule
     looks at, the `links` among them that name a child, and the `holds` among them that
-    aren't links. `files` is the links' `linked` forms."""
+    aren't links. `files` is the links' `linked` forms. `unreadable` says why the folder
+    could not be listed, None when it was listed or isn't there."""
 
-    def __init__(self, entries: list[TrackingLink]):
+    def __init__(self, entries: list[TrackingLink], unreadable: str | None = None):
         self.entries = entries
+        self.unreadable = unreadable
         self.links = [entry for entry in entries if entry.child_id is not None]
         self.holds = [entry for entry in entries if entry.child_id is None]
         self.files = [entry.linked for entry in self.links]
@@ -233,30 +236,47 @@ def conversation_dir(transcript: Path) -> Path | None:
 _ID_SHAPED = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
+def _is_regular(path: Path) -> bool:
+    """Whether `path` itself, no link followed, is a regular file; one that has gone is
+    none. Raises the OSError of a path that can't be looked at, which `Path.is_file` and
+    `Path.is_symlink` answer False for from Python 3.13."""
+    try:
+        return stat.S_ISREG(path.lstat().st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+
+
 def tracking_links(session_dir: Path) -> Tracking:
     """A conversation's tracking links, by the rule the module docstring gives; a
-    folder that is missing or can't be listed has none. No entry's content is read,
-    and there is no cap: every entry is looked at."""
+    folder that is missing or can't be listed has none, and one that can't be listed
+    says why in `unreadable`. An entry that can't be looked at makes the folder
+    unreadable the same way. No entry's content is read, and there is no cap: every
+    entry is looked at."""
     subagents_dir = session_dir / ".system_generated" / "subagents"
     try:
         items = sorted(subagents_dir.iterdir(), key=lambda item: item.name)
-    except OSError:
+    except (FileNotFoundError, NotADirectoryError):
         return Tracking([])
+    except OSError as exc:
+        return Tracking([], exc.strerror or str(exc))
     entries: list[TrackingLink] = []
-    for item in items:
-        name = item.name
-        linked = f".system_generated/subagents/{name}"
-        low = name.lower()
-        if low.endswith(".json"):
-            if item.is_symlink() or not item.is_file():
-                entries.append(TrackingLink(name, linked, None))
-                continue
-            stem = name[:-len(".json")]
-            child_id = stem if _ID_SHAPED.fullmatch(stem) else None
-            entries.append(TrackingLink(name, linked, child_id))
-        elif ".json." in low:
-            if not item.is_symlink() and item.is_file():
-                entries.append(TrackingLink(name, linked, None))
+    try:
+        for item in items:
+            name = item.name
+            linked = f".system_generated/subagents/{name}"
+            low = name.lower()
+            if low.endswith(".json"):
+                if not _is_regular(item):
+                    entries.append(TrackingLink(name, linked, None))
+                    continue
+                stem = name[:-len(".json")]
+                child_id = stem if _ID_SHAPED.fullmatch(stem) else None
+                entries.append(TrackingLink(name, linked, child_id))
+            elif ".json." in low:
+                if _is_regular(item):
+                    entries.append(TrackingLink(name, linked, None))
+    except OSError as exc:
+        return Tracking([], exc.strerror or str(exc))
     return Tracking(entries)
 
 
