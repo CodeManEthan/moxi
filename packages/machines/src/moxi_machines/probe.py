@@ -18,8 +18,8 @@ after it don't run. `check_many` asks several machines at once, at most `PARALLE
 
 A far session stays open until the far sshd hears that ssh has ended. ssh says so in its
 last bytes, which a ProxyCommand jump (an ssh of its own) still has to carry when ssh
-exits, so ssh is started in a way that leaves the jump running (`ssh_argv`), and an ssh
-that must be stopped is signalled alone and given `SSH_END_GRACE_S`.
+exits, so `ssh_argv` gives the jump a bounded grace to finish those bytes. An ssh that
+must be stopped is signalled alone first, so the jump still gets that grace.
 
 Nothing here reads or sets the environment ssh runs in: the ssh agent and the user's ssh
 config are the user's own.
@@ -49,8 +49,6 @@ END_AFTER_S = 15
 #: How long, in seconds, Moxi lets an ssh it must stop end by itself, with the jump it goes
 #: through, before anything stronger.
 SSH_END_GRACE_S = 3
-#: What starts ssh on Linux and macOS: it ignores SIGHUP and becomes the words after it.
-_HUP_IGNORED = ("/bin/sh", "-c", 'trap "" HUP; exec "$@"', "ssh")
 #: The most machines `check_many` asks at once.
 PARALLEL = 8
 #: The far command whose answer tells the three shells apart.
@@ -122,11 +120,12 @@ def ssh_argv(machine: Machine, command: str, *, options: Sequence[str] = ()) -> 
     `Key=value` string) as one more `-o`, then its `host` and `command`. Raises
     `ValueError` for a machine with `reach = "none"`.
 
-    On Linux and macOS those words come after a `/bin/sh` that ignores SIGHUP and execs
-    them, so the process started is ssh itself, and the ProxyCommand it starts ignores
-    SIGHUP too. ssh hangs its ProxyCommand up as it exits; a jump that died of that would
-    drop ssh's goodbye, and the far session would stay open. A client that can't be run
-    here gets no `/bin/sh`, so starting it raises `OSError`, which `unreached` reads."""
+    On Linux and macOS those words come after a small Python supervisor. It starts ssh
+    with SIGHUP ignored in a process group of its own, which the ProxyCommand inherits.
+    Once ssh exits, the supervisor gives that group `SSH_END_GRACE_S` to carry ssh's
+    goodbye, then ends any survivor. An interrupt reaches ssh alone first, so the jump
+    can still carry the goodbye. A client that can't be run here gets no supervisor, so
+    starting it raises `OSError`, which `unreached` reads."""
     if not machine.by_ssh:
         raise _no_ssh(machine)
     connect_s = max(1, math.ceil(float(machine.connect_timeout_s)))
@@ -137,7 +136,8 @@ def ssh_argv(machine: Machine, command: str, *, options: Sequence[str] = ()) -> 
     argv += [machine.host, command]
     if sys.platform == "win32" or shutil.which(machine.ssh[0]) is None:
         return argv
-    return [*_HUP_IGNORED, *argv]
+    return [sys.executable, "-m", "moxi_machines._ssh_session",
+            str(SSH_END_GRACE_S), *argv]
 
 
 def client_found(machine: Machine) -> bool:
