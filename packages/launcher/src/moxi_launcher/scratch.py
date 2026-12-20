@@ -1223,7 +1223,6 @@ __all__ = [
     "lock_path",
     "log_file",
     "main",
-    "mount_points",
     "read_marker",
     "read_settings",
     "scratch_root",
