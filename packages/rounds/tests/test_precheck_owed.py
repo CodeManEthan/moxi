@@ -621,6 +621,57 @@ def test_a_precheck_inside_a_held_place_takes_no_second_one(build, kit, monkeypa
     assert held["name"] == "mine"
 
 
+@pytest.mark.parametrize("limits", ["at_once = 1", "by_memory = true\nneed_mib = 1"],
+                         ids=["one place", "by memory"])
+@pytest.mark.parametrize("step", ["hold", "check"])
+@pytest.mark.parametrize(("given", "parts"), [
+    ([], ()), (["--if-due"], ("tests:a",)), (["--if-due"], ()),
+    (["--if-due", "--no-wait"], ("tests:a",)), (["--if-due", "--early"], ("lint",))],
+    ids=["check", "parts owed", "nothing owed", "no wait", "early"])
+def test_a_check_inside_a_held_place_is_refused_at_once(build, kit, monkeypatch, capsys,
+                                                        given, parts, step, limits):
+    kit.configure(WAITS if "--early" in given else "timeout_s = 60",
+                  after=f"[check_lock]\n{limits}\n")
+    kit.plan(*parts)
+    monkeypatch.setattr(check_line, "take", lambda *_given: pytest.fail("took a ticket"))
+    path = checking.lock_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    mine = {**check_line.me(), "step": step, "name": "mine", "repo": "proj-a"}
+    with check_line.slot(path, mine, wait=False) as taken:
+        monkeypatch.setenv(proc.RUN_TAG_ENV, taken.tag)
+        assert main(["check", ROUND, "B1", *given, "--as", "coder"]) == 3
+        assert len(list(path.parent.glob("check*.holder.json"))) == 1
+    said = capsys.readouterr().err
+    assert "inside a place of the machine's check line already" in said
+    assert f"run it outside that place: moxi rounds check {ROUND} B1" in said
+    assert kit.calls() == []
+
+
+def test_a_hold_whose_command_is_a_check_ends_without_waiting_for_itself(build, kit,
+                                                                           tmp_path):
+    kit.plan("tests:a")
+    said = tmp_path / "said.txt"
+    words = ["check", ROUND, "B1", "--if-due", "--as", "coder"]
+    command = (sys.executable, "-c",
+               "import sys; from moxi_rounds.cli import main; "
+               "sys.stderr = open(sys.argv[1], 'w', encoding='utf-8'); "
+               "sys.exit(main(sys.argv[2:]))", str(said), *words)
+    started = time.monotonic()
+    assert line_hold(kit, command=command) == 3
+    assert time.monotonic() - started < 60
+    assert "run it outside that place" in said.read_text(encoding="utf-8")
+    assert kit.calls() == [] and no_places()
+    assert main(words) == 0 and kit.ran() == ["tests:a", "check"]
+
+
+def test_a_check_inside_a_place_that_has_run_already_says_so(build, kit, monkeypatch):
+    check(if_due=False)
+    with check_line.slot(checking.lock_file(), {**check_line.me(), "step": "hold",
+                                                "name": "mine", "repo": "proj-a"}) as taken:
+        monkeypatch.setenv(proc.RUN_TAG_ENV, taken.tag)
+        assert main(["check", ROUND, "B1", "--if-due", "--as", "coder"]) == 0
+
+
 def test_the_help_says_what_each_command_holds(capsys):
     for verb, words in (("precheck", "waits for one place"), ("check", "--early")):
         assert main([verb, "--help"]) == 0

@@ -1295,6 +1295,10 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
     `first` puts the run's tickets ahead of every other waiting check, as `moxi rounds
     line --first` does; a check that takes no place here is not changed by it.
 
+    Started inside a place of the line (a held command, another check), a run that needs
+    a place here is refused, its owed pre-check parts too (`_not_inside`): one job holds
+    one place.
+
     Raises `BadArgument` for no stage, a time limit that is not above 0, `early` without
     `if_due` or with `step`, `step` with
     `full`, `urgent` with `lane`, `step` with `lane`, a `step` whose name no step of
@@ -1423,6 +1427,8 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
         found = look(view)
         if found.scratch_line and say is not None:
             say(found.scratch_line)
+        if found.local_due if found.ci is not None else lane is None:
+            _not_inside(held)  # before the gate runs and anything is pushed
         if step is None:
             field = _gate(found, name=name, stage=stage, env=env)
             if field is not None:
@@ -1540,6 +1546,17 @@ class _Held:
     standing: Mapping = dataclasses.field(default_factory=dict)
 
 
+def _not_inside(held: _Held) -> None:
+    """Refuse a run that would need a place of the check line while its caller is in one
+    (`check_line.inside`): waiting, it would wait for its own caller, and the place it is
+    in declared the memory and the workers of another command, not a check's."""
+    if check_line.inside(lock_file(held.env), env=held.env):
+        raise Refused([Unmet(
+            "this command runs inside a place of the machine's check line already, and a "
+            "check needs one of its own: it would wait for the run it is a part of",
+            f"run it outside that place: {held.again}")])
+
+
 def _now_held(held: _Held) -> None:
     """Call `held.on_held`, where one is given: the run now holds its place."""
     if held.on_held is not None:
@@ -1557,7 +1574,9 @@ def _check_lock(held: _Held, found: _Look, *, memory_mib: int | None = None,
     alone; its root, whose free disk is read, is the build's worktree. With `now`, it
     takes a place only when one can be taken now, and raises `check_line.NotFree` otherwise, having taken nothing. The block gets the place
     taken, to name its output and its command in the holder record
-    (`check_line.update_holder`, `check_line.name_first`)."""
+    (`check_line.update_holder`, `check_line.name_first`). Refused inside a place the
+    caller is in (`_not_inside`)."""
+    _not_inside(held)
     path = lock_file(held.env)
     build = found.build
     fields = {**check_line.me(), "round": held.name,

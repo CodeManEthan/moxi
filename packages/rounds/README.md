@@ -3573,7 +3573,9 @@ whatever holds that one. COMMAND ends at the `timeout_s` of REPO's
 check table, else 3600 s, with exit code 1. A SIGTERM, SIGINT or SIGHUP to the hold ends
 COMMAND and everything it started, lets the place go and exits 128 plus the signal's
 number. Run inside a place of the line, such as by a pre-check part's command, it takes
-no second place and runs COMMAND at once. It names no round and records nothing in one,
+no second place and runs COMMAND at once; a `moxi rounds precheck` COMMAND starts takes no
+second one either, and a `moxi rounds check` that would need a place here is refused there,
+since the place was given for COMMAND's own memory and workers. It names no round and records nothing in one,
 and rounds sets no memory cap on it.
 
 **A lander's run** never waits for a pre-check part or a held command, nor for one left
