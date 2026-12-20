@@ -1,6 +1,6 @@
-"""Muse's limits from `muse usage --json`: the decoder's field rules, and the reader
-row driven through a fake `moxi.proc.run`, so no test starts a real `muse`. Every
-reply is made up from the documented shape."""
+"""Muse's limits from `muse usage --json`: the decoder's field rules, the reader row
+driven through a fake `moxi.proc.run`, and a page-shell check that no test starts a
+real `muse`. Every reply is made up from the documented shape."""
 
 from __future__ import annotations
 
@@ -232,3 +232,36 @@ def test_limits_with_muse_not_installed_says_so_on_the_weekly_row(fake_muse, tmp
     (row,) = got.rows
     assert (row.label, row.state) == ("7d", "unavailable")
     assert "is not installed, or muse is not on PATH" in row.reason
+
+
+def test_a_page_shell_polling_limits_never_runs_muse_from_outer_path(
+        tmp_path_factory, monkeypatch):
+    """A real page shell polling the limits stream hits its own harness stand-in and
+    never starts a `muse` on the outer PATH."""
+    shell_mod = pytest.importorskip("moxi_ui.testing.shell", reason="ui is not installed")
+    from moxi_dev.testing import console_script, short_dir
+
+    with short_dir("outer-muse-") as outer_dir:
+        called = outer_dir / "called.txt"
+        console_script(
+            outer_dir, "muse",
+            f"import sys\n"
+            f"with open({str(called)!r}, 'a', encoding='utf-8') as fh:\n"
+            f"    fh.write(' '.join(sys.argv[1:]) + '\\n')\n"
+            f"if sys.argv[1:] == ['--version']:\n"
+            f"    print('muse 1.5.0')\n"
+            f"else:\n"
+            f"    print({reply()!r})\n",
+        )
+        monkeypatch.setenv("PATH", os.pathsep.join((str(outer_dir),
+                                                    os.environ.get("PATH", ""))))
+        home = tmp_path_factory.mktemp("muse-page-shell")
+        with shell_mod.TestShell(home, anchor_at_home=True) as shell:
+            with shell.session().stream("/m/usage/api/events") as stream:
+                assert stream.status == 200
+                _name, data = stream.until(lambda event, _data: event == "limits")
+        assert not called.exists(), f"outer muse ran: {called.read_text(encoding='utf-8')}"
+        muse_rows = [row for row in data["rows"] if row["harness"] == "muse"]
+        assert len(muse_rows) == 1
+        assert muse_rows[0]["state"] == "unavailable"
+        assert muse_rows[0]["reason"].startswith("muse --version ")

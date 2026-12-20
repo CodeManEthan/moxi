@@ -240,8 +240,8 @@ No marks is room. The reason is `no-rule`. A harness with no reader, or a main w
 (`5h` or `7d`) its reader does not give, is no room. The reason is `no-reader`. A window
 such as `7d opus` or `60m` is read from the store, and with no reading the answer says
 the harness has not reported it in the history it keeps. `windows(harness)` names the
-main windows a reader gives. Claude, Codex and Antigravity each give `5h` and `7d`; Grok
-gives `7d`.
+main windows a reader gives. Claude, Codex and Antigravity each give `5h` and `7d`; Muse
+and Grok each give `7d`.
 
 The first match decides. A mark that is over means no room, and `room_at` is when that
 mark stops being over if only the clock moves. Two marks over take the later `room_at`,
@@ -1376,7 +1376,7 @@ With its `connector` extra (`moxi install usage --with connector`), usage gives 
 connector, Moxi's MCP door for the Claude apps, one tool: `refresh_usage`. Ask Claude how your usage stands, in text chat or voice mode, and it
 answers from usage's own records on this machine:
 
-- each plan window of Claude, Codex, Grok and Antigravity, as
+- each plan window of Claude, Codex, Muse, Grok and Antigravity, as
   `moxi usage limits --no-pull` shows it: the percent used, when it resets, when it fills
   at the recent rate if that comes first, and when those figures were last reported. A
   reading over 10 minutes old is marked stale, and a window that has reset since its
