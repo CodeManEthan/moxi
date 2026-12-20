@@ -179,6 +179,14 @@ def test_a_note_the_session_took_is_not_red(conn):
     assert not got.red and not got.relaunch.note_not_taken
 
 
+def test_a_note_held_back_is_not_red(conn):
+    run = ran(conn, "changed", kind="relaunch", mode="self", word="later-turn")
+    store.add_run_event(conn, run.run_id, "note", {"verdict": "not-sent",
+                                                   "why": "the session asked again"})
+    got = read(conn)
+    assert not got.red and not got.relaunch.note_not_taken
+
+
 def test_the_run_that_made_a_launch_counts_as_its_first(conn):
     launched(conn, request_id="r2", session_id=NEW, relaunch_of="r1")
     store.learn_session(conn, "r2", NEW, "minted")

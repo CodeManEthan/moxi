@@ -73,8 +73,9 @@ stop as usual; don't recycle at the end of a task.
 If the verb refuses `no-self-recycle`, your launch doesn't let you recycle: carry on with
 the work.
 
-If a turn comes before the exit, answer only what can't wait and end the turn again. If a
-note from the launcher says the relaunch did not run, carry on with your work.
+A turn that comes before the exit calls the relaunch off. Answer it, bring the handoff up
+to date, then run the command again. If a note from the launcher says the relaunch did not
+run for another reason, carry on with your work.
 
 After a recycle the `start posture:` line of your launch identity (under "THIS LAUNCH")
 reads `relaunched`: read the handoff it names before anything else.

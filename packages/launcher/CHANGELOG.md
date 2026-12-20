@@ -6,6 +6,11 @@
   compaction control, preserves the person's OpenCode config environment for the host to
   resolve, records default rows the mode leaves out, and refuses chosen rows or extra flags
   the ACP host cannot carry.
+- A self relaunch leaves a person `relaunch.person_s` from the end of the last turn no
+  delivery opened, where it counted from that turn's start and could exit right after a
+  long answer. Any turn after the one the agent asked in now calls the relaunch off: the
+  run ends `changed`, word `later-turn`, and the session is told to bring its handoff up
+  to date and run the command again, once no turn is open and unless it already has.
 - A launch set to relaunch itself is told so at its mark even when the launch log is busy
   (usage asks again; needs a usage with this change) or was moved on by a newer launcher
   while the session's endpoint ran (the log is then read without a write).
