@@ -80,9 +80,11 @@ export interface LimitsModel {
 const FIVE_HOUR = 300;
 const WEEK = 10_080;
 /** Each harness's main limit: its windows are labelled by their length alone. */
-const MAIN: Record<string, string> = { claude: "plan", codex: "codex", grok: "credits", antigravity: "gemini" };
+const MAIN: Record<string, string> = {
+  claude: "plan", codex: "codex", muse: "allowance", grok: "credits", antigravity: "gemini",
+};
 const NAMES: Record<string, string> = {
-  claude: "Claude", codex: "Codex", opencode: "OpenCode", grok: "Grok", antigravity: "Antigravity",
+  claude: "Claude", codex: "Codex", opencode: "OpenCode", muse: "Muse", grok: "Grok", antigravity: "Antigravity",
 };
 /** The page's name for a limit that is not its harness's main one, by `<harness>/<limit_id>`;
  * any other is its id with a capital. */
@@ -236,7 +238,8 @@ function warning(early: Drawn[], today: string | null, clock: Clock): Warning | 
  * - A window that is `unavailable` has no row, and a harness with no row has no group.
  * - In a group the rows that fill early come first, the soonest first, then the others
  *   in the answer's order. The group that fills soonest is first; groups in which
- *   nothing fills early follow as Claude, then Codex, then Grok, then Antigravity.
+ *   nothing fills early follow as Claude, then Codex, then Muse, then Grok, then
+ *   Antigravity.
  * - Days are worded against the answer's `today`.
  */
 export function limitsModel(limits: Limits | null, now: number, clock: Clock ): LimitsModel {

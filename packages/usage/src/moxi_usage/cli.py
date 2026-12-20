@@ -133,6 +133,7 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi usage") -> int:
                         help="never runs a harness's usage command, even when the newest "
                              "reading is stale")
     limits.add_argument("--json", action="store_true", help="print one JSON object")
+    _points_parser(verbs)
     _room_parser(verbs)
     _context_parser(verbs)
     _restart_parser(verbs)
@@ -144,6 +145,8 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi usage") -> int:
     try:
         if parsed.verb == "limits":
             return _limits(parsed, prog)
+        if parsed.verb == "points":
+            return _points(parsed, prog)
         if parsed.verb == "room":
             return _room(parsed, prog)
         if parsed.verb == "context":
@@ -412,6 +415,144 @@ def format_age(seconds: float) -> str:
     if seconds < 86400:
         return f"{seconds // 3600}h{(seconds % 3600) // 60:02d}m"
     return f"{seconds // 86400}d{(seconds % 86400) // 3600:02d}h"
+
+
+# --- comparable usage points ----------------------------------------------------------
+
+def _points_parser(verbs: Any) -> None:
+    points = verbs.add_parser(
+        "points", help="print comparable usage-point capacity, headroom and burn",
+        description="Print each usage account's plan windows in the fixed common "
+                    "usage-point unit, with provider evidence and provenance labels.")
+    points.add_argument("--usage-account", help="only this stable usage-account id")
+    points.add_argument("--harness", choices=harnesses.SESSIONS,
+                        help="only this harness's accounts")
+    points.add_argument("--window", help="only this window name, such as 5h or 7d")
+    points.add_argument("--no-pull", dest="pull", action="store_false",
+                        help="do not run a harness's usage command")
+    points.add_argument("--no-pass", dest="fresh", action="store_false",
+                        help="read the token index without updating it")
+    points.add_argument("--json", action="store_true", help="print one JSON object")
+    children = points.add_subparsers(dest="points_verb", metavar="VERB")
+    jobs = children.add_parser("jobs", help="profile recent queued jobs by work label")
+    jobs.add_argument("--work", help="only this work label")
+    jobs.add_argument("--since", metavar="WHEN", help="jobs at or after this time")
+    jobs.add_argument("--json", action="store_true", help="print one JSON object")
+
+
+def _points(args: argparse.Namespace, prog: str) -> int:
+    from moxi.files import LockTimeout
+    from moxi.store import StoreError
+
+    from . import points
+
+    try:
+        if args.points_verb == "jobs":
+            since = _point_since(args.since) if args.since else None
+            result = points.usage_point_jobs(work=args.work, since=since)
+            lines = point_job_lines(result)
+        else:
+            result = points.usage_points(
+                usage_account=args.usage_account, harness=args.harness,
+                window=args.window, fresh=args.fresh, pull=args.pull)
+            lines = point_lines(result)
+    except (ValueError, ConfigError) as exc:
+        print(f"{prog} points: {exc}", file=sys.stderr)
+        return codes.USAGE
+    except LockTimeout as exc:
+        print(f"{prog} points: {exc}", file=sys.stderr)
+        return codes.TEMPFAIL
+    except StoreError as exc:
+        print(f"{prog} points: {exc}", file=sys.stderr)
+        return getattr(exc, "exit_code", codes.ERROR)
+    if args.json:
+        print(json.dumps(result.as_dict(), indent=2))
+    else:
+        for line in lines:
+            print(line)
+    return codes.OK
+
+
+def point_lines(result: Any) -> list[str]:
+    """The compact text table of ``moxi usage points``."""
+    lines = []
+    for account in result.accounts:
+        plan = "incomplete" if account.plan is None else account.plan.get("tier") or "incomplete"
+        if not account.windows:
+            lines.append(f"{account.name}  {account.harness}  {plan}  no applicable windows")
+            continue
+        for window in account.windows:
+            used = "?" if window.used_percent is None else f"{window.used_percent:g}% used"
+            capacity = _point_bounds(
+                window.capacity, window.capacity_conservative, window.capacity_optimistic)
+            left = _point_bounds(
+                window.usage_points_left, window.usage_points_left_conservative,
+                window.usage_points_left_optimistic)
+            burn = _point_cell(window.burn_per_hour)
+            pace = _percent_rate_cell(window.provider_percent_per_hour)
+            reset = "?" if window.resets_at is None else times.moment(
+                window.resets_at, show_seconds=True)
+            age = "?" if window.reading_age_s is None else times.duration(
+                window.reading_age_s)
+            fills = _point_time(window.fills_at)
+            reasons = "; ".join((*window.calibration.reasons, window.fill_reason))
+            lines.append(
+                f"{account.name}  {account.harness}  {plan}  {window.name}  {used}  "
+                f"capacity {capacity}  left {left}  burn {burn}/h  "
+                f"provider pace {pace}  age {age}  reset {reset}  fills {fills}  "
+                f"{window.calibration.state}: {reasons}")
+    lines.extend(f"note: {note}" for note in result.notes)
+    return lines
+
+
+def point_job_lines(result: Any) -> list[str]:
+    """The text of ``moxi usage points jobs``."""
+    lines = []
+    for profile in result.profiles:
+        lines.append(
+            f"{profile.work}: typical {_point_cell(profile.typical)}, {profile.jobs} "
+            f"jobs, range {_point_cell(profile.low)}-{_point_cell(profile.high)}")
+    return lines
+
+
+def _point_marks(value: Any) -> str:
+    """A value's labels, its uncertainty and the token classes missing from it."""
+    marks = [*value.provenance_labels, *value.uncertainty]
+    if value.absent_classes:
+        marks.append("absent " + " and ".join(value.absent_classes))
+    return " [" + ", ".join(marks) + "]"
+
+
+def _point_cell(value: Any) -> str:
+    if value.value is None:
+        shown = "?"
+    else:
+        shown = f"{value.value:.2f} usage points"
+    return shown + _point_marks(value)
+
+
+def _point_bounds(typical: Any, conservative: Any, optimistic: Any) -> str:
+    return (f"typical {_point_cell(typical)}, conservative {_point_cell(conservative)}, "
+            f"optimistic {_point_cell(optimistic)}")
+
+
+def _percent_rate_cell(value: Any) -> str:
+    shown = "?" if value.value is None else f"{value.value:.2f}%/h"
+    return shown + _point_marks(value)
+
+
+def _point_time(value: Any) -> str:
+    shown = "?" if value.value is None else times.moment(value.value, show_seconds=True)
+    return shown + _point_marks(value)
+
+
+def _point_since(value: str) -> float:
+    from . import reports
+
+    text = _bound_text(value, utc=False)
+    found = reports.bound(text, reports.Zone(), end=False)
+    assert found is not None
+    return found
 
 
 # --- room -----------------------------------------------------------------------------

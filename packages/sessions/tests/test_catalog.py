@@ -16,7 +16,7 @@ from moxi_sessions import find
 from moxi_sessions.catalog import (ACTIVITY_BYTES, Catalog, Details, Said, Unread,
                                    by_program, cut, reset, shared)
 from moxi_sessions.errors import Unreadable
-from moxi_sessions.shape import CLAUDE, CODEX, OPENCODE, UNKNOWN
+from moxi_sessions.shape import ANTIGRAVITY, CLAUDE, CODEX, OPENCODE, UNKNOWN
 from moxi_sessions.source import HEAD_LINES
 from moxi_sessions.view import TEXT_MAX
 from moxi_sessions.testing import ClaudeTranscript, CodexRollout, OpenCodeDb
@@ -26,6 +26,7 @@ from moxi_sessions.testing.codex import spawn_meta
 from conftest import write_config
 from test_cut_read import AT, own_roots
 from test_cut_read import cut as cut_at
+from test_find import conversation
 
 
 def sid(n: int) -> str:
@@ -130,6 +131,22 @@ def test_opencode_lists_sessions_with_no_parent_and_counts_their_children(roots)
     assert entries[parent.id].path == str(roots[OPENCODE])
     assert entries[parent.id].size is None
     assert entries[alone.id].changed == START + 60
+
+
+def test_antigravity_counts_the_children_its_tracking_files_name(tmp_path):
+    root = tmp_path / "antigravity"
+    parent = conversation(root, "parent", "child-a", "child-b", "ghost")
+    conversation(root, "child-a", "grandchild")
+    for name in ("child-b", "grandchild"):
+        conversation(root, name)
+    conversation(root, "orphan")
+
+    gathered = Catalog({ANTIGRAVITY: root}).gather()
+    entries = {e.session: e for e in gathered.entries if e.harness == ANTIGRAVITY}
+
+    assert {name: e.subagents for name, e in entries.items()} == {"parent": 2, "orphan": 0}
+    assert entries["parent"].path == str(parent)
+    assert [r for r in gathered.roots if r.harness == ANTIGRAVITY] == []
 
 
 def test_codex_leaves_spawned_threads_out_and_keeps_a_fork(roots):
@@ -359,6 +376,20 @@ def test_a_session_whose_subagents_dir_cannot_be_listed_has_no_count(roots, lock
     assert entries[sid(1)].subagents is None and entries[sid(2)].subagents == 0
     # A subagents folder holds no main session, so nothing is lost.
     assert gathered.roots == (Unread(CLAUDE, str(roots[CLAUDE]), None, 1),)
+
+
+@not_root
+def test_an_antigravity_tracking_dir_that_cannot_be_listed_gives_no_count(tmp_path,
+                                                                         locked):
+    root = tmp_path / "antigravity"
+    locked(conversation(root, "parent", "child").parents[1] / "subagents")
+    conversation(root, "alone")
+
+    gathered = Catalog({ANTIGRAVITY: root}).gather()
+
+    assert {e.session: e.subagents for e in gathered.entries} == {"parent": None, "alone": 0}
+    # A tracking folder holds no main session, so nothing is lost.
+    assert gathered.roots == (Unread(ANTIGRAVITY, str(root), None, 1),)
 
 
 @not_root

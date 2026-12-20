@@ -64,11 +64,13 @@ part of comms works:
 - **Windows.** The daemon and the `moxi comms` commands run. `moxi comms claude` starts a
   session, holds its name, replaces a lost adapter and ends with its console, but no mail
   is delivered into the session yet: delivery goes through turns' Claude leg, which is
-  POSIX only. The Codex wrapper doesn't work yet, because turns' Codex host can't start
-  there, and Codex's sandbox isn't proved to let the agent's shell reach comms' pipe (it
-  was refused when checked over SSH). The OpenCode wrapper opens the real OpenCode's
-  window and ends with its console; mail through it has been checked only with a stand-in
-  for OpenCode. Also not checked yet: that the daemon comes back after you log off and on.
+  POSIX only. The Codex wrapper runs on Linux and macOS. It needs turns' Codex host, so on
+  Windows it starts only with a moxi-turns whose README says that host runs there. Mail
+  into a Codex session on Windows has not been seen working yet, and Codex's sandbox isn't
+  proved to let the agent's shell reach comms' pipe (it was refused when checked over SSH).
+  The OpenCode wrapper opens the real OpenCode's window and ends with its console; mail
+  through it has been checked only with a stand-in for OpenCode. Also not checked yet:
+  that the daemon comes back after you log off and on.
 - **The daemon on Windows.** Ctrl+Break in its console stops it cleanly; Task Scheduler
   ends it with no clean stop, and the next start closes what was open and says so. No
   supervisor holds comms' tools port while the daemon is down, so on a machine other
@@ -204,7 +206,7 @@ mark, and that read clears the message's wait.
 | Cold-cache hold: a message to an agent whose prompt cache is cold waits for its next session start, /clear, compaction or turn, on any adapter and from any sender; a send comms cannot read the cache for is refused; checked on send and again by the daemon at delivery | experimental |
 | Windows: the daemon and the `moxi comms` commands, sending from your own terminal | supported |
 | Windows: delivery into Claude Code sessions | not yet: turns' Claude leg is POSIX only |
-| Windows: the Codex wrapper | not yet: turns' Codex host can't start there |
+| Windows: the Codex wrapper | not yet: it needs a turns whose Codex host runs there, and mail into a session there is unproved |
 | Windows: the OpenCode wrapper | experimental: the window is checked with the real OpenCode, mail only with a stand-in |
 | macOS: the daemon, the `moxi comms` commands and Claude Code sessions | supported |
 | macOS: the Codex and OpenCode wrappers | experimental, not checked with the real programs yet |
@@ -234,7 +236,7 @@ mark, and that read clears the message's wait.
 | `moxi comms reserved renew <name>` | mint a fresh token for a send-only name a module reserved, into this process's credential chain; with `--word`, `<name>` is a word a module declares for scoped senders |
 | `moxi comms migrate [--dry-run]` | move an older comms' files into `comms.db` now (the daemon's start does it too) |
 | `moxi comms claude` | launch a named Claude Code session (also `"$(uv tool dir)/moxi/bin/moxi-comms-claude"`); `--headless` runs one with no window and nobody in it |
-| `moxi comms codex` | launch a named Codex session through Moxi turns' Codex host (experimental; not on Windows yet) |
+| `moxi comms codex` | launch a named Codex session through Moxi turns' Codex host (experimental; for Windows see the status table) |
 | `moxi comms opencode` | launch a named OpenCode session through Moxi turns' OpenCode host, or launch a roster identity (also `"$(uv tool dir)/moxi/bin/moxi-comms-opencode"`; experimental) |
 | `"$(uv tool dir)/moxi/bin/moxi-comms-daemon"` | the daemon, in the foreground |
 | `"$(uv tool dir)/moxi/bin/moxi-comms-provision"` | provision standing identities |
@@ -784,6 +786,14 @@ Once a chat has passed its session id, comms rings it: when an agent's mail reac
 name, comms starts a turn in the chat with the mail, instead of leaving it for the chat's
 next `check_messages`. A ring is one run of the `claude` command on this machine,
 `claude -p --cloud <session>`, which posts comms' text into that session as a turn.
+
+Each name comms' connector acts for (`[connector] identity`, and each name in
+`[connector] identities`) rings on its own: the chat that last passed its session id
+under that name, under the one `ring_chat` switch. Each name keeps its own address and
+ring state: the default name's in `chat-address.json` in comms' state folder, every
+other name's in `chat-addresses/<name>.json` there, each with its own lock, its own
+one-ring-a-minute gap and its own backoff. The connector keeps the names it read when it
+started: a change to either key takes effect when it starts again.
 
 - **What rings.** Mail from any verified agent, whatever harness it runs on (Claude
   Code, Codex, OpenCode or another). The operator's mail, a module's post under a
