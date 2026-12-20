@@ -202,10 +202,11 @@ class Mapper:
             return [Marker(**common, marker="turn_start", fields={})]
         if kind == "assistant_message_committed":
             return [Message(**common, role="assistant",
-                            text=_text(event.get("text", "")))]
+                            text=_text(event.get("text", "")), injected=False)]
         if kind in ("reasoning_committed", "reasoning_summary_committed"):
             return [Message(**common, role="assistant",
-                            text=_text(event.get("text", "")), reasoning=True)]
+                            text=_text(event.get("text", "")), reasoning=True,
+                            injected=False)]
         if kind == "assistant_tool_calls_committed":
             calls = event.get("tool_calls")
             if not isinstance(calls, list):
