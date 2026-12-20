@@ -69,6 +69,10 @@ tell it made; the user looks at it, removes it, and runs `commission` again. A s
 declared here is declared in the same append as its build, so a rerun of the same
 command declares the same id and adopts its own stopped run's worktree.
 
+**A stage on hold** (`on_hold`) is commissioned like any other, and the commission
+releases it: a hold of its own by the log's order, and its project's by `project_hold`,
+the pointer of that hold, which the event then carries.
+
 **Again after a drop.** A dropped build counts for nothing: its stage is commissioned
 again under the same id, with `existing` on the branch the drop kept or on a fresh
 branch once that one is deleted. Its worktree, if kept, is refused until it is gone.
@@ -87,7 +91,7 @@ from pathlib import Path
 from moxi import proc
 
 from . import (acts, builds, by_branch, claiming, commission_block, design_block, ending,
-               folders, freezing, gitreads, index, open_builds, paths, places, pointers,
+               folders, freezing, gitreads, index, on_hold, open_builds, paths, places, pointers,
                private_files, sizing, skips, stages, stepping, steps, tracing, versions,
                write)
 from . import settings as own
@@ -321,6 +325,9 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
             fields["started_in"] = started
         if self_start:
             fields["self_start"] = True
+        hold = on_hold.of(view.state, view.project_state, found.stage)
+        if hold is not None and hold.whose == on_hold.PROJECT:
+            fields["project_hold"] = hold.record
         return [*entries, write.Entry("build.commissioned", fields)]
 
     written = write.record(

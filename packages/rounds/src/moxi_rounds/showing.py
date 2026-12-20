@@ -342,6 +342,8 @@ def history_of(event: dict, *, here: bool = False) -> str | None:
         needed = event.get("needs")
         if isinstance(needed, list) and needed:
             of += f", also needs {', '.join(map(str, needed))}"
+    if event.get("type") == "hold.marked":
+        of = f"{event.get('stage')}: {event.get('state')}, record {event.get('record')}"
     if event.get("type") == "design.frozen":
         of = f"v{event.get('version')}"
     if event.get("type") == "thread.decided":
