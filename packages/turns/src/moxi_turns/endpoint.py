@@ -91,6 +91,7 @@ from typing import Any
 
 from moxi.paths import Layout
 
+from . import code as turns_code
 from . import config as turns_config
 from . import held_copy as turns_held_copy
 from . import invocations as turns_invocations
@@ -390,10 +391,13 @@ class Endpoint:
 
     def __init__(self, harness: Harness, *, env: Mapping[str, str] | None = None,
                  registry: turns_listeners.Registry | None = None,
-                 session_id: str | None = None):
+                 session_id: str | None = None,
+                 plugin_file: os.PathLike[str] | str | None = None):
         self.harness = harness
         #: The session's environment: the endpoint inherits it, and listeners get it.
         self.env: dict[str, str] = dict(os.environ if env is None else env)
+        #: Whether the files already held by this process still match its install.
+        self._code = turns_code.Held(harness.name, self.env, plugin_file=plugin_file)
         self.layout = Layout(turns_config.MODULE)
         self._config = turns_config.reader(self.env)
         settings = self._config.start()          # a ConfigError here refuses the start
@@ -743,6 +747,7 @@ class Endpoint:
         if closed:
             protocol.remove_lock(self.address)
         self._end_life()
+        self._code.close()
         self._closed.set()
         log.info("endpoint %s ended: %s", self.nonce, reason)
 
@@ -786,6 +791,7 @@ class Endpoint:
                 "started": self.started_at,
                 "endpoint_version": self.version,
                 "mod_version": self.harness.mod_version,
+                "code": self._code.look(),
             }
             transport = getattr(self.harness, "transport", None)
             if transport:

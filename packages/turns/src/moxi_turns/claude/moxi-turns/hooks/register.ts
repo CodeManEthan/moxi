@@ -1847,7 +1847,8 @@ async function spawn($: Dollar): Promise<void> {
     return
   }
   // A headless session's endpoint leaves question mode out of its table.
-  const argv = headless === true ? [...command, HEADLESS] : command
+  const pluginFile = `${$.plugin.root}/hooks/register.ts`
+  const argv = [...command, '--plugin-file', pluginFile, ...(headless === true ? [HEADLESS] : [])]
   void (async () => {
     let buf = ''
     try {
