@@ -1,11 +1,11 @@
 """`brief`: the briefs a build's workers are handed, written by rounds so that every
 worker of every build reads the same process, whoever starts it.
 
-`write(round, stage, role=...)` writes, for the open build of the stage, one brief per
-slice of a `build`, in the slice list's order; one brief for a `fix`, holding every open
-finding of the report in order, or one per group when a slices file splits them; or one
-brief for a `merge` or a `check`; for a `build` it first writes the stage's base brief.
-It sizes each worker's brief in the same call, as `mark ROUND B<n> --brief FILE` would
+`write(round, stage, role=...)` writes, for the open build of the stage, one brief for a
+`build`, holding every slice in the slice list's order, after the stage's base brief;
+one brief for a `fix`, holding every open finding of the report in order, or one per
+group when a slices file splits them; or one brief for a `merge` or a `check`. It sizes
+each worker's brief in the same call, as `mark ROUND B<n> --brief FILE` would
 (`sizing.size`), and gives the paths in order. It never overwrites a file: a sized brief
 is a record.
 
@@ -21,41 +21,45 @@ is a record.
    (`commission_block.changed`).
 4. The role's paragraph (`ROLE_PARAGRAPHS`). A `fix` with no slices file says "Fix the
    findings below, in order" where a split `fix` says "the findings of your slice".
-5. For a `build`, a split `fix` and a `merge`, the numbered slice list, the brief's own
-   slice marked (`Your slice: <k> of <n>`), and past the first the line naming the
-   build's base commit the slices before it are committed on. A `build`'s slices are
-   the lines of the lead's slices file. A `fix` with a slices file is the lead's groups
-   of the report's open findings, each line starting with the ids of the findings in
-   it. A `fix` with no slices file has no slice list: in its place a Findings list, the
-   report's open findings in the report's order, each `<id> (<severity>): <text>`, with
-   no "Your slice" line. A `merge` is one slice. A `check` has no list: in its place,
-   what `moxi rounds next` prints for the stage's verification step
-   (`next_step.stage_lines`), and an earlier report's findings for a re-check to
-   restate.
-6. For every role but `check`, a stop line, the same for every harness. A `build`, a
-   split `fix` and a `merge` carry `STOP_LINE`. A `fix` with no slices file carries
-   `FIX_STOP_LINE`: fix the findings in order and hand off between them once the
-   session says the context passed its mark. Neither names a figure: the mark lives in
+5. For a `build`, a split `fix` and a `merge`, the numbered slice list. A `build`'s
+   slices are the lines of the lead's slices file, none marked as the brief's own, then
+   the line naming the build's base commit, which tells a builder that goes on from a
+   hand-off where to read the slices already committed. A `fix` with a slices file is
+   the lead's groups of the report's open findings, each line starting with the ids of
+   the findings in it; the brief's own slice is marked (`Your slice: <k> of <n>`), and
+   past the first a line names the build's base commit the slices before it are
+   committed on. A `fix` with no slices file has no slice list: in its place a Findings
+   list, the report's open findings in the report's order, each `<id> (<severity>):
+   <text>`, with no "Your slice" line. A `merge` is one slice, marked as a split `fix`'s
+   is. A `check` has no list: in its place, what `moxi rounds next` prints for the
+   stage's verification step (`next_step.stage_lines`), and an earlier report's
+   findings for a re-check to restate.
+6. For every role but `check`, a stop line, the same for every harness. A split `fix`
+   and a `merge` carry `STOP_LINE`. A `build` carries `BUILD_STOP_LINE`: build the
+   slices in order and hand off between them once the session says the context passed
+   its mark, or where the next slice works in another area. A `fix` with no slices file
+   carries `FIX_STOP_LINE`: fix the findings in order and hand off between them once the
+   session says the context passed its mark. None names a figure: the mark lives in
    the run's own settings. In the same section, the foreground line
    (`FOREGROUND_LINE`) and the commit line (`COMMIT_LINE`); a `check` brief carries
    the foreground line alone, in a section of its own.
 7. The repo's lines for the role (`role_brief.<role>`, the `defaults` lines then the
    project's), then the lead's note.
 
-**The stage's base brief**, `base-<b>-<n>.md`, is what every slice of a build reads
-before its first edit, and hands out no task: a line naming the round, the stage and
-the base commit; the commission block; the text of each `--base-read` file in the round
-folder; and for each `--base-read` path in the repo the ask to read it as it was at the
-base commit. It carries no data block, no fixed line, no slice, no role paragraph and no
-stop line, so it is not sized.
+**The stage's base brief**, `base-<b>-<n>.md`, is what a builder reads before its first
+edit, and hands out no task: a line naming the round, the stage and the base commit; the
+commission block; the text of each `--base-read` file in the round folder; and for each
+`--base-read` path in the repo the ask to read it as it was at the base commit. It
+carries no data block, no fixed line, no slice, no role paragraph and no stop line, so
+it is not sized.
 
 **Where they go.** A worker's brief goes to `brief-<b>-<role>-<n>.md` in the round
-folder. A `build`, and a `fix` whose slices file splits it, goes to
-`brief-<b>-<role>-<n>-s<k>.md`. `<n>` is the next number free for the stage and role,
-shared by a fix's one brief and its split briefs, and `<k>` is the slice. `out` names
-the file for a `merge` or `check` brief, in the round folder. The calls for one round
-take turns on a lock in rounds' folder of locks while they pick the number and write,
-so two never take the same name.
+folder. A `fix` whose slices file splits it goes to `brief-<b>-fix-<n>-s<k>.md`. `<n>`
+is the next number free for the stage and role, counting both forms of name and, for a
+`build`, its base briefs; `<k>` is the slice. `out` names the file for a `merge` or
+`check` brief, in the round folder. The calls for one round take turns on a lock in
+rounds' folder of locks while they pick the number and write, so two never take the same
+name.
 
 **What is refused**, with nothing written: a role that is none of `ROLES`; a stage with
 no open build; a `build`, `fix` or `merge` of a stage that declared slices at its
@@ -94,7 +98,7 @@ BUILD, FIX, MERGE, CHECK = ROLES
 FIXED_LINE = ("Brief for round {round}, stage {stage}, role {role}; lead {lead}; "
               "round folder {folder}.")
 
-#: The stop line a `build`, a split `fix` and a `merge` brief carry.
+#: The stop line a split `fix` and a `merge` brief carry.
 STOP_LINE = (
     "This brief is one slice: build only it, and commit it once, when its tests pass. "
     "When your session tells you your context passed its mark, start nothing the slice "
@@ -103,6 +107,21 @@ STOP_LINE = (
     "is in the tree uncommitted) and end; the slice goes on in a fresh session from it. "
     "If your session gives you a hand-off file, the hand-off goes there; otherwise it "
     "goes in your report as its last section.")
+
+#: The stop line a `build` brief carries. It names no figure: the mark lives in the run's
+#: own settings.
+BUILD_STOP_LINE = (
+    "This brief holds the build's slices, in order. Build them in that order and commit "
+    "each slice once, when its tests pass. After each commit, start the next slice only "
+    "if your session has not told you that your context passed its mark and the next "
+    "slice works in the same area (package, files, design section) as the one just done. "
+    "Otherwise start no next slice. Once your session has told you, finish and commit the "
+    "slice in hand if it needs nothing more than that; if it can't be finished, commit "
+    "nothing of it. Then write a short hand-off (`state: left`; which slices are built "
+    "and in which commits, which are left, where, and what of the one in hand is in the "
+    "tree uncommitted) and end. A fresh builder goes on from it. If your session gives "
+    "you a hand-off file, the hand-off goes there; otherwise it goes in your report as "
+    "its last section.")
 
 #: The stop line a `fix` brief carries when it holds every open finding. It names no
 #: figure: the mark lives in the run's own settings.
@@ -132,11 +151,13 @@ COMMIT_LINE = "Commit what this brief has you commit before you report."
 
 #: Each role's paragraph; `{report}` is the build report's file name.
 ROLE_PARAGRAPHS = {
-    BUILD: ("Build only your slice of this stage, from the design's entry for it. Before "
-            "its commit, run the tests your repo's lines name and the repo's declared "
-            "check. Then append a section for the slice to {report} in the round "
-            "folder: its commit, what it built, the tests and the check with their "
-            "results, and what the next slice must know."),
+    BUILD: ("Build the slices below, in order, from the design's entry for this stage. "
+            "Before each slice's commit, run the tests your repo's lines name and the "
+            "repo's declared check. Then append a section for the slice to {report} in "
+            "the round folder: its commit, what it built, the tests and the check with "
+            "their results, and what the next slice must know. After the last slice, "
+            "close the report with any decision the design left open, its weight, and "
+            "whether it forecloses anything."),
     FIX: ("Fix the findings of your slice, each with a test that fails without the "
           "fix, unless the report says none is needed. A finding you judge wrong is not "
           "fixed, and the report says why. Change nothing else. Append each finding's "
@@ -148,10 +169,6 @@ ROLE_PARAGRAPHS = {
             "round folder with the data block the schema command prints, and run "
             "`moxi rounds verdict` on it."),
 }
-
-#: What the last slice of a build adds to its paragraph.
-LAST_SLICE = ("Yours is the last slice: close the report with any decision the design "
-              "left open, its weight, and whether it forecloses anything.")
 
 #: A slices line of a fix: the ids it opens with, then its words.
 _IDS = re.compile(r"\s*((?:L[1-9][0-9]*[\s,]*)+):?\s*(.*)\Z")
@@ -462,14 +479,21 @@ def _brief_text(it: _Build, *, role: str, block: Sequence[str],
     if is_whole_fix:
         paragraph = paragraph.replace(
             "the findings of your slice", "the findings below, in order", 1)
-    if role == BUILD and k == len(slices):
-        paragraph += " " + LAST_SLICE
     lines += _section(f"Your role: {role}", [paragraph])
     if is_whole_fix:
         said = [f"The open findings, from {earlier.file}:", "",
                 *(f"{number}. {line}" for number, line in enumerate(mine, start=1))]
         lines += _section("Findings", said)
         lines += _section("The stop", [FIX_STOP_LINE, "",
+                                       f"{FOREGROUND_LINE} {COMMIT_LINE}"])
+    elif role == BUILD:
+        base = it.event["base"]
+        said = [*(f"{number}. {line}" for number, line in enumerate(slices, start=1)),
+                "", "Slices already committed on this branch since the build's base "
+                    f"commit {base} are done: read `git log --stat {base}..HEAD` and "
+                    f"their sections in {report} before you start."]
+        lines += _section("Slices", said)
+        lines += _section("The stop", [BUILD_STOP_LINE, "",
                                        f"{FOREGROUND_LINE} {COMMIT_LINE}"])
     elif role == CHECK:
         said = ["As `moxi rounds next` prints it for the step:", "", *_fenced(check)]
@@ -505,7 +529,7 @@ def _base_text(it: _Build, block: Sequence[str], files: Sequence[Path],
     name, stage_id, base = it.found.name, it.build.stage, it.event["base"]
     lines = [f"# Stage base: {name}, {stage_id}", "",
              f"The stage base of round {name}, stage {stage_id}, at the build's base "
-             f"commit {base}. Every slice reads it before its first edit; it hands out "
+             f"commit {base}. A builder reads it before its first edit; it hands out "
              "no task.", ""]
     lines += _section("The commission", _fenced(block))
     for file in files:
@@ -524,9 +548,9 @@ def write(target: str, stage_id: str, *, role: str, by: str,
           base_reads: Sequence[str] = (), note: str | None = None,
           out: Path | str | None = None, settings=None) -> Written:
     """Write the briefs of `role` for the open build of `stage_id` in the round
-    `target`, size each worker's brief, and give what was written. A `fix` with no
-    slices file is one brief. See the module's text for what each holds and what is
-    refused."""
+    `target`, size each worker's brief, and give what was written. A `build` is one
+    brief, and so is a `fix` with no slices file. See the module's text for what each
+    holds and what is refused."""
     if role not in ROLES:
         raise BadArgument(f"{role!r} is not a role a brief is written for",
                           f"give --role as one of {', '.join(ROLES)}")
@@ -546,8 +570,8 @@ def write(target: str, stage_id: str, *, role: str, by: str,
     if role == BUILD:
         slice_lines = _lines_of(slices, "slices file")
         if not slice_lines:
-            raise Refused([Unmet(f"the slices file {slices} holds no line, and a build "
-                                 "is handed out one slice at a time",
+            raise Refused([Unmet(f"the slices file {slices} holds no line, and a "
+                                 "build's brief lists its slices",
                                  "write the slices one a line, in the order they run")])
     elif role == FIX and slices is None:
         is_whole_fix = True
@@ -576,7 +600,8 @@ def _write_files(it: _Build, *, role: str, block, changed, slice_lines, findings
                  earlier, note, out, base_files, repo_paths,
                  is_whole_fix: bool = False) -> tuple[Path | None, list[Path]]:
     """Write the base brief, for a build, and the workers' briefs, under the next
-    number free; give their paths. A whole fix is one file, `brief-<b>-fix-<n>.md`."""
+    number free; give their paths. Every role is one file, `brief-<b>-<role>-<n>.md`, but
+    a split fix, which is one file per group."""
     round_dir, stage_id = it.found.round_dir, it.build.stage
     number = _number(round_dir, stage_id, role)
     low = stage_id.lower()
@@ -585,28 +610,20 @@ def _write_files(it: _Build, *, role: str, block, changed, slice_lines, findings
         base = round_dir / f"base-{low}-{number}.md"
         _new_file(base, _base_text(it, block, base_files, repo_paths))
     briefs = []
-    if is_whole_fix:
-        path = round_dir / f"brief-{low}-{role}-{number}.md"
-        _new_file(path, _brief_text(
-            it, role=role, block=block, changed=changed, slices=(), k=None,
-            mine=findings[0], check=(), earlier=earlier, note=note,
-            is_whole_fix=True))
-        briefs.append(path)
-    elif role in (BUILD, FIX):
+    if role == FIX and not is_whole_fix:
         for k in range(1, len(slice_lines) + 1):
             path = round_dir / f"brief-{low}-{role}-{number}-s{k}.md"
             _new_file(path, _brief_text(
                 it, role=role, block=block, changed=changed, slices=slice_lines, k=k,
-                mine=findings[k - 1] if findings else (), check=(), earlier=earlier,
-                note=note))
+                mine=findings[k - 1], check=(), earlier=earlier, note=note))
             briefs.append(path)
     else:
         path = (round_dir / f"brief-{low}-{role}-{number}.md" if out is None
                 else _out(out, round_dir))
         _new_file(path, _brief_text(
             it, role=role, block=block, changed=changed, slices=slice_lines,
-            k=1 if slice_lines else None, mine=(), check=check, earlier=earlier,
-            note=note))
+            k=1 if role == MERGE else None, mine=findings[0] if is_whole_fix else (),
+            check=check, earlier=earlier, note=note, is_whole_fix=is_whole_fix))
         briefs.append(path)
     return base, briefs
 
@@ -615,7 +632,7 @@ def _refuse_options(role: str, *, slices, report, base_reads, out) -> None:
     """Refuse an option the role takes no part in, and one it can't go without."""
     said = []
     if slices is None and role == BUILD:
-        said.append(("--slices FILE is missing, and a build is handed out by its slices",
+        said.append(("--slices FILE is missing, and a build's brief lists its slices",
                      "write the slices one a line, in order, and give --slices FILE"))
     if slices is not None and role in (MERGE, CHECK):
         said.append((f"--slices is given for a {role}, which is one brief",
@@ -630,8 +647,9 @@ def _refuse_options(role: str, *, slices, report, base_reads, out) -> None:
         said.append((f"--base-read is given for a {role}, and only a build has a stage "
                      "base", "leave --base-read off"))
     if out is not None and role == BUILD:
-        said.append(("--out is given for a build, which writes a brief per slice",
-                     "leave --out off: the briefs are named for their slices"))
+        said.append(("--out is given for a build, which names its own files: its base "
+                     "brief and one brief holding every slice in order",
+                     "leave --out off"))
     if out is not None and role == FIX:
         said.append(("--out is given for a fix, which names its own file: one brief "
                      "holding every open finding in order, or one per group when "
@@ -641,6 +659,6 @@ def _refuse_options(role: str, *, slices, report, base_reads, out) -> None:
         raise BadArgument("; ".join(one for one, _ in said), said[0][1])
 
 
-__all__ = ["ROLES", "BUILD", "FIX", "MERGE", "CHECK", "FIXED_LINE", "FIX_STOP_LINE",
-           "STOP_LINE", "FOREGROUND_LINE", "COMMIT_LINE", "ROLE_PARAGRAPHS", "LAST_SLICE",
-           "Written", "block_lines", "report_name", "write"]
+__all__ = ["ROLES", "BUILD", "FIX", "MERGE", "CHECK", "FIXED_LINE", "BUILD_STOP_LINE",
+           "FIX_STOP_LINE", "STOP_LINE", "FOREGROUND_LINE", "COMMIT_LINE",
+           "ROLE_PARAGRAPHS", "Written", "block_lines", "report_name", "write"]
