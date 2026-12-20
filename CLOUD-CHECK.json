@@ -1,0 +1,20 @@
+{
+  "tip": "5e0675f02bdb98a5fe0d024a9c2971d4229be54a",
+  "base": "22843df4bec8c7838db244de3619c1aa65420e25",
+  "command": "MOXI_TEST_WORKERS=4 timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base 22843df4bec8c7838db244de3619c1aa65420e25",
+  "exit": 1,
+  "packages": {
+    "sessions": "passed",
+    "memory": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/sessions/tests/test_browser_thread_pane.py::test_a_question_arriving_in_another_session_raises_a_toast_whose_show_opens_the_answers[24-hour]"
+  ],
+  "environment_failures": [],
+  "duration_s": 751,
+  "failure_text": {
+    "packages/sessions/tests/test_browser_thread_pane.py::test_a_question_arriving_in_another_session_raises_a_toast_whose_show_opens_the_answers[24-hour]": "        expect(crumb.get_by_role(\"button\", name=\"Questions, 4 open\")).to_be_visible()\n>       expect(toasts).to_have_count(1)\nE       AssertionError: Locator expected to have count '1'\nE       Actual value: 0 \nE       Call log:\nE         - Expect \"to_have_count\" locator(\"moxi-ui-toasts .toast\") with timeout 20000ms\nE         - waiting for locator(\"moxi-ui-toasts .toast\")\nE           44 \u00d7 locator resolved to 0 elements\nE              - unexpected value \"0\"\n\ntests/test_browser_thread_pane.py:247: AssertionError"
+  },
+  "notes": "git 2.43.0 (git-core PPA blocked by proxy); no failures tied to old git. All static steps passed; browser tests ran (Playwright chromium 1248 symlinked to preinstalled 1243). sessions: 1 failed/2595 passed, the failure passed alone on rerun; memory: 995 passed. A first run was killed by the harness's background time limit mid-tests and restarted; this result is from the second, complete run."
+}
