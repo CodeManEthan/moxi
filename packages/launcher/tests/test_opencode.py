@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -96,6 +97,23 @@ Options:
   -i, --interactive  run in direct interactive split-footer mode          [boolean] [default: false]
       --auto         auto-approve permissions that are not explicitly denied (dangerous!)
                                                                           [boolean] [default: false]
+"""
+
+ACP_HELP = """\
+Options:
+  -h, --help         show help                                                             [boolean]
+  -v, --version      show version number                                                   [boolean]
+      --print-logs   print logs to stderr                                                  [boolean]
+      --log-level    log level                  [string] [choices: "DEBUG", "INFO", "WARN", "ERROR"]
+      --pure         run without external plugins                                          [boolean]
+      --port         port to listen on                                         [number] [default: 0]
+      --hostname     hostname to listen on                           [string] [default: "127.0.0.1"]
+      --mdns         enable mDNS service discovery (defaults hostname to 0.0.0.0)
+                                                                          [boolean] [default: false]
+      --mdns-domain  custom domain name for mDNS service (default: opencode.local)
+                                                                [string] [default: "opencode.local"]
+      --cors         additional domains to allow for CORS                      [array] [default: []]
+      --cwd          working directory                                [string] [default: "/work"]
 """
 
 
@@ -232,13 +250,13 @@ def test_opencode_has_a_composer_of_its_own_in_the_three_lists():
     assert "opencode" in compose.COMPOSERS
     assert cat.links is None and cat.passthrough and cat.signin is None
     assert not hasattr(cat, "launched_by")
-    assert list(cat.modes) == ["interactive", "run", "host"]
+    assert list(cat.modes) == ["interactive", "run", "host", "acp"]
     assert cat.modes["interactive"].words == "opencode"
     assert cat.modes["run"].words == "opencode run"
     assert cat.modes["host"].words == "turns' OpenCode host"
     assert cat.traits == catalog.Traits(cache=True, fork=True, identity="wrapper",
                                         resume=True, turns="host")
-    assert [help_.name for help_ in cat.helps] == ["opencode", "run"]
+    assert [help_.name for help_ in cat.helps] == ["opencode", "run", "acp"]
 
 
 def test_each_system_searches_where_opencodes_installers_put_it():
@@ -252,6 +270,7 @@ def test_each_system_searches_where_opencodes_installers_put_it():
 
 def test_the_catalog_matches_opencodes_help():
     read = {("opencode", "--help"): HELP, ("opencode", "run", "--help"): RUN_HELP,
+            ("opencode", "acp", "--help"): ACP_HELP,
             ("opencode", "--version"): "1.19.5\n"}
     found = catalog.diff(HARNESS, read=lambda argv: read[tuple(argv)])
     for one in found.helps:
@@ -751,7 +770,8 @@ def test_an_opencode_flag_form_the_classifier_does_not_cover_is_refused():
 
 
 def test_a_harness_whose_command_reads_no_camelcase_compares_flags_as_spelled():
-    catalog.refuse_passthrough("codex", ["--dangerouslyBypassApprovalsAndSandbox"])
+    catalog.refuse_passthrough(
+        "codex", ["--dangerouslyBypassApprovalsAndSandbox"], off_posture=True)
     with pytest.raises(catalog.PostureFlag):
         catalog.refuse_passthrough("codex", ["--dangerously-bypass-approvals-and-sandbox"])
 
@@ -822,9 +842,9 @@ def test_a_command_after_a_known_switch_is_still_refused(work, spelled):
 
 
 @pytest.mark.parametrize("extra", [
-    ["--log-level", "DEBUG"], ["--prompt", "fix the build"], ["--mini", "false"],
-    ["--replay-limit", "5", "--mini"], ["models"], ["pr", "12"], ["--", "/some/other"],
-    ["--mini", "--", "serve"], ["--PRINT-LOGS", "/some/other"],
+    ["--log-level", "DEBUG"], ["--mini", "false"],
+    ["--replay-limit", "5", "--mini"], ["models"],
+    ["--PRINT-LOGS", "/some/other"],
     ["--print-Logs", "serve"], ["-vm", "/some/other"],
 ])
 def test_a_flags_value_another_command_or_a_word_after_a_dash_dash_passes_on_in_the_tui(
@@ -833,15 +853,19 @@ def test_a_flags_value_another_command_or_a_word_after_a_dash_dash_passes_on_in_
     assert list(got.argv) == ["opencode", str(work), *extra]
 
 
-def test_a_held_flag_after_dash_dash_sets_no_yargs_key_and_passes_on(work):
-    got = composed(work, target="terminal", extra=["--", "--yolo"])
-    assert list(got.argv) == ["opencode", str(work), "--", "--yolo"]
+@pytest.mark.parametrize("extra", [
+    ["--prompt", "fix the build"], ["pr", "12"], ["--", "/some/other"],
+    ["--mini", "--", "serve"], ["--", "--yolo"],
+])
+def test_a_prompt_or_second_separator_is_refused_in_the_tui(work, extra):
+    with pytest.raises(catalog.PassedPrompt):
+        composed(work, target="terminal", extra=extra)
 
 
 @pytest.mark.parametrize("word", ["/some/other", "serve", "web", "attach"])
-def test_a_headless_launch_passes_a_word_on_as_the_messages(work, word):
-    got = composed(work, brief="hi", target="headless", extra=[word])
-    assert got.mode == "run" and list(got.argv)[-1] == word
+def test_a_headless_launch_refuses_a_passed_on_message(work, word):
+    with pytest.raises(catalog.PassedPrompt):
+        composed(work, brief="hi", target="headless", extra=[word])
 
 
 def test_the_held_and_passed_commands_are_the_ones_opencodes_help_lists():
@@ -1108,3 +1132,158 @@ def test_the_cache_rows_off_are_taken_in_every_mode_and_window(work):
     for mode, target in (("interactive", "terminal"), ("run", "headless"),
                          ("host", "terminal"), ("host", "slot")):
         direct(work, mode=mode, target=target, keep_warm="off", recycle_on_expiry="off")
+
+
+# -- the line for a model the cache rows can't act on ---------------------------------------
+
+
+@pytest.fixture
+def lifetimes(monkeypatch):
+    """cache's answers by model: no row, a free row, a short lifetime and a long one. The
+    list returned holds each call."""
+    table = {("google", "gemini-a"): None, ("openrouter", "maker/model-a"): None,
+             ("opencode", "free-a"): 0, ("anthropic", "claude-a"): 300,
+             ("edge", "at-360"): 360, ("openai", "gpt-a"): 1800}
+    asked = []
+
+    def lifetime_s(harness, provider, model):
+        asked.append((harness, provider, model))
+        return table[provider, model]
+
+    cache_is(monkeypatch, SimpleNamespace(lifetime_s=lifetime_s))
+    return asked
+
+
+def cache_is(monkeypatch, api, *, ok: bool = True) -> None:
+    """Make `api` the cache a composer loads; every other module loads as it is."""
+    real = modules.load
+
+    def load(name, **kwargs):
+        if name == "cache":
+            return SimpleNamespace(ok=ok, api=api, reason="")
+        return real(name, **kwargs)
+
+    monkeypatch.setattr(modules, "load", load)
+
+
+BOTH = {"keep_warm": "on", "recycle_on_expiry": "clear"}
+NO_ROW = ("cache has no lifetime for that model (a [[lifetime]] row in cache's config "
+          "adds one)")
+FREE = "the model is free, so cache counts no lifetime for it"
+
+
+def short(seconds: int) -> str:
+    return (f"its cache lasts {seconds} s, and acting before it expires needs more than "
+            "360 s")
+
+
+@pytest.mark.parametrize("model, rows, named_rows, why", [
+    ("google/gemini-a", {"keep_warm": "on"}, "keep_warm", NO_ROW),
+    ("google/gemini-a", {"recycle_on_expiry": "clear"}, "recycle_on_expiry", NO_ROW),
+    ("google/gemini-a", {"recycle_on_expiry": "compact"}, "recycle_on_expiry", NO_ROW),
+    ("openrouter/maker/model-a", BOTH, "keep_warm and recycle_on_expiry", NO_ROW),
+    ("opencode/free-a", {"keep_warm": "on"}, "keep_warm", FREE),
+    ("opencode/free-a", BOTH, "keep_warm and recycle_on_expiry", FREE),
+    ("anthropic/claude-a", {"keep_warm": "on"}, "keep_warm", short(300)),
+    ("anthropic/claude-a", {"recycle_on_expiry": "compact"}, "recycle_on_expiry compact",
+     short(300)),
+    ("anthropic/claude-a", {"keep_warm": "on", "recycle_on_expiry": "compact"},
+     "keep_warm and recycle_on_expiry compact", short(300)),
+    ("anthropic/claude-a", BOTH, "keep_warm", short(300)),
+    ("edge/at-360", {"keep_warm": "on"}, "keep_warm", short(360)),
+])
+def test_a_model_a_cache_row_cant_act_on_gets_one_line_and_launches(
+        work, lifetimes, model, rows, named_rows, why):
+    got = direct(work, model=model, **rows)
+    assert got.warnings == (f"{named_rows} can't act on {model}: {why}",)
+    assert got.mode == "host" and model in got.argv
+    assert {name: got.values[name] for name in rows} == rows
+    provider, _, name = model.partition("/")
+    assert lifetimes == [(HARNESS, provider, name)]
+
+
+@pytest.mark.parametrize("typed", [
+    {"model": "openai/gpt-a", "keep_warm": "on", "recycle_on_expiry": "compact"},
+    {"model": "openai/gpt-a", **BOTH},
+    {"model": "anthropic/claude-a", "recycle_on_expiry": "clear"},
+    {"model": "google/gemini-a", "keep_warm": "off", "recycle_on_expiry": "off"},
+    {"model": "google/gemini-a"},
+    BOTH,
+])
+def test_a_launch_whose_cache_rows_can_act_are_off_or_name_no_model_gets_no_line(
+        work, lifetimes, typed):
+    assert direct(work, **typed).warnings == ()
+
+
+def test_a_named_headless_launch_gets_the_line_too(work, lifetimes):
+    got = named(work, brief="do it", target="headless", headless_exit=["done"],
+                keep_warm="on", model="google/gemini-a")
+    assert got.warnings == (f"keep_warm can't act on google/gemini-a: {NO_ROW}",)
+
+
+def unreadable(harness, provider, model):
+    raise ValueError("the table does not load")
+
+
+@pytest.mark.parametrize("api, ok", [
+    (None, False), (SimpleNamespace(), True), (SimpleNamespace(lifetime_s=unreadable), True),
+], ids=["absent", "older", "unreadable-table"])
+def test_a_cache_that_cant_say_gives_no_line(work, monkeypatch, api, ok):
+    cache_is(monkeypatch, api, ok=ok)
+    assert direct(work, model="google/gemini-a", keep_warm="on").warnings == ()
+
+
+def test_the_line_reads_the_installed_caches_own_table(work):
+    modules.reset()
+    for model, why in (("google/no-such-model", NO_ROW), ("opencode/big-pickle", FREE),
+                       ("anthropic/any-model", short(300))):
+        got = direct(work, model=model, keep_warm="on")
+        assert got.warnings == (f"keep_warm can't act on {model}: {why}",)
+    assert direct(work, model="openai/gpt-6-astra", keep_warm="on").warnings == ()
+
+
+# -- the acp target ----------------------------------------------------------------------
+
+ACP_BIN = "/bin/moxi-turns-acp-host"
+
+
+def over_acp(work: Path, *, chosen=(), compaction_enabled: bool = True, **typed):
+    ctx = Context(request_id="r1", actor="ann", runs_dir="/state/runs", brief="hi",
+                  chosen=frozenset(chosen), acp_host=ACP_BIN,
+                  modules=frozenset({"turns"}), compaction_enabled=compaction_enabled)
+    return compose.compose({"harness": HARNESS, "cwd": str(work), "target": "acp",
+                            **typed}, ctx)
+
+
+def test_an_acp_launch_runs_turns_acp_host_with_its_cwd_alone(work):
+    got = over_acp(work)
+    assert (got.mode, got.target) == ("acp", "acp")
+    assert got.argv[:5] == (ACP_BIN, "--harness", HARNESS, "--cwd", str(work))
+    assert not [word for word in got.argv if word.startswith("--agent-arg")]
+    assert catalog.load(HARNESS).modes["acp"].words == "opencode acp"
+    kept = {"OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG_DIR",
+            "OPENCODE_PERMISSION"}
+    assert set(OWNED_ENV) - kept <= set(got.unset_env)
+    assert kept.isdisjoint(got.unset_env)
+    child = common.child_env({name: f"person-{name}" for name in kept}, got)
+    assert {name: child[name] for name in kept} == {
+        name: f"person-{name}" for name in kept}
+
+
+@pytest.mark.parametrize("row, value", [("agent", "plan"), ("auto_approve", True),
+                                        ("permission", ["bash=deny"])])
+def test_a_row_the_acp_mode_does_not_take_is_refused_when_chosen(work, row, value):
+    with pytest.raises(catalog.NotTaken) as caught:
+        over_acp(work, chosen=(row,), **{row: value})
+    assert caught.value.row == row and "opencode acp" in str(caught.value)
+    # Only a default, it is left out and the launch's row says so.
+    defaulted = over_acp(work, **{row: value})
+    assert row in defaulted.values["not_applied"]
+    assert row in defaulted.not_applied
+
+
+def test_the_compaction_setting_reaches_an_acp_launch(work):
+    off = over_acp(work, compaction_enabled=False)
+    assert off.env["OPENCODE_DISABLE_AUTOCOMPACT"] == "1"
+    assert "OPENCODE_DISABLE_AUTOCOMPACT" not in off.unset_env and not off.warnings
+    assert "OPENCODE_DISABLE_AUTOCOMPACT" not in over_acp(work).env

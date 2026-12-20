@@ -75,7 +75,7 @@ def test_one_row_per_harness_and_ok_when_the_help_matches():
     assert rows["catalog.codex"].detail == ("the catalog matches codex --help and codex "
                                             "exec --help (codex 2.1.314)")
     assert rows["catalog.muse"].detail == ("the catalog matches muse --help and muse exec "
-                                           "--help (muse 2.1.314)")
+                                           "--help and muse acp --help (muse 2.1.314)")
 
 
 def test_usage_store_warns_when_the_queue_observed_another_store(monkeypatch):

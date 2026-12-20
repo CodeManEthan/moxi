@@ -329,12 +329,12 @@ def test_a_shared_row_line_names_the_harnesses_that_have_it():
 
 
 @pytest.mark.parametrize("meta, hint", [
-    ("", "nothing to do now: an unknown flag passes on after --"),
+    ("", "nothing to do now: an unknown flag needs --off-posture"),
     ("passthrough = false\n", "nothing to do now: an unknown flag is refused")])
 def test_the_doctor_hint_follows_passthrough(monkeypatch, meta, hint):
     kit.install(monkeypatch, meta=meta)
     gone = SimpleNamespace(command="toy --help", added=("--new",), gone=(), removed=(),
-                           error=None)
+                           mismatched=(), error=None)
     diff = SimpleNamespace(harness="toy", missing=False, errors=(), helps=(gone,),
                            version=None, problems=(), not_found=False)
     monkeypatch.setattr(doctor, "_version", lambda d: "")

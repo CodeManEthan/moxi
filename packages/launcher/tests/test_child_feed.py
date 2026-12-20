@@ -8,7 +8,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
-from moxi import files
+from moxi import files, modules
 
 from moxi_launcher import children, cli, feed, firing, listen_children, listeners, presets, store
 
@@ -123,7 +123,7 @@ def test_an_open_fork_retries_a_refused_steer_then_removes_the_entry(
     monkeypatch.setattr(feed, "_invocation", lambda *_args: ("open", {}))
     monkeypatch.setattr(feed, "_child_row", lambda *_args: object())
     answers = iter(("refused", "started"))
-    monkeypatch.setattr(feed, "_steer", lambda *_args: next(answers))
+    monkeypatch.setattr(feed, "_steer", lambda *_args, **_kw: next(answers))
     slept = []
     assert feed.run(PARENT, CHILD, turns=object(), env=feed_env,
                     sleep=lambda seconds: slept.append(seconds)) == 0
@@ -146,7 +146,7 @@ def test_an_open_fork_waits_on_one_steer_after_its_start_wait_times_out(
             return SimpleNamespace(KIND="started")
 
     class Session:
-        def steer(self, text, *, by):
+        def steer(self, text, *, by, **_options):
             steers.append((text, by))
             return Delivery()
 
@@ -158,6 +158,119 @@ def test_an_open_fork_waits_on_one_steer_after_its_start_wait_times_out(
                     sleep=lambda _seconds: None) == 0
     assert waits == [feed.STEER_WAIT_S, feed.STEER_WAIT_S]
     assert len(steers) == 1 and read_state(feed_env)["queue"] == []
+
+
+class SteeredChild:
+    """A running child that records each steer's text and options, and answers the first
+    `refusals` of them refused."""
+
+    def __init__(self, refusals=0):
+        self.steers = []
+        self.refusals = refusals
+
+    def steer(self, text, **options):
+        self.steers.append((text, options))
+        kind = "refused" if len(self.steers) <= self.refusals else "started"
+        return SimpleNamespace(wait_started=lambda _wait_s: SimpleNamespace(KIND=kind))
+
+    def close(self):
+        pass
+
+
+def turns_speaking(monkeypatch, newest):
+    """An installed turns whose newest interface is `newest`, as the module loader
+    answers for it."""
+    real = modules.load
+
+    def load(name, *, interface=None):
+        if name != "turns":
+            return real(name, interface=interface)
+        return SimpleNamespace(ok=interface is None or interface <= newest, api=object(),
+                               reason=f"turns offers no interface {interface}")
+
+    monkeypatch.setattr(modules, "load", load)
+
+
+def steer_queued(env, monkeypatch, *entries, refusals=0):
+    """Run the feeder over `entries` with the child's fork open; the steers it made."""
+    queued_state(env, entries[0])
+    state = read_state(env)
+    state["queue"] = list(entries)
+    feed._write(state, env)  # noqa: SLF001 -- queue fixture
+    session_obj = SteeredChild(refusals)
+    monkeypatch.setattr(feed, "_invocation", lambda *_args: ("open", {}))
+    monkeypatch.setattr(feed, "_child_row", lambda *_args: SimpleNamespace(request_id="c1"))
+    monkeypatch.setattr(feed, "_session_of", lambda _row, _turns: session_obj)
+    monkeypatch.setattr(feed.times, "moment", lambda at, **_kw: f"moment-{at:g}")
+    assert feed.run(PARENT, CHILD, turns=object(), env=env, sleep=lambda _s: None) == 0
+    assert read_state(env)["queue"] == []
+    return session_obj.steers
+
+
+def typed(queued):
+    """A prompt entry marked as one the person typed."""
+    return {**queued, "own": True}
+
+
+def limit_notes(caplog):
+    return [line for line in caplog.messages if line.startswith("child.feed-limit-kept ")]
+
+
+def test_a_steered_prompt_restarts_the_childs_limit_and_ends_with_the_new_question_line(
+        feed_env, monkeypatch, caplog):
+    caplog.set_level("INFO", logger="moxi.launcher.feed")
+    turns_speaking(monkeypatch, 8)
+    [(text, options)] = steer_queued(feed_env, monkeypatch, typed(entry()))
+    assert options == {"by": feed.BY[feed.PROMPT], "restart_limit": True}
+    before, _, last = text.rpartition("\n\n")
+    assert before == "The person's next prompt:\nnext\n\nSent: moment-22"
+    assert last == ("This is a new question: search for what it needs and cover it in your "
+                    "final report. If your report is already held, do that search and send "
+                    "a new report.")
+    assert limit_notes(caplog) == []
+
+
+def test_an_older_turns_takes_prompts_as_before_and_the_feeder_logs_it_once(
+        feed_env, monkeypatch, caplog):
+    caplog.set_level("INFO", logger="moxi.launcher.feed")
+    turns_speaking(monkeypatch, 7)
+    steers = steer_queued(feed_env, monkeypatch, typed(entry()), typed(entry()),
+                          refusals=2)
+    assert steers == [("The person's next prompt:\nnext\n\nSent: moment-22",
+                       {"by": feed.BY[feed.PROMPT]})] * 4
+    assert len(limit_notes(caplog)) == 1
+
+
+def test_a_prompt_entry_without_the_mark_is_steered_as_before(feed_env, monkeypatch, caplog):
+    caplog.set_level("INFO", logger="moxi.launcher.feed")
+    turns_speaking(monkeypatch, 8)
+    unmarked = entry()
+    unmarked.pop("own", None)  # as a launcher without the mark queued it
+    assert steer_queued(feed_env, monkeypatch, unmarked) == [
+        ("The person's next prompt:\nnext\n\nSent: moment-22", {"by": feed.BY[feed.PROMPT]})]
+    assert limit_notes(caplog) == []
+
+
+@pytest.mark.parametrize("kind", [feed.ASK, feed.REPLY, feed.BRIEF])
+def test_only_a_prompt_restarts_the_childs_limit(feed_env, monkeypatch, caplog, kind):
+    caplog.set_level("INFO", logger="moxi.launcher.feed")
+    turns_speaking(monkeypatch, 8)
+    queued = brief_entry("inv-old") if kind == feed.BRIEF else entry(kind, source=kind)
+    [(text, options)] = steer_queued(feed_env, monkeypatch, queued)
+    assert options == {"by": feed.BY[kind]}
+    assert text == f"{feed.HEADINGS[kind]}\n{queued['text']}\n\nSent: moment-22"
+    assert limit_notes(caplog) == []
+
+
+def test_a_prompt_that_starts_a_new_child_is_its_task_without_the_new_question_line(
+        feed_env, monkeypatch):
+    turns_speaking(monkeypatch, 8)
+    queued_state(feed_env, typed(entry()), current=None)
+    started = []
+    monkeypatch.setattr(firing, "start", lambda next_job, *, env: started.append(next_job))
+    monkeypatch.setattr(firing, "note_fired", lambda *_args, **_kw: None)
+    assert feed.run(PARENT, CHILD, turns=Turns(), env=feed_env, sleep=lambda _s: None) == 0
+    assert [fired.prompt for fired in started] == ["Look into this"]
 
 
 class ParentSession:
@@ -564,7 +677,7 @@ def test_the_rest_of_a_brief_is_steered_into_its_own_invocation(feed_env, monkey
     monkeypatch.setattr(feed, "_invocation", lambda *_args: ("open", {}))
     monkeypatch.setattr(feed, "_child_row", lambda *args: SimpleNamespace(invocation=args[3]))
     steered = []
-    monkeypatch.setattr(feed, "_steer", lambda entry, row, _turns: steered.append(
+    monkeypatch.setattr(feed, "_steer", lambda entry, row, _turns, **_kw: steered.append(
         (entry["kind"], row.invocation)) or "started")
     assert feed.run(PARENT, CHILD, turns=object(), env=feed_env, sleep=lambda _s: None) == 0
     assert steered == [(feed.BRIEF, "inv-old")]
@@ -576,7 +689,7 @@ def test_the_rest_of_a_brief_for_an_invocation_no_longer_current_is_dropped(
         feed_env, monkeypatch, current):
     queued_state(feed_env, brief_entry("inv-old"), current=current)
     monkeypatch.setattr(feed, "_invocation", lambda *_args: ("open", {}))
-    monkeypatch.setattr(feed, "_steer", lambda *_args: pytest.fail("steered"))
+    monkeypatch.setattr(feed, "_steer", lambda *_args, **_kw: pytest.fail("steered"))
     monkeypatch.setattr(feed, "_fire_front", lambda *_args: pytest.fail("fired"))
     assert feed.run(PARENT, CHILD, turns=object(), env=feed_env, sleep=lambda _s: None) == 0
     assert read_state(feed_env)["queue"] == []

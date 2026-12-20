@@ -7,9 +7,9 @@ listener's write never waits on a pass.
 
 A reading is one window of one harness's report, one row:
 
-* `harness`: `claude`, `codex` or `grok`.
+* `harness`: `claude`, `codex`, `grok` or `antigravity`.
 * `limit_id`: Codex's limit id (`codex` when the reading names none); for Claude `plan`,
-  or the scope of a per-model weekly cap.
+  or the scope of a per-model weekly cap; for Antigravity `gemini` or `3p`.
 * `window_minutes`: the window's duration. NULL only for a Claude limit of a kind whose
   duration is not known; a Codex window with no duration is not stored.
 * `slot`: the harness's own name for the slot (`primary`, `five_hour`, ...), kept for
@@ -18,7 +18,7 @@ A reading is one window of one harness's report, one row:
   were first read).
 * `seen_at` (epoch seconds): when those figures were last reported. NULL means the same
   as `observed_at`.
-* `source`: `rollout`, `app-server` or `session-usage`.
+* `source`: `rollout`, `app-server`, `session-usage`, `grok-log` or `agy-usage`.
 * `session_id`, `plan_type`, and `extra` (JSON text of whatever else the reading said).
 * `source_root` and `usage_account_id`: the normalized root actually read and the exact
   configured-root match, or NULL for legacy or unresolved evidence. `plan_epoch_id`

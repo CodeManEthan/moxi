@@ -315,8 +315,9 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
                                "git repository", "give --cwd in a git repository, or "
                                "leave --pre-merge out", row="pre_merge")
         settings["caller_cwd"] = here
+        at_launch = []
         if preset is not None:
-            _preset_ok(preset, harnesses[0], env)
+            at_launch = _preset_ok(preset, harnesses[0], env)
             settings["preset"] = preset
         _bound_over_run_limit(settings, harnesses, work, env)
         notify = asked.notify or (found_step.lead if step_led else None) \
@@ -340,7 +341,7 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
         job_id = asked.job_id or _default_id(conn, asked.brief_file, base)
         _id_ok(job_id)
         settings["after"] = [_bind(conn, dep) for dep in asked.after]
-        warnings = _entries_ok(work, harnesses, env)
+        warnings = [*at_launch, *_entries_ok(work, harnesses, env)]
         if asked.declaration is not None:
             warnings.append({"code": "declaration-not-used",
                              "said": DECLARATION_WARNING})
@@ -744,9 +745,11 @@ def _in_git(path: str) -> bool:
     return found.returncode == 0 and found.stdout.strip() == "true"
 
 
-def _preset_ok(preset: str, harness: str | None, env: Mapping[str, str] | None) -> None:
+def _preset_ok(preset: str, harness: str | None, env: Mapping[str, str] | None
+               ) -> list[dict[str, str]]:
     """Refuse a preset that is missing, of another harness, a rotation entry's own,
-    or setting posture rows other than `[defaults]`."""
+    or setting posture rows other than `[defaults]`. Returns the warning of a settings
+    file that is left to the launch to judge."""
     from . import presets
 
     found = presets.read(env=env)
@@ -771,8 +774,26 @@ def _preset_ok(preset: str, harness: str | None, env: Mapping[str, str] | None) 
             "a queued job's --preset applies wherever it lands; leave --preset out, so "
             "the entry that takes it supplies its own; for an --again copy, queue a new "
             "job without --again", row="preset")
+    given = rotation.preset_settings(held, found.defaults, str(own))
+    if given is not None and given.problem is not None:
+        raise QueueRefused("settings-unread", f"preset {preset}: {given.problem}",
+                           catalog.unread_hint(given.value), row="preset")
     if rotation.off_posture_rows(held, found.defaults, str(own)):
         raise off_posture(preset)
+    extra = (held.values.get(catalog.EXTRA) if catalog.EXTRA in held.values
+             else found.defaults.get(catalog.EXTRA))
+    if extra:
+        source = f"preset {preset}" if catalog.EXTRA in held.values else "[defaults]"
+        try:
+            catalog.refuse_passthrough(str(own), extra, source=source)
+        except (catalog.PassedPrompt, catalog.UnjudgedFlag) as exc:
+            raise QueueRefused(exc.code, exc.problem, exc.hint, row="preset",
+                               exit_code=exc.exit_code) from None
+    if given is None or given.judged:
+        return []
+    return [{"code": "judged-at-launch",
+             "said": f"the settings file {given.value} of preset {preset} is judged at "
+                     "the launch, from the launch's own folder"}]
 
 
 def off_posture(preset: str) -> QueueRefused:

@@ -10,7 +10,8 @@ endpoint directory left behind, the kept ends
 asker, since turns removes none by age), the held copies of reporting children's reports
 (`held copies`, and a `warn` row, named by its invocation, for each one held more than an
 hour ago whose parent session has no live endpoint), when a live
-Codex host last saw the account's rate limits (`codex limits`), the hook times,
+Codex host last saw the account's rate limits (`codex limits`), the headless Claude
+host's last transcript reading (`claude transcript mark`), the hook times,
 and each harness adapter's rows (`ADAPTER_ROWS`: the Claude plugins, the placed copy,
 `endpoint.json` and the Claude Code version; Codex, with the guards hook in the user's
 Codex config; the OpenCode host's binary and the guards plugin in the user's OpenCode
@@ -44,6 +45,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 from collections.abc import Iterator
 
@@ -102,6 +104,7 @@ def check() -> Iterator[moxi_doctor.Row]:
     yield from _kept_rows()
     yield from _held_rows()
     yield _codex_limits_row()
+    yield _field_row()
     yield from _hook_rows()
     for target in ADAPTER_ROWS:
         module_name, _, attr = target.partition(":")
@@ -459,10 +462,17 @@ def _acp_rows(settings, records: list[tuple[object, dict, dict]]) \
 
     selected: dict[str, tuple[float, object, object]] = {}
     last_mcp: dict[str, tuple[float, object]] = {}
+    unguarded: dict[str, dict[str, str]] = {}
+    plugin_judged: dict[str, dict[str, str]] = {}
     for _, hello, record in records:
         harness = record.get("harness") or hello.get("harness")
         if not isinstance(harness, str):
             continue
+        for key, into in (("unguarded", unguarded), ("plugin_judged", plugin_judged)):
+            left = record.get(key)
+            if isinstance(left, dict):
+                into.setdefault(harness, {}).update(
+                    {str(tool): str(why) for tool, why in left.items()})
         started = record.get("started")
         order = float(started) if isinstance(started, (int, float)) else 0.0
         if harness not in selected or order > selected[harness][0]:
@@ -492,11 +502,14 @@ def _acp_rows(settings, records: list[tuple[object, dict, dict]]) \
         version_cmd = profile.version_cmd
         if version_cmd:
             default_argv = profile.command(values, os.environ)
-            if version_cmd[:len(default_argv)] == default_argv:
+            if profile.version_from_command:
+                version_cmd = (command, *version_cmd[1:])
+            elif version_cmd[:len(default_argv)] == default_argv:
                 version_cmd = (*argv, *version_cmd[len(default_argv):])
             elif argv != default_argv:
                 version_cmd = (*argv, *version_cmd[1:])
-            if version_cmd and version_cmd[0] == argv[0]:
+            if version_cmd[0] == argv[0] or (
+                    argv == default_argv and _stem(version_cmd[0]) == _stem(argv[0])):
                 version_cmd = (command, *version_cmd[1:])
         else:
             version_cmd = argv
@@ -531,11 +544,22 @@ def _acp_rows(settings, records: list[tuple[object, dict, dict]]) \
             f"command {command}; {version_text}, tested {profile.tested}; {protocol_text}")
     for name in profiles.names():
         yield _acp_mcp_row(profiles.get(name), last_mcp.get(name, (0.0, None))[1])
-    for profile in installed:
+    for name in profiles.names():
+        profile = profiles.get(name)
         if profile.guard_reach is not None:
-            yield _acp_reach_row(profile)
-        for what, detail in profile.doctor_notes.items():
-            yield moxi_doctor.Row(MODULE, f"ACP {profile.name} {what}", "ok", detail)
+            if profile in installed:
+                yield _acp_reach_row(profile)
+        elif isinstance(profile.hooks, profiles.HookPath):
+            yield _acp_hook_guard_row(profile)
+        elif profile.guard_note is not None:
+            yield _acp_guard_row(profile, unguarded.get(name, {}),
+                                 plugin_judged.get(name, {}), settings)
+        if profile.doctor_rows is not None:
+            for title, state, detail in profile.doctor_rows(os.environ):
+                yield moxi_doctor.Row(MODULE, title, state, detail)
+        if profile in installed:
+            for what, detail in profile.doctor_notes.items():
+                yield moxi_doctor.Row(MODULE, f"ACP {profile.name} {what}", "ok", detail)
 
 
 def _acp_reach_row(profile) -> moxi_doctor.Row:
@@ -547,6 +571,82 @@ def _acp_reach_row(profile) -> moxi_doctor.Row:
         detail = f"a launch here is refused: {reach.refuse}; {detail}"
     return moxi_doctor.Row(MODULE, f"ACP {profile.name} guards",
                            "ok" if reach.refuse is None else "fail", detail)
+
+
+def _acp_hook_guard_row(profile) -> moxi_doctor.Row:
+    """Whether the guards see every call of a harness that takes turns' hooks here."""
+    here = sys.platform in profile.hooks.systems
+    if here and profile.pre_tool_complete:
+        systems = ", ".join({"darwin": "macOS", "linux": "Linux", "win32": "Windows"}
+                            .get(system, system) for system in profile.hooks.systems)
+        detail = (f"turns' hooks judge every tool call, a subagent's and an MCP call "
+                  f"included (proved on {systems}, {profile.title} {profile.tested}); "
+                  f"a guard that "
+                  f"names no {profile.title} tool, question mode among them, doesn't "
+                  "cover it, and one that names only ACP kinds of call judges only what "
+                  f"{profile.title} asks about; the launch names each one that is on")
+    else:
+        system = {"darwin": "macOS", "linux": "Linux", "win32": "Windows"}.get(
+            sys.platform, sys.platform)
+        detail = (f"turns' hooks are not proved on {system}: the guards judge only "
+                  "what the agent asks about, and a launch whose calls a guard covers is "
+                  "refused")
+    return moxi_doctor.Row(MODULE, f"ACP {profile.name} guards", "ok" if here else "warn",
+                           detail)
+
+
+def _stem(word: str) -> str:
+    return os.path.splitext(os.path.basename(word))[0]
+
+
+def _acp_guard_row(profile, unguarded: dict[str, str],
+                   plugin_judged: dict[str, str] | None = None,
+                   settings=None) -> moxi_doctor.Row:
+    """What the guards don't see on `profile`: the refusal its next launch here would get,
+    in that launch's own words; else each tool a guard covers that runs unguarded, or that
+    turns' plugin alone judges, here or in a session now live; and the profile's note."""
+    unguarded, plugin_judged = dict(unguarded), dict(plugin_judged or {})
+    problem = None
+    try:
+        launch = _guard_launch(profile, settings)
+        if not launch.argv or _found_command(launch.argv[0]) is None:
+            return moxi_doctor.Row(MODULE, f"ACP {profile.name} guards", "off",
+                                   f"{profile.title} was not found here")
+        if profile.guard_check is not None:
+            problem = profile.guard_check(launch)
+        if problem is None and profile.guard_gaps is not None:
+            gaps, judged = profile.guard_gaps(launch)
+            for tool, why in gaps.items():
+                (plugin_judged if judged else unguarded).setdefault(tool, why)
+    except Exception as exc:  # noqa: BLE001 - a doctor reports a failed check
+        problem = f"the pre-launch guard check failed: {type(exc).__name__}: {exc}"
+
+    def named(tools: dict[str, str]) -> str:
+        return "; ".join(f"{tool} ({why})" for tool, why in sorted(tools.items()))
+
+    said = []
+    if unguarded:
+        said.append(f"unguarded in a session here: {named(unguarded)}")
+    if plugin_judged:
+        said.append(f"judged only by turns' plugin: {named(plugin_judged)}")
+    said.append(profile.guard_note if problem is None else problem)
+    return moxi_doctor.Row(MODULE, f"ACP {profile.name} guards",
+                           "fail" if problem is not None else "warn" if unguarded else "ok",
+                           "; ".join(said))
+
+
+def _guard_launch(profile, settings):
+    """A launch of `profile` from here, with the guards that are on, as its host reads it."""
+    from . import guards
+    from .acp.profiles import ProcessLaunch
+    from .guards.run import entry_for
+
+    entries = tuple(entry for on in guards.load(env=os.environ).on
+                    if (entry := entry_for(on, profile.name, guards.MAX_WAIT_MS,
+                                           reads_name=profile.reads_name,
+                                           acp_match=True)) is not None)
+    return ProcessLaunch(argv=profile.argv({} if settings is None else settings, os.environ),
+                         cwd=os.getcwd(), env=os.environ, guards=entries)
 
 
 def _acp_mcp_row(profile, last: object) -> moxi_doctor.Row:
@@ -652,6 +752,25 @@ def _held_rows(now: float | None = None,
             "no live endpoint, so no endpoint will place it",
             "a turns endpoint that opens removes it a day after it was held; to read it "
             f"first, open {held_copy.path(record['invocation'])}")
+
+
+def _field_row() -> moxi_doctor.Row:
+    """The headless Claude host's transcript check: the last Claude Code version
+    whose transcript row held the mark, a warning for one that left none, and
+    `not seen yet` when no host has recorded a reading."""
+    from . import claude_host
+
+    record = claude_host.read_field_record(os.environ)
+    if record is None:
+        return moxi_doctor.Row(MODULE, "claude transcript mark", "ok", "not seen yet")
+    version = record.get("version")
+    seen = f"Claude Code {version}" if isinstance(version, str) and version \
+        else "a Claude Code"
+    if record.get("marked") is True:
+        return moxi_doctor.Row(MODULE, "claude transcript mark", "ok",
+                               f"{seen} left the mark in its transcript when last seen")
+    return moxi_doctor.Row(MODULE, "claude transcript mark", "warn",
+                           f"{seen} left no mark in its transcript when last seen")
 
 
 def _codex_limits_row() -> moxi_doctor.Row:

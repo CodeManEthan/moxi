@@ -1,4 +1,4 @@
-"""sessions' interfaces 2 to 12, the module other Moxi modules import
+"""sessions' interfaces 2 to 13, the module other Moxi modules import
 (`moxi_sessions.api`).
 
 Interface 3 is interface 2 plus `retention()` and `Retention`; interface 4 is interface 3
@@ -27,8 +27,13 @@ Interface 11 is interface 10 plus Muse Code's full record mapping (interface 10'
 Interface 12 is interface 11 plus the cut list (`make_cut_list`, `CutListMade`,
 `find_markers`, `MarkerHits`, `MarkerHit`) and the roots a tool call reaches
 (`named_under`).
-Every call of interface 7 behaves as it did.
-A caller loads sessions with the newest interface whose names it uses.
+Interface 13 is interface 12 with no new name: the number says Grok's and Muse's readers
+are right. A `records_since` on a file that ends on a held prompt is `complete`, an
+assistant message's writer is `model`, `session_of` names a Muse session, and a Muse
+header with no recorded `cwd` gives its workspace root.
+Every call of interface 7 behaves as it did for the other harnesses.
+A caller loads sessions with the newest interface whose names it uses, or whose readers
+it relies on.
 
 The one shape (`moxi_sessions.shape`):
 

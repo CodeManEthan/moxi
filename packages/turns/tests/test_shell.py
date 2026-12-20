@@ -6,10 +6,12 @@ from __future__ import annotations
 
 import dataclasses
 import random
+import time
 
 import pytest
 
 import moxi_turns as turns
+from moxi_turns.guards import shell as shell_module
 from moxi_turns.guards.shell import (DIALECTS, MARK_KINDS, SCRIPT_SOURCES, ShellCommand,
                                      ShellMark, ShellRedirect, ShellScript, ShellText,
                                      ShellWord, command_word_index, read_shell,
@@ -102,6 +104,231 @@ def test_text_nested_too_deep_reads_as_unclosed():
     deep = "$(" * 5000 + "kill 211" + ")" * 5000
     shell = read_shell(deep)
     assert shell.commands == () and shell.marks == (ShellMark("unclosed", 0),)
+
+
+def _repeat_to(text, chars):
+    return (text * (chars // len(text) + 1))[:chars]
+
+
+def _best_read(text, dialect):
+    readings = []
+    for _ in range(5):
+        started = time.perf_counter()
+        read_shell(text, dialect=dialect)
+        readings.append(time.perf_counter() - started)
+    return min(readings)
+
+
+def _read_ratio(text_of, small_chars, large_chars, dialect):
+    small = large = float("inf")
+    for _ in range(5):
+        started = time.perf_counter()
+        read_shell(text_of(small_chars), dialect=dialect)
+        small = min(small, time.perf_counter() - started)
+        started = time.perf_counter()
+        read_shell(text_of(large_chars), dialect=dialect)
+        reading = time.perf_counter() - started
+        large = min(large, reading)
+    return large / small
+
+
+def test_sh_reads_in_step_with_the_text():
+    rows = (
+        (lambda chars: _repeat_to("{ ", chars), 1024, 8192),
+        (lambda chars: _repeat_to("A=${x:-b} ", chars), 1024, 8192),
+        (lambda chars: _repeat_to("${a[}", chars), 1024, 8192),
+        (lambda chars: _repeat_to("${a[}", chars) + "]:-x}", 1024, 8192),
+        (lambda chars: _repeat_to("$(${a[})", chars), 2048, 16384),
+        (lambda chars: "${x:-" + "a" * chars + "}", 65536, 524288),
+        (lambda chars: "${x:-b}" + "a" * chars, 32768, 262144),
+    )
+    for text_of, small_chars, large_chars in rows:
+        assert _read_ratio(text_of, small_chars, large_chars, "sh") < 24
+
+    body_chars = 64 * 1024
+    one = "$(cat <<E\n" + "\n" * body_chars + "E\n)"
+    nested = "$(cat <<E\n" * 150 + "\n" * body_chars + "E\n)" * 150
+    assert _best_read(nested, "sh") < 8 * _best_read(one, "sh")
+
+    one = "$(cat <<-E\n\t" + "\n" * body_chars + "E\n)"
+    nested = "$(cat <<-E\n\t" * 150 + "\n" * body_chars + "E\n)" * 150
+    assert _best_read(nested, "sh") < 8 * _best_read(one, "sh")
+
+    body_chars = 8192
+    one = "${x:=" + _repeat_to("a ", body_chars) + "}"
+    nested = "${x:=" * 900 + _repeat_to("a ", body_chars) + "}" * 900
+    assert _best_read(nested, "sh") < 8 * _best_read(one, "sh")
+
+
+def test_powershell_reads_in_step_with_the_text():
+    rows = (
+        (lambda chars: _repeat_to("ab cd ", chars), 1024, 8192),
+        (lambda chars: _repeat_to("$a ", chars), 1024, 8192),
+        (lambda chars: _repeat_to("$a = ", chars), 1024, 8192),
+        (lambda chars: _repeat_to("$a=$a=", chars), 1024, 8192),
+        (lambda chars: _repeat_to("[a] ", chars), 1024, 8192),
+    )
+    for text_of, small_chars, large_chars in rows:
+        assert _read_ratio(text_of, small_chars, large_chars, "powershell") < 24
+
+
+def test_carried_shell_state_matches_its_plain_definitions():
+    rng = random.Random(8173)
+    sh_words = (("!", True), ("{", True), ("if", True), ("then", True), ("time", True),
+                ("-p", True), ("-p", False), ("function", True), ("function", False),
+                ("name", True), ("A=1", True), ("export", True), ("run", True),
+                ("for", True), ("select", True), ("if", False))
+    for _ in range(5000):
+        reader = shell_module._Sh("", [], 0)
+        texts = []
+        plains = []
+        for position in range(rng.randrange(1, 18)):
+            if texts and rng.random() < 0.15:
+                reader.operator(";", position)
+                assert reader.past == 0 and not reader.after_time \
+                    and reader.named is None
+                texts, plains = [], []
+                continue
+            text, plain = rng.choice(sh_words)
+            assert reader.command_position() == (
+                shell_module._past_reserved(reader.cur.words, reader.cur.plain)
+                == len(reader.cur.words)
+            )
+            past = shell_module._past_reserved(reader.cur.words, reader.cur.plain)
+            named = next((word.text for word in reader.cur.words[past:]
+                          if not shell_module._is_assignment(word.text)), None)
+            assert reader.keeps_value("X=a") == (named is None
+                                                  or named in shell_module._DECLARES)
+            reader.add_word(ShellWord(text, position, (), is_sub=False), plain=plain)
+            texts.append(text)
+            plains.append(plain)
+            assert min(reader.past, len(reader.cur.words)) == shell_module._past_reserved(
+                reader.cur.words, reader.cur.plain
+            )
+            expected_for = (bool(texts) and plains[-1] and texts[-1] in ("for", "select")
+                            and shell_module._past_reserved(
+                                reader.cur.words[:-1], reader.cur.plain[:-1]
+                            ) == len(texts) - 1)
+            assert reader.for_position() == expected_for
+
+    # A new command starts each carried value afresh, and a quoted word is
+    # passed or counted only where the plain definitions do so.
+    reader = shell_module._Sh("", [], 0)
+    reader.add_word(ShellWord("time", 0, (), is_sub=False), plain=True)
+    reader.operator(";", 1)
+    reader.add_word(ShellWord("-p", 2, (), is_sub=False), plain=True)
+    assert reader.past == 0
+    reader = shell_module._Sh("", [], 0)
+    reader.add_word(ShellWord("run", 0, (), is_sub=False), plain=True)
+    reader.operator(";", 1)
+    assert reader.keeps_value("X=a") and reader.named is None
+    reader = shell_module._Sh("", [], 0)
+    reader.add_word(ShellWord("time", 0, (), is_sub=False), plain=True)
+    reader.add_word(ShellWord("-p", 1, (), is_sub=False), plain=False)
+    assert reader.past == 2
+    reader = shell_module._Sh("", [], 0)
+    reader.add_word(ShellWord("function", 0, (), is_sub=False), plain=False)
+    assert reader.past == 0
+    reader = shell_module._Sh("", [], 0)
+    reader.add_word(ShellWord("echo", 0, (), is_sub=False), plain=True)
+    reader.add_word(ShellWord("for", 1, (), is_sub=False), plain=True)
+    assert not reader.for_position()
+    reader = shell_module._Sh("", [], 0)
+    reader.add_word(ShellWord("for", 0, (), is_sub=False), plain=True)
+    assert reader.for_position()
+    assert words("time; -p ((a))") == [["time"], ["-p"], [], ["a"], [], []]
+    assert words("echo for ((a))") == [["echo", "for"], [], ["a"], [], []]
+
+    ps_words = ("$a", "$b", "[int]", ",$c", ",", "=", "+=", "??=", "run", "arg",
+                "$a=", "$a+=", "[int]$x=")
+    for _ in range(5000):
+        reader = shell_module._Ps("", [], 0)
+        texts = []
+        for position in range(rng.randrange(1, 18)):
+            if texts and rng.random() < 0.15:
+                reader.operator(";", position)
+                assert reader.targets and reader.group_starts
+                texts = []
+                continue
+            text = rng.choice(ps_words)
+            reader.take(ShellWord(text, position, (), is_sub=False), plain=True)
+            texts.append(text)
+            assert reader.targets == shell_module._ps_targets_only(texts)
+
+        text = "".join(rng.choice(ps_words) for _ in range(rng.randrange(1, 10)))
+        at = 0
+        first = rng.choice((True, False))
+        while at < len(text):
+            plain_cut = shell_module._ps_assignment_cut(text[at:], first=first)
+            expected = None if plain_cut is None else at + plain_cut
+            cut = shell_module._ps_cut(text, at, first=first)
+            assert cut == expected
+            if cut is None:
+                break
+            at = cut
+            first = False
+
+    # A new command starts each carried value afresh, and a word that ends
+    # with an assignment's operator starts the next group.
+    reader = shell_module._Ps("", [], 0)
+    reader.take(ShellWord("run", 0, (), is_sub=False), plain=True)
+    reader.operator(";", 1)
+    assert reader.targets and reader.group_starts
+    reader = shell_module._Ps("", [], 0)
+    reader.take(ShellWord("$a", 0, (), is_sub=False), plain=True)
+    reader.operator(";", 1)
+    assert reader.targets and reader.group_starts
+    for ending in ("$a=", "$a+="):
+        reader = shell_module._Ps("", [], 0)
+        reader.take(ShellWord(ending, 0, (), is_sub=False), plain=True)
+        assert reader.group_starts
+        reader.take(ShellWord(",", 1, (), is_sub=False), plain=True)
+        assert not reader.targets
+
+
+def test_nested_values_and_shared_lookups_keep_their_boundaries():
+    operators = ("-", ":-", "+", ":+", "=", ":=")
+    for outer in operators:
+        for inner in operators:
+            text = f"cat p${{x{outer} a ${{y{inner} b c }} d }}q"
+            assert word(text, 1).fields == ("p", "a", "b", "c", "d", "q")
+
+    for left, right in (("", ""), (" ", ""), ("", " "), (" ", " ")):
+        text = f"cat p${{x:-{left}a b{right}}}q"
+        expected = (("pa", "bq") if not left and not right
+                    else ("p", "a", "bq") if left and not right
+                    else ("pa", "b", "q") if not left and right
+                    else ("p", "a", "b", "q"))
+        assert word(text, 1).fields == expected
+
+    # An inner value that assigns is split as it assigns, the text around
+    # it stays, and an escaped newline joins what it touches.
+    assert word("cat ${x:- ${y:=\"b c\"}}", 1).fields == ("b", "c")
+    assert word("cat ${x:-a${y:=b c}d}", 1).fields == ("ab", "cd")
+    assert word("cat ${x:-a ${y:=b c}}", 1).fields == ("a", "b", "c")
+    assert word("cat ${x:-a\\\nb}", 1).fields == ("ab",)
+
+    nested = read_shell("echo $(${a[) ]:-x}")
+    assert nested.commands[0].words[1].subs == ("${a[) ]:-x}",)
+    assert nested.commands[0].words[1].fields == ()
+    assert word("echo ${a[\n]:-x y}", 1).fields == ()
+    assert word("echo ${a[1]:-x y} ${b[22]:-p q}", 1).fields == ("x", "y")
+    assert word("echo ${a[1]:-x y} ${b[22]:-p q}", 2).fields == ("p", "q")
+
+    # Each kind of heredoc finds its own closing line, and only tabs go.
+    shell = read_shell("cat <<E <<-E\n\tE\nE\nbody2\n\tE\nls\n")
+    assert [r.body for r in shell.commands[0].redirects] == ["\tE\n", "body2\n"]
+    shell = read_shell("cat <<E\n\tE\nx\nE\nls")
+    assert shell.commands[0].redirects[0].body == "\tE\nx\n"
+    shell = read_shell("cat <<E\n E\nE\nls")
+    assert shell.commands[0].redirects[0].body == " E\n"
+    shell = read_shell("cat <<-E\n E\n\tE\nls")
+    assert shell.commands[0].redirects[0].body == " E\n"
+
+    lines = shell_module._Lines("body\nE\n")
+    assert lines.closing(0, 5, "E", strip=False) == -1
+    assert lines.closing(0, 6, "E", strip=False) == 5
+    assert "unclosed" in kinds("cat <<''\n")
 
 
 # --- sh: words, quoting, escapes ------------------------------------------------------------
@@ -591,6 +818,10 @@ def test_ps_what_is_not_an_assignment_keeps_its_first_word():
 
 
 def test_ps_an_operator_written_against_the_pipeline_ends_a_word():
+    assert words("$a=b; $c=d", "powershell") == [["$a=", "b"], ["$c=", "d"]]
+    assert words("=b", "powershell") == [["=b"]]
+    cut = word("$a=`n", 1, dialect="powershell")
+    assert cut.text == "`n" and cut._kept_escape
     assert words("$x=kill 1", "powershell") == [["$x=", "kill", "1"]]
     assert words("$x =kill 1", "powershell") == [["$x", "=", "kill", "1"]]
     assert words("$x=$y=kill", "powershell") == [["$x=", "$y=", "kill"]]
