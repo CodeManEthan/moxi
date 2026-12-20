@@ -18,7 +18,7 @@ import launcher_fake_slots as fake
 import launcher_fake_turns as fake_turns
 from launcher_fake_harness import Harness
 from moxi.paths import Layout
-from moxi_launcher import api, catalog, compose, store, targets
+from moxi_launcher import api, catalog, cli, compose, key_helper, store, targets
 from moxi_launcher.api import LaunchRequest
 from moxi_launcher.compose import Context, claude, common
 
@@ -244,7 +244,7 @@ def test_a_bypass_slot_launch_writes_its_run_file_with_the_key(work, harness, ri
     "ANTHROPIC_AUTH_TOKEN",
     "CLAUDE_CODE_USE_BEDROCK",
 ])
-def test_a_helper_launch_refuses_an_environment_credential_before_writing(
+def test_a_helper_launch_refuses_a_credential_in_its_env_before_writing(
         work, harness, rig, monkeypatch, target, name):
     monkeypatch.setenv(name, "credential")
     with pytest.raises(catalog.Refused, match=name) as caught:
@@ -260,14 +260,40 @@ def test_a_helper_launch_refuses_an_environment_credential_before_writing(
         conn.close()
 
 
-@pytest.mark.skipif(os.name != "nt", reason="Windows environment names are case-blind")
-def test_a_lowercase_environment_credential_is_refused_on_windows(
-        work, harness, rig, monkeypatch):
-    monkeypatch.setenv("anthropic_api_key", "credential")
-    with pytest.raises(catalog.Refused, match="ANTHROPIC_API_KEY"):
-        launch(work, **HELPER)
-    assert rig.calls("start") == []
-    assert not run_file().exists()
+@pytest.mark.parametrize("name", ["anthropic_api_key", "Claude_Code_Use_Bedrock"])
+def test_a_credential_in_another_case_is_refused_only_where_names_have_no_case(name):
+    composed = claude.compose(values(**HELPER), ctx())
+    refused = key_helper.refusal(composed, {name: "1"}, is_windows=True)
+    assert refused is not None and name in refused.problem
+    assert key_helper.refusal(composed, {name: "1"}, is_windows=False) is None
+
+
+@pytest.mark.parametrize("given", ["text", "file"])
+def test_a_helper_in_settings_passed_on_with_no_run_file_is_refused(tmp_path, given):
+    settings = HELPER["settings"]
+    if given == "file":
+        own = tmp_path / "own-settings.json"
+        own.write_text(settings, encoding="utf-8")
+        settings = str(own)
+    composed = claude.compose(values(settings=settings), ctx(compaction_enabled=True))
+    assert composed.settings_file is None
+    assert settings_args(composed.argv) == [settings]
+    refused = key_helper.refusal(composed, {"ANTHROPIC_API_KEY": "credential"})
+    assert refused is not None and "ANTHROPIC_API_KEY" in refused.problem
+    assert key_helper.refusal(composed, {}) is None
+
+
+def test_the_command_line_preview_refuses_a_helper_launch_beside_a_credential(
+        work, harness, rig, monkeypatch, capsys):
+    words = ["preview", "--harness", "claude", "--target", "headless", "--cwd", str(work),
+             "--brief", "Run the check.", "--settings", HELPER["settings"]]
+    assert cli.main(words) == 0
+    assert "argv:" in capsys.readouterr().out
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "credential")
+    assert cli.main(words) == 3
+    said = capsys.readouterr()
+    assert "ANTHROPIC_API_KEY" in said.err and "apiKeyHelper" in said.err
+    assert said.out == ""
 
 
 @pytest.mark.parametrize("name", [
@@ -275,7 +301,7 @@ def test_a_lowercase_environment_credential_is_refused_on_windows(
     "ANTHROPIC_AUTH_TOKEN",
     "CLAUDE_CODE_USE_BEDROCK",
 ])
-def test_an_environment_credential_does_not_block_a_launch_without_a_helper(
+def test_a_credential_in_the_env_does_not_block_a_launch_without_a_helper(
         work, harness, rig, monkeypatch, name):
     monkeypatch.setenv(name, "credential")
     got = launch(work)

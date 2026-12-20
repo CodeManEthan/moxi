@@ -49,11 +49,13 @@ def _overriding(env: Mapping[str, str], *, is_windows: bool) -> str | None:
     return None
 
 
-def refusal(composition: Composition, env: Mapping[str, str]) -> catalog.Refused | None:
-    """A refusal when ``env`` names a credential above the composition's helper."""
+def refusal(composition: Composition, env: Mapping[str, str], *,
+            is_windows: bool = os.name == "nt") -> catalog.Refused | None:
+    """A refusal when ``env`` names a credential above the composition's helper. Windows
+    reads names without case, so there they are matched so too."""
     if not names_key_helper(composition):
         return None
-    name = _overriding(env, is_windows=os.name == "nt")
+    name = _overriding(env, is_windows=is_windows)
     if name is None:
         return None
     return catalog.Refused(

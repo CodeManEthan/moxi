@@ -456,6 +456,9 @@ A Claude launch whose settings name an `apiKeyHelper` is refused before its run 
 launch row is written when its environment also holds `ANTHROPIC_AUTH_TOKEN`,
 `ANTHROPIC_API_KEY` or an enabled Claude provider switch. Those credentials take
 precedence over the helper; the refusal names what to unset, or you can drop the helper.
+A relaunch checks this before it touches its session. `moxi launcher preview` refuses such
+a launch too, as does the page's preview, except for a terminal launch, which runs in your
+terminal's environment and not the page server's.
 This check covers credentials in the launch's environment. It does not check whether
 Remote Control or a saved claude.ai login beside the key changes which account is billed.
 A Codex launch settles its folder's trust on its own command line (below), so Codex's
@@ -1640,7 +1643,8 @@ Before it touches the session, a relaunch checks that its own launch, on the mod
 comes back on, would be accepted now: at the arm, at a director's call, again in the job
 just before the exit, and in a repair before it launches. The session's own comms name
 and slot don't count against it. A launch that would be refused (its directory gone, its
-harness not found, its name held by another session) refuses the relaunch, `launch-check`
+harness not found, its name held by another session, a credential set beside its
+settings' `apiKeyHelper`) refuses the relaunch, `launch-check`
 at the command or `refused` in the job, with the session left as it was. A repair's
 session is down already: a repair refused so launches nothing, and its notice says the
 session is down and names the `--from-record` command that tries the repair again.
