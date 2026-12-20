@@ -113,7 +113,11 @@ turns ships an ACP profile for Grok Build (`grok agent --no-leader stdio`, teste
 carries questions, mid-turn steering, subagents, background tasks and its idle notice. Client
 hooks registered on every new session judge every tool call before it runs, a subagent's and
 an MCP call included, and carry after-tool text back to the model. A covered call is denied
-when the host cannot judge it; it is never released by a JSON-RPC error.
+when the host cannot judge it; it is never released by a JSON-RPC error. This is no guarantee:
+Grok runs a call that the host leaves unanswered for 30 s, as when the host hangs. A background
+command or subagent that ends can make Grok begin a turn by itself; the turn opens with its first
+words and ends on Grok's own notice. Over ACP Grok refuses a session with extra folders, and an
+answer that rejects a call once ends the whole turn.
 
 Grok takes its permission mode from its own config and from Claude Code's settings files when
 a session opens, and shows it nowhere over ACP. The profile's `off_posture` reads those
@@ -128,7 +132,9 @@ and on a Grok settings file that cannot be read. It also reads `permission_mode`
 `ai.x.grok` through its `requirements_toml_base64` payload; the older
 `approval_mode = "always-approve"` and `yolo = true`; and
 `sandbox.auto_allow_bash` or `GROK_SANDBOX_AUTO_ALLOW_BASH` while a sandbox profile is
-active. This list comes from Grok 1.0.116's shipped configuration reference.
+active. `disable_bypass_permissions_mode = true` and `yolo = false` keep always-approve off only
+from a requirements file or MDM, as in Grok. This list comes from Grok 1.0.116's shipped
+configuration reference.
 `--off-posture` allows all of these.
 
 On Grok Build, a file named with `@` in a message is still attached, including when an agent

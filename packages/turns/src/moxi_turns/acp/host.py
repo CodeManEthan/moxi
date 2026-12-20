@@ -1121,6 +1121,8 @@ class AcpHost(Harness):
                 with self._lock:
                     self.session_id = session_id
                     self.hook_heard = False
+                    # The session left is closed, and nothing more is told of its work.
+                    self._children.clear()
                 self._apply_mode()
                 self._write_agent_record()
                 self.endpoint.ready("clear", session_id)
@@ -1658,6 +1660,11 @@ class AcpHost(Harness):
                 self._children[entry.id] = replace(
                     entry, description=entry.description or old.description,
                     parent_id=entry.parent_id or old.parent_id)
+
+    def left_session(self, session_id: object) -> bool:
+        """Whether `session_id` is a session of this host's that a clear has replaced."""
+        with self._lock:
+            return session_id != self.session_id and session_id in self._own_session_ids
 
     def withdraw_profile_question(self, key: object) -> None:
         """Close the open private question whose detail carries ``toolCallId``."""

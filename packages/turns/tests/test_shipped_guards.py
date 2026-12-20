@@ -64,7 +64,7 @@ def guards_switches() -> set[str]:
 
 def test_the_declarations_match_the_design():
     assert REMOVAL.calls == {"claude": ("Bash",), "codex": ("Bash",),
-                             "grok": ("run_terminal_command",),
+                             "grok": ("run_terminal_command", "monitor"),
                              "muse": ("bash", "bash_input", "monitor", "powershell",
                                       "powershell_input"),
                              "opencode": ("bash", "shell"), "pi": ("bash", "powershell")}
@@ -250,6 +250,7 @@ def test_the_reason_gives_two_fixes_and_names_no_ones_paths():
 
 @pytest.mark.parametrize("harness,tool", [("codex", "Bash"),
                                            ("grok", "run_terminal_command"),
+                                           ("grok", "monitor"),
                                            ("opencode", "bash"),
                                            ("opencode", "shell")])
 def test_removal_refuses_a_codex_and_an_opencode_shell_call_with_that_harness_reason(

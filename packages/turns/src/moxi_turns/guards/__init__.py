@@ -1001,7 +1001,7 @@ NO_NESTED_AGENTS_DENY = (
 GUARDS = (
     Guard(name="removal",
           calls={"claude": ("Bash",), "codex": ("Bash",),
-                 "grok": ("run_terminal_command",),
+                 "grok": ("run_terminal_command", "monitor"),
                  "muse": ("bash", "bash_input", "monitor", "powershell",
                           "powershell_input"),
                  "opencode": ("bash", "shell"), "pi": ("bash", "powershell")},

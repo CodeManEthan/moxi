@@ -317,6 +317,22 @@ def test_a_background_tasks_notice_records_every_command_it_lists(hosted):
     assert not host.agents().busy()
 
 
+def test_a_clear_leaves_the_old_sessions_background_work_behind(hosted):
+    host, _ = hosted()
+    old = host.session_id
+
+    def tell(session_id, name):
+        emit(host, MARK, session_id, {"sessionUpdate": "background_tasks", "tasks": [
+            {"task_id": name, "description": name, "status": "running"}]})
+        return [a.id for a in host.agents().entries]
+
+    assert tell(old, "one") == ["one"]
+    host.command(CommandRequest("c1", "clear"))
+    assert host.session_id != old and host.agents().entries == ()
+    assert tell(old, "late") == []
+    assert tell(host.session_id, "two") == ["two"]
+
+
 def test_a_subagents_later_notices_keep_its_description_and_parent(hosted):
     host, _ = hosted()
     def notice(**update):
@@ -578,6 +594,32 @@ def test_a_requirements_lock_keeps_always_approve_from_being_off_posture(places,
     assert places.check() is None
 
 
+@pytest.mark.parametrize("lock", [
+    "yolo = false", "disable_bypass_permissions_mode = true"])
+@pytest.mark.parametrize("always", [
+    'permission_mode = "always-approve"', 'approval_mode = "always-approve"'])
+@pytest.mark.parametrize("where, lock_in", [
+    ("config.toml", "config.toml"), ("config.toml", "managed_config.toml"),
+    ("managed_config.toml", "config.toml"), ("requirements.toml", "config.toml")])
+def test_a_lock_outside_the_requirements_does_not_hide_always_approve(
+        places, where, lock_in, always, lock):
+    folder = places.home / ".grok"
+    folder.mkdir(parents=True, exist_ok=True)
+    texts = {}
+    for name, line in ((where, always), (lock_in, lock)):
+        texts[name] = texts.get(name, "[ui]\n") + line + "\n"
+    for name, text in texts.items():
+        (folder / name).write_text(text, encoding="utf-8")
+    assert "always-approve" in places.check() and str(folder / where) in places.check()
+
+
+def test_a_macos_mdm_lock_keeps_always_approve_from_being_off_posture(places, monkeypatch):
+    monkeypatch.setattr(grok, "_mdm_config", lambda: {
+        "ui": {"disable_bypass_permissions_mode": True}})
+    places.config('[ui]\npermission_mode = "always-approve"\n')
+    assert places.check() is None
+
+
 def test_an_always_approve_lock_does_not_hide_auto_mode(places):
     places.config('[ui]\npermission_mode = "auto"\n')
     folder = places.home / ".grok"
@@ -680,6 +722,7 @@ def test_the_doctor_names_the_version_the_guards_and_the_terms(rows):
     assert kw["env"]["GROK_DISABLE_AUTOUPDATER"] == "1"
     guard = got["ACP grok guards"]
     assert guard.state == "ok" and "client hooks judge every tool call" in guard.detail
+    assert "leaves unanswered for 30 s" in guard.detail
     assert "terms" in got["ACP grok terms"].detail and "ACP grok sandbox" in got
 
 

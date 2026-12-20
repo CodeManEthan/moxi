@@ -40,7 +40,7 @@ SYSTEM_GROK = Path("/etc/grok")
 MDM_DOMAIN = "ai.x.grok"
 MDM_REQUIREMENTS = "requirements_toml_base64"
 HOOKS = {
-    "PreToolUse": [{"hookCallbackIds": ["moxi-pre"], "timeoutS": 20}],
+    "PreToolUse": [{"hookCallbackIds": ["moxi-pre"]}],
     "PostToolUse": [{"hookCallbackIds": ["moxi-post"]}],
 }
 ATTACHMENT_NOTE = ("On Grok Build, a file named with @ in a message is still attached, "
@@ -190,13 +190,18 @@ def _sandbox_active(data: Mapping, env: Mapping[str, str]) -> bool:
     return selected.strip().casefold() not in ("", "0", "disabled", "false", "off")
 
 
+def _always_locked(required: Mapping) -> bool:
+    """Whether the requirements layers lock always-approve off. Grok takes neither lock from
+    the person's own or the managed config."""
+    ui = _table(required, "ui")
+    return ui.get("disable_bypass_permissions_mode") is True or ui.get("yolo") is False
+
+
 def _posture_reason(data: Mapping, layers: Iterable[tuple[object, Mapping]], *,
-                    sandbox_active: bool) -> str | None:
+                    always_locked: bool, sandbox_active: bool) -> str | None:
     layers = tuple(layers)
     ui = _table(data, "ui")
     mode = ui.get("permission_mode")
-    always_locked = ui.get("disable_bypass_permissions_mode") is True \
-        or ui.get("yolo") is False
     if mode in OWN_OFF_MODES:
         if mode == "auto" or not always_locked:
             source = _source(layers, "ui", "permission_mode")
@@ -224,26 +229,32 @@ def off_posture(cwd: str, env: Mapping[str, str]) -> str | None:
             return (f"{path} sets defaultMode {mode!r}, which Grok takes as its own "
                     "permission mode")
     resolved: dict = {}
+    required: dict = {}
     layers: list[tuple[object, Mapping]] = []
-    for path in (*managed_files(env), own_config(env), *requirements_files(env)):
+    requirements = requirements_files(env)
+    for path in (*managed_files(env), own_config(env), *requirements):
         data = _config(path)
         if data is None:
             return f"{path} could not be read, so the permission posture it sets is not known"
         if data:
             resolved = _merge(resolved, data)
             layers.append((path, data))
+            if path in requirements:
+                required = _merge(required, data)
     mdm = _mdm_config()
     if mdm is None:
         return f"macOS MDM {MDM_DOMAIN} could not be read"
     if mdm:
         resolved = _merge(resolved, mdm)
+        required = _merge(required, mdm)
         layers.append((f"macOS MDM {MDM_DOMAIN}", mdm))
     sandbox_active = _sandbox_active(resolved, env)
     if sandbox_active and env.get("GROK_SANDBOX_AUTO_ALLOW_BASH", "").strip().casefold() \
             in ("1", "true", "yes", "on"):
         return ("GROK_SANDBOX_AUTO_ALLOW_BASH turns bash permission prompts off while a "
                 "sandbox profile is active")
-    return _posture_reason(resolved, layers, sandbox_active=sandbox_active)
+    return _posture_reason(resolved, layers, always_locked=_always_locked(required),
+                           sandbox_active=sandbox_active)
 
 
 def is_grok(initialized: Mapping[str, object]) -> bool:
@@ -384,6 +395,9 @@ def session_notification(host, params: Mapping[str, object]) -> dict:
     if not isinstance(update, Mapping):
         return {}
     kind = str(update.get("sessionUpdate") or "").casefold()
+    if ("subagent" in kind or kind == "background_tasks") \
+            and host.left_session(params.get("sessionId")):
+        return {}
     if kind == "interaction_resolved":
         host.withdraw_profile_question(update.get("tool_call_id") or update.get("toolCallId"))
     elif "subagent" in kind:
@@ -430,7 +444,8 @@ PROFILE = Profile(
     tool_name=tool_name,
     pre_tool_complete=True,
     guard_note=("Grok client hooks judge every tool call before it runs, including a "
-                "subagent's and an MCP call."),
+                "subagent's and an MCP call; Grok runs a call that the host leaves "
+                "unanswered for 30 s"),
     question_tool="ask_user_question",
     extensions={
         "_x.ai/ask_user_question": ask_user_question,
