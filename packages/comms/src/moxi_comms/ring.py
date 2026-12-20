@@ -824,11 +824,11 @@ def tell_owed(identity: str, *, names: Sequence[str], env=None) -> bool:
     try:
         cfg = config_mod.load(dict(env) if env is not None else None)
         owner = cfg.policy.queue_owner
-        names = [n for n in cfg.connector.ring_alert_to if n not in (identity, owner)]
+        others = [n for n in cfg.connector.ring_alert_to if n not in (identity, owner)]
         to_owner = bool(owner) and owner != identity
-        if to_owner or names:
+        if to_owner or others:
             told = teller.tell(
-                "comms", ALERT_SENDER, key, names,
+                "comms", ALERT_SENDER, key, others,
                 alert_text(identity, alert, address_mod.wake_state(doc, identity)),
                 to_queue_owner=to_owner, split=True, expires="never",
                 bound_s=ALERT_BOUND_S)

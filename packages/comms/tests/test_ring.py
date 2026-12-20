@@ -672,7 +672,7 @@ def test_a_second_names_ringer_keeps_its_gap_apart():
 
     write_config(None, '[connector]\nidentities = ["claude-call"]\n')
     other_tools = SimpleNamespace(link=FakeLink(), waiting=0,
-                                  _opening=asyncio.Lock(), consumed=OrderedDict())
+                                  _opening=asyncio.Lock(), awaited=set())
     runner = Runner({"ok": True})
     other = Ringer(other_tools, identity=OTHER, names=NAMES, clock=Clock(),
                    run=runner, redaction=lambda: (redactor, None),
