@@ -1672,22 +1672,29 @@ LANE_RECONNECT_S = 30.0
 
 
 def _coordinated_fields(found: _Look, held: _Held) -> dict:
+    """What a coordinated check's ticket and holder record name: the run, the lanes it
+    may go to, and what it declares to the line, as a `check_line.slot` ticket does."""
     build = found.build
     return {**check_line.me(), write.ROUND: held.name,
             "stage": None if build is None else build.stage, "step": held.step,
             "repo": None if build is None else build.repo,
             **_pick_fields(found), **held.standing,
+            **check_line._declared(found.memory_mib, found.workers, alone=found.alone,
+                                   root=found.worktree),
             "lanes": list(found.lanes)}
 
 
 def _local_coordinated(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                        ticket: Path, output: Path | None, limits: check_line.Limits,
+                       line_state: list[check_line.LineState | None],
                        close: Callable[[], None],
                        on_wait: Callable[[tuple, str], None],
                        on_taken: Callable[[check_line.Taken], None]) -> tuple | None:
     """Run locally when the coordinated ticket is first and a place is free now, by the
     check lock's figures `limits`. A wait gives `on_wait` its reason with those figures
-    and the run's own need by its pick, and its words."""
+    and the run's own need by its pick, and its words. `line_state` is the one item its
+    caller keeps between the tries of one wait: the line as the last try read it while
+    the window after a whole check held it."""
     try:
         plan = check_cap(found.memory_mib, env=held.env)
     except OSError as exc:
@@ -1698,8 +1705,10 @@ def _local_coordinated(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
             lock_file(held.env), ticket, _coordinated_fields(found, held),
             memory_mib=found.memory_mib, workers=found.workers, alone=found.alone,
             root=found.worktree, limits=lambda: limits,
-            available=held.available or check_line.available_mib))
+            available=held.available or check_line.available_mib,
+            previous_state=line_state[0]))
     except check_line.NotFree as exc:
+        line_state[0] = exc.state
         on_wait((exc.reason or exc.words,
                  None if exc.window is None else exc.window.at_s, limits.at_once, limits.need_mib,
                  limits.reserve_growth, limits.by_memory, limits.workers_max,
@@ -1744,6 +1753,7 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
     why = list(initial_why)
     wait_started = _monotonic()
     local_reason: list[tuple | None] = [None]
+    line_state: list[check_line.LineState | None] = [None]
     figures = check_line.FiguresSaid()
 
     def on_local_wait(reason: tuple, words: str) -> None:
@@ -1796,7 +1806,8 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
             for line in figures.note(limits):
                 say(line)
             local = _local_coordinated(found, fix, held=held, keep=keep, ticket=ticket,
-                                        output=output, limits=limits, close=close_all,
+                                        output=output, limits=limits,
+                                        line_state=line_state, close=close_all,
                                         on_wait=on_local_wait, on_taken=on_local_taken)
             if local is not None:
                 return local
@@ -1876,7 +1887,8 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                 continue
             lane, poll = placed
             local = _local_coordinated(found, fix, held=held, keep=keep, ticket=ticket,
-                                        output=output, limits=limits, close=close_all,
+                                        output=output, limits=limits,
+                                        line_state=line_state, close=close_all,
                                         on_wait=on_local_wait, on_taken=on_local_taken)
             if local is not None:
                 return local
@@ -1923,10 +1935,12 @@ def _coordinated_once(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
     from . import sending
 
     lock_path = lock_file(held.env)
+    line_state: list[check_line.LineState | None] = [None]
     for lane in found.lanes:
         local = _local_coordinated(found, fix, held=held, keep=keep, ticket=ticket,
                                     output=output, limits=held.limits(),
-                                    close=lambda: None, on_wait=on_wait,
+                                    line_state=line_state, close=lambda: None,
+                                    on_wait=on_wait,
                                     on_taken=on_taken)
         if local is not None:
             return local
@@ -1954,6 +1968,7 @@ def _coordinated_once(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                     local = _local_coordinated(found, fix, held=held, keep=keep,
                                                 ticket=ticket, output=output,
                                                 limits=held.limits(),
+                                                line_state=line_state,
                                                 close=poll.close, on_wait=on_wait,
                                                 on_taken=on_taken)
                     if local is not None:
@@ -1966,6 +1981,7 @@ def _coordinated_once(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                 local = _local_coordinated(found, fix, held=held, keep=keep,
                                             ticket=ticket, output=output,
                                             limits=held.limits(),
+                                            line_state=line_state,
                                             close=poll.close, on_wait=on_wait,
                                             on_taken=on_taken)
                 if local is not None:

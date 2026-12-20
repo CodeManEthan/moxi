@@ -2032,17 +2032,19 @@ class NotFree(Exception):
     `timed_out` says a wait reached its time limit rather than refusing immediately.
     `reason` is the stable admission reason when the caller will keep trying, and
     `need` the run's own need by its pick at that try (None when it has none). `window`
-    is the window after a whole check that held it, with the reason `window`."""
+    is the window after a whole check that held it, with the reason `window`, and `state`
+    the line as that try read it, for the next one (`coordinated_place`)."""
 
     def __init__(self, words: str, *, timed_out: bool = False,
                  reason: str | None = None, need: Need | None = None,
-                 window: Window | None = None):
+                 window: Window | None = None, state: LineState | None = None):
         super().__init__(words)
         self.words = words
         self.timed_out = timed_out
         self.reason = reason
         self.need = need
         self.window = window
+        self.state = state
 
 
 def _look(lock_path: Path, stack: ExitStack, *,
@@ -2546,14 +2548,17 @@ def coordinated_place(lock_path: Path, own: Path, fields: Mapping, *,
                       at_once: int = 1,
                       need_mib: int = 0, reserve_growth: bool = False,
                       limits: Callable[[], Limits] | None = None,
-                      available: Callable[[], int] = available_mib) -> Iterator[Taken]:
+                      available: Callable[[], int] = available_mib,
+                      previous_state: LineState | None = None) -> Iterator[Taken]:
     """Take a local place for the active coordinated ticket `own`, only when it is
     first, the window after a whole check does not hold it and a place is free now. The
     ticket and its lane ownership end in the same line-lock hold. Raise `NotFree` without changing either when it cannot run now.
     `memory_mib`, `workers`, `alone` and `root` go into the holder record as `slot` puts
     them. `limits`,
     when given, is called once and its figures stand for `at_once`, `need_mib`,
-    `reserve_growth` and the rest of `Limits`."""
+    `reserve_growth` and the rest of `Limits`. `previous_state` is the `state` of the
+    `NotFree` this wait's last try raised, None at the first: by it a window that no run
+    uses is ended (`_end_idle_window`)."""
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     now = (limits or (lambda: Limits(at_once, need_mib, reserve_growth=reserve_growth)))()
     at_once = now.fixed_places
@@ -2565,7 +2570,8 @@ def coordinated_place(lock_path: Path, own: Path, fields: Mapping, *,
             ahead, window = _ahead(lock_path, own, now.between_checks_s)
             if window is not None:
                 raise NotFree(_window_words(window, len(ahead)), reason="window",
-                              window=window)
+                              window=window,
+                              state=_end_idle_window(lock_path, previous_state, now))
             ticket = next((one for one in tickets(lock_path) if one.path == own), None)
             decision = None if ahead or ticket is None else _try(
                 lock_path, stack, own_mib=memory_mib, record=record, limits=now,
