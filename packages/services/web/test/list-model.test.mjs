@@ -175,6 +175,15 @@ test("groups with projects: each key, then No project, then Moxi, risen rows lif
     [NO_PROJECT, null, false, ["services/loose"]],
     [MOXI, null, true, ["cache/clean", "slots/server", "ui/shell", "cache/watch"]],
   ]);
+
+  const before = his("down", "atlas");
+  const held = grouped(list, true, WHEN, false, before);
+  assert.deepEqual(held.risen, []);
+  assert.deepEqual(held.groups[0].rows.map((r) => r.id),
+                   ["services/api", "services/db", "services/down"]);
+  assert.equal(held.groups[0].rows[2], list.find((item) => item.id === "services/down"));
+  assert.deepEqual(grouped(list, true, WHEN, false, list[4]).risen.map((r) => r.id),
+                   ["services/down"]);
 });
 
 test("groups without projects: Yours, then Moxi; no key shown; an empty group is left out", () => {

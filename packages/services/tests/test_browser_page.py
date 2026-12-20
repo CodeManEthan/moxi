@@ -16,6 +16,7 @@ from __future__ import annotations
 import re
 import sys
 import time
+from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -807,6 +808,90 @@ def test_a_start_that_does_not_hold_keeps_the_row_open_with_its_lines(seeded, ui
     item.get_by_role("button", name="Close nostart", exact=True).click()
     item.get_by_role("button", name="Open nostart", exact=True).click()
     expect(part.locator('[data-line="ended"]')).to_have_count(0)
+
+
+def _failed_start_with_rows_held(ui_shell, ui_page):
+    """Starts `nostart`, holding the list answer that makes its row rise."""
+    listed = get(ui_shell, "api/rows")
+    before = deepcopy(listed)
+    after = deepcopy(listed)
+    before_rows = {found["id"]: found for found in before["rows"]}
+    after_rows = {found["id"]: found for found in after["rows"]}
+    state_fields = ("checked", "detail", "enabled", "last_run", "pid", "since", "state",
+                    "stopped", "streak", "verdict")
+    for field in state_fields:
+        before_rows["services/nostart"][field] = deepcopy(before_rows["services/paused"][field])
+        after_rows["services/nostart"][field] = deepcopy(after_rows["services/sync-down"][field])
+
+    held: list = []
+    first = [True]
+    holding = [True]
+
+    def rows(route) -> None:
+        if first[0]:
+            first[0] = False
+            route.fulfill(json=before)
+        elif holding[0]:
+            held.append(route)
+        else:
+            route.fulfill(json=after)
+
+    shown_without_the_topic(ui_page)
+    ui_page.route("**/m/services/api/rows", rows)
+    panel = panel_of(ui_page)
+    item = row(panel, "services/nostart")
+    with ui_page.expect_request("**/m/services/api/rows"):
+        item.get_by_role("button", name="Start nostart", exact=True).click()
+        expect(item.locator('[data-line="ended"] [data-line="heavy"]')).to_have_text("Start did not hold.")
+    assert held, "the list answer was not held"
+    expect(panel.locator('section[data-group="yours"] .item[data-id="services/nostart"]')).to_have_count(1)
+
+    def release() -> None:
+        holding[0] = False
+        for route in held:
+            route.fulfill(json=after)
+
+    return panel, item, release
+
+
+@pytest.mark.parametrize("pressed", ["Close", "Start again"])
+def test_a_press_that_straddles_the_list_answer_still_counts(seeded, ui_shell, ui_page, pressed):
+    panel, item, release = _failed_start_with_rows_held(ui_shell, ui_page)
+    button = item.get_by_role("button", name=f"{pressed} nostart", exact=True)
+    button.focus()
+    expect(button).to_be_focused()
+    button.evaluate("element => { window.__servicesPressed = element; }")
+    box = button.bounding_box()
+    assert box is not None
+    ui_page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    ui_page.mouse.down()
+
+    release()
+    expect(item).to_have_attribute("data-verdict", "fail")
+    expect(panel.locator('section[data-group="yours"] .item[data-id="services/nostart"]')).to_have_count(1)
+    assert button.evaluate("element => element === window.__servicesPressed")
+    expect(button).to_be_focused()
+
+    if pressed == "Close":
+        ui_page.mouse.up()
+        expect(item.get_by_role("button", name="Open nostart", exact=True)).to_be_visible()
+        expect(panel.locator('section[data-part="first"] .item[data-id="services/nostart"]')).to_have_count(1)
+    else:
+        with ui_page.expect_request(lambda request: request.method == "POST"
+                                    and request.url.endswith("/m/services/api/act")) as sent:
+            ui_page.mouse.up()
+        assert sent.value.post_data_json["act"] == "start"
+        expect(item).to_have_attribute("data-open", "true")
+        expect(panel.locator('section[data-group="yours"] .item[data-id="services/nostart"]')).to_have_count(1)
+
+
+def test_an_open_row_rises_only_after_it_closes(seeded, ui_shell, ui_page):
+    panel, item, release = _failed_start_with_rows_held(ui_shell, ui_page)
+    release()
+    expect(item).to_have_attribute("data-verdict", "fail")
+    expect(panel.locator('section[data-group="yours"] .item[data-id="services/nostart"]')).to_have_count(1)
+    item.get_by_role("button", name="Close nostart", exact=True).click()
+    expect(panel.locator('section[data-part="first"] .item[data-id="services/nostart"]')).to_have_count(1)
 
 
 def test_a_stop_from_the_foot_reads_stopped_by_hand(seeded, ui_shell, ui_page):

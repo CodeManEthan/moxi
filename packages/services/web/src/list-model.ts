@@ -240,22 +240,28 @@ export interface Group {
 /** The list: the risen rows, in order, and the groups of the rest, each with rows. With
  * projects, one group per project key the user's rows carry (by key), then `No project`;
  * without, `Yours`. Then `Moxi`. A risen row is lifted out of its group. Within a group by
- * name; in `Moxi` by module then name, rows switched off last. With `quiet`, no row rises. */
+ * name; in `Moxi` by module then name, rows switched off last. With `quiet`, no row rises.
+ * `open` is the row as it was when it opened: it keeps that placement until it closes,
+ * while the returned row carries the newest value. */
 export function grouped(rows: readonly Row[], projects: boolean, when: When,
-                        quiet = false): { risen: Row[]; groups: Group[] } {
-  const up = quiet ? [] : risen(rows, when);
+                        quiet = false, open: Row | null = null): { risen: Row[]; groups: Group[] } {
+  const live = new Map(rows.map((row) => [row.id, row]));
+  const placed = open === null ? rows : rows.map((row) => row.id === open.id ? open : row);
+  const newest = (row: Row): Row => live.get(row.id) ?? row;
+  const up = (quiet ? [] : risen(placed, when)).map(newest);
   const lifted = new Set(up.map((row) => row.id));
   const by = new Map<string, Row[]>();
   const loose: Row[] = [];
   const moxi: Row[] = [];
-  for (const row of rows) {
+  for (const placedRow of placed) {
+    const row = newest(placedRow);
     if (lifted.has(row.id)) continue;
-    if (row.form === "module") {
+    if (placedRow.form === "module") {
       moxi.push(row);
-    } else if (projects && row.project !== null) {
-      const list = by.get(row.project) ?? [];
+    } else if (projects && placedRow.project !== null) {
+      const list = by.get(placedRow.project) ?? [];
       list.push(row);
-      by.set(row.project, list);
+      by.set(placedRow.project, list);
     } else {
       loose.push(row);
     }
@@ -394,8 +400,8 @@ export function rowView(row: Row, options: { projects: boolean; risen: boolean }
 /** The list the page draws for `rows`, read at `at`. With `quiet`, no row rises: the page
  * says in the first group's place why (every row `unknown` for one reason). */
 export function listShape(rows: readonly Row[], at: string | null, projects: boolean, when: When,
-                          { quiet = false }: { quiet?: boolean } = {}): ListShape {
-  const { risen: up, groups } = grouped(rows, projects, when, quiet);
+                          { quiet = false, open = null }: { quiet?: boolean; open?: Row | null } = {}): ListShape {
+  const { risen: up, groups } = grouped(rows, projects, when, quiet, open);
   const read = timeWords(at, when);
   const found = counts(rows, when);
   const his = rows.some((row) => row.form !== "module");

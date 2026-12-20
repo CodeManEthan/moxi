@@ -320,6 +320,9 @@ export class ServicesPage extends LitElement {
   // one that named nothing the page has.
   #filter: string | null = null;
   #open: string | null = null;
+  /** The open row as it was placed when it opened. Its live row still supplies the text
+   * and acts drawn in that place. */
+  #openedAs: Row | null = null;
   #panel: "add" | "adopt" | null = null;
   #pending: Address | null = null;
   #pendingKnown = true;
@@ -471,7 +474,7 @@ export class ServicesPage extends LitElement {
     const value = this.#rows?.value ?? null;
     if (value !== null && value.state === "up" && this.#rows?.failure === null && this.#open !== null
         && !value.rows.some((row) => row.id === this.#open)) {
-      this.#open = null;
+      this.#setOpen(null);
       this.#write();
     }
     this.#openPending();
@@ -488,7 +491,7 @@ export class ServicesPage extends LitElement {
     const found = resolve(address, value.rows.map((row) => row.id), keys, !this.#phone);
     this.#unknown = this.#pendingKnown ? found.unknown : NO_SUCH_ADDRESS;
     this.#filter = found.address.project;
-    this.#open = found.address.row;
+    this.#setOpen(found.address.row);
     this.#panel = found.address.panel;
     this.#menu = false;
     if (this.#panel === null && this.#open !== null) {
@@ -510,9 +513,15 @@ export class ServicesPage extends LitElement {
     if (path !== null) history.replaceState(history.state, "", path);
   }
 
+  /** Sets the open row and remembers its current placement until it closes. */
+  #setOpen(id: string | null, row: Row | null = null): void {
+    this.#open = id;
+    this.#openedAs = id === null ? null : row ?? this.#rows?.value?.rows.find((item) => item.id === id) ?? null;
+  }
+
   /** `Open` or `Close`: the row opens, or closes, and the address says so. */
   #toggle(id: string): void {
-    this.#open = this.#open === id ? null : id;
+    this.#setOpen(this.#open === id ? null : id);
     this.#panel = null;
     this.#unknown = null;
     if (this.#ended?.where !== this.#open) this.#ended = null;
@@ -529,7 +538,7 @@ export class ServicesPage extends LitElement {
     this.#unknown = null;
     if (key !== null && this.#open !== null) {
       const open = this.#rows?.value?.rows.find((row) => row.id === this.#open);
-      if (open?.project !== key || open.form === "module") this.#open = null;
+      if (open?.project !== key || open.form === "module") this.#setOpen(null);
     }
     this.#write();
     this.requestUpdate();
@@ -570,7 +579,7 @@ export class ServicesPage extends LitElement {
     this.#told = null;
     this.#ended = null;
     if (this.#open !== row.id) {
-      this.#open = row.id;
+      this.#setOpen(row.id, row);
       this.#panel = null;
       this.#unknown = null;
       this.#write();
@@ -753,7 +762,7 @@ export class ServicesPage extends LitElement {
                       lines: (status?.lines ?? []).filter((line): line is string => line !== null),
                       again: said.again !== null ? { label: said.again, act: a } : null };
       if (this.#open !== job.where) {
-        this.#open = job.where;
+        this.#setOpen(job.where);
         this.#panel = null;
         this.#write();
       }
@@ -830,7 +839,8 @@ export class ServicesPage extends LitElement {
     // list.
     const none = filter !== null && filter.rows.length === 0;
     const shape = all !== null && !none
-      ? listShape(filter?.rows ?? all, value!.at, projects, when, { quiet: state.state === "unread" }) : null;
+      ? listShape(filter?.rows ?? all, value!.at, projects, when,
+        { quiet: state.state === "unread", open: this.#openedAs }) : null;
     const ids = new Set((value?.rows ?? []).map((row) => row.id));
     const loose = told !== null && told.where !== ADD && (told.where === null || !ids.has(told.where)) ? told.said : null;
     return html`<section data-part="list" data-state=${state.state}>
@@ -1053,7 +1063,7 @@ export class ServicesPage extends LitElement {
   /** `Add a service`: the panel opens on its way for a command, and the address says so. */
   #toAdd(): void {
     this.#panel = "add";
-    this.#open = null;
+    this.#setOpen(null);
     this.#unknown = null;
     this.#menu = false;
     if (this.#told?.where === ADD) this.#told = null;
