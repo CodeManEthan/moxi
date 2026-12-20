@@ -27,9 +27,12 @@ classifiers = [
 # memory); sessions is
 # the only way memory reads a transcript (it needs the release that says which messages
 # the harness injected, the one with `retention()`, the one with archive folders and
-# `corpus`, and interface 7, with `writer` and `opening`, which no released version
-# carries yet); secrets' sets redact every text memory stores. The core's floor is the
-# release with `moxi.times`, which every time memory shows goes through.
+# `corpus`, interface 7, with `writer` and `opening`, and interface 12, with the cut list,
+# all in released versions, and interface 14, with the strict `named_under`, `changed_env`
+# and `find_loopback` the snapshot-read guard reads, which no released version carries yet:
+# the release that ships both raises this floor); secrets' sets redact every text memory
+# stores. The core's floor is the release with `moxi.times`, which every time memory shows
+# goes through.
 dependencies = ["moxi>=0.1.14,<0.2", "moxi-turns>=0.2.11,<0.3", "moxi-sessions>=0.2.12,<0.3",
                 "moxi-secrets>=0.1.1,<0.2"]
 
@@ -74,6 +77,10 @@ memory = "moxi_memory.module"
 # stdlib-only module when a session's endpoint starts.
 [project.entry-points."moxi.turns.listeners"]
 memory = "moxi_memory.listeners"
+
+# The snapshot-read guard, which keeps an agent in a memory snapshot seat off live places.
+[project.entry-points."moxi.turns.guards"]
+memory = "moxi_memory.guards"
 
 # The two commands the start line names run without an approval prompt in a launch.
 [project.entry-points."moxi.turns.additions"]

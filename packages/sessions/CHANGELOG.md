@@ -14,6 +14,22 @@
   could not be read; the rest of the listing still answers.
 - `turn_end` also holds an Antigravity session's turn while its tracking folder can't be
   listed.
+- The API offers interface 14. `named_under` takes `exceptions` and `strict` beside what
+  it took. `exceptions` names folders under a root that don't count: a path in one, as
+  written and as its real path, doesn't reach that root, while a search from above the
+  root still does. `strict` reads the call for a guard that must fail closed: any tool by
+  its input, a bare word, a link and a `..` after one by the real path, a brace list, a
+  `file:` URL and a path glued to an option, and an escaped command's assignments and
+  redirects, with ValueError for a call it can't read or one past its bounds (10,000
+  lookups, 8 Mi characters of paths, 1 Mi of command, 64 Ki of shell text inside it,
+  20,000 words, and 64 words such as `{`, `!` and `time` opening one command). Each path
+  is resolved once however many roots are asked about. A call that gives neither is read
+  as before, and the transcript-read guard is unchanged.
+- `changed_env(call, names)`, also in interface 14, gives the first of some environment
+  variables a command in a tool call may set or unset, or None: one whose whole name a word
+  holds, as written or as its brace lists make it, other than to read it (`$NAME`).
+- `find_loopback(text)`, also in interface 14, gives the first loopback origin in a text,
+  read as `cut_local` reads one, so a guard can refuse a call that names one.
 - The API offers interface 15, which adds no name: the number tells a caller that
   Antigravity's reader gives a session's text. A prompt is a user `message` holding what
   the person asked, without the blocks Antigravity adds to it; a response gives its
