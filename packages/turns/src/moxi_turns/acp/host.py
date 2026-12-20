@@ -977,24 +977,13 @@ class AcpHost(Harness):
         # A turn ended as unguarded has that reason: it isn't an answer, nor unanswered.
         if outcome == "answer" and not unguarded and not self._stop_passed:
             with self._lock:
-                held = self._stop_held
                 # A prompt the agent ran answers with its usage, if only of no tokens.
                 unanswered = None if self._turn_activity or "usage" in response \
                     else self._delivery_id
                 self._delivery_id = None
             if unanswered is not None:
                 self.endpoint.lost(unanswered, NO_ANSWER)
-            facts = StopFacts(turn_id=self._turn_id, session_id=self.session_id,
-                              stop_hook_active=held)
-            reason = self.endpoint.on_stop(facts)
-            if reason:
-                with self._lock:
-                    self._stop_held = True
-                self.endpoint.prompt(reason, "stop", opens=False)
-                self._prompts.append(("stop", reason))
-                self._chat.add("moxi", text=reason, event="stop-held",
-                               session_id=self.session_id, turn_id=self._turn_id)
-                self._send_prompt(reason, None)
+            if self._stop_holds():
                 return
         self._end_prompt(outcome, error=None if stop_reason in OUTCOMES
                          else f"unknown ACP stopReason {stop_reason!r}",
@@ -1012,13 +1001,38 @@ class AcpHost(Harness):
             timer.cancel()
         return True
 
+    def _stop_holds(self) -> bool:
+        """Ask the session's stop handler whether the open turn may end. Where it gives a
+        reason, the agent is sent on with it and the turn goes on."""
+        with self._lock:
+            held = self._stop_held
+        reason = self.endpoint.on_stop(StopFacts(
+            turn_id=self._turn_id, session_id=self.session_id, stop_hook_active=held))
+        if not reason:
+            return False
+        with self._lock:
+            self._stop_held = True
+            self._prompts.append(("stop", reason))
+        self.endpoint.prompt(reason, "stop", opens=False)
+        self._chat.add("moxi", text=reason, event="stop-held",
+                       session_id=self.session_id, turn_id=self._turn_id)
+        self._send_prompt(reason, None)
+        return True
+
     def _idle_over(self, turn_id: str | None) -> None:
         """End a prompt after Copilot says its turn is idle and its response stays late."""
         with self._lock:
             pending = self._pending if turn_id == self._turn_id else None
             aborted = self._cancel_sent
-        if self._take_prompt(pending):
-            self._end_prompt("aborted" if aborted else "answer")
+            asks = not aborted and self._unguarded is None and not self._stop_passed
+        if not self._take_prompt(pending):
+            return
+        if asks:
+            with self._lock:
+                self._delivery_id = None
+            if self._stop_holds():
+                return
+        self._end_prompt("aborted" if aborted else "answer")
 
     def _end_prompt(self, outcome: str, *, error: str | None = None,
                     stop_reason: str | None = None) -> None:
@@ -1034,6 +1048,7 @@ class AcpHost(Harness):
             self._delivery_id = None
             self._turn_activity = False
             self._turn_self_started = False
+            self._prompts = []
             self._stop_held = False
             self._stop_passed = self._cancel_sent = False
             self._last_closed_at = time.monotonic()

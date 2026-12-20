@@ -346,6 +346,31 @@ def test_question_mode_judges_by_what_the_person_typed_this_turn(start, text, by
     assert ("deny" in said) is refused
 
 
+def test_a_question_is_not_allowed_on_what_was_typed_the_turn_before(start):
+    [mode] = [one for one in GUARDS if one.name == "question-mode"]
+    host, endpoint = start(guard=mode)
+    ask = {"tool_name": "AskUserQuestion", "tool_input": {"questions": []}}
+    assert endpoint.wait(endpoint.deliver("any questions for me?", by="page").id,
+                         "ended", 15).outcome == "answer"
+    assert "deny" in host.pre_tool(ask)
+    host._update({"sessionUpdate": "tool_call", "toolCallId": "own",  # noqa: SLF001
+                  "kind": "other", "title": "t", "status": "pending"},
+                 session_id=host.session_id)
+    assert "deny" in host.pre_tool(ask)
+
+
+@pytest.mark.parametrize("reason", [None, "one more thing"])
+def test_a_turn_the_idle_signal_ends_asks_the_stop_handler_first(start, monkeypatch, reason):
+    host, endpoint = start(env={"FAKE_COPILOT_NO_STOP": "1"})
+    asked, said = [], [reason]
+    monkeypatch.setattr(endpoint, "on_stop",
+                        lambda facts: (asked.append(facts.stop_hook_active),
+                                       said.pop() if said else None)[1])
+    assert endpoint.wait(endpoint.deliver("shell", by="test").id, "ended", 15
+                         ).outcome == "answer"
+    assert asked == ([False] if reason is None else [False, True])
+
+
 def test_a_turns_prompt_and_its_sender_are_kept_for_its_judges(start):
     host, endpoint = start()
     endpoint.deliver("hang", by="page")
