@@ -144,17 +144,20 @@ through five retries after the first attempt; non-zero
 while usage reads a window of its plan harness at its limit, `continuing` as a cut-off; other
 non-zero, `failed` `exit <n>` (or `signal <n>`). A base job never continues: an
 outcome that would continue it fails it `base-not-done`. A fix job, one whose brief
-carries rounds' fixed line with role fix, spends `queue.context_handoffs` only when
-that run's commit list is known and empty or cannot be read, including a run outside
-git. A run with one or more known commits records `spent` false on `context_handoff`
-and spends nothing. Every other job spends on each such end. A record with no `spent`
-key counts as spent. A continuation starts fresh
-with the brief and the last run's hand-off when it wrote one (forking its fork base
-again where one serves it), never resuming the run it follows. A run is ended only by its one
-`ended` event, written by a live process that saw it end; one gone with no such event and
-no live waiter is `lost`, headless or slot. A cut-off writes a `cut-off` event naming its
-reason, `limit` or `wall-clock` (with the bound, where it came from, `job` or `entry`, and
-who ended the run).
+carries rounds' fixed line with role fix, has at most `FIX_SESSIONS` runs: an outcome
+that would continue it after that many fails it `session-cap`, whatever the run ended
+with, told with that reason and the run's hand-off when it wrote one. No other job has
+that cap. A fix or build job, read from the same line's role, spends
+`queue.context_handoffs` only when that run's commit list is known and empty or cannot
+be read, including a run outside git. A run with one or more known commits records
+`spent` false on `context_handoff` and spends nothing. Every other job spends on each
+such end. A record with no `spent` key counts as spent. A continuation starts fresh with
+the brief and the last run's hand-off when it wrote one (forking its fork base again
+where one serves it), never resuming the run it follows. A run is ended only by its one
+`ended` event, written by a live process that saw it end; one gone with no such event
+and no live waiter is `lost`, headless or slot. A cut-off writes a `cut-off` event
+naming its reason, `limit` or `wall-clock` (with the bound, where it came from, `job` or
+`entry`, and who ended the run).
 
 Marks: every Claude run and every `build` job's run is intended to get the 1x notice
 and its harness's queue stop (`mark_choice`), from queue facts alone. It gets them only where
@@ -274,6 +277,11 @@ WALL_CLOCK_CUTOFFS_DEFAULT = 3
 #: The bounds and default of `queue.context_handoffs`.
 CONTEXT_HANDOFFS = (1, 20)
 CONTEXT_HANDOFFS_DEFAULT = 3
+#: The roles of rounds' fixed line whose jobs spend one only for a run with no known
+#: commit.
+COMMITTING_ROLES = ("build", "fix")
+#: How many runs a fix job has in total: one that would continue after them fails.
+FIX_SESSIONS = 10
 #: The bounds and default of `queue.held_screen_end_s` above zero.
 HELD_SCREEN_END = (60, 86400)
 HELD_SCREEN_END_DEFAULT = 1800
@@ -2707,6 +2715,12 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
         tell, behind = (f"failed (base-not-done: a base never continues, and its run "
                         f"ended {reason}).", True)
         state, reason = "failed", "base-not-done"
+    elif state == "continuing" and len(runs) >= FIX_SESSIONS and _brief_role(job) == "fix":
+        path = handoff_path(job, run, env)
+        written = f"; its hand-off is {path}" if path.is_file() else ""
+        tell, behind = (f"failed (session-cap: {FIX_SESSIONS} sessions in total, the last "
+                        f"one ended {reason}){written}.", True)
+        state, reason = "failed", "session-cap"
     if state in ("done", "removed"):
         tell = f"ended {state}."
     if state == "done" and outcome == "done" and limit_refused and handoff.state == "done":
@@ -2932,8 +2946,8 @@ def wall_clock_cutoffs() -> int:
 def context_handoffs() -> int:
     """`queue.context_handoffs`: verified context hand-offs that end one job.
 
-    A fix job spends one only for a run with no known commit. The count stays a total
-    across the job.
+    A fix or build job spends one only for a run with no known commit. The count stays a
+    total across the job.
     """
     return _clamp(_get(_settings(), "queue.context_handoffs", CONTEXT_HANDOFFS_DEFAULT),
                   CONTEXT_HANDOFFS, CONTEXT_HANDOFFS_DEFAULT)
@@ -2989,21 +3003,22 @@ def marks_fired(row: store.LaunchRow | None, end: Mapping[str, Any]) -> MarksFir
     return MarksFired(inside[0], inside[1])
 
 
-def _is_fix_job(job: queue_store.Job) -> bool:
-    """Whether `job`'s brief carries rounds' fixed line with role fix."""
+def _brief_role(job: queue_store.Job) -> str | None:
+    """The role in rounds' fixed line of `job`'s brief, or None for a brief without the
+    line and for a command job."""
     if job.is_command:
-        return False
+        return None
     found = round_step.brief_round(job.brief)
-    return found is not None and found.role == "fix"
+    return None if found is None else found.role
 
 
 def _spends_context_handoff(job: queue_store.Job, commits: Mapping[str, Any]) -> bool:
     """Whether this context end spends one of `queue.context_handoffs`.
 
-    A fix job spends only when its commit list is known and empty, or unknown. Every
-    other job spends. `commits` is what `run_commits` returned for the run.
+    A fix or build job spends only when its commit list is known and empty, or unknown.
+    Every other job spends. `commits` is what `run_commits` returned for the run.
     """
-    if not _is_fix_job(job):
+    if _brief_role(job) not in COMMITTING_ROLES:
         return True
     known = commits.get("commits")
     return not isinstance(known, list) or len(known) == 0
@@ -3015,7 +3030,7 @@ def _settle_context_handoff(job: queue_store.Job, runs: list[dict[str, Any]],
     """Record the marks on the last of `runs` and say whether the cap is reached.
 
     The record is the marks as today. A run that spends nothing adds `spent` false.
-    A fix job with known commits continues and spends nothing; the job is told
+    A fix or build job with known commits continues and spends nothing; the job is told
     `words` with that count and `context_handoffs not spent`.
     """
     run = runs[-1]
