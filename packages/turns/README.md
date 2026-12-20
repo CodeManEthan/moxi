@@ -135,7 +135,36 @@ tool call or new usage, its sender is told that the agent gave no answer to it. 
 drops a text that starts with `/` and names no command this way. A resumed session's first
 prompt can be missed here, when its agent repeats an old usage reading the host never saw.
 
-turns ships three ACP profiles: Codex's, OpenCode's and Muse Code's. Codex runs as
+turns ships four ACP profiles: GitHub Copilot CLI's, Codex's, OpenCode's and Muse Code's.
+GitHub Copilot CLI runs as `copilot --acp` (tested on 1.0.129). For each launch turns
+writes a plugin folder of its own and names it with `--plugin-dir`, beside your hooks and
+the project's. Those hooks judge every tool call before it runs, a subagent's and an MCP
+tool's included, also when Copilot asks nobody. Copilot skips them without a word where a
+plugin file is missing, or where a project it trusts sets `disableAllHooks` in
+`.github/copilot/settings.json`, `.claude/settings.json` or the `settings.local.json` beside
+either, at the repository's root. The host looks for both before it opens a session and before
+each prompt: with a guard that covers Copilot's calls, the launch is refused or the session
+ends, and the reason names the file. It doesn't read whether Copilot trusts the folder, so it
+refuses in an untrusted one too. If no hook is heard though the files are in place, the host
+cancels the turn, but a call may run before the cancel arrives.
+
+A turn ends when Copilot says its main loop is idle, so an attached shell that still runs
+doesn't hold it open. Copilot doesn't report its shells, so `exit` warns that they may stop. A
+message sent in the middle of a turn waits for its end, since Copilot would cancel the turn. A
+background subagent is listed until Copilot says the session is idle, which it doesn't say
+while a shell runs. Copilot saves a session once a turn in it has finished; one open in another
+process is not resumed. `COPILOT_ALLOW_ALL` turns Copilot's asking off while the session still
+reports it on, so a launch that should ask is refused until you unset it.
+
+A Copilot workflow's own script runs shell commands and writes files without a hook. So while a
+guard covers either, a launch is refused before Copilot starts when workflow scripts are turned
+on in Copilot's settings, its feature-flags variable or the `acp.commands` words; the reason
+names the guard, the source and how to turn it off. With only other guards on, the launch says
+so and goes on. Managed settings and GitHub-side rollout flags are not checked. Copilot's
+post-tool hook runs after-tool rows, including for a subagent, and carries the tool's input and
+result.
+
+Codex runs as
 `codex-acp` (tested on 2.12.1), using your installed `codex` by default; put `codex` in
 `acp.bundled_cli` to use the adapter's bundled CLI. The launch's `CODEX_CONFIG` is merged,
 not replaced. Moxi adds its process-wide hooks and per-launch trust there, keeps your hook
@@ -360,11 +389,11 @@ extension from the folder and is unguarded unless a launch's `-e` names it.
 ## The guards
 
 A guard refuses an agent's tool call before it runs, and the agent reads why. turns ships
-five. Three have switches and are off until you turn one on; the other two run only in a
-session whose launch stamps their limit. `moxi install turns` asks about the three with
+six. Four have switches and are off until you turn one on; the other two run only in a
+session whose launch stamps their limit. `moxi install turns` asks about the four with
 switches at a terminal, suggesting the removal guard on (`[Y/n]`, so pressing Enter
-turns it on) and the no-nested-agents guard and question mode off (`[y/N]`); with no one
-at the keyboard it asks nothing and each stays off. Afterwards set its switch, for
+turns it on) and the kill guard, no-nested-agents guard and question mode off (`[y/N]`);
+with no one at the keyboard it asks nothing and each stays off. Afterwards set its switch, for
 example `moxi config set turns guards.removal true`:
 
 - **The removal guard** (`turns.removal`, switch `guards.removal`): refuses a Claude Code
@@ -385,6 +414,20 @@ example `moxi config set turns guards.removal true`:
   tell file content from commands; write the file content with your file-writing
   tool instead of the shell, or split the command into shorter ones. The guard judges
   commands of up to a few million characters in time.
+- **The kill guard** (`turns.kill`, switch `kill_guard.enabled`): reads shell commands
+  before they run and refuses one that would end the session manager, the login, this or
+  another session, or a process this session did not start. It covers Claude Code's
+  `Bash`, `PowerShell` and `Monitor` command, Codex's `Bash`, OpenCode's `bash` and
+  `shell`, and Pi's `bash` and `powershell`, for main agents and subagents. Literal pids,
+  process groups, `pkill`, `killall`, `pgrep`, `pidof` and the Windows process-name forms
+  are resolved against one frozen process view. A process in this session's tree, or one
+  carrying its inherited session marker, is its own. A target known only when the command
+  runs is refused, apart from an unreassigned `$!`; a process whose environment cannot
+  be read passes unless it is protected. Stops through systemd, launchd, tmux and screen
+  are refused only when they reach the login or another agent's session. The guard fails
+  closed after its command-word filter: if its judge or a stop lookup breaks or exceeds
+  two seconds, the matched call is refused. If no guard table loads, it has no stand-in
+  and does not run.
 - **The no-nested-agents guard** (`turns.no-nested-agents`, switch
   `guards.no_nested_agents`): refuses a subagent's call to start a subagent of its own
   (Claude Code's `Agent` and `Task`; Codex's `collaborationspawn_agent`, the name Codex
@@ -392,8 +435,9 @@ example `moxi config set turns guards.removal true`:
   session), and tells it to report to its parent instead. Pi has no subagents, so it
   names no Pi call.
 - **Question mode** (`turns.question-mode`, switch `guards.question_mode`): lets Claude
-  Code's `AskUserQuestion` run only in a turn where you typed something that mentions a
-  question, and never from a subagent. A prompt that asks to go through open questions
+  Code's and GitHub Copilot CLI's `AskUserQuestion` run only in a turn where you typed
+  something that mentions a question, and never from a subagent. On Copilot that is what you
+  type on the Sessions page. A prompt that asks to go through open questions
   gets a one-line reminder of this. Until the session's endpoint has sent its guards,
   Claude Code's runner can't tell whether question mode is on, so it refuses every
   `AskUserQuestion` call and tells the agent to ask in prose.
@@ -1127,8 +1171,8 @@ sets one in turns' config file, `~/.config/moxi/turns/config.toml` by default
   smallest total turns gives any harness.
 - `guards.run`: the guards that run besides those switched on: guard ids and paths to
   guard files. Default none.
-- `guards.removal`, `guards.no_nested_agents`, `guards.question_mode`: the switches of
-  turns' three guards. Default off.
+- `guards.removal`, `kill_guard.enabled`, `guards.no_nested_agents`,
+  `guards.question_mode`: the switches of turns' four guards. Default off.
 - `guards.max_wait_ms`: the most any guard may take on one tool call, in milliseconds.
   Default 3000.
 - `after_tool.wait_ms`: how long the after-tool listeners may take on one tool call,

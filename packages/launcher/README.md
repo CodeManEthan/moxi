@@ -427,9 +427,9 @@ row fails. The agent names the session id, so the launch learns it at ready (sou
 `acp`) rather than minting one, and turns finds the session by the host's process for
 any harness. Resume, exit, steer and the wrap-up reach such a launch whatever the
 harness's own traits say; a resume passes the stored id to the host, and is refused
-only when the profile offers neither resume nor load. A model, flags passed on, a fork
-and a comms name are refused on this target for now, never dropped: the host takes no
-flag for them yet. A harness with an `acp` mode in its catalog (Codex, OpenCode, Copilot and
+only when the profile offers neither resume nor load. A model the harness's ACP mode
+doesn't take, flags passed on, a fork and a comms name are refused on this target for
+now, never dropped. A harness with an `acp` mode in its catalog (Codex, OpenCode, Copilot and
 Muse) has its other rows checked against it: one you chose that the mode doesn't take is
 refused, and one that is only a default is left out and recorded on the launch.
 OpenCode's takes none of its rows but the directory; with `compaction.enabled` off, it
@@ -440,6 +440,13 @@ launch after the plugin is placed can take a minute or more. Muse's takes `trust
 `disable_request_user_input` and `session_mode`, a posture row that says when Muse asks
 before a tool runs; left at its default, Muse
 asks on request, or keeps a stricter mode you set in Muse yourself.
+GitHub Copilot CLI runs on this target alone. Its mode takes `model`, `effort` and
+`session_mode`, a posture row that says when Copilot asks before a tool runs;
+`allow-all` and `autopilot` ask nobody, so they need `--off-posture` unless your defaults
+set them. A launch that should ask is refused while `COPILOT_ALLOW_ALL` is set, which
+would turn the asking off unseen. While a guard covers a shell command or a file write, a
+launch is refused before Copilot starts when workflow scripts are enabled through Copilot's
+visible settings, feature-flags variable or `acp.commands` words.
 Codex's takes `access_mode`, a posture row with `agent` as its default; its adapter uses
 your installed Codex unless turns' `acp.bundled_cli` names `codex`.
 
@@ -454,6 +461,15 @@ Code's own config, so the trust screen does not show at all. A `bypassPermission
 launch passes Claude Code a settings file of its own, `<request id>.settings.json` among
 its run files, holding `skipDangerousModePermissionPrompt: true` for that launch only; a
 `--settings` you pass is read (never changed) and merged into it, so the session gets one.
+A Claude launch whose settings name an `apiKeyHelper` is refused before its run file or
+launch row is written when its environment also holds `ANTHROPIC_AUTH_TOKEN`,
+`ANTHROPIC_API_KEY` or an enabled Claude provider switch. Those credentials take
+precedence over the helper; the refusal names what to unset, or you can drop the helper.
+A relaunch checks this before it touches its session. `moxi launcher preview` refuses such
+a launch too, as does the page's preview, except for a terminal launch, which runs in your
+terminal's environment and not the page server's.
+This check covers credentials in the launch's environment. It does not check whether
+Remote Control or a saved claude.ai login beside the key changes which account is billed.
 A Codex launch settles its folder's trust on its own command line (below), so Codex's
 trust screen does not show. A Muse slot launch likewise passes its per-run workspace
 trust flag, so Muse's trust screen does not show and no saved trust choice is written.
@@ -523,6 +539,25 @@ passes the row as given and shows agy's own trust question for an unseen folder.
 With turns, a launch in this terminal or in a slot waits until the session is ready and
 sends the brief as its first turn, once. If turns cannot say whether it went in, the
 launch log says the brief is unconfirmed; it is never sent twice.
+
+Before a first turn goes directly to Claude Code or Grok, the launcher writes an existing
+path with `@` in front in a form that the harness reads as text instead of attaching the
+file or folder. Nothing else changes. This covers an inline brief, a brief file, a
+handoff, a preset, a queued launch and a replay. A windowed Claude Code launch reached
+through turns keeps the text as given because turns already sends it as plain text. The
+launch log keeps the brief as given; `preview` shows the prepared first turn. To ask the
+agent to read a file, name its path without `@` and ask it to read the file.
+
+The lookup happens in the launch folder on the machine that runs the session. For a
+launch that passes `--worktree` (or `-w`), paths tracked in the commit the worktree will
+start from also count: for Claude Code, `origin`'s default branch (unless its worktree
+`baseRef` setting says `head`), read from the worktree's top even when launched from a
+subfolder; for Grok, the ref given to `--worktree-ref` or its ref alias (or `HEAD` when
+omitted), read from the same subfolder in the worktree. When the launcher cannot tell
+which commit the harness will pick, every candidate commit is checked. If git cannot be
+read, only the launch folder decides. A file made after composition but before the
+harness reads the first turn can still be attached; changing every possible `@` path
+would also change ordinary names that do not name files.
 
 **The start posture.** The `posture` row tells the agent how its session begins. The
 launcher writes it as one line, `start posture: <value>`, in the identity lines the
@@ -1507,6 +1542,21 @@ launch is no fork, one no launch holds, and a resume whose first launch the log 
 holds answer None, as does every id with no launch log. It writes nothing but an older
 log's schema update; a log held past `timeout_s` (1 second) raises `Busy`.
 
+Interface 7 gives another module the queue jobs that may still hold work.
+`stage_jobs(ended_since)` returns each open job and each job that ended after the given
+ISO 8601 time, in added order. `ended_since` takes either `Z` or a numeric UTC offset,
+and fractional seconds are optional. A time without an offset is refused. Every item is
+an ordinary dictionary with `job_id`,
+`state`, `work_dir`, `round`, `stage`, `step` and `ended_at`. `round`, `stage` and `step`
+are None when the job records no round step. `ended_at` is None for an open job. Open
+means every state other than `done`, `failed` and `removed`, including `waiting`, `held`,
+`launching`, `running` and `continuing`.
+
+The read opens an existing launch log read-only and does not migrate it. With no launch
+log, or one from before the queue existed, it returns an empty tuple and creates no file
+or folder. A log held past `timeout_s` (1 second) raises `Busy`, and a log written by a
+newer launcher raises `moxi.store.StoreTooNew`.
+
 ## Handoffs
 
 A handoff is a short file a session writes for the next session of its seat. Its key is
@@ -1636,7 +1686,8 @@ Before it touches the session, a relaunch checks that its own launch, on the mod
 comes back on, would be accepted now: at the arm, at a director's call, again in the job
 just before the exit, and in a repair before it launches. The session's own comms name
 and slot don't count against it. A launch that would be refused (its directory gone, its
-harness not found, its name held by another session) refuses the relaunch, `launch-check`
+harness not found, its name held by another session, a credential set beside its
+settings' `apiKeyHelper`) refuses the relaunch, `launch-check`
 at the command or `refused` in the job, with the session left as it was. A repair's
 session is down already: a repair refused so launches nothing, and its notice says the
 session is down and names the `--from-record` command that tries the repair again.
@@ -3426,6 +3477,22 @@ headless, `Launch` under the preview starts it with the preview's ticket, and th
 the preset, an option or where it runs changes, the preview says so in place of `Launch`.
 A press of the button, or another preview, takes it away.
 
+**Cloud.** With cloud installed, the caret offers `Cloud` after headless: a Claude Code
+session on claude.ai, started from a link. The button then reads `Launch in the cloud`,
+and a press sends only the place on the line and the text in the box to cloud's start,
+always for a link, never waiting on a session it starts itself. The row is dim, with the
+reason, while `Scratch` is on the line (a cloud session needs a project or a folder in a
+git checkout) or a brief file is set (it starts from the box's text); picked before
+either, the button falls back to the default and comes back to `Cloud` once it's gone. Any
+other place is sent, and cloud refuses one it can't take. While `Cloud` is picked the
+chip, `Options`, `Preset` and the `+` are off, and the lines under the box about the
+launch form and `Run again` are hidden, all kept for the next launch; a dim line says what
+a cloud session gets, since its permission mode is picked on claude.ai. Under the box
+come every line cloud gives, in its order, then `Open the session`, a link you click (the
+page never opens it), with its address under it, or cloud's refusal. The box keeps its
+text, and nothing goes in the launch log, `Run again` or `Sessions`: the session runs on
+claude.ai once you open the link and send the task.
+
 `Options` beside the chip opens a panel with the form's other rows, in groups, with a
 find field. Each row you change there is named on a `Changed` line under the box, with
 `Reset`. A value that can do harm (skipping permission checks, no sandbox) is drawn in
@@ -3707,6 +3774,7 @@ A refusal prints one line ending in a short code, such as `[off-posture]`, and a
 | usage | the `warn_at`, `recycle_at_limit` and `stop_at` rows; a queued run's 1x notice and harness-specific queue stop | the rows are not offered; queued runs run unmarked, the gap shown |
 | ui | Home's box, Sessions row and Launches list, the sessions and queue blocks on the modules view, and its state views on other pages | the command line only |
 | sessions | the latest thing said in each running session, on Home's Sessions row; `Open` and `All sessions` go to the sessions page | the row shows when each session was launched; `Open` goes to the launch's row in Home's Launches list, and `All sessions` to turns' Live sessions, or without turns to Home's Launches list |
+| cloud | `Cloud` under the caret of Home's box: a session started on claude.ai from a link, through cloud's start | no `Cloud` choice |
 | connector | the `work` section of the connector's `startup` tool in the Claude apps; it brings the `secrets` extra (see "In the Claude apps") | no section |
 | secrets | the chat redaction the `work` section's lines go through | the `work` section is off |
 | rounds | the watch tells a round's lead whose launched session went cold with work out (see "The watch"); a marked job gets its confirmed round folder as a usage stop root; the queue's memory gate counts a running check's scopes up to the peak the check line expects of it (a rounds that offers interface 3); `--round`, `--step` and `--stage` launch a round's step, and each tick pulls round work into the queue (interface 2, see "A round's step") | no round stop root is stamped; the watch tells no lead, though it still tells a queue stop; the gate counts each check's scopes up to their own bounds; `--round` is refused (`needs-rounds`) and the tick pulls nothing |

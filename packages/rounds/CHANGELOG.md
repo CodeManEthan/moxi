@@ -2,11 +2,19 @@
 
 ## Unreleased
 
+- A round whose stage needs another round's stage no longer folds that round's log again
+  for every need, step and past event in one call: `moxi rounds next` on such a round at
+  its retro took minutes and now takes seconds. A fold no longer copies each frozen
+  version's design block. The read API offers `reading()` (interface 9).
 - `moxi rounds brief --role build` writes one brief, `brief-<b>-build-<n>.md`, holding
   every line of `--slices` in order, where it wrote one brief per line. Its stop line has
   the builder commit each slice and hand off between slices, once the session says the
   context passed its mark or where the next slice works in another area. The stage's base
   brief, a split fix and a merge are written as before.
+- A render's lock wait no longer gives up a few ms early on Windows under Python 3.13
+  and later.
+- A lane that can't be reached is told with ssh's own words again on a loaded machine:
+  rounds reads ssh's stderr to its end before it says why.
 - One unreadable queue file no longer ends the notice timer's pass. The timer skips that
   repo until the next pass, then continues retries for other repos, Landed lines and the
   self-start.

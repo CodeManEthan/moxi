@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- A seat on a snapshot (interface 5): `snapshot_plan` reads a snapshot and gives the
+  variables a seat runs with, making nothing; `make_snapshot_run` makes the run folder in
+  the snapshot (the session table and recall log copied in, the run's lock, and the
+  run's protected paths: live notes folders, every installed module's folders but the
+  core's, transcript and archive folders and harness history files, each with its kind,
+  memory's data folder with the snapshot's frozen notes as its exception). A launch from
+  inside a seat runs on its snapshot, and another snapshot's name or run folder is
+  refused there. A snapshot whose cut list can't be read is refused, and so is every seat
+  while the moxi-sessions installed doesn't offer interface 14.
+- The snapshot-read guard, `memory.snapshot-read`, registered with turns: in a session
+  whose launch set `MOXI_MEMORY_SNAPSHOT` (now in memory's `SESSION_ENV`), while the new
+  setting `guard.snapshot_read` is on (by default, and in every snapshot's config copy), it
+  refuses a call that names or searches above a protected place, a write anywhere in the
+  snapshot, a command that names a variable the launch set for the seat other than to read
+  it, and a loopback address outside the file tools, and refuses a call it can't judge. On
+  Claude Code and Pi it reads every tool, one it doesn't know by its input; on Codex the
+  shell and patches, and on OpenCode the shell and writes. It needs moxi-sessions'
+  interface 14, for the strict `named_under`, `changed_env` and `find_loopback`; cutting a
+  snapshot needs interface 12 as before.
+- In a seat memory's listener records the session in `snapshots/runs.jsonl`, which every
+  later snapshot leaves out, and starts no ingest.
 - memory indexes Grok Build and Muse Code sessions: config `harnesses` may name `grok` and
   `muse` and names both by default, and `moxi memory search --harness` and the chat's
   `search_memory` take them. The next ordinary walk reads the sessions already on the
@@ -17,6 +38,8 @@
 - Where Grok or Muse has no store on the machine and nothing in the index, setup, the
   doctor and the text of `moxi memory status` don't mention it.
 - The doctor's `start` row asks only about harnesses turns has a start for.
+- Recall's session and start locks no longer give up a few ms before their timeout on
+  Windows under Python 3.13 and later.
 
 ## 0.1.1 (2026-12-18)
 

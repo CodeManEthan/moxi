@@ -1084,9 +1084,14 @@ def spawn_and_wait(session: Session, binary: str, cmd: list[str], env: dict, *,
                     # The host ends when its adapter does, by any death.
                     launched.lifeline.close()
                     break
-                adapter = keeper.lost(f"{time.time():.0f}")
+                adapter = keeper.lost(f"{time.time():.0f}", ended=adapter)
                 if adapter is not None:
                     adapters.append(adapter)
+            if keeper.take_ask():
+                if adapter is None:
+                    adapter = keeper.asked()
+                    if adapter is not None:
+                        adapters.append(adapter)
             time.sleep(WRAPPER_POLL_S)
         return launched.wait()
     finally:
@@ -1113,9 +1118,10 @@ class Keeper:
     goes.
 
     No new one is started when the adapter let its claim go (the claim file is gone,
-    or is another kind's). At most `RESPAWN_CAP` start in `RESPAWN_WINDOW_S`, counted
-    here; past that the wrapper leaves the note that mail has stopped and replaces it
-    no more."""
+    or is another kind's), or when its bind is refused. At most `RESPAWN_CAP` unattended
+    replacements start in `RESPAWN_WINDOW_S`; past that the wrapper replaces it no more
+    by itself. A start or prompt can ask for one more through `respawn.ASK`; that start is
+    outside the cap, and `asked` re-reads only the claim file and ignores `done`."""
 
     def __init__(self, key: str, start, *, log_path, note_dir, clock=time.monotonic,
                  word_wait_s: float | None = None):
@@ -1128,13 +1134,23 @@ class Keeper:
         self.clock = clock
         self.word_wait_s = WORD_WAIT_S if word_wait_s is None else word_wait_s
         self._times: list[float] = []
+        self._hearers: dict[int, threading.Thread] = {}
+        self._words: dict[int, tuple[str, str] | None] = {}
         self.done = False
 
-    def lost(self, stopped_at: str):
+    def lost(self, stopped_at: str, *, ended=None):
         """The adapter ended while the program runs, at `stopped_at` (epoch seconds): a
         new one, or None when none is started (then or ever again)."""
-        from .. import claimfile, listener
-        from .respawn import CLAUDE_KIND, RESPAWN_CAP, RESPAWN_WINDOW_S, write_note
+        from .. import claimfile
+        from .respawn import CLAUDE_KIND, RESPAWN_CAP, RESPAWN_WINDOW_S
+        from .word import REFUSED, TRY_AGAIN
+
+        ended_word = self.word_of(ended)
+        if ended_word is not None and ended_word[0] in (REFUSED, TRY_AGAIN):
+            self.say(f"the new comms adapter of claim {self.key} was refused its bind, "
+                     "so this wrapper starts none until the session's next start or "
+                     "prompt asks for one")
+            return None
 
         if self.done:
             return None
@@ -1150,7 +1166,8 @@ class Keeper:
         why = None
         if len(recent) >= RESPAWN_CAP:
             why = (f"it was replaced {RESPAWN_CAP} times in "
-                   f"{RESPAWN_WINDOW_S / 60:.0f} minutes, so its wrapper starts no more")
+                   f"{RESPAWN_WINDOW_S / 60:.0f} minutes, so its wrapper replaces it no "
+                   "more by itself")
         else:
             self._times = [*recent, now]
             self.say(f"the comms adapter of claim {self.key} is gone while the session "
@@ -1161,26 +1178,80 @@ class Keeper:
                 why = f"a new one can't be started: {exc}"
         if why is not None:
             self.done = True
-            line = listener.mail_stopped_line(
-                who, why, then="relaunch the session to get its mail back")
-            self.say(line)
-            from moxi import files as moxi_files
-
-            moxi_files.private_dir(self.note_dir)
-            write_note(self.note_dir, line)
+            self._stopped(who, why)
             return None
-        if getattr(new, "stdout", None) is not None:
-            threading.Thread(target=self._hear, args=(new,), daemon=True,
-                             name="comms-claude-respawn-word").start()
+        self._listen(new)
         return new
+
+    def take_ask(self) -> bool:
+        """Take one prompt or start's ask from the session directory."""
+        from ..listener import take_file
+        from .respawn import ASK
+
+        return take_file(self.note_dir, ASK) is not None
+
+    def asked(self):
+        """Start the one adapter a prompt or start asked for, outside the cap.
+
+        This re-reads only the claim file and ignores `done`: the cap and a failed start
+        stop unattended replacements, while every later prompt may ask once more.
+        """
+        from .. import claimfile
+        from .respawn import CLAUDE_KIND
+
+        record = claimfile.read(self.key)
+        if record is None or record.get("kind") != CLAUDE_KIND:
+            return None
+        who = (record.get("claim") or {}).get("qualified") or "this session"
+        self.say(f"the session asked for a new comms adapter of claim {self.key}; this "
+                 "wrapper starts one")
+        try:
+            new = self.start("-")
+        except OSError as exc:
+            self.done = True
+            self._stopped(who, f"a new one can't be started: {exc}")
+            return None
+        self._listen(new)
+        return new
+
+    def _listen(self, proc) -> None:
+        if getattr(proc, "stdout", None) is None:
+            return
+        hearer = threading.Thread(target=self._hear, args=(proc,), daemon=True,
+                                  name="comms-claude-respawn-word")
+        self._hearers[id(proc)] = hearer
+        hearer.start()
 
     def _hear(self, proc) -> None:
         try:
-            word = await_word(proc.stdout.fileno(), self.word_wait_s)
+            heard = await_word(proc.stdout.fileno(), self.word_wait_s)
         finally:
             proc.stdout.close()
-        self.say("the new comms adapter gave no word in time" if word is None else
-                 f"the new comms adapter says {word[0]!r} {word[1]}".rstrip())
+        self._words[id(proc)] = heard
+        self.say("the new comms adapter gave no word in time" if heard is None else
+                 f"the new comms adapter says {heard[0]!r} {heard[1]}".rstrip())
+
+    def word_of(self, proc):
+        """The kept word of `proc`, once; None for the launch's original adapter."""
+        if proc is None:
+            return None
+        hearer = self._hearers.pop(id(proc), None)
+        if hearer is None:
+            return None
+        hearer.join()
+        return self._words.pop(id(proc), None)
+
+    def _stopped(self, who: str, why: str) -> None:
+        """Leave the refusal note before logging the mail-stopped line."""
+        from moxi import files as moxi_files
+
+        from .. import listener
+        from .respawn import REFUSED_NOTE, write_note
+
+        line = listener.mail_stopped_line(who, why, then=listener.TRIES_AGAIN)
+        moxi_files.private_dir(self.note_dir)
+        write_note(self.note_dir, line, name=REFUSED_NOTE)
+        self.say(line)
 
     def say(self, text: str) -> None:
         """One line in the session's log, in the adapter's format."""

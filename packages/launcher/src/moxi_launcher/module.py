@@ -25,7 +25,9 @@ is an optional link, asked through `moxi.modules.load` where the feature needs i
 #: `usage_state_home`, the usage store last observed by a queue tick.
 #: Interface 6 adds `fork_points`: each fork's parent session id and when its first
 #: launch was written, a resumed fork followed back to the launch that made it.
-INTERFACES = frozenset({1, 2, 3, 4, 5, 6})
+#: Interface 7 adds `stage_jobs`: every queue job still open or ended after a time, with
+#: the round step it records.
+INTERFACES = frozenset({1, 2, 3, 4, 5, 6, 7})
 API = "moxi_launcher.api"
 #: What `moxi launcher` runs, in process, as `main(argv, prog="moxi launcher")`.
 CLI = "moxi_launcher.cli:main"
@@ -71,6 +73,9 @@ OPTIONAL = {
              "still launch without observations.",
     "sessions": "The latest thing said in each running session, on Home's Sessions row. "
                 "Without it a row shows when it was launched.",
+    "cloud": "The Cloud choice on Home's launch box: a Claude Code session started on "
+             "claude.ai from a link, through cloud's start. Without it the box offers no "
+             "Cloud choice.",
     "connector": "The work section of the connector's startup tool: a new chat in the "
                  "Claude apps is told which agent sessions run now, in which projects, "
                  "each line through secrets' chat redaction; it brings the secrets "
