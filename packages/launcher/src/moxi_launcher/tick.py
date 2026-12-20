@@ -51,7 +51,7 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
    one whose harness a round step's tier names no model for (`no-tier-model <entry>`;
    the tier read from rounds at each tick, kept on the job when it changed); then
    `full <entry>` or `no-room <entry>: <why>`. The job goes to the first entry with a
-   place and room. Where that entry has a fork-base table for the job's work
+   place and room. Where that entry has a fork-base table for the job's work and model
    (`forkbase.Bases.decide`; the pick first reads the builds whose base jobs ended), the
    job forks an eligible base or starts fresh naming why on its run (`fresh_because`); no
    job waits for a base. Base jobs are not walked there: after every other job, the
@@ -227,6 +227,7 @@ import sys
 import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -388,6 +389,10 @@ MARK_USAGE_INTERFACE = 9
 STOP_ROOT_USAGE_INTERFACE = 11
 #: The rounds API's field for its confirmed directory.
 _ROUND_DIR_FIELD = "fol" + "der"
+#: The directories rounds has confirmed during the tick under way, by round name; None
+#: outside a tick. rounds works out a round's whole state to give one, which takes
+#: seconds for a long round, and a tick asks several times for each job.
+_ROUND_DIRS: ContextVar[dict[str, Path] | None] = ContextVar("_ROUND_DIRS", default=None)
 MARK_TURNS_INTERFACE = 2
 #: usage's names for the two purposes `fired_purposes` reads.
 NOTICE_PURPOSE, QUEUE_STOP_PURPOSE = "notice", "queue-stop"
@@ -485,6 +490,7 @@ def tick(*, env: Mapping[str, str] | None = None, room_api: Any = ...,
     none), `launch` the launcher's `api.launch`, `rounds_api` rounds' read API at
     interface 2 and `check_api` at interface 4 (None: none); each found as installed
     when left out."""
+    round_dirs = _ROUND_DIRS.set({})
     try:
         with files.lock(lock_path(env), timeout_s=0):
             done = None
@@ -502,6 +508,8 @@ def tick(*, env: Mapping[str, str] | None = None, room_api: Any = ...,
     except files.LockTimeout:
         return Ticked(("another tick holds the queue's lock: nothing done",),
                       {"outcome": "busy"})
+    finally:
+        _ROUND_DIRS.reset(round_dirs)
 
 
 def write_stamp(done: Ticked | None, *, env: Mapping[str, str] | None = None) -> None:
@@ -551,7 +559,7 @@ class _Tick:
         #: displacement pass, unless it ended them.
         self.relaunch: list[tuple[queue_store.Job, rotation.Entry, str]] = []
         #: The fork-base keys whose base this tick displaced: built again at a later tick.
-        self.displaced: set[tuple[str, str, str]] = set()
+        self.displaced: set[queue_store.BaseKey] = set()
         #: The running checks' expected peaks, read from rounds at most once a pass.
         self.check_peaks = jobcap.CheckPeaks()
 
@@ -887,13 +895,16 @@ class _Tick:
         """End base job `base_job` for `job`: its build `displaced` and the job `removed`
         at once, `job` told, then its run ended, a failed end said on the tick's lines
         and never undone. False when it had already ended."""
+        from . import forkbase
+
         built = base_job.settings.get("base") or {}
         base = queue_store.get_base(self.conn, int(built["id"])) if built.get("id") else None
         if base is None:
             return False
         run = base_job.last_run or {}
         request_id = run.get("request_id") or base_job.request_id
-        text = (f"queue: {job.chain}: fork base {base.entry}/{base.work} run "
+        text = (f"queue: {job.chain}: fork base "
+                f"{forkbase.base_name(base.entry, base.work, base.model)} run "
                 f"{base_job.job_id} (request {request_id or '-'}) was ended so "
                 f"{job.job_id} could take its lane; the base is built again when a lane "
                 "is idle.")
@@ -931,6 +942,8 @@ class _Tick:
         the one that counts and the walk finds a lane, room and its place. A tick that
         did not read its entries ends, counts and makes none: its bases wait as ordinary
         jobs wait."""
+        from . import forkbase
+
         counted: dict[str, int] = {}
         for job in queue_store.jobs(self.conn, ("launching", "running")):
             if job.settings.get("base") and job.entry:
@@ -953,8 +966,9 @@ class _Tick:
 
             for made, build in bases.make_demanded(may):
                 counted[build.entry] = made.seq
-                self.lines.append(f"made base job {made.job_id} for {build.entry}/"
-                                  f"{build.work} ({build.cause})")
+                name = forkbase.base_name(build.entry, build.work, build.model)
+                self.lines.append(f"made base job {made.job_id} for {name} "
+                                  f"({build.cause})")
         for job in self._waiting_bases():
             holds = self._holds(job, held_places)
             if holds:
@@ -983,14 +997,18 @@ class _Tick:
         """End base job `job`, waiting or launching, which no entry accepts or its
         entry's wall-clock bound passes over: `removed` with `why`, its build `displaced`
         (no failed build, nothing asked again), and its asker told."""
+        from . import forkbase
+
         built = job.settings.get("base") or {}
         base = queue_store.get_base(self.conn, int(built["id"])) if built.get("id") else None
         said = ("its entry's wall_clock_s is at or under the run limit its preset gives, "
                 "so no run of it could start there; no base is asked for until that pair "
                 "holds" if why.startswith("row-refused ")
                 else "its entry no longer takes that work or keeps that table")
-        text = (f"queue: {job.chain}: fork base {built.get('entry') or job.entry}/"
-                f"{job.work} job {job.job_id} was ended before it ran ({why}): {said}.")
+        name = (forkbase.base_name(base.entry, base.work, base.model) if base is not None
+                else f"{built.get('entry') or job.entry}/{job.work}")
+        text = (f"queue: {job.chain}: fork base {name} job {job.job_id} was ended before "
+                f"it ran ({why}): {said}.")
         new = queue_store.end_unaccepted(
             self.conn, base, job, why=why,
             events=[queue_store.NewEvent("removed", {"by": "queue", "cause": why}),
@@ -2001,6 +2019,18 @@ def _step_dirs(round_name: str, step: object,
     return (str(scratch_dir),), None
 
 
+def _confirmed_round_dir(rounds: Any, round_name: str) -> Path:
+    """The directory rounds gives for a round, read once in a tick. A read that raises is
+    not kept, so the next job asks again."""
+    known = _ROUND_DIRS.get()
+    if known is not None and round_name in known:
+        return known[round_name]
+    found = Path(str(rounds.round_data(round_name).get(_ROUND_DIR_FIELD) or ""))
+    if known is not None:
+        known[round_name] = found
+    return found
+
+
 def _round_stop_stamp(job: queue_store.Job) -> dict[str, str]:
     """A marked job's confirmed round folder stamp, or nothing when unavailable."""
     kept = job.settings.get(round_step.ROUND_STEP)
@@ -2020,8 +2050,7 @@ def _round_stop_stamp(job: queue_store.Job) -> dict[str, str]:
     if rounds is None:
         return {}
     try:
-        confirmed = rounds.round_data(round_name)
-        round_dir = Path(str(confirmed.get(_ROUND_DIR_FIELD) or ""))
+        round_dir = _confirmed_round_dir(rounds, round_name)
     except Exception:  # noqa: BLE001 -- an optional rounds read leaves the stamp off
         return {}
     if not round_dir.is_absolute() or not round_dir.is_dir():
