@@ -1038,12 +1038,18 @@ _LOCK_DEFAULTS = {field.name: field.default for field in dataclasses.fields(chec
                   } | {"at_once": 1, "need_mib": 0}
 
 
-def lock_setting(settings, key: str) -> int | bool:
+def lock_setting(settings, key: str) -> int | bool | tuple:
     """The machine's `check_lock.<key>` as the settings give it: `at_once`, `need_mib`,
-    `reserve_mib`, `growth_mib`, `peak_runs`, `peak_min_runs`, `workers_max` or
-    `disk_need_mib`, a whole number, or `reserve_growth`, `by_package` or `by_memory`, a
-    bool; each its default where the settings hold no such key."""
+    `reserve_mib`, `growth_mib`, `peak_runs`, `peak_min_runs`, `workers_max`,
+    `disk_need_mib`, `load_wait_max_s` or `start_free_mib`, a whole number,
+    `reserve_growth`, `by_package` or `by_memory`, a bool, or `start_spacing_s`, pairs of a
+    load and its seconds; each its default where the settings hold no such key."""
     default = _LOCK_DEFAULTS[key]
+    if key == "start_spacing_s":
+        try:
+            return own.start_spacing(settings[f"check_lock.{key}"])
+        except (AttributeError, KeyError):
+            return default
     if isinstance(default, bool):
         try:
             return settings[f"check_lock.{key}"] is True
