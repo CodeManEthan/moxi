@@ -296,6 +296,8 @@ def _timed_out_then(tmp_path, answers, views, **kwargs):
                             "version": "1"}]}
 
     def run(argv, *, timeout_s, cwd, env=None):
+        if "--available" in argv:
+            return _answer(CATALOGUE)
         if (answers.pop(0) if answers else "ok") == "slow":
             raise snapshot_mod.subprocess.TimeoutExpired(argv, timeout_s)
         return SimpleNamespace(stdout=json.dumps(listing), returncode=0)

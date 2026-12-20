@@ -13,13 +13,13 @@ shell also holds `peer`, a module of the tests' own whose one Home row needs not
 ordered above the Sessions row. Each test ends its launches and waits until none runs.
 
 At the desk's width and at 390 px, the full install has no Launcher page and no band entry
-for it, and each thing that page did is on Home or the modules view: the box with its
-Options, the launch log with a past session's Resume, the Sessions row and the sessions
-block. The last tests start a small install, whose shell lists neither sessions, cache,
-turns nor comms, and whose page servers can't import them, and an install without sessions
-that keeps turns: without sessions `Open` opens the launch's row in Home's Launches list,
-read by its id when it is older than the list's first page, and `All sessions` goes to
-turns' Live sessions, or without turns to Home's Launches list.
+for it, and each thing that page did is on Home or the launcher's Components on the Modules
+page: the box with its Options, the launch log with a past session's Resume, the Sessions
+row and the sessions block. The last tests start a small install, whose shell lists neither
+sessions, cache, turns nor comms, and whose page servers can't import them, and an install
+without sessions that keeps turns: without sessions `Open` opens the launch's row in Home's
+Launches list, read by its id when it is older than the list's first page, and `All sessions`
+goes to turns' Live sessions, or without turns to Home's Launches list.
 """
 
 from __future__ import annotations
@@ -349,7 +349,7 @@ def test_home_sorts_by_need_before_order_a_waiting_session_rises_above_a_row_ord
 # --- nothing of the Launcher page missing ----------------------------------------------------
 
 @pytest.mark.parametrize("size", SIZES.values(), ids=SIZES.keys())
-def test_the_launcher_has_no_page_and_each_of_its_parts_is_on_home_or_the_modules_view(
+def test_the_launcher_has_no_page_and_each_part_is_on_home_or_its_modules_row(
         ui_shell, ui_contexts, ui_width_check, launches, size):
     request_id, sid = launches.seed("planner")
     _joined(ui_shell, request_id)
@@ -380,11 +380,11 @@ def test_the_launcher_has_no_page_and_each_of_its_parts_is_on_home_or_the_module
     _opened(page)
     press(_session(page, request_id).get_by_role("link", name="Open"))
     expect(page).to_have_url(re.compile(f"/m/sessions/claude/{sid}$"))
-    # ... and the sessions block on the modules view, with each one's state.
-    page.goto("/m/ui/")
-    press(page.locator("#moxi-pages-button"))
-    press(band.locator("a[data-module=ui][data-route=modules]"))
-    block = page.locator("moxi-launcher-sessions")
+    # ... and the sessions block under the launcher's Components, with each one's state.
+    page.goto("/m/ui/modules/launcher/components")
+    block = page.locator(
+        "#moxi-panel moxi-ui-modules .item[data-module=launcher] "
+        ".blocks section[data-block='launcher.sessions'] moxi-launcher-sessions")
     expect(block.locator(f'li[data-session="{sid}"]')).to_be_visible()
     expect(block.locator("h2 a")).to_have_count(0)
 
