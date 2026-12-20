@@ -227,6 +227,7 @@ from . import compose
 from . import first
 from . import handoffs
 from . import identity
+from . import key_helper
 from . import live
 from . import names
 from . import parks
@@ -715,6 +716,9 @@ def launch(request, *, env: Mapping[str, str] | None = None,
     located = reading = None
     if remote is not None:
         launch_env, located = _remote_harness(composition, launch_env)
+    key_refusal = key_helper.refusal(composition, launch_env)
+    if key_refusal is not None:
+        raise key_refusal
     command = target.prepare(composition, launch_env)
     if remote is not None:
         reading = _remote_signin(composition, launch_env)

@@ -452,6 +452,12 @@ Code's own config, so the trust screen does not show at all. A `bypassPermission
 launch passes Claude Code a settings file of its own, `<request id>.settings.json` among
 its run files, holding `skipDangerousModePermissionPrompt: true` for that launch only; a
 `--settings` you pass is read (never changed) and merged into it, so the session gets one.
+A Claude launch whose settings name an `apiKeyHelper` is refused before its run file or
+launch row is written when its environment also holds `ANTHROPIC_AUTH_TOKEN`,
+`ANTHROPIC_API_KEY` or an enabled Claude provider switch. Those credentials take
+precedence over the helper; the refusal names what to unset, or you can drop the helper.
+This check covers credentials in the launch's environment. It does not check whether
+Remote Control or a saved claude.ai login beside the key changes which account is billed.
 A Codex launch settles its folder's trust on its own command line (below), so Codex's
 trust screen does not show. A Muse slot launch likewise passes its per-run workspace
 trust flag, so Muse's trust screen does not show and no saved trust choice is written.
