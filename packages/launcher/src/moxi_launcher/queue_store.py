@@ -41,6 +41,9 @@ base job any more), and its base job, launch and session.
 transaction; `displace` ends a building base for an ordinary job in one.
 `check_decision` reads whether a stage's check follows a build job that ended `done`
 (`CHECK_OWED`) and writes its decision, the check job it adds and their notices in one.
+`add` may take a decision that reads every job not ended and changes jobs beside the new
+one in the same transaction. The fix-job guard uses it to refuse a second fixer or replace
+one with its hand-off without a race between the check and insert.
 
 Every write is one transaction. `sweep` deletes ended jobs and their events older than
 `queue.keep_days` only after every notice obligation is resolved, and base builds that
@@ -525,6 +528,15 @@ class NewEvent:
     step_key: Sequence[str | None] | None = None
 
 
+@dataclass(frozen=True)
+class AddChange:
+    """One existing or newly added job changed beside an `add` decision."""
+
+    seq: int
+    changes: Mapping[str, Any] = field(default_factory=dict)
+    events: Sequence[NewEvent] = ()
+
+
 def _add_event(conn: sqlite3.Connection, job: Job | None, event: NewEvent, at: str) -> bool:
     """Insert one event; False, adding nothing, when its `once_key` is already kept."""
     cursor = conn.execute(
@@ -543,12 +555,15 @@ def _encode(value: Any) -> str:
 def add(conn: sqlite3.Connection, *, job_id: str, by: str, work: str, harness: str,
         chain: str, notify: str | None, cwd: str, brief: str,
         settings: Mapping[str, Any], at: str | None = None,
-        step_key: Sequence[str | None] | None = None) -> Job:
+        step_key: Sequence[str | None] | None = None,
+        decide: Callable[[Job, list[Job]], Sequence[AddChange]] | None = None) -> Job:
     """Add a waiting job and its `added` event, carrying `step_key` for a job the pull
     made. Raises `IdInUse` when a job not yet ended
     holds `job_id` in any case (its hand-off folder is named by its id, and Windows and
     macOS name folders without case), and `store.TooLarge` for a brief past the store's
-    cap."""
+    cap. With `decide`, the callback receives the inserted job and every job not ended
+    from immediately before the insert. Its changes stand or fall with the insert; an
+    exception rolls the whole write back."""
     store._check_size("brief", brief)
     when = at or store.now()
     kept_settings = {k: v for k, v in settings.items() if k != FIRST_RANK}
@@ -559,6 +574,9 @@ def add(conn: sqlite3.Connection, *, job_id: str, by: str, work: str, harness: s
                 "AND lower(job_id) = lower(?) LIMIT 1", (job_id,)).fetchone()
             if held is not None:
                 raise IdInUse(held[0])
+            open_jobs = ([_job(v) for v in conn.execute(
+                _SELECT + " WHERE state NOT IN ('done','failed','removed') ORDER BY seq")]
+                         if decide is not None else [])
             cursor = conn.execute(
                 "INSERT INTO queue_jobs (job_id, created_at, actor, work, harness, chain, "
                 "notify, cwd, state, brief, settings_json, runs_json, updated_at) "
@@ -566,6 +584,13 @@ def add(conn: sqlite3.Connection, *, job_id: str, by: str, work: str, harness: s
                 (job_id, when, by, work, harness, chain, notify, cwd, brief,
                  _encode(kept_settings), when))
             job = get(conn, int(cursor.lastrowid))
+            assert job is not None
+            for change in decide(job, open_jobs) if decide is not None else ():
+                changed = update(conn, change.seq, events=change.events,
+                                 at=when,
+                                 **dict(change.changes))
+                if changed is None:
+                    raise RuntimeError(f"add decision named missing job {change.seq}")
             _add_event(conn, job, NewEvent("added", {"by": by, "work": work,
                                                      "harness": harness},
                                            step_key=step_key), when)
@@ -573,7 +598,9 @@ def add(conn: sqlite3.Connection, *, job_id: str, by: str, work: str, harness: s
         if "queue_jobs" in str(exc) or "UNIQUE" in str(exc):
             raise IdInUse(job_id) from None
         raise
-    return job
+    kept = get(conn, job.seq)
+    assert kept is not None
+    return kept
 
 
 def add_base(conn: sqlite3.Connection, *, key: BaseKey, generation: str,
@@ -1051,6 +1078,7 @@ def notice_resolved(event: QueueEvent) -> bool:
 
 __all__ = [
     # keep-sorted start
+    "AddChange",
     "BASE_STATES",
     "Base",
     "BaseKey",
