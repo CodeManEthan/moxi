@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 
 import pytest
 
@@ -19,6 +20,11 @@ from moxi_sessions.view import view_row, whole
 from moxi_sessions.writer import MODEL, UNKNOWN_WRITER, writer
 
 SECRET = "the quick brown fox writes a secret line"
+
+needs_permissions = pytest.mark.skipif(
+    os.name != "posix" or os.geteuid() == 0,
+    reason="Windows has no POSIX modes to take a read away with, and permission bits do "
+           "not hold for root")
 
 
 def _feed(entry):
@@ -362,6 +368,32 @@ def test_tracking_files_elsewhere_or_with_old_names_are_ignored(tmp_path):
     (deep / "child-1.json").write_text("")
     found = antigravity.tracking_links(conversation_dir)
     assert found.entries == []
+
+
+@needs_permissions
+@pytest.mark.parametrize("mode", [0o444, 0])
+def test_tracking_links_say_unreadable_when_an_entry_cannot_be_looked_at(tmp_path, mode):
+    conversation_dir, _path = _conversation(tmp_path, ENTRIES)
+    subagents_dir = _subagents_dir(conversation_dir)
+    (subagents_dir / "child-1.json").write_text("")
+    subagents_dir.chmod(mode)
+    try:
+        found = antigravity.tracking_links(conversation_dir)
+    finally:
+        subagents_dir.chmod(0o755)
+    assert found.entries == [] and found.links == [] and found.holds == []
+    assert found.unreadable is not None
+
+
+def test_a_tracking_file_gone_since_the_listing_is_no_link_and_no_fault(
+        tmp_path, monkeypatch):
+    conversation_dir, _path = _conversation(tmp_path, ENTRIES)
+    _subagents_dir(conversation_dir)
+    monkeypatch.setattr(Path, "iterdir",
+                        lambda self: iter([self / "gone.json", self / "gone.json.tmp"]))
+    found = antigravity.tracking_links(conversation_dir)
+    assert [(e.name, e.child_id) for e in found.entries] == [("gone.json", None)]
+    assert found.unreadable is None
 
 
 def test_tracking_links_have_no_cap_but_the_reads_display_does(tmp_path):

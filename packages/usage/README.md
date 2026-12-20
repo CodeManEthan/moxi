@@ -358,7 +358,10 @@ launcher last observed another one.
 Every request every harness wrote is kept in one SQLite file, `STATE/usage/index.db`, so a
 report never reads the harnesses' files itself. A pass brings it up to date: it lists each
 lane's sources through sessions and reads only what changed since the last pass, from the
-cursor it stored for each source.
+cursor it stored for each source. A file it does not read again still takes its kind,
+agent id and, where the listing names a parent (or, for Antigravity, names none), its
+parent from the listing, so a row indexed under an older kind follows the listing
+without a rebuild and its requests still count the same.
 
 The lanes, in the order a copy of the same request is claimed when two files hold it:
 
@@ -367,7 +370,9 @@ The lanes, in the order a copy of the same request is claimed when two files hol
 - `opencode`: OpenCode's database, one source, its requests filed under one row per
   session;
 - `muse`, `grok`, `antigravity` and `pi`: those harnesses' session files. A Pi fork's file
-  copies its parent's requests: each is counted once, and kept apart from the fork's own;
+  copies its parent's requests: each is counted once, and kept apart from the fork's own.
+  An Antigravity conversation another one names is filed as that one's subagent, under
+  its parent, from the listing's parent where its own header names none;
 - `archive:<id>`: each archive root in the config, in config order: a directory holding a
   `projects/` tree, such as a backup of an older machine's Claude Code files.
 
