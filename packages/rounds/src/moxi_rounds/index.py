@@ -180,7 +180,9 @@ def _switches(folded: state.State):
                        "answered_by": one.answered_by, "install": one.install,
                        "turned": one.turned,
                        "step": one.step, "due": switches.is_due(folded, one),
-                       "by": one.by, "at": one.at}
+                       "by": one.by, "at": one.at, "kind": one.kind,
+                       "landing": one.landing, "repo": one.repo,
+                       "prefix": one.prefix, "host": one.host}
 
 
 def _waits(folded: state.State):
