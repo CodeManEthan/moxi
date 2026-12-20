@@ -32,7 +32,8 @@ run starts ahead of a whole check that is first. It brings the run's `priority` 
 ticket raised while it waits hands both on through its holder record, and a raise made
 while the part runs, with no ticket to write on, is written into that record by
 `prioritize` from whatever process; the run reads it as its place is let go
-(`Taken.left`).
+(`Taken.left`). A part whose command takes no ticket after it says so (`last_ticket`), and
+such a raise is refused.
 
 A coordinated check ticket opts in with `lanes`, a random `wait` identity, its first
 number `line_n` and a `turn`. Each lane has one stored owner in `lane-owners.json`; a
@@ -269,6 +270,9 @@ LAST_START_FILE = "check.last-start.json"
 #: leaves the places of both out of its reading.
 PRECHECK_STEP = "precheck"
 HOLD_STEP = "hold"
+#: The field, true, of a pre-check part's ticket and holder record when its command takes
+#: no ticket after it, so a raise made while it holds its place would reach nothing.
+LAST_TICKET = "last_ticket"
 #: This process's threads take the line's lock file one at a time behind this lock, and
 #: `_line_thread` is the thread that holds it, so a sampler waits for the run's own
 #: change instead of being refused as a second taker of the file.
@@ -493,6 +497,11 @@ def _highest_priority(lock_path: Path) -> int:
                + [_priority(one.record) for one in _part_places(lock_path)], default=0)
 
 
+def _takes_another(one: Held) -> bool:
+    """Whether the run of the part that holds `one` takes a ticket after it."""
+    return one.record.get(LAST_TICKET) is not True
+
+
 def above_all(lock_path: Path) -> int:
     """The priority that puts a run ahead of every other now, as `prioritize` gives it."""
     with changing(lock_path):
@@ -504,11 +513,13 @@ def prioritize(lock_path: Path, round_name: str, stage: str, *, by: str) -> Tick
     """Raise one live ticket's priority above its peers and record who set it. With no
     ticket, while a pre-check part of `round_name` and `stage` holds a place, write the
     priority into that place's holder record, whose process gives it to the run's next
-    ticket: the `Held` place comes back, with its record as written.
+    ticket: the `Held` place comes back, with its record as written. A part whose run
+    takes no ticket after it (`LAST_TICKET`) has nothing to give it to.
 
     The ticket remains in the line and the log is not rewritten. A waiter already
     running code that does not read `priority` keeps its old order until it ends.
-    Raises `ValueError` when neither names `round_name` and `stage`.
+    Raises `ValueError` when neither names `round_name` and `stage`, or only such a part
+    does.
     """
     def names(record: Mapping) -> bool:
         return record.get(write.ROUND) == round_name and record.get("stage") == stage
@@ -518,9 +529,12 @@ def prioritize(lock_path: Path, round_name: str, stage: str, *, by: str) -> Tick
         raised = {"priority": _highest_priority(lock_path) + 1, "priority_by": by}
         found = next((one for one in records(lock_path) if names(one.fields)), None)
         if found is None:
-            place = next((one for one in _part_places(lock_path) if names(one.record)), None)
+            mine = [one for one in _part_places(lock_path) if names(one.record)]
+            place = next((one for one in mine if _takes_another(one)), None)
             if place is None:
-                raise ValueError(f"no live ticket for {round_name} {stage}")
+                last = "".join(f": it holds place {one.k}, and its command takes no "
+                               "ticket after that" for one in mine[:1])
+                raise ValueError(f"no live ticket for {round_name} {stage}{last}")
             place = Held(place.k, {**place.record, **raised})
             files.atomic_write(holder_file(slot_path(lock_path, place.k)),
                                json.dumps(place.record))
@@ -2593,7 +2607,7 @@ def held_by(found: Mapping | None, pid: int | None) -> str:
 
 __all__ = ["LINE_DIR", "LINE_LOCK", "HOLDER_FILE", "LANE_OWNERS_FILE", "SLOT_FILE", "LINE_POLL_S",
            "TICKET_STALE_S", "QUIET_S", "STALL_S", "REMOVE_RETRY_S", "SAMPLE_S", "PSS", "RSS",
-           "PEAKS_FILE", "LAST_START_FILE", "PRECHECK_STEP", "HOLD_STEP",
+           "PEAKS_FILE", "LAST_START_FILE", "PRECHECK_STEP", "HOLD_STEP", "LAST_TICKET",
            "PACKAGE_PEAKS_FILE", "Ticket", "line_dir",
            "lane_owners_file", "holder_file", "slot_path", "places", "order", "me", "read_holder", "run_alive",
            "orphan", "inside", "new_tag", "available_mib", "cpu_count", "pressure_now", "load_now",

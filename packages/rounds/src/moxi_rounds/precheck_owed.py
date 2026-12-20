@@ -154,7 +154,7 @@ def one_part(name: str, stage: str, *, by: str, part: str | None = None, setting
     held = checking._Held(say=say, again=again, env=env, name=full,
                           limits=checking.LockLimits(settings))
     with part_place(held, build=build, worktree=found.worktree, part=part,
-                    settings=settings) as place:
+                    settings=settings, standing={check_line.LAST_TICKET: True}) as place:
         return _with_line(run(place), found.scratch_line)
 
 
@@ -165,16 +165,19 @@ def _with_line(ran: prechecking.Ran, line: str) -> prechecking.Ran:
 
 def run_owed(name: str, stage: str, *, by: str, where: write.Where, held, settings,
              look: Callable, early: bool = False, first: bool = False,
+             check_in_line: bool = True,
              wait_s: float = write.WAIT_S, at: str | None = None, env=None
              ) -> tuple[Stopped | None, dict]:
     """Run the owed parts of the pre-check of the build of `stage` that may run now: why
     the check does not follow (`Stopped`), None when it does, and the standing in line
     the check's ticket takes. `look(view)` reads the build as the check does, less the
     findings that wait on the lead; `held` is how the check takes its place. `early`
-    and `first` are the verb's. Raises what the check raises: `_AlreadyChecked` when a
+    and `first` are the verb's. `check_in_line` says whether the check, when it follows,
+    takes a ticket of this machine's line, which a raise made during the last part then
+    reaches. Raises what the check raises: `_AlreadyChecked` when a
     run is recorded at the tip, and `Refused` for what stands in the way."""
     run = _Run(name=name, stage=stage, by=by, where=where, held=held, settings=settings,
-               look=look, wait_s=wait_s, at=at, env=env)
+               look=look, wait_s=wait_s, at=at, env=env, check_in_line=check_in_line)
     if first:
         run.standing.priority = check_line.above_all(checking.lock_file(env))
         run.standing.priority_by = by
@@ -197,6 +200,7 @@ class _Run:
     wait_s: float
     at: str | None
     env: object
+    check_in_line: bool = True
     standing: _Standing = field(default_factory=_Standing)
     tip: str | None = None
     tries: int = 0
@@ -360,7 +364,10 @@ class _Run:
                                        f"still owed after {MOST_RUNS} runs")
             self.tries += 1
             part = todo.pop(0)
-            ran = self._patiently(lambda: self._one(part, found))
+            # A part that turns out cut is split and followed by more; until its end
+            # says so, the last one known counts as the last.
+            last = not todo and (only is not None or not self.check_in_line)
+            ran = self._patiently(lambda: self._one(part, found, last=last))
             if isinstance(ran, Stopped):
                 return ran
             none_left = ran.part is None and ran.exit_code == prechecking.PASSED
@@ -386,15 +393,19 @@ class _Run:
                             f"part {ran.part} failed, so the check did not run",
                             f"output: {ran.output}")
 
-    def _one(self, part: str | None, found) -> prechecking.Ran | Stopped:
-        """Run one part in one place of the line, to its end."""
+    def _one(self, part: str | None, found, *, last: bool) -> prechecking.Ran | Stopped:
+        """Run one part in one place of the line, to its end. `last` says no ticket of the
+        run follows it, as none does in a run that does not wait."""
+        standing = self.standing.fields()
+        if last or not self.held.wait:
+            standing[check_line.LAST_TICKET] = True
         word = part or "the first part owed"
         held = dataclasses.replace(self.held, on_poll=self.standing.poll)
         taken = None
         try:
             with part_place(held, build=found.build, worktree=found.worktree, part=part,
                             settings=self.settings,
-                            standing=self.standing.fields()) as taken:
+                            standing=standing) as taken:
                 self.say(f"{word}: holds check lock {taken.k}")
                 self._read()
                 ran = self._precheck(part=part, place=taken)

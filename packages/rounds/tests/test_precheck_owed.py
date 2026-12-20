@@ -84,9 +84,13 @@ FAKE = textwrap.dedent("""
         was = json.loads(started.read_text(encoding="utf-8"))
         part, run = was["part"], was["run"]
     if does.startswith("raise "):
-        from moxi_rounds import check_line
-        check_line.prioritize(locks / "check.lock", does.split()[1], "B1", by="lead")
-        does = "pass"
+        from moxi_rounds.cli import main
+        with open(home / "raises.txt", "a", encoding="utf-8") as fh:
+            sys.stdout = sys.stderr = fh
+            code = main(["line", "--first", does.split()[1], "B1", "--as", "lead"])
+            print("exit", code)
+        sys.stdout, sys.stderr = sys.__stdout__, sys.__stderr__
+        does = (does.split() + ["pass"])[2]
     if does == "busy":
         print("another part is running here", file=sys.stderr)
         sys.exit(2)
@@ -581,6 +585,34 @@ def test_line_first_says_a_raise_waits_for_the_next_ticket_of_a_part_that_runs(f
         f"raised {ROUND} B1, which holds place 1: its next ticket takes priority 1 "
         "(by lead)\n")
     assert taken.left["priority"] == 1
+
+
+@pytest.mark.parametrize(("words", "configured"), [
+    (["precheck", ROUND, "B1"], ()),
+    (["precheck", ROUND, "B1", "--part", "lint"], ()),
+    (["check", ROUND, "B1", "--if-due", "--early"], (WAITS,)),
+    (["check", ROUND, "B1", "--if-due"], (WAITS,)),
+    (["check", ROUND, "B1", "--if-due", "--no-wait"], ())],
+    ids=["plain precheck", "precheck of a part", "early", "verdict waited for", "no wait"])
+def test_a_raise_that_no_later_ticket_would_take_is_refused(build, kit, words, configured):
+    kit.configure(*configured)
+    kit.plan("lint", does={"lint": [f"raise {ROUND}"]})
+    assert main([*words, "--as", "coder"]) == 0
+    said = (kit.home / "raises.txt").read_text(encoding="utf-8")
+    assert (f"no live ticket for {ROUND} B1: it holds place 1, and its command takes no "
+            "ticket after that") in said
+    assert "exit 2" in said and "takes priority" not in said
+
+
+def test_a_raise_during_an_early_run_is_taken_while_another_part_follows(build, kit):
+    kit.configure(WAITS)
+    kit.plan("static:tags", "lint", does={"static:tags": [f"raise {ROUND}"],
+                                         "lint": [f"raise {ROUND}"]})
+    assert main(["check", ROUND, "B1", "--if-due", "--early", "--as", "coder"]) == 0
+    said = (kit.home / "raises.txt").read_text(encoding="utf-8")
+    assert said.count("its next ticket takes priority 1 (by lead)") == 1
+    assert said.count("no live ticket") == 1
+    assert [call["held"][0].get("priority") for call in kit.calls("part")] == [None, 1]
 
 
 def test_a_raise_made_while_a_part_waits_reaches_the_rest(build, kit, holder, monkeypatch):

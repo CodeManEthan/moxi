@@ -1354,7 +1354,7 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
         try:
             stopped, standing = precheck_owed.run_owed(
                 name, stage, by=by, where=where, settings=settings, early=early,
-                first=first, wait_s=wait_s, at=at, env=env,
+                first=first, check_in_line=lane is None, wait_s=wait_s, at=at, env=env,
                 held=_Held(wait=wait, say=say, env=env, name=name,
                            again=f"moxi rounds check {name} {stage} --if-due",
                            limits=LockLimits(settings)),
