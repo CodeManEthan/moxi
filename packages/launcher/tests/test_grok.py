@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from moxi_launcher import catalog, compose, doctor, presets, store
+from moxi_launcher.compose import acp
 from moxi_launcher.compose import Context, common
 from moxi_launcher.presets import Request
 
@@ -65,6 +66,28 @@ def test_a_headless_launch_reads_its_first_turn_from_the_brief_run_file(work):
                               "streaming-messages-json"]
 
 
+def test_each_first_turn_form_is_prepared_before_handover(work):
+    named = work / "notes.md"
+    named.write_text("private")
+    brief = f"read @{named}"
+
+    terminal = composed(work, brief=brief, target="terminal")
+    assert terminal.brief == brief
+    assert terminal.prompt.endswith(f"read `@{named}`")
+
+    headless = composed(work, brief=brief, target="headless")
+    assert headless.brief == brief
+    assert headless.brief_file.text.endswith(f"read `@{named}`")
+
+    values = {"harness": "grok", "cwd": str(work), "target": "acp"}
+    first = acp.compose(
+        values,
+        Context(request_id="r1", actor="ann", acp_host="moxi-turns-acp-host",
+                brief=brief, runs_dir="/state/runs"),
+    ).first
+    assert first.endswith(f"read `@{named}`")
+
+
 def test_subagents_on_composes_nothing_and_off_composes_no_subagents(work):
     row = catalog.load("grok")["subagents"]
     assert row.default is True and catalog.unset(row) is True
@@ -101,7 +124,7 @@ def test_a_passed_on_flag_that_approves_tools_is_refused(flag):
 
 
 def test_grok_resume_flags_pass_on():
-    catalog.refuse_passthrough("grok", ["--resume", "abc", "--continue"])
+    catalog.refuse_passthrough("grok", ["--resume=abc", "--continue"])
 
 
 # -- one permission_mode for Claude and Grok -------------------------------------------

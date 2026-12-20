@@ -338,9 +338,10 @@ class Session:
     root of the session's process tree), `endpoint_pid` (the process serving the
     endpoint), `session_id`, `earlier`, `cwd`, `nonce`, `started`, `endpoint_version`,
     `mod_version`, optional `transport`, `trouble` when the endpoint has some,
-    `cache_source` (the harness's session database) and `agent_model` (`{"agent": name,
-    "model": "provider/model" or None}`, the agent a prompt that names none runs on) when
-    the harness read them (the OpenCode host does), and `after_tool_dropped` once an
+    `cache_source` (where the harness keeps its sessions: OpenCode's database, Codex's
+    `sessions` folder) and `agent_model` (`{"agent": name, "model": "provider/model" or
+    None}`, the agent a prompt that names none runs on) when the host reports them (the
+    OpenCode host both, the Codex host the first), and `after_tool_dropped` once an
     after-tool row has had a call's input and result dropped.
     `refresh()` asks again.
     `capabilities` is what the session offers, as its hello answered. Close it with
@@ -400,8 +401,9 @@ class Session:
 
     @property
     def cache_source(self) -> str | None:
-        """Where the harness keeps the session's data, as its host read it; None when
-        it did not."""
+        """Where the harness keeps its sessions, as its host read it: OpenCode's session
+        database, or the `sessions` folder of the Codex home. None when the host reports
+        none."""
         return self._info.get("cache_source")
 
     @property
@@ -616,6 +618,18 @@ class Session:
         return self._invocation_call("launched", {
             "invocation": invocation, "launch": launch, "session_id": session_id})
 
+    def renew_life(self, invocation: str, *, check_only: bool = False) -> dict[str, Any]:
+        """Tell this session, the one that fired `invocation`, that the child's time limit
+        started again: the life bound of the open, launched invocation counts its whole
+        length again from now. Answers `{taken, state, end}`; `taken` false when there was
+        no bound to move (in flight, ended, unknown, not launched, no bound). With
+        `check_only` nothing moves: the answer alone says the endpoint takes this call.
+        Raises `TurnsError`, with code -32601 from an endpoint older than the call."""
+        params: dict[str, Any] = {"invocation": invocation}
+        if check_only:
+            params["check_only"] = True
+        return self._invocation_call("invocation.renew_life", params)
+
     def register_invocation(self, invocation: str, child: str, *, hold: str = "none",
                             wait_s: float = 0.0, launch_s: float | None = None,
                             life_s: float | None = None,
@@ -654,7 +668,9 @@ class Session:
         """Hand this session's report to its endpoint, which keeps it for the check at
         the session's Stop. Answers `{held, reason, invocation}`: `held` true with
         `reason` the held answer (`report.HELD`, or `report.HELD_ONE_WORD` in a Claude
-        Code fork), or, with `finding`, the sent answer; false with a refusal. A finding
+        Code fork; for the first report after a steer with `restart_limit`,
+        `report.HELD_AFTER_PROMPT` or its one-word form), or, with `finding`, the sent
+        answer; false with a refusal. A finding
         is unchecked and changes no candidate, tries or invocation state; it names its
         `topic` when the duty groups findings by topic. With no `text`, `topics` names
         the duty's topics (names separated by commas), and `topic` with `done` sends
@@ -759,9 +775,16 @@ class Session:
 
     def steer(self, text: str, *, ref: str | None = None, by: str | None = None,
               senders: Iterable[str] = (), report: str | None = None,
-              report_kind: str = "report") -> Delivery:
+              report_kind: str = "report", restart_limit: bool = False) -> Delivery:
         """Hand `text` into the turn now running. A session with no turn running refuses
-        it `idle`. `by`, `senders` and `report` are as `deliver`'s."""
+        it `idle`. `by`, `senders` and `report` are as `deliver`'s. `restart_limit` says
+        `text` is a prompt the person typed: a child session that still owes its parent a
+        report has its run limit's whole seconds again from this steer, and reads one line
+        saying so. The delivery's `limit_restarted` says whether they started again. It is
+        for a child launched as a session of its own; in any other session, with no
+        seconds limit, or where an endpoint is too old for it, the text goes in and
+        nothing restarts. The answer to that child's next report asks it to search for the
+        prompt first, whether or not the limit restarted."""
         _check_text(text)
         ref = check_ref(ref)
         params: dict[str, Any] = {"text": text, **_asker(by, senders)}
@@ -770,6 +793,8 @@ class Session:
         if report is not None:
             params["report"] = report
             params["report_kind"] = report_kind
+        if restart_limit:
+            params["restart_limit"] = True
         return self._hand("steer", params, ref)
 
     def fork(self, text: str, *, by: str, ref: str | None = None, keep: bool = False,
@@ -853,7 +878,8 @@ class Session:
         known = None
         if answer.get("result") is not None:
             known = self._value(answer["result"], method, (Refused, Lost, Started, Ended))
-        return Delivery(self, answer["delivery"], answer.get("ref", ref), known=known)
+        return Delivery(self, answer["delivery"], answer.get("ref", ref), known=known,
+                        limit_restarted=answer.get("limit_restarted") is True)
 
     def ack(self, ref: str) -> bool:
         """Done with the kept end of `ref` (a delivery asked with `keep`): turns removes
@@ -1100,10 +1126,15 @@ class Delivery:
     waits then read `Refused("gone")`) and when the hand-in was written and its answer
     never came: the outcome is unknown, and the first wait looks the delivery up by its
     `ref` and sets `id` when the endpoint has it. `ref` is the caller's ref.
+    `limit_restarted` is True when a steer asked with `restart_limit` started the child's
+    run limit again as it was admitted; False for every other delivery, and when the
+    answer never came.
     """
 
     def __init__(self, session: Session, delivery_id: str | None, ref: str | None = None,
-                 *, known: Any = None, via: ipc.Client | None = None):
+                 *, known: Any = None, via: ipc.Client | None = None,
+                 limit_restarted: bool = False):
+        self.limit_restarted = limit_restarted
         self.session = session
         self.id = delivery_id
         self.ref = ref

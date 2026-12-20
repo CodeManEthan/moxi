@@ -439,7 +439,11 @@ def _take(where: _Where, wait: float | None):
     if wait is None:
         got = gate.acquire()
     elif wait > 0:
-        got = gate.acquire(timeout=wait)
+        # a timed acquire can return a little before its timeout on Windows
+        while not gate.acquire(timeout=max(0.0, deadline - time.monotonic())):
+            if time.monotonic() >= deadline:
+                raise files.LockTimeout(path, os.getpid())
+        got = True
     else:
         got = gate.acquire(blocking=False)
     if not got:

@@ -17,6 +17,9 @@ result with a `refusal` code, never an exception.
   answers and settles it through the connector's `after_answer`: `handled` once the
   answer's last byte went out, `unhandled` when it didn't, so the messages are unread
   again.
+* **A chat mail can't wake is told.** While ringing is on and `chat_address.wake_line`
+  gives a line, every answer of the four tools ends with it (`_tells_wake`, the one place
+  it is added), an error's too. No other module's tool carries it.
 * **Message text is the agents'.** Every description says so, and bodies are scrubbed of
   control and format characters before they are returned.
 """
@@ -24,6 +27,8 @@ result with a `refusal` code, never an exception.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
+import functools
 import logging
 import os
 import time
@@ -31,7 +36,7 @@ from collections.abc import Callable, Mapping
 from types import SimpleNamespace
 from typing import Any
 
-from .. import machine_line, sending
+from .. import chat_address, machine_line, sending
 from ..config import CONNECTOR_WAIT_CEILING, ConnectorConfig
 from ..adapters.claude_shim import frame_marks, parse_timestamp
 from ..client import DaemonError, DaemonOffline
@@ -136,6 +141,10 @@ def inputs() -> dict[str, dict]:
     }
 
 
+#: The key of a structured value that holds the line of a chat mail can't wake.
+WAKE = "wake"
+
+
 def _object(properties: dict, optional=()) -> dict:
     return {"type": "object", "properties": properties,
             "required": [k for k in properties if k not in optional]}
@@ -186,6 +195,11 @@ OUTPUTS: dict[str, dict] = {
         "front_more": {"type": "integer"}}),
 }
 
+for _schema in OUTPUTS.values():
+    _schema["properties"][WAKE] = {
+        "type": "string", "description": "only while mail can't wake this chat: that it "
+                                         "can't, and how to turn it on again"}
+
 #: Each tool's MCP hints, as true as a hint can be: `check_messages` consumes mail (a
 #: later call sees it gone), so only `agents` reads without changing anything.
 ANNOTATIONS = {
@@ -218,6 +232,16 @@ SPOKEN = {
 DELIVERED = (sending.DELIVERY_LIVE, sending.DELIVERY_UNCHECKED)
 
 
+def _with_wake(render: Callable[[Mapping[str, Any]], str]):
+    """`render`, with the value's `wake` line, when it has one, as the text's last."""
+    @functools.wraps(render)
+    def whole(value: Mapping[str, Any]) -> str:
+        text = render(value)
+        return f"{text}\n{value[WAKE]}" if value.get(WAKE) else text
+    return whole
+
+
+@_with_wake
 def render_agents(value: Mapping[str, Any]) -> str:
     """`agents` text rendered only from its structured value."""
     lines = []
@@ -246,11 +270,13 @@ def render_agents(value: Mapping[str, Any]) -> str:
     return "\n".join(lines) if lines else NO_BINDINGS
 
 
+@_with_wake
 def render_send(value: Mapping[str, Any]) -> str:
     """`send` text rendered only from its structured value."""
     return _with_front(_with_notes(_render_sent(value), value["notes"]), value)
 
 
+@_with_wake
 def render_check_messages(value: Mapping[str, Any]) -> str:
     """`check_messages` text rendered only from its structured value."""
     if value["cleared"]:
@@ -290,6 +316,7 @@ def render_check_messages(value: Mapping[str, Any]) -> str:
     return _with_front("\n".join(lines), value)
 
 
+@_with_wake
 def render_send_and_wait(value: Mapping[str, Any]) -> str:
     """`send_and_wait` text rendered only from its structured value."""
     if value["outcome"] == "not-delivered":
@@ -317,6 +344,24 @@ RENDERS = {"agents": render_agents, "send": render_send,
            "send_and_wait": render_send_and_wait}
 
 
+def _tells_wake(tool):
+    """`tool` of `Tools`, its answer ended with the line of a chat mail can't wake while
+    there is one: in the text, and as the structured value's `wake`."""
+    @functools.wraps(tool)
+    async def told(self, args: Mapping[str, Any], ctx) -> Any:
+        answer = await tool(self, args, ctx)
+        if not self.tells_wake:
+            return answer
+        line = await self._wake_line()
+        if line is None:
+            return answer
+        value = {**(answer.structured or {}), WAKE: line}
+        text = (f"{answer.text}\n{line}" if answer.is_error
+                else RENDERS[tool.__name__](value))
+        return dataclasses.replace(answer, text=text, structured=value)
+    return told
+
+
 class Tools:
     """The four tools over one `Link`. `result` builds a result (the connector's
     `Result`); `on_refused(code, text, **fields)` an error result.
@@ -326,7 +371,7 @@ class Tools:
 
     def __init__(self, link, *, result: Callable, on_refused: Callable, wait_default_s: int,
                  wait_max: int, record=None, env: Mapping[str, str] | None = None,
-                 clock: Callable[[], float] = time.time):
+                 clock: Callable[[], float] = time.time, tells_wake: bool = True):
         self.link = link
         self.result = result
         self.on_refused = on_refused
@@ -335,6 +380,7 @@ class Tools:
         self.record = record
         self.env = env
         self.clock = clock
+        self.tells_wake = tells_wake
         self.waiting = 0
         #: Held from a call's look at the buffer until its digest is open.
         self._opening = asyncio.Lock()
@@ -357,7 +403,16 @@ class Tools:
                                 holder=self.link.holder)
         return self.on_refused("offline", OFFLINE_TEXT)
 
+    async def _wake_line(self) -> str | None:
+        """What the identity's chat is told while mail can't wake it; None while ringing
+        is off, when there is no ringer."""
+        if self.ringer is None:
+            return None
+        return await asyncio.to_thread(chat_address.wake_line, self.ringer.identity,
+                                       names=self.ringer.names, env=self.ringer.env)
+
     # ---------------------------------------------------------------- agents
+    @_tells_wake
     async def agents(self, args: Mapping[str, Any], ctx) -> Any:
         _tracks(ctx)
         try:
@@ -388,6 +443,7 @@ class Tools:
         return self.result(render_agents(value), value)
 
     # ---------------------------------------------------------------- send
+    @_tells_wake
     async def send(self, args: Mapping[str, Any], ctx) -> Any:
         _tracks(ctx)
         unbound = self._unbound()
@@ -480,6 +536,7 @@ class Tools:
                 "notes": list(result.notes)}
 
     # ---------------------------------------------------------------- check_messages
+    @_tells_wake
     async def check_messages(self, args: Mapping[str, Any], ctx) -> Any:
         _tracks(ctx)
         unbound = self._unbound()
@@ -746,7 +803,9 @@ class Tools:
         if self.ringer is not None:
             from ..ring import write_done
 
-            await asyncio.to_thread(write_done, list(ids), self.ringer.env)
+            ringer = self.ringer
+            await asyncio.to_thread(write_done, list(ids), name=ringer.identity,
+                                    names=ringer.names, env=ringer.env)
 
     async def _waiting_old(self) -> int:
         """The daemon's count of the identity's unread mail: the rows its queue holds for
@@ -759,6 +818,7 @@ class Tools:
         return max(int(row.get("count") or 0), int(handed))
 
     # ---------------------------------------------------------------- send_and_wait
+    @_tells_wake
     async def send_and_wait(self, args: Mapping[str, Any], ctx) -> Any:
         _tracks(ctx)
         unbound = self._unbound()

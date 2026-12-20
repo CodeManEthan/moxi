@@ -67,7 +67,8 @@ ui = "moxi_ui.tunnel:on_change"
 moxi_ui = "moxi_ui.testing"
 
 [dependency-groups]
-dev = ["pytest", "moxi-dev", "moxi-ui[testing,gateway]", "cryptography>=46"]
+# The Settings browser tests draw launcher's own settings, so a launcher change runs them.
+dev = ["pytest", "moxi-dev", "moxi-ui[testing,gateway]", "moxi-launcher", "cryptography>=46"]
 
 [build-system]
 requires = ["hatchling>=1.27"]

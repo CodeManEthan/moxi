@@ -84,8 +84,9 @@ batch's members.
 `retest`, when the project sets it, names the focused command the lander runs for the
 pytest ids from a red candidate. Its standalone `{tests}` word expands to one argument
 per id; `{report}` is the JUnit file it writes. `timeout_s` bounds each run,
-`memory_mib` admits it to the machine's check line, and `jobs` limits which failed CI
-jobs the command can retest. A project that leaves `retest` out keeps the full-run red
+`memory_mib` admits it to the machine's check line, `workers` is how many test workers
+one run uses, which it declares there and which fills `{workers}`, and `jobs` limits
+which failed CI jobs the command can retest. A project that leaves `retest` out keeps the full-run red
 path.
 
 **CI's form of the gate** (`why_not`), apart from the target: the newest `ci.read` of
@@ -191,13 +192,15 @@ class Workflow:
 
 @dataclass(frozen=True)
 class Retest:
-    """A focused red-batch retest: its command words, one run's bounds and the CI job
-    name patterns it accepts."""
+    """A focused red-batch retest: its command words, one run's bounds, the CI job
+    name patterns it accepts, and how many test workers one run uses (`workers`, None
+    when the table declares none, which counts as every CPU)."""
 
     command: tuple[str, ...]
     timeout_s: float
     memory_mib: int | None = None
     jobs: tuple[str, ...] = ()
+    workers: int | None = None
 
 
 @dataclass(frozen=True)
@@ -350,7 +353,7 @@ def _retest_of(found: Mapping) -> Retest | None:
     if not isinstance(table, Mapping) or not isinstance(table.get("command"), str):
         return None
     try:
-        words = tuple(own.fill_memory(shlex.split(table["command"]), table))
+        words = tuple(own.fill_figures(shlex.split(table["command"]), table))
     except ValueError:
         return None
     timeout_s = table.get("timeout_s")
@@ -358,7 +361,7 @@ def _retest_of(found: Mapping) -> Retest | None:
             or timeout_s <= 0):
         return None
     return Retest(words, float(timeout_s), own.memory_mib(table),
-                  tuple(str(one) for one in table.get("jobs") or ()))
+                  tuple(str(one) for one in table.get("jobs") or ()), own.workers(table))
 
 
 def _reach_of(found: Mapping) -> tuple[tuple[str, ...] | None, float | None]:

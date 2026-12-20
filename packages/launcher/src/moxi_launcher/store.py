@@ -67,6 +67,10 @@ that asked and its notify name, and when.
 Schema version 11 rebuilds `launches` so its target may also be `acp`, the detached turns
 ACP host. Every row and every foreign-key reference to it is kept.
 
+Schema version 12 rebuilds `queue_bases` and `queue_base_demand` so the model written in
+a fork-base table, empty when absent, joins each table's key. Existing rows get the empty
+model and keep their ids, jobs and state.
+
 Each later version adds through `migrate`; no row of an earlier one is lost.
 
 **A later step never moves a row's state back.** The states go forward in one order,
@@ -90,10 +94,11 @@ import os
 import secrets
 import sqlite3
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, fields
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, NamedTuple
 
 from moxi import exit as exits
@@ -574,16 +579,67 @@ CREATE INDEX launches_fork_of ON launches(fork_of);
 CREATE INDEX launches_child_of ON launches(child_of);
 """
 
+SCHEMA_12 = """
+CREATE TABLE queue_bases_new (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  entry TEXT NOT NULL,
+  work TEXT NOT NULL,
+  common_dir TEXT NOT NULL,
+  model TEXT NOT NULL,
+  generation TEXT NOT NULL,
+  oid TEXT NOT NULL,
+  inputs_digest TEXT NOT NULL,
+  rows_digest TEXT NOT NULL,
+  cause TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('building','ready','failed','expired','displaced')),
+  why TEXT,
+  job_seq INTEGER,
+  job_id TEXT,
+  request_id TEXT,
+  session_id TEXT,
+  started_at TEXT NOT NULL,
+  ended_at TEXT
+);
+INSERT INTO queue_bases_new (id, entry, work, common_dir, model, generation, oid,
+  inputs_digest, rows_digest, cause, state, why, job_seq, job_id, request_id, session_id,
+  started_at, ended_at)
+  SELECT id, entry, work, common_dir, '', generation, oid, inputs_digest, rows_digest,
+  cause, state, why, job_seq, job_id, request_id, session_id, started_at, ended_at
+  FROM queue_bases ORDER BY id;
+DELETE FROM sqlite_sequence WHERE name = 'queue_bases_new';
+INSERT INTO sqlite_sequence (name, seq)
+  SELECT 'queue_bases_new', seq FROM sqlite_sequence WHERE name = 'queue_bases';
+DROP TABLE queue_bases;
+ALTER TABLE queue_bases_new RENAME TO queue_bases;
+CREATE INDEX queue_bases_key ON queue_bases(entry, work, common_dir, model, id);
+CREATE TABLE queue_base_demand_new (
+  entry TEXT NOT NULL,
+  work TEXT NOT NULL,
+  common_dir TEXT NOT NULL,
+  model TEXT NOT NULL,
+  cause TEXT NOT NULL,
+  job_id TEXT,
+  notify TEXT,
+  at TEXT NOT NULL,
+  PRIMARY KEY (entry, work, common_dir, model)
+);
+INSERT INTO queue_base_demand_new (entry, work, common_dir, model, cause, job_id, notify,
+  at)
+  SELECT entry, work, common_dir, '', cause, job_id, notify, at
+  FROM queue_base_demand;
+DROP TABLE queue_base_demand;
+ALTER TABLE queue_base_demand_new RENAME TO queue_base_demand;
+"""
+
 #: The schema's steps, one per version; `PRAGMA user_version` counts those run.
 STEPS: tuple[str, ...] = (SCHEMA_1, SCHEMA_2, SCHEMA_3, SCHEMA_4, SCHEMA_5, SCHEMA_6,
-                          SCHEMA_7, SCHEMA_8, SCHEMA_9, SCHEMA_10, SCHEMA_11)
+                          SCHEMA_7, SCHEMA_8, SCHEMA_9, SCHEMA_10, SCHEMA_11, SCHEMA_12)
 
 
 def _migrate(conn: sqlite3.Connection) -> None:
-    """Run `STEPS` with foreign keys off, as a table rebuild needs (`SCHEMA_11` drops and
-    renames `launches`, which other tables reference), then restore them and check that no
-    reference broke on the way. A reference an older launcher left broken stays as it was.
-    A store already at the last step is left alone."""
+    """Run `STEPS` with foreign keys off, as table rebuilds need, then restore them and
+    check that no reference broke on the way. A reference an older launcher left broken
+    stays as it was. A store already at the last step is left alone."""
     if conn.execute("PRAGMA user_version").fetchone()[0] == len(STEPS):
         return
     foreign_keys = bool(conn.execute("PRAGMA foreign_keys").fetchone()[0])
@@ -837,8 +893,11 @@ def connect(db: str | Path | None = None, *, env: Mapping[str, str] | None = Non
             raise NoLaunchLog(f"{where} does not exist") from exc
         raise
     try:
-        if not create and conn.execute("PRAGMA user_version").fetchone()[0] == 0:
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        if not create and version == 0:
             raise NoLaunchLog(f"{where} holds no launch log yet")
+        if version > len(STEPS):  # refused before any lock is asked for
+            raise store.StoreTooNew(str(where), version, len(STEPS))
         _migrate(conn)
     except BaseException:
         conn.close()
@@ -872,7 +931,12 @@ def parse_time(text: str) -> datetime:
 
 @contextmanager
 def _writing(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
-    """One write transaction; a write lock held past the busy timeout raises `Busy`."""
+    """One write transaction; a write lock held past the busy timeout raises `Busy`.
+    Inside another one (`writing`) the block joins it: the outer one commits or rolls back
+    both."""
+    if conn.in_transaction:
+        yield conn
+        return
     try:
         with store.transaction(conn):
             yield conn
@@ -880,6 +944,12 @@ def _writing(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
         if _busy(exc):
             raise Busy(f"the launch log is busy: {exc}") from exc
         raise
+
+
+def writing(conn: sqlite3.Connection) -> AbstractContextManager[sqlite3.Connection]:
+    """One write transaction over several of this module's writes, which stand or fall
+    together. Raises `Busy` when the write lock is held past the busy timeout."""
+    return _writing(conn)
 
 
 def _busy(error: sqlite3.OperationalError) -> bool:
@@ -1344,6 +1414,31 @@ def get(conn: sqlite3.Connection, request_id: str) -> LaunchRow | None:
     """The row of one launch, or None."""
     cursor = conn.execute(f"{_SELECT} WHERE request_id = ?", (request_id,))
     return _row(cursor, cursor.fetchone())
+
+
+#: The columns of `launches` that `newer_process` reads beside `request_id`.
+NEWER_COLUMNS = ("pid", "pid_started")
+
+
+def newer_process(request_id: str, *, env: Mapping[str, str] | None = None,
+                  timeout_s: float = 1.0) -> SimpleNamespace | None:
+    """The process of one launch (`NEWER_COLUMNS`, as `is_launch_parent` takes them) from
+    a log a newer launcher wrote, which `connect` refuses; None for an unknown launch.
+
+    The log is opened read-only: nothing is written and nothing migrates. Raises `Busy`
+    when it is held past `timeout_s`, and `sqlite3.OperationalError` when the newer log has
+    no such table or column."""
+    conn = store.connect_read_only(path(env), timeout_s=timeout_s)
+    try:
+        values = conn.execute(f"SELECT {', '.join(NEWER_COLUMNS)} FROM launches "
+                              "WHERE request_id = ?", (request_id,)).fetchone()
+    except sqlite3.OperationalError as exc:
+        if _busy(exc):
+            raise Busy(f"the launch log is busy: {exc}") from exc
+        raise
+    finally:
+        conn.close()
+    return None if values is None else SimpleNamespace(**dict(zip(NEWER_COLUMNS, values)))
 
 
 def children_of(conn: sqlite3.Connection, session_ids: Iterable[str], *,

@@ -205,6 +205,11 @@ class EnvResolver(Resolver):
         return {"value": value, "note": ""}
 
 
+#: macOS' `errSecInteractionNotAllowed`: the keychain is locked and can't ask to be
+#: unlocked, as in an SSH session.
+INTERACTION_NOT_ALLOWED = "-25308"
+
+
 def _unlock_hint(e: Exception, platform: str | None = None) -> str:
     """How to unlock the keychain, after a step failure that says it is locked, or "".
 
@@ -212,13 +217,13 @@ def _unlock_hint(e: Exception, platform: str | None = None) -> str:
     opens with the desktop session; on Linux it is the desktop keyring that holds the
     Secret Service collection. Windows' Credential Manager has no lock of its own.
     """
+    platform = sys.platform if platform is None else platform
     try:
-        from keyring.errors import KeyringLocked
+        locked = _is_locked(e, platform)
     except Exception:                                            # noqa: BLE001
         return ""
-    if not isinstance(e, KeyringLocked):
+    if not locked:
         return ""
-    platform = sys.platform if platform is None else platform
     if platform == "darwin":
         return " The login keychain is locked: run `security unlock-keychain`, then retry."
     if platform.startswith("linux"):
@@ -226,6 +231,17 @@ def _unlock_hint(e: Exception, platform: str | None = None) -> str:
                 "Secret Service collection (log in to the desktop, or open it in your "
                 "keyring manager), then retry.")
     return ""
+
+
+def _is_locked(e: Exception, platform: str) -> bool:
+    """Whether a keychain step's failure says the keychain is locked. Over SSH macOS
+    answers a write to a locked login keychain with `errSecInteractionNotAllowed`, which
+    `keyring` raises as a plain error carrying the code."""
+    from keyring.errors import KeyringLocked
+
+    if isinstance(e, KeyringLocked):
+        return True
+    return platform == "darwin" and INTERACTION_NOT_ALLOWED in str(e)
 
 
 class KeychainResolver(Resolver):

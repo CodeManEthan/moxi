@@ -323,6 +323,12 @@ def test_run_hands_launch_the_typed_flags_and_the_warn_line_printer(work, monkey
         "warning: identity planner is ignored"]
 
 
+def test_the_command_line_names_where_an_unknown_word_came_from(work, capsys):
+    code, out, err = run(["preview", "--", "--brand-new"], capsys)
+    assert code == codes.REFUSED and out == ""
+    assert "from the command line" in err
+
+
 def test_run_reads_the_flags_against_the_presets_harness(work, monkeypatch, capsys):
     write_presets('[seat.coder]\nharness = "codex"\n')
     seen = {}
@@ -477,8 +483,8 @@ def test_preview_json_is_one_object_with_argv_and_env(work, capsys):
 def test_preview_names_the_first_turn_owed_and_the_rows_not_applied(work, monkeypatch, capsys):
     monkeypatch.setattr(api, "preview", lambda request, **kw: common.Composition(
         harness="claude", mode="interactive", target="terminal", argv=("claude",),
-        env={common.REQUEST_ENV: "r-1"}, values={}, first="Brief from launcher\n\nGo.",
-        not_applied=("effort",), warnings=("a warning",)))
+        env={common.REQUEST_ENV: "r-1"}, values={"cwd": str(work)},
+        first="Brief from launcher\n\nGo.", not_applied=("effort",), warnings=("a warning",)))
     code, out, err = run(["preview"], capsys)
     assert code == codes.OK and err == "warning: a warning\n"
     assert out.splitlines()[-5:] == ["not applied in this mode: effort",
@@ -508,9 +514,8 @@ def test_preview_puts_linked_worktree_reads_on_the_trust_line(
 def test_a_go_preview_starts_on_a_typed_handoff_or_on_words_after_the_dashes(
         work, tmp_path, capsys):
     # A go launch needs a first turn. A typed --handoff is one, sent as the session's
-    # first turn. On a launch with no identity, so is any tail typed after `--`, flags
-    # alone included: it goes last on the harness's argv. An unknown flag typed before
-    # `--` is passed on too, but carries no first turn.
+    # first turn. Words typed after `--` carry no first turn, flags alone included,
+    # and an unknown flag typed before `--` carries none either.
     handoff = tmp_path / "handoff.md"
     handoff.write_text("Carry on with the build.\n")
     code, out, err = run(["preview", "--posture", "go", "--handoff", str(handoff),
@@ -519,12 +524,12 @@ def test_a_go_preview_starts_on_a_typed_handoff_or_on_words_after_the_dashes(
     assert any("Carry on with the build." in word for word in json.loads(out)["argv"])
     code, out, err = run(["preview", "--posture", "go", "--json", "--", "Carry on."],
                          capsys)
-    assert code == codes.OK, err
-    assert json.loads(out)["argv"][-1] == "Carry on."
+    assert code == codes.REFUSED and out == "", err
+    assert any(line.endswith("[posture-brief]") for line in err.splitlines())
     code, out, err = run(["preview", "--posture", "go", "--json", "--", "--verbose"],
                          capsys)
-    assert code == codes.OK, err
-    assert json.loads(out)["argv"][-1] == "--verbose"
+    assert code == codes.REFUSED and out == "", err
+    assert any(line.endswith("[posture-brief]") for line in err.splitlines())
     status, out, err = run(["preview", "--posture", "go", "--verbose"], capsys)
     assert status == codes.REFUSED and out == ""
     assert any(line.endswith("[posture-brief]") for line in err.splitlines())
@@ -535,7 +540,7 @@ def test_a_go_preview_starts_on_a_typed_handoff_or_on_words_after_the_dashes(
     (["preview", "--model"], codes.USAGE, "bad-value"),
     (["preview", "--", "--resume", "x"], codes.REFUSED, "owned"),
     (["preview", "--harness", "codex", "--target", "headless", "--brief", "b",
-      "--search"], codes.REFUSED, "not-taken"),
+      "--search", "--off-posture"], codes.REFUSED, "not-taken"),
     (["preview", "--harness", "codex", "-a", "never"], codes.REFUSED, "owned"),
 ])
 def test_preview_refuses_with_the_launchs_code(work, argv, code, short, capsys):

@@ -1358,3 +1358,159 @@ def test_a_build_marked_with_a_new_worker_is_told_at_the_new_name(
 
     assert {to for _module, _name, to, _text in comms.sent} == {("alice",), ("lead-a",)}
     assert "coder" not in {to[0] for _m, _n, to, _t in comms.sent}
+
+
+# -- one read of the told rows, a second look, and a drop by hand -------------------------
+
+def rows_of(key: str) -> list[str]:
+    return [one["delivery"] for one in queue().told if one["key"] == key]
+
+
+def kept_notice(comms, source: str, outcome: str = "sent") -> None:
+    """One notice of `source` to lead-a and the owner: comms' record of it and the rows
+    a retry writes of it."""
+    comms.outcome["lead-a"] = outcome
+    comms.tell(telling.MODULE, telling.SENDER,
+               telling.Teller("proj-a", comms=None).key(source), ["lead-a"],
+               "B1 landed.", to_queue_owner=True,
+               fields={"repo": "proj-a", "source_key": source, "about": "landed"})
+
+
+def test_a_pass_folds_and_parses_as_often_however_many_notices_are_kept(
+        repo, lander_pass, comms, monkeypatch):
+    comms.queue_owner_name = "owner-a"
+    parsed, folds = [], []
+    plain_loads, plain_fold = json.loads, queue_file.fold
+    monkeypatch.setattr(queue_file, "json", SimpleNamespace(
+        loads=lambda raw: parsed.append(1) or plain_loads(raw)))
+    monkeypatch.setattr(queue_file, "fold",
+                        lambda *given: folds.append(1) or plain_fold(*given))
+    counts = {}
+    for total in (10, 200):
+        comms.told.clear()
+        queue_file.queue_file("proj-a").unlink(missing_ok=True)
+        for index in range(total):
+            kept_notice(comms, f"landed:{index}",
+                        "sent" if index % 5 else "never-bound")
+        telling.Teller("proj-a", comms=comms, say=lambda _line: None).retry()
+        assert main(["queue", "--repo", "proj-a", "--drop-undelivered",
+                     "--as", "tester"]) == 0
+        lines = len(queue().events)
+        assert rows_of("landed:0:lead-a") == [telling.REFUSED, telling.DROPPED]
+        parsed.clear()
+        folds.clear()
+        with queue_file.kept("proj-a"):
+            lander_pass()
+            first = len(folds)
+            assert len(parsed) == lines
+            lander_pass()
+        assert len(parsed) == len(queue_file.read("proj-a").events) == lines
+        counts[total] = (first, len(folds))
+    assert counts[10] == counts[200]
+
+
+class ActsBeforeTheWrite(FakeComms):
+    """A comms whose next retry first runs `act`: what another process does between the
+    retry's read of the queue file and its write."""
+
+    act = None
+
+    def retry_told(self, module_name, *, prefix, recheck=None):
+        act, self.act = self.act, None
+        if act is not None:
+            act()
+        return super().retry_told(module_name, prefix=prefix, recheck=recheck)
+
+
+def drop_by_hand() -> None:
+    assert main(["queue", "--repo", "proj-a", "--drop-undelivered", "--as", "tester"]) == 0
+
+
+def errored_source(comms, source: str, outcome: str) -> None:
+    """A source whose local row reads `error` while comms holds its `outcome`."""
+    kept_notice(comms, source, outcome)
+    queue_file.append("proj-a", {
+        **told_event(f"{source}:lead-a", "lead-a", telling.ERROR),
+        "teller_key": list(telling.Teller("proj-a", comms=None).key(source)),
+        "source_key": source})
+
+
+@pytest.mark.parametrize("raced", [True, False])
+def test_a_refusal_is_not_written_after_a_drop_by_hand(repo, raced):
+    comms = ActsBeforeTheWrite()
+    errored_source(comms, "landed:one", "never-bound")
+    if raced:
+        comms.act = drop_by_hand
+    else:
+        drop_by_hand()
+
+    for _pass in range(2):
+        telling.Teller("proj-a", comms=comms, say=lambda _line: None).retry()
+
+        assert comms.act is None
+        assert rows_of("landed:one:lead-a") == [telling.ERROR, telling.DROPPED]
+        assert telling.undelivered(queue()) == [] == telling.unresolved(queue())
+
+
+def test_a_refusal_told_again_is_not_written_after_a_drop_by_hand(repo, comms):
+    comms.outcome["lead-a"] = "never-bound"
+    teller = telling.Teller("proj-a", comms=comms, say=lambda _line: None)
+    teller.tell_many(["lead-a"], "landed", "landed:one", "B1 landed.")
+    drop_by_hand()
+
+    assert teller.tell_many(["lead-a"], "landed", "landed:one", "B1 landed.") == []
+    assert rows_of("landed:one:lead-a") == [telling.REFUSED, telling.DROPPED]
+
+
+def test_a_result_that_reached_someone_is_written_after_a_raced_drop(repo):
+    comms = ActsBeforeTheWrite()
+    errored_source(comms, "landed:one", "sent")
+    comms.act = drop_by_hand
+
+    telling.Teller("proj-a", comms=comms, say=lambda _line: None).retry()
+
+    assert rows_of("landed:one:lead-a") == [telling.ERROR, telling.DROPPED, "live"]
+
+
+def test_a_result_another_process_wrote_first_is_not_written_twice(repo):
+    comms = ActsBeforeTheWrite()
+    comms.queue_owner_name = "owner-a"
+    errored_source(comms, "landed:one", "sent")
+    queue_file.append("proj-a", {
+        **told_event("landed:one:owner", None, telling.NOT_SENT), "unsubmitted": True,
+        "teller_key": list(telling.Teller("proj-a", comms=None).key("landed:one")),
+        "source_key": "landed:one"})
+    comms.act = telling.Teller("proj-a", comms=comms, say=lambda _line: None).retry
+
+    assert telling.Teller("proj-a", comms=comms, say=lambda _line: None).retry() == []
+
+    assert rows_of("landed:one:lead-a") == [telling.ERROR, "live"]
+    assert rows_of("landed:one:owner-a") == ["live"]
+    assert rows_of("landed:one:owner") == [telling.NOT_SENT, "reconciled"]
+
+
+def test_a_notice_failed_refused_retried_and_reconciled_writes_each_row_once(repo, comms):
+    comms.queue_owner_name = "owner-a"
+    comms.outcome.update({"lead-a": "offline", "coder": "never-bound"})
+    comms.fail_before_record = True
+    telling.Teller("proj-a", comms=comms, say=lambda _line: None).tell_many(
+        ["lead-a", "coder"], "landed", "landed:one", "B1 landed.", member=[ROUND, "B1"])
+    comms.fail_before_record = False
+    for outcome in ("offline", "sent", "sent"):
+        comms.outcome["lead-a"] = outcome
+        telling.Teller("proj-a", comms=comms, say=lambda _line: None).retry()
+
+    refused = "never-bound: comms has never seen coder bound"
+    found = [(one["key"], one["to"], one["delivery"], one.get("owner"), one.get("why"),
+              one["source_key"], one["member"]) for one in queue().told]
+    rest = ("landed:one", [ROUND, "B1"])
+    assert found == [
+        ("landed:one:owner", None, telling.ERROR, True,
+         "the teller record is unavailable", *rest),
+        ("landed:one:lead-a", "lead-a", telling.OFFLINE, False, "the daemon is down",
+         *rest),
+        ("landed:one:coder", "coder", telling.REFUSED, False, refused, *rest),
+        ("landed:one:owner-a", "owner-a", "live", True, "", *rest),
+        ("landed:one:owner", None, "reconciled", True,
+         "the shared teller holds the result", *rest),
+        ("landed:one:lead-a", "lead-a", "live", False, "", *rest)]

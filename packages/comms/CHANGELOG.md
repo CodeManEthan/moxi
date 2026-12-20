@@ -2,6 +2,59 @@
 
 ## Unreleased
 
+- On Windows, an adapter whose bind is refused no longer runs through all three wrapper
+  replacements. A refused bind starts nothing, and the next start or prompt asks the
+  wrapper for one more; the same prompt-paced retry works past the wrapper's cap.
+- The Codex wrapper and comms doctor give turns' reason when turns says its Codex host
+  cannot start here.
+- comms' `[connector]` gains `identities`, more names the connector acts for beside
+  `identity`, and each listed name keeps its own chat address and ring state: the
+  default name's in `chat-address.json`, every other name's in
+  `chat-addresses/<name>.json` in comms' state folder, declared as the
+  `chat-addresses` store. `api.ring_chat` rings a listed name's chat from its own
+  file and answers `off` for a name the connector doesn't act for. An entry Windows
+  keeps as a device name (`con`, `nul`, `com1` and the rest) is refused. The
+  connector keeps the names it read at start until it starts again. With
+  `identities` empty nothing changes.
+
+- With connector interface 9, the wake-up repair line reaches every Moxi tool answer,
+  names the configured startup identity, and appears once. With an older connector,
+  comms' four tools keep adding it themselves.
+- With a connector that offers interface 10, comms tells `startup` what it knows of the
+  session id the chat gave: that mail can wake the chat, that the id was refused before,
+  that the `claude` command can't be found or started, or that the id isn't tested yet. It
+  rings nothing to find out.
+- comms supports macOS for the daemon, the `moxi comms` commands and Claude Code
+  sessions, and its package metadata names macOS. On a real Mac, two Claude Code sessions
+  exchanged mail, a killed adapter was replaced, and mail still arrived after launchd
+  stopped and started the daemon. The daemon's return after a log out and in, and the
+  keychain in a desktop login, aren't checked yet.
+- The README says what works on Windows and what doesn't. Checked there with the real
+  `claude.exe`: the launch, the adapter's replacement, Ctrl-C, Ctrl-Break and a closed
+  console; and with the real OpenCode, its window and a closed console. No mail reaches a Claude Code session there yet, and the Codex wrapper
+  doesn't start.
+- The keychain step's failure line says how to unlock the login keychain when macOS
+  refuses a write over SSH (error -25308), not only when `keyring` calls it locked.
+- The end-to-end smoke (`scripts/smoke.py`) runs in CI on Linux, macOS and Windows.
+  Its session roots now record the shim's pid in the shim's log, and the shim gets no
+  stdin: on Windows a shim that inherited its root's command pipe could block before
+  it ran, so the second session never registered.
+
+## 0.3.3 (2026-12-19)
+
+- When mail can no longer wake the chat in the Claude apps, comms says so. Each answer of
+  its four connector tools ends with one line telling that chat to call `startup` with its
+  own current session id; a send to the name answers `waiting` with the reason, where it
+  answered `live`; and `policy.queue_owner` and the names in the new setting
+  `connector.ring_alert_to` (empty by default) get one message. This covers an archived or
+  missing session, an id never given, rings that time out or fail, and a `claude` command
+  that can't be found or started.
+- A session id the chat gives `startup` no longer replaces one that works for good until a
+  ring to it is accepted: if it is refused as archived or not found, the earlier id takes
+  its place and the same mail rings it at once.
+- 0.3.2 never reached PyPI: one of its tests was out of date and stopped the release. This
+  version holds its changes too.
+
 ## 0.3.2 (2026-12-18)
 
 - Known problem: `moxi comms codex` doesn't work on Windows yet. Turns' Codex host needs a

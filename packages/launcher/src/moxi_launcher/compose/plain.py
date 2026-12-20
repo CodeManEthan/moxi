@@ -67,7 +67,7 @@ import json
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 
-from .. import catalog
+from .. import brief_text, catalog
 from . import common
 from .common import Composition, Context, NoBrief, PromptFile
 
@@ -288,10 +288,13 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     if ctx.fork_of:
         raise catalog.PlainHarness(harness, "fork")
 
+    cwd = common.cwd_of(values)
+    extra = [str(token) for token in values.get(catalog.EXTRA) or ()]
     text = common.first_turn(ctx.actor, brief=ctx.brief,
                              handoff=values.get("handoff") or None,
                              handoff_text=ctx.handoff_text, relaunched=ctx.relaunched,
                              handoff_to=values.get("handoff_to") or None)
+    text = brief_text.prepare(text, harness, cwd, passed_words=extra)
     if text is not None and mode.prompt is None:
         raise NoFirstTurn("brief", f"{mode.words} takes no first turn",
                           "leave the brief and the handoff out, or launch another target")
@@ -299,9 +302,8 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
         raise NoBrief("brief", "a headless launch needs a brief or a handoff to run",
                       "give it --brief, --brief-file or --handoff")
 
-    cwd = common.cwd_of(values)
-    extra = [str(token) for token in values.get(catalog.EXTRA) or ()]
-    catalog.refuse_passthrough(harness, extra, mode.name)
+    catalog.refuse_passthrough(harness, extra, mode.name,
+                               off_posture=bool(values.get("off_posture")))
     fit = catalog.fit(harness, mode.name, {**values, "cwd": cwd}, ctx.chosen)
     applied = dict(fit.applied)
     reach_record = None

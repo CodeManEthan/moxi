@@ -684,6 +684,16 @@ def _entry(harness: str, spec: McpServer) -> dict[str, object]:
     return entry
 
 
+def codex_server(spec: McpServer) -> dict[str, object]:
+    """One server as Codex's config takes it, its token as the name of its variable."""
+    return _entry("codex", spec)
+
+
+def opencode_server(spec: McpServer) -> dict[str, object]:
+    """One server as OpenCode's config takes it, its token as `{env:VAR}`."""
+    return _entry("opencode", spec)
+
+
 def _left_out(rendered: _Rendered, harness: str, owner: Mapping[str, str], module: str,
               reserved: frozenset[str]) -> list[str]:
     """Why each of `module`'s servers stays out of this launch: its own reasons, and a name

@@ -11,6 +11,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -172,6 +173,28 @@ def test_a_held_lock_is_busy_and_wait_takes_it_once_freed(demo):
     assert result.status == "busy" and result.exit_code == 0
     assert staged(repo) == [] and "notes/a.md" not in in_head(repo)
     assert moxi_repo.commit(spec(repo), wait_s=5).status == "committed"
+
+
+def test_the_committer_lock_waits_again_when_a_timed_acquire_returns_early(
+        demo, monkeypatch):
+    """The lock retries on a test-owned clock when a timed acquire ends early."""
+    now_s = [100.0]
+    timeouts = []
+
+    class EarlyGate:
+        def acquire(self, *, timeout):
+            timeouts.append(timeout)
+            now_s[0] += timeout / 2 if len(timeouts) == 1 else timeout
+            return False
+
+    where = committer._where(demo.repo())
+    key = os.path.abspath(where.own / committer.LOCK)
+    monkeypatch.setattr(committer, "time", SimpleNamespace(monotonic=lambda: now_s[0]))
+    monkeypatch.setitem(committer._gates, key, EarlyGate())
+    with pytest.raises(files.LockTimeout), committer._take(where, 0.2):
+        pass
+    assert timeouts == pytest.approx([0.2, 0.1])
+    assert now_s[0] == pytest.approx(100.2)
 
 
 # -- what a pass takes ---------------------------------------------------------------------------

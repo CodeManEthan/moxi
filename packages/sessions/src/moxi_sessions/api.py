@@ -1,4 +1,4 @@
-"""sessions' interfaces 2 to 12, the module other Moxi modules import
+"""sessions' interfaces 2 to 15, the module other Moxi modules import
 (`moxi_sessions.api`).
 
 Interface 3 is interface 2 plus `retention()` and `Retention`; interface 4 is interface 3
@@ -27,8 +27,21 @@ Interface 11 is interface 10 plus Muse Code's full record mapping (interface 10'
 Interface 12 is interface 11 plus the cut list (`make_cut_list`, `CutListMade`,
 `find_markers`, `MarkerHits`, `MarkerHit`) and the roots a tool call reaches
 (`named_under`).
-Every call of interface 7 behaves as it did.
-A caller loads sessions with the newest interface whose names it uses.
+Interface 13 is interface 12 with no new name: the number says Grok's and Muse's readers
+are right. A `records_since` on a file that ends on a held prompt is `complete`, an
+assistant message's writer is `model`, `session_of` names a Muse session, and a Muse
+header with no recorded `cwd` gives its workspace root.
+Interface 14 is interface 13 plus `named_under`'s `exceptions` and `strict`, the
+variables a tool call changes (`changed_env`) and the loopback origin a text names
+(`find_loopback`).
+
+Interface 15 is interface 14 with no new name: an Antigravity prompt, answer, thought,
+tool call and tool output, which interface 13 gave as `unmapped` or not at all, come as
+`message`, `tool_call` and `tool_result` records, and a caller whose `kinds` names
+`unmapped` no longer gets them. Its requests are what they were.
+Every call of interface 7 behaves as it did for the other harnesses.
+A caller loads sessions with the newest interface whose names it uses, or whose readers
+it relies on.
 
 The one shape (`moxi_sessions.shape`):
 
@@ -99,15 +112,26 @@ The cut list (interface 12; `moxi_sessions.cutlist` says what it holds):
   record's kind and writer).
 
 The roots a tool call reaches (interface 12; `moxi_sessions.readguard` says how a call
-is read):
+is read), with `exceptions`, `strict` and the two other calls in interface 14:
 
-* `named_under(call, roots, *, reach=False, escapes=())`: the roots of `roots` that
-  turns' tool call `call` reaches, read as the transcript-read guard reads a call's paths,
-  with every file a write call touches as turns' `touched_files` reads them: each root a
-  path it names is at or under; with `reach`, also each root at or under a path it
-  searches below or a shell command's working folder. A shell command running a `moxi`
-  verb named in `escapes` passes. Raises ValueError for a Pi path Pi's reader can't place,
-  and LookupError when a call needs turns' reader and turns can't be loaded.
+* `named_under(call, roots, *, reach=False, escapes=(), exceptions=None, strict=False)`:
+  the roots of
+  `roots` that turns' tool call `call` reaches, read as the transcript-read guard reads a
+  call's paths, with every file a write call touches as turns' `touched_files` reads
+  them: each root a path it names is at or under, through a form, as written or real,
+  under none of the folders `exceptions` maps that root to; with `reach`, also each root
+  at or under a path it searches below or a shell command's working folder, whatever its
+  exceptions. A shell command running a `moxi` verb named in `escapes` passes. `strict`
+  reads the call for a guard that fails closed: every tool by its input, every spelling
+  of a path, and an escaped command's assignments and redirects. Raises ValueError for a
+  Pi path Pi's reader can't place and, with `strict`, for any call it can't read or that
+  is past its bounds (`moxi_sessions.strictread`), and
+  LookupError when a call needs turns' reader and turns can't be loaded.
+* `changed_env(call, names)`: the first variable of `names` a command in `call` may set or
+  unset, or None: one whose whole name a word holds other than to read it (`$NAME`).
+  Raises ValueError when the command can't be read.
+* `find_loopback(text)`: the first loopback origin in `text`, read as `cut_local` reads
+  one, or None.
 
 Each harness's transcript retention (interface 3):
 
@@ -221,8 +245,9 @@ _HOMES: dict[str, str] = {
     **dict.fromkeys(("read_back",), "reader"),
     **dict.fromkeys(("writer", "WRITERS", "OPENING", "opening", "OUTPUT_WRAPPERS",
                      "opens_with_output", "opens_with_tag"), "writer"),
-    **dict.fromkeys(("cut_local",), "pathcut"),
+    **dict.fromkeys(("cut_local", "find_loopback"), "pathcut"),
     **dict.fromkeys(("named_under",), "readguard"),
+    **dict.fromkeys(("changed_env",), "strictread"),
     **dict.fromkeys(("make_cut_list", "CutListMade", "find_markers", "MarkerHits",
                      "MarkerHit"), "cutlist"),
     **dict.fromkeys(("Unreadable",), "errors"),

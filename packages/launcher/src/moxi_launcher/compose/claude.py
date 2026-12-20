@@ -89,7 +89,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from .. import catalog, run_limit, skills, tool_limit
+from .. import brief_text, catalog, run_limit, skills, tool_limit
 from .. import identity as identity_mod
 from . import common
 from .common import Composition, Context, NoBrief, NotYet, PromptFile, SettingsFile
@@ -175,6 +175,12 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     if ctx.stable_prefix:
         text = common.with_launch_lines(text, launch)
     on_argv = mode_ == "print" or not turns
+    if on_argv:
+        text = brief_text.prepare(
+            text, HARNESS, cwd,
+            passed_words=tuple(str(token) for token in values.get(catalog.EXTRA) or ()),
+            settings=ctx.user_settings,
+        )
     prompt, first = (text, None) if on_argv else (None, text)
     if mode_ == "print" and prompt is None:
         raise NoBrief("brief", "a headless launch needs a brief or a handoff to run",
@@ -198,15 +204,20 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
             raise ValueError("a launch is a resume or a fork, not both")
         owned["resume"] = ctx.fork_of
     shown_as = display_name(values)
-    common.given_settings(values)
+    catalog.given_settings(values)
     if values.get("settings"):
-        catalog.refuse_posture_settings(HARNESS, str(values["settings"]), mode_)
+        # The row's own posture gate is the resolver's; here only a key that sets
+        # what a posture row sets is refused, in the settings the run file is built from.
+        if ctx.settings is not None:
+            ctx.settings.refuse(HARNESS, mode_, off_posture=True)
         values = {**values, "settings": common.settings_arg(str(values["settings"]))}
     fit = catalog.fit(HARNESS, mode_, {**values, "native_name": shown_as, **owned},
                       ctx.chosen)
     additions = ctx.additions if (turns and not identity) else None
     extra = [str(token) for token in values.get(catalog.EXTRA) or ()]
-    catalog.refuse_passthrough(HARNESS, extra, mode_)
+    catalog.refuse_passthrough(HARNESS, extra, mode_,
+                               off_posture=bool(values.get("off_posture")),
+                               settings=ctx.settings)
     managed_settings: dict[str, object] = {}
     if not ctx.compaction_enabled:
         managed_settings.update({"autoCompactEnabled": False, "idleCompaction": False})
@@ -225,7 +236,7 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
         left = skills.plugin_left(listing, keep)
         if left is not None:
             warnings.append(left)
-    elif managed_settings:
+    elif managed_settings or ctx.user_settings is not None:
         settings_file = common.settings_file(ctx.runs_dir, ctx.request_id,
                                              ctx.user_settings, managed_settings)
         extra = common.without_settings(extra)

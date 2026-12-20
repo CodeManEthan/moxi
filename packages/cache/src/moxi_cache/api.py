@@ -1,8 +1,10 @@
-"""cache's interface 1, the module other Moxi modules reach (`moxi_cache.api`).
+"""cache's interfaces 1 and 2, the module other Moxi modules reach (`moxi_cache.api`).
 
 cache says what a session's cache is; the caller decides what to do about it. A caller
 that has cache as an optional module reaches this module only through
-`moxi.modules.load("cache", interface=1).api`.
+`moxi.modules.load("cache", interface=...).api`. Interface 2 is interface 1 plus
+`lifetime_s` and `uncovered`. cache 0.1.8 offers interface 1 and lacks both names, so a
+caller that uses either new read loads interface 2 and treats that release as absent.
 
 * `read(harness, session_id, ...)`: one session's `Clock`, for a Claude, Codex, OpenCode or
   Pi session (`HARNESSES`). Never raises.
@@ -17,10 +19,14 @@ that has cache as an optional module reaches this module only through
   its main conversation's (the clock's request) and each subagent's, as `Requests`
   (`read` or `unknown`, `REQUESTS_KINDS`; one `SubagentRequest` per subagent). Claude
   and OpenCode sessions. Never raises.
+* `lifetime_s(harness, provider, model)` (interface 2): the seconds the lifetime table
+  counts for a model, 0 for a free one, None for one with no row.
 * `TIMED_HARNESSES`: the harnesses whose live sessions the watcher keeps clock records
   for, so the timer asks about them.
 * `clock_records()`: every clock record the watcher keeps, as written, for display
   (`moxi cache timers` and cache's page both list them through it).
+* `uncovered()` (interface 2): the live Claude sessions with no clock that no account the
+  watcher watches covers, or None while the watcher isn't reading.
 * `asking(env)`: the names of the timer subscriptions a watcher started now would ask
   about a process with this environment, the list it would write as a clock record's
   `asks`. Starts nothing, writes nothing.
@@ -155,6 +161,23 @@ def last_requests(harness, session_id, *, projects_root=None, cache_source=None,
                                 f"the requests read failed ({type(exc).__name__}: {exc})")
 
 
+def lifetime_s(harness, provider, model) -> int | None:
+    """How long the lifetime table in force (the shipped rows and the user's own) counts a
+    model's prompt cache warm: its row's seconds, 0 for a free row (a cold cache costs
+    nothing there, so no lifetime is counted), or None when no row covers it.
+
+    It answers for a model, before any session runs on it. `read` answers for a session,
+    whose measured row a drift record may have lowered. Claude and Pi sessions' lifetimes
+    aren't in the table, so both give None. A table that can't be loaded raises
+    `table.TableError`, a `ValueError`: no lifetime is known then, which is not None's "no
+    row".
+    """
+    row = _table.load_table().lookup(harness, provider, model)
+    if row is None:
+        return None
+    return 0 if row.free else row.seconds
+
+
 def clock_records() -> list[dict]:
     """Every clock record in the watcher's directory that holds to the format
     (`records.valid`), as written, sorted by `session`. A missing or unreadable directory
@@ -174,6 +197,21 @@ def clock_records() -> list[dict]:
     except OSError:
         return []
     return sorted(found, key=lambda record: record["session"])
+
+
+def uncovered() -> list[dict] | None:
+    """The live Claude sessions turns lists that have no clock and that no watched account
+    holds, as the watcher's reading names them, so nothing the timer starts acts on them:
+    `{"session", "pid", "folder"}` each, `folder` the Claude folder the session uses, or
+    None when it can't be read. A list, empty when there is none, while the watcher reads
+    (`records.watching` says `fresh`); None when it has stopped, isn't reading or has
+    written no reading, since whether it covers a session isn't known then.
+    """
+    found = records.reading()
+    if found is None or (records.watching(found, clock_records(), time.time()).outcome
+                         != records.FRESH):
+        return None
+    return found[records.UNCOVERED]
 
 
 def asking(env) -> tuple[str, ...]:
@@ -222,8 +260,10 @@ __all__ = [
     "asking",
     "clock_records",
     "last_requests",
+    "lifetime_s",
     "open_store",
     "projects_root",
     "read",
     "segment",
+    "uncovered",
 ]

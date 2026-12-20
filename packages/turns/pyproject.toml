@@ -1,6 +1,6 @@
 [project]
 name = "moxi-turns"
-version = "0.2.11"
+version = "0.2.12"
 description = "Drive a coding-agent session's turns: start, hold, steer and read a turn on any harness."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -18,7 +18,7 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Topic :: Software Development",
 ]
-dependencies = ["moxi>=0.1.14,<0.2", "psutil>=5.9"]
+dependencies = ["moxi>=0.1.15,<0.2", "psutil>=5.9"]
 
 [project.optional-dependencies]
 codex = ["websockets>=17.0.1"]
@@ -49,13 +49,20 @@ turns = "moxi_turns.module"
 [project.entry-points."moxi.turns.guards"]
 turns = "moxi_turns.guards"
 
+# Brings the Codex config in line with the removal guard once the install questions are
+# answered.
+[project.entry-points."moxi.installs"]
+turns = "moxi_turns.harness_setup"
+
 [project.entry-points."moxi.turns.listeners"]
 turns = "moxi_turns.guards"
 
 [dependency-groups]
 # moxi-ui's pytest plugin runs turns' page in a real shell; its testing extra brings the
-# browser. The browser tests import Playwright themselves, so it is named too.
-dev = ["pytest", "moxi-dev", "websockets>=17.0.1", "moxi-ui[testing]", "playwright>=1.56,<2"]
+# browser. The browser tests import Playwright themselves, so it is named too. One test
+# installs comms and notes beside turns, so a change to either runs it.
+dev = ["pytest", "moxi-dev", "websockets>=17.0.1", "moxi-ui[testing]", "playwright>=1.56,<2",
+       "moxi-comms", "moxi-notes"]
 
 [build-system]
 requires = ["hatchling>=1.27"]

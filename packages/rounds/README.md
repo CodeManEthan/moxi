@@ -599,7 +599,10 @@ may do. A need is met once that round records the stage finished. Until then the
 `commission` waits and `next` names the build; `commission` refuses with
 `needs-unfinished`. A later design only adds needs; only the operator takes one off, with
 `unafter:B<n>=<project>/<slug>:B<m>`. A need whose stage left its round's plan, or whose
-round ended without finishing it, never is met.
+round ended without finishing it, never is met. One call (a command, a call of the read
+API, a notice-timer pass or a page gather) reads a needed round's log once while it is
+unchanged, however many needs, steps or past events ask about it; a log that changed is
+read again, and nothing is kept past the call.
 
 **Target systems.** A stage that fixes something on macOS or Windows says so:
 `systems = ["macos"]`, `["windows"]` or both in its `[[stage]]`, or `--system SYSTEM`,
@@ -746,9 +749,10 @@ its commits) and commission without `--existing`, which cuts a new one.
 `next` warns once a round plans five or more stages that are builds, and refuses
 nothing for it: a part of the work that stands on its own can be a child round.
 
-A worker gets one slice: one mechanism or one file group, well under an hour. `fold`,
-and `commission` where it declares the stage's slices, warn of a slice given more
-minutes than the project's `slice_minutes` (45 unless set), and refuse nothing for it. Before a brief goes to a worker, the lead sizes it:
+A slice is one mechanism or one file group, well under an hour. `fold`, and `commission`
+where it declares the stage's slices, warn of a slice given more minutes than the
+project's `slice_minutes` (45 unless set), and refuse nothing for it. Before a brief
+goes to a worker, the lead sizes it:
 
 ```text
 $ moxi rounds mark alpha/search B1 --brief briefs/1a.md
@@ -781,19 +785,19 @@ what each waits for, the questions that hold the stage among them.
 
 `brief` writes the briefs a worker of a stage's open build is handed, so every worker
 of every build reads the same process, whether a queue job or a lead's subagent starts
-it. A build or merge worker gets one slice, in a session of its own, and commits it
-once. A fix worker gets every open finding in order, and a split into groups is the
-lead's choice.
+it. A build worker gets every slice of the build in order, commits each one once, and
+hands the rest to a fresh builder when its session says its context passed its mark or
+the next slice works in another area. A fix worker gets every open finding in order, and
+a split into groups is the lead's choice. A merge is one slice.
 
 ```text
 $ moxi rounds brief alpha/search B1 --role build --slices slices.txt --base-read extract-b1.md
 base: /home/you/notes/rounds/search/base-b1-1.md
-/home/you/notes/rounds/search/brief-b1-build-1-s1.md
-/home/you/notes/rounds/search/brief-b1-build-1-s2.md
+/home/you/notes/rounds/search/brief-b1-build-1.md
 ```
 
-- `--role build` writes one brief per line of `--slices FILE`, the slices in the order
-  they run, after the stage's base brief.
+- `--role build` writes one brief, `brief-<b>-build-<n>.md`, holding every line of
+  `--slices FILE`, the slices in the order they run, after the stage's base brief.
 - `--role fix --report FILE` writes one brief, `brief-<b>-fix-<n>.md`, holding every
   open finding of the report in the report's order. `--slices FILE` is a split the
   lead asks for: one brief per line, each line starting with the ids of the findings
@@ -806,22 +810,22 @@ base: /home/you/notes/rounds/search/base-b1-1.md
 Each worker's brief holds, in order: the data block `stage = "B<n>"` (a check's adds
 `verify = "build"`); the line `Brief for round <round>, stage B<n>, role <role>; lead
 <lead>; round folder <path>.`; the commission block, then each ruling recorded since
-that reaches the stage; the role's paragraph; the numbered slice list with its own
-slice marked, and past the first slice the base commit the slices before it are
-committed on; for a fix with no `--slices`, a Findings list of every open finding in
-order, with no slice marked, and a stop line that hands off between findings once the
-session says the context passed its mark; for a check, in place of the list, what
-`next` prints for the stage's verification step; the stop line, for every role but
-check; the foreground line, with
-the ask to commit before the report for every role but check; the repo's `role_brief`
-lines for the role; and the `--note`. The stop line names no figure: a run's mark lives
-in its own settings, and its session says when it is passed. The foreground line tells
-the worker to run every command in the foreground and wait for it, since its session
-ends when its turn ends and every shell still running dies with it; it names no
-harness, tool or model. A build's base brief,
+that reaches the stage; the role's paragraph; the numbered slice list, for a build with
+the base commit its committed slices are read from, for a split fix or a merge with the
+brief's own slice marked, and past a split's first slice the base commit the slices
+before it are committed on; for a fix with no `--slices`, a Findings list of every open
+finding in order, with no slice marked, and a stop line that hands off between findings
+once the session says the context passed its mark; for a check, in place of the list,
+what `next` prints for the stage's verification step; the stop line, for every role but
+check; the foreground line, with the ask to commit before the report for every role but
+check; the repo's `role_brief` lines for the role; and the `--note`. The stop line names
+no figure: a run's mark lives in its own settings, and its session says when it is
+passed. The foreground line tells the worker to run every command in the foreground and
+wait for it, since its session ends when its turn ends and every shell still running
+dies with it; it names no harness, tool or model. A build's base brief,
 `base-<b>-<n>.md`, holds the commission block, the text of each `--base-read` file of
-the round folder and, for each `--base-read` path in the repo, the ask to read it at
-the build's base commit; it hands out no task and is not sized.
+the round folder and, for each `--base-read` path in the repo, the ask to read it at the
+build's base commit; it hands out no task and is not sized.
 
 A stage that declared its slices at its commission takes check briefs only: each of
 its slices' briefs names its slice and is sized with `mark --brief`. Nothing is written
@@ -1850,7 +1854,13 @@ running batch, which the lander builds again without it. A direct finish in a qu
 project is refused: `land is queue: finish enqueues`.
 
 **The queue file** is `queue/<repo>/queue.jsonl` in rounds' state directory, one event a
-line, appended under its lock. The queue's state is read from it and nowhere else. Each
+line, appended under its lock. The queue's state is read from it and nowhere else. A
+running lander keeps the events it has parsed and parses only what was appended since, so
+no pass after its first parses the whole file. Stop the lander before you edit the file by
+hand: an edit further back that comes together with an append is not seen until the lander
+starts again. A file that ends in half a line, cut short by a crash or a full disk, takes
+no append until that line is mended or removed: a lander says so and looks again at its
+next pass, landing nothing meanwhile, and `moxi rounds doctor` names the file. Each
 event about a member is mirrored into the member's round log (`queue.join`,
 `queue.batch`, `queue.landed`, `queue.ejected`, `queue.left`, and `queue.requeued` when
 its batch ends without it), which `next` and the gates read: while the build is queued at its tip, its finish step waits on the lander,
@@ -1877,8 +1887,8 @@ taking the lock. A lander is started in a transient user unit (`systemd-run --us
 --collect`), else in a session of its own, so it outlives the session that started it.
 Either way it runs the interpreter of its starter in the repo's root, with its starter's
 `PATH`, `HOME`, `SSH_AUTH_SOCK`, `GH_TOKEN`, `GITHUB_TOKEN`, `GH_CONFIG_DIR`, the XDG
-roots and every `MOXI_` variable, and appends its output to `lander.log` beside the
-lock. It exits once nothing keeps it (no member waits, no batch runs, no message is
+roots, `TMPDIR`, `TEMP`, `TMP` and every `MOXI_` variable, and appends its output to
+`lander.log` beside the lock. It exits once nothing keeps it (no member waits, no batch runs, no message is
 still being tried, no head it pushed for a full run still owed a read): it releases the
 lock, reads the queue again, and goes on if a member joined meanwhile and no other lander
 took the lock. A full run it did not push keeps it for nothing. A red batch waiting on a
@@ -2076,10 +2086,23 @@ is new. A new test file is new without a run. If a run cannot produce every resu
 the test passes at both commits, the lander records why and takes the full-run path in
 the same pass. With no `retest` table this step is off.
 
+The candidate's local check may already have used the lander's worktree. Before every
+focused run, the lander puts its own worktree at that run's commit and removes every
+untracked file and folder, nested repositories included. Ignored files stay, because
+they hold environments and caches. The retest command therefore needs to make an
+ignored environment match the checked-out commit exactly; with uv, include `uv run
+--exact`. A test this machine cannot run, such as one whose fixture needs a missing
+tool, counts as failing at the base and excuses the batch; use `jobs` to leave jobs this
+machine cannot reproduce out.
+
 Each focused run holds the machine's check line, first in line, and ends at the table's
-`timeout_s`. A batch waits for the line at most ten minutes in all, counted from its
-first wait; then the lander records that the line stayed busy and takes the full-run
-path. A test that fails only one of the two base runs is also recorded as flaky
+`timeout_s`. A batch's waits for the line add up to at most ten minutes, and no run
+starts once the retest has held the lander's pass for twenty; at either end the lander
+records why and takes the full-run path. Each run writes its report to a temporary
+folder of its own, made in the system's temporary folder and removed once the report is
+read. Keep that folder outside Moxi's own: a test run may not write there, and a run
+that wrote no report is recorded with the name of the log to read, `retest.log` beside
+`lander.log`. A test that fails only one of the two base runs is also recorded as flaky
 at main when its batch is excused. Its second excuse in seven days puts it on the flake
 list and tells the director once. `moxi rounds queue --repo KEY` prints that list; seven
 days with no new excuse take a test off it.
@@ -2234,15 +2257,21 @@ Every lander notice goes through comms' configured queue owner, with its existin
 (for a landing, only while no owner is set), live builder or director copies
 de-duplicated beside it. The queue log keeps one result
 per resolved recipient and identifies the owner. Sender failures remain under the same
-shared teller key for a later lander or the rounds notice timer to retry. With no comms,
-the queue log records the unattempted owner notice instead of hiding it.
+shared teller key for a later lander or the rounds notice timer to retry. The timer reads
+each repo's queue file and what comms keeps of its notices, and retries only where
+something is owed: a send comms still has to try or finish, a result the newest queue row
+lacks, a row never submitted to comms, or a comms that can't say what it keeps. A dropped
+notice is owed only when it reached someone. Whether a lander runs makes no difference.
+With no comms, the queue log records the unattempted owner notice instead of hiding it.
 
 Queue output has a dedicated unresolved-notices section built from the full append-only
 record. A failed copy remains there even when another copy succeeded or a later unrelated
 notice was delivered. After an upgrade, old refused, errored, unbound and cold-held rows
 are handed to the first configured owner once, with their full source details. The source
 is not acknowledged automatically. `--drop-undelivered` is that explicit resolution: it
-appends a dropped row for every listed source without deleting history.
+appends a dropped row for every listed source without deleting history. After a drop, only
+a result that reached someone is still recorded, so a later refusal doesn't list the
+notice again.
 
 The 15-minute rounds notice timer also watches the read-only result of `moxi
 rounds next`. Each round or stage obligation has its own semantic clock. After
@@ -2256,7 +2285,13 @@ Durable operator work is exempt, a switch step that is the operator's or waits o
 operator's answer among it. Open stalls appear in `moxi rounds list`, `moxi rounds
 next --json` and the Rounds page even when comms is unavailable. The timer is off until
 `notices.timer = true` is set in rounds' config. While it is off, a failed notice waits
-for a later lander to retry it, and no stall is found, listed or told.
+for a later lander to retry it, and no stall is found or told.
+
+`notices.tell_stalls` (true by default) is the switch of the stall part alone. Set it to
+false and the timer still closes install steps, retries lander notices, Landed lines and
+the stall notices comms already accepted, and starts ready stages, but it reads no round
+for stalls and records none. `moxi rounds list`, `moxi rounds next` and the Rounds page
+then show no stall, those found before included.
 
 ### Throughput
 
@@ -2926,12 +2961,16 @@ no unit. The carry onto a moved target does not read it.
 `retest`, also left out by default, is the focused red-batch command described under
 The merge queue. Its `command` is one string split with no shell. One word must be
 exactly `{tests}`, which expands to one argument per pytest id, and the command must use
-`{report}` for the JUnit XML file it writes. It may also use `{job}`, `{dir}`, `{root}`
-and `{memory_mib}`. `timeout_s` is required and bounds each run. `memory_mib` admits the
+`{report}` for the JUnit XML file it writes. It may also use `{job}`, `{dir}`, `{root}`,
+`{memory_mib}` and `{workers}`. `timeout_s` is required and bounds each run. `memory_mib` admits the
 run to the machine's check line, and with the core setting `memory_cap.checks` on the run
 is capped at that figure, as `ci.local` is. A retest the cap refuses (no cap backend, or no
 `memory_mib` while `memory_cap.required` is on) runs nothing and takes no place, and the
-lander takes the full-run path. Optional `jobs` limits retesting to matching CI job
+lander takes the full-run path. Optional `workers` is how many test workers one run uses,
+a whole number of at least 1, which the run declares to the check line. Left out, the run
+counts as using every CPU of the machine it runs on, so with `check_lock.workers_max` set
+it waits for every run that uses a worker: give `workers = 1` for a command that runs
+pytest in one process. Optional `jobs` limits retesting to matching CI job
 names, with `*` standing for any text:
 
 ```toml
@@ -2939,6 +2978,7 @@ names, with `*` standing for any text:
 command = "pytest --junitxml {report} {tests}"
 timeout_s = 600
 memory_mib = 2048
+workers = 1
 jobs = ["scoped"]
 ```
 
@@ -3274,8 +3314,8 @@ anywhere else it is your promise, and admission trusts it. Inside a container wi
 memory limit, psutil reads the host's free memory, not the limit, so keep `at_once` at 1
 there.
 
-`workers`, in a project's `check`, in its `ci.local` and in a project's lane table, is how
-many test workers one run of that command uses, a whole number of at least 1.
+`workers`, in a project's `check`, in its `ci.local`, in its `ci.retest` and in a
+project's lane table, is how many test workers one run of that command uses, a whole number of at least 1.
 `{workers}` in that table's command lines is filled with it, so the command and the
 figure can't disagree; where the table declares none, the placeholder stays as written.
 The run's ticket, its holder record and its `check.ran` name it (a lander's `ci.local`
@@ -4172,6 +4212,11 @@ with a `.rounds-step` marker naming the round, step, host and time, where it is
 missing, and gives `{"round", "step", "state", "why", "round_dir", "scratch"}`, its
 state `open`, `stage step`, `no such step`, `round ended`, `foreign` or `unmade`. It
 writes only that folder and its marker, and no log and no index.
+
+Interface 9 adds `reading()`, a context manager: the calls made inside one
+`with api.reading():` block share their reads of other rounds, each round's log read
+once while it is unchanged and again once it changes. Each call opens a block of its
+own, which joins the caller's. The launcher's queue tick runs its whole pass in one.
 
 A call never writes, the index included, `make_step_scratch` apart. A round whose log can't be read is returned as
 unreadable, with the file and the line, and is never left out. What a command refuses,

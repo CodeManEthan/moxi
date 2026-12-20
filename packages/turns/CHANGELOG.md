@@ -2,6 +2,74 @@
 
 ## Unreleased
 
+- turns runs GitHub Copilot CLI over ACP (`copilot --acp`, tested on 1.0.129). Its hooks go
+  in a plugin folder for the launch and judge every tool call, a subagent's included, on
+  Linux, macOS and Windows; a launch whose calls a guard covers is refused where they can't
+  run, and a session that loses them ends before its next prompt. Copilot's session events
+  end a turn while an attached shell still runs. The removal, no-nested-agents and question
+  mode guards cover Copilot. `moxi-turns-acp-host` takes `--mode`, `--keep-stricter`,
+  `--model` and `--agent-arg`, and reads back what it set. A covered launch is refused when
+  workflow scripts can bypass the hooks. Copilot's post-tool hook runs after-tool rows.
+- turns runs Codex over ACP (`codex-acp`, tested on 2.12.1), defaulting to the person's
+  installed Codex or the bundled CLI by setting. Its merged `CODEX_CONFIG` carries AIR,
+  block-form instructions, token-referenced MCP servers and process-wide trusted hooks.
+  A guarded launch turns terminal shells off only when that Codex confirms the switch,
+  and otherwise reports the uncovered input and offers interaction-point guards only.
+- A Codex, Claude, OpenCode or ACP host keeps a stop ask that lands during launch, in a
+  weak-reference callback or in a Python finalizer, and repeated asks leave cleanup whole.
+- The Codex host offers `clear` on a session with no window: it opens a new thread on the
+  same app-server (`thread/start` with `sessionStartSource` `clear`), moves the session to
+  it once Codex has taken its first item, and follows it with one `Ready(clear)`. A clear
+  that fails before that leaves the session on its old thread. The new thread's first turn
+  gets the start text of a cleared session, its MCP servers are settled, and with
+  `stop_shells` the old thread's background terminals are stopped.
+- In a Codex window the host refuses a delivery with `refuse_draft`, and a `clear`, with
+  `draft`: what is typed there can't be read. A delivery with `refuse_draft` went in
+  before. Every other act in a Codex window works as it did, and `facts` still reads
+  `draft` false and `box` null there.
+- The Codex host's `session` answer carries `cache_source`, the `sessions` folder of its
+  Codex home.
+
+- turns runs Muse Code over ACP (`muse acp`, tested on 1.5.1). Its hooks go in a hook file
+  of turns' own for the launch, beside yours, and judge every tool call; a launch whose
+  calls a guard covers is refused where they can't be placed, and a turn ends when none
+  of them runs. `moxi-turns-acp-host` takes `--mode` and `--agent-arg`, sends a prompt
+  Muse refused as busy again, and says in plain words why Muse would not start.
+- A delivery to an ACP session that isn't from the Sessions page and starts with `/` goes
+  in as plain text, under a line naming its sender. What you type on the page goes as typed.
+  A prompt that ends with nothing from the agent is reported to its sender as unanswered.
+- OpenCode runs under the shared ACP host. Its profile lays the session's instructions, MCP
+  servers and guarded permissions over the `OPENCODE_CONFIG_CONTENT` you export and loosens
+  no ask or deny of yours; a value that isn't a JSON object refuses the launch. Permission
+  answers carry ACP's `optionId`. Call-step guards match OpenCode's tools by name, and a
+  guard with only an `acp` row by the call's kind.
+- An OpenCode ACP launch is refused before anything starts when a call-step guard covers one
+  of OpenCode's own tools and turns' OpenCode plugin won't load in it. The launch and
+  `moxi doctor turns` give the same reason and the way out. A launch waits up to 180 seconds
+  for OpenCode to install what its plugins need.
+- A time limit on an OpenCode command ends everything the command started, on Windows too.
+
+## 0.2.12 (2026-12-19)
+
+- `Session.steer` and the wire's `steer` take `restart_limit`, which says the text is a
+  prompt the person typed. In a child that owes its parent a report, the run limit's
+  seconds count again from that steer, for the run-limit guard, the child's Stop and the
+  refusal of late steers alike; the child reads one line naming its seconds, and the
+  seconds' warning can come again. The calls used stay counted. `Delivery.limit_restarted`
+  says whether the seconds started again. They do on Claude Code and Pi sessions with an
+  endpoint of their own; not for a child run headless on a Claude host, nor for one that
+  reports to its caller. A steer the harness does not take brings the earlier start back.
+- The child's endpoint then tells its parent's, through the new call
+  `invocation.renew_life` (`Session.renew_life`), so the child's life bound there counts
+  again too: at once, and again when the harness takes the steer. Where the parent's
+  endpoint is too old for the call, or has not answered, nothing restarts and the steer
+  goes in as before. The module's interface number is 8.
+- The first report a child hands in after such a steer is answered with a request to
+  search for the prompt and send a new report, where before it was only told to stop, and
+  a Stop that quotes such a steer asks the same. Neither does once the run limit refuses
+  the child's tools, except that a child run headless on a Claude host is still asked with
+  its calls spent: its endpoint knows only the seconds.
+
 ## 0.2.11 (2026-12-18)
 
 - Known problem: the Codex host doesn't start on Windows yet. It reaches Codex's

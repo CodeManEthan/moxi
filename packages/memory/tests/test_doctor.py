@@ -303,13 +303,64 @@ def test_the_retention_row_is_sessions_brief_and_warns_where_sessions_does():
         fh.write("[features]\nlocal_thread_store_compression = true\n")
     row = by_name()["retention"]
     assert row.state == "warn"
-    harnesses = settings.read()["harnesses"]
+    os.makedirs(api.root("muse"))           # Muse has a store here, and Grok none
+    row = by_name()["retention"]
+    harnesses = set(settings.read()["harnesses"]) - {"grok"}
     items = api.retention()
     assert row.detail == "; ".join(item.brief for item in items if item.harness in harnesses)
-    grok = [item for item in items if item.harness == "grok"]
-    assert grok and "grok" not in harnesses
-    assert all(item.brief not in row.detail for item in grok)
-    assert "Grok Build" not in row.detail
+    assert "Muse Code" in row.detail and "Grok Build" not in row.detail
+
+
+# -- Grok and Muse ---------------------------------------------------------------------------
+
+def test_no_row_names_either_where_it_has_no_store():
+    said = [by_name()]
+    ingest_one()
+    said.append(by_name())
+    for rows in said:
+        for name, row in rows.items():
+            text = f"{row.detail} {row.fix}".lower()
+            assert "grok" not in text and "muse" not in text, name
+    assert said[1]["ingest"].state == said[1]["folders"].state == said[1]["start"].state == "ok"
+    write_config("memory", 'harnesses = ["grok"]\n')
+    rows = by_name()
+    assert rows["ingest"].detail == rows["retention"].detail == doctor.NONE_HERE
+    assert rows["ingest"].state == rows["start"].state == "ok"
+
+
+def test_a_grok_or_muse_store_is_said_and_so_is_one_gone_that_the_index_still_holds():
+    made = T.GrokSession(api.root("grok"))
+    made.user("hello")
+    made.assistant("there", turn_id="p1")
+    made.write()
+    ingest_one_more = ingest.run("walk", None, None, launcher=links.Link(links.NONE),
+                                 then=lambda args: None)
+    assert ingest_one_more.sources == 1
+    assert "grok: last walk " in by_name()["ingest"].detail
+    assert by_name()["start"].state == "ok"         # turns has no start for it
+    os.rename(api.root("grok"), f"{api.root('grok')}-away")
+    assert "grok: nothing to read, no root at " in by_name()["ingest"].detail
+
+
+def test_a_store_a_too_old_sessions_cant_read_right_is_a_warn_to_update_it(monkeypatch):
+    from types import SimpleNamespace
+
+    from moxi import modules
+
+    real = modules.load
+    monkeypatch.setattr(modules, "load", lambda name, *, interface=None: (
+        SimpleNamespace(api=None, reason="older", state="failing")
+        if name == "sessions" and (interface or 0) > 12 else real(name, interface=interface)))
+    os.makedirs(api.root("grok"))
+    row = by_name()["ingest"]
+    assert "no index yet" in row.detail and "update sessions" in row.detail
+    assert row.fix == "moxi install sessions; moxi memory reindex"
+    ingest_one()
+    row = by_name()["ingest"]
+    assert row.state == "warn" and row.fix == "moxi install sessions"
+    assert row.detail.startswith("grok: not read, since the sessions installed doesn't offer "
+                                 "interface 13; update sessions; ")
+    assert "muse" not in row.detail
 
 
 # -- the announcement -----------------------------------------------------------------------

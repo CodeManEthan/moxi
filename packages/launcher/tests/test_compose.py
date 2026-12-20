@@ -106,7 +106,7 @@ def test_every_claude_row_composed_at_once_in_its_order():
         allowed_tools=["Read"], disallowed_tools=["WebFetch"], mcp_config=["/m.json"],
         settings="/s/role.json", strict_mcp_config=True, add_dir=["/a"],
         native_name="lead", remote_control=True,
-        permission_mode="acceptEdits", extra_flags=["--verbose", "--debug", "api"])
+        permission_mode="acceptEdits", extra_flags=["--verbose", "--debug=api"])
     additions = Additions(argv=("--plugin-dir", "/p/runner", "--plugin-dir", "/p/gate"),
                           env={"MOXI_TURNS_COMMANDS": "exit"})
     got = claude.compose(values, ctx(modules=frozenset({"turns"}), additions=additions,
@@ -118,7 +118,7 @@ def test_every_claude_row_composed_at_once_in_its_order():
         "--plugin-dir", "/p/runner", "--plugin-dir", "/p/gate", "--mcp-config", "/m.json",
         "--settings", str(Path("/s/role.json")), "--strict-mcp-config", "--add-dir", "/a",
         "-n", "lead", "--remote-control",
-        "--permission-mode", "acceptEdits", "--verbose", "--debug", "api"]
+        "--permission-mode", "acceptEdits", "--verbose", "--debug=api"]
     # With turns the brief is the first turn, not the opening prompt.
     assert got.prompt is None and got.first == "Brief from launcher, launched by ann\n\nb"
     assert got.env == {"MOXI_TURNS_COMMANDS": "exit", "MOXI_USAGE_WARN_AT": "2x",
@@ -181,7 +181,7 @@ def test_compaction_off_applies_claudes_env_and_run_settings(target):
 
 def test_compaction_settings_override_the_launches_settings_and_merge_the_skip_key():
     values = claude_values(target="slot", permission_mode="bypassPermissions",
-                           extra_flags=["--settings", '{"autoCompactEnabled":true,"x":1}'])
+                           settings='{"autoCompactEnabled":true,"x":1}')
     got = claude.compose(values, ctx(compaction_enabled=False,
                                      user_settings={"autoCompactEnabled": True, "x": 1}))
     assert got.settings_file is not None
@@ -440,7 +440,8 @@ def test_the_shipped_approval_default_never_reaches_exec_or_the_host():
     for target, links in (("headless", frozenset()), ("terminal", frozenset({"turns"}))):
         got = codex.compose(codex_values(target=target),
                             ctx(session_id=None, modules=links, host=HOST, brief="b"))
-        assert "-a" not in got.argv and got.not_applied == ("approval",)
+        assert "-a" not in got.argv
+        assert got.not_applied == ("approval", "access_mode")
 
 
 def test_the_codex_orders_cover_every_row():
@@ -467,13 +468,13 @@ def test_a_codex_mcp_server_switch_composes_in_every_mode(mode):
 def test_every_codex_row_composed_at_once_in_each_mode():
     values = codex_values(model="gpt-5", sandbox="read-only", approval="never",
                           profile="fast", search=True, add_dir=["/a"], config=["x=1"],
-                          trust_cwd=True, extra_flags=["--image", "/i.png"])
+                          trust_cwd=True, extra_flags=["--image=/i.png"])
     got = codex.compose(values, ctx(session_id=None, brief="b"))
     assert list(got.argv) == [
         "codex", "Brief from launcher, launched by ann\n\nb", *CODEX_HEAD,
         "-m", "gpt-5", "-s", "read-only", "-a", "never", "-p", "fast", "--search",
         "--add-dir", "/a", "-c", "x=1", "-c", 'projects={"/work"={trust_level="trusted"}}',
-        "--image", "/i.png"]
+        "--image=/i.png"]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the names hold a quote")
@@ -827,7 +828,8 @@ PROMPT_CASES = [
 
 @pytest.mark.parametrize("harness, values, links, command", PROMPT_CASES)
 def test_the_opening_prompt_comes_before_every_flag(harness, values, links, command):
-    values = {"harness": harness, "cwd": "/work", "extra_flags": ["--x", "y"],
+    values = {"harness": harness, "cwd": "/work",
+              "extra_flags": ["--verbose"] if harness == "claude" else ["--json"],
               "mcp_config": ["/m.json"] if harness == "claude" else [], **values}
     got = compose.compose(values, ctx(modules=links, brief="-p --not-a-flag",
                                       session_id=SID if harness == "claude" else None))
@@ -846,6 +848,23 @@ def test_the_first_turn_text_is_the_first_turns_own_with_the_posture_second():
         assert common.first_turn("ann", **kwargs) == first.text(by="ann", **kwargs)
     assert common.first_turn("ann", brief="go", posture="operator") == (
         "Brief from launcher, launched by ann\nstart posture: operator\n\ngo")
+
+
+def test_a_direct_first_turn_is_prepared_and_a_delivered_one_is_not(tmp_path):
+    named = tmp_path / "notes.md"
+    named.write_text("private")
+    values = claude_values(cwd=str(tmp_path), target="headless")
+    direct = claude.compose(values, ctx(brief=f"read @{named}"))
+    assert direct.brief == f"read @{named}"
+    assert direct.prompt.endswith(f"read `@{named}`")
+
+    values = claude_values(cwd=str(tmp_path), target="slot")
+    delivered = claude.compose(
+        values,
+        ctx(brief=f"read @{named}", modules=frozenset({"turns"})),
+    )
+    assert delivered.prompt is None
+    assert delivered.first.endswith(f"read @{named}")
 
 
 def test_a_handoff_alone_owes_a_first_turn():
@@ -1082,7 +1101,8 @@ def test_write_prompt_is_private(tmp_path):
 def test_the_recorded_values_carry_the_mode_and_what_was_not_applied():
     got = codex.compose(codex_values(target="headless", off_posture=True),
                         ctx(session_id=None, brief="b"))
-    assert got.values["mode"] == "exec" and got.values["not_applied"] == ["approval"]
+    assert got.values["mode"] == "exec"
+    assert got.values["not_applied"] == ["approval", "access_mode"]
     assert got.values["off_posture"] is True and got.values["sandbox"] == "workspace-write"
     # Rows the launcher owns are not values a user set.
     assert not {"model_auto_compact_token_limit", "model_context_window", "skip_git_check",
