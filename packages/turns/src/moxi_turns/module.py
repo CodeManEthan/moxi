@@ -13,7 +13,8 @@ read-only.
 #: `run_limit_covers`; interface 6 adds `adapter_capabilities`; interface 7 adds
 #: `acp_profile` and `acp_command`, the ACP host's profile and command as it reads them;
 #: interface 8 adds `restart_limit` on `Session.steer`, `Delivery.limit_restarted` and
-#: `Session.renew_life`.
+#: `Session.renew_life`; interface 9 adds `OLD_CODE_LINE_ENV`, the per-launch update
+#: request turns gives when the session holds old code.
 INTERFACES = frozenset({
     2,
     3,
@@ -22,6 +23,7 @@ INTERFACES = frozenset({
     6,
     7,
     8,
+    9,
 })
 API = "moxi_turns"
 CLI = "moxi_turns.cli:main"
@@ -43,6 +45,8 @@ INTERNAL_ENV = {
     "MOXI_TURNS_GUARDS_SEEN": "the path of the record of the last guard table a Claude "
                               "or Pi launch names for turns' runner plugin or Pi "
                               "extension to read",
+    "MOXI_TURNS_OLD_CODE_LINE": "a launcher's request turns gives to the main agent when "
+                                "the session holds old Moxi code",
     "MOXI_TURNS_TOOLS": "a launcher's tool list for one launch, which turns' tool-list "
                         "guard enforces in that session",
     "MOXI_TURNS_RUN_LIMIT": "a launcher's seconds and tool-call limits for each turn, "
@@ -75,6 +79,8 @@ SESSION_ENV = {
                           "launch",
     "MOXI_TURNS_GUARDS_SEEN": "the record of the last guard table one Claude or Pi "
                               "launch names, stamped per launch",
+    "MOXI_TURNS_OLD_CODE_LINE": "the request one launch asks turns to give when its "
+                                "session holds old Moxi code, stamped per launch",
     "MOXI_TURNS_PI_MCP": "the MCP servers one Pi launch adds, stamped per launch",
     "MOXI_TURNS_REFUSE": "the calls one launch reserves for its children, stamped per "
                          "launch",

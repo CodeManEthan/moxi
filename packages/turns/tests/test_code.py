@@ -7,8 +7,10 @@ import pytest
 
 from fake_harness import FakeHarness
 from moxi import code as core_code
+from moxi import terminal
 from moxi_turns import code as turns_code
 from moxi_turns import doctor
+from moxi_turns import module, old_code
 
 
 class Reading:
@@ -70,6 +72,17 @@ def test_the_two_runners_name_the_copy_they_loaded():
     pi = (root / "pi-extension" / "moxi-turns.ts").read_text()
     assert "'--plugin-file', pluginFile" in claude
     assert "'--plugin-file',\n    fileURLToPath(import.meta.url)" in pi
+
+
+def test_the_old_code_line_is_a_per_launch_stamp_and_not_kept_under_a_harness(
+        monkeypatch):
+    assert old_code.OLD_CODE_LINE_ENV in module.INTERNAL_ENV
+    assert old_code.OLD_CODE_LINE_ENV in module.SESSION_ENV
+    monkeypatch.setattr(terminal, "agent", lambda: None)
+    assert old_code.Request({old_code.OLD_CODE_LINE_ENV: "move now"}).line == "move now"
+    assert old_code.Request({}).line is None
+    monkeypatch.setattr(terminal, "agent", lambda: "claude")
+    assert old_code.Request({old_code.OLD_CODE_LINE_ENV: "inherited"}).line is None
 
 
 @pytest.mark.parametrize(("harness", "fix"), [
