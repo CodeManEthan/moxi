@@ -669,6 +669,42 @@ def test_the_doctor_warns_of_a_quiet_holder(tmp_path):
                        "takes it")
 
 
+def hold_by_hand(**more) -> None:
+    """A command held a place by hand for longer than a quiet output is given."""
+    import time
+
+    path = checking.lock_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    check_line.holder_file(path).write_text(json.dumps({
+        **check_line.me(), "step": "hold", "name": "static", "repo": "proj-a",
+        "since": log.stamp(time.time() - check_line.QUIET_S - 60), **more}),
+        encoding="utf-8")
+
+
+def test_the_doctor_names_a_held_command_and_never_calls_it_hung_from_its_start_alone():
+    hold_by_hand()
+    ticket = check_line.take(checking.lock_file(), {
+        **check_line.me(), "step": "hold", "name": "other", "repo": "proj-a"})
+
+    row = by_name()["check lock"]
+    check_line.remove(ticket)
+
+    pid = os.getpid()
+    assert (row.state, row.detail) == (
+        "ok", f"held by pid {pid} (hold static, repo proj-a) for 31 min; its output is its "
+        f"caller's own; 1 waiting: 1. pid {pid} hold other for 0 min")
+
+
+def test_the_doctor_names_a_held_command_whose_holder_is_gone(monkeypatch):
+    hold_by_hand(pid=-1)
+    monkeypatch.setattr(check_line, "run_alive", lambda record: True)
+
+    row = by_name()["check lock"]
+
+    assert row.state == "warn" and "pid -1 (hold static), is gone" in row.detail
+    assert "(hold static): the place frees" in row.fix
+
+
 def test_the_doctor_counts_an_empty_output_from_when_the_lock_was_taken(tmp_path):
     import time
 

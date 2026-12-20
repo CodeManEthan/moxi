@@ -1630,14 +1630,15 @@ class Held:
         """Who holds it, in words."""
         if self.record is None:
             return f"check lock {self.k}'s holder"
-        if self.record.get("step") == HOLD_STEP:
-            return _hold_name(self.record)
-        return f"{self.record.get('round')} {self.record.get('stage')}"
+        return run_name(self.record)
 
 
-def _hold_name(record: Mapping) -> str:
-    """A held command in words, `hold NAME`: its record has no round and no stage."""
-    return f"hold {record.get('name')}"
+def run_name(record: Mapping) -> str:
+    """The run a ticket or holder record names, in words: its round and stage, or
+    `hold NAME` for a command held a place by hand, whose record has neither."""
+    if record.get("step") == HOLD_STEP:
+        return f"hold {record.get('name')}"
+    return f"{record.get(write.ROUND)} {record.get('stage')}"
 
 
 @dataclass(frozen=True)
@@ -2561,7 +2562,11 @@ def _wait(lock_path: Path, stack: ExitStack, record: Mapping, *, first: bool, sa
 
 def quiet(record: Mapping, now_s: float) -> bool:
     """Whether a holder record's run has written no output for `QUIET_S` at `now_s`: an
-    output that is empty or not there counts from when its place was taken (`since`)."""
+    output that is empty or not there counts from when its place was taken (`since`). A
+    held command's record names no output, which goes where its caller's does, so nothing
+    says it is quiet."""
+    if record.get("step") == HOLD_STEP and record.get("output") is None:
+        return False
     try:
         seen = os.stat(record["output"])
     except (KeyError, TypeError, OSError):
@@ -2597,10 +2602,7 @@ def held_by(found: Mapping | None, pid: int | None) -> str:
     """Who holds the check lock, in words: from its holder record `found`, else the
     `pid` its file holds, else "no one"."""
     if found is not None:
-        if found.get("step") == HOLD_STEP:
-            return (f"pid {found.get('pid')} ({_hold_name(found)}, for "
-                    f"{age(found.get('since'))})")
-        return (f"pid {found.get('pid')} ({found.get('round')} {found.get('stage')}, for "
+        return (f"pid {found.get('pid')} ({run_name(found)}, for "
                 f"{age(found.get('since'))})")
     return f"pid {pid}" if pid else "no one"
 
@@ -2612,7 +2614,7 @@ __all__ = ["LINE_DIR", "LINE_LOCK", "HOLDER_FILE", "LANE_OWNERS_FILE", "SLOT_FIL
            "lane_owners_file", "holder_file", "slot_path", "places", "order", "me", "read_holder", "run_alive",
            "orphan", "inside", "new_tag", "available_mib", "cpu_count", "pressure_now", "load_now",
            "last_start_file", "since_last_start", "disk_free_mib",
-           "Limits", "Gate", "Held", "Need", "own_need", "Decision", "growth_mib", "disk_reader", "decide",
+           "Limits", "Gate", "Held", "run_name", "Need", "own_need", "Decision", "growth_mib", "disk_reader", "decide",
            "memory_words", "workers_words", "pressure_words", "alone_words", "disk_words", "gate_words", "Taken",
            "NotFree", "FiguresSaid", "slot", "coordinated_place", "gib",
            "changing", "above_all", "tickets", "away_tickets", "records", "ticket_at", "lane_names",
