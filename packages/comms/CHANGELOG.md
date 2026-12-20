@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Comms API interface 8 adds `api.chat_link(identity=None)`, a read of whether the
+  connector holds the identity, an address is recorded and its wake state can reach the
+  chat. Its result contains no session id, rings nothing and writes nothing.
 - With connector interface 9, the wake-up repair line reaches every Moxi tool answer,
   names the configured startup identity, and appears once. With an older connector,
   comms' four tools keep adding it themselves.

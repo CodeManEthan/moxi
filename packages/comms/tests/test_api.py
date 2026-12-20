@@ -1,4 +1,4 @@
-"""comms' interfaces 2 through 5 (`moxi_comms.api`): the announcement, the pins, and
+"""comms' interfaces 2 through 8 (`moxi_comms.api`): the announcement, the pins, and
 the library's send against a live rig.
 
 The pins hold every public name and the send's signature, so a change to the interface
@@ -25,7 +25,7 @@ from conftest import LAUNCHES, wait_for_queue, wait_until, write_config
 import bind_kit
 from moxi import modules
 from moxi import exit as moxi_exit
-from moxi_comms import adapter, api, cli, module, sending
+from moxi_comms import adapter, api, chat_address, cli, module, sending
 from moxi_comms.api import tokens as api_tokens
 from moxi_comms.claimhold import ClaimServer
 from moxi_dev.testing import toml_string
@@ -41,10 +41,18 @@ def backend():
 
 # --------------------------------------------------------------------------- the pins
 
-def test_the_announcement_offers_interfaces_2_through_7():
-    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7})
+def test_the_announcement_offers_interfaces_2_through_8():
+    assert module.INTERFACES == frozenset({
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+    })
     assert module.API == "moxi_comms.api"
-    assert api.INTERFACE == 7
+    assert api.INTERFACE == 8
 
 
 def test_the_codex_wrapper_takes_a_resume():
@@ -157,7 +165,10 @@ def test_load_finds_comms_and_its_api():
     found = modules.load("comms", interface=7)
     assert found.api is api and callable(found.api.tell_operator)
     modules.reset()
-    assert not modules.load("comms", interface=8).ok
+    found = modules.load("comms", interface=8)
+    assert found.api is api and callable(found.api.chat_link)
+    modules.reset()
+    assert not modules.load("comms", interface=9).ok
     modules.reset()
     assert not modules.load("comms", interface=1).ok
 
@@ -185,7 +196,8 @@ def test_interface_2_holds_its_names():
         "RINGING_STATES",
         "tell", "retry_told", "told_records", "Told", "Send", "Try", "TELL_BOUND_S",
         "TELL_KEEP_DAYS", "SENDING_S", "TOLD_STATES", "SEND_STATES", "RETRIED",
-        "tell_operator", "OperatorTell", "OPERATOR_RING_WAIT_MAX_S"}
+        "tell_operator", "OperatorTell", "OPERATOR_RING_WAIT_MAX_S",
+        "chat_link", "ChatLink"}
     for name in api.__all__:
         assert hasattr(api, name), name
     assert api.ClaimServer is ClaimServer
@@ -289,6 +301,7 @@ def test_the_reads_and_names_are_pinned():
                          "roster": ["timeout_s"], "owner": ["session_id", "timeout_s"],
                          "roster_rows": ["timeout_s", "with_roster"],
                          "identity_state": ["name", "scope", "timeout_s"],
+                         "chat_link": ["identity", "timeout_s"],
                          "record_dir": [], "daemon_socket": []}.items():
         assert list(inspect.signature(getattr(api, name)).parameters) == params, name
     assert list(api.Agent.__dataclass_fields__) == ["qualified", "name", "scope", "tier",
@@ -300,6 +313,8 @@ def test_the_reads_and_names_are_pinned():
                                                             "module", "reason",
                                                             "registered"]
     assert list(api.Holder.__dataclass_fields__) == ["adapter", "session_id"]
+    assert list(api.ChatLink.__dataclass_fields__) == ["identity", "held", "recorded",
+                                                       "wake", "linked"]
     assert api.IDENTITY_STATES == ("free", "held", "standing", "reserved", "retired",
                                    "offline")
     assert list(api.Roster.__dataclass_fields__) == ["bound", "standing", "waiting"]
@@ -316,6 +331,80 @@ def test_the_reads_and_names_are_pinned():
     assert params["timeout_s"].default == api.READ_DEADLINE
     assert params["with_roster"].default is False
     assert params["with_roster"].kind is inspect.Parameter.KEYWORD_ONLY
+
+
+CHAT = "claude-app"
+CHAT_SESSION = "session_1234567890abcdef"
+
+
+def _record_chat(wake="untried"):
+    chat_address.record_session(CHAT, CHAT_SESSION)
+    if wake != "untried":
+        def change(doc):
+            doc["wake"] = wake
+            if wake == "stale":
+                doc["stale"] = {"at": "2026-01-01T00:00:00Z", "reason": "archived"}
+            return doc
+        chat_address.update(change)
+
+
+@pytest.mark.parametrize(("wake", "linked"), [
+    ("works", True),
+    ("untried", True),
+    ("fell-back", True),
+    ("failing", False),
+    ("missing", False),
+    ("no-command", False),
+    ("stale", False),
+])
+def test_chat_link_reads_each_wake_state(rig, bind, wake, linked):
+    bind(name=CHAT, global_=True, adapter="connector")
+    if wake != "missing":
+        _record_chat(wake)
+    got = api.chat_link()
+    assert got == api.ChatLink(CHAT, held=True, recorded=wake != "missing", wake=wake,
+                               linked=linked)
+    assert CHAT_SESSION not in repr(got)
+    assert not chat_address.SESSION_ID.search(repr(got))
+
+
+def test_chat_link_requires_the_connector_to_hold_the_name(rig, bind):
+    bind(name=CHAT, global_=True, adapter="claude-shim")
+    _record_chat()
+    assert api.chat_link() == api.ChatLink(
+        CHAT, held=False, recorded=True, wake="untried", linked=False)
+
+
+def test_chat_link_is_not_linked_while_the_daemon_is_down(env):
+    _record_chat()
+    assert api.chat_link() == api.ChatLink(
+        CHAT, held=False, recorded=True, wake="untried", linked=False)
+
+
+def test_chat_link_counts_an_unreadable_address_as_missing(rig, bind):
+    bind(name=CHAT, global_=True, adapter="connector")
+    chat_address.address_path().mkdir(parents=True)
+    assert api.chat_link() == api.ChatLink(
+        CHAT, held=True, recorded=False, wake="missing", linked=False)
+
+
+def test_chat_link_requires_ringing_to_be_on(rig, bind):
+    bind(name=CHAT, global_=True, adapter="connector")
+    _record_chat()
+    write_config(None, "[connector]\nring_chat = false\n")
+    assert api.chat_link() == api.ChatLink(
+        CHAT, held=True, recorded=True, wake="untried", linked=False)
+
+
+def test_chat_link_takes_an_identity_and_defaults_to_the_configured_one(rig, bind):
+    identity = "work-app"
+    write_config(None, f'[connector]\nidentity = "{identity}"\n')
+    bind(name=identity, global_=True, adapter="connector")
+    chat_address.record_session(identity, CHAT_SESSION)
+    expected = api.ChatLink(identity, held=True, recorded=True, wake="untried",
+                            linked=True)
+    assert api.chat_link() == expected
+    assert api.chat_link(identity) == expected
 
 
 def test_ring_chat_and_ringing_are_pinned():

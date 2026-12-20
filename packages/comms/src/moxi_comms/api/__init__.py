@@ -1,8 +1,9 @@
-"""comms' interfaces 2 through 5: the module other code reaches (`moxi_comms.api`).
+"""comms' interfaces 2 through 8: the module other code reaches (`moxi_comms.api`).
 Interface 3 is interface 2 plus scoped senders and rings, and interface 4 is interface 3
-plus granted senders and the teller (all below). Interface 5 adds the configured queue
-owner and the teller's owner route, so a module for which comms is optional loads the
-interface it needs to tell an older comms without it.
+plus granted senders and the teller (all below). Interfaces 5 through 7 add the queue
+owner route, alert heads-ups and the operator tell. Interface 8 adds the linked-chat
+read. A module for which comms is optional loads the interface it needs to tell an older
+comms without it.
 
 Everything named here is public and pinned by comms' own tests; anything else in
 `moxi_comms` is private. A Moxi module reaches only this module (the contract check
@@ -113,6 +114,11 @@ scoped sender: no module declares its word, and it is not a send-only name in `r
 the Claude apps gives it as the connector identity's chat address, and comms rings that
 chat with a verified agent's mail (one `claude -p --cloud` run that starts a turn there).
 
+* `chat_link(identity=None)` reads whether the connector can reach that identity's chat
+  now. By default it reads `[connector] identity`. Its `ChatLink` gives the identity,
+  whether the connector holds it, whether an address is recorded, the address's wake
+  state and one `linked` answer. It contains no session id, rings nothing and writes
+  nothing.
 * `ring_chat(*, by, what, identity=None)` rings that chat with one line of the calling
   module's own fixed words: `[comms] notice from Moxi's <by> module, not typed by the
   user: <what>`. `by` is the module's name; `what` is at most 120 characters on one line,
@@ -239,6 +245,7 @@ from types import SimpleNamespace
 from moxi import modules as _modules
 
 from .. import cache as _cache
+from .. import chat_address as _chat_address
 from .. import delivered as _delivered
 from .. import claimfile as _claimfile
 from .. import config as _config
@@ -271,8 +278,8 @@ from .operator import OperatorTell, tell_operator
 from ..sending import (DELIVERIES, EXIT_CODES, OUTCOMES, DeleteResult, Recipient, Refusal,
                        Sender, SendResult)
 
-#: The newest interface this module is (it offers 2 through 7).
-INTERFACE = 7
+#: The newest interface this module is (it offers 2 through 8).
+INTERFACE = 8
 
 #: The Codex wrapper takes `--resume THREAD_ID` (with `--name`) and reports a resume.
 CODEX_RESUME = True
@@ -1151,6 +1158,24 @@ class IdentityState:
     registered: bool = False
 
 
+@dataclass(frozen=True)
+class ChatLink:
+    """Whether the connector can reach one identity's chat now.
+
+    `held` says the connector, rather than another adapter, holds the identity.
+    `recorded` says its address is on record. `wake` is the address's wake state.
+    `linked` is true only when ringing is on, the connector holds the identity, an
+    address is recorded and that wake state can reach the chat. The result contains no
+    session id.
+    """
+
+    identity: str | None
+    held: bool
+    recorded: bool
+    wake: str
+    linked: bool
+
+
 def identity_state(name: str, scope: str | None = None, *,
                    timeout_s: float = READ_DEADLINE) -> IdentityState:
     """Whether `name` (in `scope`, else the global identity) is free for a launch to
@@ -1186,6 +1211,35 @@ def identity_state(name: str, scope: str | None = None, *,
     if answer.get("standing_row"):
         return IdentityState(qualified, "standing")
     return IdentityState(qualified, "free")
+
+
+def chat_link(identity: str | None = None, *,
+              timeout_s: float = READ_DEADLINE) -> ChatLink:
+    """Whether the connector can reach `identity`'s chat now, without ringing or
+    writing anything. By default `identity` is `[connector] identity`.
+
+    A daemon that cannot be reached means the identity is not held. A missing or
+    unreadable address means it is not recorded and its wake state is `missing`.
+    """
+    try:
+        connector = _config.load().connector
+    except _config.ConfigError:
+        return ChatLink(identity, held=False, recorded=False, wake=_chat_address.MISSING,
+                        linked=False)
+    identity = connector.identity if identity is None else identity
+    try:
+        state = identity_state(identity, timeout_s=timeout_s)
+    except DaemonError:
+        held = False
+    else:
+        held = (state.state == "held" and state.holder is not None
+                and state.holder.adapter == _kinds.CONNECTOR_KIND)
+    doc = _chat_address.read()
+    recorded = bool(doc and doc.get("identity") == identity and doc.get("session"))
+    wake = _chat_address.wake_state(doc, identity)
+    linked = bool(connector.ring_chat and held and recorded
+                  and wake not in _chat_address.CANT_WAKE)
+    return ChatLink(identity, held, recorded, wake, linked)
 
 
 def _launch_name(name, scope) -> tuple[str, str]:
@@ -1238,7 +1292,12 @@ __all__ = [
     "SCOPED_REASONS", "grant_sender", "claim", "deliver", "revoke_grant", "Claim", "Delivery",
     "GrantError", "GrantConflict",
     "GrantRefused", "GRANT_CONFLICT", "GRANT_REFUSED",
-    "delivered_messages", "DeliveredMessage", "ring_chat", "Ringing",
+    "ChatLink",
+    "DeliveredMessage",
+    "Ringing",
+    "chat_link",
+    "delivered_messages",
+    "ring_chat",
     "RINGING_STATES",
     "Recipient", "Refusal", "CODEX_RESUME", "WRAPPERS", "ENDS_ON_BIND_TIMEOUT", "BIND_WAIT",
     "HEADLESS", "parse_exit", "OUTCOMES", "DELIVERIES", "EXIT_CODES", "POSTURES", "ClaimServer", "attributed",
