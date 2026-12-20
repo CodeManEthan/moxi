@@ -322,7 +322,7 @@ def test_the_notes_read_passes_clouds_choices_on_in_order(cloud_at_2):
                          "reason": "never exported"}]}
 
 
-def test_the_notes_read_of_a_folder_asks_by_its_expanded_root(cloud_at_2):
+def test_the_notes_read_of_a_cwd_asks_by_its_expanded_root(cloud_at_2):
     notes_read("cwd=~/work/shop")
     assert cloud_at_2.asked == [{"root": os.path.join(os.path.expanduser("~"), "work", "shop")}]
 
