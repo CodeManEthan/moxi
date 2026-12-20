@@ -1497,6 +1497,7 @@ class InLine:
             [PY, "-c", IN_LINE, str(lock()), json.dumps(named), json.dumps(figures),
              str(available)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         self.said: list[str] = []
+        self.let_go_already = False
         self.reader = threading.Thread(target=self._read, daemon=True)
         self.reader.start()
 
@@ -1519,6 +1520,7 @@ class InLine:
 
     def let_go(self) -> None:
         self.run.stdin.close()
+        self.let_go_already = True
         self.run.wait(timeout=PROC_WAIT_S)
 
     def end(self) -> None:
@@ -1526,7 +1528,7 @@ class InLine:
             self.run.kill()
         self.run.wait(timeout=PROC_WAIT_S)
         self.reader.join(PROC_WAIT_S)
-        if not self.run.stdin.closed:
+        if not self.let_go_already:
             self.run.stdin.close()
         self.run.stdout.close()
 
@@ -1661,7 +1663,7 @@ def test_a_raised_whole_check_starts_in_the_window_and_ends_it(fenced, in_line):
     assert set(kept) == {"at_s", "ended_at_s"} and kept["ended_at_s"] >= kept["at_s"]
     whole()
     check_line.take(lock(), part("proj-a/urgent", priority=9))
-    assert check_line.remove_dead(lock())[0].fields["round"] == "proj-a/urgent"
+    assert check_line.remove_dead(lock())[0].fields[write.ROUND] == "proj-a/urgent"
 
 
 @pytest.mark.parametrize("theirs", ["a ticket", "a part's place", "a hold's place"])
