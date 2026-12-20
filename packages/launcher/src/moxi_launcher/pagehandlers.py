@@ -164,6 +164,14 @@ when it started, or cloud's refusal as `cloud-refused`. `Started` and its lines 
 attribute, each missing one as empty, so a field cloud adds later changes nothing here. A
 cloud start is no launch: nothing goes in the launch log.
 
+Where cloud loads at interface 2, `/api/targets` says `cloud_notes_offered`, and
+`/api/cloud-notes` passes on what cloud's `notes_choices` answers for the line's place (read
+by `cloud_place`, refused as the start refuses it), in cloud's order, each field read by
+attribute. It is not the gateway's, since it names other projects. A start's `notes` and
+`own_notes` go to cloud's `start` only where cloud loads at interface 2, and are refused as
+`no-cloud-notes` before `start` is called where it doesn't; a body with neither is the
+interface 1 start. cloud checks each name and refuses one it can't give.
+
 A handler cuts each answer to its route's declared keys, and turns any failure it did not
 expect into `state` `error` with a fixed `detail` naming only the exception's class, so no
 message text, which may hold a path, reaches the browser. The class and its traceback are
@@ -1214,9 +1222,10 @@ def _crash_reserved(conn: sqlite3.Connection | None, api: Any, listing: Any) -> 
 
 
 def targets_now() -> dict[str, Any]:
-    """`/api/targets`' answer: where slots puts a launch now (`slot_targets`), and whether
-    a session may be started in the cloud."""
-    return {**slot_targets(), "cloud_offered": cloud_offered()}
+    """`/api/targets`' answer: where slots puts a launch now (`slot_targets`), whether a
+    session may be started in the cloud, and whether its notes may be picked at the start."""
+    return {**slot_targets(), "cloud_offered": cloud_offered(),
+            "cloud_notes_offered": cloud_notes_offered()}
 
 
 def slot_targets() -> dict[str, Any]:
@@ -1259,7 +1268,7 @@ def read_targets(call: Any) -> dict[str, Any]:
         except Exception as exc:
             return _failed(exc, "reading where a launch may run failed", slots=[],
                            new_slot=False, unread=_slots_there(), default=dict(NO_SLOTS),
-                           cloud_offered=False)
+                           cloud_offered=False, cloud_notes_offered=False)
 
 
 # -- /api/name ------------------------------------------------------------------------------
@@ -3057,6 +3066,11 @@ def resume(call: Any) -> Any:
 #: The module that starts a session in the cloud, and the interface the launcher reads.
 CLOUD = "cloud"
 CLOUD_INTERFACE = 1
+#: The interface whose `start` takes `notes` and `own_notes` and which offers `notes_choices`.
+CLOUD_NOTES_INTERFACE = 2
+#: The refusal of a notes pick where cloud does not load at `CLOUD_NOTES_INTERFACE`.
+NO_CLOUD_NOTES = ("no-cloud-notes", "this cloud can't take a notes pick",
+                  "update cloud to pick notes at launch")
 #: The refusal where cloud is not installed.
 NO_CLOUD = ("no-cloud", "cloud is not installed", "moxi install cloud")
 #: The refusal where cloud is installed and does not load: the load's own reason follows.
@@ -3088,6 +3102,25 @@ _cloud_api = _load_cloud
 def cloud_offered() -> bool:
     """Whether a session may be started in the cloud: cloud is installed and loads."""
     return _cloud_api()[0] is not None
+
+
+def _load_cloud_notes() -> Any | None:
+    """cloud's API where cloud is installed and loads at `CLOUD_NOTES_INTERFACE`, else None."""
+    if not _available()(CLOUD):
+        return None
+    found = modules.load(CLOUD, interface=CLOUD_NOTES_INTERFACE)
+    return found.api if found.ok else None
+
+
+# The call cloud's API for a notes pick is read through, named here so a test can stand in
+# for it.
+_cloud_notes_api = _load_cloud_notes
+
+
+def cloud_notes_offered() -> bool:
+    """Whether a cloud start may pick its notes: cloud is installed and loads at
+    `CLOUD_NOTES_INTERFACE`."""
+    return _cloud_notes_api() is not None
 
 
 def _cloud_no(code: str, problem: str, hint: str = "", row: str | None = None,
@@ -3139,23 +3172,98 @@ def cloud_answer(started: object) -> dict[str, Any]:
     return _cloud_no("cloud-refused", problem, lines=lines, project=project)
 
 
+def cloud_notes_asked(body: Mapping[str, Any]) -> dict[str, Any]:
+    """The notes keywords a start's `body` asks `start` for: `notes`, its names in order
+    and each once, when it names any, and `own_notes=False` only when the body says
+    false; empty for a start at cloud's default."""
+    names = list(dict.fromkeys(name for name in body.get("notes") or ()
+                               if isinstance(name, str) and name != ""))
+    asked: dict[str, Any] = {"notes": names} if names else {}
+    if body.get("own_notes") is False:
+        asked["own_notes"] = False
+    return asked
+
+
 def cloud_started(body: Mapping[str, Any]) -> dict[str, Any]:
     """What `/api/cloud-start` answers for the page's `body`: the launcher's refusal where
-    cloud is absent or does not load, or the body names no single place it can take;
-    else cloud's answer to `start(key=... or root=..., task=..., how="link")`."""
+    cloud is absent or does not load, where the body picks notes and cloud does not load at
+    `CLOUD_NOTES_INTERFACE`, or where the body names no single place it can take; else
+    cloud's answer to `start(key=... or root=..., task=..., how="link")`, with the notes
+    picked."""
     cloud, reason = _cloud_api()
     if cloud is None:
         if reason is None:
             return _cloud_no(*NO_CLOUD)
         code, problem, hint = CLOUD_UNLOADED
         return _cloud_no(code, problem.format(reason), hint)
+    asked = cloud_notes_asked(body)
+    if asked:
+        cloud = _cloud_notes_api()
+        if cloud is None:
+            return _cloud_no(*NO_CLOUD_NOTES)
     try:
         place = cloud_place(body)
     except catalog.Refused as exc:
         found = _refusal(exc)
         return _cloud_no(found["code"], found["problem"], found["hint"], row=found["row"])
     task = _text_of(body.get("task"))
-    return cloud_answer(cloud.start(**place, task=task, how="link"))
+    return cloud_answer(cloud.start(**place, task=task, how="link", **asked))
+
+
+# -- /api/cloud-notes -----------------------------------------------------------------------
+
+def _flag(value: object) -> bool:
+    return value if isinstance(value, bool) else False
+
+
+def _notes_choice(choice: object) -> dict[str, Any]:
+    """One of `NotesChoices.choices`, read by attribute: a missing text is empty and a
+    missing flag false."""
+    return {"name": _text_of(getattr(choice, "name", None)) or "",
+            "label": _text_of(getattr(choice, "label", None)) or "",
+            "own": _flag(getattr(choice, "own", False)),
+            "pickable": _flag(getattr(choice, "pickable", False)),
+            "reason": _text_of(getattr(choice, "reason", None)) or ""}
+
+
+def _notes_answer(*, offered: bool, available: bool = False, reason: str = "",
+                  place_refused: str | None = None, choices: list[dict[str, Any]] | None = None,
+                  refused: dict[str, Any] | None = None, state: str = "up",
+                  detail: str | None = None) -> dict[str, Any]:
+    return {"state": state, "detail": detail, "offered": offered, "available": available,
+            "reason": reason, "place_refused": place_refused, "choices": choices or [],
+            "refused": refused}
+
+
+def cloud_notes(query: Mapping[str, Any]) -> dict[str, Any]:
+    """What `/api/cloud-notes` answers for the line's place in `query`: not offered where
+    cloud does not load at `CLOUD_NOTES_INTERFACE`, the place's refusal where `cloud_place`
+    refuses it, else what cloud's `notes_choices` answers for it, in cloud's order."""
+    cloud = _cloud_notes_api()
+    if cloud is None:
+        return _notes_answer(offered=False)
+    try:
+        place = cloud_place(query)
+    except catalog.Refused as exc:
+        return _notes_answer(offered=True, refused=_refusal(exc))
+    said = cloud.notes_choices(**place)
+    return _notes_answer(
+        offered=True, available=_flag(getattr(said, "available", False)),
+        reason=_text_of(getattr(said, "reason", None)) or "",
+        place_refused=_text_of(getattr(said, "place_refused", None)),
+        choices=[_notes_choice(choice) for choice in (getattr(said, "choices", None) or ())])
+
+
+def read_cloud_notes(call: Any) -> dict[str, Any]:
+    """`GET /api/cloud-notes`: the notes a cloud start at the line's place may pick. Not
+    the gateway's."""
+    with call.busy("read"):
+        try:
+            return cloud_notes(call.query)
+        except Exception as exc:
+            refused = _unexpected(exc, "reading a cloud start's notes choices failed")
+            return _notes_answer(offered=True, refused=refused, state="failed",
+                                 detail=refused["problem"])
 
 
 def cloud_start(call: Any) -> dict[str, Any]:
@@ -3172,6 +3280,7 @@ __all__ = [
     # keep-sorted start
     "CLOUD",
     "CLOUD_INTERFACE",
+    "CLOUD_NOTES_INTERFACE",
     "CLOUD_NO_LINE",
     "CLOUD_UNLOADED",
     "EVENT_CUT",
@@ -3182,6 +3291,7 @@ __all__ = [
     "KEY_FILE",
     "NOT_ON_PATH",
     "NO_CLOUD",
+    "NO_CLOUD_NOTES",
     "NO_RECENT",
     "NO_RECENT_HINT",
     "NO_SCRATCH",
@@ -3207,6 +3317,9 @@ __all__ = [
     "canonical",
     "cloud_answer",
     "cloud_line",
+    "cloud_notes",
+    "cloud_notes_asked",
+    "cloud_notes_offered",
     "cloud_offered",
     "cloud_place",
     "cloud_start",
@@ -3244,6 +3357,7 @@ __all__ = [
     "previewed",
     "queue_job_detail",
     "read_catalog",
+    "read_cloud_notes",
     "read_form",
     "read_last",
     "read_launches",

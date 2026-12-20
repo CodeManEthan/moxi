@@ -46,6 +46,7 @@ ROUTES = [
     "/api/child-attachment",
     "/api/child-preset",
     "/api/child-preset-remove",
+    "/api/cloud-notes",
     "/api/cloud-start",
     "/api/events",
     "/api/form",
@@ -1198,7 +1199,8 @@ def test_notes_that_does_not_load_lists_no_inbox_and_says_why(modules_there):
 # --- /api/targets -------------------------------------------------------------------------
 
 TERMINAL = {"state": "up", "detail": None, "slots": [], "new_slot": False, "unread": False,
-            "default": {"target": "terminal", "slot": None}, "cloud_offered": False}
+            "default": {"target": "terminal", "slot": None}, "cloud_offered": False,
+            "cloud_notes_offered": False}
 
 
 @pytest.fixture
@@ -1263,7 +1265,8 @@ def test_the_default_is_a_new_slot_when_none_is_launchable_or_there_is_none(fake
     assert targets_answer() == {"state": "up", "detail": None, "slots": [], "new_slot": True,
                                 "unread": False,
                                 "default": {"target": "slot", "slot": None},
-                                "cloud_offered": False}
+                                "cloud_offered": False,
+                                "cloud_notes_offered": False}
 
 
 def test_a_session_with_no_registry_row_is_not_listed(fake_slots):
