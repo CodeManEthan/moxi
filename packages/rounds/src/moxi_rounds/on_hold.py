@@ -9,7 +9,8 @@ opened or added later included. Either is taken off by the same mark the other w
 project's, whichever came first. So a stage released by name stays off hold when its
 project is held again. A commission of a stage on hold is its release by name.
 
-**What it does.** It is shown, and nothing refuses for it. It is neither the launcher's
+**What it does.** It is shown, and refuses no command of a person's or a lead's. The
+self-start (`starting`) starts no stage on hold. It is neither the launcher's
 held job nor a held member of a merge queue, and each keeps its own words.
 
 `of(state, register, stage_id)` is the read: whether a stage is on hold, by whose mark

@@ -4,6 +4,7 @@ once; and a stage's `needs`, the builds of other rounds it waits for."""
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -58,10 +59,12 @@ def round_dir(tmp_path, name=ROUND) -> Path:
     return tmp_path / "notes" / "rounds" / name.split("/")[1]
 
 
-def stage_rows(*, b2_after=("B1",), b2_needs=(), question=False) -> str:
-    rows = ['[[stage]]', 'id = "B1"', 'repo = "proj-a"', 'branch = "work"', "after = []",
+def stage_rows(*, b2_after=("B1",), b2_needs=(), question=False, repo="proj-a",
+               b1_branch="work", b2_branch="other") -> str:
+    rows = ['[[stage]]', 'id = "B1"', f'repo = "{repo}"',
+            f'branch = "{b1_branch}"', "after = []",
             "",
-            '[[stage]]', 'id = "B2"', 'repo = "proj-a"', 'branch = "other"',
+            '[[stage]]', 'id = "B2"', f'repo = "{repo}"', f'branch = "{b2_branch}"',
             "after = [" + ", ".join(f'"{one}"' for one in b2_after) + "]",
             'why = "it lands on its own"']
     if b2_needs:
@@ -307,6 +310,62 @@ def test_a_stage_under_its_projects_hold_is_not_started(planned, comms):
     assert comms.told == {}
 
 
+def test_a_hold_marked_after_the_pass_read_is_refused_by_commission(
+        planned, comms, monkeypatch):
+    own_dir = planned()
+    finished(own_dir)
+    real = commissioning.commission
+
+    def raced(name, stage, **kwargs):
+        marking.set_hold(ROUND, "B2", held=True, record=PTR, by=LEAD)
+        return real(name, stage, **kwargs)
+
+    monkeypatch.setattr(commissioning, "commission", raced)
+
+    [done] = starting.start_ready(by="timer", comms=comms)
+
+    assert done.outcome == on_hold.WORDS
+    assert done.line == f"{ROUND} B2 is on hold: stage's mark, record {PTR}"
+    assert not events(own_dir, "build.commissioned")
+    assert comms.told == {}
+
+
+def test_an_unreadable_project_log_stops_only_that_projects_starts(
+        planned, comms, repo, tmp_path, capsys):
+    own_dir = planned()
+    finished(own_dir)
+    from moxi import cli
+
+    other_root = tmp_path / "repo-b"
+    shutil.copytree(repo.root, other_root, symlinks=True)
+    assert cli.main(["projects", "add", "proj-b", "--root", str(other_root)]) == 0
+    assert cli.main(["projects", "set", "proj-b", "--notes-root",
+                     str(tmp_path / "notes-b")]) == 0
+    other = "proj-b/b-round"
+    opening.open_round(other, description="another placeholder round", by="planner",
+                       flow="full", lead=LEAD)
+    other_dir = tmp_path / "notes-b" / "rounds" / "b-round"
+    (other_dir / "design.md").write_text(
+        "# A design\n\n```toml rounds\n"
+        + stage_rows(repo="proj-b", b1_branch="work-b", b2_branch="other-b")
+        + "\n```\n", encoding="utf-8")
+    freezing.freeze(other, by="scout")
+    ruling.rule(other, item="skip:verify-design", record=PTR, by="planner")
+    finished(other_dir)
+    capsys.readouterr()
+    project_log = log.project_log(tmp_path / "notes" / "rounds")
+    project_log.write_text("not an event\n", encoding="utf-8")
+
+    done = starting.start_ready(by="timer", comms=comms)
+
+    [unread] = [one for one in done if one.name == ROUND]
+    assert unread.stage == "B2" and "the project's log could not be read" in unread.line
+    assert not events(own_dir, "build.commissioned")
+    [made] = events(other_dir, "build.commissioned")
+    assert made["stage"] == "B2" and made["repo"] == "proj-b"
+    assert not [key for key in comms.told if key[1] == ROUND]
+
+
 def test_a_stage_released_by_name_under_its_projects_hold_is_started(planned, comms):
     own_dir = planned()
     starting.set_start(ROUND, "B2", builder="coder-9", by=LEAD)
@@ -420,6 +479,77 @@ def test_a_start_cut_off_before_its_brief_stays_cut_off_while_on_hold(
     assert held.outcome == on_hold.WORDS
     assert log.round_log(own_dir).read_bytes() == before
     assert not (Path(places_expand(made["scratch"])) / starting.BLOCK_FILE).exists()
+    assert comms.told == {}
+
+
+def cut_off(planned, comms, monkeypatch) -> tuple[Path, Path]:
+    """B2 commissioned by a self-start that ended there: the round's folder and the
+    build's scratch folder."""
+    own_dir = planned()
+    finished(own_dir)
+    kill_once(monkeypatch, starting, "_write")
+    with pytest.raises(Killed):
+        start(comms)
+    [made] = events(own_dir, "build.commissioned")
+    return own_dir, Path(places_expand(made["scratch"]))
+
+
+@pytest.mark.parametrize("target, stage", [(ROUND, "B2"), ("proj-a", None)])
+def test_a_hold_marked_after_the_pass_read_stops_a_start_taken_up_again(
+        planned, comms, monkeypatch, target, stage):
+    own_dir, scratch = cut_off(planned, comms, monkeypatch)
+    real = starting._cut_off
+
+    def raced(state, stage_id):
+        found = real(state, stage_id)
+        marking.set_hold(target, stage, held=True, record=PTR, by=LEAD)
+        return found
+
+    monkeypatch.setattr(starting, "_cut_off", raced)
+
+    [held] = starting.start_ready(by="timer", comms=comms)
+
+    assert held.outcome == on_hold.WORDS
+    assert not (scratch / starting.BLOCK_FILE).exists()
+    assert not (scratch / starting.DONE_FILE).exists()
+    assert not events(own_dir, step_workers.EVENT)
+    assert comms.told == {}
+
+
+def test_a_start_cut_off_waits_while_its_projects_log_cannot_be_read(
+        planned, comms, monkeypatch, tmp_path):
+    _own_dir, scratch = cut_off(planned, comms, monkeypatch)
+    project_log = log.project_log(tmp_path / "notes" / "rounds")
+    project_log.write_text("not an event\n", encoding="utf-8")
+
+    [waits] = starting.start_ready(by="timer", comms=comms)
+
+    assert "the project's log could not be read" in waits.line
+    assert not (scratch / starting.DONE_FILE).exists() and comms.told == {}
+
+    project_log.unlink()
+    [done] = starting.start_ready(by="timer", comms=comms)
+
+    assert done.outcome == starting.READY
+
+
+def test_a_project_log_damaged_after_the_pass_read_is_refused_by_commission(
+        planned, comms, monkeypatch, tmp_path):
+    own_dir = planned()
+    finished(own_dir)
+    real = commissioning.commission
+
+    def raced(name, stage, **kwargs):
+        log.project_log(tmp_path / "notes" / "rounds").write_text(
+            "not an event\n", encoding="utf-8")
+        return real(name, stage, **kwargs)
+
+    monkeypatch.setattr(commissioning, "commission", raced)
+
+    [done] = starting.start_ready(by="timer", comms=comms)
+
+    assert "the project's log could not be read" in done.line
+    assert not events(own_dir, "build.commissioned")
     assert comms.told == {}
 
 

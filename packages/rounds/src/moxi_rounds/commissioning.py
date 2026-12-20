@@ -71,7 +71,10 @@ command declares the same id and adopts its own stopped run's worktree.
 
 **A stage on hold** (`on_hold`) is commissioned like any other, and the commission
 releases it: a hold of its own by the log's order, and its project's by `project_hold`,
-the pointer of that hold, which the event then carries.
+the pointer of that hold, which the event then carries. A commission the self-start asks
+for (`self_start`) releases nothing: it is refused for a stage on hold
+(`SelfStartHeld`), read under the round's and the project's locks, and where the
+project's log can't be read (`SelfStartProjectUnreadable`).
 
 **Again after a drop.** A dropped build counts for nothing: its stage is commissioned
 again under the same id, with `existing` on the branch the drop kept or on a fresh
@@ -83,8 +86,7 @@ from __future__ import annotations
 import os
 import shlex
 import subprocess
-from collections.abc import Sequence
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -96,7 +98,7 @@ from . import (acts, builds, by_branch, claiming, commission_block, design_block
                write)
 from . import settings as own
 from . import state as states
-from .errors import BadArgument, RoundsError, Unmet
+from .errors import BadArgument, Refused, RoundsError, Unmet, Unreadable
 from .gitreads import Git, GitError
 
 #: The step a flow has when it builds anything.
@@ -154,6 +156,24 @@ class Commissioned:
         if self.act is None:
             return None
         return acts.act_line(f"commissioned {self.stage} of {self.name}", self.act)
+
+
+class SelfStartHeld(Refused):
+    """A self-start commission refused by the stage's standing hold."""
+
+    def __init__(self, unmet: Iterable[Unmet], *, hold: on_hold.Hold):
+        self.hold = hold
+        super().__init__(unmet)
+
+
+class SelfStartProjectUnreadable(Refused):
+    """A self-start commission refused because its project's log could not be read."""
+
+    def __init__(self, unreadable: Unreadable):
+        self.unreadable = unreadable
+        super().__init__([Unmet(
+            f"the project's log could not be read: {unreadable.reason}",
+            unreadable.fix or "repair the project's log, then run the self-start again")])
 
 
 @dataclass
@@ -216,7 +236,8 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
       (`acts.caller`). Where it finds one, the event records it as `started_in`, with a
       new act id.
     - `self_start`: the self-start commissions it, which the event records, so that a
-      later pass can finish a start that was cut off.
+      later pass can finish a start that was cut off. A stage on hold then refuses the
+      commission, which otherwise releases it.
 
     Raises `BadArgument` for a builder with no name, for a stage given with a repo,
     branch, slices, render pages or systems, for no stage without both a repo and a
@@ -224,8 +245,10 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
     `<module>[:<route>]` or is given twice, and for a system that is none of
     `settings.SYSTEMS` or is given twice, `BadName`, `UnknownProject`,
     `NoFolder` or `NoRound` for a round that can't be found, `Refused` with every
-    condition that does not hold, and `RoundsError` when git or the file system fails
-    to make a folder. A refusal makes nothing and writes nothing. A slice declared
+    condition that does not hold (with `self_start`, `SelfStartHeld` for a stage on hold
+    and `SelfStartProjectUnreadable` for a project's log that can't be read), and
+    `RoundsError` when git or the file system fails to make a folder. A refusal makes
+    nothing and writes nothing. A slice declared
     here over the project's `slice_minutes` is recorded as given, and named in
     `Commissioned.oversized`, as a freezing names one. A stage the design declared over
     the project's stage caps is commissioned all the same, and named in
@@ -256,6 +279,7 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
     caller_ = acts.caller() if caller_ is None else caller_
     act = acts.new_act() if caller_.has_session else None
     looked: dict[int, _Look] = {}
+    blocked: on_hold.Hold | None = None
 
     def look(view) -> _Look:
         # One look for one reading of the log: each gate and the act speak of it.
@@ -268,6 +292,21 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
 
     def ready(view):
         return look(view).unmet
+
+    def self_start_clear(view):
+        # Read here, under the locks the write holds, so no hold is marked in between.
+        nonlocal blocked
+        if not self_start:
+            return None
+        found = look(view)
+        if found.stage is None:
+            return None
+        blocked = on_hold.of(view.state, view.project_state, found.stage)
+        if blocked is None:
+            return None
+        return Unmet(
+            f"{found.stage} is {on_hold.WORDS}: {on_hold.said(blocked.data())}",
+            f"moxi rounds mark {name} {found.stage} --release --record PTR")
 
     def has_a_pointer(view):
         if record is None:
@@ -330,10 +369,21 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
             fields["project_hold"] = hold.record
         return [*entries, write.Entry("build.commissioned", fields)]
 
-    written = write.record(
-        write.Where(home.project, home.rounds_dir, slug), by=by,
-        gates=[ending.takes_new_work(name, "a new build"), ready, has_a_pointer],
-        act=make, event=event, wait_s=wait_s, at=at)
+    where = write.Where(home.project, home.rounds_dir, slug)
+    try:
+        written = write.record(
+            where, by=by,
+            gates=[ending.takes_new_work(name, "a new build"), ready, has_a_pointer,
+                   self_start_clear],
+            act=make, event=event, with_project=self_start, wait_s=wait_s, at=at)
+    except Refused as exc:
+        if blocked is not None:
+            raise SelfStartHeld(exc.unmet, hold=blocked) from None
+        raise
+    except Unreadable as exc:
+        if self_start and exc.file == where.project_log:
+            raise SelfStartProjectUnreadable(exc) from None
+        raise
     one = written.events[-1]
     if act is not None:
         acts.start_settler(name=name, stage=one["stage"], build=one["build"], act=act,
@@ -823,4 +873,5 @@ def _is_own_scratch(place: Path, build_id: str, names: dict) -> bool:
             and marker.build == build_id and marker.names(**names))
 
 
-__all__ = ["BUILD", "Commissioned", "RECORDED_RENDER", "commission"]
+__all__ = ["BUILD", "Commissioned", "RECORDED_RENDER", "SelfStartHeld",
+           "SelfStartProjectUnreadable", "commission"]

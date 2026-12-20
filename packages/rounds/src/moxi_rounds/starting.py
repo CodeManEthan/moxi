@@ -16,6 +16,13 @@ build in its `needs` finished, no question holding it, the design verified. A st
 that waits is not touched and nothing is told; the one wait told is a need that can
 never be met (`needs-gone`), once per need.
 
+**On hold.** A stage on hold (`on_hold`) is passed over: the pass says so and tells
+nobody, and a later pass starts it once the hold is off. The pass reads the hold first,
+and `commission` reads it again under the locks its write holds, so a hold marked
+between the two stands. A start that was cut off is read again just before it is taken
+up. Where the project's log can't be read a hold may be there unseen, so nothing of that
+project is started or taken up. A project with no log yet has no hold.
+
 **How**, in order, each step through the verb that owns it:
 
 1. `commission` with the builder the lead gave ahead (`--start-builder`), else the
@@ -67,7 +74,7 @@ from . import (acts, briefing, commissioning, ending, flows, folders, leads, nee
 from . import settings as own
 from . import state as states
 from .errors import (BadArgument, BadBlock, NoLog, NoRound, Refused, RoundsError,
-                     UnfencedTest, Unmet)
+                     UnfencedTest, Unmet, Unreadable)
 
 #: The event that records what the lead gave ahead for a stage's self-start.
 EVENT = "stage.start_set"
@@ -89,6 +96,10 @@ BLOCK_FILE = "commission.txt"
 BRIEF_FILE = "brief-build.md"
 #: The file left in the build's scratch folder once the steps after the commission end.
 DONE_FILE = "self-start.done"
+
+#: How a line names a log that could not be read.
+PROJECT_LOG = "the project's log"
+ROUND_LOG = "the round's log"
 
 #: What a start came to, in `Start.outcome`.
 QUEUED = "queued"
@@ -332,9 +343,7 @@ def _run(rounds: Iterable[tuple[str, showing.Shown]], *, by: str, settings, comm
             if built is not None:
                 cut_off = _cut_off(state, stage.id) if built == stages.BUILDING else None
                 if cut_off is not None:
-                    hold = on_hold.of(state, shown.register, stage.id)
-                    done.append(_held(ctx, hold) if hold is not None
-                                else _resume(ctx, state, cut_off))
+                    done.append(_resume(ctx, cut_off))
                 continue
             hold = on_hold.of(state, shown.register, stage.id)
             if hold is not None:
@@ -345,7 +354,9 @@ def _run(rounds: Iterable[tuple[str, showing.Shown]], *, by: str, settings, comm
             if step is None:
                 continue
             if step.state == steps.READY:
-                done.append(_start(ctx, given(state, stage.id)))
+                done.append(_start(ctx, given(state, stage.id))
+                            if shown.register_unreadable is None
+                            else _unread(ctx, PROJECT_LOG, shown.register_unreadable))
             elif step.state == steps.WAITING:
                 done += _gone(ctx, state, reader=reader)
     return done
@@ -370,6 +381,16 @@ def _held(ctx: _Context, hold: on_hold.Hold) -> Start:
     if ctx.say is not None:
         ctx.say(line)
     return Start(ctx.name, ctx.stage, on_hold.WORDS, line, lead=ctx.lead)
+
+
+def _unread(ctx: _Context, log_name: str, unreadable: Unreadable) -> Start:
+    """Say that the log `log_name` could not be read for a hold, so the stage was not
+    started, without telling anyone."""
+    line = (f"{ctx.name} {ctx.stage} was not started: {log_name} could not be read "
+            f"({unreadable.file} line {unreadable.line} {unreadable.problem})")
+    if ctx.say is not None:
+        ctx.say(line)
+    return Start(ctx.name, ctx.stage, NOT_STARTED, line, lead=ctx.lead)
 
 
 def _gone(ctx: _Context, state: states.State, *, reader) -> list[Start]:
@@ -401,6 +422,10 @@ def _start(ctx: _Context, ahead: Given | None) -> Start:
                                         caller_=acts.NO_SESSION, self_start=True)
     except UnfencedTest:
         raise
+    except commissioning.SelfStartHeld as exc:
+        return _held(ctx, exc.hold)
+    except commissioning.SelfStartProjectUnreadable as exc:
+        return _unread(ctx, PROJECT_LOG, exc.unreadable)
     except Refused as exc:
         if _taken(ctx):
             return Start(ctx.name, ctx.stage, TAKEN,
@@ -430,10 +455,26 @@ def _cut_off(state: states.State, stage_id: str) -> dict | None:
     return found
 
 
-def _resume(ctx: _Context, state: states.State, commissioned: dict) -> Start:
-    """Do again the steps after a self-start's commission that were cut off."""
+def _resume(ctx: _Context, commissioned: dict) -> Start:
+    """Do again the steps after a self-start's commission that were cut off, unless the
+    stage is on hold. The logs are read again here: a pass reads every round before it
+    acts on the first, so a hold may have been marked since."""
     scratch = Path(places.expand_home(commissioned["scratch"]))
     build = commissioned.get("build")
+    try:
+        shown = showing.show(ctx.name, settings=ctx.settings, refresh=False)
+    except UnfencedTest:
+        raise
+    except RoundsError as exc:
+        return _refused(ctx, BRIEF, "round-unread", [exc.reason], build=build)
+    if shown.state is None:
+        return _unread(ctx, ROUND_LOG, shown.unreadable)
+    state = shown.state
+    hold = on_hold.of(state, shown.register, ctx.stage)
+    if hold is not None:
+        return _held(ctx, hold)
+    if shown.register_unreadable is not None:
+        return _unread(ctx, PROJECT_LOG, shown.register_unreadable)
     try:
         lines = briefing.block_lines(ctx.name, ctx.stage, settings=ctx.settings)
     except UnfencedTest:

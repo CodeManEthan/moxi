@@ -608,7 +608,8 @@ waits on purpose under a ruling. `--release --record PTR` takes it off hold. The
 form, `mark PROJECT --hold --record PTR`, covers every stage in the project, including
 rounds and stages added later, until the project is released. A stage's own hold or
 release wins over the project's mark, regardless of which came first. Commissioning a
-held stage also releases that stage. A hold refuses no command.
+held stage also releases that stage. A hold refuses no command; only the self-start
+stops at it.
 
 `next` says `on hold: stage's mark, record PTR` or `project's mark`. The list groups
 held stages on the round's line. Its JSON row has `on_hold`, a list of `stage`, `whose`,
@@ -723,11 +724,14 @@ lead once, by comms. Where the lead gave a body with `mark --start-queued --brie
 it also writes the builder's brief, `brief-build.md` beside the block (the block, then
 the body), and marks the build step `--queued` with it, so the queue starts the build. A
 stage `on hold` is passed over before any of this, including the rest of a self-start
-cut off after its commission; a named release lets the next pass continue it, while a
-commission by hand still releases it. A refusal at any step is told to the lead once per
-step and code, and leaves what was done standing: a stage commissioned stays
-commissioned. A stage that waits is left alone and nothing is told, except a need that
-can never be met, told once. A self-start cut off
+cut off after its commission. The self-start's own commission reads the hold again under
+the round's and the project's locks, so a hold marked during the pass still stands. If
+the project's log can't be read, the pass starts nothing in that project and goes on
+with the others. Once the hold is released, the next pass starts the stage; a commission
+by hand still releases it. A refusal at any step is told to the lead once per step and
+code, and leaves what was done standing: a stage commissioned stays commissioned. A
+stage that waits is left alone and nothing is told, except a need that can never be met,
+told once. A self-start cut off
 after its commission is taken up by a later pass on the machine that made the build: it
 writes the block and brief again, queues the build unless it is marked for the queue
 already, and tells the lead, who hears it once. A build given its worker by hand
