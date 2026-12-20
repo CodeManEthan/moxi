@@ -3484,11 +3484,7 @@ class _Pass:
             self.end_carry(held, "its batch ended")
             return
         if not land and held.handle.ended():
-            commit = self.read_ended(held, batch)
-            if commit is not None:
-                self.say(f"lander of {self.repo}: batch {batch.id}: the check at "
-                         f"{commit[:12]} passed while an install update waits; the next "
-                         "lander lands it")
+            self.read_for_next_lander(held, batch)
             return
         try:
             target = self.batch_target(batch)
@@ -3496,6 +3492,9 @@ class _Pass:
             return
         head = None if target is None else QueueGit(self.root).branch(target)
         if held.handle.ended():
+            if not land:  # it ended since the look above
+                self.read_for_next_lander(held, batch)
+                return
             commit = self.read_ended(held, batch)
             if commit is not None and target is not None:
                 self.land(batch, target=target, onto=held.onto, commit=commit)
@@ -3511,6 +3510,15 @@ class _Pass:
             self.end_carry(held, "a member left", then=lambda: self.departed(batch))
             return
         self.short = True
+
+    def read_for_next_lander(self, held: _Carrying, batch: queue_file.Batch) -> None:
+        """Read and settle the ended check `held` of `batch`, and land nothing: an install
+        update waits, and the next lander lands a carried merge from its record."""
+        commit = self.read_ended(held, batch)
+        if commit is not None:
+            self.say(f"lander of {self.repo}: batch {batch.id}: the check at "
+                     f"{commit[:12]} passed while an install update waits; the next "
+                     "lander lands it")
 
     def read_ended(self, held: _Carrying, batch: queue_file.Batch) -> str | None:
         """Read and settle the ended check `held` of `batch` (`settle_carry`), then let

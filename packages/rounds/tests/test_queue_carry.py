@@ -1110,7 +1110,8 @@ def forget_carries() -> None:
     batching._KNOWN_TAGS.clear()
 
 
-@pytest.mark.parametrize("ends", ["before the next pass", "while the lander waits"])
+@pytest.mark.parametrize("ends", ["before the next pass", "while the lander waits",
+                                  "while the lander reads the target"])
 def test_a_check_that_ends_while_an_update_waits_keeps_its_result(
         repo, ready, fake, lander_pass, monkeypatch, ends):
     gate = gated(fake)
@@ -1120,6 +1121,16 @@ def test_a_check_that_ends_while_an_update_waits_keeps_its_result(
         if ends == "before the next pass":
             gate.set()
             assert fake.started[0].wait(fake.GATE_S)
+            return
+        if ends == "while the lander reads the target":
+            read_target = batching._Pass.batch_target
+
+            def batch_target(*args, **kwargs):
+                gate.set()
+                assert fake.started[0].wait(fake.GATE_S)
+                return read_target(*args, **kwargs)
+
+            monkeypatch.setattr(batching._Pass, "batch_target", batch_target)
             return
         real = batching.read_carry
 
