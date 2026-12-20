@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Urgency levels and kinds of build are configuration: `[levels]` (shipped: critical,
+  priority, normal, low, parked) and `[kinds]` (seven kinds, each giving a level and a
+  starting rank), each replaced whole by a table of your own. `moxi config rounds check`
+  refuses a table that breaks a rule, naming the rule, and notes each open build whose
+  recorded level the config has since changed. The read API's interface 11 adds
+  `levels()` and `build_levels(stages)`. No command sets a level yet, so no build moves.
 - One unreadable queue file no longer ends the notice timer's pass. The timer skips that
   repo until the next pass, then continues retries for other repos, Landed lines and the
   self-start.
