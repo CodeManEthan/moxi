@@ -7,8 +7,9 @@
   leads with its not-installed clause; an installed run sends one `Installed:` summary,
   naming each closed stage with the source commit that carries it, and no redundant
   `On:` line. The stall timer sends one notice for each install that
-  is behind, listing every missing stage, and does not send again for later landings
-  until an installed run brings it current.
+  is behind to each director (or round lead) who owns a step there, listing every
+  missing stage and, across projects, whose each is. It does not send again for an
+  owner's later landings until an installed run brings the install current.
 - One unreadable queue file no longer ends the notice timer's pass. The timer skips that
   repo until the next pass, then continues retries for other repos, Landed lines and the
   self-start.

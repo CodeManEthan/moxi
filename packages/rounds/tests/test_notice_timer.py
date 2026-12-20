@@ -100,14 +100,22 @@ def install_group(switch_id, stage, *, prefix="/opt/app", host="build-host",
 
 
 def install_rounds(monkeypatch, current):
-    home = SimpleNamespace(project="proj-a", rounds_dir=SimpleNamespace())
-    states = {name: SimpleNamespace(history=[]) for name in current}
-    monkeypatch.setattr(notice_timer.folders, "homes", lambda _settings: ([home], []))
-    monkeypatch.setattr(notice_timer.folders, "slugs", lambda _rounds_dir: [
-        name.split("/", 1)[1] for name in current])
+    states = {name: SimpleNamespace(history=[], lead=None) for name in current}
+
+    def homes(_settings):
+        projects = dict.fromkeys(name.split("/", 1)[0] for name in current)
+        return [SimpleNamespace(project=project,
+                                rounds_dir=SimpleNamespace(project=project))
+                for project in projects or ("proj-a",)], []
+
+    monkeypatch.setattr(notice_timer.folders, "homes", homes)
+    monkeypatch.setattr(notice_timer.folders, "slugs", lambda rounds_dir: [
+        name.split("/", 1)[1] for name in current
+        if name.split("/", 1)[0] == rounds_dir.project])
 
     def shown(name, **_kwargs):
-        return SimpleNamespace(state=states.setdefault(name, SimpleNamespace(history=[])),
+        return SimpleNamespace(state=states.setdefault(
+                                   name, SimpleNamespace(history=[], lead=None)),
                                project_lead=f"{name.rsplit('/', 1)[1]}-lead")
 
     monkeypatch.setattr(notice_timer.showing, "show", shown)
@@ -181,6 +189,66 @@ def test_each_behind_install_gets_one_notice_until_it_is_current(monkeypatch):
         settings=configured, comms=comms, clock=lambda: 4000)] == [notices.SEEN]
     notice_timer.scan(settings=configured, comms=comms, clock=lambda: 7600)
     assert len(comms.calls) == 3
+
+
+def test_a_behind_install_tells_each_owner_of_its_steps_once(monkeypatch):
+    first_id, second_id = ("N" + str(one) for one in range(1, 3))
+    current = {
+        "proj-a/one": [install_group(first_id, "B1", recorded_n=1)],
+        "proj-b/two": [install_group(first_id, "B1", recorded_n=2)],
+    }
+    install_rounds(monkeypatch, current)
+    comms = FakeComms()
+    configured = settings()
+    configured["projects"] = {"proj-a": {"director": "director-a"},
+                              "proj-b": {"director": "director-b"},
+                              "proj-c": {"director": "director-c"}}
+
+    seen = notice_timer.scan(settings=configured, comms=comms, clock=lambda: 0)
+    assert [one["event"] for one in seen] == [notices.SEEN, notices.SEEN]
+    notice_timer.scan(settings=configured, comms=comms, clock=lambda: 3600)
+
+    assert sorted(one[3] for one in comms.calls) == [
+        ("director-a", "owner-a"), ("director-b", "owner-a")]
+    assert len({one[2] for one in comms.calls}) == 2
+    (text,) = {one[4] for one in comms.calls}
+    assert all(words in text for words in (
+        f"proj-a/one B1 ({first_id}, owed by director-a)",
+        f"proj-b/two B1 ({first_id}, owed by director-b)",
+        "moxi rounds installed")), text
+
+    current["proj-a/three"] = [install_group(
+        second_id, "B2", recorded_at="2026-12-20T01:00:00Z", recorded_n=3)]
+    assert notice_timer.scan(settings=configured, comms=comms, clock=lambda: 3660) == []
+    notice_timer.scan(settings=configured, comms=comms, clock=lambda: 7300)
+    assert len(comms.calls) == 2
+
+    current["proj-c/four"] = [install_group(
+        first_id, "B1", recorded_at="2026-12-20T02:00:00Z", recorded_n=4)]
+    assert [one["event"] for one in notice_timer.scan(
+        settings=configured, comms=comms, clock=lambda: 7400)] == [notices.SEEN]
+    notice_timer.scan(settings=configured, comms=comms, clock=lambda: 11000)
+    notice_timer.scan(settings=configured, comms=comms, clock=lambda: 14700)
+
+    assert len(comms.calls) == 3
+    told = comms.calls[2]
+    assert told[3] == ("director-c", "owner-a")
+    assert f"proj-c/four B1 ({first_id}, owed by director-c)" in told[4]
+    assert f"proj-a/three B2 ({second_id}, owed by director-a)" in told[4]
+
+
+def test_an_install_step_with_no_director_tells_its_own_round_lead(monkeypatch):
+    switch_id = "N" + "1"
+    current = {"proj-a/one": [install_group(switch_id, "B1", recorded_n=1)],
+               "proj-a/two": [install_group(switch_id, "B2", recorded_n=2)]}
+    install_rounds(monkeypatch, current)
+    comms = FakeComms()
+
+    notice_timer.scan(settings=settings(), comms=comms, clock=lambda: 0)
+    notice_timer.scan(settings=settings(), comms=comms, clock=lambda: 3600)
+
+    assert sorted(one[3] for one in comms.calls) == [
+        ("one-lead", "owner-a"), ("two-lead", "owner-a")]
 
 
 def test_two_stages_keep_independent_revisions(monkeypatch):

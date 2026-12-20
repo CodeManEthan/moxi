@@ -2302,8 +2302,12 @@ and host that is behind, from its oldest open install step. Its one notice names
 round and stage that install does not carry and both the recorded update line and `moxi
 rounds installed`. A later landing adds another step to `next` and `show` but sends no
 second notice. Once an installed run closes all of that install's steps, its next
-landing starts a new clock. The queue owner receives the notice, with the project's
-director as the named copy, or the oldest step's round lead when no director is set.
+landing starts a new clock. Each step is owed by its project's director, or by its
+round's lead when no director is set, and every owner of a step there gets the notice
+once, as its named copy, with the queue owner. When the steps have more than one owner,
+the notice names each step's (`owed by <name>`). An owner whose first step there lands
+while the install is still behind starts its own clock and is told once; a later step
+for an owner already told sends nothing.
 
 `notices.tell_stalls` (true by default) is the switch of the stall part alone. Set it to
 false and the timer still closes install steps, retries lander notices, Landed lines and

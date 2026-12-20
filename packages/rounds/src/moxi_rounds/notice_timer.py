@@ -3,7 +3,10 @@ notices of each repo that has one owed (`_owed`) and the Landed lines, start the
 the self-start finds ready, then, while `notices.tell_stalls` is true, record and tell
 round stalls.
 
-A stall is told to the queue owner with the round's lead as a named copy. Where comms
+A stall is told to the queue owner with the round's lead as a named copy. An install
+that is behind is told once for each owner of its steps (the project's director, or the
+round's lead when none is set), to the queue owner with that owner as the named copy,
+each notice naming every step the install lacks. Where comms
 offers the heads-up (`telling.HEADS_UP_INTERFACE`), the tell passes the stall's subject,
 `<round> <stage> <step> ready, not started` (`subject`), so comms sends one heads-up
 when the lead's copy is held because its session is cold, or no session holds it.
@@ -246,31 +249,71 @@ def _director(name: str, settings) -> str | None:
 
 def _install_current(found: dict[tuple[str, str], list[tuple]], settings,
                      prior: dict) -> dict:
-    """One synthetic stall obligation for each install that is behind."""
+    """One stall obligation for each owner of a step of each install that is behind.
+
+    Every step's owner is its project's director, or its round's lead when no
+    director is set. Each owner's obligation is keyed by the install and that owner,
+    and its clock runs from the owner's oldest open step there. An owner's obligation
+    still open from an earlier pass keeps its key and revision, so a later landing
+    for that owner tells nothing more; an owner who joins tells once. Each carries
+    the install's whole list of steps, each with its owner."""
     current = {}
+    owners_of: dict[str, str | None] = {}
     for (prefix, host), rows in found.items():
         rows.sort(key=lambda row: (str(row[0].get("recorded_at") or ""), row[1],
                                    int(row[0].get("recorded_n") or 0)))
-        first, name, state, seen = rows[0]
-        identity = "\0".join((prefix, host, name, str(first.get("id") or ""),
-                               str(first.get("recorded_at") or ""),
-                               str(first.get("recorded_n") or 0)))
-        revision = hashlib.sha256(identity.encode()).hexdigest()
-        steps = [{**one, "round_name": round_name}
-                 for one, round_name, _state, _seen in rows]
-        group = {"step": "update", "stage": None, "state": "ready",
-                 "by": "director", "questions": [], "waits": [], "causes": [],
-                 "install_steps": steps, "install_prefix": prefix,
-                 "install_host": host}
-        existing = next(((key, row) for key, row in prior.items()
-                         if row.get("cleared") is None
-                         and (row.get("group") or {}).get("install_prefix") == prefix
-                         and (row.get("group") or {}).get("install_host") == host), None)
-        key = (name, f"install at {prefix}", host) if existing is None else existing[0]
-        if existing is not None:
-            revision = str(existing[1].get("revision") or revision)
-        current[key] = (group, state, seen, revision, _director(name, settings))
+        owned: dict[str | None, list[tuple]] = {}
+        steps = []
+        for row in rows:
+            one, round_name = row[0], row[1]
+            if round_name not in owners_of:
+                owners_of[round_name] = _director(round_name, settings)
+            owner = owners_of[round_name]
+            owned.setdefault(owner, []).append(row)
+            steps.append({**one, "round_name": round_name, "owner": owner})
+        for owner, theirs in owned.items():
+            first, name, state, seen = theirs[0]
+            identity = "\0".join((prefix, host, owner or "", name,
+                                   str(first.get("id") or ""),
+                                   str(first.get("recorded_at") or ""),
+                                   str(first.get("recorded_n") or 0)))
+            revision = hashlib.sha256(identity.encode()).hexdigest()
+            group = {"step": "update", "stage": None, "state": "ready",
+                     "by": "director", "questions": [], "waits": [], "causes": [],
+                     "install_steps": steps, "install_prefix": prefix,
+                     "install_host": host, "install_owner": owner}
+            existing = next(((key, row) for key, row in prior.items()
+                             if row.get("cleared") is None
+                             and _same_install(row.get("group") or {}, group)), None)
+            if existing is None:
+                key = (name, f"install at {prefix}",
+                       host if owner is None else f"{host} for {owner}")
+            else:
+                key = existing[0]
+                revision = str(existing[1].get("revision") or revision)
+            current[key] = (group, state, seen, revision, owner)
     return current
+
+
+def _same_install(held: dict, group: dict) -> bool:
+    """Whether the stored obligation `held` is `group`'s install and owner."""
+    return ("install_steps" in held
+            and all(held.get(field) == group[field]
+                    for field in ("install_prefix", "install_host", "install_owner")))
+
+
+def _missing(installs) -> str:
+    """The install's steps as a notice lists them, each with its owner when they are
+    not all one owner's."""
+    owners = {one.get("owner") for one in installs}
+    named = len(owners) > 1
+
+    def owed(one) -> str:
+        whose = f", owed by {one['owner']}" if named and one.get("owner") else ""
+        stage = f" {one['stage']}" if one.get("stage") else ""
+        return f"{one['round_name']}{stage} ({one['id']}{whose})"
+
+    return ", ".join(owed(one) for one in installs)
 
 
 def _start_ready(*, settings, env, comms) -> None:
@@ -379,10 +422,7 @@ def scan(*, settings=None, env=None, comms=telling.LOAD,
         elapsed = max(minutes, int(notices.elapsed(str(row.get("at")), now) // 60))
         installs = group.get("install_steps") or ()
         if installs:
-            missing = ", ".join(
-                f"{one['round_name']}"
-                f"{' ' + str(one.get('stage')) if one.get('stage') else ''} "
-                f"({one['id']})" for one in installs)
+            missing = _missing(installs)
             how = "; ".join(dict.fromkeys(
                 str(one.get("how") or "update the install").rstrip(".")
                 for one in installs))
