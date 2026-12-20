@@ -5,7 +5,63 @@
 - A round whose stage needs another round's stage no longer folds that round's log again
   for every need, step and past event in one call: `moxi rounds next` on such a round at
   its retro took minutes and now takes seconds. A fold no longer copies each frozen
-  version's design block. The read API offers `reading()` (interface 8).
+  version's design block. The read API offers `reading()` (interface 9).
+- One unreadable queue file no longer ends the notice timer's pass. The timer skips that
+  repo until the next pass, then continues retries for other repos, Landed lines and the
+  self-start.
+- `notices.tell_stalls` (true by default) turns off the stall part of the notice timer
+  alone. While it is false the timer closes install steps, retries notices and starts
+  ready stages, but reads no round for stalls, and `next`, the list and the page show
+  none, those found before included.
+- The notice timer retries a repo's lander notices only when one is owed: comms has a
+  send left to try, holds a result the queue file lacks, a row was never submitted, or
+  comms can't say what it keeps. A pass with nothing owed reads each repo's queue file
+  and comms' record of its notices once.
+- The focused retest gives a result: its report goes to a temporary folder a test run may
+  write to, where rounds' state folder refused it, and a lander keeps the `TMPDIR`, `TEMP`
+  and `TMP` of whoever started it. `ci.retest` takes `workers`, the test workers one run
+  uses, which it declares to the check line and which fills `{workers}`; left out, it
+  counts as every CPU. A batch's waits for the line add up to at most ten minutes, and no
+  run starts once the retest has held the pass for twenty. A run that wrote no report is
+  recorded with the name of its log. Each run now starts from its commit with untracked
+  leftovers removed, and a lander whose inherited temporary folder disappears falls
+  back to the system temporary folder.
+- A lander pass reads the queue's record once, however many notices are kept: the lander
+  keeps the events it has parsed and parses only what was appended since, and folding
+  them takes time in step with the file. A notice's result is written only after a second
+  look under the file's lock, and after `--drop-undelivered` only a result that reached
+  someone is, so a dropped notice is not listed as undelivered again. Nothing is appended
+  to a queue file that ends in a line with no line end.
+
+## 0.1.6 (2026-12-18)
+
+- A round's own step gets a scratch folder at `<cache dir>/step-scratch/<project>/<slug>/<step>`,
+  with a `.rounds-step` marker naming the round, step, host and time. The read API gains
+  `make_step_scratch(name, step)` at interface 8, its one writing call, which makes the
+  folder at the first ask; a claim of the step makes it too and prints its line before
+  the act line. The sweep removes an ended round's step folders through the trash, each
+  with a fresh trash entry, and a marked temporary folder beside a step's place that is
+  older than an hour.
+
+- `show` and a round's note read a finished stage with an open install step as
+  `landed, not installed yet: N3 (how: update this environment from /opt/app)`, with
+  the step's id and how, until the step closes. A finished stage with any other open
+  switch still reads `landed, still off`. `show --json` lists the open install steps
+  of a stage as `install_steps`, each with `id` and `how`, and `still_off` still lists
+  every open switch's id. The project's `director` owes an open install step, or the
+  round's lead when that name is empty.
+- A finish that lands a change under a path this environment's source record names
+  records an install step with the finish. The finish completes when the record or
+  the diff cannot be checked. `moxi rounds installed` marks done each open
+  install step of every open round that this environment carries once its source
+  record is `done`, and the notices timer does that on each pass. `mark N<n> --done`
+  on an install step refuses while the record does not carry the landing, and names
+  the record's commit. `--record PTR` marks a landing installed elsewhere.
+- A Questions row on Home: the new `questions` component (`home_as: "row"`, `order` 150)
+  reports how many questions wait on the operator, with `needs` 20, the figure `open
+  questions` and one item that names the first two questions and their rounds, each
+  round by its slug, or as `<project>/<slug>` once the open rounds and the questions'
+  holders are of more than one project. It reports nothing when no question is open, and nothing on the phone.
 - `moxi rounds render [ROUND B<n>] [--max-pages N] [--at base] [--no-wait]` runs a
   project's new `projects.<key>.render.command` at a build's tip, in its worktree, under
   the machine's check lock and `render.timeout_s`, to take the screenshots the render

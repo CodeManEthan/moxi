@@ -58,8 +58,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import (answering, builds, checklist, corrections, flows, rebuilding, render_step,
-               ruling, skips, stages, tracing)
+from . import (answering, builds, checklist, corrections, flows, places, rebuilding,
+               render_step, ruling, skips, stages, tracing)
 from . import settings as own
 from . import state as states
 
@@ -285,7 +285,7 @@ def block(state: states.State, register: states.State, *, name: str, stage: str,
         f"repo {repo}   branch {branch}   base {base[:7]}   target {target}",
         f"worktree {worktree}",
         f"scratch  {scratch}",
-        "         (logs and probes only: removed when the build ends)",
+        f"         (logs and probes only: {places.SCRATCH_RULE})",
         *(_brought_line(one) for one in brought),
         f"you run {_NUMBERS.get(len(commands), len(commands))} commands, from the "
         f"worktree: {', '.join(commands)}",

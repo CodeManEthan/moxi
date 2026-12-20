@@ -727,7 +727,12 @@ def no_daemon_outlives_its_test(env):
 
 
 @pytest.fixture
-def rig(backend, threads_end):
+def operator_name(request):
+    return getattr(request, "param", "operator")
+
+
+@pytest.fixture
+def rig(backend, threads_end, operator_name):
     clock = FakeClock()
     record = build_record(backend, clock)
     store = build_store(backend)
@@ -736,7 +741,7 @@ def rig(backend, threads_end):
     prov = provision(
         record, comms_db(),
         standing=[("main", "proj-a"), ("main", "proj-b"), ("herald", "global")],
-        operator=("900001", "operator"), store=store,
+        operator=("900001", operator_name), store=store,
     )
     daemon = Daemon(record, clock=clock, start_trim_thread=False).start()
     rig = Rig(backend=backend, record=record, daemon=daemon, clock=clock, prov=prov,

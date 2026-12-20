@@ -9,6 +9,7 @@ without the place it works in.
 * Claude Code: `claude --resume <id>`, run in the session's folder.
 * Codex: `codex resume <id>`, run in any folder.
 * OpenCode: `opencode --session <id>`, run in the session's folder.
+* Muse Code: `muse resume <id>`, run in the session's folder.
 * Pi: `pi --session <id>`, run in the session's folder, where Pi finds the id; else
   `pi --session <file>`.
 
@@ -47,7 +48,7 @@ LINES: dict[str, Line | None] = {
     CLAUDE: Line(("claude", "--resume"), in_work_dir=True),
     CODEX: Line(("codex", "resume"), in_work_dir=False),
     OPENCODE: Line(("opencode", "--session"), in_work_dir=True),
-    MUSE: None,
+    MUSE: Line(("muse", "resume"), in_work_dir=True),
     GROK: Line(("grok", "--resume"), in_work_dir=True),
     ANTIGRAVITY: None,
     PI: Line(("pi", "--session"), in_work_dir=True),

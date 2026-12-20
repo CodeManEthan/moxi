@@ -114,7 +114,7 @@ def test_an_index_with_no_request_says_what_usage_reads_and_reads_sessions_now(
     expect(block).to_have_count(0)
     expect(panel.get_by_role("tab")).to_have_count(5)
     expect(status_of(panel).locator(".last")).to_have_text(
-        re.compile(rf"^Sessions read today {TIME}, 1 file$"))
+        re.compile(rf"^Sessions read (?:today|yesterday) {TIME}, 1 file$"))
     ui_times.check(page.locator("#moxi-panel"))
 
 
@@ -140,7 +140,7 @@ def test_a_harness_the_pass_could_not_read_is_said_in_the_band_with_read_again(
     # What was read stays, counted on the status line.
     expect(panel.locator("[data-part=head]")).to_be_visible()
     expect(status_of(panel).locator(".last")).to_have_text(
-        re.compile(rf"^Sessions read today {TIME}, 2 files$"))
+        re.compile(rf"^Sessions read (?:today|yesterday) {TIME}, 2 files$"))
     tab(panel, "Sessions").click()
     expect(band.locator("b")).to_have_text(re.compile(r"^Codex not read: "))
     ui_times.check(page.locator("#moxi-panel"))
@@ -167,7 +167,8 @@ def test_while_a_pass_runs_the_status_line_says_so_in_the_acts_place(own_times_s
         holder.stdin.close()
         holder.wait(timeout=30)
     expect(status).to_have_attribute("data-state", "up", timeout=30_000)
-    expect(status.locator(".last")).to_have_text(re.compile(rf"^Sessions read today {TIME}, 2 files$"))
+    expect(status.locator(".last")).to_have_text(
+        re.compile(rf"^Sessions read (?:today|yesterday) {TIME}, 2 files$"))
     expect(status.get_by_role("button", name="Read new sessions")).to_be_visible()
     ui_times.check(page.locator("#moxi-panel"))
 

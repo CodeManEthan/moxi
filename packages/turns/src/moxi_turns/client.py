@@ -337,8 +337,11 @@ class Session:
     `info` is the last `session` answer: `harness`, `pid` (the harness process, the
     root of the session's process tree), `endpoint_pid` (the process serving the
     endpoint), `session_id`, `earlier`, `cwd`, `nonce`, `started`, `endpoint_version`,
-    `mod_version`, optional `transport`, `trouble` when the endpoint has some, and
-    `after_tool_dropped` once an after-tool row has had a call's input and result dropped.
+    `mod_version`, optional `transport`, `trouble` when the endpoint has some,
+    `cache_source` (the harness's session database) and `agent_model` (`{"agent": name,
+    "model": "provider/model" or None}`, the agent a prompt that names none runs on) when
+    the harness read them (the OpenCode host does), and `after_tool_dropped` once an
+    after-tool row has had a call's input and result dropped.
     `refresh()` asks again.
     `capabilities` is what the session offers, as its hello answered. Close it with
     `close()`, or use it as a context manager; collecting it closes it too.
@@ -394,6 +397,19 @@ class Session:
     @property
     def session_id(self) -> str | None:
         return self._info.get("session_id")
+
+    @property
+    def cache_source(self) -> str | None:
+        """Where the harness keeps the session's data, as its host read it; None when
+        it did not."""
+        return self._info.get("cache_source")
+
+    @property
+    def agent_model(self) -> dict | None:
+        """The agent a prompt that names none runs on, and its model, as the host read
+        them; None when it did not."""
+        value = self._info.get("agent_model")
+        return dict(value) if isinstance(value, dict) else None
 
     @property
     def capabilities(self) -> frozenset[str]:
@@ -457,6 +473,81 @@ class Session:
         """The session's subagents as the harness records them. Raises `TurnsError`."""
         return self._value(self._read(self._reads, "agents", LIVE_READ_S), "agents",
                            Agents)
+
+    def interactions(self) -> list[dict[str, Any]]:
+        """The session's open permission prompts and questions."""
+        answer = self._read(self._short, "interactions", READ_S, {})
+        rows = answer.get("interactions") if isinstance(answer, dict) else None
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            raise TurnsError(f"the endpoint at {self.address} answered interactions "
+                             "with something turns cannot read")
+        return [dict(row) for row in rows]
+
+    def answer_interaction(self, interaction: str, answer: dict[str, Any]) -> bool:
+        """Answer one interaction; false when another answer won or it is closed."""
+        if not isinstance(interaction, str) or not interaction:
+            raise ValueError("interaction is a non-empty string")
+        if not isinstance(answer, dict):
+            raise TypeError("answer is an object")
+        raw = self._read(self._short, "interaction.answer", READ_S,
+                         {"interaction": interaction, **answer})
+        if not isinstance(raw, dict) or not isinstance(raw.get("taken"), bool):
+            raise TurnsError(f"the endpoint at {self.address} answered "
+                             "interaction.answer with something turns cannot read")
+        return raw["taken"]
+
+    def chat(self, since: int = 0) -> dict[str, Any]:
+        """Changed in-memory chat items after ``since``, and the newest cursor."""
+        if isinstance(since, bool) or not isinstance(since, int) or since < 0:
+            raise ValueError("since is a non-negative integer")
+        answer = self._read(self._short, "chat", READ_S, {"since": since})
+        items = answer.get("items") if isinstance(answer, dict) else None
+        cursor = answer.get("cursor") if isinstance(answer, dict) else None
+        if (not isinstance(items, list) or not all(isinstance(item, dict) for item in items)
+                or isinstance(cursor, bool) or not isinstance(cursor, int)):
+            raise TurnsError(f"the endpoint at {self.address} answered chat with "
+                             "something turns cannot read")
+        return {"items": [dict(item) for item in items], "cursor": cursor,
+                "turn_self_started": answer.get("turn_self_started") is True}
+
+    def options(self) -> list[dict[str, Any]]:
+        """The agent's mode, model and thought-level pickers, as it gave them."""
+        answer = self._read(self._short, "options", READ_S, {})
+        rows = answer.get("options") if isinstance(answer, dict) else None
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            raise TurnsError(f"the endpoint at {self.address} answered options with "
+                             "something turns cannot read")
+        return [dict(row) for row in rows]
+
+    def option_set(self, config_id: str, value: Any) -> bool:
+        """Set one offered option; false when it is no longer offered."""
+        if not isinstance(config_id, str) or not config_id:
+            raise ValueError("config_id is a non-empty string")
+        answer = self._read(self._short, "options.set", READ_S,
+                            {"config_id": config_id, "value": value})
+        if not isinstance(answer, dict) or not isinstance(answer.get("taken"), bool):
+            raise TurnsError(f"the endpoint at {self.address} answered options.set with "
+                             "something turns cannot read")
+        return answer["taken"]
+
+    def cancel(self) -> str:
+        """Cancel the running ACP turn immediately; ``sent`` or ``refused``."""
+        answer = self._read(self._short, "cancel", READ_S, {})
+        result = answer.get("result") if isinstance(answer, dict) else None
+        if result not in ("sent", "refused"):
+            raise TurnsError(f"the endpoint at {self.address} answered cancel with "
+                             "something turns cannot read")
+        return result
+
+    def turn_end(self, turn_id: str) -> bool:
+        """Release one self-started turn Moxi cannot observe ending."""
+        if not isinstance(turn_id, str) or not turn_id:
+            raise ValueError("turn_id is a non-empty string")
+        answer = self._read(self._short, "turn.end", READ_S, {"turn_id": turn_id})
+        if not isinstance(answer, dict) or not isinstance(answer.get("taken"), bool):
+            raise TurnsError(f"the endpoint at {self.address} answered turn.end with "
+                             "something turns cannot read")
+        return answer["taken"]
 
     def shells(self) -> dict[str, Any]:
         """A Codex host's running terminal tails from memory: `{entries, complete, at}`.
@@ -525,20 +616,43 @@ class Session:
         return self._invocation_call("launched", {
             "invocation": invocation, "launch": launch, "session_id": session_id})
 
+    def renew_life(self, invocation: str, *, check_only: bool = False) -> dict[str, Any]:
+        """Tell this session, the one that fired `invocation`, that the child's time limit
+        started again: the life bound of the open, launched invocation counts its whole
+        length again from now. Answers `{taken, state, end}`; `taken` false when there was
+        no bound to move (in flight, ended, unknown, not launched, no bound). With
+        `check_only` nothing moves: the answer alone says the endpoint takes this call.
+        Raises `TurnsError`, with code -32601 from an endpoint older than the call."""
+        params: dict[str, Any] = {"invocation": invocation}
+        if check_only:
+            params["check_only"] = True
+        return self._invocation_call("invocation.renew_life", params)
+
     def register_invocation(self, invocation: str, child: str, *, hold: str = "none",
                             wait_s: float = 0.0, launch_s: float | None = None,
                             life_s: float | None = None,
                             lifetime: str = "until-report",
                             delivery: str = "while-running",
-                            late_report: str = "at-once") -> dict[str, Any]:
+                            late_report: str = "at-once",
+                            keep_open: bool = False,
+                            lost_notice: str = "") -> dict[str, Any]:
         """Register `invocation` for `child` in this session, as a `Fired` answer does,
-        for a firing made outside a prompt. Answers `{state, end}`. Raises
-        `TurnsError`."""
-        return self._invocation_call("invocation.register", {
+        for a firing made outside a prompt. Answers `{state, end}`. With `keep_open`, for
+        a child that lives until its report, an invocation of the same child still
+        `open` or `in-flight` is kept: nothing is registered or ended, and the answer is
+        `{state: "owed", invocation}` with that invocation's id. `lost_notice`, when set,
+        is the line this session is told in place of turns' own when the invocation ends
+        with no report placed. Raises `TurnsError`."""
+        params: dict[str, Any] = {
             "invocation": invocation, "child": child, "hold": hold, "wait_s": wait_s,
             "launch_s": launch_s, "life_s": life_s, "lifetime": lifetime,
             "delivery": delivery,
-            "late_report": late_report})
+            "late_report": late_report}
+        if keep_open:
+            params["keep_open"] = True
+        if lost_notice:
+            params["lost_notice"] = lost_notice
+        return self._invocation_call("invocation.register", params)
 
     def invocation(self, invocation: str) -> dict[str, Any]:
         """Read `invocation`'s state in this session, writing nothing. Answers `{state,
@@ -546,17 +660,30 @@ class Session:
         `TurnsError`."""
         return self._invocation_call("invocation", {"invocation": invocation})
 
-    def report(self, text: str, *, finding: bool = False) -> dict[str, Any]:
+    def report(self, text: str | None, *, finding: bool = False,
+               topic: str | None = None, topics: str | None = None,
+               done: bool = False) -> dict[str, Any]:
         """Hand this session's report to its endpoint, which keeps it for the check at
         the session's Stop. Answers `{held, reason, invocation}`: `held` true with
         `reason` the held answer (`report.HELD`, or `report.HELD_ONE_WORD` in a Claude
-        Code fork), or, with `finding`, the sent answer; false with a refusal. A finding
-        is unchecked and changes no candidate, tries or invocation state. Raises
-        `TurnsError`."""
-        if not isinstance(finding, bool):
-            raise ValueError("finding is true or false")
-        raw = self._read(self._short, "report", READ_S,
-                         {"text": text, "finding": finding})
+        Code fork; for the first report after a steer with `restart_limit`,
+        `report.HELD_AFTER_PROMPT` or its one-word form), or, with `finding`, the sent
+        answer; false with a refusal. A finding
+        is unchecked and changes no candidate, tries or invocation state; it names its
+        `topic` when the duty groups findings by topic. With no `text`, `topics` names
+        the duty's topics (names separated by commas), and `topic` with `done` sends
+        that topic's done line. Raises `TurnsError`."""
+        if not isinstance(finding, bool) or not isinstance(done, bool):
+            raise ValueError("finding and done are true or false")
+        params: dict[str, Any] = {"finding": finding}
+        if text is not None:
+            params["text"] = text
+        for key, value in (("topic", topic), ("topics", topics)):
+            if value is not None:
+                params[key] = value
+        if done:
+            params["done"] = True
+        raw = self._read(self._short, "report", READ_S, params)
         if not isinstance(raw, dict) or not isinstance(raw.get("held"), bool):
             raise TurnsError(f"the endpoint at {self.address} answered report with "
                              f"{raw!r}", why="unreadable")
@@ -646,9 +773,16 @@ class Session:
 
     def steer(self, text: str, *, ref: str | None = None, by: str | None = None,
               senders: Iterable[str] = (), report: str | None = None,
-              report_kind: str = "report") -> Delivery:
+              report_kind: str = "report", restart_limit: bool = False) -> Delivery:
         """Hand `text` into the turn now running. A session with no turn running refuses
-        it `idle`. `by`, `senders` and `report` are as `deliver`'s."""
+        it `idle`. `by`, `senders` and `report` are as `deliver`'s. `restart_limit` says
+        `text` is a prompt the person typed: a child session that still owes its parent a
+        report has its run limit's whole seconds again from this steer, and reads one line
+        saying so. The delivery's `limit_restarted` says whether they started again. It is
+        for a child launched as a session of its own; in any other session, with no
+        seconds limit, or where an endpoint is too old for it, the text goes in and
+        nothing restarts. The answer to that child's next report asks it to search for the
+        prompt first, whether or not the limit restarted."""
         _check_text(text)
         ref = check_ref(ref)
         params: dict[str, Any] = {"text": text, **_asker(by, senders)}
@@ -657,6 +791,8 @@ class Session:
         if report is not None:
             params["report"] = report
             params["report_kind"] = report_kind
+        if restart_limit:
+            params["restart_limit"] = True
         return self._hand("steer", params, ref)
 
     def fork(self, text: str, *, by: str, ref: str | None = None, keep: bool = False,
@@ -740,7 +876,8 @@ class Session:
         known = None
         if answer.get("result") is not None:
             known = self._value(answer["result"], method, (Refused, Lost, Started, Ended))
-        return Delivery(self, answer["delivery"], answer.get("ref", ref), known=known)
+        return Delivery(self, answer["delivery"], answer.get("ref", ref), known=known,
+                        limit_restarted=answer.get("limit_restarted") is True)
 
     def ack(self, ref: str) -> bool:
         """Done with the kept end of `ref` (a delivery asked with `keep`): turns removes
@@ -812,7 +949,8 @@ class Session:
         gate passes it the endpoint answers `passed`, and this watches the process
         `pid` names (its identity taken before the request, so a reused pid cannot stand
         in for it) and answers `Ran` once it has ended, or `Failed("not-exited")` when
-        it still runs after `EXIT_BOUND_S`."""
+        it still runs after `EXIT_BOUND_S`. That `Ran` keeps the exit's `warning`, if
+        any."""
         if name not in COMMANDS:
             raise ValueError("a command is one of " + ", ".join(COMMANDS))
         if stop_shells and name == "exit":
@@ -852,7 +990,7 @@ class Session:
         if not isinstance(result, Passed):
             return result
         if watched and _exited(proc_id, EXIT_BOUND_S):
-            return Ran(None)
+            return Ran(None, warning=result.warning)
         return Failed(NOT_EXITED)
 
     # -- watching and the stop handler --------------------------------------------------
@@ -986,10 +1124,15 @@ class Delivery:
     waits then read `Refused("gone")`) and when the hand-in was written and its answer
     never came: the outcome is unknown, and the first wait looks the delivery up by its
     `ref` and sets `id` when the endpoint has it. `ref` is the caller's ref.
+    `limit_restarted` is True when a steer asked with `restart_limit` started the child's
+    run limit again as it was admitted; False for every other delivery, and when the
+    answer never came.
     """
 
     def __init__(self, session: Session, delivery_id: str | None, ref: str | None = None,
-                 *, known: Any = None, via: ipc.Client | None = None):
+                 *, known: Any = None, via: ipc.Client | None = None,
+                 limit_restarted: bool = False):
+        self.limit_restarted = limit_restarted
         self.session = session
         self.id = delivery_id
         self.ref = ref

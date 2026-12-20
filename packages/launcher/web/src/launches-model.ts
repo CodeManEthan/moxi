@@ -1,11 +1,12 @@
 // What Home's Launches row says of the launch log, worked out with no DOM so the Node tests
 // can drive it. launches.ts draws it.
 //
-// Its facts come from `launchesView` in `panel.ts`: the launch state (with
-// `(stale)` for one not yet started; one that started says `running` or `ended`), the
-// failure reason, the folder, the request id, where it ran and its comms name, and for a
-// live launch the session's state cell. An ended launch whose joined `/api/sessions` entry
-// says `resumable` carries `resume`, the session id `Resume` opens Home's box on.
+// Its facts come from `launchesView` in `panel.ts`: the launch state (with `(stale)` for
+// one not yet started; one that started says `running` or `ended` as its row's run says,
+// or its launch state while that is not known), the failure reason, the folder, the
+// request id, where it ran and its comms name, and for a live launch the session's state
+// cell. An ended launch whose joined `/api/sessions` entry says `resumable` carries
+// `resume`, the session id `Resume` opens Home's box on.
 //
 // The row holds itself open and bare, so Home draws no line and the list shows with no
 // click under its own full-width heading: `Launches`, today's count, and `All launches` at
@@ -56,9 +57,7 @@ export interface HomeLaunch {
   /** Its preset, harness (by the name a person knows it by), model and effort, those it
    * has. */
   how: string;
-  /** Its state in a word: the launch state before the session started (`spawning`,
-   * `failed`, with `(stale)` beside a stale one), else `running` while the session is live
-   * and `ended` once it isn't, with no `(stale)`. */
+  /** Its state in a word (`stateWord`). */
   word: string;
   failed: boolean;
   reason: string | null;
@@ -79,10 +78,19 @@ export function launchTime(at: string, times: Times, now: TimeAt): string {
 }
 
 /** A launch's state in a word: before its session started, its launch state with
- * `(stale)` beside a stale one; after, `running` or `ended` only, stale or not. */
+ * `(stale)` beside a stale one; after, as its row's run says, `running`, or `ended` for a
+ * run that ended or is gone, stale or not; while its run is not known, its launch state
+ * again (`started`, `ready`), never `ended`. */
 export function stateWord(item: LaunchItem): string {
   if (!item.started) return item.state;
-  return item.live ? "running" : "ended";
+  if (item.run === "running") return "running";
+  if (item.run === "ended" || item.run === "gone") return "ended";
+  return item.state;
+}
+
+/** Whether the row's run is known: `running`, `ended` or `gone`. */
+function runKnown(item: LaunchItem): boolean {
+  return item.run === "running" || item.run === "ended" || item.run === "gone";
 }
 
 /** The preset a launch started from, as `seat preset planner`; null for none. */
@@ -199,12 +207,19 @@ export function olderSessionsPath(rows: readonly LaunchRow[]): string | null {
   return last ? `api/sessions?before=${encodeURIComponent(last.created_at)}` : null;
 }
 
-/** Each launch's current state word, keyed by request id. */
-export function stateWords(items: readonly LaunchItem[]): Map<string, string> {
-  return new Map(items.map((item) => [item.request, stateWord(item)]));
+/** Each launch's current state word, keyed by request id; a started launch whose run is
+ * not known now keeps its word from `before`, so a run read as unknown for a while and
+ * then ended still turns from `running` to `ended`. */
+export function stateWords(items: readonly LaunchItem[],
+                           before: ReadonlyMap<string, string> = new Map()): Map<string, string> {
+  return new Map(items.map((item) => {
+    const kept = item.started && !runKnown(item) ? before.get(item.request) : undefined;
+    return [item.request, kept ?? stateWord(item)];
+  }));
 }
 
-/** The request ids whose state word turned from `running` to `ended`. */
+/** The request ids whose state word turned from `running` to `ended`; a run only not known
+ * now turns nothing. */
 export function endedFromRunning(before: ReadonlyMap<string, string>,
                                  after: readonly LaunchItem[]): string[] {
   return after.filter((item) => before.get(item.request) === "running" && stateWord(item) === "ended")
