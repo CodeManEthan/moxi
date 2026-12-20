@@ -1606,6 +1606,24 @@ A relaunch that can't go ahead (the session never goes quiet within
 `relaunch.wait_s`, the slot can't be held) leaves the session alone and tells it so in
 one turn.
 
+A person who opened the last turn has `relaunch.person_s` (2 minutes) from its end to read
+the answer, however long the turn ran. turns can't tell a person's turn from one the
+harness opened itself, so a turn no delivery opened counts as a person's. Any turn after
+the one the agent asked in calls the relaunch off: a message, a person's prompt, or the
+completion notice of a background shell or a subagent. The handoff doesn't know of it, so
+the run ends `changed` (`later-turn`) with the session left as it was, and the session is
+told to bring its handoff up to date and run the command again. That note waits until no
+turn is open, for up to `relaunch.wait_s`, and isn't sent once the agent has asked again, so
+it never calls off the next relaunch. The note of a relaunch that gave up waiting goes at
+once: it can call off one that the agent asked for in the turn still open then, once. An
+agent that gets one message after another may have to ask more than once.
+
+Two gaps are left, both when the session's turns endpoint is replaced while the turn the
+agent asked in is still open. If that turn ends before the new endpoint is up, the next turn
+is taken for the one the agent asked in and doesn't call the relaunch off. If the new
+endpoint is read before it has taken the open turn over, the relaunch is called off without
+need, and the agent asks again.
+
 Before it touches the session, a relaunch checks that its own launch, on the model it
 comes back on, would be accepted now: at the arm, at a director's call, again in the job
 just before the exit, and in a repair before it launches. The session's own comms name
@@ -3674,7 +3692,7 @@ Set with `moxi config set launcher <key> <value>`:
   exit is asked again within the grace (a headless child is left to end on its own); once
   the grace is over, its recorded process tree is ended. A newer firing launches nothing beside an earlier child that still runs.
 - `relaunch.person_s` (120): how recently a person's use of the pane, or a turn no
-  delivery opened, holds an act.
+  delivery opened, holds an act. A self relaunch counts such a turn from its end.
 - `relaunch.dialog_s` (60): how long a relaunch or an exit waits at the exit dialog.
 - `relaunch.name_wait_s` (15): how long a relaunch waits for the old session's comms name
   to be let go.
