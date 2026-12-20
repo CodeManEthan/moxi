@@ -547,6 +547,44 @@ def without_cloud(where: Any) -> None:
     where.route("**/m/launcher/api/targets", targets)
 
 
+def unroute_context(context: Any) -> None:
+    """Drops every route on `context` and its open pages, ignoring errors from fetches
+    still in flight when the context closes so none raise into teardown or the next test."""
+    from playwright.sync_api import Error as PlaywrightError
+
+    for page in list(context.pages):
+        if not page.is_closed():
+            try:
+                page.unroute_all(behavior="ignoreErrors")
+            except PlaywrightError:
+                pass
+    if not context.is_closed():
+        try:
+            context.unroute_all(behavior="ignoreErrors")
+        except PlaywrightError:
+            pass
+
+
+@contextmanager
+def without_cloud_contexts(open_context: Callable[..., Any]) -> Iterator[Callable[..., Any]]:
+    """Wraps `open_context` so every context it opens answers `/api/targets` with
+    `cloud_offered` false (`without_cloud`), and unroutes each context and its open pages
+    before `open_context`'s teardown closes the context."""
+    opened: list[Any] = []
+
+    def open_wrapped(*args: Any, **kwargs: Any) -> Any:
+        context = open_context(*args, **kwargs)
+        without_cloud(context)
+        opened.append(context)
+        return context
+
+    try:
+        yield open_wrapped
+    finally:
+        for context in opened:
+            unroute_context(context)
+
+
 def open_home(page: Any) -> Any:
     """Home opened anew in `page`; returns the launcher's piece once its button can be
     pressed, so the places, the launch form and where a launch may run are all read, and

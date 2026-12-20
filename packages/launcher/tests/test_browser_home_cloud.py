@@ -8,6 +8,9 @@ from __future__ import annotations
 
 import json
 import re
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 from playwright.sync_api import expect
@@ -164,3 +167,93 @@ def test_the_cloud_row_is_dim_with_scratch_on_the_line(page):
     expect(row).to_have_class(re.compile(r"\btaken\b"))
     expect(row).to_contain_text("needs a project or a folder in a git checkout")
     expect(piece.locator('button[data-run="Cloud"]')).to_have_count(0)
+
+
+def test_closing_a_context_with_an_in_flight_targets_read_leaves_the_browser_clean(ui_browser):
+    """`without_cloud_contexts` pins `cloud_offered` false on every context, lets a page's
+    own route take precedence, and unroutes with errors ignored before close so a targets
+    fetch still in flight when a context closes never raises into the next context."""
+    hold = threading.Event()
+    in_flight = threading.Event()
+    release = threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802 -- http.server's name
+            if self.path == "/m/launcher/api/targets":
+                if hold.is_set():
+                    in_flight.set()
+                    release.wait(timeout=10.0)
+                body = json.dumps({"cloud_offered": True, "slots": []}).encode()
+                content_type = "application/json"
+            else:
+                body = b"<!doctype html><html><body></body></html>"
+                content_type = "text/html"
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            except OSError:
+                pass
+
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002 -- http.server's signature
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base_url = f"http://127.0.0.1:{port}"
+    try:
+        opened = []
+
+        def open_raw():
+            context = ui_browser.new_context(base_url=base_url)
+            opened.append(context)
+            return context
+
+        # Context route pins cloud_offered false; a page route overrides it; an in-flight
+        # targets fetch when the context closes raises nothing into close or the next context.
+        try:
+            with kit.without_cloud_contexts(open_raw) as open_context:
+                context = open_context()
+                page = context.new_page()
+                page.goto("/")
+                got = page.evaluate(
+                    "async () => (await fetch('/m/launcher/api/targets')).json()")
+                assert got["cloud_offered"] is False
+
+                page.route(
+                    TARGETS,
+                    lambda route: route.fulfill(json={"cloud_offered": True, "slots": []}),
+                )
+                overridden = page.evaluate(
+                    "async () => (await fetch('/m/launcher/api/targets')).json()")
+                assert overridden["cloud_offered"] is True
+                page.unroute(TARGETS)
+
+                hold.set()
+                page.evaluate("() => { fetch('/m/launcher/api/targets').catch(() => {}); }")
+                deadline = time.monotonic() + 5.0
+                while not in_flight.is_set() and time.monotonic() < deadline:
+                    page.wait_for_timeout(20)
+                assert in_flight.is_set(), "targets read never entered the handler"
+        finally:
+            for context in opened:
+                context.close()
+
+        # The next context opens, traces, and closes with no leaked route exception.
+        second = ui_browser.new_context(base_url=base_url)
+        try:
+            second.tracing.start(screenshots=True, snapshots=True)
+            second_page = second.new_page()
+            second_page.goto("/")
+            second.tracing.stop()
+        finally:
+            second.close()
+    finally:
+        release.set()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5.0)
