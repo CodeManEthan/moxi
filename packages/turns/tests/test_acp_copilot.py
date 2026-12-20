@@ -175,10 +175,10 @@ def test_project_settings_that_do_not_turn_hooks_off_are_ignored(tmp_path, text)
 def test_a_settings_file_below_the_repository_root_is_not_read(tmp_path):
     (tmp_path / ".git").mkdir()
     deep = tmp_path / "sub" / "deep"
-    for folder in (deep, deep.parent):
+    for project_dir in (deep, deep.parent):
         for name in copilot.PROJECT_SETTINGS:
-            (folder / name).parent.mkdir(parents=True, exist_ok=True)
-            (folder / name).write_text('{"disableAllHooks": true}')
+            (project_dir / name).parent.mkdir(parents=True, exist_ok=True)
+            (project_dir / name).write_text('{"disableAllHooks": true}')
     assert copilot.hooks_off(str(deep)) is None
     (tmp_path / ".git").rmdir()
     assert copilot.hooks_off(str(deep)) == deep / copilot.PROJECT_SETTINGS[0]
