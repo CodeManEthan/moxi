@@ -8671,13 +8671,13 @@ comms	packages/comms/src/moxi_comms/ring.py	return REFUSED_CLASS, lines[0] if li
 comms	packages/comms/src/moxi_comms/connector/ringer.py	self.link.settle(digest, handled=cls == ACCEPTED)	keep	handled	handled
 comms	packages/comms/tests/test_ring.py	({"ok": False, "error": "Session not found: x"}, "refused", False, ("refused", 1)),	keep	refused	refused
 comms	packages/comms/tests/test_ring.py	({"ok": False, "error": "not signed in"}, "refused", False, ("refused", 1)),	keep	refused	refused
-comms	packages/comms/tests/test_ring.py	address.update(lambda old: {**old, "messages": {"1": {"state": "refused", "tries": 2,	keep	refused	refused
+comms	packages/comms/tests/test_ring.py	update(lambda old: {**old, "messages": {"1": {"state": "refused", "tries": 2,	keep	refused	refused
 comms	packages/comms/tests/test_ring.py	assert states() == {"1": ("refused", 2)}	keep	refused	refused
 comms	packages/comms/tests/test_ring.py	assert states()["1"] == ("refused", 1) and d["fails"] == 1	keep	refused	refused
 comms	packages/comms/tests/test_ring.py	address.update(lambda old: {**old, "messages": {"2": {"state": "refused", "tries": 1,	keep	refused	refused
 comms	packages/comms/tests/test_ring.py	assert states() == {"2": ("refused", 1)}	keep	refused	refused
 comms	packages/comms/tests/test_ring.py	"2": {"state": "refused", "tries": 2, "seq": 2}}})	keep	refused	refused
-comms	packages/comms/tests/test_ring.py	assert wake() == "stale" and "refused" in address.wake_line(ME)	keep	refused	refused
+comms	packages/comms/tests/test_ring.py	assert wake() == "stale" and "refused" in address.wake_line(ME, names=NAMES)	keep	refused	refused
 comms	packages/comms/tests/test_ring.py	assert wake() == "stale" and states() == {"1": ("refused", 1)}	keep	refused	refused
 comms	packages/comms/tests/test_ring_rig.py	tools = tools_mod.Tools(link, result=Result, on_refused=Result.refused,	keep	refused	refused
 comms	packages/comms/tests/test_ring_rig.py	], ids=["accepted", "not-found", "refused", "timeout", "no-answer", "raised", "abort"])	keep	refused	refused
