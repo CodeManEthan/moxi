@@ -1850,7 +1850,13 @@ running batch, which the lander builds again without it. A direct finish in a qu
 project is refused: `land is queue: finish enqueues`.
 
 **The queue file** is `queue/<repo>/queue.jsonl` in rounds' state directory, one event a
-line, appended under its lock. The queue's state is read from it and nowhere else. Each
+line, appended under its lock. The queue's state is read from it and nowhere else. A
+running lander keeps the events it has parsed and parses only what was appended since, so
+no pass after its first parses the whole file. Stop the lander before you edit the file by
+hand: an edit further back that comes together with an append is not seen until the lander
+starts again. A file that ends in half a line, cut short by a crash or a full disk, takes
+no append until that line is mended or removed: a lander says so and looks again at its
+next pass, landing nothing meanwhile, and `moxi rounds doctor` names the file. Each
 event about a member is mirrored into the member's round log (`queue.join`,
 `queue.batch`, `queue.landed`, `queue.ejected`, `queue.left`, and `queue.requeued` when
 its batch ends without it), which `next` and the gates read: while the build is queued at its tip, its finish step waits on the lander,
@@ -1877,8 +1883,8 @@ taking the lock. A lander is started in a transient user unit (`systemd-run --us
 --collect`), else in a session of its own, so it outlives the session that started it.
 Either way it runs the interpreter of its starter in the repo's root, with its starter's
 `PATH`, `HOME`, `SSH_AUTH_SOCK`, `GH_TOKEN`, `GITHUB_TOKEN`, `GH_CONFIG_DIR`, the XDG
-roots and every `MOXI_` variable, and appends its output to `lander.log` beside the
-lock. It exits once nothing keeps it (no member waits, no batch runs, no message is
+roots, `TMPDIR`, `TEMP`, `TMP` and every `MOXI_` variable, and appends its output to
+`lander.log` beside the lock. It exits once nothing keeps it (no member waits, no batch runs, no message is
 still being tried, no head it pushed for a full run still owed a read): it releases the
 lock, reads the queue again, and goes on if a member joined meanwhile and no other lander
 took the lock. A full run it did not push keeps it for nothing. A red batch waiting on a
@@ -2076,10 +2082,23 @@ is new. A new test file is new without a run. If a run cannot produce every resu
 the test passes at both commits, the lander records why and takes the full-run path in
 the same pass. With no `retest` table this step is off.
 
+The candidate's local check may already have used the lander's worktree. Before every
+focused run, the lander puts its own worktree at that run's commit and removes every
+untracked file and folder, nested repositories included. Ignored files stay, because
+they hold environments and caches. The retest command therefore needs to make an
+ignored environment match the checked-out commit exactly; with uv, include `uv run
+--exact`. A test this machine cannot run, such as one whose fixture needs a missing
+tool, counts as failing at the base and excuses the batch; use `jobs` to leave jobs this
+machine cannot reproduce out.
+
 Each focused run holds the machine's check line, first in line, and ends at the table's
-`timeout_s`. A batch waits for the line at most ten minutes in all, counted from its
-first wait; then the lander records that the line stayed busy and takes the full-run
-path. A test that fails only one of the two base runs is also recorded as flaky
+`timeout_s`. A batch's waits for the line add up to at most ten minutes, and no run
+starts once the retest has held the lander's pass for twenty; at either end the lander
+records why and takes the full-run path. Each run writes its report to a temporary
+folder of its own, made in the system's temporary folder and removed once the report is
+read. Keep that folder outside Moxi's own: a test run may not write there, and a run
+that wrote no report is recorded with the name of the log to read, `retest.log` beside
+`lander.log`. A test that fails only one of the two base runs is also recorded as flaky
 at main when its batch is excused. Its second excuse in seven days puts it on the flake
 list and tells the director once. `moxi rounds queue --repo KEY` prints that list; seven
 days with no new excuse take a test off it.
@@ -2234,15 +2253,21 @@ Every lander notice goes through comms' configured queue owner, with its existin
 (for a landing, only while no owner is set), live builder or director copies
 de-duplicated beside it. The queue log keeps one result
 per resolved recipient and identifies the owner. Sender failures remain under the same
-shared teller key for a later lander or the rounds notice timer to retry. With no comms,
-the queue log records the unattempted owner notice instead of hiding it.
+shared teller key for a later lander or the rounds notice timer to retry. The timer reads
+each repo's queue file and what comms keeps of its notices, and retries only where
+something is owed: a send comms still has to try or finish, a result the newest queue row
+lacks, a row never submitted to comms, or a comms that can't say what it keeps. A dropped
+notice is owed only when it reached someone. Whether a lander runs makes no difference.
+With no comms, the queue log records the unattempted owner notice instead of hiding it.
 
 Queue output has a dedicated unresolved-notices section built from the full append-only
 record. A failed copy remains there even when another copy succeeded or a later unrelated
 notice was delivered. After an upgrade, old refused, errored, unbound and cold-held rows
 are handed to the first configured owner once, with their full source details. The source
 is not acknowledged automatically. `--drop-undelivered` is that explicit resolution: it
-appends a dropped row for every listed source without deleting history.
+appends a dropped row for every listed source without deleting history. After a drop, only
+a result that reached someone is still recorded, so a later refusal doesn't list the
+notice again.
 
 The 15-minute rounds notice timer also watches the read-only result of `moxi
 rounds next`. Each round or stage obligation has its own semantic clock. After
@@ -2256,7 +2281,13 @@ Durable operator work is exempt, a switch step that is the operator's or waits o
 operator's answer among it. Open stalls appear in `moxi rounds list`, `moxi rounds
 next --json` and the Rounds page even when comms is unavailable. The timer is off until
 `notices.timer = true` is set in rounds' config. While it is off, a failed notice waits
-for a later lander to retry it, and no stall is found, listed or told.
+for a later lander to retry it, and no stall is found or told.
+
+`notices.tell_stalls` (true by default) is the switch of the stall part alone. Set it to
+false and the timer still closes install steps, retries lander notices, Landed lines and
+the stall notices comms already accepted, and starts ready stages, but it reads no round
+for stalls and records none. `moxi rounds list`, `moxi rounds next` and the Rounds page
+then show no stall, those found before included.
 
 ### Throughput
 
@@ -2926,12 +2957,16 @@ no unit. The carry onto a moved target does not read it.
 `retest`, also left out by default, is the focused red-batch command described under
 The merge queue. Its `command` is one string split with no shell. One word must be
 exactly `{tests}`, which expands to one argument per pytest id, and the command must use
-`{report}` for the JUnit XML file it writes. It may also use `{job}`, `{dir}`, `{root}`
-and `{memory_mib}`. `timeout_s` is required and bounds each run. `memory_mib` admits the
+`{report}` for the JUnit XML file it writes. It may also use `{job}`, `{dir}`, `{root}`,
+`{memory_mib}` and `{workers}`. `timeout_s` is required and bounds each run. `memory_mib` admits the
 run to the machine's check line, and with the core setting `memory_cap.checks` on the run
 is capped at that figure, as `ci.local` is. A retest the cap refuses (no cap backend, or no
 `memory_mib` while `memory_cap.required` is on) runs nothing and takes no place, and the
-lander takes the full-run path. Optional `jobs` limits retesting to matching CI job
+lander takes the full-run path. Optional `workers` is how many test workers one run uses,
+a whole number of at least 1, which the run declares to the check line. Left out, the run
+counts as using every CPU of the machine it runs on, so with `check_lock.workers_max` set
+it waits for every run that uses a worker: give `workers = 1` for a command that runs
+pytest in one process. Optional `jobs` limits retesting to matching CI job
 names, with `*` standing for any text:
 
 ```toml
@@ -2939,6 +2974,7 @@ names, with `*` standing for any text:
 command = "pytest --junitxml {report} {tests}"
 timeout_s = 600
 memory_mib = 2048
+workers = 1
 jobs = ["scoped"]
 ```
 
@@ -3274,8 +3310,8 @@ anywhere else it is your promise, and admission trusts it. Inside a container wi
 memory limit, psutil reads the host's free memory, not the limit, so keep `at_once` at 1
 there.
 
-`workers`, in a project's `check`, in its `ci.local` and in a project's lane table, is how
-many test workers one run of that command uses, a whole number of at least 1.
+`workers`, in a project's `check`, in its `ci.local`, in its `ci.retest` and in a
+project's lane table, is how many test workers one run of that command uses, a whole number of at least 1.
 `{workers}` in that table's command lines is filled with it, so the command and the
 figure can't disagree; where the table declares none, the placeholder stays as written.
 The run's ticket, its holder record and its `check.ran` name it (a lander's `ci.local`

@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import pytest
 from moxi import modules
 
+from moxi_comms import chat_address as address
 from moxi_comms import directory, kinds, sending
 from moxi_comms.config import CONNECTOR_WAIT_CEILING, ConnectorConfig
 from moxi_comms.client import DaemonClient, DaemonError, DaemonOffline
@@ -1065,3 +1066,95 @@ def test_the_host_finds_comms_provider_and_its_tools_answer_through_it(rig, link
     assert ME in {r["name"] for r in got.structured["agents"]}
     rows = provider.status()
     assert all(isinstance(r, provider_api.StatusRow) for r in rows)
+
+
+# --------------------------------------------------------------------------- a chat mail can't wake
+
+CHAT = "session_" + "a1" * 12
+
+
+def in_wake_state(word):
+    """The address file in wake state `word`, as a ring or a look would leave it."""
+    address.record_session(ME, "session_" + "d4" * 12)
+    end = {"failing": address.BAD, "stale": address.GONE, "works": address.ACCEPTED,
+           "no-command": address.NO_START, "fell-back": address.GONE}.get(word)
+
+    def change(doc):
+        if word == "fell-back":
+            address.ended(doc, doc["session"], address.ACCEPTED, 0)
+            doc = address.with_session(doc, ME, CHAT, 0)
+        if end:
+            address.ended(doc, doc["session"], end, 0, "archived")
+        return doc
+
+    address.update(change)
+    if word == "missing":
+        address.address_path().unlink()
+    assert address.wake_state(address.read(), ME) == word
+
+
+def ringing(tools, identity=ME):
+    tools.ringer = SimpleNamespace(identity=identity, env=None, kick=lambda: None)
+    return tools
+
+
+def each_tool(rig, tools):
+    """One answer of each of the four tools, and one refused send."""
+    for name, args in (("agents", {}), ("send", {"to": "planner@proj-a", "text": "hi"}),
+                       ("check_messages", {}),
+                       ("send_and_wait", {"to": "main@proj-b", "text": "ok?", "wait_s": 1})):
+        got, _ = call(tools, name, args)
+        assert not got.is_error, got.text
+        yield got
+    got, _ = call(tools, "send", {"to": "nobody-ever", "text": "x"})
+    assert got.is_error and got.refusal
+    yield got
+
+
+@pytest.mark.parametrize("word", ["failing", "stale", "missing", "fell-back"])
+def test_each_of_the_four_tools_ends_with_the_line_while_mail_cant_wake_the_chat(
+        rig, tools, word):
+    planner(rig)
+    in_wake_state(word)
+    line = address.wake_line(ME)
+    for got in each_tool(rig, ringing(tools)):
+        assert got.text.endswith("\n" + line) and got.text.count(line) == 1
+        assert got.structured["wake"] == line
+
+
+@pytest.mark.parametrize("word", ["works", "untried", "no-command"])
+def test_no_line_while_mail_wakes_the_chat_or_the_chat_cant_repair_it(rig, tools, word):
+    planner(rig)
+    in_wake_state(word)
+    for got in each_tool(rig, ringing(tools)):
+        assert "startup" not in got.text and "wake" not in got.structured
+
+
+def test_no_line_with_ringing_off(rig, tools):
+    planner(rig)
+    in_wake_state("stale")
+    assert tools.ringer is None
+    for got in each_tool(rig, tools):
+        assert "startup" not in got.text and "wake" not in got.structured
+
+
+def test_only_the_chat_the_address_belongs_to_is_told(rig, tools, link):
+    """A chat under another name has tools of its own, with no ringer: it gets no line,
+    and the line the first one gets names whose it is."""
+    planner(rig)
+    in_wake_state("stale")
+    other = make_tools(rig, link, 5)
+    got, _ = call(other, "agents")
+    assert "wake" not in got.structured
+    got, _ = call(ringing(tools), "agents")
+    assert f"If your startup identifier is {ME}" in got.structured["wake"]
+
+
+def test_the_line_goes_once_startup_gives_an_id(rig, tools):
+    in_wake_state("stale")
+    ringing(tools)
+    got, _ = call(tools, "check_messages")
+    assert "wake" in got.structured
+    address.record_session(ME, CHAT)
+    got, _ = call(tools, "check_messages")
+    assert "wake" not in got.structured

@@ -143,7 +143,8 @@ each message or thought chunk to one `message`, a tool start to `tool_call`, a c
 or failed tool update to `tool_result`, compaction updates to `marker`, and each
 `turn_completed` to a turn-end `marker` carrying the input, cache-read, cache-write,
 output and reasoning token counts Grok wrote. It holds a prompt and any lines after it
-until the next update names the prompt's turn. `summary.json` supplies the session's
+until the next update names the prompt's turn. An answer or a thought is the model's own
+message; a prompt's submitter is unknown. `summary.json` supplies the session's
 title, folder, start and whether Grok says it was headless.
 
 Muse Code's `session.jsonl` is a stream of envelopes. A user intent becomes the
@@ -151,7 +152,9 @@ prompt of its turn, held until the run's started line names that turn; run event
 assistant and reasoning `message`s, `tool_call`s, `tool_result`s, turn markers and one
 `request` per model completion, carrying the input, cache-read, cache-write, output and
 reasoning token counts Muse wrote (its `cached_tokens` is not mapped: it duplicates
-the cache-read count). A session name Muse made itself is the header's title. The
+the cache-read count). An answer or a thought is the model's own message; a prompt's
+submitter is unknown. A session name Muse made itself is the header's title. Its folder is
+the `cwd` its route facts record, or else the workspace root in its metadata. The
 mapping was checked against Muse Code 1.4.25 (`muse.CHECKED_VERSIONS`).
 
 Pi keeps one JSONL file per session, `<time>_<session id>.jsonl`, in one of two layouts:
@@ -245,7 +248,10 @@ from one snapshot of the source:
   sessions stores nothing; the caller keeps the cursor. A cursor it cannot trust starts
   the read over, and says so. A Claude batch also names the prompt ids its lines moved
   the turn to (`prompt_ids`), a prompt that drew no request included, whatever kinds it
-  keeps.
+  keeps. `complete` says the call read every complete line the file holds. A Grok Build or
+  Muse Code prompt whose turn hasn't started is left out of a complete batch, and the
+  cursor points at it, so it comes with its turn from a later call; `max_bytes` doesn't
+  stop a call while a prompt is held.
 - `window` reads the last few turns, and pages back from there.
 
 A read that cannot open or read its source raises `Unreadable`, never an empty read. A
@@ -1458,7 +1464,7 @@ needs the `secrets` extra beside it.
 
 ## Interfaces
 
-`moxi_sessions.api` offers interfaces 2 to 12. Interface 3 is interface 2 plus
+`moxi_sessions.api` offers interfaces 2 to 13. Interface 3 is interface 2 plus
 `retention()` and `Retention`; a module that calls them loads sessions with
 `interface=3`. Interface 4 is interface 3 plus the list's reads: `sessions_list`,
 `sessions_more`, `sessions_newest`, `session_dirs` and `session_opened`; a module
@@ -1498,8 +1504,13 @@ cut list, `make_cut_list`, `CutListMade`, `find_markers`, `MarkerHits` and `Mark
 (see [The cut list](#the-cut-list)), and `named_under` (see [The roots a call
 reaches](#the-roots-a-call-reaches)); a module that calls them loads sessions with
 `interface=12`. `HELD_IN` has a sixth kind, `cut`, which a root has only while
-`cut_list` is set (see [Reading through the list](#reading-through-the-list)). Every call
-of interface 7 behaves as it did.
+`cut_list` is set (see [Reading through the list](#reading-through-the-list)).
+Interface 13 is interface 12 with no new name: the number says Grok Build's and Muse
+Code's readers are right, so a module that keeps what they give loads sessions with
+`interface=13`. With it, a `records_since` on a file that ends on a held prompt is
+`complete`, an assistant message's `writer` is `model`, `session_of` names a Muse
+session's id, and a Muse header with no recorded `cwd` gives the workspace root. Every
+call of interface 7 behaves as it did for the other harnesses.
 
 `writer(record)` names who a message or tool call's harness says wrote it, from the
 record's role, `injected`, `origin_kind` and flags, never its text: `person` (typed at

@@ -131,6 +131,7 @@ class PiHarness(Harness):
                      "reply-text",
                      "environ", "keep"})
     live_wait_s = LIVE_WAIT_S
+    guards_read_restarts = True
 
     @staticmethod
     def tool_points() -> dict[str, bool]:
@@ -226,7 +227,8 @@ class PiHarness(Harness):
             tc, ids, step = guard_ask(body, session_id=ep.ledger.session_id,
                                       record_path=self.record_path, env=ep.env,
                                       launch_cwd=self.cwd,
-                                      turn_started_at=ep.turn_started_at(), harness=NAME)
+                                      turn_started_at=ep.turn_started_at(),
+                                      limit_start=ep.limit_started_at, harness=NAME)
             return self.guards.ask(tc, ids, step).to_leg()
         if path == leg.PATH_AFTER_TOOL:
             return {"context": after_tool_ask(ep, body)}
