@@ -123,6 +123,18 @@ def test_options_are_set_in_order_and_again_after_a_clear_with_the_persons_pick(
                                             ("thought_level", "medium"), ("mode", "plan")]
 
 
+def test_a_clear_keeps_the_mode_the_person_picked_over_the_launchs(turns_env, home, tmp_path):
+    # The host's own command line passes `--mode` both ways.
+    write_config(turns_env, '[commands]\nallow = ["clear"]\n')
+    with hosted(tmp_path, launch_options={"mode": "default"}, mode="default") as (
+            host, endpoint, log):
+        assert host.option_set("mode", "plan") is True
+        before = len(log())
+        assert type(endpoint.command("clear")).__name__ == "Ran"
+        assert sets(log()[before:])[-1] == ("mode", "plan")
+        assert host._current_mode() == "plan"  # noqa: SLF001
+
+
 def test_a_resume_sets_the_launch_rows_options_again(turns_env, home, tmp_path):
     with hosted(tmp_path, resume="conv-9", launch_options={"mode": "plan"}) as (_, _e, log):
         assert [f["method"] for f in log()[:2]] == ["initialize", "session/resume"]
@@ -382,6 +394,102 @@ def test_a_persons_pre_tool_hook_refuses_a_covered_launch_and_names_it(
             hosted(tmp_path):
         pass
     assert not (tmp_path / "agy.jsonl").exists()
+
+
+HOOKED = {"gate": {"PreToolUse": [{"matcher": "run_command",
+                                   "hooks": [{"command": "./gate.sh"}]}]}}
+
+
+def gaps_in(folder, *words):
+    """Why a launch from `folder` with these words added is refused with the removal guard
+    on, or an empty text."""
+    return antigravity.guard_check(profiles.ProcessLaunch(
+        argv=("agy", "acp", *words), cwd=str(folder), env=os.environ,
+        guards=guard_on("removal"), mode="default")) or ""
+
+
+def put(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data), encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize("place", [
+    "person/.gemini/config/hooks.json",
+    "person/.gemini/config/plugins/p/hooks.json",
+    "person/.gemini/antigravity-cli/plugins/p/hooks.json",
+    "repo/sub/work/.agents/hooks.json",
+    "repo/sub/work/.agents/plugins/p/hooks.json",
+    "repo/sub/.agents/hooks.json",
+    "repo/.agents/hooks.json",
+    "extra/.agents/hooks.json",
+])
+def test_a_hook_wherever_the_agent_reads_one_is_a_call_a_guard_misses(
+        turns_env, home, tmp_path, place):
+    work = tmp_path / "repo" / "sub" / "work"
+    work.mkdir(parents=True)
+    (tmp_path / "repo" / ".git").mkdir()
+    words = ("--add-dir", str(tmp_path / "extra"))
+    assert gaps_in(work, *words) == ""
+    path = put(tmp_path / place, HOOKED)
+    assert f"PreToolUse hook './gate.sh' in {path} can auto-approve" in gaps_in(work, *words)
+
+
+def test_a_hook_above_a_folder_outside_git_is_not_read(turns_env, home, tmp_path):
+    work = tmp_path / "plain" / "work"
+    work.mkdir(parents=True)
+    put(tmp_path / "plain" / ".agents" / "hooks.json", HOOKED)
+    assert gaps_in(work) == ""
+
+
+def test_the_plugins_a_listing_names_are_read(turns_env, home, tmp_path):
+    put(tmp_path / "shared" / "p" / "hooks.json", HOOKED)
+    listing = home / ".gemini" / "config" / "plugins.json"
+    for named in (tmp_path / "shared", tmp_path / "shared" / "p"):
+        put(listing, {"entries": [{"path": str(named)}]})
+        assert "./gate.sh" in gaps_in(tmp_path)
+    listing.write_text("{", encoding="utf-8")
+    assert f"{listing} can't be read, so the plugins it lists aren't known" in gaps_in(tmp_path)
+
+
+@pytest.mark.parametrize("hook, missed", [
+    ({"enabled": False, **HOOKED["gate"]}, False),
+    ({"PreToolUse": [{"matcher": "read_file", "hooks": [{"command": "x"}]}]}, False),
+    ({"PreToolUse": [{"matcher": "browser_.*", "hooks": [{"command": "x"}]}]}, False),
+    ({"PostToolUse": [{"matcher": "*", "hooks": [{"command": "x"}]}]}, False),
+    ({"PreToolUse": [{"matcher": "read_file|run_.*", "hooks": [{"command": "x"}]}]}, True),
+    ({"PreToolUse": [{"matcher": "*", "hooks": [{"command": "x"}]}]}, True),
+    ({"PreToolUse": [{"hooks": [{"command": "x"}]}]}, True),
+    ({"PreToolUse": [{"matcher": "(", "hooks": [{"command": "x"}]}]}, True),
+    ({"PreToolUse": "a shape this module doesn't know"}, True),
+])
+def test_only_a_hook_that_is_on_and_matches_the_call_counts(
+        turns_env, home, tmp_path, hook, missed):
+    put(home / ".gemini" / "config" / "hooks.json", {"gate": hook})
+    assert ("run_command" in gaps_in(tmp_path)) is missed
+
+
+@pytest.mark.parametrize("words, missed", [
+    (("-dangerously-skip-permissions",), True),
+    (("--dangerously_skip_permissions=true",), True),
+    (("--dangerously-skip-permissions=false",), False),
+    (("-sandbox",), True),
+    (("--sandbox=0",), False),
+])
+def test_each_spelling_of_a_flag_counts_as_the_agent_reads_it(
+        turns_env, home, tmp_path, words, missed):
+    assert (f"acp.commands adds {words[0]!r}" in gaps_in(tmp_path, *words)) is missed
+
+
+@pytest.mark.parametrize("form", ["--gemini-dir {}", "--gemini-dir={}", "-gemini_dir={}"])
+def test_a_moved_gemini_folder_is_read_in_place_of_the_persons(
+        turns_env, home, tmp_path, form):
+    put(home / ".gemini" / "config" / "hooks.json", HOOKED)
+    words = form.format("moved").split(" ")
+    assert gaps_in(tmp_path, *words) == ""
+    put(tmp_path / "moved" / "antigravity-cli" / "settings.json",
+        {"toolPermission": "always-proceed"})
+    assert str(tmp_path / "moved") in gaps_in(tmp_path, *words)
 
 
 @pytest.mark.parametrize("flag", ["--dangerously-skip-permissions", "--sandbox"])

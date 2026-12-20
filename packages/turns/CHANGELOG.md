@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Antigravity can run under the shared ACP host (`agy acp`, tested on 1.6.0). A launch
-  that names no mode runs where commands, file writes and MCP calls ask. turns' removal,
+  that names no mode runs where commands, file writes and MCP calls ask. turns' removal
   and question-mode guards cover the calls Antigravity asks about, a subagent's calls
   included. The host refuses a mode or personal setting that keeps an otherwise askable
   call from a guard, naming the exact cause, and says which calls Antigravity never asks

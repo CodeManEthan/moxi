@@ -68,14 +68,6 @@ AUTH_REQUIRED = -32000
 LOG_KEEP_DAYS = 14
 
 
-def _option(given: dict) -> dict:
-    """A permission option as an interaction holds it: its ACP `optionId` as `option`."""
-    out = dict(given)
-    if "optionId" in out:
-        out["option"] = out.pop("optionId")
-    return out
-
-
 #: The waits before a prompt refused as busy is sent again, in seconds.
 BUSY_WAITS = (2.0, 4.0, 8.0, 16.0)
 #: The least a hook's ping waits for its answer, in seconds, and how much longer the
@@ -1192,7 +1184,9 @@ class AcpHost(Harness):
                     self.session_id = session_id
                     self.hook_heard = False
                 self._apply_options(strict=False)
-                self._apply_mode()
+                if not self.profile.keeps_options:
+                    # Where options are kept, the mode the person picked is set already.
+                    self._apply_mode()
                 self._write_agent_record()
                 self.endpoint.ready("clear", session_id)
                 self.endpoint.command_settled(request.id, Ran(session_id))

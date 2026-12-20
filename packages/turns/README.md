@@ -131,10 +131,14 @@ the guard and the exact mode, setting or allow rule. This includes `toolPermissi
 `always-proceed`, `proceed-in-sandbox` with `enableTerminalSandbox` on, and `command(...)`
 or `unsandboxed(...)` allow rules. turns reads your rules in
 `~/.gemini/antigravity-cli/settings.json` and `~/.gemini/config/config.json`, not a
-project's. Moxi answers a request itself only when a guard refuses or approves it; a bare
-shell start that no guard refuses waits for you. A judge you wrote that answers Allow does
-approve it. A personal `PreToolUse` hook can auto-approve too, so while a guard covers an
-askable call the launch is refused and names that hook and its file.
+project's, or in the folder `--gemini-dir` names in `acp.commands`. Moxi answers a request
+itself only when a guard refuses or approves it; a bare shell start that no guard refuses
+waits for you. A judge you wrote that answers Allow does approve it. A `PreToolUse` hook can
+auto-approve too, so while a guard covers a call it matches the launch is refused and names
+the hook and its file. turns reads the hooks agy reads: yours in `~/.gemini/config`, those
+of your plugins, and `.agents/hooks.json` and the plugins of the launch's folder, of each
+folder above it up to the git root, and of each added folder. A hook that is turned off, or
+whose matcher names other tools, refuses nothing.
 
 A message sent while Antigravity works joins that work, but agy ends the first turn at
 once and gives no sign that it took the message in. The message therefore reads held, and
@@ -152,7 +156,7 @@ tool call or new usage, its sender is told that the agent gave no answer to it. 
 drops a text that starts with `/` and names no command this way. A resumed session's first
 prompt can be missed here, when its agent repeats an old usage reading the host never saw.
 
-turns ships two ACP profiles, OpenCode's and Muse Code's. OpenCode runs as `opencode acp`
+OpenCode and Muse Code run over ACP too. OpenCode runs as `opencode acp`
 (tested on 1.19.5). The host puts the session's instructions and Moxi's MCP servers in `OPENCODE_CONFIG_CONTENT`,
 over the object you export there: what Moxi doesn't set stays yours, and your instruction
 files follow the session's. A value that is not a JSON object refuses the launch and names

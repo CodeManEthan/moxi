@@ -200,8 +200,6 @@ class Profile:
     guard_gaps: Callable[[ProcessLaunch], tuple[Mapping[str, str], bool]] | None = None
     #: One plain line shown at launch about inherent interaction-time limits.
     guard_notice: str | None = None
-    #: What the doctor says of the harness beyond its command and version.
-    notes: tuple[str, ...] = ()
     #: The tool name a question is judged as at the ask step.
     question_tool: str | None = None
     #: What a deny answers when no `reject_once` option is offered.

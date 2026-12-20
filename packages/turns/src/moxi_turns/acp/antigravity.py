@@ -15,7 +15,8 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Iterable, Mapping, Sequence
+import re
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 
 from .profiles import ProcessLaunch, Profile
@@ -57,9 +58,10 @@ RULE_TOOLS = {
     "unsandboxed": ("run_command",),
     "write_file": ("edit_file", "write_file"),
 }
-#: The person's files that hold permission rules, under the home folder.
+#: The person's files that hold permission rules, under the home folder; `--gemini-dir`
+#: moves their `.gemini`.
 RULE_FILES = (".gemini/antigravity-cli/settings.json", ".gemini/config/config.json")
-#: The person's hook file under agy's default gemini directory.
+#: The person's own hook file, moved the same way. `_hook_files` gives every other place.
 HOOK_FILES = (".gemini/config/hooks.json",)
 #: The `toolPermission` setting that approves every call.
 ALWAYS_PROCEED = "always-proceed"
@@ -120,47 +122,130 @@ def _home(env: Mapping[str, str]) -> Path:
     return Path(named) if named else Path.home()
 
 
-def _flag(argv: Sequence[str], name: str) -> bool:
-    return any(word == name or word.startswith(f"{name}=") for word in argv)
+def _named(word: str, name: str) -> bool:
+    """Whether `word` is the flag `name`: agy takes one dash or two, and `_` for `-`."""
+    return word.startswith("-") and word.lstrip("-").replace("_", "-") == name
 
 
-def _pre_tool_hooks(data: object) -> list[str]:
-    """Names found under a nonempty `PreToolUse` entry, or an empty list when none is
-    configured. A name is its command where the file gives one, else `PreToolUse hook`."""
-    found: list[str] = []
-
-    def commands(value: object) -> None:
-        if isinstance(value, Mapping):
-            command = value.get("command")
-            if isinstance(command, str) and command.strip():
-                found.append(command.strip())
-            for nested in value.values():
-                commands(nested)
-        elif isinstance(value, list):
-            for nested in value:
-                commands(nested)
-
-    def visit(value: object) -> None:
-        if isinstance(value, Mapping):
-            for key, nested in value.items():
-                if str(key).casefold() == "pretooluse".casefold() and nested:
-                    before = len(found)
-                    commands(nested)
-                    if len(found) == before:
-                        found.append("PreToolUse hook")
-                else:
-                    visit(nested)
-        elif isinstance(value, list):
-            for nested in value:
-                visit(nested)
-
-    visit(data)
-    return list(dict.fromkeys(found))
+def _flag(argv: Sequence[str], name: str) -> str | None:
+    """The word of `argv` that turns the switch `name` on, or None; the last one counts."""
+    found = None
+    for word in argv:
+        flag, given, value = word.partition("=")
+        if _named(flag, name):
+            found = None if given and value.lower() in ("0", "f", "false") else word
+    return found
 
 
-def unasked(env: Mapping[str, str], argv: Sequence[str] = ()) -> dict[str, str]:
-    """The tools the person's own settings let run without an ask, each with why. A file
-    that can't be read as settings counts against every tool a rule can cover."""
+def _values(argv: Sequence[str], name: str) -> list[str]:
+    """What each `name VALUE` or `name=VALUE` in `argv` gives."""
+    found = []
+    for at, word in enumerate(argv):
+        flag, given, value = word.partition("=")
+        if _named(flag, name) and (given or at + 1 < len(argv)):
+            found.append(value if given else argv[at + 1])
+    return found
+
+
+def _read(path: Path) -> tuple[object, str | None]:
+    """A JSON file's object, or why one that is there can't be read; (None, None) with no
+    file."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, NotADirectoryError):
+        return None, None
+    except (OSError, ValueError):
+        return None, f"{path} can't be read"
+    return (data, None) if isinstance(data, dict) else (None, f"{path} can't be read")
+
+
+def _plugin_hook_files(root: Path) -> Iterator[tuple[Path, str | None]]:
+    """The hook files of the plugins in `root`'s `plugins` folder and of those its
+    `plugins.json` lists, each a plugin or a folder of them; or what can't be read."""
+    folders = [root / "plugins"]
+    listing = root / "plugins.json"
+    data, problem = _read(listing)
+    if problem is not None:
+        yield listing, f"{problem}, so the plugins it lists aren't known"
+    entries = data.get("entries") if isinstance(data, dict) else None
+    for entry in entries if isinstance(entries, list) else ():
+        named = entry.get("path") if isinstance(entry, Mapping) else None
+        if isinstance(named, str) and named:
+            folder = root / Path(named).expanduser()
+            folders.append(folder)
+            yield folder / "hooks.json", None
+    for folder in folders:
+        try:
+            plugins = sorted(folder.iterdir())
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            yield folder, f"{folder} can't be read, so its plugins' hooks aren't known"
+            continue
+        for plugin in plugins:
+            yield plugin / "hooks.json", None
+
+
+def _hook_files(gemini_dir: Path, workspaces: Iterable[Path],
+                ) -> Iterator[tuple[Path, str | None]]:
+    """Every place agy 1.6.1 reads hooks from: the person's own file and plugins, and the
+    `.agents` of each workspace and of the folders above it up to its git root."""
+    yield gemini_dir / HOOK_FILES[0].removeprefix(".gemini/"), None
+    yield from _plugin_hook_files(gemini_dir / "config")
+    yield from _plugin_hook_files(gemini_dir / "antigravity-cli")
+    for workspace in workspaces:
+        tree = [workspace, *workspace.parents]
+        top = next((n for n, one in enumerate(tree) if (one / ".git").exists()), 0)
+        for folder in tree[:top + 1]:
+            yield folder / ".agents" / "hooks.json", None
+            yield from _plugin_hook_files(folder / ".agents")
+
+
+def _pre_tool_hooks(data: Mapping) -> Iterator[tuple[str, object]]:
+    """Each `PreToolUse` handler that is on in a hook file: its command, or `PreToolUse
+    hook` where the file gives none, and its group's matcher."""
+    for hook in data.values():
+        if not isinstance(hook, Mapping) or hook.get("enabled") is False:
+            continue
+        for event, groups in hook.items():
+            if str(event).casefold() != "pretooluse" or not groups:
+                continue
+            for group in groups if isinstance(groups, list) else (None,):
+                group = group if isinstance(group, Mapping) else {}
+                handlers = group.get("hooks", (None,))
+                for one in handlers if isinstance(handlers, (list, tuple)) else (None,):
+                    given = one.get("command") if isinstance(one, Mapping) else None
+                    yield (given.strip() if isinstance(given, str) and given.strip()
+                           else "PreToolUse hook"), group.get("matcher")
+
+
+def _matches(matcher: object, tool: str) -> bool:
+    """Whether a hook group's matcher may take `tool`. A matcher is a pattern for the whole
+    name; none, an empty one or `*` takes every tool. Some tools have another name in hooks
+    than over ACP, so a name this module doesn't know counts for each of those."""
+    if not isinstance(matcher, str) or matcher in ("", "*"):
+        return True
+    names = matcher.split("|")
+    if all(name in TOOLS for name in names):
+        return tool in names
+    if tool != "run_command":
+        return True
+    try:
+        return re.fullmatch(matcher, tool) is not None
+    except re.error:
+        return True
+
+
+def unasked(env: Mapping[str, str], argv: Sequence[str] = (),
+            cwd: str | os.PathLike | None = None) -> dict[str, str]:
+    """The tools that run without an ask under the person's settings, the command's words
+    and the hooks read for a launch in `cwd`, each with why. A file that can't be read
+    counts against every tool it could cover."""
+    here = Path(cwd) if cwd is not None else Path()
+    moved = _values(argv, "gemini-dir")
+    gemini_dir = here / moved[-1] if moved else _home(env) / ".gemini"
+    workspaces = [] if cwd is None else [here]
+    workspaces += [here / one for one in _values(argv, "add-dir")]
     reasons: dict[str, list[str]] = {}
 
     def add(tool: str, why: str) -> None:
@@ -168,16 +253,12 @@ def unasked(env: Mapping[str, str], argv: Sequence[str] = ()) -> dict[str, str]:
             reasons[tool].append(why)
 
     for name in RULE_FILES:
-        path = _home(env) / name
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            continue
-        except (OSError, ValueError):
-            data = None
-        if not isinstance(data, dict):
+        path = gemini_dir / name.removeprefix(".gemini/")
+        data, problem = _read(path)
+        if problem is not None:
             for tool in _DEFAULT_ASKS:
-                add(tool, f"{path} can't be read, so its allow rules aren't known")
+                add(tool, f"{problem}, so its allow rules aren't known")
+        if data is None:
             continue
         if data.get("toolPermission") == ALWAYS_PROCEED:
             for tool in _DEFAULT_ASKS:
@@ -192,35 +273,33 @@ def unasked(env: Mapping[str, str], argv: Sequence[str] = ()) -> dict[str, str]:
             kind = rule.partition("(")[0].strip() if isinstance(rule, str) else ""
             for tool in RULE_TOOLS.get(kind, ()):
                 add(tool, f"allow rule {rule!r} in {path} covers some of its calls")
-    for name in HOOK_FILES:
-        path = _home(env) / name
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            continue
-        except (OSError, ValueError):
-            for tool in _DEFAULT_ASKS:
-                add(tool, f"{path} can't be read, so its PreToolUse hooks aren't known")
-            continue
-        for hook in _pre_tool_hooks(data):
-            for tool in _DEFAULT_ASKS:
-                add(tool, f"PreToolUse hook {hook!r} in {path} can auto-approve its call")
-    if _flag(argv, "--dangerously-skip-permissions"):
+    for path, unread in _hook_files(gemini_dir, workspaces):
+        data, problem = (None, None) if unread is not None else _read(path)
+        if problem is not None:
+            unread = f"{problem}, so its PreToolUse hooks aren't known"
         for tool in _DEFAULT_ASKS:
-            add(tool, "acp.commands adds '--dangerously-skip-permissions'")
-    if _flag(argv, "--sandbox"):
-        add("run_command", "acp.commands adds '--sandbox'")
+            if unread is not None:
+                add(tool, unread)
+            for hook, matcher in _pre_tool_hooks(data) if data is not None else ():
+                if _matches(matcher, tool):
+                    add(tool, f"PreToolUse hook {hook!r} in {path} can auto-approve its call")
+    if (word := _flag(argv, "dangerously-skip-permissions")) is not None:
+        for tool in _DEFAULT_ASKS:
+            add(tool, f"acp.commands adds {word!r}")
+    if (word := _flag(argv, "sandbox")) is not None:
+        add("run_command", f"acp.commands adds {word!r}")
     return {tool: "; ".join(why) for tool, why in reasons.items()}
 
 
 def guard_gaps(entries: Iterable, mode: str, env: Mapping[str, str],
-               argv: Sequence[str] = ()) -> dict[str, str]:
+               argv: Sequence[str] = (),
+               cwd: str | os.PathLike | None = None) -> dict[str, str]:
     """Each guard in `entries` that covers an ask this launch's mode or settings disable,
     by id, with the tools and why. Calls that Antigravity never asks about are disclosed by
     `GUARD_NOTICE`, not refused. A question always comes to the host, so it is never one."""
     asks = ASKS.get(mode, frozenset())
     asks_in_some_mode = frozenset().union(*ASKS.values())
-    allowed = unasked(env, argv)
+    allowed = unasked(env, argv, cwd)
     out: dict[str, str] = {}
     for entry in entries:
         if entry.step != "call":
@@ -243,7 +322,7 @@ def guard_check(launch: ProcessLaunch) -> str | None:
     """Why this launch is refused before agy starts, or None. The doctor reads the same
     result without starting it."""
     mode = launch.mode or DEFAULT_MODE
-    gaps = guard_gaps(launch.guards, mode, launch.env, launch.argv)
+    gaps = guard_gaps(launch.guards, mode, launch.env, launch.argv, launch.cwd)
     if not gaps:
         return None
     detail = "; ".join(f"guard {one} would miss {calls}" for one, calls in gaps.items())
@@ -295,7 +374,6 @@ PROFILE = Profile(
     guard_note=GUARD_NOTICE,
     question_tool="ask_question",
     agents=("shell",),
-    notes=NOTES,
     doctor_rows=doctor_rows,
     modes={mode: mode for mode in ("default", "accept-edits", "auto", "plan")},
 )
