@@ -13,8 +13,10 @@ the session is ready (`Composition.first`), as a Codex or OpenCode host launch's
 The ACP adapter mints the session id, so a fresh launch carries none; a resume
 (`Context.resume`) passes the stored one on `--resume`. What the host takes no flag
 for is refused, never dropped: a `model` row, flags passed on, a fork, and a comms
-name. A harness row its catalog's `acp` mode does not take is refused when it was chosen
-for this launch, and left out and recorded when it is only a default (`catalog.fit`).
+name. Where the harness's catalog has an `acp` mode, its other rows are checked against
+it: a row the mode takes goes to the host (`--mode`) or, by `--agent-arg`, to the agent's
+own command line; one it does not take is refused when it was chosen for this launch, and
+left out and recorded when it is only a default (`catalog.fit`).
 """
 
 from __future__ import annotations
@@ -35,6 +37,8 @@ OPENCODE_CONFIG_ENV = frozenset({
     "OPENCODE_CONFIG_DIR",
     "OPENCODE_PERMISSION",
 })
+#: The flags that are the host's own; any other goes to the agent.
+HOST_FLAGS = frozenset({"--mode"})
 
 
 class NotCarried(catalog.Refused):
@@ -65,9 +69,11 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
         raise NotCarried(catalog.EXTRA, "turns' ACP host takes no flags passed on",
                          "leave the extra flags out, or launch with another target")
     cwd = common.cwd_of(values)
-    mode = catalog.load(harness).modes.get(MODE)
-    not_applied = () if mode is None else catalog.fit(
-        harness, MODE, values, ctx.chosen).not_applied
+    cat = catalog.load(harness)
+    mode = cat.modes.get(MODE)
+    fit = None if mode is None else catalog.fit(harness, MODE, values, ctx.chosen)
+    not_applied = () if fit is None else fit.not_applied
+    off = None if mode is None or ctx.compaction_enabled else mode.compaction_off
     posture = ctx.posture_of(values)
     text = common.first_turn(ctx.actor, brief=ctx.brief,
                              handoff=values.get("handoff") or None,
@@ -89,15 +95,23 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
         argv += ["--instructions-file", instructions_file.path]
     if ctx.resume:
         argv += ["--resume", str(ctx.session_id)]
+    for name, value in () if fit is None else fit.applied.items():
+        if cat[name].owned:
+            continue                          # the directory, on the host's own --cwd
+        words = cat[name].tokens(MODE, value, cwd=cwd)
+        own = bool(words) and words[0] in HOST_FLAGS
+        if own and name not in ctx.chosen:
+            words = [*words, "--keep-stricter"]
+        argv += words if own else [f"--agent-arg={word}" for word in words]
+    argv += [f"--agent-arg={word}" for word in (() if off is None else off.args)]
     env = common.stamps(ctx.request_id, turns=True, options=ctx.options(values))
-    off = None if ctx.compaction_enabled or mode is None else mode.compaction_off
     if off is not None:
         env = {**env, **off.env}
     recorded = common.recorded(harness, values, MODE, not_applied)
     common.check_sizes(argv, values=recorded, brief=ctx.brief, env=env, prompt=None,
                        is_windows=ctx.windows)
     kept_env = OPENCODE_CONFIG_ENV if harness == "opencode" else frozenset()
-    unset = tuple(name for name in catalog.load(harness).env_remove
+    unset = tuple(name for name in cat.env_remove
                   if name not in env and name not in kept_env)
     return Composition(harness=harness, mode=MODE, target=TARGET, argv=tuple(argv),
                        env=env, values=recorded, prompt=None, first=text,

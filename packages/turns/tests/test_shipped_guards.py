@@ -64,6 +64,8 @@ def guards_switches() -> set[str]:
 
 def test_the_declarations_match_the_design():
     assert REMOVAL.calls == {"claude": ("Bash",), "codex": ("Bash",),
+                             "muse": ("bash", "bash_input", "monitor", "powershell",
+                                      "powershell_input"),
                              "opencode": ("bash", "shell"), "pi": ("bash", "powershell")}
     assert REMOVAL.who == guards.WHO[0]
     assert REMOVAL.match == {"command": guards.REMOVAL_MATCH} and REMOVAL.match_flags == "i"
@@ -73,6 +75,7 @@ def test_the_declarations_match_the_design():
     nested = BY_NAME["no-nested-agents"]
     assert nested.calls == {"claude": ("Agent", "Task"),
                             "codex": ("spawn_agent", "collaborationspawn_agent"),
+                            "muse": ("workflow",),
                             "opencode": ("task", "subagent")}
     assert (nested.who, nested.judge, nested.switch) == ("agents", None,
                                                          "guards.no_nested_agents")

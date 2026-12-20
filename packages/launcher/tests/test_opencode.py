@@ -1259,6 +1259,7 @@ def test_an_acp_launch_runs_turns_acp_host_with_its_cwd_alone(work):
     got = over_acp(work)
     assert (got.mode, got.target) == ("acp", "acp")
     assert got.argv[:5] == (ACP_BIN, "--harness", HARNESS, "--cwd", str(work))
+    assert not [word for word in got.argv if word.startswith("--agent-arg")]
     assert catalog.load(HARNESS).modes["acp"].words == "opencode acp"
     kept = {"OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG_DIR",
             "OPENCODE_PERMISSION"}

@@ -44,6 +44,7 @@ import json
 import os
 import re
 import shutil
+import sys
 import time
 from collections.abc import Iterator
 
@@ -498,7 +499,9 @@ def _acp_rows(settings, records: list[tuple[object, dict, dict]]) \
         version_cmd = profile.version_cmd
         if version_cmd:
             default_argv = profile.command(values, os.environ)
-            if version_cmd[:len(default_argv)] == default_argv:
+            if profile.version_from_command:
+                version_cmd = (command, *version_cmd[1:])
+            elif version_cmd[:len(default_argv)] == default_argv:
                 version_cmd = (*argv, *version_cmd[len(default_argv):])
             elif argv != default_argv:
                 version_cmd = (*argv, *version_cmd[1:])
@@ -534,9 +537,36 @@ def _acp_rows(settings, records: list[tuple[object, dict, dict]]) \
         yield _acp_mcp_row(profiles.get(name), last_mcp.get(name, (0.0, None))[1])
     for name in profiles.names():
         profile = profiles.get(name)
-        if profile.guard_note is not None:
+        if isinstance(profile.hooks, profiles.HookPath):
+            yield _acp_hook_guard_row(profile)
+        elif profile.guard_note is not None:
             yield _acp_guard_row(profile, unguarded.get(name, {}),
                                  plugin_judged.get(name, {}), settings)
+        if profile.doctor_rows is not None:
+            for title, state, detail in profile.doctor_rows(os.environ):
+                yield moxi_doctor.Row(MODULE, title, state, detail)
+
+
+def _acp_hook_guard_row(profile) -> moxi_doctor.Row:
+    """Whether the guards see every call of a harness that takes turns' hooks here."""
+    here = sys.platform in profile.hooks.systems
+    if here and profile.pre_tool_complete:
+        systems = ", ".join({"darwin": "macOS", "linux": "Linux", "win32": "Windows"}
+                            .get(system, system) for system in profile.hooks.systems)
+        detail = (f"turns' hooks judge every tool call, a subagent's and an MCP call "
+                  f"included (proved on {systems}, {profile.title} {profile.tested}); "
+                  f"a guard that "
+                  f"names no {profile.title} tool, question mode among them, doesn't "
+                  "cover it, and one that names only ACP kinds of call judges only what "
+                  f"{profile.title} asks about; the launch names each one that is on")
+    else:
+        system = {"darwin": "macOS", "linux": "Linux", "win32": "Windows"}.get(
+            sys.platform, sys.platform)
+        detail = (f"turns' hooks are not proved on {system}: the guards judge only "
+                  "what the agent asks about, and a launch whose calls a guard covers is "
+                  "refused")
+    return moxi_doctor.Row(MODULE, f"ACP {profile.name} guards", "ok" if here else "warn",
+                           detail)
 
 
 def _stem(word: str) -> str:

@@ -6,6 +6,9 @@
   can never act on says so in one warning line and goes on: a model cache has no lifetime
   for (the line names cache's `[[lifetime]]` rows), a free model, or, for `keep_warm` and
   `recycle_on_expiry = compact`, one whose cache lasts 360 s or less.
+- Muse launches on the `acp` target. `trust_cwd` and `disable_request_user_input` reach it
+  there, and the new posture row `session_mode` sets when Muse asks before a tool runs. A
+  row a harness's `acp` mode doesn't take is refused when you chose it.
 - OpenCode has an `acp` mode for turns' shared ACP host. It takes the launch directory and
   compaction control, preserves the person's OpenCode config environment for the host to
   resolve, records default rows the mode leaves out, and refuses chosen rows or extra flags

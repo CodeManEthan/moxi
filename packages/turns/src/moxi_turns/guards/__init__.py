@@ -994,10 +994,15 @@ NO_NESTED_AGENTS_DENY = (
 #: OpenCode 1 names the shell call `bash` and a spawn `task`, OpenCode 2 `shell` and
 #: `subagent`; the names don't collide, so each guard names both. Pi's shell tools are
 #: `bash` and `powershell`, the extension's own `SHELL_TOOLS`; Pi has no subagent and no
-#: question tool, so no-nested-agents and question mode name nothing there.
+#: question tool, so no-nested-agents and question mode name nothing there. Muse runs a
+#: command by `bash` or `powershell` and `monitor`, and types into a live shell by
+#: `bash_input` or `powershell_input`, whose text its profile gives as `command`. Muse
+#: starts subagents by `workflow`.
 GUARDS = (
     Guard(name="removal",
           calls={"claude": ("Bash",), "codex": ("Bash",),
+                 "muse": ("bash", "bash_input", "monitor", "powershell",
+                          "powershell_input"),
                  "opencode": ("bash", "shell"), "pi": ("bash", "powershell")},
           match={"command": REMOVAL_MATCH}, match_flags="i",
           judge="moxi_turns.guards.removal:judge", on_error="allow", switch="guards.removal",
@@ -1007,6 +1012,7 @@ GUARDS = (
     Guard(name="no-nested-agents",
           calls={"claude": ("Agent", "Task"),
                  "codex": ("spawn_agent", "collaborationspawn_agent"),
+                 "muse": ("workflow",),
                  "opencode": ("task", "subagent")}, who="agents",
           deny=NO_NESTED_AGENTS_DENY, switch="guards.no_nested_agents",
           doc="Stop subagents from starting subagents of their own."),
