@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A Codex, Claude, OpenCode or ACP host keeps a stop ask that lands during launch, in a
+  weak-reference callback or in a Python finalizer, and repeated asks leave cleanup whole.
 - A delivery to an ACP session that isn't from the Sessions page and starts with `/` goes
   in as plain text, under a line naming its sender. What you type on the page goes as typed.
   A prompt that ends with nothing from the agent is reported to its sender as unanswered.
