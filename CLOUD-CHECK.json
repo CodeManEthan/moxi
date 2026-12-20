@@ -1,0 +1,19 @@
+{
+  "tip": "763bf164a0e6511bc9e5b55335698e3a6c5764b5",
+  "base": "22843df4bec8c7838db244de3619c1aa65420e25",
+  "command": "MOXI_TEST_WORKERS=4 timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base 22843df4bec8c7838db244de3619c1aa65420e25",
+  "exit": 1,
+  "packages": {
+    "rounds": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/rounds/tests/test_queue_carry.py::test_a_check_that_ends_while_an_update_waits_keeps_its_result[while the lander waits]"
+  ],
+  "environment_failures": [],
+  "duration_s": 1018,
+  "notes": "Only package selected: rounds (7851 passed, 5 skipped, 1 failed then passed alone in 1.58s). All static steps passed (lock, tags, refs, names, ruff, renames, release, pronouns, machine, times, reads, stamps, web, sync, lint); npm ci ok; Chromium 1243 symlinked as 1248. git is 2.43.0 (git-core PPA blocked by proxy); no failure traced to old git. Memory not capped (no systemd user manager).",
+  "failure_text": {
+    "packages/rounds/tests/test_queue_carry.py::test_a_check_that_ends_while_an_update_waits_keeps_its_result[while the lander waits]": "    \n        assert update.stopped == \"updated\" and update.ensured == [True]\n        ((carried, waits, stopped),) = update.ran\n        assert [one[\"carried\"] for one in carried] == [True]\n        assert waits == [] and stopped == []\n        assert quiet.live_tickets() == []\n>       assert queue().member(ROUND, \"B1\").state == queue_file.IN_BATCH\nE       AssertionError: assert 'landed' == 'in batch'\nE         \nE         - in batch\nE         + landed\n"
+  }
+}
