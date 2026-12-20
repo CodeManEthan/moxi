@@ -253,9 +253,9 @@ def _unread(found: Read, now: float) -> tuple[str, str] | None:
     one that found it, and for one that read the whole file and met none."""
     scanned = _size(_clock.CLOCK_SCAN_LIMIT)
     if found.outcome == "synthetic":
-        since = "" if found.since is None else f" since {times.near(found.since, now=now)}"
+        from_when = "" if found.since is None else f" since {times.near(found.since, now=now)}"
         code, reason = _clock.LIMIT_BLOCKED, (
-            f"limit-blocked{since}: the newest requests in the last {scanned} are all "
+            f"limit-blocked{from_when}: the newest requests in the last {scanned} are all "
             "synthetic")
     elif found.outcome == "limit":
         code, reason = _clock.SCAN_LIMIT, (
