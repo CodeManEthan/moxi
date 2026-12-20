@@ -4465,10 +4465,13 @@ def test_signed_out_in_real_usage_store_holds_no_marks_queue_entry_until_aged_ou
         brief, tmp_path, monkeypatch):
     """End-to-end: a recent signed-out in usage's store holds a no-marks queue entry."""
     import subprocess
+    import sys
     import time
 
-    usage_api = pytest.importorskip("moxi_usage.api", reason="usage is not installed")
-    from moxi_usage import signin
+    from moxi_dev.testing import console_script
+
+    pytest.importorskip("moxi_usage.api", reason="usage is not installed")
+    usage_api = modules.load("usage", interface=15).api
 
     main = tmp_path / "accounts" / "main"
     config.set_value("moxi", "accounts", [
@@ -4480,19 +4483,27 @@ def test_signed_out_in_real_usage_store_holds_no_marks_queue_entry_until_aged_ou
     file.write_text('[rotation.a1]\nharness = "claude"\n')
     add(brief, tmp_path, "--id", "j", "--harness", "claude")
 
-    monkeypatch.setattr("moxi.harnesses.binary", lambda *args, **kwargs: "/bin/claude")
-    monkeypatch.setattr(
-        signin.proc, "run",
-        lambda command, **kwargs: subprocess.CompletedProcess(
-            command, 1, stdout=b'{"loggedIn": false}', stderr=b""))
-    now = time.time()
-    signin.refresh_all(now=now, force=True)
+    # The person's own command reads the sign-in, from a claude that is signed out.
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    console_script(bin_dir, "claude",
+                   "import sys\nprint('{\"loggedIn\": false}')\nsys.exit(1)\n")
+    monkeypatch.setenv("PATH", os.pathsep.join((str(bin_dir), os.environ["PATH"])))
+    subprocess.run([sys.executable, "-m", "moxi", "usage", "accounts"], check=True,
+                   capture_output=True, timeout=60)
+    assert usage_api.signin_states()["main"].state == "signed-out"
 
     launcher = Launcher()
     run_tick(usage_api, launcher)
     assert find("j").state == "waiting" and launcher.requests == []
 
     # Once the stored signed-out read is over two hours old, the entry launches.
-    signin.refresh_all(now=now - signin.SIGNED_OUT_MAX_AGE_S - 60, force=True)
-    run_tick(usage_api, launcher)
+    class LaterUsage:
+        def __getattr__(self, name):
+            return getattr(usage_api, name)
+
+        def room(self, *args, **kwargs):
+            return usage_api.room(*args, now=time.time() + 2 * 3600 + 60, **kwargs)
+
+    run_tick(LaterUsage(), launcher)
     assert find("j").state == "running" and len(launcher.requests) == 1
