@@ -297,6 +297,9 @@ class Held:
                      default=0.0)
         if newest and self._started - newest < SETTLE_S:
             self._pending = True
+            # Nothing is noted yet, so each look and import until the first comparison
+            # notes what is loaded, an update in between included.
+            self._capture_loads = True
             self._unknown("a Moxi update may still be being written")
 
     def _answer(self) -> dict[str, Any]:

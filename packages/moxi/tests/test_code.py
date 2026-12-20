@@ -283,6 +283,18 @@ def test_a_process_started_during_an_update_is_old(install, monkeypatch):
     assert code.look(held)["state"] == "old"
 
 
+def test_an_update_after_a_start_within_a_minute_of_another_is_old(install, monkeypatch):
+    install.put("moxi-demo", {"moxi_demo/__init__.py": "VALUE = 1\n"}, age_s=30)
+    importlib.import_module("moxi_demo")
+    now = time.time()
+    monkeypatch.setattr(proc, "identity", lambda pid: proc.ProcId(pid, now))
+    held = code.Held()
+    clock = Clock(monkeypatch)
+    clock.pass_s(600)
+    install.put("moxi-demo", {"moxi_demo/__init__.py": "VALUE = 2\n"}, age_s=-300)
+    assert settled(held)["state"] == "old"
+
+
 def test_process_and_record_times_too_close_to_order_are_unknown(install, monkeypatch):
     record = install.put("moxi-demo", {"moxi_demo/__init__.py": "VALUE = 1\n"})
     os.utime(record, (102.0, 102.0))
