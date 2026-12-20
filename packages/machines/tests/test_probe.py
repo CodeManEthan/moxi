@@ -14,6 +14,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from moxi import proc
+
 from machines_kit import FakeSsh, cmd, linux, macos, powershell, write_record
 from moxi_machines import api, probe, record
 
@@ -248,6 +250,103 @@ def test_a_terminal_interrupt_reaches_ssh_before_its_jump(tmp_path, monkeypatch)
     assert child.returncode == 130
     assert carried.exists()
     assert not interrupted.exists()
+
+
+KILLED_JUMP = """
+import os, signal, sys, time
+pid_file, goodbye, carried, signalled, stuck = sys.argv[1:6]
+signal.signal(signal.SIGHUP, signal.SIG_IGN)
+signal.signal(signal.SIGTERM, lambda *_: open(signalled, "w").close())
+with open(pid_file + ".new", "w", encoding="utf-8") as fh:
+    fh.write(str(os.getpid()))
+os.rename(pid_file + ".new", pid_file)
+while stuck == "stuck" or not os.path.exists(goodbye):
+    time.sleep(0.02)
+open(carried, "w").close()
+"""
+KILLED_SSH = """
+import os, signal, subprocess, sys, time
+jump, leaves, ssh_pid_file, jump_pid_file, goodbye = sys.argv[1:6]
+def stop(*_):
+    open(goodbye, "w").close()
+    os._exit(255)
+signal.signal(signal.SIGTERM, stop)
+subprocess.Popen([sys.executable, jump, *sys.argv[4:9]])
+while not os.path.exists(jump_pid_file):
+    time.sleep(0.02)
+with open(ssh_pid_file + ".new", "w", encoding="utf-8") as fh:
+    fh.write(str(os.getpid()))
+os.rename(ssh_pid_file + ".new", ssh_pid_file)
+if leaves == "leaves":
+    sys.exit(0)
+while True:
+    time.sleep(1)
+"""
+
+
+def kill_supervisor(tmp_path: Path, *, group: bool, stuck: bool = False,
+                    leaves: bool = False) -> float:
+    """SIGKILL the supervisor of a running session, alone or with its process group, and
+    return how long ssh and its jump took to go. `stuck`: the jump never ends by itself;
+    `leaves`: ssh has exited by then, so only its jump is left."""
+    names = ("ssh.pid", "jump.pid", "goodbye", "carried", "signalled")
+    files = [str(tmp_path / name) for name in names]
+    box = machine(ssh=[sys.executable, script(tmp_path, "killed_ssh.py", KILLED_SSH),
+                       script(tmp_path, "killed_jump.py", KILLED_JUMP),
+                       "leaves" if leaves else "stays", *files,
+                       "stuck" if stuck else "ends"])
+    child = subprocess.Popen(api.ssh_argv(box, "x"), stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             process_group=0)
+    ssh_pid = None
+    try:
+        ssh_pid = wait_for_pid(tmp_path / "ssh.pid")
+        ssh = proc.identity(ssh_pid)
+        jump = proc.identity(wait_for_pid(tmp_path / "jump.pid"))
+        assert jump is not None
+        if leaves:
+            while ssh is not None and proc.alive(ssh):
+                time.sleep(0.02)
+        else:
+            assert ssh is not None
+        assert child.poll() is None
+        started = time.monotonic()
+        if group:
+            os.killpg(child.pid, signal.SIGKILL)
+        else:
+            os.kill(child.pid, signal.SIGKILL)
+        child.wait(timeout=5)
+        left = [one for one in (ssh, jump) if one is not None]
+        while any(proc.alive(one) for one in left):
+            assert time.monotonic() - started < 10, "ssh or its jump is still running"
+            time.sleep(0.02)
+        return time.monotonic() - started
+    finally:
+        end_group(child.pid)
+        if ssh_pid is not None:
+            end_group(ssh_pid)
+        child.wait(timeout=5)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups and signals")
+@pytest.mark.parametrize("group", [False, True], ids=["alone", "group"])
+def test_a_killed_supervisor_has_ssh_say_goodbye_through_its_jump(tmp_path, group):
+    took = kill_supervisor(tmp_path, group=group)
+    assert (tmp_path / "carried").exists()
+    assert not (tmp_path / "signalled").exists()
+    assert took < api.SSH_END_GRACE_S
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups and signals")
+@pytest.mark.parametrize("leaves", [False, True], ids=["ssh-running", "ssh-exited"])
+@pytest.mark.parametrize("group", [False, True], ids=["alone", "group"])
+def test_a_killed_supervisor_leaves_no_stuck_jump(tmp_path, monkeypatch, group, leaves):
+    # Long enough that the supervisor is still in its own grace when it is killed.
+    monkeypatch.setattr(probe, "SSH_END_GRACE_S", 1.5)
+    took = kill_supervisor(tmp_path, group=group, stuck=True, leaves=leaves)
+    assert (tmp_path / "signalled").exists()
+    # The grace, then at most a second from SIGTERM to SIGKILL, and room for a busy host.
+    assert took < 1.5 + 1 + 2
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX execute permission")

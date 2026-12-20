@@ -124,7 +124,8 @@ def ssh_argv(machine: Machine, command: str, *, options: Sequence[str] = ()) -> 
     with SIGHUP ignored in a process group of its own, which the ProxyCommand inherits.
     Once ssh exits, the supervisor gives that group `SSH_END_GRACE_S` to carry ssh's
     goodbye, then ends any survivor. An interrupt reaches ssh alone first, so the jump
-    can still carry the goodbye. A client that can't be run here gets no supervisor, so
+    can still carry the goodbye. A supervisor killed outright, alone or with its process
+    group, has ssh and its jump ended the same way, in the same time. A client that can't be run here gets no supervisor, so
     starting it raises `OSError`, which `unreached` reads."""
     if not machine.by_ssh:
         raise _no_ssh(machine)

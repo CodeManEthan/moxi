@@ -116,10 +116,11 @@ never waits on a prompt or a stuck connection.
 When ssh ends, it tells the far machine, which then closes its session. On Linux and macOS
 ssh is started with SIGHUP ignored, so a `ProxyCommand` or `ProxyJump` on the way stays up
 long enough to pass that on. Its supervisor gives the jump 3 s, then ends any survivor;
-a timeout or terminal interrupt asks ssh alone first. An ssh that is killed outright tells
-the far machine nothing. A machine reached through a proxy that doesn't pass a closed connection on needs
-`ClientAliveInterval` set in its sshd's configuration, or the sessions of killed clients
-stay open there.
+a timeout or terminal interrupt asks ssh alone first. If the supervisor itself is killed,
+ssh and the jump are ended the same way. An ssh that is killed outright tells the far
+machine nothing. A machine reached through a proxy that doesn't pass a closed connection
+on needs `ClientAliveInterval` set in its sshd's configuration, or the sessions of killed
+clients stay open there.
 
 ```
 build-box: answers in 1.4 s: Linux, posix shell, moxi 0.1.12
