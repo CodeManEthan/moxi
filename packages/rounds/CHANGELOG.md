@@ -12,6 +12,11 @@
   and the check is not run twice. Hand install updates can use the same
   gate, which waits politely for 30 minutes by default and exits 75 without running the
   command if live work remains at its give-up time.
+- `moxi rounds brief --role build` writes one brief, `brief-<b>-build-<n>.md`, holding
+  every line of `--slices` in order, where it wrote one brief per line. Its stop line has
+  the builder commit each slice and hand off between slices, once the session says the
+  context passed its mark or where the next slice works in another area. The stage's base
+  brief, a split fix and a merge are written as before.
 - One unreadable queue file no longer ends the notice timer's pass. The timer skips that
   repo until the next pass, then continues retries for other repos, Landed lines and the
   self-start.

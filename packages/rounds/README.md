@@ -747,9 +747,10 @@ its commits) and commission without `--existing`, which cuts a new one.
 `next` warns once a round plans five or more stages that are builds, and refuses
 nothing for it: a part of the work that stands on its own can be a child round.
 
-A worker gets one slice: one mechanism or one file group, well under an hour. `fold`,
-and `commission` where it declares the stage's slices, warn of a slice given more
-minutes than the project's `slice_minutes` (45 unless set), and refuse nothing for it. Before a brief goes to a worker, the lead sizes it:
+A slice is one mechanism or one file group, well under an hour. `fold`, and `commission`
+where it declares the stage's slices, warn of a slice given more minutes than the
+project's `slice_minutes` (45 unless set), and refuse nothing for it. Before a brief
+goes to a worker, the lead sizes it:
 
 ```text
 $ moxi rounds mark alpha/search B1 --brief briefs/1a.md
@@ -782,19 +783,19 @@ what each waits for, the questions that hold the stage among them.
 
 `brief` writes the briefs a worker of a stage's open build is handed, so every worker
 of every build reads the same process, whether a queue job or a lead's subagent starts
-it. A build or merge worker gets one slice, in a session of its own, and commits it
-once. A fix worker gets every open finding in order, and a split into groups is the
-lead's choice.
+it. A build worker gets every slice of the build in order, commits each one once, and
+hands the rest to a fresh builder when its session says its context passed its mark or
+the next slice works in another area. A fix worker gets every open finding in order, and
+a split into groups is the lead's choice. A merge is one slice.
 
 ```text
 $ moxi rounds brief alpha/search B1 --role build --slices slices.txt --base-read extract-b1.md
 base: /home/you/notes/rounds/search/base-b1-1.md
-/home/you/notes/rounds/search/brief-b1-build-1-s1.md
-/home/you/notes/rounds/search/brief-b1-build-1-s2.md
+/home/you/notes/rounds/search/brief-b1-build-1.md
 ```
 
-- `--role build` writes one brief per line of `--slices FILE`, the slices in the order
-  they run, after the stage's base brief.
+- `--role build` writes one brief, `brief-<b>-build-<n>.md`, holding every line of
+  `--slices FILE`, the slices in the order they run, after the stage's base brief.
 - `--role fix --report FILE` writes one brief, `brief-<b>-fix-<n>.md`, holding every
   open finding of the report in the report's order. `--slices FILE` is a split the
   lead asks for: one brief per line, each line starting with the ids of the findings
@@ -807,22 +808,22 @@ base: /home/you/notes/rounds/search/base-b1-1.md
 Each worker's brief holds, in order: the data block `stage = "B<n>"` (a check's adds
 `verify = "build"`); the line `Brief for round <round>, stage B<n>, role <role>; lead
 <lead>; round folder <path>.`; the commission block, then each ruling recorded since
-that reaches the stage; the role's paragraph; the numbered slice list with its own
-slice marked, and past the first slice the base commit the slices before it are
-committed on; for a fix with no `--slices`, a Findings list of every open finding in
-order, with no slice marked, and a stop line that hands off between findings once the
-session says the context passed its mark; for a check, in place of the list, what
-`next` prints for the stage's verification step; the stop line, for every role but
-check; the foreground line, with
-the ask to commit before the report for every role but check; the repo's `role_brief`
-lines for the role; and the `--note`. The stop line names no figure: a run's mark lives
-in its own settings, and its session says when it is passed. The foreground line tells
-the worker to run every command in the foreground and wait for it, since its session
-ends when its turn ends and every shell still running dies with it; it names no
-harness, tool or model. A build's base brief,
+that reaches the stage; the role's paragraph; the numbered slice list, for a build with
+the base commit its committed slices are read from, for a split fix or a merge with the
+brief's own slice marked, and past a split's first slice the base commit the slices
+before it are committed on; for a fix with no `--slices`, a Findings list of every open
+finding in order, with no slice marked, and a stop line that hands off between findings
+once the session says the context passed its mark; for a check, in place of the list,
+what `next` prints for the stage's verification step; the stop line, for every role but
+check; the foreground line, with the ask to commit before the report for every role but
+check; the repo's `role_brief` lines for the role; and the `--note`. The stop line names
+no figure: a run's mark lives in its own settings, and its session says when it is
+passed. The foreground line tells the worker to run every command in the foreground and
+wait for it, since its session ends when its turn ends and every shell still running
+dies with it; it names no harness, tool or model. A build's base brief,
 `base-<b>-<n>.md`, holds the commission block, the text of each `--base-read` file of
-the round folder and, for each `--base-read` path in the repo, the ask to read it at
-the build's base commit; it hands out no task and is not sized.
+the round folder and, for each `--base-read` path in the repo, the ask to read it at the
+build's base commit; it hands out no task and is not sized.
 
 A stage that declared its slices at its commission takes check briefs only: each of
 its slices' briefs names its slice and is sized with `mark --brief`. Nothing is written

@@ -51,6 +51,34 @@ def test_a_running_background_command_holds_the_end_until_its_system_message(tmp
     assert found.ended is False and "background" in found.why
 
 
+def test_a_whole_conversations_turn_ends_by_its_own_lines(tmp_path):
+    calling = {"type": "PLANNER_RESPONSE", "source": "MODEL", "status": "DONE",
+               "created_at": AT, "step_index": 1, "model": "model-a", "input_tokens": 3,
+               "thinking": "look first", "content": "I'll look.",
+               "tool_calls": [{"name": "run_command", "args": {"command": "ls"}}]}
+    lines = [
+        _user(f"<USER_REQUEST>\n{OPENING}\n</USER_REQUEST>\n"
+              "<ADDITIONAL_METADATA>\nnoon\n</ADDITIONAL_METADATA>"),
+        calling,
+        {"type": "GENERIC", "source": "MODEL", "status": "RUNNING", "created_at": AT,
+         "step_index": 2, "content": "still going"},
+        _final(at=AT, step_index=3, content="Waiting."),
+        {"type": "SYSTEM_MESSAGE", "source": "SYSTEM", "status": "DONE",
+         "created_at": LATER, "step_index": 4, "content": "it ended"},
+        _final(step_index=5, content="Done."),
+    ]
+    whys = []
+    for count in range(1, len(lines) + 1):
+        _write(tmp_path, "s1", lines[:count])
+        found = turn_end("antigravity", opening=OPENING, since=SINCE, root=tmp_path)
+        assert found.session == "s1" and found.last[0] == count
+        whys.append((found.ended, found.why))
+    unfinished = (False, "its last record is not a final answer")
+    waiting = (False, "1 background command still to come back")
+    assert whys == [unfinished, unfinished, waiting, waiting, unfinished,
+                    (True, "turn ended")]
+
+
 def test_a_system_message_then_a_final_answer_is_ended(tmp_path):
     _write(tmp_path, "s1", [
         _user(),
