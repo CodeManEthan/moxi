@@ -24,6 +24,9 @@ places (`moxi.paths.home`):
   opencode row in the core's harness table) keep the XDG form, `opencode_xdg_home`:
   OpenCode reads skills and agents from the XDG folder and from `$OPENCODE_CONFIG_DIR`
   both, so the XDG row reaches it either way.
+- Pi: `$PI_CODING_AGENT_DIR`, else `~/.pi/agent`, as `moxi.paths.pi_agent_dir`
+  resolves Pi's own path forms: `mcp.json`, `AGENTS.md` and `skills/`. Pi has no agent,
+  hook or permission-rule form in loadout.
 
 A `Doc` is one harness file read once, and `write(doc, harness, keep)` the one write per
 file: both are the core's (`moxi.harnessfile`), which Claude's other writers share, with
@@ -47,9 +50,14 @@ from pathlib import Path
 from moxi import harnesses as harness_table, harnessfile
 from moxi.paths import claude_home
 
-HARNESSES = ("claude", "codex", "opencode")
+HARNESSES = ("claude", "codex", "opencode", "pi")
 #: Each harness's global instruction file, by its home.
-GLOBAL_NAMES = {"claude": "CLAUDE.md", "codex": "AGENTS.md", "opencode": "AGENTS.md"}
+GLOBAL_NAMES = {
+    "claude": "CLAUDE.md",
+    "codex": "AGENTS.md",
+    "opencode": "AGENTS.md",
+    "pi": "AGENTS.md",
+}
 
 
 def claude_json(env: Mapping[str, str] | None = None) -> Path:
@@ -86,9 +94,16 @@ def opencode_xdg_home(env: Mapping[str, str] | None = None) -> Path:
     return (Path(given) if given else _home(env) / ".config") / "opencode"
 
 
+def pi_home(env: Mapping[str, str] | None = None) -> Path:
+    """Pi's agent folder, through the core's reader of Pi's own path rules."""
+    from moxi.paths import pi_agent_dir
+
+    return pi_agent_dir(env)
+
+
 def home(harness: str, env: Mapping[str, str] | None = None) -> Path:
     return {"claude": claude_home, "codex": codex_home,
-            "opencode": opencode_home}[harness](env)
+            "opencode": opencode_home, "pi": pi_home}[harness](env)
 
 
 def present(names: Iterable[str], env: Mapping[str, str] | None = None) -> list[str]:
@@ -131,9 +146,10 @@ def shown(names: Iterable[str], rows: Iterable[tuple[str | None, str, str | None
 
 def settings_file(harness: str) -> Path | None:
     """The JSON file a harness's hooks and settings go in: Claude's `settings.json`,
-    Codex's `hooks.json`, OpenCode's `opencode.json`."""
+    Codex's `hooks.json`, OpenCode's `opencode.json`; Pi's MCP-only file is `mcp.json`."""
     return {"claude": claude_home() / "settings.json", "codex": codex_home() / "hooks.json",
-            "opencode": opencode_home() / "opencode.json"}.get(harness)
+            "opencode": opencode_home() / "opencode.json",
+            "pi": pi_home() / "mcp.json"}.get(harness)
 
 
 def _env(env: Mapping[str, str] | None) -> Mapping[str, str]:
@@ -207,5 +223,5 @@ def _backups(harness: str) -> Path:
 
 
 __all__ = ["HARNESSES", "GLOBAL_NAMES", "STANDING", "present", "shown", "claude_home",
-           "claude_json", "codex_home", "opencode_home", "opencode_xdg_home", "home",
+           "claude_json", "codex_home", "opencode_home", "opencode_xdg_home", "pi_home", "home",
            "settings_file", "global_file", "rules_file", "Refused", "Doc", "write", "backup"]

@@ -48,11 +48,14 @@ def zero_two_home():
 
 
 def lay_tokens(source: Path, dest: Path) -> None:
-    """0.2's token store as 0.2 left it: the directory 0700 and each file 0600, set here
-    rather than taken from the checkout. git keeps no mode but the execute bit, so a
-    fresh checkout has the fixture's files at whatever its umask gave them."""
-    dest.mkdir(parents=True, exist_ok=True)
-    os.chmod(dest, tokens.DIR_MODE)
+    """0.2's token store as 0.2 left it: the directory private (0700; on Windows, where
+    0.2 never ran, the access list of this user alone the store gives its folder) and
+    each file 0600, set here rather than taken from the checkout. git keeps no mode but
+    the execute bit, so a fresh checkout has the fixture's files at whatever its umask
+    gave them."""
+    from moxi import files
+
+    files.private_dir(dest)
     for f in source.iterdir():
         fd = os.open(dest / f.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, tokens.FILE_MODE)
         with os.fdopen(fd, "wb") as fh:
@@ -428,11 +431,14 @@ def test_setup_fails_the_install_when_the_move_refuses(capsys):
 
 @UNIX_SOCKETS
 def test_setup_leaves_the_move_to_the_daemon_while_0_2s_daemon_answers(capsys):
+    """Setup asks whether 0.2's daemon answers more than once (provisioning, then the
+    reconcile of reserved names), and the stand-in accepts none of those connects: its
+    backlog holds them all, as macOS's queue for a backlog of 1 would not."""
     zero_two_home()
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     paths.old_daemon_socket().parent.mkdir(parents=True, exist_ok=True)
     s.bind(str(paths.old_daemon_socket()))
-    s.listen(1)
+    s.listen(16)
     before = contents()
     try:
         assert run_setup() == (0, None)

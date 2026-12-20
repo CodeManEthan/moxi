@@ -43,7 +43,7 @@ def test_status_tells_the_origin_the_port_and_the_providers(make_host, fake):
         assert {p["module"]: p["state"] for p in got["providers"]} == {
             "demo": "started", "other": "started"}
         assert got["clashes"] == {"echo": ["demo", "other"]}
-        assert got["tools"] == []
+        assert got["tools"] == [{"name": "facilitate", "provider": "connector"}]
         assert ["demo bound", "ok", "the fake is up"] in got["rows"]
         assert ["tool echo", "fail", "declared by demo and other; served by neither"] \
             in got["rows"]
@@ -91,6 +91,20 @@ def test_more_methods_join_by_name_and_see_the_peer(make_host):
     # Windows has no user ids; the pipe's peer carries none there.
     uid = os.getuid() if hasattr(os, "getuid") else None
     assert seen == [(os.getpid(), uid, {"label": "phone"})]
+
+
+def test_the_stop_method_sets_the_serve_event_and_refuses_parameters(make_host):
+    from moxi import ipc
+    from moxi_connector.daemon import _stop_method
+
+    stopping = asyncio.Event()
+    with Running(started_host(make_host), ORIGIN,
+                 methods={"stop": _stop_method(stopping)}):
+        assert checks.ask("stop") == {"stopping": True}
+        assert stopping.is_set()
+        with pytest.raises(ipc.RpcError) as got:
+            checks.ask("stop", {"now": True})
+    assert got.value.code == -32602
 
 
 def test_the_probe_sees_only_a_nonce_it_registered(make_host):

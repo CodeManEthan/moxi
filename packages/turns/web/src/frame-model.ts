@@ -55,8 +55,8 @@ export interface ReachLine {
   after: string | null;
 }
 
-const BY_HAND = "Codex and OpenCode sessions started by hand don't.";
-const LAUNCHES = "Sessions Moxi launches in a terminal or a slot show here; other Codex and OpenCode sessions don't.";
+const BY_HAND = "Codex, OpenCode and Pi sessions started by hand don't.";
+const LAUNCHES = "Sessions Moxi launches in a terminal or a slot show here; other Codex, OpenCode and Pi sessions don't.";
 export const ABSENT = "Claude Code wasn't found when turns was installed, so its sessions can't show. Once it is installed, run this again: ";
 
 /**
@@ -85,12 +85,12 @@ export function reachLine(reach: Reach | null, launcher: boolean): ReachLine {
   const launched = (text: string): string => (reach?.codex === false
     ? text.replace("sessions Moxi launches", "Claude Code and OpenCode sessions Moxi launches")
       .replace("Sessions Moxi launches", "Claude Code and OpenCode sessions Moxi launches")
-      .replace("other Codex and OpenCode sessions", "Codex sessions and other OpenCode sessions")
+      .replace("other Codex, OpenCode and Pi sessions", "Codex sessions and other OpenCode and Pi sessions")
     : text);
   switch (claude) {
     case "start":
       return plain(launched("Interactive Claude Code sessions show here from their start, and sessions Moxi "
-                            + "launches in a terminal or a slot; other Codex and OpenCode sessions don't."));
+                            + "launches in a terminal or a slot; other Codex, OpenCode and Pi sessions don't."));
     case "setup":
       return { text: launched(`${LAUNCHES} Interactive Claude Code sessions started by hand can't show yet: run `),
                command: INSTALL_COMMAND, after: null };

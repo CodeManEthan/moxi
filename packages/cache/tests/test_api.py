@@ -15,7 +15,7 @@ import pytest
 
 from moxi import modules, paths as core_paths
 from moxi.config import Schema
-from moxi_cache import api, claude, clock, module, timer
+from moxi_cache import api, claude, clock, module, opencode, timer
 from moxi_sessions import api as sessions_api
 
 from conftest import claude_config, write_cache_config
@@ -43,10 +43,34 @@ def test_load_finds_the_module_and_its_api():
 
 def test_interface_1_holds_its_names():
     assert {"read", "KINDS", "CODES", "MISSING", "open_store", "projects_root",
-            "clock_records", "asking"} <= set(
-        api.__all__)
+            "clock_records", "asking", "last_requests", "Requests", "SubagentRequest",
+            "REQUESTS_KINDS"} <= set(api.__all__)
+    assert api.REQUESTS_KINDS == ("read", "unknown")
+    assert "subagents-unreadable" in api.CODES
     assert api.KINDS == ("warm", "cold", "fresh", "no-cache", "unknown")
     assert repr(api.MISSING) == "MISSING"
+
+
+@pytest.mark.parametrize("public_module", [api, opencode])
+def test_touched_export_lists_are_sorted_one_entry_per_line(public_module):
+    source = Path(public_module.__file__).read_text(encoding="utf-8")
+    match = re.search(r"^__all__ = \[\n(?P<body>.*?)^\]$", source, re.MULTILINE | re.DOTALL)
+    assert match is not None
+    assert match.group("body").splitlines() == [
+        f'    "{name}",' for name in sorted(public_module.__all__)
+    ]
+
+
+def test_the_last_requests_signature_is_fixed():
+    sig = inspect.signature(api.last_requests)
+    assert list(sig.parameters) == ["harness", "session_id", "projects_root",
+                                    "cache_source", "now"]
+    assert all(sig.parameters[n].kind is inspect.Parameter.KEYWORD_ONLY
+               and sig.parameters[n].default is None
+               for n in ("projects_root", "cache_source", "now"))
+    assert list(api.Requests.__dataclass_fields__) == [
+        "kind", "main_at", "subagents", "reason", "code"]
+    assert list(api.SubagentRequest.__dataclass_fields__) == ["agent_id", "at"]
 
 
 def test_the_read_signature_is_fixed():
@@ -84,7 +108,7 @@ def test_read_never_raises(monkeypatch):
     def boom(*a, **k):
         raise RuntimeError("inside")
 
-    for name in ("claude", "codex", "opencode"):
+    for name in ("claude", "codex", "opencode", "pi"):
         target = getattr(api, name)
         monkeypatch.setattr(target, "read", boom)
         got = api.read(name, "x")
@@ -211,3 +235,50 @@ def test_asking_starts_no_process_and_writes_no_file(subscribed, monkeypatch, tm
     before = files()
     assert api.asking({"MOXI_LAUNCHER_REQUEST": "doctor"}) == ("plain", "stamped")
     assert files() == before
+
+
+def test_cache_publishes_the_harnesses_its_watcher_times():
+    assert api.TIMED_HARNESSES == ("claude", "opencode")
+    assert set(api.TIMED_HARNESSES) <= set(api.HARNESSES)
+    assert "TIMED_HARNESSES" in api.__all__
+
+
+# --- lifetime_s -------------------------------------------------------------------------------
+
+USER_ROW = """
+[[lifetime]]
+harness = "opencode"
+provider = "google"
+models = ["gemini-a"]
+seconds = 900
+anchor = "request-start"
+source = "https://example.com/caching"
+checked = 2026-10-05
+"""
+
+
+@pytest.mark.parametrize("harness, provider, model, want", [
+    ("opencode", "openai", "gpt-6-astra", 1800),
+    ("opencode", "anthropic", "any-model", 300),
+    ("opencode", "opencode", "big-pickle", 0),
+    ("opencode", "google", "gemini-a", None),
+    ("opencode", "openai", "another-model", None),
+    ("codex", "openai", "gpt-5.6-sol", 5400),
+    ("claude", "anthropic", "any-model", None),
+    ("pi", "anthropic", "any-model", None),
+])
+def test_lifetime_s_gives_the_rows_seconds_zero_for_free_and_none_for_no_row(
+        harness, provider, model, want):
+    assert api.lifetime_s(harness, provider, model) == want
+    assert "lifetime_s" in api.__all__
+
+
+def test_lifetime_s_reads_the_users_own_rows(own_roots):
+    write_cache_config(own_roots, USER_ROW)
+    assert api.lifetime_s("opencode", "google", "gemini-a") == 900
+
+
+def test_lifetime_s_raises_for_a_table_that_does_not_load(own_roots):
+    write_cache_config(own_roots, USER_ROW.replace("seconds = 900", "seconds = 0"))
+    with pytest.raises(ValueError, match="seconds"):
+        api.lifetime_s("opencode", "openai", "gpt-6-astra")

@@ -1,7 +1,7 @@
 # moxi-memory
 
 Moxi's memory module lets an agent search its past sessions. It keeps a keyword index of
-the transcripts Claude Code, Codex and OpenCode write, read where each harness keeps them,
+the transcripts Claude Code, Codex, OpenCode and Pi write, read where each harness keeps them,
 and tells every session at its start that the search is there.
 
 1. **It indexes what was written in each session.** The messages a person or an agent
@@ -17,11 +17,10 @@ and tells every session at its start that the search is there.
 4. **It keeps up as sessions run.** An ended turn and an ending session each start a
    background read of that session's new lines, and a catch-up walk picks up what no
    trigger saw.
-5. **It can recall for the agent.** memory ships the `subconscious` child preset: in a
-   session launched with it on, a fork of the session searches past sessions and notes
-   at each prompt, or for a topic the agent names, and reports what it found before the
-   agent reads the prompt (below). A chat in the Claude apps can have one too, through
-   the connector's `recall` tool. Both run through the launcher.
+5. **It can recall for the agent.** A child preset of your own can give a fork memory's
+   recall brief, which searches past sessions and notes for a prompt or topic. memory
+   ships the `chat-recall` child preset for the connector's `recall` tool in the Claude
+   apps. Both run through the launcher.
 
 It writes nothing to a transcript, and its index holds nothing the transcripts can't give
 back: it can be deleted and built again from them.
@@ -38,17 +37,19 @@ moxi doctor memory
 | Command | Does |
 |---|---|
 | `moxi memory search WORDS [--project P] [--since TIME] [--harness H] [--results] [--subagents] [--scratch] [--forks] [--limit N] [--json]` | search past sessions, best match first (below) |
+| `moxi memory weigh [TEXT] [--project P] [--session ID] [--scratch] [--forks] [--subagents] [--json]` | print the short memory note for a prompt (below) |
 | `moxi memory ingest [--all]` | ask for a catch-up walk in the background, or with `--all` a read of every transcript from its start, and return at once |
 | `moxi memory reindex [--relabel]` | ask for a rebuild of the index in the background, and return at once (below) |
 | `moxi memory status [--json]` | print the index's state (below) |
 | `moxi memory export [--root DIR] [--to DIR] [--no-push]` | write one project's past sessions, redacted again, to its export folder, and commit and push it (below) |
 | `moxi memory import DIR` | build the index from a project's export instead of from transcripts (below) |
+| `moxi memory snapshot add NAME --at TIME [--prompt-file FILE] [--markers FILE]... [--sweep-transcripts] [--exclude-session ID]... [--keep-session ID]... [--cut-session ID]... [--exclude-notes GLOB]... [--keep-notes PATH]... [--notes-dir DIR]...` | cut a memory snapshot: a frozen, read-only copy of what recall reads, as it stood just before TIME (below) |
 
 Exit codes: 0 a search that ran, with or without a hit, an ingest or rebuild asked for, a
 status with an index, and an export or import done; 1 no index, or one that can't be read,
 an export or import refused, an export whose commit or push failed, and an ingest or
 reindex while the index came from an export; 2 bad arguments or a setting
-memory can't use.
+memory can't use; 3 a snapshot cut refused.
 
 ### Search
 
@@ -80,7 +81,7 @@ line. A search for one word is a single search.
   (`time.zone`). A weekday with no date, such as `Wed 23:58`, is refused: give the date.
   A bare number of four digits or fewer, such as `2026`, is refused rather than read as a
   moment in 1970; give `2026-01-01` for a year.
-- `--harness H`: only `claude`, `codex` or `opencode` sessions.
+- `--harness H`: only `claude`, `codex`, `opencode` or `pi` sessions.
 - `--results`: search the ends of tool results too.
 - `--subagents`: search subagent sessions too, which are indexed only while
   `index.include_subagents` is on.
@@ -99,7 +100,8 @@ is one command that opens the first hit's session around its time:
 moxi sessions read <session> --around 2026-11-06T14:03:22Z
 ```
 
-For a Codex or OpenCode hit it adds `--harness codex` or `--harness opencode`. `moxi
+For a Codex, OpenCode or Pi hit it adds `--harness codex`, `--harness opencode` or
+`--harness pi`. `moxi
 sessions read` is the sessions module's command; memory has no command of its own that
 shows a session.
 
@@ -137,6 +139,36 @@ were added), `filling` (`{"sources_read", "listed"}` or null), `rebuild_started_
 (the rebuild's start in epoch seconds, or null), `top_read_command` (the first hit's
 `read_command`) and `notes` (the incomplete-answer lines). With no
 index it prints `{"error": "missing" | "unreadable", "message": ...}` and exits 1.
+
+### Weigh a prompt
+
+`moxi memory weigh TEXT` shows which searchable parts of a prompt came up in past
+sessions, how many sessions held them, when they last appeared, and the two closest
+sessions worth opening. The count is context, not a decision about what matters. Leave
+TEXT out, or give `-`, to read standard input as UTF-8; undecodable bytes are replaced.
+Empty input exits 2.
+
+By default it counts every project and leaves out scratch, fork and child sessions and
+subagent rows. `--project P` limits it to project label P; `--scratch`, `--forks` and
+`--subagents` include those rows, with the same meaning as search. `--session ID` leaves
+that session out, so a prompt already indexed does not count itself.
+
+A single word seen in 50 or more past sessions is shown as common, not as history. A
+topic word that common is named only inside a phrase; a phrase is shown as common at 200
+sessions. The common line gives the number of common parts without presenting those
+counts as useful history. At most five parts with history, four new units and two closest
+sessions are shown.
+
+The packaged English glue list keeps function words and common filler out of parts. Set
+`weigh.glue` to a UTF-8 file with one word per line to replace it; `#` starts a comment
+line. An empty setting uses the packaged list. A replacement that cannot be read exits 1
+and names the file.
+
+`--json` prints one object with `note`; `parts` (`text`, `sessions`, `last_at`); `new`
+(`text`, `sessions`); `common` and `common_at_least`; `uncounted` and `partial`;
+`closest` (`session_id`, `harness`, `around`, `read_command`); `weighed_tokens`;
+`elapsed_ms`; and `notes`. Times are UTC ISO 8601. With an incomplete index, the note
+calls no part new and the same incomplete-index lines follow it in human output.
 
 ### Ingest and reindex
 
@@ -220,6 +252,10 @@ archive folder not listed whole yet, one the last rebuild didn't read, and one s
 config no longer names); and the session table's
 count by launch kind and by whether a session has an identity, or that memory's state
 store, which holds the session table, can't be read (the index line is apart from it).
+It also says whether the prompt note covers every session, a number of identities or
+none, then gives the last seven days' notes shown, partial notes, reminders sent instead
+by reason and median elapsed milliseconds; `--json` carries the same fields in
+`prompt_note`.
 For an index made before memory kept delivered messages (below), a `delivered messages:`
 line says it holds none for the sessions it had read and names `moxi memory reindex`;
 `--json` gives `keeps_delivered` false. An index built by `moxi memory import` adds an
@@ -308,12 +344,82 @@ transcripts.
 
 Export and import run where memory runs, Linux and macOS.
 
+### Memory snapshots
+
+A memory snapshot is a frozen copy of what recall reads, as it stood just before a moment:
+for a hand test whose prompt the sessions after that moment have already seen, a
+snapshot cut before the prompt was first planned lets a test session find the answer
+only by digging back on its own. It is cut once per prompt and read by any number of
+runs.
+
+```sh
+moxi memory snapshot add p5 --at "2026-12-09 14:02" --prompt-file ~/tests/p5.md \
+    --keep-session 0190b000-0000-7000-8000-00000000a001
+```
+
+Everything dated before `--at` is kept and everything at or after it left out. Set it at
+or before the first record you know of that planned or discussed the test, not at the
+prompt's own time. The snapshot is a folder in the `snapshots` folder of memory's data
+folder, named by a random id; its name is kept in its manifest. It holds:
+
+- a trimmed copy of the index: the rows and tool-result tails dated before the moment,
+  of the sessions the snapshot keeps, with the text the trims took out purged from the
+  file, so no byte of it holds that text;
+- a list of the transcript files as they stood (sessions' cut list), each with the byte
+  it is read to: Claude Code, Codex and Pi only, since their sessions are append-only
+  files with a time on each record. A record dated before the moment that sits after a
+  later-dated line is left out, from the list and the index alike;
+- the session table and the recall log as they stood, with the queues emptied;
+- each notes folder as it stood: from the last commit before the moment for a folder in
+  a git work tree, else the files last changed before it. The notes root always; another
+  folder only when `--notes-dir` or `snapshot.notes_dirs` names it;
+- copies of memory's, sessions' and notes' config, pointed at the frozen parts;
+- `snapshot.toml`, the manifest, and `excluded.jsonl`, what was left out and why. Neither
+  holds any record's text.
+
+The cut runs no ingest and writes nothing in the live index, state, notes or config. It
+refuses until the live index has read everything before the moment: each folder answered
+by a walk that started after it, nothing to read again and nothing waiting. Run
+`moxi memory ingest`, wait, and cut again. A cut that fails or is stopped leaves only a
+part folder, which a later cut removes. Every session that ran in a snapshot seat is left
+out of every later snapshot.
+
+**Markers** keep test material out. Each line of a file in `snapshot.marker_files` or
+named by `--markers` is a marker, and so is the prompt file's first twelve words; a line
+of fewer than `snapshot.marker_min_words` words stops the cut, naming its file and line,
+so a heading can't sweep away most sessions (blank lines are skipped). A session whose
+records before the moment hold a marker is cut just before the first one, keeping its
+lead-up; a notes file that holds one is left out. The index is searched by default; it
+holds only the end of each tool result, so `--sweep-transcripts` also reads every
+transcript file up to the moment, which takes minutes on a large machine. A marker in a
+message you typed (or one whose harness doesn't say who wrote it) is not cut alone, since
+it may be where you first said it: the cut refuses until you cut that session just before
+it (`--cut-session ID`), keep it to the moment with the marker not applied
+(`--keep-session ID`), or leave it out (`--exclude-session ID`).
+
+**The review** runs with `--prompt-file`. It reads the live index and the frozen notes
+over the `snapshot.review_days` before the moment and lists, oldest first, every record
+holding the prompt's opening and the `snapshot.review_shown` records that share most of
+its subject: each word of the prompt, glue words dropped, weighs more the fewer records
+hold it, and a record scores the weights of the words it holds. Each line shows the
+session or notes file, the time, who wrote it, the words it shares and a snippet. Until
+each listed record is settled, the cut refuses and prints them. Settle a session by
+leaving it out or keeping it as unrelated (`--exclude-session`, `--keep-session`), a notes
+file by `--exclude-notes PATH` or `--keep-notes PATH`, or move `--at` earlier. The review
+is an aid, not a proof: a plan that shares few of the prompt's words can go unlisted.
+The manifest keeps how each listed record was settled and a SHA-256 of the prompt, never
+its text.
+
+Memory runs on Linux and macOS, so snapshots do.
+
 ## What each session gets
 
 From the next session on, a Claude Code session, a Codex session started through turns'
 Codex host and an OpenCode session under turns' host (experimental in turns) gets these
 through turns. A Codex session started by hand, outside turns, gets none of them, but its
-transcript is still indexed by the catch-up walk.
+transcript is still indexed by the catch-up walk. A Pi session gets none of them either:
+no install places turns' Pi extension yet and Moxi launches no Pi session, so Pi sessions
+are indexed by the catch-up walk alone.
 
 At each start, resume, `/clear` and compaction, one line:
 
@@ -355,10 +461,42 @@ At each prompt of the main loop, unless `reminder.enabled` is off:
 memory: search past sessions if this turn needs them.
 ```
 
+The prompt note is off by default. Set `prompt_note.enabled` to add it for every session,
+or list comms names in `prompt_note.identities` to try it on those identities alone. It
+weighs the prompt against past sessions and puts the same reminder sentence at the start
+of the note. A missing or unreadable index, state store or replacement glue file, an
+error, nothing to weigh, or a deadline with no history part counted falls back to the
+reminder. With `reminder.enabled` off, a fallback sends nothing.
+
+turns fixes a session's prompt bound when its endpoint starts. A session started before
+either prompt-note switch was set keeps the reminder until its next start. Inside a
+raised bound, memory subtracts identity lookup time from the weighing timeout and keeps
+a 500 ms margin for its record, first-use imports and returning the answer to turns. The
+margin is not a display guarantee: the stored `shown` value says what memory's listener
+returned, and turns can still drop a late answer. The state store keeps no prompt or note
+text, removes its small outcome records after 90 days, and `moxi memory status` summarizes
+the last seven days. To compare noted sessions with others, keep `reminder.enabled` on: the
+note opens with the reminder's sentence, so both groups then see it.
+
+None of these tells a session to run a command its launch refuses it, as a launcher
+child's `parent_refuse` does for its parent session (turns' `refused_command` reads the
+session's refusal stamp):
+
+- refused `moxi memory search`: the start line keeps only its sentence about `moxi
+  sessions read`, and the prompt sends neither the reminder nor the note;
+- refused `moxi sessions read`: the start line keeps only its sentences about `moxi memory
+  search`, the lists are left out (the session's row and identity are still written), and
+  the note leaves out its closest sessions' read commands;
+- refused both: no start line, no lists and nothing at a prompt.
+
+A session with no refusal stamp, such as the child itself, gets everything above.
+
 A launch through turns also lets the two commands the start line names run without an
 approval prompt: Claude Code gets `Bash(moxi memory search:*)` and `Bash(moxi sessions
 read:*)`, OpenCode the matching `bash` rules. The second also lets `moxi sessions read
 --all` run. Codex has no rule of this kind for one launch, so turns adds nothing there.
+Pi has no permission system: it runs every enabled tool and asks nothing, so it needs no
+rule, and memory names none for it.
 
 ## When transcripts are read
 
@@ -459,7 +597,10 @@ user messages in Codex and OpenCode are in tier 1, and a program's text submitte
 user turn there can't be told apart from a person's.
 
 Subagents are Claude Code's subagent files, the threads a Codex thread spawned, and
-OpenCode's child sessions. A subagent that ran as an earlier memory's recall fork is
+OpenCode's child sessions. Pi has none: each Pi session is a main session. A Pi fork's
+file starts with a copy of its parent's entries; memory leaves that copy out, so a fork's
+rows are its own turns and the copied part is found once, under the parent (and not at
+all when the parent's file is gone or in a folder memory doesn't read). A subagent that ran as an earlier memory's recall fork is
 never indexed, even with `index.include_subagents` on: it holds a copy of its parent's
 conversation. memory knows it by the fork id in the old recall log, and takes out any
 rows of it read before that id was written.
@@ -600,6 +741,8 @@ longer open it.
   thread's rollout moves under `archived_sessions/`, which sessions doesn't read, so the
   next rebuild drops it.
 - **OpenCode**: sessions reads no retention setting for it.
+- **Pi**: sessions gives no retention entry for it, so setup and the doctor print no line
+  for Pi.
 
 Setup prints these lines for each harness, and the doctor's `retention` row repeats them.
 
@@ -607,14 +750,13 @@ Setup prints these lines for each harness, and the doctor's `retention` row repe
 
 A recall runs beside the agent: a second agent reads past sessions and notes for what a
 prompt is about and reports the points worth knowing, while the main agent works. memory
-starts no agent for it. It writes the recall's brief and ships the two child presets that
-run one through the launcher (`presets.toml`): `subconscious`, a fork of a session at
-each of your prompts ("The shipped child preset", below), and `chat-recall`, for a chat
-in the Claude apps ("In a chat", below). Each recall spends tokens, so both are off until
-you turn them on. Without the launcher neither runs; search still works.
+starts no agent for it. It writes the recall brief a child preset of your own can use and
+ships `chat-recall`, the child preset for a chat in the Claude apps ("In a chat", below).
+Chat recall spends tokens, so it stays off until you turn it on. Without the launcher no
+recall child runs; search still works.
 
-**The brief.** Both presets take their brief from `memory.recall`, the brief builder
-memory registers with the launcher. For the prompt, or the text the caller gave when
+**The brief.** A recall child takes its brief from `memory.recall`, the brief builder
+memory registers with the launcher. For the prompt, or the text its caller gave when
 there is no prompt, it:
 
 1. reads the text's keywords (common words left out) and runs a first search in
@@ -625,19 +767,32 @@ there is no prompt, it:
    the project's best hits and its notes directory's best files, then the whole index's
    best hits and the notes root's best files that the project's part didn't already
    show, each part under its own heading in the brief. The notes are read whole,
-   however many files there are, and a notes directory that doesn't exist counts as
-   none. A text with no keyword gets no first search;
+   however many files there are, each file once per first search, and a notes directory
+   that doesn't exist counts as none. A keyword matches with case ignored, except that a
+   letter outside ASCII that folds to ASCII letters (a long s, a sharp s, the Kelvin
+   sign, a ligature) doesn't match an ASCII keyword. The parts' session searches and the
+   notes scan run at once. A text with no keyword gets no first search;
 2. writes the brief with those hits, where the recall may look further, and how it
    answers: as soon as it has one useful point (from the first search alone when that
-   holds one), at most `recall.max_points` points, or the single word `NOTHING`.
+   holds one), at most `recall.max_points` points, or the single word `NOTHING`. A point
+   about a claim or an assumption quotes the statement in its speaker's own words, then
+   gives the verdict and what is true, with its source (`Claim "the release hasn't
+   shipped yet": false: version 2.3 shipped on March 4 [session <id>]`), and never
+   restates it with the verdict in front, which can turn its sense around.
+
+When the launcher can steer a later part into the child's open turn (a child with
+`refire = "feed"` and `lifetime = "until-report"` starting a new fork), the brief does
+not wait for the first search: the child starts with the brief, which says the first
+search's hits are on their way and not to wait for them, and the hits follow within
+seconds under "The rest of your brief:".
 
 With neither a prompt nor a caller's text there is no brief, and the child doesn't
 start. The brief reads memory's config at each firing; a config in error refuses the
 brief, and the launcher says so.
 
-**What a recall may do** is the preset's, for the launcher and turns to enforce, not
-memory's: its tool list, its run limits (60 seconds and 8 tool calls a turn) and its
-hold cap. Change them in the launcher's presets ("The shipped child preset").
+**What a recall may do** is the child preset's, for the launcher and turns to enforce,
+not memory's: its tool list, run limits and hold cap. A preset of your own sets its own;
+chat recall's shipped values are below.
 
 **The old log.** An earlier memory ran its recalls itself and logged each one under
 `subconscious/log/` in memory's state folder. Nothing writes that log now. memory's
@@ -658,18 +813,17 @@ A chat recall never blocks the chat. The chat calls `recall` at the start of eve
 with the user's words and a short context; the call hands back the pieces earlier recalls
 of the conversation found, starts a recall for the new words, and returns. memory starts
 no session for it: each recall is the launcher's `chat-recall` child preset, which memory
-ships beside the subconscious (`presets.toml`), launched with the launcher's
-`launch_child` (interface 5) in the `subconscious/chat` folder of memory's state folder. It is the
-subconscious's preset, started fresh and headless with the words, then the chat's
-context, as its context; its brief is memory's recall brief for that text, after a first
-search of every project. It reports to the tool that launched it: turns checks its report
-as it checks the subconscious's and keeps the end, and a later call reads it with the
-launcher's `wait_report`, waiting for nothing. A report that passed becomes the
-conversation's piece; one that found nothing, failed its check, or whose agent ended
-without one, gives none.
+ships in `presets.toml`, launched with the launcher's `launch_child` (interface 5) in the
+`subconscious/chat` folder of memory's state folder. It starts fresh and headless with
+the words, then the chat's context, as its context. Its brief is memory's recall brief for
+that text, after a first search of every project. It reports to the tool that launched it.
+turns checks its report and keeps the end, and a later call reads it with the launcher's
+`wait_report`, waiting for nothing. A report that passed becomes the conversation's
+piece; one that found nothing, failed its check, or whose agent ended without one, gives
+none.
 
-**What it may do** is the preset's, the launcher's and turns' to enforce, not memory's: the
-subconscious's tool list (read and search, `moxi memory search`, `moxi sessions read`,
+**What it may do** is the preset's, the launcher's and turns' to enforce, not memory's: its
+tool list (read and search, `moxi memory search`, `moxi sessions read`,
 and its report command), its run limits (60 seconds and 8 tool calls a turn) and its hold
 cap (120 seconds, past which the launcher ends the headless session). Change any of them
 for chat recall alone in `[defaults.child.chat-recall]` of the launcher's presets, its
@@ -748,13 +902,17 @@ effect at the next read.
 
 | key | default | what |
 |---|---|---|
-| `harnesses` | `["claude", "codex", "opencode"]` | the harnesses whose transcripts are indexed |
+| `harnesses` | `["claude", "codex", "opencode", "pi"]` | the harnesses whose transcripts are indexed |
 | `index.include_subagents` | `false` | index subagent sessions too, searched only with `--subagents` |
 | `index.tail_chars` | `1000` | how many characters from the end of each tool result tier 2 keeps; at least 1 |
 | `redact.sets` | `["credentials", "broad"]` | the secrets sets every stored text is redacted with; at least one |
 | `export.dirs` | `{}` | each project's root folder, mapped to its export folder, a clone of a private repo; both absolute or starting with `~` |
 | `export.sets` | `["credentials", "broad", "private-names"]` | the secrets sets an export redacts every text and name with again; at least one |
 | `import.from` | none | the export folder `moxi memory import` built the index from; set by the import, and while it is set memory reads no transcripts |
+| `weigh.glue` | none | a UTF-8 file of glue words, one per line, used in place of the packaged English list |
+| `prompt_note.enabled` | `false` | add the prompt note in place of the reminder for every session |
+| `prompt_note.identities` | `[]` | comms identities whose sessions get the prompt note while the global switch is off |
+| `prompt_note.wait_ms` | `800` | the most the note may take at a prompt, in milliseconds, from 100 to 1500 |
 | `reminder.enabled` | `true` | send the reminder at each prompt |
 | `ingest.timer.enabled` | `false` | run a catch-up walk every hour, outside sessions |
 | `recall.scope` | `project-first` | where a recall looks: `project`; `project-first`, every search covering the project and everything beyond it, the project's results first; or `everywhere`; a session with no project label (its folder unknown) searches everywhere under each |
@@ -763,6 +921,12 @@ effect at the next read.
 | `recall.chat.enabled` | `false` | whether the connector's `recall` tool starts recalls for a chat in the Claude apps; each recall spends tokens |
 | `recall.chat.running_max` | `2` | the most chat recalls of one conversation running at once, 1 to 5; past it a call starts none (`busy`) |
 | `recall.chat.drop_after_s` | `900` | how long a chat recall's piece waits to be handed over before it is dropped, in seconds, 60 to 86400 |
+| `snapshot.exclude_notes` | `[]` | globs under each notes folder that every memory snapshot leaves out: the folders that hold hand-test sets |
+| `snapshot.notes_dirs` | `[]` | notes folders outside the notes root that every snapshot also freezes; absolute or starting with `~` |
+| `snapshot.marker_files` | `[]` | files of marker lines, such as the prompts of each hand-test set; absolute or starting with `~` |
+| `snapshot.marker_min_words` | `8` | the fewest words a marker line may hold; at least 1 |
+| `snapshot.review_days` | `7` | how many days before a snapshot's moment the review reads; at least 1 |
+| `snapshot.review_shown` | `30` | how many of the records sharing most of the prompt's words the review lists; at least 1 |
 
 A config that still sets a retired key is refused, with what to set instead:
 
@@ -771,11 +935,11 @@ A config that still sets a retired key is refused, with what to set instead:
 | `subconscious.scope`, `subconscious.prefetch_hits`, `subconscious.max_points` | `recall.scope`, `recall.prefetch_hits`, `recall.max_points` |
 | `subconscious.chat.enabled`, `subconscious.chat.running_max`, `subconscious.chat.drop_after_s` | `recall.chat.enabled`, `recall.chat.running_max`, `recall.chat.drop_after_s` |
 | `subconscious.chat.model` | `model` in the launcher's `[defaults.child.chat-recall]` |
-| `subconscious.trigger` | the `subconscious` child preset, turned on with `--child subconscious` or a `[seat.NAME.child.subconscious]` table; for `user-and-comms`, its `trigger_prompts = "own-and-deliveries"` |
-| `subconscious.limit_s`, `subconscious.max_tools` | the preset's `run_limit_s` and `run_limit_calls` |
+| `subconscious.trigger` | `trigger` and `trigger_prompts` on a child preset of your own; `trigger_prompts = "own-and-deliveries"` includes comms deliveries |
+| `subconscious.limit_s`, `subconscious.max_tools` | a child preset's `run_limit_s` and `run_limit_calls` |
 | `subconscious.max_rounds` | none: a recall sends one checked report |
-| `subconscious.on_demand_per_prompt` | `moxi launcher child subconscious TOPIC` ("The shipped child preset"), with no cap on asks between prompts |
-| `subconscious.fork_commands` | the preset's `tool_limit_list` |
+| `subconscious.on_demand_per_prompt` | `moxi launcher child NAME TOPIC` for a child preset of your own, with no cap on asks between prompts |
+| `subconscious.fork_commands` | a child preset's `tool_limit_list` |
 
 A change to `index.include_subagents`, `index.tail_chars` or `redact.sets` applies to what is read
 after it; `moxi memory reindex` applies it to everything. To turn the start line and
@@ -784,44 +948,46 @@ lists off, take `memory` off turns' `start.order`.
 memory reads no environment variable of its own. Its folders move with the core's, like
 every module's: the session table, the writer lock and the rebuild lock in its state
 folder (`~/.local/state/moxi/memory` by default), with the recall folder, `subconscious/`
-(the chat recall's state and the old log), there, and the index in the `index` folder
-of its cache folder (`~/.cache/moxi/memory/index`). `moxi paths memory` prints both.
+(the chat recall's state and the old log), there, the index in the `index` folder
+of its cache folder (`~/.cache/moxi/memory/index`), and the memory snapshots in the
+`snapshots` folder of its data folder (`~/.local/share/moxi/memory/snapshots`).
+`moxi paths memory` prints them.
 
-## The shipped child preset
+## A recall child of your own
 
-memory ships one child preset, `subconscious`. A launch turns it on for that launch
-with `--child subconscious`, or for a seat with `[seat.NAME.child.subconscious]`. It
-stays off until a launch turns it on.
+memory no longer ships a `subconscious` child preset. It ships a retired marker so a
+launch that still turns that name on is refused with the migration instead of silently
+changing what runs. The former preset's complete values are listed in the changelog;
+copy the values you want into a child preset of your own.
 
-It is a fork of the session, in a slot, at each of your prompts. Its brief comes from
-`memory.recall`: the first search, where to look further, and an answer of at most
-`recall.max_points` points or the single word `NOTHING`. It may read and search, and
-it may run `moxi memory search` and `moxi sessions read`. It reports to its parent
-before the agent reads the prompt, and it ends once it has reported.
+Set `brief_from = "memory.recall"` on that preset for the first search, where to look
+further, and an answer of at most `recall.max_points` points or the single word
+`NOTHING`. Its tools, limits, triggers, delivery and lifetime are the preset's to set.
+The launcher's `brief_add` adds the preset's own text below the brief.
 
 A report's session reference is written `[session <id>]`, with any further note after
-a comma or a space. It is real when memory's index holds that id. A path reference is
-a backticked path, which turns checks.
+a comma or a space. It is real when memory's index holds that id: a main session, a
+subagent, a tool result's tail or a source memory has read. memory answers through the
+index's indexes, so the check stays quick on a large index. A generation made before
+those indexes gains them when memory next writes to it; until then an id that names no
+main session is looked for by reading the whole table. A path reference is a backticked
+path, which turns checks.
 
-**A recall on a topic.** With the child on, an agent asks a recall on a topic of its
-own with `moxi launcher child subconscious "TOPIC"`; the brief takes TOPIC as its text.
-No cap counts its asks between prompts. For recalls only when the agent asks, turn the
-child on with no trigger, and the session's start context names the command:
+**A recall on a topic.** With the child on, an agent asks it about a topic with
+`moxi launcher child NAME "TOPIC"`; the brief takes TOPIC as its text. No cap counts
+its asks between prompts. For recalls only when the agent asks, give it no trigger:
 
 ```toml
-[seat.NAME.child.subconscious]
+[seat.SEAT.child.NAME]
 trigger = "none"
 ```
-
-Its run limits, tool list and model are the preset's: change them for every launch in
-the launcher's `[defaults.child.subconscious]`, as "In a chat" shows for chat recall.
 
 ## The optional links
 
 | Link | Extra | With it | Without it |
 |---|---|---|---|
 | comms | `comms` (`moxi-comms`) | each session's comms identity (`name`, or `name@scope`), read from comms' local claim socket at start; the agent's own list; agents named in the project list | no identities: no agent list, and the project list names each session's harness |
-| launcher | `launcher` (`moxi-launcher`) | the subconscious and chat recall, as the child presets memory ships; each session's launch kind, so scratch sessions are searched only with `--scratch` and fork and child launches only with `--forks`, and neither scratch nor fork is in a list | neither the subconscious nor chat recall runs; no kinds: every session is searched by default and may be listed |
+| launcher | `launcher` (`moxi-launcher`) | chat recall, and memory's recall brief for a child preset of your own; each session's launch kind, so scratch sessions are searched only with `--scratch` and fork and child launches only with `--forks`, and neither scratch nor fork is in a list | no recall child runs; no kinds: every session is searched by default and may be listed |
 | notes | `notes` (`moxi-notes`) | a recall's first search reads notes files too | a recall reads past sessions only |
 | repo | `repo` (`moxi-repo`) | `moxi memory export` commits and pushes the export folder through repo's committer | an export writes its files, and you commit and push them |
 
@@ -852,10 +1018,11 @@ failed ingest child.
 
 ## Library
 
-`moxi_memory.api` offers interfaces 2 and 3; another module loads it with
+`moxi_memory.api` offers interfaces 2, 3 and 4; another module loads it with
 `moxi.modules.load("memory", interface=2)`. Interface 3 is interface 2 and `export`; a
 module that calls `export` loads memory with `interface=3`, so a memory without it reads
-as absent.
+as absent. Interface 4 is interface 3 and `weigh`, `note` and `Weighing`; a module that
+weighs a prompt loads memory with `interface=4`.
 
 - `search(query, *, project=None, since=None, harness=None, results=False,
   subagents=False, scratch=False, forks=False, limit=10) -> Result`. `since` is epoch
@@ -878,6 +1045,12 @@ as absent.
   `refused` says why. It holds the counts (`sessions`, `written`, `removed`,
   `redactions`, and those left out: `no_cwd`, `nested`, `scratch`, `unnamed`), repo's
   `commit` line, and `lines`, every line the command prints.
+- `weigh(text, *, project=None, session_id=None, scratch=False, forks=False,
+  subagents=False, timeout_s=None, env=None) -> Weighing`: the parts of a prompt found in
+  past sessions, their session counts and last times, its new and common parts, the
+  closest sessions and incomplete-index lines. With `timeout_s`, it returns what was
+  counted before one shared deadline, with `partial` true; it never raises for lateness.
+  `note(weighing)` returns the short note, or None when there was nothing to weigh.
 
 A search only reads: it never takes the lock an ingest writes under, and a rebuild that
 switches the index under it leaves the old one for it to read to the end.
@@ -903,7 +1076,7 @@ or one of its chat sets can't run (python-stdnum removed, say), the tool refuses
 1 to 500 characters, cut into at most 64 tokens as `moxi memory search` cuts them),
 `project` (a project label), `since` (what `--since` reads: an age such as `7d` or
 `12h`, a time as the tool's text shows one, a day, or an ISO 8601 time),
-`harness` (`claude`, `codex` or `opencode`), `results`, `subagents`, `scratch` and
+`harness` (`claude`, `codex`, `opencode` or `pi`), `results`, `subagents`, `scratch` and
 `forks` (each off by default, as the flags of `moxi memory search`), and `limit` (1 to 20, default 8).
 Each hit gives `session` (the main session's id, which `read_session` opens), `agent`
 (the subagent's id, or null), `harness`, `at` as ISO 8601 with the shown zone's offset,

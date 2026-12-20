@@ -8,10 +8,8 @@ within fixed bounds of their own.
 
 from __future__ import annotations
 
-import sys
 import uuid
 
-import pytest
 from conftest import wait_until
 from moxi.store import transaction
 
@@ -22,8 +20,6 @@ from test_page import run
 from test_page_messages import get_with_query
 from test_reply_enforcement import PLANNER, P
 
-pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"),
-                                reason="comms runs on Linux only")
 
 #: A fixed moment, epoch seconds: 2026-03-01T12:00:00Z.
 T0 = 1772366400.0
@@ -106,6 +102,16 @@ def test_the_release_ends_the_span(rig):
     shim.stop()
     assert wait_until(lambda: P not in rig.daemon.bindings)
     assert wait_until(lambda: rows(shim.session_id)[0][3] is not None)
+
+
+def test_the_fence_warning_names_windows_lack_of_a_clean_stop():
+    """On Windows the supervisor ends the daemon by ending its job, so the fence's warning
+    says no stop there is clean; elsewhere it keeps its old words."""
+    from moxi_comms import daemon
+    assert daemon.unclean_end("nt") == (
+        "the last daemon, which was ended by its supervisor or crashed; Windows gives no "
+        "clean stop")
+    assert daemon.unclean_end("posix") == "a daemon that did not shut down cleanly"
 
 
 def test_the_boot_fence_ends_every_open_span_and_keeps_the_bindings_rows(tmp_path):

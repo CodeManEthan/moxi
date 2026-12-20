@@ -2,6 +2,117 @@
 
 ## Unreleased
 
+- `moxi usage limits` and the Usage page read Antigravity's plan limits from `agy usage
+  --json` (agy 1.5.22 or later): the Gemini group's 5-hour and weekly windows as its
+  main limit, and the Claude and GPT group as `5h 3p` and `7d 3p` (on the page,
+  "Claude and GPT"). The read sets `AGY_CLI_DISABLE_AUTO_UPDATE=true` for that call. New
+  settings `limits.antigravity_pull_after_s` (600) and `limits.pull_antigravity` (true).
+- A crossing handler's line (the launcher's "This launch lets you recycle yourself") is no
+  longer lost when the handler answers after its 200 ms or raises: a late line goes out
+  with the next tool call or prompt, and a handler that raised is asked again, three times
+  in all, before one log line says the line is lost. Waiting lines also go out at a prompt.
+
+## 0.2.2 (2026-12-18)
+
+- A harness that chooses its shorter window's length gets one shorter row in
+  `moxi usage limits` and on the Usage page: the length of its newest reading,
+  or `window` when that reading gives none. Readings of another length stay in
+  the store until the history cap prunes them. Such a window is never a room
+  key; the rows read the harnesses in `windows.CHOSEN_LENGTH`, which no harness
+  joins yet.
+
+- Usage gains the shared runner for a harness's own usage command: a version
+  check before every run, the command run in an empty folder beside the
+  readings store with a 10-second deadline, readers claimed in the store so
+  two callers never run one twice in its period, due readers run side by side,
+  and fixed outcome words when a read cannot be had. `moxi usage limits` makes
+  its name column as wide as the longest name it prints. No harness reader is
+  added yet, so no new command runs.
+
+- A limit rule may set `plan` to the harness whose plan readings it reads. Without it,
+  the rule reads the entry harness as before. A cross-plan OpenCode rule can therefore
+  read Codex's plan, but it matches the lane's spending only when OpenCode uses the same
+  ChatGPT account. Another account, an API key or another provider spends a different
+  limit, and Moxi cannot inspect OpenCode's sign-in.
+- The stop guard and the worker ceiling cover OpenCode's calls, through turns' plugin: the
+  stop each call of the main session, the ceiling each call of a child session. Past a
+  latch, the allowlist reads OpenCode's own tools (`allowlist.view`): `bash` with its
+  `command` and `workdir`, `write`, `edit` and `read` with `filePath` or `path`, and
+  `apply_patch` with `patchText`; comms' MCP tools pass by OpenCode's names
+  (`comms_send` and the rest of `stop.OPENCODE_COMMS_TOOLS`). The stop latches an
+  OpenCode run at a compaction past its stop mark from sessions' `compaction` marker, and
+  takes each tool call, finished request and marker of OpenCode's record once
+  (`stop.Rereads`), since sessions hands a changed message on whole again. `hand_in`
+  reads OpenCode runs (`SEEN_HARNESSES`), each call in the folder its assistant message
+  names.
+
+- The index pass's sweep of Muse, Grok and Antigravity source sessions reads only the
+  claims of the sessions it copies, not every claim in the index, so it takes well under
+  a second where it took minutes on a large index. A reap's pass sweeps only the
+  sessions of the lane it read; a whole pass (the connector's child, a report or the CLI)
+  still sweeps every lane. A session already copied is left alone until its claimed
+  requests change: one is indexed late, rewritten or claimed by another file, or the
+  session's end moves. The readings store gains `usage_jobs.source_mark` for this, so an
+  older usage refuses the store once a newer one has opened it, and every source session
+  is copied once more on the first pass after the upgrade.
+- Usage takes accounts from the core accounts list. Once that list has a row for a
+  harness, an optional `[[usage_account]]` row adds only its `id` and `plan`; usage
+  ignores the account fields the core owns and the doctor names them as removable.
+  Launcher account selection follows the core default and its home-variable rule, and
+  usage asks sessions for each account's transcript root instead of keeping a suffix
+  table of its own. A legacy `opencode` or `muse` row with a folder home now uses that
+  folder itself as its source root, rather than `<home>/opencode/opencode.db` or
+  `<home>/muse/sessions`; `antigravity` already used the folder itself.
+- The index pass's child writes a flushed step line to its standard error as it reaches
+  each step (started, imports done, the pass begun, the pass ended), each with its seconds
+  since the child's `main` started and its wall-clock time, and `refresh_usage`'s warning
+  for a child it ends past its deadline ends with the last of those lines and the child's
+  age at its first step, or says the child wrote none, which means it never reached
+  `main`. Its one outcome line on standard output is unchanged.
+
+- Past a stop or worker-ceiling latch, git may now stage named paths without a leading
+  `--` and make a new commit with the non-rewriting `-a`/`--all`, `-i`/`--include`,
+  `-o`/`--only` and `-m`/`--message` forms. Amend and the other commit options stay
+  refused. Hand-off paths may spell a root through an equivalent filesystem alias;
+  Windows comparisons also accept extended-length prefixes. Refusals name the accepted
+  git forms, or the rejected hand-off path and roots.
+- usage reads Pi's sessions. Pi joins usage's harness list, so the index gains a `pi`
+  lane (rank 6), the CLI's `--harness`, the page, the connector and the restart point
+  take `pi`, and a `[[usage_account]]` row for Pi takes Pi's agent folder as its `home`
+  (`PI_CODING_AGENT_DIR`), its sessions under `sessions`. Archive lanes now rank from 7,
+  and every pass gives each archive lane's rows the rank its config place gives, an
+  unplugged or held archive's too, so no claim moves when the ranks do. A Pi fork's file
+  names its parent, so its requests are listed under the parent's session. usage's
+  ceiling and stop guards don't run on Pi.
+- A session's context and resume read find the session's files by the index on the
+  session id on every SQLite version: both reads now name that index. The resume's
+  cache-write read chose the index on the harness and source root on every SQLite tried
+  (3.45 to 3.54), and the context read did on an older one (3.45 among them). That index
+  walks every file of the harness, once for each session a sessions page shows. What the
+  reads return is unchanged.
+- A Pi fork's copied requests count as carried, as a Claude fork's `forkedFrom` ones do.
+  The index's request rows take sessions' per-record carried fact for a Pi request, so a
+  read from the cursor that starts past the fork's copy still marks each copied request,
+  and the warn-at marks, the stop's fold and the restart point leave a Pi fork's copied
+  requests out and count its own, its cache-warming entries among them. A Pi request keeps
+  its provider and model id apart, as OpenCode's does, and is priced by its bare id, else
+  by `<provider>/<id>`. No usage list names Pi yet, so no pass or page reads a Pi session.
+- Tests: the bench's downgrade takes the index back to a real version-1 store, every
+  later table, column, index and view gone, and checks it against version 1's schema,
+  so the timed upgrade row runs the real migration and gives a reading again.
+- A pass no longer deletes the rows another root read. With `CLAUDE_CONFIG_DIR`,
+  `CODEX_HOME` or `XDG_DATA_HOME` set for one run, a pass listed that root and deleted
+  the usual root's rows as gone. A live lane's pass now changes only the rows under the
+  root it lists (for OpenCode, the sessions of the database it lists), leaves the rest as
+  they are and counts them as `other_root`, which `moxi usage index` prints on the lane's
+  line. Archive lanes are as before.
+- An index an earlier build had numbered differently now migrates. A store from version 4
+  on without the carried columns gets them, and step 6 adds the source-root columns,
+  indexes and view only where they are missing, so a pass no longer stops on a duplicate
+  column.
+- `refresh_usage` names an index an older usage wrote: its `pass` is `old-version`, where
+  it said `not-run`, so the call log says why no pass ran.
+
 - On Windows the index could hold no live file: a file's `st_dev` and `st_ino` there (the
   volume serial and 64-bit file id) can pass SQLite's signed range, and the pass stopped
   with "Python int too large to convert to SQLite INTEGER". Such a number is kept as the

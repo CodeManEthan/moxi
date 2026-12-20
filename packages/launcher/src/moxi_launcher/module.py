@@ -29,17 +29,20 @@ INTERFACES = frozenset({1, 2, 3, 4, 5, 6})
 API = "moxi_launcher.api"
 #: What `moxi launcher` runs, in process, as `main(argv, prog="moxi launcher")`.
 CLI = "moxi_launcher.cli:main"
-SUMMARY = ("Launch Claude Code and Codex sessions from presets over a per-harness flag "
-           "catalog, in this terminal, headless or in a slot, and log every launch.")
+SUMMARY = ("Launch Claude Code, Codex and other harnesses' sessions from presets over a "
+           "per-harness flag catalog, in this terminal, headless, in a slot or through "
+           "turns' ACP host, and log every launch.")
 OPTIONAL = {
     "turns": "Readiness and the first turn: the brief or handoff is delivered as the "
              "session's first turn once it is ready, Codex session ids are learned, a Codex "
              "seat gets its instructions in start context and a seat's waiting handoff is "
              "pointed to at its start. Without it the brief is the harness's opening prompt.",
-    "comms": "Identities: a launch may take a comms name, a scope, directors and the "
+    "comms": "Identities and notices: a launch may take a comms name, a scope, directors and the "
              "with: posture, a headless one too where comms' wrapper takes it, with its "
-             "headless_exit rule, and the launcher's console name is reserved. Without it "
-             "every launch is a plain harness launch.",
+             "headless_exit rule, and the launcher's console name is reserved; stuck-session "
+             "and failed-relaunch notices go to agents and the operator through comms. "
+             "Without it every launch is a plain harness launch and those notices are only "
+             "recorded.",
     "slots": "Slots: a launch may start in a numbered slot (--target slot, "
              "--slot), and the startup screens it is set to answer are answered there. "
              "Without it a launch starts in this terminal or headless.",
@@ -61,7 +64,7 @@ OPTIONAL = {
              "Without it those rows and Keep warm aren't offered.",
     "usage": "Context warnings and queue observations: warn_at sets the mark where usage "
              "warns the session and stop_at holds a self-relaunching session to wrap up; "
-             "a queued Claude or build run gets a 1x notice and a 1.5x queue stop; "
+             "a queued Claude or build run gets a 1x notice and its harness's queue stop; "
              "a queue rotation entry may select a usage account and bracket its runs in "
              "usage's passive job log. Without usage those context rows aren't offered, "
              "queued runs run unmarked with the gap shown, and accountless queue entries "
@@ -75,22 +78,21 @@ OPTIONAL = {
                  "Claude apps is told which agent sessions run now, in which projects, "
                  "each line through secrets' chat redaction; it brings the secrets "
                  "extra with it, and while secrets can't redact the section is off.",
-    "secrets": "secrets' chat redaction with its personal-data set, which the work "
-               "section of the connector's startup tool needs. Without it that section "
-               "is off.",
+    "secrets": "Chat redaction with its personal-data set, for the connector's startup "
+               "work section and a stuck session's pane evidence. Without it that section "
+               "is off and no pane text is kept.",
     "fleet": "The fleet lead: the lead_fleet row stamps the variable that makes a launch "
              "the fleet lead, whose start text gives its role, its task paths and the "
              "Moxi modules installed. A fork drops it. Without it the row isn't offered.",
-    "loadout": "Loadout's project placements: the doctor reads project_folders to say "
-               "when that setting still points at a folder a person-only harness reads. "
-               "Without it the doctor still warns about the stale placement but gives no repair.",
     "rounds": "Round leads for the cold-lead alert, the memory gate's check peaks, and "
-              "round steps: the watch reads the open rounds' leads and tells one whose "
+              "round jobs and steps: the watch reads the open rounds' leads and tells one whose "
               "launched session went cold with work out, the queue's memory gate counts a "
               "running check's scopes up to the peak the check line expects of it, and a "
+              "marked job gets its confirmed round folder as a usage stop root, while a "
               "launch or queued job for a round's step (--round, --step, --stage) runs "
               "in the step's folder on its tier's model, and a stage's check due after "
-              "its build job ends is queued. Without it the watch tells no lead, the "
+              "its build job ends is queued. Without it no round stop root is stamped, the "
+              "watch tells no lead, the "
               "gate counts each check's scopes up to their own bounds, --round is "
               "refused, and no check follows a build.",
     "machines": "Other machines: run, show, log and signins take --machine NAME, a launch "
@@ -263,6 +265,8 @@ SESSION_ENV = {
                                "scrubbed even without usage installed",
     "MOXI_USAGE_STOP_HANDOFFS": "the handoff folder a stopped session may still write in, "
                                 "set with stop_at; scrubbed even without usage installed",
+    "MOXI_USAGE_STOP_ROOT": "a marked queued run's confirmed round folder; scrubbed even "
+                            "without usage installed",
     "MOXI_USAGE_STOP_WAY_OUT": "queue on a queued run whose stop's way out is the queue's "
                                "next run; scrubbed even without usage installed",
 }

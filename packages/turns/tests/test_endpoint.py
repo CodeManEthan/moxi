@@ -52,6 +52,20 @@ def test_find_by_session_id_and_by_pid(make_endpoint):
     assert [x.dir for x in turns.sessions()] == [ep.dir]
 
 
+def test_the_session_answer_carries_the_cache_report_keys_that_are_set(make_endpoint):
+    ep, fake = make_endpoint()
+    assert "cache_source" not in ep.session() and "agent_model" not in ep.session()
+    fake.cache_source = "/data/opencode.db"
+    fake.agent_model = None
+    s = turns.find(session_id="s-1")
+    answer = ep.session()
+    assert answer["cache_source"] == "/data/opencode.db" and "agent_model" not in answer
+    fake.agent_model = {"agent": "build", "model": "prov/m"}
+    s.refresh()
+    assert (s.cache_source, s.agent_model) == ("/data/opencode.db",
+                                               {"agent": "build", "model": "prov/m"})
+
+
 def test_find_by_pid_walks_up_from_a_process_under_the_harness(make_endpoint):
     class Tree:
         def ancestry(self, pid):
@@ -346,6 +360,22 @@ def test_a_deliverys_by_and_senders_reach_the_adapter_and_its_prompt_event(make_
         s.steer("x", by="")
 
 
+def test_a_prompt_listener_hears_a_delivery_as_sent(make_endpoint):
+    events = []
+
+    def answer(event):
+        events.append(event)
+
+    row = listeners.Listener("sample", frozenset({"prompt"}), "sample.module:answer",
+                             _fn=answer)
+    ep, fake = make_endpoint(registry=listeners.Registry((row,)))
+    s = turns.find(session_id="s-1")
+    d = s.deliver("/words go", by="page")
+    d.wait_started(1)
+    ep.prompt("Message from page:\n\n/words go", None, delivery_id=d.id, opens=True)
+    assert [e.text for e in events] == ["/words go"]
+
+
 def test_what_the_session_lacks_is_an_error_and_gone_is_refused(make_endpoint):
     ep, fake = make_endpoint(FakeHarness(can=("deliver", "only-if-idle")))
     s = turns.find(session_id="s-1")
@@ -418,6 +448,31 @@ def test_watch_yields_every_turn_event_then_gone(make_endpoint):
         turns.TurnEnded("t2", "s-1", 2, "error", opened),
         turns.Gone("bye"),
     ]
+
+
+def test_an_end_with_no_turn_open_still_reaches_the_watch_with_no_deliveries(
+        make_endpoint, caplog):
+    # Its start went to another load of the plugin, or a carried turn was ended first.
+    ep, fake = make_endpoint()
+    s = turns.find(session_id="s-1")
+    events = []
+    w = s.watch()
+    t = threading.Thread(target=lambda: events.extend(w))
+    t.start()
+    fake.start_turn()
+    fake.end_turn()
+    with caplog.at_level("WARNING", logger="moxi.turns"):
+        ep.turn_ended("t-other", "aborted")
+    assert not s.facts().turn_open
+    ep.on_gone("bye")
+    t.join(3)
+    assert events == [
+        turns.TurnStarted("t1", "s-1", 1),
+        turns.TurnEnded("t1", "s-1", 1, "answer"),
+        turns.TurnEnded("t-other", "s-1", 1, "aborted"),
+        turns.Gone("bye"),
+    ]
+    assert "turn t-other ended while no turn was open" in caplog.text
 
 
 def test_the_turn_number_counts_this_session_and_a_missed_end_closes_as_error(

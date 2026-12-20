@@ -69,6 +69,8 @@ export function world(on: On, options: { surfaces?: string[]; endpointJson?: str
     stopCalls: [] as { taskId: string; origin: string }[],
     /** The other tools' calls the test holds open: resolve one to end it. */
     holds: {} as Record<string, () => void>,
+    /** A call's `result` by its key (its `command`, else its tool); a default `{}`. */
+    results: {} as Record<string, unknown>,
     /** Every `tool.call` that reached the engine, by tool, with its origin. */
     toolCalls: [] as { tool: string; origin: string }[],
     /** How `command.run` answers, when set: the gate's withdrawal line, or a throw. */
@@ -227,7 +229,7 @@ export function world(on: On, options: { surfaces?: string[]; endpointJson?: str
     // A call refused beneath the runner, or one whose tool reported an error.
     if (key.startsWith('deny:')) return { deny: 'refused beneath' } as never
     if (key.startsWith('error:')) return { isError: true, result: 'boom', text: 'boom' } as never
-    return { result: {}, text: 'ok' } as never
+    return { result: key in w.results ? w.results[key] : {}, text: 'ok' } as never
   })
   on('http.fetch', async ($, e) => {
     const path = new URL(e.url).pathname

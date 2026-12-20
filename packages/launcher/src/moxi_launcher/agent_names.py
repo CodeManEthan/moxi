@@ -156,14 +156,14 @@ def stem_of(name: str) -> str:
 
 def has_sequence(preset: Any) -> bool:
     """Whether `preset` has an agent name sequence: a project preset that sets no
-    `identity` and whose `harness` row, when it sets one, is not a plain harness
-    (`catalog.plain`), whose launches carry no comms name."""
+    `identity` and whose `harness` row, when it sets one, carries a comms identity
+    (`catalog.traits`)."""
     from . import catalog
 
     if getattr(preset, "kind", None) != "project" or preset.values.get("identity"):
         return False
     harness = preset.values.get("harness")
-    return not (harness and catalog.plain(harness))
+    return not (harness and catalog.traits(harness).identity == "none")
 
 
 def candidates(preset: Any, project: Any | None = None) -> Iterator[Candidate]:
@@ -210,6 +210,24 @@ def candidates(preset: Any, project: Any | None = None) -> Iterator[Candidate]:
         if name not in seen:
             seen.add(name)
             yield Candidate(name, SOURCE_PATTERN)
+
+
+def sequence_key(preset: Any, project: Any | None) -> str:
+    """The key of the sequence `candidates(preset, project)` walks: `project:<key>` when
+    the names come from `project`, else `preset:<stem>`, `<stem>` being the preset's own
+    name with a trailing `-lead` cut (`stem_of`). Two launches whose names come from one
+    key draw from one sequence."""
+    if project is not None:
+        return f"project:{project.key}"
+    return f"preset:{stem_of(str(preset.name))}"
+
+
+def named_project(preset: Any, available: Callable[[str], bool] | None = None
+                  ) -> Any | None:
+    """The project a project preset's names come from when no project is given: the one
+    its `project` row names, read from projects, or None when it names none, projects is
+    absent, or the project can't be read (`next_name`'s own reading)."""
+    return _project_for_preset(preset, _avail(available))
 
 
 def launch_scope(preset: Any, defaults: Mapping[str, object] | None = None) -> str | None:
@@ -697,5 +715,5 @@ def snapshot(found: Any, *, env: Mapping[str, str] | None = None,
 __all__ = ["AGENT_KIND", "COMMS_TIMEOUT_S", "FREE", "NEXT", "RUNNING", "SOURCE_ASSOCIATED",
            "SOURCE_LEAD", "SOURCE_PATTERN", "TAKEN", "THEN", "Candidate", "Entry", "Listed",
            "SeatState", "Sequence", "Snapshot", "candidates", "for_preset", "has_sequence",
-           "launch_scope", "listed", "next_name", "running_identities", "snapshot",
-           "stem_of"]
+           "launch_scope", "listed", "named_project", "next_name", "running_identities",
+           "sequence_key", "snapshot", "stem_of"]

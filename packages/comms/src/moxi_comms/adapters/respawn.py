@@ -6,7 +6,7 @@ that dies first (a crash, a kill, the OOM killer) leaves its claim file under a 
 Claude Code spawned again bound its session again from its claim file. This does the same
 for the adapter: everything a new one needs outlives the old one.
 
-    claude          the claim file's `tree` root: its pid and start time. A pidfd taken
+    claude          the claim file's `tree` root: its pid and start time. A handle taken
                     on that pid is the adapter's watch once the start time still matches,
                     so a reused pid cannot stand in for it
     the identity    the claim file, which the new shim reads (`ClaudeShim._make_holder`),
@@ -56,16 +56,27 @@ box without systemd. That adapter is in the daemon's cgroup, so a restart of the
 service ends it, and the sweep at the daemon's next start replaces it; the log line says
 so. The listener's starter is already in the session's cgroup and runs as it is.
 
+**Each system.** Linux as above. macOS takes the same path without systemd: `in_service`
+reads False off Linux, so the starter is forked in a session of its own, which launchd's
+stop of the daemon's process group doesn't reach, and `session_env` reads `claude`'s
+environment with `moxi.proc.process_env` there as on Linux. On Windows the session's
+wrapper is its root and outlives the adapter, so it replaces a lost one itself
+(`session.Keeper`), within the same cap counted in its own memory; the daemon's
+`Respawner` and the listener start none there and log at info that the wrapper does
+(`WRAPPER_REPLACES`). No respawn path reads another process's environment on Windows.
+
 **Not a headless session.** A headless session's host holds a lifeline whose other end
 only its adapter held, so it ends when its adapter dies, and a name is free once its
 session has exited: a new adapter would bind the name to a host that is ending. Both
 starters leave a claim whose record says `headless` (`HeadlessEnded`), and the listener
 says that the session ended with its adapter (`listener.headless_ended_line`).
 
-**The session is told.** An adapter the daemon started leaves a one-shot note in the
-session's runtime directory (`NOTE`) with the line its word makes
-(`listener.respawn_line`, the time the old one stopped in it). The listener prints it
-once, at the session's next start or prompt, and removes it (`listener.take_note`).
+**The session is told.** Every respawned adapter gets a note writer. A refusal leaves a
+one-shot refusal note (`REFUSED_NOTE`) in the session's runtime directory; an adapter
+the daemon started leaves its other word in `NOTE`, with the time the old one stopped.
+The listener prints each note once, at the session's next start or prompt, and removes
+it (`listener.take_note`). A refusal is printed before either the event's own line or an
+ordinary note, and neither can replace it before it is printed.
 
 **Wake.** Nothing more is needed for held mail: the new adapter's bind releases the
 name's waiting rows on a passing read (`Daemon._on_register`), and its first look at an
@@ -96,6 +107,8 @@ CLAUDE_KIND = "claude-shim"
 LOCK_PREFIX = "respawn-"
 #: The one-shot note an adapter the daemon started leaves in the session's runtime dir.
 NOTE = "respawn-note.txt"
+#: A refused respawn's one-shot note, kept until the session is told.
+REFUSED_NOTE = "respawn-refused.txt"
 #: How long the daemon reads a dropped adapter's claim socket for it to stop answering,
 #: and how often.
 GONE_WAIT_S = 10.0
@@ -116,6 +129,12 @@ USER_MANAGER_ENV = (RUNTIME_DIR_ENV, BUS_ENV)
 SYSTEMD_RUN_STDERR_CHARS = 300
 #: `Respawner`'s default: find `systemd-run` when this process runs in a service.
 FIND = object()
+#: Whether the session's wrapper, its root, replaces a lost adapter itself (Windows), so
+#: the daemon and the listener start none.
+WRAPPER_REPLACES = sys.platform == "win32"
+#: What the daemon and the listener log for a gone adapter where `WRAPPER_REPLACES`.
+WRAPPER_REPLACES_LINE = ("the comms adapter of claim %s is gone; on this system the "
+                         "session's wrapper replaces its adapter itself")
 
 
 class CannotRespawn(Exception):
@@ -156,11 +175,12 @@ def respawn_adapter(env: dict, key: str, record: dict, *, wait_s: float,
     the record given, with the session's environment `env`, and wait at most `wait_s`
     seconds, for the starting process to leave and the adapter's word together.
 
-    `stopped_at` (the daemon's) asks the adapter for the session's note (`NOTE`): the
-    old one's stop as epoch seconds, or `-` when it isn't known. `systemd_run`, the
-    path of `systemd-run`, starts it in a scope of its own (`starter_argv`); when
-    `systemd-run` fails before the starter runs, the reason is logged and the starter is
-    forked instead, in what is left of `wait_s`.
+    `stopped_at` (the daemon's) gives an ordinary note (`NOTE`) the old adapter's stop
+    as epoch seconds, or `-` when it isn't known. A refusal always leaves
+    `REFUSED_NOTE`, including when the listener started the adapter without a
+    `stopped_at`. `systemd_run`, the path of `systemd-run`, starts it in a scope of its
+    own (`starter_argv`); when `systemd-run` fails before the starter runs, the reason
+    is logged and the starter is forked instead, in what is left of `wait_s`.
 
     Answers the word, `(code, reason)`, `word.STARTING` among them when a new adapter
     already serves the session; None when it didn't come in time (the adapter goes on
@@ -173,8 +193,8 @@ def respawn_adapter(env: dict, key: str, record: dict, *, wait_s: float,
     root = claude_root(record)
     if root is None:
         raise CannotRespawn("its claude process could not be found")
-    if not sys.platform.startswith("linux"):
-        raise CannotRespawn("this system has no process handle to watch claude with")
+    if WRAPPER_REPLACES:
+        raise CannotRespawn("on this system the session's wrapper replaces its adapter")
     if key in ("", ".", "..") or "/" in key:
         raise CannotRespawn(f"its claim file's key {key!r} names no session directory")
     deadline = time.monotonic() + wait_s
@@ -284,7 +304,9 @@ def with_user_manager(env: dict) -> dict:
 
 def in_service(cgroup_file: str = "/proc/self/cgroup") -> bool:
     """Whether this process runs in a systemd service: its unified cgroup's last part is
-    a `.service`."""
+    a `.service`. Always False off Linux, which has no cgroups."""
+    if not sys.platform.startswith("linux"):
+        return False
     try:
         lines = Path(cgroup_file).read_text().splitlines()
     except OSError:
@@ -297,10 +319,12 @@ def in_service(cgroup_file: str = "/proc/self/cgroup") -> bool:
 
 def session_env(record: dict) -> dict:
     """The session's environment: the one its `claude` (the claim file's `tree` root,
-    its start time checked before and after the read) started with, from
-    `/proc/<pid>/environ`. Raises `CannotRespawn` unless it carries the identity stamp
+    its start time checked before and after the read) started with, read by
+    `moxi.proc.process_env` (Linux's `/proc/<pid>/environ`, macOS' `sysctl`). Raises `CannotRespawn` unless it carries the identity stamp
     and a claim socket stamp that is the claim file's socket. Its values are never
     logged: it holds the session's tool token."""
+    from moxi import proc as moxi_proc
+
     from ..claimhold import CLAIM_SOCKET_ENV
     from ..constants import NAME_ENV
     from ..membership import DEFAULT_PROC
@@ -308,19 +332,11 @@ def session_env(record: dict) -> dict:
     root = claude_root(record)
     if root is None:
         raise CannotRespawn("its claude process has ended")
-    try:
-        raw = Path(f"/proc/{root.pid}/environ").read_bytes()
-    except OSError as exc:
-        raise CannotRespawn(f"claude's environment could not be read: "
-                            f"{exc.strerror or exc}") from None
+    env = moxi_proc.process_env(root.pid)
     if not DEFAULT_PROC.alive(root.pid, root.start):
         raise CannotRespawn("its claude process has ended")
-    env = {}
-    for item in raw.split(b"\0"):
-        name, sep, value = item.partition(b"=")
-        if sep and name:
-            env[name.decode("utf-8", "surrogateescape")] = value.decode(
-                "utf-8", "surrogateescape")
+    if env is None:
+        raise CannotRespawn("claude's environment could not be read")
     if not env.get(NAME_ENV):
         raise CannotRespawn("claude's environment carries no comms identity stamp")
     if not record.get("socket") or env.get(CLAIM_SOCKET_ENV) != record["socket"]:
@@ -332,15 +348,18 @@ class Respawner:
     """The daemon's side: a new adapter at once for a Claude session whose adapter died
     while `claude` runs (the module's docstring). `stopping` is the daemon's stop event;
     nothing starts once it is set. `systemd_run` is the path the starter runs under, or
-    None to fork it; by default `systemd-run` when `in_service`."""
+    None to fork it; by default `systemd-run` when `in_service`. Where
+    `wrapper_replaces` (Windows) it starts none and logs at info that the session's
+    wrapper replaces its adapter."""
 
     def __init__(self, stopping: threading.Event, *, systemd_run=FIND,
                  gone_wait_s: float = GONE_WAIT_S, poll_s: float = GONE_POLL_S,
                  word_wait_s: float = WORD_WAIT_S, clock=time.monotonic,
-                 start=None):
+                 start=None, wrapper_replaces: bool = WRAPPER_REPLACES):
         if systemd_run is FIND:
             systemd_run = shutil.which("systemd-run") if in_service() else None
         self.systemd_run = systemd_run
+        self.wrapper_replaces = wrapper_replaces
         self.stopping = stopping
         self.gone_wait_s, self.poll_s, self.word_wait_s = gone_wait_s, poll_s, word_wait_s
         self.clock = clock
@@ -369,7 +388,11 @@ class Respawner:
             for key, record in claimfile.gone_records():
                 if self.stopping.is_set():
                     return
-                if record.get("kind") == CLAUDE_KIND and self._take(key):
+                if record.get("kind") != CLAUDE_KIND:
+                    continue
+                if self.wrapper_replaces:
+                    log.info(WRAPPER_REPLACES_LINE, key)
+                elif self._take(key):
                     try:
                         self.replace(key, record, "-")
                     finally:
@@ -397,7 +420,15 @@ class Respawner:
         """The binding of the claim keyed `key` dropped: when its file is a
         `claude-shim`'s, wait for its socket to stop answering, then replace it. Answers
         the new adapter's word, or None when none was started."""
-        if self.stopping.is_set() or not self._take(key):
+        if self.stopping.is_set():
+            return None
+        if self.wrapper_replaces:
+            from .. import claimfile
+
+            if (claimfile.read(key) or {}).get("kind") == CLAUDE_KIND:
+                log.info(WRAPPER_REPLACES_LINE, key)
+            return None
+        if not self._take(key):
             return None
         try:
             record = self.wait_gone(key)
@@ -479,21 +510,22 @@ class Respawner:
 def session_dir(key: str, env: dict) -> Path:
     """The runtime directory of the session keyed `key` (0700), made when it is gone:
     the new adapter's working directory, which `Session.write` keeps."""
+    from moxi import files
+
     from .session import sessions_dir
 
     path = sessions_dir(env) / key
-    path.mkdir(parents=True, exist_ok=True)
-    os.chmod(path.parent, 0o700)
-    os.chmod(path, 0o700)
+    files.private_dir(path.parent)
+    files.private_dir(path)
     return path
 
 
 def main(argv=None) -> int:                               # pragma: no cover - forked
     """`python -m moxi_comms.adapters.respawn <key> <claude pid> <start> <ready fd>
     [<stopped at>]`: fork the adapter and leave. The adapter takes the session's respawn
-    lock, a pidfd on `claude` whose start time it checks, and serves the session as the
-    launch's adapter did. With `<stopped at>` it leaves the session's note at its first
-    word (`note_writer`)."""
+    lock, a handle on `claude` (`moxi.proc.Handle`) whose start time it checks, and serves
+    the session as the launch's adapter did. At its first word it leaves any note the
+    session must hear (`note_writer`)."""
     args = argv if argv is not None else sys.argv[1:]
     key, pid, start, ready = args[:4]
     stopped_at = args[4] if len(args) > 4 else None
@@ -501,10 +533,10 @@ def main(argv=None) -> int:                               # pragma: no cover - f
     if os.fork() != 0:
         return 0
     from moxi import files
+    from moxi import proc as moxi_proc
 
     from ..membership import DEFAULT_PROC
     from .session import _adapter_process
-    from .terminal import pidfd_open
     from .word import FAILED, STARTING, teller
 
     with contextlib.ExitStack() as held:
@@ -513,8 +545,17 @@ def main(argv=None) -> int:                               # pragma: no cover - f
         except files.LockTimeout:
             teller(ready_fd)(STARTING)
             return 0
+        # The handle first, then the start time the claim recorded: a pid reused since
+        # never stands in for `claude`.
+        found = moxi_proc.identity(harness_pid)
+        if found is None:
+            teller(ready_fd)(FAILED, "its claude process has ended")
+            return 1
         try:
-            handle = pidfd_open(harness_pid)
+            handle = held.enter_context(moxi_proc.Handle.open(harness_pid, found))
+        except ProcessLookupError:
+            teller(ready_fd)(FAILED, "its claude process has ended")
+            return 1
         except OSError as exc:
             teller(ready_fd)(FAILED, f"claude could not be watched: {exc}")
             return 1
@@ -524,19 +565,20 @@ def main(argv=None) -> int:                               # pragma: no cover - f
         env = dict(os.environ)
         session = session_of(key, env)
         session.write()
-        on_word = None if stopped_at is None else note_writer(key, session.dir, stopped_at)
+        on_word = note_writer(key, session.dir, stopped_at)
         return _adapter_process(session, env, harness_pid, handle, ready_fd,
                                 respawned=True, on_word=on_word)
 
 
-def note_writer(key: str, session_dir: Path, stopped_at: str):
-    """`on_word(code, reason)` for an adapter the daemon started: at its first word, the
-    session's note (`NOTE`, 0600, replaced whole) holds the line that word makes
-    (`listener.respawn_line`). `stopped_at` is the old adapter's stop in epoch seconds,
-    or `-`. A `STARTING` word leaves none: the adapter that serves the session says its
-    own."""
+def note_writer(key: str, session_dir: Path, stopped_at: str | None):
+    """`on_word(code, reason)` for a respawned adapter: at its first word, a refusal
+    leaves `REFUSED_NOTE` (0600, replaced whole). When `stopped_at` is the old adapter's
+    stop in epoch seconds, or `-`, `BOUND` and `OFFLINE` instead leave `NOTE` with the
+    line that word makes (`listener.respawn_line`). With no `stopped_at`, those words
+    leave no note. `STARTING` always leaves none: the adapter that serves the session
+    says its own."""
     from .. import claimfile
-    from .word import STARTING
+    from .word import BOUND, OFFLINE, STARTING
 
     said = []
 
@@ -550,17 +592,24 @@ def note_writer(key: str, session_dir: Path, stopped_at: str):
 
         record = claimfile.read(key) or {}
         who = (record.get("claim") or {}).get("qualified") or "this session"
-        at = None if stopped_at == "-" else float(stopped_at)
-        write_note(session_dir, respawn_line(who, (code, reason), stopped_at=at))
+        if code in (BOUND, OFFLINE):
+            if stopped_at is None:
+                return
+            name = NOTE
+        else:
+            name = REFUSED_NOTE
+        at = None if stopped_at in (None, "-") else float(stopped_at)
+        write_note(session_dir, respawn_line(who, (code, reason), stopped_at=at),
+                   name=name)
 
     return on_word
 
 
-def write_note(session_dir: Path, line: str) -> Path:
-    """Write the session's note, 0600, whole: a temporary file renamed over it."""
+def write_note(session_dir: Path, line: str, *, name: str = NOTE) -> Path:
+    """Write the session's note `name`, 0600, whole: a temporary file renamed over it."""
     from moxi import files
 
-    target = Path(session_dir) / NOTE
+    target = Path(session_dir) / name
     files.atomic_write(target, line + "\n", mode=0o600)
     return target
 
@@ -582,13 +631,42 @@ def session_of(key: str, env: dict):
     return session
 
 
-__all__ = ["BUS_ENV", "CLAUDE_KIND", "CannotRespawn", "FIND", "GONE_POLL_S", "HEADLESS_ENDS",
-           "HeadlessEnded",
-           "GONE_WAIT_S", "LOCK_PREFIX", "NOTE", "RESPAWN_CAP", "RESPAWN_WINDOW_S",
-           "RUNTIME_DIR_ENV", "Respawner", "SYSTEMD_RUN_STDERR_CHARS", "UNIT_PREFIX",
-           "USER_MANAGER_ENV", "WORD_WAIT_S", "claude_root", "in_service", "lock_path",
-           "main", "note_writer", "respawn_adapter", "session_dir", "session_env",
-           "session_of", "starter_argv", "unit_name", "with_user_manager", "write_note"]
+__all__ = [
+    "BUS_ENV",
+    "CLAUDE_KIND",
+    "CannotRespawn",
+    "FIND",
+    "GONE_POLL_S",
+    "GONE_WAIT_S",
+    "HEADLESS_ENDS",
+    "HeadlessEnded",
+    "LOCK_PREFIX",
+    "NOTE",
+    "REFUSED_NOTE",
+    "RESPAWN_CAP",
+    "RESPAWN_WINDOW_S",
+    "RUNTIME_DIR_ENV",
+    "Respawner",
+    "SYSTEMD_RUN_STDERR_CHARS",
+    "UNIT_PREFIX",
+    "USER_MANAGER_ENV",
+    "WORD_WAIT_S",
+    "WRAPPER_REPLACES",
+    "WRAPPER_REPLACES_LINE",
+    "claude_root",
+    "in_service",
+    "lock_path",
+    "main",
+    "note_writer",
+    "respawn_adapter",
+    "session_dir",
+    "session_env",
+    "session_of",
+    "starter_argv",
+    "unit_name",
+    "with_user_manager",
+    "write_note",
+]
 
 
 if __name__ == "__main__":                                 # pragma: no cover

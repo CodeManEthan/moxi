@@ -1,5 +1,8 @@
 """sessions' page: the routes its page server answers, declared as data.
 
+    GET  /api/phone      nothing private (`shape` only); the one gateway read, so the
+                         gateway mounts this page's assets for a paired phone, whose
+                         page draws only turns' waiting list and live chat
     GET  /api/window     one session's last turns, read backward (`window()`), with its
                          header; `before` pages back to the turns before an earlier answer
     GET  /api/subagents  a session's subagents (`subagents()`): `listed`, `none`,
@@ -42,7 +45,8 @@ the row does not carry. `"shape"` at the top is the shape version.
 
 Message text, tool call summaries, titles, subagent descriptions and every reason are
 marked `redact`; the cwd and every source path are marked `path`. Only the gateway acts on
-a mark, and no route here is the gateway's. A refusal's reason is not marked: it can name
+a mark, and no route here but `/api/phone` is the gateway's; it returns only `shape`, so
+nothing private reaches a phone through sessions. A refusal's reason is not marked: it can name
 a root or a file, which is useful at the desk, so a route opened to the gateway would need
 its reasons kept free of paths first.
 
@@ -290,7 +294,7 @@ LIMIT_WINDOW = lb.Out("table", items={
 #: * `tool_result`: `call_id`, `is_error`, `size_bytes`.
 #: * `marker`: `marker`, and its fields: `trigger` and `pre_tokens` (compaction),
 #:   `duration_ms` (turn_end), `title` and `title_source` (title), `model`, `provider` and
-#:   `service_tier` (settings).
+#:   `service_tier` (settings), `parent` (fork: the parent session's id).
 #: * `request`: `request_id`, `model`, `response_model`, `provider`, `service_tier`, the
 #:   token counts, `cost_usd`, `context_window`, `sidechain`, `synthetic`, `final`.
 #: * `limits`: `limit_id`, `limit_name`, `plan_type`, `windows`.
@@ -331,6 +335,7 @@ RECORD = lb.Out("table", items={
     "duration_ms": _MAYBE_INT,
     "title": _MAYBE_SAYS,
     "title_source": _MAYBE,
+    "parent": _MAYBE,
     # request (and a marker's settings, and a user message's model)
     "request_id": _TEXT,
     "model": _MAYBE,
@@ -668,6 +673,8 @@ PAGE = lb.Page(
     assets="web",
     budget=BUDGET,
     routes=(
+        lb.Route("/api/phone", "read", _target("phone"), returns={"shape": _INT},
+                 gateway=True),
         lb.Route("/api/window", "read", _target("window"), query=WINDOW_QUERY,
                  returns=WINDOW),
         lb.Route("/api/subagents", "read", _target("subagents"), query=SUBAGENTS_QUERY,

@@ -11,7 +11,8 @@ from datetime import UTC, datetime
 
 from moxi import files
 
-from . import builds, decisions, flows, log, paths, questions, queue_file, waits
+from . import builds, decisions, flows, log, paths, questions, queue_file, switches, waits
+from . import settings as own
 
 RECORD = "notices.jsonl"
 SEEN = "seen"
@@ -212,8 +213,13 @@ def open_rows(*, env=None) -> list[dict]:
     return [row for row in folded(env=env).values() if row.get("cleared") is None]
 
 
-def stalled_rows(name: str | None = None, *, env=None) -> list[dict]:
-    """Open clocks whose notice threshold was reached, optionally for one round."""
+def stalled_rows(name: str | None = None, *, settings=None, env=None) -> list[dict]:
+    """Open clocks whose notice threshold was reached, optionally for one round; none
+    while `notices.tell_stalls` is false, whatever the record holds. `settings` is what
+    `settings.load()` gives, read now when left out."""
+    settings = own.load() if settings is None else settings
+    if not settings["notices.tell_stalls"]:
+        return []
     rows = [row for row in open_rows(env=env) if row.get("due") is not None]
     if name is not None:
         rows = [row for row in rows if row.get("obligation", [None])[0] == name]
@@ -237,8 +243,10 @@ def elapsed(first_at: str, now: float) -> float:
         return 0.0
 
 
-def operator_wait(group: dict, state) -> bool:
-    """Whether every active cause is durably in the operator's hands."""
+def operator_wait(group: dict, state, *, core: switches.Core | None = None) -> bool:
+    """Whether every active cause is durably in the operator's hands. A `switch` cause
+    (`id` an `N<n>`) is when its open step is the operator's or waits on the operator's
+    answer (`switches.owed_by`, which reads the core through `core`)."""
     causes = list(group.get("causes") or ())
     if not causes:
         return False
@@ -254,6 +262,11 @@ def operator_wait(group: dict, state) -> bool:
                 return False
         elif kind == "wait":
             if ".M" in key or key not in {one.key for one in waits.open_of(state)}:
+                return False
+        elif kind == "switch":
+            one = switches.find(state, key)
+            if one is None or switches.owed_by(one, core) not in (
+                    switches.OPERATOR, switches.ANSWER_OWED):
                 return False
         else:
             return False

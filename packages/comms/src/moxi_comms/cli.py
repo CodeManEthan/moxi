@@ -613,7 +613,7 @@ def _wrapper_status(qualified: str, env) -> list:
     """The newest lines of an `opencode` wrapper's status line for this name: what it
     said while its window covered its own terminal. Read from the session file the
     wrapper writes; nothing when there is none."""
-    from .adapters import opencode, opencode_roster
+    from .adapters import opencode_record, opencode_roster
     from .config import ConfigError
 
     path = opencode_roster.session_path(qualified)
@@ -623,7 +623,7 @@ def _wrapper_status(qualified: str, env) -> list:
             path = agent.session_file
     except ConfigError:
         pass
-    lines = opencode.status_lines(path)[-WRAPPER_STATUS_SHOWN:]
+    lines = opencode_record.status_lines(path)[-WRAPPER_STATUS_SHOWN:]
     if not lines:
         return []
     return ["", "moxi-comms-opencode status (newest last):"] + [
@@ -725,6 +725,9 @@ def cmd_cache(args, ctx: Context) -> int:
 
 #: The adapter binaries `moxi comms doctor` looks for.
 DOCTOR_BINARIES = ("claude", "codex", "opencode")
+#: The doctor's line under `codex` on Windows, until a real machine has shown it.
+CODEX_SANDBOX_UNPROVED = ("on Windows, whether Codex's sandbox lets the agent's shell "
+                          "reach comms' named pipe is not proved yet")
 #: How long one `<binary> --version` may take before doctor says so and moves on.
 DOCTOR_VERSION_TIMEOUT = 5.0
 
@@ -786,6 +789,8 @@ def cmd_doctor(args, ctx: Context) -> int:
     """What this box's comms is and where it lives. Read-only."""
     import shutil
 
+    from moxi import paths as moxi_paths
+
     from . import record as gw, secrets
     from .paths import LAYOUT, daemon_socket
 
@@ -829,8 +834,10 @@ def cmd_doctor(args, ctx: Context) -> int:
     # Other programs, found on PATH the way their users find them. comms' own entry
     # points are never looked up there (`moxi.paths.script` names them).
     for name in DOCTOR_BINARIES:
-        path = shutil.which(name, path=ctx.env.get("PATH", os.environ.get("PATH")))
+        path = moxi_paths.which(name, {**os.environ, **ctx.env})
         row(name, f"{path}, {_binary_version(path)}" if path else "not on PATH")
+        if name == "codex" and sys.platform == "win32":
+            row("", CODEX_SANDBOX_UNPROVED)
 
     socket_path = ctx.socket_path or daemon_socket()
     try:
@@ -1280,8 +1287,8 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
                          "MOXI_COMMS_BACKEND, then the config file, then local)")
     sub = ap.add_subparsers(dest="verb", required=True)
 
-    # `claude`, `codex` and `opencode` are the wrappers (`adapters/session.py`,
-    # `adapters/codex_wrapper.py`, `adapters/opencode.py`), each with a parser of its own;
+    # `claude`, `codex`, `opencode` and `pi` are the wrappers (`adapters/session.py`,
+    # `adapters/codex_wrapper.py`, `adapters/opencode_wrapper.py`, `adapters/pi_wrapper.py`), each with a parser of its own;
     # `main` hands it every argument after the verb. Listed here so `--help` names them.
     sub.add_parser("claude", add_help=False,
                    help="start a Claude Code session with a comms identity "
@@ -1291,11 +1298,16 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
                    help="start a Codex session with a comms identity, through turns' "
                         "Codex host (`codex --help` for its options). The options of "
                         "`moxi comms` itself, such as --backend, do not apply to it")
+    sub.add_parser("pi", add_help=False,
+                   help="start a Pi session with a comms identity "
+                        "(`pi --help` for its options). The options of "
+                        "`moxi comms` itself, such as --backend, do not apply "
+                        "to it")
     sub.add_parser("opencode", add_help=False,
-                   help="start an OpenCode session for an identity in the config file's "
-                        "[opencode] roster, in this terminal (`opencode --help` for its "
-                        "options; experimental). The options of `moxi comms` itself, such "
-                        "as --backend, do not apply to it")
+                   help="start an OpenCode session with a comms identity, through "
+                        "turns' OpenCode host (`opencode --help` for its options). The "
+                        "options of `moxi comms` itself, such as --backend, do not apply "
+                        "to it")
 
     s = sub.add_parser("send", help="message an identity by name")
     s.add_argument("to", help="name, or a comma-separated list (one post, one thread)")
@@ -1601,8 +1613,11 @@ def main(argv=None, ctx: Context | None = None, *, prog: str = PROG) -> int:
         from .adapters import codex_wrapper
         return codex_wrapper.main(argv[1:], prog=f"{prog} codex")
     if argv[:1] == ["opencode"]:
-        from .adapters import opencode
-        return opencode.main(argv[1:], prog=f"{prog} opencode")
+        from .adapters import opencode_wrapper
+        return opencode_wrapper.main(argv[1:], prog=f"{prog} opencode")
+    if argv[:1] == ["pi"]:
+        from .adapters import pi_wrapper
+        return pi_wrapper.main(argv[1:], prog=f"{prog} pi")
     args = build_parser(prog).parse_args(argv)
     ctx = ctx or Context(backend=getattr(args, "backend", None))
     try:

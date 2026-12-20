@@ -80,7 +80,8 @@ from . import drift
 from .errors import UnfencedTest
 from .gitreads import Git, GitError, git_env
 
-#: The file in a checkout's git folder that holds the tag of the rebuild running there.
+#: The file in a checkout's git folder that holds the tag of the rebuild running there,
+#: or, in the lander's carry worktree, of the carry's check running there.
 TAG_FILE = "moxi-rounds-rebuild-tag"
 #: The command a builder runs to merge the target into a build's branch in a project
 #: with generated files.
@@ -242,34 +243,42 @@ def _tagged(tag: str) -> list:
     return found
 
 
-def end_leftovers(place: Path) -> list[int]:
-    """End every live process carrying the tag an earlier rebuild left in the checkout
-    at `place`, then remove the tag file. Gives the pids it could not end, and leaves the
-    tag file while there is one; empty when none is left."""
+def end_tagged(tag: str) -> list[int]:
+    """End every live process carrying `tag`: each is asked to end, and killed when it
+    hasn't within `LEFTOVER_GRACE_S`. Gives the pids it could not end. Nothing is read on
+    Windows, where a run's job ends its processes."""
     import psutil
 
+    if not tag or _WINDOWS:
+        return []
+    processes = _tagged(tag)
+    for one in processes:
+        try:
+            one.terminate()
+        except psutil.Error:
+            pass
+    _gone, alive = psutil.wait_procs(processes, timeout=LEFTOVER_GRACE_S)
+    for one in alive:
+        try:
+            one.kill()
+        except psutil.Error:
+            pass
+    psutil.wait_procs(alive, timeout=LEFTOVER_GRACE_S)
+    return [one.pid for one in _tagged(tag)]
+
+
+def end_leftovers(place: Path) -> list[int]:
+    """End every live process carrying the tag an earlier rebuild left in the checkout
+    at `place` (`end_tagged`), then remove the tag file. Gives the pids it could not end,
+    and leaves the tag file while there is one; empty when none is left."""
     tag_file = git_dir(place) / TAG_FILE
     try:
         tag = tag_file.read_text(encoding="utf-8").strip()
     except FileNotFoundError:
         return []
-    if tag and not _WINDOWS:
-        processes = _tagged(tag)
-        for one in processes:
-            try:
-                one.terminate()
-            except psutil.Error:
-                pass
-        _gone, alive = psutil.wait_procs(processes, timeout=LEFTOVER_GRACE_S)
-        for one in alive:
-            try:
-                one.kill()
-            except psutil.Error:
-                pass
-        psutil.wait_procs(alive, timeout=LEFTOVER_GRACE_S)
-        left = [one.pid for one in _tagged(tag)]
-        if left:
-            return left
+    left = end_tagged(tag)
+    if left:
+        return left
     tag_file.unlink(missing_ok=True)
     return []
 
@@ -521,5 +530,5 @@ def restore(place: str | os.PathLike, saved: Snapshot) -> None:
 __all__ = ["TAG_FILE", "MERGE_TARGET", "COMMITTED", "SOURCE", "FAILED", "CHECK_TRAILER",
            "LEFTOVER_GRACE_S", "Rebuilt", "Snapshot", "is_generated", "merge_way",
            "unmerged", "changed", "stage", "has_conflict_markers", "restore_conflicts",
-           "git_dir", "end_leftovers", "leftovers_line",
+           "git_dir", "end_leftovers", "end_tagged", "leftovers_line",
            "commit_line", "with_line", "run_commands", "rebuild", "snapshot", "restore"]

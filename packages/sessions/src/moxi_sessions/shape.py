@@ -1,7 +1,7 @@
 """The one shape: the record kinds every harness's session records map into.
 
 Claude Code transcripts, Codex rollouts and OpenCode's database each map, line by line or
-row by row, into the same ten record kinds with the same field names. A mapping owns
+row by row, into the same eleven record kinds with the same field names. A mapping owns
 which lines exist and what their fields say; which records count for anything is the
 caller's.
 
@@ -56,7 +56,8 @@ OPENCODE = "opencode"
 GROK = "grok"
 MUSE = "muse"
 ANTIGRAVITY = "antigravity"
-HARNESSES = (CLAUDE, CODEX, OPENCODE, MUSE, GROK, ANTIGRAVITY)
+PI = "pi"
+HARNESSES = (CLAUDE, CODEX, OPENCODE, MUSE, GROK, ANTIGRAVITY, PI)
 
 
 # --- unknown ----------------------------------------------------------------------------
@@ -246,6 +247,7 @@ MARKERS: Mapping[str, tuple[str, ...]] = {
                  "reasoning_output_tokens", "cost_usd", "model_calls", "stop_reason"),
     "turn_aborted": (),
     "rollback": (),
+    "fork": ("parent", "parent_session"),
     "settings": ("model", "provider", "service_tier"),
     "title": ("title", "source"),
     "session_meta": ("history_mode", "originator", "cli_version", "source",
@@ -373,6 +375,30 @@ class Other(Record):
     recognised: bool = False
 
 
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Unmapped(Record):
+    """A record no other kind maps, kept with what it may show: no content, tool input or
+    tool output. Antigravity's reader gives it (`moxi_sessions.antigravity` holds the
+    rule).
+
+    * `raw_kind`: the record's own `type`, or empty where it has none.
+    * `keys`: the record's key names, and an object's key names one level down as
+      `key.name`, names only.
+    * `meta`: the values of its top-level metadata keys (ids, statuses, times, step
+      indexes, a conversation link), each a number, a boolean, null or one word.
+      No nested value shows, so a nested link such as
+      metadata.parentConversationId gives its key name in `keys` only.
+    * `linked`: the file it came from, relative to the session's folder, when that is not
+      the transcript; else None.
+    """
+
+    kind: ClassVar[str] = "unmapped"
+
+    keys: tuple[str, ...] = ()
+    meta: Mapping[str, Any] = field(default_factory=dict)
+    linked: str | None = None
+
+
 #: The values of `SkillLoad.via`: each harness skill mechanism, and `unsure`.
 VIA_SKILL = "skill"
 VIA_TYPED = "typed"
@@ -447,7 +473,7 @@ class SkillLoad(Record):
 #: Each kind's class, by its `kind`.
 KINDS: Mapping[str, type[Record]] = {
     cls.kind: cls for cls in (Request, Message, ToolCall, ToolResult, Marker, Limits,
-                              Hook, Malformed, Other, SkillLoad)}
+                              Hook, Malformed, Other, SkillLoad, Unmapped)}
 
 
 # --- tool summaries ---------------------------------------------------------------------
@@ -622,6 +648,8 @@ def from_json(obj: Mapping[str, Any]) -> Record:
                                   if isinstance(w, Mapping))
     elif cls is Message and isinstance(values.get("content_kinds"), list):
         values["content_kinds"] = tuple(values["content_kinds"])
+    elif cls is Unmapped and isinstance(values.get("keys"), list):
+        values["keys"] = tuple(values["keys"])
     if not known_kind:
         values["recognised"] = False
     for f in fields(cls):
@@ -651,10 +679,11 @@ def _document_value(value: Any) -> Any:
 
 __all__ = [
     "SHAPE", "OTEL_CONVENTIONS", "CLAUDE", "CODEX", "OPENCODE", "MUSE", "GROK",
-    "ANTIGRAVITY", "HARNESSES",
+    "ANTIGRAVITY", "PI", "HARNESSES",
     "UNKNOWN", "known",
     "Record", "Request", "Message", "ToolCall", "ToolResult", "Marker", "MARKERS",
     "LimitWindow", "Limits", "Hook", "ADDED", "REFUSED", "Malformed", "Other", "SkillLoad",
+    "Unmapped",
     "KINDS", "VIA_SKILL", "VIA_TYPED", "VIA_PRELOAD", "VIA_INJECTED", "VIA_LISTED_READ",
     "VIA_SKILLS_READ", "VIA_UNSURE", "VIAS", "UNSURE_UNPARSED", "UNSURE_NO_LIST",
     "UNSURE_NO_ID", "SKILL_LOAD_VERSION",

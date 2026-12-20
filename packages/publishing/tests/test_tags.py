@@ -5,6 +5,7 @@ package index faked."""
 from __future__ import annotations
 
 import hashlib
+import json
 
 import pytest
 from conftest import fake_web, git, member_toml, release_files, write
@@ -227,6 +228,33 @@ def test_a_bad_not_ready_list_is_an_error(repo):
     ws = tags.workspace(tags.repo_git(str(repo)), head(repo))
     with pytest.raises(tags.ReleaseError, match="not-ready"):
         ws.not_ready()
+
+
+@pytest.mark.parametrize("line, want", [
+    (None, frozenset()),
+    ("excusable-systems = []\n", frozenset()),
+    ('excusable-systems = ["windows"]\n', frozenset({"windows"})),
+    ('excusable-systems = ["macos", "windows", "linux"]\n',
+     frozenset({"linux", "macos", "windows"})),
+])
+def test_the_excusable_systems_are_none_unless_set(repo, line, want):
+    release_files(repo)
+    if line:
+        with (repo / "pyproject.toml").open("a") as fh:
+            fh.write(line)
+    assert tags.work_tree_workspace(str(repo)).excusable_systems() == want
+
+
+@pytest.mark.parametrize("value", ['"windows"', '["Windows"]', '["ubuntu-latest"]',
+                                   '["windows", 1]', '[""]'])
+def test_excusable_systems_outside_linux_macos_and_windows_is_an_error(repo, value):
+    release_files(repo)
+    with (repo / "pyproject.toml").open("a") as fh:
+        fh.write(f"excusable-systems = {value}\n")
+    with pytest.raises(tags.ReleaseError,
+                       match="excusable-systems is not a list of systems from linux, macos, "
+                             "windows"):
+        tags.work_tree_workspace(str(repo)).excusable_systems()
 
 
 # -- the release reader ---------------------------------------------------------------------
@@ -514,6 +542,61 @@ def test_check_3_counts_the_run_whose_full_jobs_passed(released_repo, fake):
            "other (windows-latest) concluded failure")
 
 
+@pytest.mark.parametrize(("other_jobs", "pages"), [(80, 2), (97, 2), (117, 3)])
+def test_check_3_reads_every_page_of_a_runs_jobs(released_repo, fake, other_jobs, pages):
+    jobs = [(f"other-{n}", "success") for n in range(other_jobs)] + [
+        ("linux", "success"),
+        ("other (windows-latest)", "success"),
+        ("secrets-windows", "success"),
+    ]
+    main_runs(fake, head(released_repo), jobs)
+    verdict = run_gate(released_repo, fake, "proj-a-v0.1.0")
+    assert verdict.passed, verdict.lines()
+    assert sum(query.startswith("per_page=50&page=") for query in fake.queries) == pages
+
+
+def test_check_3_reads_a_run_on_the_second_page(released_repo, fake):
+    passed = [("linux", "success"), ("other (windows-latest)", "success"),
+              ("secrets-windows", "success")]
+    wrong = [("linux", "failure")]
+    main_runs(fake, head(released_repo), *(wrong for _ in range(50)), passed)
+    verdict = run_gate(released_repo, fake, "proj-a-v0.1.0")
+    assert verdict.passed, verdict.lines()
+    assert any(query.endswith("per_page=50&page=2") for query in fake.queries)
+
+
+def test_github_paging_refuses_a_list_beyond_its_fixed_page_cap():
+    class TooMany(tags.Web):
+        def __init__(self):
+            super().__init__(github_api="http://github.example.test")
+            self.asked = []
+
+        def fetch(self, url, headers):
+            self.asked.append(url)
+            answer = {"total_count": 1_000_000, "jobs": [{}] * tags.GITHUB_PAGE_ITEMS}
+            return 200, json.dumps(answer).encode()
+
+    web = TooMany()
+    with pytest.raises(tags.ReleaseError, match="page 1 reports more than 1,000 items"):
+        web.github_pages("/repos/operator/proj-a/actions/runs/7/jobs", "jobs",
+                         "the jobs of run 7")
+    assert len(web.asked) == 1
+
+
+@pytest.mark.parametrize("status", [404, 500])
+def test_check_3_refuses_a_failed_later_jobs_page(released_repo, fake, status):
+    jobs = [(f"other-{n}", "success") for n in range(50)] + [
+        ("linux", "success"),
+        ("other (windows-latest)", "success"),
+        ("secrets-windows", "success"),
+    ]
+    main_runs(fake, head(released_repo), jobs)
+    prefix = f"/repos/operator/proj-a/actions/runs/{head(released_repo)}-0/jobs"
+    fake.page_errors[(prefix, 2)] = status
+    failed(run_gate(released_repo, fake, "proj-a-v0.1.0"), 3,
+           f"the jobs of run {head(released_repo)}-0 page 2 can't be read: HTTP {status}")
+
+
 @pytest.mark.parametrize("line, says", [
     (None, "has no full-jobs, so nothing says which jobs beside linux"),
     ("full-jobs = []\n", "has no full-jobs, so nothing says which jobs beside linux"),
@@ -530,6 +613,230 @@ def test_check_3_refuses_a_missing_or_bad_full_jobs(repo, remote, fake, line, sa
     git(repo, "push", "-q", "origin", "main")
     fake.green(head(repo))
     failed(run_gate(repo, fake, "proj-a-v0.1.0"), 3, says)
+
+
+def excusable_repo(repo, fake, value):
+    """`repo`'s release workspace with `excusable-systems = value`, pushed, its run green."""
+    release_files(repo)
+    with (repo / "pyproject.toml").open("a") as fh:
+        fh.write(f"excusable-systems = {value}\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "Excusable systems")
+    git(repo, "push", "-q", "origin", "main")
+    fake.green(head(repo))
+    fake.publish("proj-a", "0.0.9")
+
+
+def test_check_3_refuses_a_bad_excusable_systems(repo, remote, fake):
+    excusable_repo(repo, fake, '["mac"]')
+    failed(run_gate(repo, fake, "proj-a-v0.1.0"), 3, "excusable-systems is not a list")
+
+
+def test_check_3_passes_a_green_run_with_excusable_systems_set(repo, remote, fake):
+    excusable_repo(repo, fake, '["macos", "windows"]')
+    verdict = run_gate(repo, fake, "proj-a-v0.1.0")
+    assert verdict.passed, verdict.lines()
+
+
+# -- check 3's excused jobs -------------------------------------------------------------------
+
+@pytest.mark.parametrize("labels, systems", [
+    (["ubuntu-latest"], {"linux"}),
+    (["ubuntu-latest", "ubuntu-24.04"], {"linux"}),
+    (["windows-2022"], {"windows"}),
+    (["macos-14"], {"macos"}),
+    (["macos-latest-xlarge", "macos-15"], {"macos"}),
+    (["self-hosted", "Linux", "X64"], {"linux"}),
+    (["self-hosted", "WINDOWS", "X64"], {"windows"}),
+    (["self-hosted", "macOS", "ARM64"], {"macos"}),
+    (["self-hosted", "linux", "ubuntu-22.04"], {"linux"}),
+    (["self-hosted", "gpu"], set()),
+    (["ubuntu-latest", "windows-latest"], {"linux", "windows"}),
+    ([], set()),
+    (None, set()),
+    ("ubuntu-latest", set()),
+])
+def test_the_runner_labels_name_the_jobs_system(labels, systems):
+    job = {"name": "web"} if labels is None else {"name": "web", "labels": labels}
+    assert tags.runner_systems(job) == systems
+
+
+def test_the_excuses_are_the_excused_lines_that_end_the_message():
+    message = ("proj-a 0.1.0\n\n- First.\nExcused: web (inside the section)\n- Last.\n\n"
+               "Excused: other (windows-latest) (test_launch is flaky (see #12))\n"
+               "Excused: secrets-windows (a timeout)\n"
+               "Excused: nothing-like-it (no such job)\n"
+               "Excused: secrets-windows (said twice)\n\n")
+    names = ["web", "other", "other (windows-latest)", "secrets-windows"]
+    assert tags.read_excuses(message, names) == (
+        {"other (windows-latest)": "test_launch is flaky (see #12)",
+         "secrets-windows": "a timeout"},
+        ["Excused: nothing-like-it (no such job)"])
+    assert tags.read_excuses("proj-a 0.1.0\n\nExcused: web ()\n", names) == (
+        {}, ["Excused: web ()"])
+    assert tags.excused_line("web", "a flake") == "Excused: web (a flake)"
+
+
+def excused_gate(repo, fake, *excuses, name="proj-a-v0.1.0", section="- First.\n"):
+    """Make tag `name` at HEAD, its message ending with an `Excused` line per (job, reason)
+    in `excuses`, and run the gate on it."""
+    message = f"{name}\n\n{section}\n" + "".join(
+        tags.excused_line(job, reason) + "\n" for job, reason in excuses)
+    git(repo, "tag", "-a", "--cleanup=verbatim", "-m", message, name)
+    return tags.gate(tags.repo_git(str(repo)), name, where=where(),
+                     tag_object=head(repo, f"refs/tags/{name}"), web=fake_web(fake))
+
+
+def red_run(repo, fake, job="other (windows-latest)", conclusion="failure"):
+    """The run at HEAD with `check-job` and every `full-jobs` job but `job` green."""
+    fake.runs.clear()
+    fake.full_jobs = [n for n in fake.full_jobs if n != job]
+    fake.green(head(repo))
+    fake.green(head(repo), job, conclusion)
+
+
+def test_check_3_takes_an_excused_job_on_an_excusable_system(repo, remote, fake):
+    excusable_repo(repo, fake, '["macos", "windows"]')
+    red_run(repo, fake)
+    verdict = excused_gate(repo, fake, ("other (windows-latest)", "test_launch is flaky"))
+    assert verdict.passed, verdict.lines()
+    assert verdict.excused == {"other (windows-latest)": "test_launch is flaky"}
+    assert "2 jobs full-jobs names passed, or 1 of them were excused," in \
+        verdict.checks[2].said
+
+
+def test_check_3_takes_an_excused_job_on_a_self_hosted_runner(repo, remote, fake):
+    excusable_repo(repo, fake, '["windows"]')
+    red_run(repo, fake, "secrets-windows", "timed_out")
+    fake.labels["secrets-windows"] = ["self-hosted", "Windows", "X64"]
+    verdict = excused_gate(repo, fake, ("secrets-windows", "a timeout"))
+    assert verdict.passed, verdict.lines()
+
+
+def test_check_3_refuses_an_excuse_with_the_setting_left_out(repo, remote, fake):
+    release_files(repo)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "No setting")
+    git(repo, "push", "-q", "origin", "main")
+    red_run(repo, fake)
+    failed(excused_gate(repo, fake, ("other (windows-latest)", "flaky")), 3,
+           "other (windows-latest) concluded failure, and its excuse is refused: it ran on "
+           "windows, and excusable-systems names none")
+
+
+def test_check_3_reads_the_system_from_the_labels_not_the_name(repo, remote, fake):
+    excusable_repo(repo, fake, '["macos", "windows"]')
+    red_run(repo, fake, "secrets-windows")
+    fake.labels["secrets-windows"] = ["ubuntu-latest", "ubuntu-24.04"]
+    failed(excused_gate(repo, fake, ("secrets-windows", "flaky")), 3,
+           "its excuse is refused: it ran on linux, and excusable-systems names macos, "
+           "windows")
+
+
+@pytest.mark.parametrize("labels, says", [
+    (["self-hosted", "gpu"], "its runner labels (self-hosted, gpu) name no system"),
+    ([], "its runner labels (none) name no system"),
+    (["self-hosted", "Linux", "windows-latest"],
+     "its runner labels (self-hosted, Linux, windows-latest) name more than one system "
+     "(linux, windows)"),
+])
+def test_check_3_refuses_an_excuse_whose_labels_name_no_one_system(repo, remote, fake,
+                                                                  labels, says):
+    excusable_repo(repo, fake, '["linux", "macos", "windows"]')
+    red_run(repo, fake)
+    fake.labels["other (windows-latest)"] = labels
+    failed(excused_gate(repo, fake, ("other (windows-latest)", "flaky")), 3, says)
+
+
+def test_check_3_never_excuses_a_job_missing_from_the_run(repo, remote, fake):
+    excusable_repo(repo, fake, '["windows"]')
+    fake.runs.clear()
+    fake.full_jobs = ["secrets-windows"]
+    fake.green(head(repo))
+    failed(excused_gate(repo, fake, ("other (windows-latest)", "unrun")), 3,
+           "no job is named 'other (windows-latest)'; a job missing from the run can't be "
+           "excused, only a rerun runs it")
+
+
+def test_check_3_never_excuses_a_job_still_running(repo, remote, fake):
+    excusable_repo(repo, fake, '["windows"]')
+    red_run(repo, fake, conclusion=None)
+    failed(excused_gate(repo, fake, ("other (windows-latest)", "slow")), 3,
+           "other (windows-latest) is in_progress; wait for it")
+
+
+def test_check_3_never_excuses_check_job(repo, remote, fake):
+    release_files(repo)
+    text = (repo / "pyproject.toml").read_text()
+    text = "".join(x for x in text.splitlines(keepends=True) if not x.startswith("full-jobs"))
+    write(repo, "pyproject.toml", text + 'full-jobs = ["linux (windows)"]\n'
+                                         'excusable-systems = ["linux", "windows"]\n')
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "A check-job leg in full-jobs")
+    git(repo, "push", "-q", "origin", "main")
+    fake.full_jobs = []
+    red_run(repo, fake, "linux (windows)")
+    failed(excused_gate(repo, fake, ("linux (windows)", "flaky")), 3,
+           "linux (windows) concluded failure, and its excuse is refused: check-job is never "
+           "excusable")
+
+
+def test_check_3_refuses_a_failed_job_the_tag_does_not_excuse(repo, remote, fake):
+    excusable_repo(repo, fake, '["windows"]')
+    red_run(repo, fake)
+    verdict = excused_gate(repo, fake, ("secrets-windows", "it passed anyway"),
+                           section="Excused: other (windows-latest) (not at the end)\n- x.\n")
+    failed(verdict, 3, "other (windows-latest) concluded failure")
+    assert verdict.excused == {}
+
+
+def test_check_3_notes_an_excused_line_that_names_no_full_job(repo, remote, fake):
+    excusable_repo(repo, fake, '["windows"]')
+    verdict = excused_gate(repo, fake, ("windows-only", "no such job"))
+    assert verdict.passed, verdict.lines()
+    assert "'Excused: windows-only (no such job)' names no full-jobs job, so it excuses " \
+        "nothing" in verdict.notes
+
+
+def test_the_excuses_are_read_from_a_signed_tags_message_without_its_signature(repo):
+    write(repo, "a.txt", "a\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "A")
+    obj = git(repo, "mktag", stdin_data=(
+        f"object {head(repo)}\ntype commit\ntag t\ntagger T <t@example.test> 0 +0000\n\n"
+        "t\n\nExcused: web (flaky)\n-----BEGIN PGP SIGNATURE-----\n\nabc\n"
+        "-----END PGP SIGNATURE-----\n")).stdout.strip()
+    message = tags.tag_object_message(tags.repo_git(str(repo)), obj)
+    assert message == "t\n\nExcused: web (flaky)\n"
+    assert tags.read_excuses(message, ["web"]) == ({"web": "flaky"}, [])
+    assert tags.tag_object_message(tags.repo_git(str(repo)), head(repo)) == ""
+
+
+@pytest.mark.parametrize(("message", "kept"), [
+    (b"t\n", b"t\n"),
+    (b"-----BEGIN SSH SIGNATURE-----\nabc\n", b""),
+    (b"t\n-----BEGIN PGP MESSAGE-----\nabc\n", b"t\n"),
+    (b"t\nsee -----BEGIN PGP SIGNATURE-----\n", b"t\nsee -----BEGIN PGP SIGNATURE-----\n"),
+    (b"t\n-----BEGIN PGP SIGNATURE----- in a note\nExcused: web (flaky)\n"
+     b"-----BEGIN SIGNED MESSAGE-----\nabc\n",
+     b"t\n-----BEGIN PGP SIGNATURE----- in a note\nExcused: web (flaky)\n"),
+])
+def test_a_signature_is_cut_at_the_last_line_starting_one_as_git_cuts_it(message, kept):
+    assert tags.without_signature(message) == kept
+
+
+def test_a_signed_tags_excuses_are_read_past_a_line_in_its_text_starting_a_signature(repo):
+    write(repo, "a.txt", "a\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "A")
+    text = ("t\n\n- Quote:\n-----BEGIN PGP SIGNATURE-----\n\nExcused: web (flaky)\n")
+    obj = git(repo, "mktag", stdin_data=(
+        f"object {head(repo)}\ntype commit\ntag t\ntagger T <t@example.test> 0 +0000\n\n"
+        f"{text}-----BEGIN PGP SIGNATURE-----\n\nabc\n-----END PGP SIGNATURE-----\n"
+    )).stdout.strip()
+    message = tags.tag_object_message(tags.repo_git(str(repo)), obj)
+    assert message == text
+    assert tags.read_excuses(message, ["web"]) == ({"web": "flaky"}, [])
 
 
 def test_check_4_refuses_a_package_on_the_not_ready_list(repo, remote, fake):
@@ -702,4 +1009,3 @@ def test_the_token_goes_only_to_githubs_own_api():
     Web(github_api="http://github.example.test", token="secret-value").github("/repos/o/r", "it")
     assert seen["https://api.github.com/repos/o/r"]["Authorization"] == "Bearer secret-value"
     assert "Authorization" not in seen["http://github.example.test/repos/o/r"]
-

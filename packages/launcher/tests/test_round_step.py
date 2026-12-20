@@ -8,23 +8,27 @@ from __future__ import annotations
 
 import hashlib
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from moxi import exit as codes
 
 import launcher_fake_turns as fake_turns
-from moxi_launcher import (api, cli, queue, queue_store, round_pull, round_step, store,
-                           tick)
+from moxi_launcher import (api, cli, queue, queue_store, rotation, round_pull, round_step,
+                           store, tick)
 from test_tick import Launcher, Teller, Usage, write_rotation
 
 
 class Rounds:
-    """rounds' read API at interface 2: `step_launch` answers from `steps`, or raises."""
+    """rounds' read API at interface 2: `step_launch` answers from `steps`, or raises;
+    with `round_dir` set, a round's own step runs there, and `make_step_scratch`
+    (interface 8) makes its step's folder beside it."""
 
     def __init__(self, step_dir) -> None:
         self.step_dir = str(step_dir)
-        self.models = {"claude": "opus", "codex": "sol"}
+        self.round_dir: str | None = None
+        self.models = {"antigravity": "agy-model", "claude": "opus", "codex": "sol"}
         self.default_model: str | None = None
         self.refuse: Exception | None = None
         self.asked: list[tuple] = []
@@ -36,11 +40,19 @@ class Rounds:
     def round_data(self, name):
         return {"name": name, "lead": "the-lead"}
 
+    def make_step_scratch(self, name, step):
+        self.asked.append(("make_step_scratch", name, step))
+        made = Path(self.step_dir).parent / "step-scratch" / step
+        made.mkdir(parents=True, exist_ok=True)
+        return {"round": name, "step": step, "state": "open", "why": "made",
+                "round_dir": self.round_dir, "scratch": str(made)}
+
     def step_launch(self, name, step, stage=None):
         self.asked.append((name, step, stage))
         if self.refuse is not None:
             raise self.refuse
-        return {"round": name, "stage": stage, "step": step, "cwd": self.step_dir,
+        cwd = self.round_dir if stage is None and self.round_dir else self.step_dir
+        return {"round": name, "stage": stage, "step": step, "cwd": cwd,
                 "branch": "b" if stage else None, "tier": "second",
                 "models": dict(self.models), "default_model": self.default_model,
                 "role": "builder" if stage else "verifier", "lead": "the-lead",
@@ -201,6 +213,29 @@ def test_a_tier_written_as_one_model_serves_every_harness(rounds):
     assert round_step.tier_model(found, "grok") == "one-model"
 
 
+def test_the_brief_reader_takes_the_first_fixed_line_at_a_lines_start(tmp_path):
+    brief = tmp_path / "brief.md"
+    first_round = "p/first"
+    lookalike_round = "p/lookalike"
+    second_round = "p/second"
+    brief.write_text(
+        '```toml rounds\nstage = "B3"\n```\n\n'
+        f"not Brief for round {lookalike_round}, stage B1, role fix; lead x; "
+        "round folder /bad.\n"
+        f"Brief for round {first_round}, stage B3, role build; lead lead-a; "
+        "round folder /rounds/first.\n"
+        f"Brief for round {second_round}, stage B4, role fix; lead lead-b; "
+        "round folder /rounds/second.\n")
+    assert round_step.brief_round(brief.read_text()) == round_step.BriefRound(
+        round="p/first", stage="B3", role="build", lead="lead-a",
+        round_dir="/rounds/first")
+
+    round_name = "p/r"
+    brief.write_text(f"prefix Brief for round {round_name}, stage B3, role build; lead x; "
+                     "round folder /rounds/r.\n")
+    assert round_step.brief_round(brief.read_text()) is None
+
+
 # -- queue add --------------------------------------------------------------------------
 
 
@@ -222,7 +257,8 @@ def test_queue_add_takes_the_steps_place_work_lead_and_tier(rounds, worktree, br
     assert job.settings["one_per"] == "repo"
     assert job.settings["round_step"] == {"round": "p/r", "stage": "B2", "step": "build",
                                           "role": "builder"}
-    assert job.settings["round_tier"]["models"] == {"claude": "opus", "codex": "sol"}
+    assert job.settings["round_tier"]["models"] == {"antigravity": "agy-model",
+                                                    "claude": "opus", "codex": "sol"}
 
 
 def test_a_rounds_own_step_holds_its_place_alone_and_typed_values_win(rounds, brief,
@@ -307,6 +343,46 @@ def test_the_pick_passes_over_an_entry_the_tier_has_no_model_for(rounds, brief, 
     finally:
         conn.close()
     assert kept.settings["round_tier"]["models"] == {"codex": "sol"}
+
+
+def test_a_rounds_own_step_on_antigravity_reaches_its_step_scratch_dir(
+        rounds, brief, tmp_path, monkeypatch):
+    round_dir = tmp_path / "round"
+    round_dir.mkdir()
+    rounds.round_dir = str(round_dir)
+    monkeypatch.setattr(round_step, "step_scratch_api", lambda: rounds)
+    write_rotation(("agy", "antigravity", 1))
+    rotation.save("agy", {"target": "slot"})
+    job = add(brief, tmp_path, job_id="j", round="p/r", step="verify-design",
+              harness="antigravity")
+    assert job.cwd == str(round_dir)
+
+    class ComposingLauncher(Launcher):
+        def __init__(self):
+            super().__init__()
+            self.composition = None
+
+        def __call__(self, request, *, env=None):
+            self.composition = api.preview(request, env=env)
+            self.argv = list(self.composition.argv)
+            return super().__call__(request, env=env)
+
+    launcher = ComposingLauncher()
+    done = tick.tick(room_api=Usage(), teller=None, launch=launcher, rounds_api=rounds)
+    assert launcher.harnesses() == ["antigravity"], done.lines
+    assert ("make_step_scratch", "p/r", "verify-design") in rounds.asked
+    step_dir = tmp_path / "step-scratch" / "verify-design"
+    conn = store.connect()
+    try:
+        kept = queue_store.find(conn, "j")
+    finally:
+        conn.close()
+    handoff_dir = tick.handoff_path(kept, kept.runs[0]).parent
+    argv = launcher.composition.argv
+    added = [argv[at + 1] for at, word in enumerate(argv) if word == "--add-dir"]
+    assert added == [str(handoff_dir), str(step_dir)]
+    assert launcher.composition.values["reach"]["dirs"] == [str(handoff_dir),
+                                                           str(step_dir)]
 
 
 def test_a_job_no_entry_can_carry_waits_with_each_no_tier_model(rounds, brief, tmp_path):

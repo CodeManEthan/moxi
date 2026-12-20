@@ -454,6 +454,7 @@ LANE = lb.Out("table", items={
     "root": _MAYBE_PATH,
     "listed": _MAYBE_INT,
     "compressed": _MAYBE_INT,
+    "other_root": _MAYBE_INT,
     "checked_at": _WHEN,
     "unreadable": lb.Out("list", items=lb.Out("table", items={
         "path": lb.Out("string", mark="path"), "reason": _SAYS})),
@@ -471,8 +472,7 @@ LANE = lb.Out("table", items={
 _FILE = {"lane": _TEXT, "path": lb.Out("string", mark="path"), "part": _TEXT}
 STATUS = {
     "today": _TEXT,
-    "harness_names": lb.Out("table", items={name: _TEXT for name in (
-        "claude", "codex", "opencode", "grok", "muse", "antigravity")}),
+    "harness_names": lb.Out("table", items={name: _TEXT for name in HARNESSES}),
     "lanes": lb.Out("list", items=LANE),
     "total": lb.Out("table", items={
         "files": _INT,
@@ -501,8 +501,13 @@ STATUS = {
 #: reading gave beside the window. The age of a reading is `now` minus `seen_at`, the
 #: last report of those figures, or `observed_at` when the reading was not reported
 #: again. `opened` is when the window started, null when the readings cannot say.
+#: `usage_account_id` and `usage_account_name` name the usage account the reading
+#: belongs to, null when the reading names none; two accounts of one harness give
+#: rows of the same harness and limit, told apart by the account id.
 WINDOW = lb.Out("table", items={
     "harness": _TEXT,
+    "usage_account_id": _MAYBE,
+    "usage_account_name": _MAYBE_SAYS,
     "limit_id": _TEXT,
     "window_minutes": _MAYBE_INT,
     "label": _TEXT,

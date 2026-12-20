@@ -15,10 +15,12 @@ import contextlib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 
 import loadout_kit as kit
@@ -159,10 +161,12 @@ def test_the_page_declares_its_reads_and_acts_none_the_gateways():
     routes = {r["path"]: r for r in exported["routes"]}
     assert {p for p, r in routes.items() if r["kind"] == "read"} == {
         "/api/status", "/api/view", "/api/list", "/api/global", "/api/folder", "/api/projects",
-        "/api/drift", "/api/job", "/api/replace-preview"}
+        "/api/drift", "/api/job", "/api/replace-preview", "/api/items", "/api/item",
+        "/api/kept"}
     assert {p for p, r in routes.items() if r["kind"] == "act"} == {
         "/api/add", "/api/remove", "/api/enable", "/api/disable", "/api/global-mode",
-        "/api/install", "/api/replace", "/api/global-remove", "/api/copy-back"}
+        "/api/install", "/api/replace", "/api/global-remove", "/api/take",
+        "/api/kept-dismiss", "/api/copy-back"}
     assert not any(r.get("confirmed") for r in routes.values())
     assert not any(r["gateway"] or r["stream"] for r in routes.values())
 
@@ -204,6 +208,9 @@ def test_every_value_that_can_hold_a_path_carries_a_mark():
         "/api/job outcome.kept[].copy", "/api/replace-preview target",
         "/api/replace-preview kept_in", "/api/replace-preview skipped[].path",
         "/api/status strays[].path", "/api/job outcome.strays[].path",
+        "/api/items strays[].path", "/api/item files[].path",
+        "/api/item forms[].target", "/api/item parts[].paths[]",
+        "/api/kept kept[].target", "/api/kept kept[].copy",
         "/api/status codex_skills[].path", "/api/job outcome.codex_skills[].path",
         "/api/view codex_skills[].path"}
     for said in ("/api/status problem", "/api/status rows[].reason", "/api/status rows[].name",
@@ -229,6 +236,14 @@ def test_every_value_that_can_hold_a_path_carries_a_mark():
                  "/api/job outcome.codex_skills[].description",
                  "/api/view codex_skills[].description"):
         assert marks[said] == "redact", said
+    for said in ("/api/items problem", "/api/items items[].scope",
+                 "/api/items items[].description", "/api/items strays[].description",
+                 "/api/item section", "/api/item description", "/api/item text",
+                 "/api/item forms[].reason", "/api/item forms[].text",
+                 "/api/item forms[].losses[]", "/api/item parts[].text",
+                 "/api/item commits[].subject", "/api/kept kept[].id"):
+        assert marks[said] == "redact", said
+    assert marks["/api/kept kept[].back"] == "scrub"
     plain = {"/api/view harnesses[]", "/api/view harness_names.*",
              "/api/view present[]", "/api/view shown[]", "/api/view counts.ok", "/api/view sections[].where",
              "/api/view items[].kind", "/api/view items[].name", "/api/view items[].harnesses[]",
@@ -253,6 +268,19 @@ def test_every_value_that_can_hold_a_path_carries_a_mark():
              "/api/replace-preview lines", "/api/replace-preview skipped[].why",
              "/api/status codex_skills[].name", "/api/job outcome.codex_skills[].name",
              "/api/view codex_skills[].name"}
+    plain |= {"/api/items items[].kind", "/api/items items[].name",
+              "/api/items items[].description_chars", "/api/items items[].changed_at",
+              "/api/items items[].uncommitted", "/api/items strays[].harness",
+              "/api/items strays[].kind", "/api/items strays[].name",
+              "/api/items strays[].description_chars", "/api/item kind", "/api/item name",
+              "/api/item description_chars", "/api/item text_truncated",
+              "/api/item syntax", "/api/item forms[].syntax",
+              "/api/item files[].size_bytes", "/api/item more_files",
+              "/api/item forms[].harness", "/api/item forms[].form",
+              "/api/item forms[].state", "/api/item forms[].text_truncated",
+              "/api/item parts[].harness", "/api/item parts[].text_truncated",
+              "/api/item commits[].at", "/api/item older_commits",
+              "/api/kept kept[].how"}
     assert not plain & set(marks)
 
 
@@ -365,8 +393,8 @@ def test_drift_counts_the_items_not_ok_and_notes_a_difference_without_counting_i
     terminal_record()
     for name in ("claude", "codex"):
         harness.home(name).mkdir(parents=True, exist_ok=True)
-    # review is missing for claude and for codex: one item, however many harnesses.
-    assert read("/api/status")["counts"] == {"missing": 2}
+    # review is missing for Claude, Codex and Pi: one item, however many harnesses.
+    assert read("/api/status")["counts"] == {"missing": 3}
     assert read("/api/drift")["count"] == 1
     assert install.install().code == 0
     assert read("/api/drift") == {"problem": None, "count": 0, "note": None}
@@ -408,7 +436,7 @@ def test_view_answers_from_the_one_plan_status_builds(lo, tmp_path, monkeypatch,
     body = read("/api/view")
     assert body["harness_names"] == {"claude": "Claude Code", "codex": "Codex",
                                       "opencode": "OpenCode", "grok": "Grok Build",
-                                      "copilot": "Copilot CLI"}
+                                      "copilot": "Copilot CLI", "pi": "Pi"}
     assert len(built) == 1
     assert body["problem"] is None
     status = read("/api/status")
@@ -441,7 +469,7 @@ def test_view_answers_from_the_one_plan_status_builds(lo, tmp_path, monkeypatch,
     assert body["global"]["chosen"] and body["global"]["files"]
     assert body["item_notes"] == []
     assert body["note"] == read("/api/drift")["note"] is None
-    assert body["harnesses"] == list(place.harnesses()[0])
+    assert body["harnesses"] == [*place.harnesses()[0], "pi"]
     assert "claude" in body["harnesses"]
     assert body["home"] == str(paths.home())
     assert body["folder"] == str(lo)
@@ -467,6 +495,18 @@ def test_view_notes_a_difference_from_the_terminal_in_the_pages_words(
     assert "; or run the command in a terminal." in body["note"]
     assert body["note"] == read("/api/drift")["note"]
     assert body["note"] in body["notes"]
+
+
+def test_view_notes_each_agent_while_codex_agents_are_off(lo):
+    from moxi_loadout import harness
+
+    kit.agent(lo / "agents" / "helper.md", "helper")
+    kit.manifest(lo, '[user]\nagents = ["helper"]\n')
+    path = harness.codex_home() / "config.toml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("[agents]\nenabled = false\n")
+    assert {tuple(note.values()) for note in read("/api/view")["item_notes"]} >= {
+        ("agent", "helper", "codex", "agents-off")}
 
 
 def test_a_manifest_that_does_not_read_is_each_reads_problem(lo):
@@ -578,6 +618,71 @@ def test_source_dir_names_each_uncommitted_file_relative_to_it(site, tree):
     assert body["state"] == "ok" and body["more"] == 0
     assert sorted(body["uncommitted"]) == ["skills/fresh/SKILL.md", "skills/fresh/notes/a.md",
                                            "skills/review/SKILL.md"]
+
+
+def test_items_give_descriptions_changes_and_an_uncommitted_mark(site, tree):
+    document = tree / "skills" / "review" / "SKILL.md"
+    document.write_text("---\nname: review\ndescription: First sentence. More detail.\n---\nRead it.\n")
+    body = read("/api/items")
+    assert body["problem"] is None and body["strays"] == []
+    [item] = body["items"]
+    assert item["scope"] == "user" and item["name"] == "review"
+    assert item["description"] == "First sentence."
+    assert item["description_chars"] == len("First sentence. More detail.")
+    assert item["uncommitted"] is True
+    # git's strict ISO 8601: `Z` for a commit made at +00:00, a numeric offset otherwise.
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(Z|[+-]\d{2}:\d{2})",
+                        item["changed_at"])
+    assert abs(datetime.fromisoformat(item["changed_at"]).timestamp() - time.time()) < 600
+
+
+def test_item_gives_the_document_files_forms_and_commits(site, tree):
+    body = read("/api/item", "section=user&kind=skill&name=review")
+    assert (body["section"], body["kind"], body["name"]) == ("user", "skill", "review")
+    assert "name: review" in body["text"] and body["text_truncated"] is False
+    assert body["files"] == [{"path": str(tree / "skills" / "review" / "SKILL.md"),
+                               "size_bytes": (tree / "skills" / "review" / "SKILL.md").stat().st_size}]
+    assert body["more_files"] == 0
+    assert {form["harness"] for form in body["forms"]} >= {"claude", "codex"}
+    assert all(form["text"] == body["text"] for form in body["forms"])
+    assert body["commits"] and body["commits"][0]["subject"] == "start"
+    assert body["older_commits"] == 0
+    assert body["syntax"] == "markdown"
+    assert {form["syntax"] for form in body["forms"]} == {"markdown"}
+
+
+def test_item_says_which_of_an_agents_forms_are_toml(site, lo):
+    kit.agent(lo / "agents" / "helper.md", "helper")
+    kit.codex_agent(lo / "agents" / "coder.toml", "coder")
+    kit.manifest(lo, '[user]\nagents = ["coder", "helper"]\n')
+    body = read("/api/item", "section=user&kind=agent&name=helper")
+    forms = {form["harness"]: form for form in body["forms"]}
+    assert body["syntax"] == "markdown" and forms["claude"]["syntax"] == "markdown"
+    assert forms["codex"]["syntax"] == "toml"
+    assert forms["codex"]["text"].startswith("# generated by moxi loadout from ")
+    body = read("/api/item", "section=user&kind=agent&name=coder")
+    forms = {form["harness"]: form for form in body["forms"]}
+    assert body["syntax"] == "toml" and forms["codex"]["syntax"] == "toml"
+    assert forms["codex"]["text"].startswith('name = "coder"')
+
+
+def test_items_and_item_read_a_strays_description(site, lo):
+    from moxi_loadout import harness
+
+    source = harness.codex_home() / "skills" / "outside"
+    kit.skill(source.parent, "outside")
+    [stray] = read("/api/items")["strays"]
+    assert stray == {"harness": "codex", "kind": "skill", "name": "outside",
+                     "path": str(source), "description": "A skill.",
+                     "description_chars": len("A skill.")}
+    body = read("/api/item", "section=stray%3Acodex&kind=skill&name=outside")
+    assert (body["section"], body["kind"], body["name"]) == ("stray", "skill", "outside")
+    assert "name: outside" in body["text"] and body["forms"] == []
+
+
+def test_an_item_that_is_no_longer_listed_is_refused(site, lo):
+    status, body = get("/api/item", "section=user&kind=skill&name=gone")
+    assert status == 422 and "no longer listed" in body["refused"]
 
 
 def test_source_dir_names_a_renamed_file_by_its_new_path(site, tree):
@@ -885,7 +990,7 @@ def test_view_names_the_harnesses_on_this_machine_by_their_homes(lo, monkeypatch
     assert harness.present(table) == [h for h in table if h == "claude"]
     codex.mkdir()
     body = read("/api/view")
-    assert body["harnesses"] == table
+    assert body["harnesses"] == [*table, "pi"]
     assert body["present"] == [h for h in table if h in ("claude", "codex")]
     assert harness.present(["kestrel", "codex"]) == ["kestrel", "codex"]
 
@@ -911,8 +1016,8 @@ def test_view_and_drift_leave_out_a_harness_not_present_with_nothing_there(lo, m
 
     paths.claude_home().mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "no-codex"))
-    # review is missing for claude and for codex; codex isn't on this machine.
-    assert read("/api/status")["counts"] == {"missing": 2}
+    # Review is missing for Claude, Codex and Pi; Codex isn't present on this machine.
+    assert read("/api/status")["counts"] == {"missing": 3}
     body = read("/api/view")
     assert "codex" in body["harnesses"] and "codex" not in body["present"]
     assert body["shown"] == [h for h in body["harnesses"] if h in body["present"]]
@@ -1054,6 +1159,8 @@ def test_a_job_whose_pid_cant_be_recorded_is_still_accepted(lo, spawned, monkeyp
     ("/api/replace", {"replace": "global:global@claude", "job": JOB},
      ["install", "--replace=global:global@claude", "--accept-diff"]),
     ("/api/global-remove", {"job": JOB}, ["global", "remove"]),
+    ("/api/take", {"path": "/srv/stray", "user": True, "job": JOB},
+     ["take", "/srv/stray", "--user"]),
     ("/api/copy-back", {"id": "skill:review@codex", "user": True, "job": JOB},
      ["copy-back", "skill:review@codex", "--user"]),
     ("/api/copy-back", {"id": "agent:helper@claude", "project": "alpha", "job": JOB},
@@ -1069,6 +1176,7 @@ def test_a_named_act_runs_its_verb_and_nothing_else_as_the_job_it_names(
 @pytest.mark.parametrize("path, body", [
     ("/api/replace", {"replace": "skill:review@claude", "user": True}),
     ("/api/global-remove", {}),
+    ("/api/take", {"path": "/srv/stray"}),
     ("/api/copy-back", {"id": "skill:review@claude", "user": True}),
 ])
 def test_a_named_act_needs_its_job(lo, spawned, path, body):
@@ -1148,7 +1256,7 @@ def test_a_job_read_through_to_its_end_does_what_the_verb_does(
     body = read("/api/job", f"job={job}")
     assert (body["state"], body["exit"], body["argv"]) == ("done", 0, ["add", "skill", "lint"])
     assert "listed skill lint in user for every harness" in body["outcome"]["lines"]
-    assert body["outcome"]["counts"] == {"ok": 2}     # lint for claude and codex
+    assert body["outcome"]["counts"] == {"ok": 3}  # lint for Claude, Codex and Pi
     if kit.DIR_FORM == "link":
         assert link_target(kit.claude() / "lint") == str(lo / "skills" / "lint")
     else:
@@ -1176,6 +1284,10 @@ def test_a_job_names_what_its_run_kept_and_how_to_put_it_back(lo, spawned, termi
     assert kept["back"].endswith(f"if ($?) {{ {move} }} # PowerShell" if os.name == "nt"
                                  else f" && {move}")
     assert read("/api/status")["kept"] == []
+    assert read("/api/kept") == {"kept": [kept]}
+    assert post("/api/kept-dismiss", {"copy": kept["copy"]}) == (200, {})
+    assert read("/api/kept") == {"kept": []}
+    assert Path(kept["copy"]).exists()
 
 
 def test_a_job_recorded_before_outcomes_named_what_they_kept_reads_none_kept(lo, spawned):

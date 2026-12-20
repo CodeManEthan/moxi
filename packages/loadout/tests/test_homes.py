@@ -160,7 +160,7 @@ def test_harness_home_labels_read_the_harness_table():
     places = homes.places()
     labels = places(os.environ)
     assert {name for name in labels if name.endswith("'s home")} == {
-        "Claude Code's home", "Codex's home", "OpenCode's home"}
+        "Claude Code's home", "Codex's home", "OpenCode's home", "Pi's home"}
     assert homes._harness_name("grok") == "Grok Build"
     assert homes._harness_name("copilot") == "Copilot CLI"
     assert homes._harness_name("unlisted") == "unlisted"

@@ -8,10 +8,8 @@ unread mail. The kit (the local-backend rig, the pinned date, `post`, the strict
 from __future__ import annotations
 
 import datetime as dt
-import sys
 import urllib.parse
 
-import pytest
 from conftest import wait_until
 
 from moxi_comms import page, pagereads
@@ -22,8 +20,6 @@ from test_page_messages import (  # noqa: F401 -- fixtures, found by pytest by n
     MAIN, PLANNER, at, backend, drop_row, fresh_log, get_with_query, post, queued, set_row,
     today)
 
-pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"),
-                                reason="comms runs on Linux only")
 
 OTHER = "main@proj-b"
 KEYS = ["state", "detail", "messages", "more"]

@@ -58,8 +58,16 @@ NO_GATE_TEXT = ("No installed module can tell an agent session from your termina
                 "code is minted. comms provides that check.")
 GATE_FAILED = ("The mint gate of {module} failed, so no code is minted. The connector's "
                "log says why.")
-USE_IT = ("Type this into the sign-in page that Claude opened. Use it only for a sign-in "
+USE_IT = ("Type this into the sign-in page the app opened. Use it only for a sign-in "
           "you started yourself.")
+NO_IDENTITY_TAKER = ("No installed module acts as an identity, so --identity would do "
+                     "nothing.")
+BAD_IDENTITY = ("An identity is a lowercase name: a letter, then letters, digits or dashes, "
+                "64 characters at most.")
+KEY_NEEDS_IDENTITY = "A key acts as an identity: name one with --identity."
+NO_ADDRESS = "Set up the public address first; a key is bound to it."
+#: A key's prefix, which secrets' redaction and other scanners catch.
+KEY_PREFIX = "moxi_ck_"
 
 _READ_AS = str.maketrans({"O": "0", "I": "1", "L": "1"})
 
@@ -94,20 +102,22 @@ def clean_label(label: Any) -> str | None:
 
 @dataclass
 class Live:
-    """One live code: its hash, label and expiry."""
+    """One live code: its hash, label, expiry and the identity its grant acts as."""
 
     hash: str
     label: str | None
     expires: float
+    identity: str | None = None
 
 
 @dataclass(frozen=True)
 class Minted:
-    """What a mint answers: the code as shown, its expiry and label."""
+    """What a mint answers: the code as shown, its expiry, label and identity."""
 
     code: str
     expires: float
     label: str | None
+    identity: str | None = None
 
 
 class Codes:
@@ -118,15 +128,16 @@ class Codes:
         self.live: list[Live] = []
         self._misses: deque[float] = deque()
 
-    def mint(self, label: str | None = None) -> Minted:
-        """A new code, kept as its hash; the oldest live code is dropped past `LIVE_MAX`."""
+    def mint(self, label: str | None = None, identity: str | None = None) -> Minted:
+        """A new code, kept as its hash, whose grant acts as `identity`; the oldest live
+        code is dropped past `LIVE_MAX`."""
         self._expire()
         code = new_code()
         expires = self.clock() + LIFE
-        self.live.append(Live(digest(code), clean_label(label), expires))
+        self.live.append(Live(digest(code), clean_label(label), expires, identity))
         while len(self.live) > LIVE_MAX:
             self.live.pop(0)
-        return Minted(code, expires, clean_label(label))
+        return Minted(code, expires, clean_label(label), identity)
 
     def take(self, typed: str) -> Live | None:
         """Spend the live code `typed` names and return it, or None. Every live code is
@@ -165,46 +176,129 @@ class Codes:
 
 # -- the mint, behind the gate -------------------------------------------------------------
 
+def _params(params: object, method: str) -> dict[str, Any]:
+    from moxi import ipc
+
+    if params is None:
+        params = {}
+    if (not isinstance(params, dict)
+            or not isinstance(params.get("label", ""), (str, type(None)))
+            or not isinstance(params.get("identity", ""), (str, type(None)))):
+        raise ipc.RpcError(BAD_PARAMS, f"{method} takes {{\"label\": <text>, "
+                           "\"identity\": <name>}")
+    return params
+
+
+async def _gate(oauth, registry, peer, refused: str) -> None:
+    """Refuse unless at least one gate is loaded and none refuses `peer`."""
+    from moxi import ipc
+
+    gates = registry.gates()
+    if not gates:
+        await oauth.event(refused, check="gate", refusal=NO_GATE_TEXT)
+        raise ipc.RpcError(NO_GATE, NO_GATE_TEXT, {"check": "gate"})
+    for module, gate in gates:
+        try:
+            said = await asyncio.to_thread(gate.peer, peer)
+        except Exception:  # noqa: BLE001 - a gate that fails never lets a mint through
+            log.exception("the mint gate of %s failed on pid %s", module,
+                          getattr(peer, "pid", None))
+            said = GATE_FAILED.format(module=module)
+        if said is not None:
+            said = str(said)
+            await oauth.event(refused, check="peer", module=module,
+                              refusal=said, pid=getattr(peer, "pid", None))
+            raise ipc.RpcError(REFUSED, said, {"check": "peer", "module": module})
+
+
+async def _identity(oauth, registry, identity: str | None, refused: str) -> None:
+    """Refuse an `identity` that isn't a name, that no started provider acts as, or that
+    a caller provider's `check_identity` refuses (its words, its module in the data)."""
+    from moxi import ipc
+
+    from .provider import check_identity_name
+
+    if identity is None:
+        return
+    if check_identity_name(identity) is None:
+        raise ipc.RpcError(BAD_PARAMS, BAD_IDENTITY)
+    callers = registry.callers()
+    if not callers:
+        await oauth.event(refused, check="identity", refusal=NO_IDENTITY_TAKER)
+        raise ipc.RpcError(REFUSED, NO_IDENTITY_TAKER, {"check": "identity"})
+    for module, provider in callers:
+        try:
+            said = await asyncio.to_thread(provider.check_identity, identity)
+        except Exception:  # noqa: BLE001 - a check that fails never lets a mint through
+            log.exception("the identity check of %s failed", module)
+            said = GATE_FAILED.format(module=module)
+        if said is not None:
+            said = str(said)
+            await oauth.event(refused, check="identity", module=module, refusal=said)
+            raise ipc.RpcError(REFUSED, said, {"check": "identity", "module": module})
+
+
 def mint_method(oauth, registry):
     """The control socket's `mint_code` for `oauth` (whose `codes` it mints into and whose
     call log it writes), behind the gates of `registry`'s started providers.
 
-    Params: `{"label": <text>}` or nothing. Answers `{"code", "expires", "label"}`.
-    Refuses with `moxi.ipc.RpcError`: `NO_GATE` when no gate is loaded, `REFUSED` with the
-    gate's own words when one refuses (its module in the error's data)."""
+    Params: `{"label": <text>, "identity": <name>}`, each optional. Answers `{"code",
+    "expires", "label", "identity"}`. Refuses with `moxi.ipc.RpcError`: `NO_GATE` when no
+    gate is loaded, `REFUSED` with the gate's own words when one refuses (its module in
+    the error's data), and `REFUSED` for an identity no started provider acts as or one a
+    provider's `check_identity` refuses."""
 
     async def mint_code(peer, params: object) -> dict[str, Any]:
-        from moxi import ipc
-
-        if params is None:
-            params = {}
-        if not isinstance(params, dict) or not isinstance(params.get("label", ""),
-                                                          (str, type(None))):
-            raise ipc.RpcError(BAD_PARAMS, "mint_code takes {\"label\": <text>}")
-        gates = registry.gates()
-        if not gates:
-            await oauth.event("code-refused", check="gate", refusal=NO_GATE_TEXT)
-            raise ipc.RpcError(NO_GATE, NO_GATE_TEXT, {"check": "gate"})
-        for module, gate in gates:
-            try:
-                said = await asyncio.to_thread(gate.peer, peer)
-            except Exception:  # noqa: BLE001 - a gate that fails never lets a mint through
-                log.exception("the mint gate of %s failed on pid %s", module,
-                              getattr(peer, "pid", None))
-                said = GATE_FAILED.format(module=module)
-            if said is not None:
-                said = str(said)
-                await oauth.event("code-refused", check="peer", module=module,
-                                  refusal=said, pid=getattr(peer, "pid", None))
-                raise ipc.RpcError(REFUSED, said, {"check": "peer", "module": module})
-        minted = oauth.codes.mint(params.get("label"))
+        params = _params(params, "mint_code")
+        await _gate(oauth, registry, peer, "code-refused")
+        identity = params.get("identity") or None
+        await _identity(oauth, registry, identity, "code-refused")
+        minted = oauth.codes.mint(params.get("label"), identity)
         await oauth.event("code-minted", label=minted.label, expires=minted.expires,
-                          pid=getattr(peer, "pid", None))
-        return {"code": minted.code, "expires": minted.expires, "label": minted.label}
+                          identity=identity, pid=getattr(peer, "pid", None))
+        return {"code": minted.code, "expires": minted.expires, "label": minted.label,
+                "identity": identity}
 
     return mint_code
 
 
-__all__ = ["ALPHABET", "BURN_AFTER", "BURN_WINDOW", "Codes", "LABEL_MAX", "LENGTH", "LIFE",
-           "LIVE_MAX", "Live", "Minted", "NO_GATE", "NO_GATE_TEXT", "REFUSED", "USE_IT",
-           "clean_label", "digest", "mint_method", "new_code", "normalise"]
+def mint_key_method(oauth, registry, read_resource):
+    """The control socket's `mint_key`: one bearer key, behind the same gates as a code.
+    `read_resource()` gives the current O/mcp, or None with no public address.
+
+    Params: `{"label": <text>, "identity": <name>}`; the identity is required. Answers
+    `{"key", "grant", "label", "identity"}`. The key is `KEY_PREFIX` and 43 characters of
+    `secrets.token_urlsafe(32)`; the grants file keeps only its hash, and the call log a
+    `key-minted` row with the grant's id, label and identity."""
+
+    async def mint_key(peer, params: object) -> dict[str, Any]:
+        from moxi import ipc
+
+        from . import grants
+
+        params = _params(params, "mint_key")
+        await _gate(oauth, registry, peer, "key-refused")
+        identity = params.get("identity") or None
+        if identity is None:
+            raise ipc.RpcError(BAD_PARAMS, KEY_NEEDS_IDENTITY)
+        await _identity(oauth, registry, identity, "key-refused")
+        resource = await asyncio.to_thread(read_resource)
+        if resource is None:
+            raise ipc.RpcError(REFUSED, NO_ADDRESS, {"check": "address"})
+        key = KEY_PREFIX + secrets.token_urlsafe(32)
+        label = clean_label(params.get("label"))
+        gid = await asyncio.to_thread(oauth.store.add_key, label=label, identity=identity,
+                                      resource=resource, access_hash=grants.digest(key))
+        await oauth.event("key-minted", grant=gid, label=label, identity=identity,
+                          pid=getattr(peer, "pid", None))
+        oauth.changed()
+        return {"key": key, "grant": gid, "label": label, "identity": identity}
+
+    return mint_key
+
+
+__all__ = ["ALPHABET", "BURN_AFTER", "BURN_WINDOW", "Codes", "KEY_NEEDS_IDENTITY",
+           "KEY_PREFIX", "LABEL_MAX", "LENGTH", "LIFE", "LIVE_MAX", "Live", "Minted",
+           "NO_ADDRESS", "NO_GATE", "NO_GATE_TEXT", "NO_IDENTITY_TAKER", "REFUSED",
+           "USE_IT", "clean_label", "digest", "mint_key_method", "mint_method", "new_code",
+           "normalise"]

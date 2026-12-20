@@ -130,8 +130,8 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi usage") -> int:
                         help="only this harness's windows")
     limits.add_argument("--usage-account", help="only this stable usage-account id")
     limits.add_argument("--no-pull", dest="pull", action="store_false",
-                        help="never ask Codex for a new reading, even when the newest is "
-                             "stale")
+                        help="never runs a harness's usage command, even when the newest "
+                             "reading is stale")
     limits.add_argument("--json", action="store_true", help="print one JSON object")
     _room_parser(verbs)
     _context_parser(verbs)
@@ -356,19 +356,23 @@ def limits_lines(result: Any) -> list[str]:
 
     lines = []
     groups = dict.fromkeys((row.usage_account_id, row.harness) for row in result.rows)
+    named = []
     for account_id, harness in groups:
         rows = [row for row in result.rows
                 if row.harness == harness and row.usage_account_id == account_id]
         name = (harness if account_id == harness
                 else rows[0].usage_account_name or account_id or harness)
-        cells = [f"{name:<7}"] + [_cell(row, result.now) for row in rows]
+        named.append((name, rows))
+    width = max((len(name) for name, _ in named), default=0)
+    for name, rows in named:
+        cells = [f"{name:<{width}}"] + [_cell(row, result.now) for row in rows]
         line = "   ".join(cells)
         ages = [row.age_s for row in rows if row.age_s is not UNKNOWN]
         if ages:
             line += f"   as of {format_age(max(ages))} ago"
         lines.append(line)
         for note in dict.fromkeys(row.note for row in rows if row.note):
-            lines.append(f"{'':<7}   {note}")
+            lines.append(f"{'':<{width}}   {note}")
     for note in result.notes:
         lines.append(f"note: {note}")
     return lines
@@ -444,8 +448,8 @@ def _room_parser(verbs: Any) -> None:
     room.add_argument("--when-unknown", choices=("wait", "go"),
                       help="what to answer when a mark cannot be told; wait by default")
     room.add_argument("--no-pull", dest="pull", action="store_false",
-                      help="never ask Codex for a new reading, even when the newest is "
-                           "stale")
+                      help="never runs a harness's usage command, even when the newest "
+                           "reading is stale")
     room.add_argument("--json", action="store_true", help="print one JSON object")
 
 
@@ -1293,6 +1297,8 @@ def _print_status(found: Any) -> None:
                 line += f", {row[name]} {name}"
         if row.get("compressed"):
             line += f", {row['compressed']} compressed"
+        if row.get("other_root"):
+            line += f", {row['other_root']} from another root, left as they are"
         print(line)
         if row.get("reason") and row["state"] != "absent":     # absent: never there
             print(f"  {'':<16} {row['reason']}")

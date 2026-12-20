@@ -24,7 +24,7 @@ classifiers = [
 # The core reads and writes the record (`moxi.config`), runs each ssh session
 # (`moxi.proc`) and holds the name rule a machine's name follows (`moxi.names`, from the
 # release that carries it).
-dependencies = ["moxi>=0.1.12,<0.2"]
+dependencies = ["moxi>=0.1.14,<0.2"]
 
 [project.optional-dependencies]
 # The watch's tells to the queue owner, through comms' teller (interface 5, the queue
@@ -34,7 +34,7 @@ comms = ["moxi-comms>=0.3.2,<0.4"]
 # The start line every session reads, and the doctor's start line row, which reads
 # turns' start plan (the release whose default start order names machines). machines
 # reaches turns only through moxi.modules and the moxi.turns.listeners group.
-turns = ["moxi-turns>=0.2.10,<0.3"]
+turns = ["moxi-turns>=0.2.11,<0.3"]
 
 [project.urls]
 Homepage = "https://github.com/CodeManEthan/moxi"

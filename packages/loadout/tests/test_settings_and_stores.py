@@ -29,6 +29,7 @@ def test_the_defaults_put_the_loadout_dir_in_loadouts_data_dir():
         "claude": {"skills": ".claude/skills", "agents": ".claude/agents"},
         "codex": {"skills": ".codex/skills", "agents": ".codex/agents"},
         "opencode": {"skills": ".opencode/skills", "agents": ".opencode/agents"},
+        "pi": {"skills": ".pi/skills"},
     }
 
 

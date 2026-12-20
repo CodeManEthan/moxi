@@ -205,11 +205,11 @@ from . import agent_names
 from . import api
 from . import catalog
 from . import children
-from . import fence
 from . import first
 from . import identity
 from . import job
 from . import joiner
+from . import listing
 from . import names
 from . import parks
 from . import presets
@@ -418,8 +418,6 @@ def fields(harness: str, available: Callable[[str], bool]) -> list[dict[str, Any
     """Every row a user may set for a `harness` launch, the launcher's then the harness's,
     in catalog order, with those this install doesn't offer marked so."""
     rows = [*catalog.launcher(), *catalog.load(harness)]
-    if fence.person_only(harness):
-        rows = [row for row in rows if fence.page_row(harness, row.name)]
     return [field(row, available, harness) for row in rows if row.settable]
 
 
@@ -433,7 +431,6 @@ def read_catalog(call: Any) -> dict[str, Any]:
 
             available = _available()
             harnesses = [{"name": harness,
-                          "person_only": fence.person_only(harness),
                           "fields": fields(harness, available),
                           "child": child_fields(harness, available)
                           if children.runs_children(harness) else None}
@@ -808,8 +805,6 @@ def form_rows(laid: presets.Layered) -> list[dict[str, Any]]:
     for row in (*catalog.launcher(), *catalog.load(laid.harness)):
         if not row.settable or row.name not in laid.values:
             continue
-        if fence.person_only(laid.harness) and not fence.page_row(laid.harness, row.name):
-            continue
         value, source = laid.values[row.name], laid.sources[row.name]
         withheld = (row.name in WITHHELD and source in (presets.DEFAULTS, presets.PRESET)
                     and catalog.is_set(value))
@@ -879,8 +874,6 @@ def form(seat: str | None = None, project_preset: str | None = None,
     request = presets.Request(seat=seat or None, project_preset=project_preset or None)
     available = _available()
     try:
-        if fence.person_only(harness) and (request.seat or request.project_preset):
-            fence.refuse_person_only(harness)
         laid = presets.layered(request, harness=harness, available=available)
     except REFUSALS as exc:
         drawn = _form_harness(request, harness)
@@ -962,12 +955,24 @@ def harness_name(harness: str, known: dict[str, str] | None = None) -> str:
     return shown
 
 
-def launch_row(row: store.LaunchRow, stale_after: float, now: datetime,
-               known: dict[str, str] | None = None) -> dict[str, Any]:
-    """One launch log row as the page shows it; `known` as `harness_name` takes it."""
+def run_of(conn: sqlite3.Connection, row: store.LaunchRow) -> str | None:
+    """The run of launch `row` as `moxi launcher log` reads it (`listing.run_state`):
+    `running`, `ended`, `gone` or `-`; None when it can't be read. Never raises."""
+    try:
+        return listing.run_state(conn, row)[0]
+    except Exception as exc:
+        _log_once(exc, f"reading the run of launch {row.request_id} failed")
+        return None
+
+
+def launch_row(conn: sqlite3.Connection, row: store.LaunchRow, stale_after: float,
+               now: datetime, known: dict[str, str] | None = None) -> dict[str, Any]:
+    """One launch log row as the page shows it, with its run (`run_of`); `known` as
+    `harness_name` takes it."""
     data = {key: getattr(row, key, None) for key in LAUNCH.items}
     return {**data, "harness_name": harness_name(row.harness, known),
             "stale": row.stale(stale_after, now), "name": names.shown(row),
+            "run": run_of(conn, row),
             "model": api._spelled(row.values.get("model")),
             "effort": api._spelled(row.values.get("effort"))}
 
@@ -1005,17 +1010,19 @@ def launches(*, limit: int = LIMIT, before: str | None = None,
     was written, or the sentence recorded for why it failed, and whether slots made a new
     slot for it."""
     rows: list[store.LaunchRow] = []
+    shown: list[dict[str, Any]] = []
     refused = why = None
     made = False
+    after, now = store.stale_after_s(), datetime.now(timezone.utc)
+    known: dict[str, str] = {}
     with _store() as conn:
         if conn is not None and request is not None:
             rows, refused, why, made = _requested(conn, request)
         elif conn is not None:
             rows = store.log(conn, limit=limit, before=before)
-    after, now = store.stale_after_s(), datetime.now(timezone.utc)
-    known: dict[str, str] = {}
-    return _up(launches=[launch_row(row, after, now, known) for row in rows], refused=refused,
-               why=why, slot_made=made)
+        if conn is not None:
+            shown = [launch_row(conn, row, after, now, known) for row in rows]
+    return _up(launches=shown, refused=refused, why=why, slot_made=made)
 
 
 def read_launches(call: Any) -> dict[str, Any]:
@@ -1366,7 +1373,8 @@ def unreadable(row: store.LaunchRow, err: BaseException) -> dict[str, Any]:
     _log_once(err, f"reading the state of launch {row.request_id} failed")
     return {"session_id": row.newest_session_id or row.session_id or "",
             "request_id": row.request_id, "relaunch": None, "recycle": None,
-            "keep_warm": None, "red": False, "since": None, "why": None, "word": None,
+            "keep_warm": None, "red": False, "operators": [], "since": None, "why": None,
+            "word": None,
             "run_id": None, "unreadable": UNREADABLE.format(type(err).__name__)}
 
 
@@ -2169,9 +2177,6 @@ def launch_request(body: Mapping[str, Any], request_id: str):
     if harness not in catalog.HARNESSES:
         raise catalog.BadValue("harness", f"harness cannot be {harness!r}",
                                f"set it to one of {', '.join(catalog.HARNESSES)}")
-    fence.refuse_page_request(harness, seat=seat, project_preset=project_preset,
-                              values=values, left_out=asked_out,
-                              filled=body.get("filled") or ())
     # A row's empty state is a leave-out, however the form spells it.
     for name, value in list(values.items()):
         row = catalog.row(harness, name)
@@ -2180,7 +2185,9 @@ def launch_request(body: Mapping[str, Any], request_id: str):
             asked_out.append(name)
 
     words, direct = tokens(values, harness, available)
-    parsed = catalog.parse(words, harness, available=available)
+    parsed = catalog.parse(words, harness, available=available,
+                           off_posture=bool(body.get("off_posture", False)),
+                           source="the page")
     sent: dict[str, object] = {**parsed.values, **direct}
     if parsed.extra:
         sent[catalog.EXTRA] = list(parsed.extra)
@@ -2212,6 +2219,7 @@ def launch_request(body: Mapping[str, Any], request_id: str):
                    if name in typed or (name == catalog.EXTRA and extra))
     request = api.LaunchRequest(seat=seat, project_preset=project_preset, typed=typed,
                                 extra=tuple(extra), off_posture=off_posture,
+                                extra_source="the page",
                                 left_out=left_out, filled=filled, request_id=request_id)
     command = ["moxi", "launcher", "run"]
     if seat:
@@ -2380,9 +2388,9 @@ def launches_of(conn: sqlite3.Connection | None, key: str, value: str, *,
 #: never as the newest launch's request gave them.
 IDENTITY_ROWS = ("identity", "scope")
 def default_harnesses() -> tuple[str, ...]:
-    """The harnesses a default identity is offered for: every one but Codex and the plain
-    harnesses (`catalog.plain`), whose launches carry no identity."""
-    return tuple(h for h in catalog.HARNESSES if h != "codex" and not catalog.plain(h))
+    """The harnesses a default identity is offered for: those whose `catalog.traits`
+    say the harness binds its own identity, rather than none or a wrapper."""
+    return tuple(h for h in catalog.HARNESSES if catalog.traits(h).identity == "own")
 #: The launch states of a launch that has not yet started, whose identity is not yet
 #: bound.
 NOT_STARTED = ("spawning", "failed")
@@ -2782,8 +2790,6 @@ def recents(query: Mapping[str, Any]) -> dict[str, Any]:
     listed: list[dict[str, Any]] = []
     asked: list[dict[str, Any]] = []
     for row in found:
-        if fence.person_only(row.harness):
-            continue
         handed = request_of(row, available)
         if handed in asked:
             continue
@@ -2832,8 +2838,6 @@ def recent(query: Mapping[str, Any]) -> dict[str, Any]:
     if row is None or not made_again(row, first.actor()):
         return _not_again({"code": "no-recent", "row": None,
                            "problem": NO_RECENT.format(request_id), "hint": NO_RECENT_HINT})
-    if fence.person_only(row.harness):
-        return _not_again(_refusal(fence.PersonOnly(row.harness)))
     available = _available()
     handed = request_of(row, available)
     values = {**handed["values"], "target": query["target"]}
@@ -2854,7 +2858,7 @@ def recent(query: Mapping[str, Any]) -> dict[str, Any]:
     if refused:
         return _not_again(refused[0])
     off = presets.off_posture_rows(resolved.harness, resolved.values, resolved.sources,
-                                   defaults)
+                                   defaults, given=resolved.settings)
     return _up(
         request={"seat": handed["seat"], "project_preset": handed["project_preset"],
                  "values": handed_rows(values), "leave_out": leave_out,
@@ -2934,7 +2938,7 @@ def launched(body: Mapping[str, Any]) -> Any:
         "project_preset": request.project_preset, "typed": dict(request.typed),
         "extra": list(request.extra), "left_out": list(request.left_out),
         "filled": list(request.filled), "off_posture": request.off_posture,
-        "via": "page"})
+    })
 
 
 def _run_job(request_id: str, data: Mapping[str, Any], used: str = USED) -> Any:
@@ -3269,6 +3273,7 @@ __all__ = [
     "resume",
     "resumed",
     "run_entry",
+    "run_of",
     "running_entry",
     "save_child_attachment",
     "save_child_preset",

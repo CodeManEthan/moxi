@@ -50,10 +50,15 @@ def stage(id_, *, after="[]") -> str:
                       f'branch = "branch-{id_.lower()}"', f"after = {after}"])
 
 
+#: A ruling search by words that no ruling of these tests matches, which a round
+#: held to the ruling search declares.
+SEARCH = '[[search]]\nwords = "zebrafinch"'
+
+
 def fold(round_dir, *entries, prose="What the round builds."):
     """Write `design.md` with a block of `entries` and freeze it."""
-    text = (f"# A design\n\n{prose}\n\n```toml rounds\n" + "\n\n".join(entries)
-            + "\n```\n")
+    text = (f"# A design\n\n{prose}\n\n```toml rounds\n"
+            + "\n\n".join([*entries, SEARCH]) + "\n```\n")
     (round_dir / "design.md").write_text(text, encoding="utf-8")
     return freezing.freeze(ROUND, by="scout")
 
@@ -1002,7 +1007,7 @@ def of_build(round_dir, head, verdict="fold-first", *, findings=(), by="critic",
              name="build-report.md", pass_="full", model="a-model", more=(),
              prose="What the pass found in the build."):
     """Write a report of B1 read at `head` in the round's folder and return its path."""
-    keys = ['kind = "build"', f'verdict = "{verdict}"', f'pass = "{pass_}"',
+    keys = ['kind = "build"', 'switches = "none"', f'verdict = "{verdict}"', f'pass = "{pass_}"',
             f'by = "{by}"', f'model = "{model}"', 'stage = "B1"', f'head = "{head}"']
     text = (f"# A report\n\n{prose}\n\n```toml rounds\n" + "\n".join(keys)
             + "".join(f"\n\n{one}" for one in (*findings, *more)) + "\n```\n")
@@ -1242,7 +1247,7 @@ def of_render(round_dir, head, verdict="fold-first", *, findings=(), waits=(),
     path = of_build(round_dir, head, verdict, findings=findings, by=by, name=name,
                     pass_=pass_, more=more)
     text = path.read_text(encoding="utf-8").replace(
-        'kind = "build"', 'kind = "step"\nstep = "render"')
+        'kind = "build"\nswitches = "none"', 'kind = "step"\nstep = "render"')
     path.write_text(text, encoding="utf-8")
     return path
 

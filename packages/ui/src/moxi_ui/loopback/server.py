@@ -174,9 +174,9 @@ class Upload:
 
 class Call:
     """What a handler gets: the checked `query` and `body`, the `module` name, `busy`
-    and, on the stream route, `stream`. On a confirmed act `key` is the request's
-    `Idempotency-Key`; elsewhere it is None. On an upload route `upload` is the body's
-    `Upload`; elsewhere it is None."""
+    and, on the stream route, `stream`. On an act carrying an `Idempotency-Key`, `key`
+    is that key; elsewhere it is None. On an upload route `upload` is the body's `Upload`;
+    elsewhere it is None."""
 
     __slots__ = ("body", "key", "module", "query", "upload")
 
@@ -884,18 +884,20 @@ class PageApp:
                 if raw is None:
                     return None  # The client went away mid-body.
                 body = parse_body(route, raw)
-                if route.confirmed:
+                if route.confirmed or _header_values(
+                        scope, IDEMPOTENCY_KEY.lower().encode("ascii")):
                     key = idempotency_key(scope)
         except BadRequest as exc:
             return _bad_request(exc)
-        if key is not None:
+        if route.confirmed:
+            assert key is not None
             return await self._confirmed(route, Call(self.module, query, body, key), raw)
         upload = None
         if route.kind == "upload":
             upload = await self._upload(route, scope, receive)
             if not isinstance(upload, Upload):
                 return upload  # The refusal, or None when the client went away.
-        call = Call(self.module, query, body, upload=upload)
+        call = Call(self.module, query, body, key=key, upload=upload)
         try:
             try:
                 result = await self._run(self._handlers[route.path], call)

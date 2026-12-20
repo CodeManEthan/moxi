@@ -11,6 +11,7 @@ import re
 
 import pytest
 from playwright.sync_api import Error, expect
+from moxi_ui.testing.browser import tab
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(90, method="thread")]
 
@@ -147,12 +148,12 @@ def test_on_a_narrow_screen_the_pane_takes_the_lists_place_under_the_top_line(ui
     expect(_item(page, "atlas")).to_be_hidden()
     items = page.locator("moxi-fixture-page .item:focus")
     back.focus()
-    page.keyboard.press("Shift+Tab")
+    tab(page, back=True)
     expect(back).not_to_be_focused()
     assert items.count() == 0
     back.focus()
     for _ in range(12):
-        page.keyboard.press("Tab")
+        tab(page)
         assert items.count() == 0
     # No contents list on a narrow screen; the page's margin stands above the document.
     reader = page.locator("moxi-fixture-page moxi-ui-markdown")

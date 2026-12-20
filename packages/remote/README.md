@@ -17,6 +17,13 @@ output, `.git` and a tracked file deleted in the worktree stay here. `--from DIR
 another directory inside a git worktree. `--no-tree` starts with an empty `tree`
 directory.
 
+A tree of any size ships; remote sets no limit on it. The far side gives up on a tree
+only when no byte of it has arrived for 60 seconds (`SILENCE_S` in `far.py`), and says
+the shipped tree stalled. While the far `tar` extracts, the far side reports progress,
+and this side gives up on the prepare step only after 120 seconds with no byte sent and
+no progress seen, never at a fixed time for the whole transfer. On Windows the far
+`tar.exe` reads the tree from the session's stdin itself.
+
 Words after `--` reach the far process as words, byte for byte; on Windows each word is
 quoted on the program's command line by the C runtime's rules. A Windows `.cmd` or `.bat`
 target is the exception: cmd reads its command line, and the C runtime leaves a word with
@@ -55,10 +62,12 @@ real directory carrying that marker and only after `sweep.age_hours`. It never f
 link or reparse point. The sweep runs before each new run, so a later run removes stale
 work left by an earlier sender that was killed.
 
-The run session keeps its stdin open and sends a heartbeat every ten seconds. If stdin
-ends, heartbeats stop for a minute, or `--timeout-s` passes, the far script ends the
-command's process tree and removes the directory. On Windows the command runs in a
-kill-on-close job object. On Linux and macOS the script ends descendants and processes
+The run session keeps its stdin open and sends a heartbeat every ten seconds. A command
+runs as long as the near side stays connected: the minute is the time without a
+heartbeat, not a limit on the command. If stdin ends, heartbeats stop for a minute, or
+`--timeout-s` passes, the far script ends the command's process tree and removes the
+directory. On Windows the command runs in a kill-on-close job object, and Windows' own
+`findstr.exe` reads the heartbeat from the session's stdin, in the same job. On Linux and macOS the script ends descendants and processes
 that still use the directory. Linux also finds descendants that re-parented themselves
 by the run tag in their environment.
 

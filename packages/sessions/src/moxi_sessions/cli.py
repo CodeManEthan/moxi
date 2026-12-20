@@ -1,7 +1,7 @@
 """`moxi sessions`: where a session's records are, which root each harness is read from,
 the newest sessions, and one session's turns.
 
-    moxi sessions find SESSION [--harness claude|codex|opencode] [--root PATH] [--json]
+    moxi sessions find SESSION [--harness H] [--root PATH] [--json]
     moxi sessions root [--json]
     moxi sessions list [--harness H] [--since TIME] [--folder PATH] [--limit N] [--text]
                        [--json]
@@ -9,7 +9,8 @@ the newest sessions, and one session's turns.
                        [--results] [--json]
 
 `find` prints where the session's records are (a Claude Code transcript, every rollout
-file of a Codex thread, or the OpenCode database that holds the session), or every root it
+file of a Codex thread, the OpenCode database that holds the session, or a Pi session file
+in either of Pi's layouts), or every root it
 probed and why each held none, and exits 1 then. It asks every non-archive root, then the
 archive folders sessions' config names for the harness (`claude.archives`,
 `codex.archives`), then each `--root`. Asking for a session this way is asking the
@@ -23,7 +24,7 @@ document sessions writes has.
 
 `list` prints the main sessions of every harness, newest change first, 30 unless
 `--limit` asks for another number: one line a session, with when it started, when it last
-changed, its harness, the name typed for it (else its folder) and its id; `-` stands for
+changed (in the time settings' zone and clock, `moxi.times`), its harness, the name typed for it (else its folder) and its id; `-` stands for
 a fact that was not read. `--harness`, `--since TIME` (changed at or after it, in the
 forms `read --around` takes) and `--folder PATH` (an absolute path the session's record
 names) narrow it. It prints nothing a person or a model said unless `--text` is given;
@@ -39,7 +40,8 @@ not a failure: nothing is printed for it.
 
 `read` prints part of one session the way sessions' page shows it (`moxi_sessions.view`):
 the last `--turns` turns (5 unless asked, at most 50), or with `--around TIME` the turns
-around that time, or with `--all` the whole session. A tool call prints as its one-line
+around that time, or with `--all` the whole session. Each row starts with its time in the
+time settings' zone and clock, a form `--around` and `list --since` take back. A tool call prints as its one-line
 summary and a tool result as its size and whether it failed: no flag prints a tool's input
 past its summary. With the secrets module each message, tool call line and title is
 redacted with secrets' `credentials` and `broad` sets before it is cut; without it the
@@ -63,6 +65,12 @@ didn't answer, it reads the one it found and names the folder it couldn't ask. A
 no folder holds, or a source that can't be read, exits 1 with the reason; a session no
 folder holds while one didn't answer is unknown, and the read says so, names the folder,
 and exits 1.
+
+While sessions' config names a cut list (`cut_list`), past sessions are read only from it:
+`find`, `list` and `read` ask its folders alone, `read` prints a session only up to its
+entry's byte, and `root` prints the list's folders for each harness. A session the list
+doesn't hold, and one whose entry no longer checks out (its file changed since the
+snapshot, or its archive folder is offline), exits 1 naming the list and why.
 """
 
 from __future__ import annotations
@@ -71,8 +79,9 @@ import argparse
 import json
 import sys
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 
+from moxi import times
 from moxi.config import ConfigError
 
 from . import claude, cowork, view
@@ -81,11 +90,19 @@ from .errors import Unreadable
 from .find import Found, find
 from .locate import locate
 from .shape import CLAUDE, CODEX, GROK, HARNESSES, document
-from .source import ARCHIVE, COWORK, LIVE, root, root_origin, roots as harness_roots
+from .source import (ARCHIVE, COWORK, CUT, LIVE, configured_cut, root, root_origin,
+                     roots as harness_roots)
 
+#: Epoch second 0. `parse_time` checks a TIME's year by `datetime`, not the system's
+#: `gmtime`, which stops at year 3000 on Windows.
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 #: The turns `read` shows unless asked, and the most it shows without `--all`.
 TURNS_DEFAULT = 5
 TURNS_MAX = 50
+#: The forms a TIME is given in, as the help names them.
+TIME_FORMS = ("a time as list and read print it (2026-11-06 2:03:22 PM or 2026-11-06 "
+              "14:03:22), ISO 8601 (2026-11-06T14:03:22Z; no zone is the time settings' "
+              "zone) or epoch seconds")
 
 #: The sessions `list` shows unless asked.
 LIST_DEFAULT = 30
@@ -93,7 +110,7 @@ LIST_DEFAULT = 30
 #: What `find` calls a harness's record when it finds none.
 RECORD = {CLAUDE: "transcript", CODEX: "rollout", "opencode": "session row",
           "muse": "session file", GROK: "updates file",
-          "antigravity": "transcript file"}
+          "antigravity": "transcript file", "pi": "session file"}
 
 
 def main(argv: Sequence[str] | None = None, *, prog: str = "moxi sessions") -> int:
@@ -126,9 +143,7 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi sessions") -> i
     lister.add_argument("--harness", choices=HARNESSES,
                         help="only this harness's sessions")
     lister.add_argument("--since", metavar="TIME",
-                        help="only sessions changed at or after TIME: ISO 8601 "
-                             "(2026-11-06T14:03:22Z; no zone is local time) or epoch "
-                             "seconds")
+                        help=f"only sessions changed at or after TIME: {TIME_FORMS}")
     lister.add_argument("--folder", metavar="PATH",
                         help="only sessions whose record names this folder, an absolute "
                              "path")
@@ -151,8 +166,7 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi sessions") -> i
                              "it)")
     which = reader.add_mutually_exclusive_group()
     which.add_argument("--around", metavar="TIME",
-                       help="the turns around TIME: ISO 8601 (2026-11-06T14:03:22Z; no "
-                            "zone is local time) or epoch seconds")
+                       help=f"the turns around TIME: {TIME_FORMS}")
     which.add_argument("--all", action="store_true", help="the whole session")
     reader.add_argument("--turns", type=int, metavar="N",
                         help=f"how many turns (default {TURNS_DEFAULT}, at most {TURNS_MAX})")
@@ -245,6 +259,9 @@ def _root_entries(harness: str, origin) -> list[dict]:
         elif hr.held_in == ARCHIVE:
             entries.append({"root": str(hr.path), "held_in": ARCHIVE,
                             "from": f"{harness}.archives"})
+        elif hr.held_in == CUT:
+            entries.append({"root": str(hr.path), "held_in": CUT, "from": "cut_list",
+                            "cut_from": hr.cut_from})
         else:
             entries.append({"root": str(hr.path), "held_in": hr.held_in, "from": hr.held_in})
     return entries
@@ -261,6 +278,10 @@ def _root(args) -> int:
                                                       "archives": kept[origin.harness],
                                                       "roots": all_entries[origin.harness]}
                                      for origin in origins}), indent=2))
+        return 0
+    cut_list = configured_cut()
+    if cut_list is not None:
+        _cut_root_lines(cut_list, all_entries)
         return 0
     for origin in origins:
         entries = all_entries[origin.harness]
@@ -286,10 +307,25 @@ def _root(args) -> int:
     return 0
 
 
+def _cut_root_lines(cut_list, all_entries: dict[str, list[dict]]) -> None:
+    """`root`'s lines while a cut list is configured: each harness's folders in it."""
+    for harness, entries in all_entries.items():
+        if not entries:
+            how = "leaves it out" if harness in cut_list.left_out else "holds none of it"
+            print(f"{harness}: read only from the cut list {cut_list.path} (cut_list), "
+                  f"which {how}")
+            continue
+        print(f"{harness}: read only from the cut list {cut_list.path} (cut_list)")
+        for item in entries:
+            print(f"  {item['held_in']}: {item['root']}")
+            was = f", listed when it was {item['cut_from']}" if item.get("cut_from") else ""
+            print(f"    from: {item['from']}{was}")
+
+
 # --- list -----------------------------------------------------------------------------
 
 def _when(seconds) -> str:
-    return view.stamp(seconds) if isinstance(seconds, (int, float)) else "-"
+    return times.moment(seconds, show_seconds=True) if isinstance(seconds, (int, float)) else "-"
 
 
 def _one_line(text: str) -> str:
@@ -370,24 +406,17 @@ def _list_row(row: dict, redact, *, text: bool) -> dict:
 # --- read -----------------------------------------------------------------------------
 
 def parse_time(text: str) -> float:
-    """`--around`'s TIME as epoch seconds: ISO 8601, a time with no zone read as local
-    time, or a number of epoch seconds. Raises ValueError for anything else, and for a
-    time past the end of year 9999, which the read could not print back as ISO 8601."""
-    value = text.strip()
+    """`--around`'s and `list --since`'s TIME as epoch seconds, read by
+    `moxi.times.read_local`: a time as sessions prints one, in either clock, ISO 8601 (no
+    zone is the time settings' zone) or epoch seconds. Raises ValueError for anything
+    else, and for a time past the end of year 9999, which the read could not print."""
+    seconds = times.read_local(text)        # its ValueError says what to give
     try:
-        seconds = float(value) if value.replace(".", "", 1).isdigit() else _iso(value)
-        view.stamp(seconds)             # raises past the end of year 9999
-        return seconds
+        if (_EPOCH + timedelta(seconds=seconds)).year <= 9999:   # raises past year 9999
+            return seconds
     except (ValueError, OverflowError, OSError):
-        raise ValueError(f"{text!r} is not a time: give ISO 8601 "
-                         "(2026-11-06T14:03:22Z) or epoch seconds") from None
-
-
-def _iso(value: str) -> float:
-    moment = datetime.fromisoformat(value)
-    if moment.tzinfo is None:
-        moment = moment.astimezone()
-    return moment.timestamp()
+        pass
+    raise ValueError(f"{text!r} is not a time sessions can print: give {TIME_FORMS}")
 
 
 def _unknown(prog: str, session: str, offline: list[str]) -> str:
@@ -396,9 +425,10 @@ def _unknown(prog: str, session: str, offline: list[str]) -> str:
 
 
 def _source(harness: str | None, session: str, prog: str):
-    """The harness and source to read, or the reason and the exit code when there is none.
+    """The harness and what to read, or the reason and the exit code when there is none.
     `locate` says which roots are asked; the one harness that holds the session is read,
-    and more than one is refused."""
+    and more than one is refused. What is read is the located entry itself when it
+    carries a bound (a cut-list entry's byte), so the read keeps it, else its source."""
     at = locate(harness, session)
     offline = [f"{archive_dir} ({why})" for archive_dir, why in at.offline]
     if at.source is not None:
@@ -406,11 +436,14 @@ def _source(harness: str | None, session: str, prog: str):
             print(f"{prog} read: {at.harness} holds session {session}; "
                   f"{'; '.join(offline)} didn't answer, so whether another harness holds "
                   "it too is not known", file=sys.stderr)
-        return at.harness, at.source, at.held_in, None, 0
+        return at.harness, (at if at.size is not None else at.source), at.held_in, None, 0
     if len(at.held) > 1:
         names = " and ".join(at.held)
         return None, None, None, (f"{prog} read: session {session} is held by {names}; give "
                                   "--harness to say which to read"), 2
+    cut_list = configured_cut()
+    if cut_list is not None:
+        return None, None, None, _not_in_cut(prog, session, at, cut_list), 1
     if offline:
         return None, None, None, _unknown(prog, session, offline), 1
     if harness is not None:
@@ -420,12 +453,22 @@ def _source(harness: str | None, session: str, prog: str):
                               f"({at.probed})"), 1
 
 
+def _not_in_cut(prog: str, session: str, located, cut_list) -> str:
+    """Why a session is not read while a cut list is configured: its entry no longer
+    checks out, or the list holds none for it."""
+    if located.refused:
+        why = "; ".join(f"{root_dir}: {reason}" for root_dir, reason in located.refused)
+        return (f"{prog} read: session {session} is in the cut list {cut_list.path} "
+                f"(cut_list) but can't be read: {why}")
+    return f"{prog} read: {cut_list.not_held(f'session {session}')}"
+
+
 def _shown_line(shown: view.Shown, count: int) -> str:
     if shown.mode == "all":
         return f"the whole session: {count} records"
     turns = f"{shown.turns} turn{'s' if shown.turns != 1 else ''}"
     if shown.mode == "around":
-        where = f"up to {turns} around {view.stamp(shown.around)}"
+        where = f"up to {turns} around {times.moment(shown.around, show_seconds=True)}"
     else:
         where = f"the last {turns}"
     more = " and ".join(word for word, flag in (("earlier", shown.earlier),
@@ -470,10 +513,11 @@ def _read(args, prog: str) -> int:
                   "run moxi install secrets", file=sys.stderr)
             return 3
         outputs = view.Outputs(redactor.secret_path)
-    harness, source, held_in, why, code = _source(args.harness, session, prog)
-    if source is None:
+    harness, item, held_in, why, code = _source(args.harness, session, prog)
+    if item is None:
         print(why, file=sys.stderr)
         return code
+    source = getattr(item, "source", item)
     args.harness = harness
     redactor = redactor or view.redactor()
     if redactor.redact is None:
@@ -481,11 +525,11 @@ def _read(args, prog: str) -> int:
               "to redact what this prints", file=sys.stderr)
     try:
         if args.all:
-            shown = view.whole(source, redactor.redact, outputs=outputs)
+            shown = view.whole(item, redactor.redact, outputs=outputs)
         elif at is not None:
-            shown = view.around(source, at, turns, redactor.redact, outputs=outputs)
+            shown = view.around(item, at, turns, redactor.redact, outputs=outputs)
         else:
-            shown = view.last(source, turns, redactor.redact, outputs=outputs)
+            shown = view.last(item, turns, redactor.redact, outputs=outputs)
         if args.json:
             _read_json(args, session, source, shown, redactor, held_in=held_in)
         else:

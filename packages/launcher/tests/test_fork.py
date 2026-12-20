@@ -193,6 +193,24 @@ def test_a_child_fork_takes_its_mark_rows_name_stamps_and_brief(work, harness, n
     assert fork.child_launch(new) and not fork.child_launch(row("r1"))
 
 
+def test_a_child_fork_keeps_the_children_its_own_preset_turns_on(work, harness, no_exec):
+    parent(work)
+    conn = store.connect()
+    try:
+        stored = {**row("r1").values, "children": [{"preset": "sub", "trigger": "x"}]}
+        conn.execute("UPDATE launches SET values_json = ? WHERE request_id = 'r1'",
+                     (json.dumps(stored),))
+        conn.commit()
+    finally:
+        conn.close()
+    own = [{"preset": "part", "trigger": "none", "report": {"to": "none"}}]
+    mark = api.ChildMark(of=SID, name="sub", lifetime="until-report",
+                         session_name="sub-lead", children=own)
+    result, _ = fork.start(SID, request_id="r2", child=mark, brief="Split it.")
+    assert result.exit_code == 0
+    assert row("r2").values["children"] == own
+
+
 def _with_children(children):
     conn = store.connect()
     try:
@@ -650,3 +668,15 @@ def test_the_api_says_whether_slots_run_here_as_the_launcher_reads_it(monkeypatc
         monkeypatch.setattr(catalog, "slots_here", lambda here=here: here)
         assert api.slots_here() is here
     assert "slots_here" in api.__all__
+
+
+def test_an_opencode_session_is_forkable_and_one_with_no_id_is_refused():
+    from moxi_launcher import catalog as _catalog, fork as _fork, store as _store
+
+    row = _store.LaunchRow(
+        **{**dict.fromkeys(_store.COLUMNS), "request_id": "r1",
+           "harness": "opencode", "target": "slot", "session_id": SID,
+           "values_json": "{}"})
+    assert _fork.refusal(row, SID) is None
+    assert _fork.refusal(row, None).code == "no-session-id"
+    assert _catalog.traits("opencode").fork is True

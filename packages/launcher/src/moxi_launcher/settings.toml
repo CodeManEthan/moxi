@@ -170,6 +170,17 @@ label = "Tell this agent when a relaunch fails"
 line = "A comms name, used when the launch has no director to tell."
 common = true
 
+[relaunch.stuck]
+type = "enum"
+values = ["off", "tell", "restart"]
+default = "off"
+doc = "What the launcher does when two inputs to one session go unanswered with no model request since the first: off records that it is stuck, keeps redacted pane evidence and sends it no more expiry clears; tell also tells the launch's directors and the operator; restart also closes it from outside and relaunches it from its handoff."
+read = "use"
+label = "A session stops taking input"
+line = "Off still records the stuck mark, keeps redacted pane evidence and sends the session no more expiry clears."
+choices = { off = "record it and stop expiry clears", tell = "also tell its directors and the operator", restart = "also close and relaunch it from outside" }
+group = "Relaunch"
+
 [relaunch.pass_env]
 type = "list"
 default = []
@@ -392,6 +403,15 @@ label = "Command job wall clock"
 group = "Queue"
 unit = "seconds"
 
+[queue.held_screen_end_s]
+type = "int"
+default = 1800
+doc = "How many seconds a queued slot run may sit at a held screen nobody answers (agy's file-access card or any other card, not its quota card) before its waiter ends it and the job fails held-screen; 0 ends none and only tells; otherwise 60 to 86400, a value outside is read as the nearer end and one below 0 as 0; it never ends a run later than its wall clock."
+read = "use"
+label = "End a run held at a screen after"
+group = "Queue"
+unit = "seconds"
+
 [queue.wall_clock_cutoffs]
 type = "int"
 default = 3
@@ -403,7 +423,7 @@ group = "Queue"
 [queue.context_handoffs]
 type = "int"
 default = 3
-doc = "How many usage-verified context hand-offs across one queued job end it: 1 to 20, a value outside is read as the nearer end."
+doc = "How many usage-verified context hand-offs across one queued job end it: 1 to 20, a value outside is read as the nearer end. A fix job, read from the rounds fixed line in its brief, spends one only for a run with no known commit."
 read = "use"
 label = "End a job after verified context hand-offs"
 group = "Queue"

@@ -202,14 +202,15 @@ def daemon_socket(env=None) -> Path:
     return Path(ipc.address(MODULE, "daemon", env))
 
 
-def claim_socket(key: str) -> Path:
+def claim_socket(key: str, env=None) -> Path:
     """The claim socket of the holder keyed `key`, `moxi.ipc.address("comms",
     "claim-<key>")`: on POSIX RUNTIME/comms/claim-<key>.sock, or the core's short hashed
     path when that is too long for a Unix socket (a long runtime root, or macOS's long
-    `$TMPDIR`)."""
+    `$TMPDIR`); on Windows the core's pipe. With `env` given, the address under that
+    environment's roots."""
     from moxi import ipc
 
-    return Path(ipc.address(MODULE, f"claim-{key}"))
+    return Path(ipc.address(MODULE, f"claim-{key}", env))
 
 
 def short_socket_dir() -> Path | None:
@@ -235,12 +236,6 @@ def codex_threads_dir(env=None) -> Path:
     """STATE/comms/codex -- thread-id <-> identity: the thread of each identity's
     current launch."""
     return state_dir(env) / "codex"
-
-
-def opencode_runtime_dir(env=None) -> Path:
-    """RUNTIME/comms/opencode -- what an `opencode` wrapper writes for its own server's launch:
-    the layer-one instructions file the server reads by absolute path."""
-    return runtime_dir(env) / "opencode"
 
 
 def opencode_sessions_dir(env=None) -> Path:

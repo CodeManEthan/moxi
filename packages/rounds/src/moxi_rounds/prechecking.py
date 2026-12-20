@@ -13,9 +13,10 @@ read and to append:
    `precheck_run` and `settings`; the build's merge-base with its target holds the
    commit `precheck_from` names, where the table names one (`applies`); the worktree
    was made on this machine, is there, has the build's branch checked out and holds
-   nothing uncommitted; its scratch folder is there. The tip `T` and the merge-base `B`
-   of `T` and the target's head are read then, with every `precheck.ran` of the stage's
-   current build at `T` under `B`.
+   nothing uncommitted; its recorded scratch folder is there or, when absent, is
+   recreated empty with its marker. The tip `T` and the merge-base `B` of `T` and the
+   target's head are read then, with every `precheck.ran` of the stage's current build
+   at `T` under `B`.
 2. With the lock released: the `settings` command runs in the worktree, stdin closed,
    under the table's `precheck_timeout_s`, else `SETTINGS_TIMEOUT_S`, and its last
    line, a JSON object, makes the settings and their fingerprint with this machine's
@@ -47,6 +48,11 @@ read and to append:
    result with any other id, output that doesn't parse, and a `part` the call didn't
    name (or, under `wait`, didn't start) record nothing and refuse. A run the caller
    interrupts, and one past its limit, record nothing.
+
+**A build checked elsewhere.** In a queue project whose builds are checked by CI or in a
+cloud session (`checking.checked_elsewhere`), the run there is the build's check and no
+pre-check applies: `precheck` runs nothing, records nothing and gives `PASSED` with
+`not_needed` saying where the check runs.
 
 **What a part is handed.** `kept` gives the `precheck.ran` events of a build at one tip
 under one merge-base and one fingerprint, in the log's order; `handed` gives each one's
@@ -236,7 +242,8 @@ class Ran:
     parts are still `owed`, whether the part runs on `detached`, the command's own
     `lines` (its stdout but the object), the last line of its stderr (`said`), the
     `output` file, and the event `recorded`, None when nothing was; `already` when the
-    result read is one recorded before."""
+    result read is one recorded before; `not_needed`, where the build is checked
+    elsewhere, where its check runs, and nothing else was read."""
 
     name: str
     stage: str
@@ -252,6 +259,7 @@ class Ran:
     already: bool = False
     failed: tuple = ()
     entry: dict = field(default_factory=dict)
+    not_needed: str | None = None
 
     @property
     def again(self) -> str:
@@ -274,6 +282,7 @@ class _Look:
     recorded: list[dict] = field(default_factory=list)
     passing: tuple[dict, ...] | None = None
     root: Path | None = None
+    scratch_line: str = ""
 
 
 @dataclass(frozen=True)
@@ -320,6 +329,15 @@ def precheck(name: str, stage: str, *, by: str, part: str | None = None,
     again = f"moxi rounds precheck {name} {stage}"
     asked = WAIT if wait else (part or NEXT)
     first: list[_Look] = []
+    where = write.Where(home.project, home.rounds_dir, slug)
+    build = builds.current(write.look(where, wait_s=wait_s, env=env).state, stage)
+    if (build is not None and build.ended is None
+            and checking.checked_elsewhere(settings, build.repo)):
+        how = ("by CI" if checking.by_ci(settings, build.repo)
+               else "in a cloud session")
+        return Ran(name=name, stage=stage, commit="", exit_code=PASSED, part=None, owed=0,
+                   detached=False, lines=(), output=Path(),
+                   not_needed=f"its check runs {how}")
 
     def gate(view):
         found = _look(view, name=name, stage=stage, settings=settings, again=again)
@@ -334,8 +352,7 @@ def precheck(name: str, stage: str, *, by: str, part: str | None = None,
                       again=again, outcome=outcome)
 
     outcome: list[Ran] = []
-    written = write.record(write.Where(home.project, home.rounds_dir, slug), by=by,
-                           gates=[gate], act=act, event=event, long_act=True,
+    written = write.record(where, by=by, gates=[gate], act=act, event=event, long_act=True,
                            wait_s=wait_s, at=at, env=env)
     done = outcome[-1]
     if written.events:
@@ -383,6 +400,11 @@ def _look(view, *, name: str, stage: str, settings, again: str) -> _Look:
     if not commissioned.get("worktree") or not worktree.is_dir():
         found.unmet.append(Unmet(f"the worktree {worktree} of {stage} is not there", show))
         return found
+    from . import commissioning
+
+    found.scratch_line = commissioning._restore_scratch(
+        commissioned, scratch, name=name, stage=stage, repo=build.repo,
+        branch=build.branch, again=again)
     if not commissioned.get("scratch") or not scratch.is_dir():
         found.unmet.append(Unmet(
             f"the scratch folder {scratch} of {stage}, where a part's output goes, is not "
@@ -546,7 +568,9 @@ def _event(view, before: _Look, result: _Result, *, name: str, stage: str, asked
         made = Ran(name=name, stage=stage, commit=before.tip, exit_code=code,
                    part=found.get("part") if found else None,
                    owed=_owed(found),
-                   detached=bool(found and found.get("detached")), lines=tuple(lines),
+                   detached=bool(found and found.get("detached")),
+                   lines=tuple(([before.scratch_line] if before.scratch_line else [])
+                               + lines),
                    said=last_line(result.stderr), output=result.output,
                    entry=found.get("entry") if found and isinstance(
                        found.get("entry"), dict) else {}, **more)

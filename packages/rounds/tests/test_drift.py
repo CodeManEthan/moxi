@@ -40,7 +40,7 @@ def verify(round_dir, head, *, name="build-report.md"):
     """Record a publishable report of B1 read at `head`, written as `name`."""
     path = round_dir / name
     path.write_text(f"# {name}\n\n```toml rounds\n" + "\n".join([
-        'kind = "build"', 'verdict = "publishable"', 'pass = "full"', 'by = "critic"',
+        'kind = "build"', 'switches = "none"', 'verdict = "publishable"', 'pass = "full"', 'by = "critic"',
         'model = "a-model"', 'stage = "B1"', f'head = "{head}"']) + "\n```\n",
         encoding="utf-8")
     return verdicts.record(ROUND, path, by="critic")

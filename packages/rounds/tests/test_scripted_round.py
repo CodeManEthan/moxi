@@ -133,7 +133,7 @@ def report(round_dir: Path, name: str, text: str, *lines: str) -> str:
 
 def build_report(round_dir, name, stage, head, verdict, pass_, *tables) -> str:
     return report(round_dir, name, "A check of the build.",
-                  'kind = "build"', f'verdict = "{verdict}"', f'pass = "{pass_}"',
+                  'kind = "build"', 'switches = "none"', f'verdict = "{verdict}"', f'pass = "{pass_}"',
                   f'by = "{CHECKER}"', 'model = "a-model"', f'stage = "{stage}"',
                   f'head = "{head}"', *tables)
 

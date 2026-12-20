@@ -237,6 +237,8 @@ ALLOWED = {
     ("places.py", "expand_home", "expanduser"): (1, "a `~` path a round's record holds"),
     ("places.py", "contract_home", "expanduser"): (1, "the home folder, to write `~`"),
     ("pagehandlers.py", "_home", "Path.home"): (1, "the home folder the page shows"),
+    ("switch_scan.py", "_schema", "moxi.config Schema"): (
+        1, "the core's reader of a schema's text, which git gave; it reads no file"),
 }
 
 #: The core's resolvers of places outside rounds' layout, refused outside `paths.py`.

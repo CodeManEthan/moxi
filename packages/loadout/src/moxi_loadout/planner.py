@@ -130,6 +130,8 @@ class Want:
     code: int = 0
     module: str | None = None
     generated: tuple | None = None   # (path, bytes, file state now)
+    source: Path | None = None
+    description: str | None = None
     notes: tuple[str, ...] = ()
     step: object = None
     adoptable: bool = False
@@ -250,10 +252,15 @@ def build(manifest: Manifest, machine, data: dict, *,
     from moxi import place
 
     rows, skipped = place.harnesses()
-    plan = Plan(manifest, Path(machine.source), data, lines=list(skipped),
-                harnesses=list(rows), project_dirs=dict(machine.project_dirs))
-    plan.lines += [r.line for r in manifest.refused]
+    # Pi's skills folder follows PI_CODING_AGENT_DIR on this run. The core placer has no
+    # built-in Pi folder, so Pi is loadout's own adapter row and _want gives its skill an
+    # explicit destination below.
     every = list(rows)
+    if "pi" not in every:
+        every.append("pi")
+    plan = Plan(manifest, Path(machine.source), data, lines=list(skipped),
+                harnesses=every, project_dirs=dict(machine.project_dirs))
+    plan.lines += [r.line for r in manifest.refused]
     user_skills = set(manifest.user.names("skill"))
     sticky = None
     for section in manifest.sections():
@@ -441,6 +448,9 @@ def _want(plan: Plan, machine, section: Section, root, kind, name, harness,
     if section.is_disabled(kind, name, harness):
         want.state, want.reason = "off", "disabled"
         return want
+    if kind == "agent" and harness == "pi":
+        want.state, want.reason = "off", "Pi doesn't read loadout agent files"
+        return want
     refusal = plan.refused.get(section.name) if section.where == "key" else None
     if refusal is not None:
         return _carry(plan, want, "blocked", refusal.line, refusal.code)
@@ -451,6 +461,9 @@ def _want(plan: Plan, machine, section: Section, root, kind, name, harness,
     except _BadSource as exc:
         return _carry(plan, want, "bad-source", str(exc), ERROR,
                       filename=_filename(kind, name, harness), root=root, machine=machine)
+    want.source = source
+    description = fields.get("description")
+    want.description = description if isinstance(description, str) else None
     filename = name + (convert.SOURCE_SUFFIX if kind == "agent" else "")
     if kind == "agent" and convert.is_toml(source):
         if harness != convert.TOML_HARNESS:
@@ -474,7 +487,11 @@ def _want(plan: Plan, machine, section: Section, root, kind, name, harness,
         source, filename = _generate(plan, want, root, name, source, fields, body)
         held = False
     dest = None
-    if root is not None:
+    if harness == "pi" and kind == "skill" and root is None:
+        from moxi.paths import pi_agent_dir
+
+        dest = pi_agent_dir() / "skills" / filename
+    elif root is not None:
         project_dir = machine.project_dirs.get(harness, {}).get(_KIND_DIRS[kind])
         if project_dir is None:
             return _carry(plan, want, "blocked",
@@ -522,7 +539,19 @@ def _module_want(plan: Plan, want: Want, user_skills) -> Want:
                       filename=skill)
     from moxi.place import Item
 
-    want.item = Item(Path(skills_dir) / skill, want.harness, skill)
+    want.source = Path(skills_dir) / skill
+    try:
+        fields, _ = convert.read(want.source / "SKILL.md")
+    except (OSError, convert.FrontmatterError):
+        fields = {}
+    description = fields.get("description")
+    want.description = description if isinstance(description, str) else None
+    dest = None
+    if want.harness == "pi":
+        from moxi.paths import pi_agent_dir
+
+        dest = pi_agent_dir() / "skills" / skill
+    want.item = Item(want.source, want.harness, skill, dest=dest)
     return want
 
 

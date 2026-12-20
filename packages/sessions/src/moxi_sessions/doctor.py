@@ -1,7 +1,7 @@
 """sessions' doctor checks, `rows()`, which the announcement's `DOCTOR` names: one row per
 harness root, then `cowork`, Claude Desktop's local Cowork roots, then `archives`,
 whether each archive folder answers, then `retention`, each harness's transcript
-retention as set, `shell tails`, the bounded kept output, then `guard`.
+retention as set, `shell tails`, the bounded kept output, then `guard`, then `cut list`.
 
 * `ok`: the root is readable. For Codex the imports file beside the sessions root is
   readable too, or absent (an absent one means the user never imported). For OpenCode the
@@ -43,6 +43,20 @@ The `guard` row is the transcript-read guard's (`moxi_sessions.readguard`):
   reports a problem with it; or the switch or the roots can't be read. The guard lets
   every call through on a fault, so a fault shows here, not as a refusal.
 
+The `cut list` row is the cut list sessions' config names (`cut_list`,
+`moxi_sessions.cutlist`):
+
+* `off`: `cut_list` names none.
+* `ok`: every entry checks out, its file (or its archive copy) still holding the bytes
+  it was cut at.
+* `warn`: one or more entries no longer check out, counted as changed or gone, or are
+  read from an archive folder that doesn't answer; or the file can't be read or isn't a
+  cut list; or the config file can't be read.
+
+Entries are checked as reads through the list check them (`source.check_cut`): every
+archive folder they need is tested for an answer first, and nothing in one that doesn't
+answer is opened.
+
 No check changes anything.
 """
 
@@ -56,7 +70,7 @@ from moxi.config import ConfigError
 from moxi.doctor import Row
 from moxi.paths import Layout
 
-from .shape import ANTIGRAVITY, CLAUDE, CODEX, GROK, HARNESSES, MUSE, OPENCODE
+from .shape import ANTIGRAVITY, CLAUDE, CODEX, GROK, HARNESSES, MUSE, OPENCODE, PI
 
 from .source import ROOT_KEYS, root_origin
 
@@ -68,7 +82,8 @@ NAMES = {CLAUDE: ("claude", "Claude Code projects root"),
          OPENCODE: ("opencode", "OpenCode database"),
          MUSE: ("muse", "Muse Code sessions root"),
          GROK: ("grok", "Grok Build sessions root"),
-         ANTIGRAVITY: ("antigravity", "Antigravity sessions root")}
+         ANTIGRAVITY: ("antigravity", "Antigravity sessions root"),
+         PI: ("pi", "Pi sessions root")}
 
 
 def _why(exc: OSError) -> str:
@@ -233,10 +248,10 @@ GUARD_FIX = "moxi install sessions --with turns"
 
 def guard_row(env=None) -> Row:
     """The transcript-read guard: `off`, `ok` when on and turns enforces it, `warn` when
-    on and nothing does, or on a fault."""
+    on and nothing does, while the configured cut list can't be loaded, or on a fault."""
     import moxi.modules
 
-    from .readguard import (GUARD_ID, SWITCH, archive_roots, guard_cowork_roots,
+    from .readguard import (GUARD_ID, SWITCH, _cut_fault, archive_roots, guard_cowork_roots,
                             transcript_roots)
     from .settings import current
 
@@ -268,10 +283,16 @@ def guard_row(env=None) -> Row:
         roots = sorted({r for _, r in transcript_roots(env)})
         roots += [croot for _, croot in guard_cowork_roots(env) if croot not in roots]
         roots += [archive_dir for _, archive_dir in archive_roots() if archive_dir not in roots]
+        fault = _cut_fault()
     except ConfigError as exc:
         return Row(MODULE, "guard", "warn",
                    f"the transcript-read guard is on ({on}) but its roots cannot be named: "
                    f"{exc}; it lets every call through", "moxi config sessions")
+    if fault is not None:
+        return Row(MODULE, "guard", "warn",
+                   f"the transcript-read guard is on ({on}) but sessions' cut list "
+                   f"{fault[0]} (cut_list) can't be loaded ({fault[1]}), so it refuses every "
+                   "call that names a path until it can", "moxi config sessions")
     return Row(MODULE, "guard", "ok",
                f"the transcript-read guard is on ({on}); turns refuses agents' reads under "
                + ", ".join(roots))
@@ -296,7 +317,7 @@ def _in_turns(guard_id: str, env) -> tuple[object | None, str | None]:
 
 def rows() -> Iterator[Row]:
     """One row per harness root, in the order Claude Code, Codex, OpenCode, then
-    `cowork`, `archives`, `retention`, `shell tails` and `guard`."""
+    `cowork`, `archives`, `retention`, `shell tails`, `guard` and `cut list`."""
     for harness in HARNESSES:
         yield check(harness)
     yield cowork_row()
@@ -304,6 +325,52 @@ def rows() -> Iterator[Row]:
     yield retention_row()
     yield shell_tails_row()
     yield guard_row()
+    yield cut_list_row()
+
+
+def cut_list_row() -> Row:
+    """The configured cut list: `off` with none named, `ok` when every entry checks
+    out, `warn` counting the entries that don't, or when it can't be read."""
+    from .cutlist import CHANGED, GONE, BadCutList, load
+    from .settings import cut_list
+    from .source import OFFLINE, check_cut
+
+    try:
+        path = cut_list()
+    except ConfigError as exc:
+        return Row(MODULE, "cut list", "warn",
+                   f"the cut list cannot be named: the config file cannot be read ({exc})",
+                   "moxi config sessions")
+    if path is None:
+        return Row(MODULE, "cut list", "off", "no cut list is configured (cut_list)")
+    try:
+        listed = load(path)
+    except OSError as exc:
+        return Row(MODULE, "cut list", "warn",
+                   f"cut_list names {path}, which cannot be read: {_why(exc)}")
+    except BadCutList as exc:
+        return Row(MODULE, "cut list", "warn",
+                   f"cut_list names {path}, which is not a cut list: {exc}")
+    try:
+        said = list(check_cut(listed.entries).values())
+    except ConfigError as exc:
+        return Row(MODULE, "cut list", "warn",
+                   f"the cut list's entries cannot be checked: the config file cannot be "
+                   f"read ({exc})", "moxi config sessions")
+    changed = sum(1 for check in said if check.kind == CHANGED)
+    gone = sum(1 for check in said if check.kind == GONE)
+    offline = [check.reason for check in said if check.kind == OFFLINE]
+    total = len(said)
+    faults = []
+    if changed or gone:
+        faults.append(f"{changed + gone:,} of the {total:,} files in {path} no longer check "
+                      f"out ({changed:,} changed, {gone:,} gone since the cut)")
+    if offline:
+        faults.append(f"{len(offline):,} of the {total:,} files in {path} can't be checked "
+                      f"or read: {offline[0]}")
+    if faults:
+        return Row(MODULE, "cut list", "warn", "; ".join(faults))
+    return Row(MODULE, "cut list", "ok", f"each of the {total:,} files in {path} checks out")
 
 
 def shell_tails_row() -> Row:
@@ -329,4 +396,5 @@ def shell_tails_row() -> Row:
 
 
 __all__ = ["rows", "check", "cowork_row", "archives_row", "retention_row",
-           "shell_tails_row", "guard_row", "GUARD_FIX", "ARCHIVES_FIX", "MODULE"]
+           "shell_tails_row", "guard_row", "cut_list_row", "GUARD_FIX", "ARCHIVES_FIX",
+           "MODULE"]

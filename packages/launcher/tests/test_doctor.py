@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import json
 import os
 import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from moxi import config, paths, place, terminal, units
+from moxi import config, paths, terminal, units
 from moxi.doctor import Row
 
 # keep-sorted start
@@ -29,6 +28,7 @@ from test_keepwarm import SID, launched
 NOW = 1_000_000.0
 OTHER = "22222222-2222-4222-8222-222222222222"
 THIRD = "33333333-3333-4333-8333-333333333333"
+SERVICE_PROFILE_DIRS = doctor._service_profile_dirs
 
 
 @pytest.fixture(autouse=True)
@@ -45,6 +45,12 @@ def no_queue_timer(monkeypatch):
         lambda *args, **kwargs: units.SearchPath(None, "", units.NOT_INSTALLED))
 
 
+@pytest.fixture(autouse=True)
+def no_account_service_env(monkeypatch):
+    """No launcher service pins an account unless its test puts one in."""
+    monkeypatch.setattr(doctor, "_service_profile_dirs", lambda: [])
+
+
 def every_matching() -> dict:
     """A matching `--help` for every harness's every help."""
     return {key: text for harness in catalog.HARNESSES
@@ -58,9 +64,10 @@ def rows_for(read) -> dict[str, Row]:
 def test_one_row_per_harness_and_ok_when_the_help_matches():
     helps = every_matching()
     rows = rows_for(FakeHarness(helps, version="2.1.314"))
-    assert set(rows) == {"catalog.claude", "catalog.codex", "catalog.grok", "catalog.muse",
-                         "catalog.antigravity", "catalog.opencode", "queue",
-                         "queue.path", "usage.store"}
+    assert set(rows) == {"catalog.antigravity", "catalog.claude", "catalog.codex",
+                         "catalog.copilot", "catalog.grok", "catalog.muse",
+                         "catalog.opencode", "catalog.pi", "queue",
+                         "queue.path", "relaunch.fallback", "usage.store"}
     assert all(row.module == "launcher" for row in rows.values())
     assert all(row.state == "ok" for name, row in rows.items()
                if name not in ("queue", "queue.path", "usage.store"))
@@ -68,7 +75,7 @@ def test_one_row_per_harness_and_ok_when_the_help_matches():
     assert rows["catalog.codex"].detail == ("the catalog matches codex --help and codex "
                                             "exec --help (codex 2.1.314)")
     assert rows["catalog.muse"].detail == ("the catalog matches muse --help and muse exec "
-                                           "--help (muse 2.1.314)")
+                                           "--help and muse acp --help (muse 2.1.314)")
 
 
 def test_usage_store_warns_when_the_queue_observed_another_store(monkeypatch):
@@ -80,6 +87,140 @@ def test_usage_store_warns_when_the_queue_observed_another_store(monkeypatch):
     assert (found.state, found.name) == ("warn", "usage.store")
     assert "/state/current" in found.detail and "/state/queue" in found.detail
     assert "MOXI_USAGE_STATE_HOME" in found.fix
+
+
+def test_pre_list_preset_and_rotation_account_pins_are_warned(tmp_path):
+    profile = tmp_path / "outside" / "profile"
+    file = presets.path()
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(
+        f'[seat.profile]\nprofile_dir = {catalog.toml_literal(profile)}\n'
+        '[seat.named]\naccount = "max"\n'
+        '[rotation.queue]\nharness = "claude"\nusage_account = "max"\n'
+        'preset = "seat.profile"\n',
+        encoding="utf-8")
+    found = {row.name: row for row in doctor.account_conflict_rows()}
+    assert set(found) == {"account.seat.profile", "account.seat.named",
+                          "account.rotation.queue"}
+    assert all(row.state == "warn" for row in found.values())
+    assert "profile_dir resolves to account unlisted" in found["account.seat.profile"].detail
+    assert "still resolves through usage" in found["account.seat.named"].detail
+    assert "the preset keeps today's launch resolution" in (
+        found["account.rotation.queue"].detail)
+
+
+def test_a_harness_home_in_a_relaunch_pass_env_is_one_doctor_warning():
+    from moxi_launcher import settings
+
+    path = paths.Layout("launcher").config_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('[relaunch]\npass_env = ["CLAUDE_CONFIG_DIR"]\n'
+                    'director_pass_env = ["CLAUDE_CONFIG_DIR"]\n',
+                    encoding="utf-8")
+    assert settings.current()["relaunch.pass_env"] == ["CLAUDE_CONFIG_DIR"]
+    row = doctor.account_pass_env_row()
+    assert row is not None
+    assert (row.name, row.state) == ("account.relaunch-pass-env", "warn")
+    assert "relaunch.pass_env" in row.detail
+    assert "relaunch.director_pass_env" in row.detail
+    assert "CLAUDE_CONFIG_DIR" in row.detail
+    assert row.fix is not None and "remove CLAUDE_CONFIG_DIR" in row.fix
+
+
+def test_no_harness_home_in_a_relaunch_pass_env_says_nothing():
+    assert doctor.account_pass_env_row() is None
+
+
+def test_a_service_profile_dir_is_one_doctor_warning(monkeypatch):
+    monkeypatch.setattr(
+        doctor, "_service_profile_dirs",
+        lambda: [("moxi-launcher-queue.service", "/accounts/old")])
+    row = doctor.account_service_row()
+    assert row is not None
+    assert (row.name, row.state) == ("account.service-env", "warn")
+    assert "CLAUDE_CONFIG_DIR=/accounts/old" in row.detail
+
+
+def test_systemd_service_env_reader_uses_the_public_unit_id(monkeypatch):
+    monkeypatch.setattr(doctor, "_service_profile_dirs", SERVICE_PROFILE_DIRS)
+    monkeypatch.setattr(units, "backend", lambda: "systemd")
+    monkeypatch.setattr(
+        units, "ids",
+        lambda module, name, kind: ("moxi-launcher-queue.timer",
+                                    "moxi-launcher-queue.service"))
+    monkeypatch.setattr(
+        doctor.subprocess, "run",
+        lambda *args, **kwargs: SimpleNamespace(
+            returncode=0,
+            stdout='"CLAUDE_CONFIG_DIR=/accounts/with space" OTHER=value\n'))
+    assert doctor._service_profile_dirs() == [
+        ("moxi-launcher-queue.service", "/accounts/with space")]
+
+
+def launchd_plist(tmp_path, monkeypatch, variables):
+    """A queue plist carrying `variables`, as launchd's writer would leave it."""
+    import plistlib
+
+    label = "moxi.launcher.queue"
+    agents = tmp_path / "Library" / "LaunchAgents"
+    agents.mkdir(parents=True)
+    (agents / f"{label}.plist").write_bytes(plistlib.dumps(
+        {"Label": label, "EnvironmentVariables": variables}))
+    monkeypatch.setattr(doctor, "_service_profile_dirs", SERVICE_PROFILE_DIRS)
+    monkeypatch.setattr(units, "backend", lambda: "launchd")
+    monkeypatch.setattr(units, "ids", lambda module, name, kind: (label,))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))  # what `~` reads on Windows
+    return label
+
+
+def test_launchd_service_env_reader_reads_the_plist(tmp_path, monkeypatch):
+    label = launchd_plist(tmp_path, monkeypatch,
+                          {"CLAUDE_CONFIG_DIR": "/accounts/old", "PATH": "/usr/bin"})
+    assert doctor._service_profile_dirs() == [(label, "/accounts/old")]
+    row = doctor.account_service_row()
+    assert row is not None and "CLAUDE_CONFIG_DIR=/accounts/old" in row.detail
+
+
+def test_launchd_service_without_a_profile_dir_says_nothing(tmp_path, monkeypatch):
+    launchd_plist(tmp_path, monkeypatch, {"PATH": "/usr/bin"})
+    assert doctor._service_profile_dirs() == []
+    assert doctor.account_service_row() is None
+
+
+def test_schtasks_service_env_says_nothing(monkeypatch):
+    monkeypatch.setattr(doctor, "_service_profile_dirs", SERVICE_PROFILE_DIRS)
+    monkeypatch.setattr(units, "backend", lambda: "schtasks")
+    assert doctor._service_profile_dirs() == []
+    assert doctor.account_service_row() is None
+
+
+def test_relaunch_fallback_warns_when_a_live_launch_reaches_only_itself(
+        log, monkeypatch):
+    store.insert(log, request_id="top", by="ann", harness="claude", target="slot",
+                 cwd="/work", values={"director": ["top-lead"]}, argv=["claude"],
+                 env={}, posture="operator", session_id=OTHER, slot="3",
+                 identity="top-lead")
+    row = store.get(log, "top")
+    monkeypatch.setattr(doctor.live, "live", lambda conn: [row])
+    monkeypatch.setattr(doctor.modules, "available", lambda name: False)
+    found = doctor.relaunch_fallback_row()
+    assert found.state == "warn"
+    assert found.detail == ("a failed relaunch of top-lead reaches only the operator's "
+                            "mail; set relaunch.fallback")
+    config.set_value("launcher", "relaunch.fallback", value="queue-owner", by="test")
+    assert doctor.relaunch_fallback_row().state == "ok"
+
+
+def test_relaunch_fallback_does_not_warn_for_a_launch_with_no_identity(
+        log, monkeypatch):
+    store.insert(log, request_id="plain-1", by="ann", harness="claude", target="slot",
+                 cwd="/work", values={}, argv=["claude"], env={}, posture="operator",
+                 session_id=OTHER, slot="3")
+    row = store.get(log, "plain-1")
+    monkeypatch.setattr(doctor.live, "live", lambda conn: [row])
+    monkeypatch.setattr(doctor.modules, "available", lambda name: False)
+    assert doctor.relaunch_fallback_row().state == "ok"
 
 
 def test_a_removed_flag_fails_with_a_fix():
@@ -136,76 +277,8 @@ def test_the_announcement_names_these_rows():
     from moxi_launcher import module
 
     assert module.DOCTOR == "moxi_launcher.doctor:rows"
-    assert catalog.HARNESSES == ("claude", "codex", "grok", "muse", "antigravity",
-                                 "opencode")
-
-
-def seed_placed(path: Path, *, owner="skills", dest=False):
-    ledger = paths.core().state_dir() / place.LEDGER
-    ledger.parent.mkdir(parents=True, exist_ok=True)
-    entry = {"kind": "skill", "harness": "codex", "name": path.name}
-    if dest:
-        entry["dest"] = True
-    ledger.write_text(json.dumps({owner: {"placed": {str(path): entry}}}), encoding="utf-8")
-
-
-def test_a_built_in_placement_where_antigravity_reads_warns_to_install():
-    target = paths.home() / ".agents" / "skills" / "commit"
-    seed_placed(target)
-    row = rows_for(FakeHarness(every_matching()))["catalog.antigravity"]
-    assert (row.state, row.detail, row.fix) == (
-        "warn", "Moxi placed 1 skill where agy reads them: ~/.agents/skills/commit",
-        "run moxi install to move them")
-
-
-def test_a_placement_under_the_persons_setting_warns_naming_it():
-    target = paths.home() / ".gemini" / "skills" / "commit"
-    config = paths.core().config_file()
-    config.parent.mkdir(parents=True, exist_ok=True)
-    config.write_text(
-        f'harnesses = [{{ name = "codex", skills = {str(target.parent)!r}, agents = "" }}]\n',
-        encoding="utf-8")
-    seed_placed(target)
-    row = rows_for(FakeHarness(every_matching()))["catalog.antigravity"]
-    assert row.state == "warn"
-    assert row.detail.endswith("~/.gemini/skills/commit")
-    assert row.fix == ("your setting harnesses points there; point it at another folder "
-                       "and run moxi install")
-
-
-def test_an_old_built_in_project_relative_read_warns_to_install(tmp_path):
-    target = tmp_path / "project" / ".agents" / "skills" / "commit"
-    seed_placed(target, owner="loadout", dest=True)
-    row = rows_for(FakeHarness(every_matching()))["catalog.antigravity"]
-    assert row.state == "warn" and str(target) in row.detail
-    assert row.fix == "run moxi install to move them"
-
-
-def test_a_project_relative_read_names_an_explicit_loadout_setting(tmp_path):
-    config.set_value("loadout", "project_folders",
-                     {"codex": {"skills": ".agents/skills"}}, by="test")
-    target = tmp_path / "project" / ".agents" / "skills" / "commit"
-    seed_placed(target, owner="loadout", dest=True)
-    row = rows_for(FakeHarness(every_matching()))["catalog.antigravity"]
-    assert row.state == "warn" and str(target) in row.detail
-    assert row.fix == ("your setting project_folders points there; point it at another "
-                       "folder and run moxi install")
-
-
-def test_an_already_corrected_project_setting_warns_only_to_install(tmp_path):
-    config.set_value("loadout", "project_folders",
-                     {"codex": {"skills": ".codex/skills"}}, by="test")
-    target = tmp_path / "project" / ".agents" / "skills" / "commit"
-    seed_placed(target, owner="loadout", dest=True)
-    row = rows_for(FakeHarness(every_matching()))["catalog.antigravity"]
-    assert row.state == "warn" and str(target) in row.detail
-    assert row.fix == "run moxi install to move them"
-
-
-def test_a_placement_outside_every_read_location_gives_no_warning():
-    seed_placed(paths.home() / ".codex" / "skills" / "commit")
-    row = rows_for(FakeHarness(every_matching()))["catalog.antigravity"]
-    assert row.state == "ok" and row.fix is None
+    assert catalog.HARNESSES == ("antigravity", "claude", "codex", "copilot", "grok",
+                                 "muse", "opencode", "pi")
 
 
 def test_antigravity_off_names_its_command():
@@ -423,9 +496,10 @@ def test_the_row_follows_the_harness_rows_when_cache_is_there(monkeypatch, log):
     monkeypatch.setattr(joiner, "cache_api", lambda: cache())
     helps = every_matching()
     names = [row.name for row in doctor.rows(read=FakeHarness(helps))]
-    assert names == ["catalog.claude", "catalog.codex", "catalog.grok", "catalog.muse",
-                     "catalog.antigravity", "catalog.opencode", "queue", "queue.path",
-                     "usage.store",
+    assert names == ["catalog.antigravity", "catalog.claude", "catalog.codex",
+                     "catalog.copilot", "catalog.grok", "catalog.muse",
+                     "catalog.opencode", "catalog.pi", "queue",
+                     "queue.path", "relaunch.fallback", "usage.store",
                      "keep-warm.timer"]
 
 

@@ -3,8 +3,9 @@
 - `run` opens a new pseudo-terminal of `COLUMNS` by `ROWS`, starts the command on it as
   its session's leader (POSIX: the standard library's pty, the terminal its controlling
   one; Windows: a pseudo-console, `moxi._win.PseudoConsole`, the process in a Job
-  Object), reads all it writes, and ends the run when the command exits, when `watch`
-  says so, or at the deadline. Nothing is ever written to the terminal's input.
+  Object), reads all it writes, types what `keys` gives into the terminal's input, and
+  ends the run when the command exits, when `watch` says so, or at the deadline. Without
+  `keys` nothing is ever written to the terminal's input.
 - `Screen` makes plain text of what a terminal is sent, fed in pieces of any size;
   `plain_text` does it for one piece.
 - `here` says why this system can't open such a terminal, or None when it can.
@@ -32,6 +33,8 @@ COLUMNS = 120
 ROWS = 40
 # How long a wait goes between two looks at the child while nothing is read, in seconds.
 _STEP_S = 0.05
+# How long the screen may be still before `watch` and `keys` are called again, in seconds.
+_STILL_S = 0.25
 #: What `here` says on a Windows with no pseudo-console.
 NO_CONSOLE = "this Windows has no pseudo-console (Windows 10 1809 or later has one)"
 
@@ -268,8 +271,8 @@ def plain_text(data: bytes | str) -> str:
 
 def run(argv: proc.Argv, *, timeout_s: float, watch: Callable[[str], bool] | None, env,
         cwd, first_signal: str, grace_s: float | None, tag: str | None,
-        on_start: Callable[[proc.ProcId], None] | None,
-        end_leftovers: bool) -> proc.TerminalRun:
+        on_start: Callable[[proc.ProcId], None] | None, end_leftovers: bool,
+        keys: Callable[[str], bytes | str | None] | None = None) -> proc.TerminalRun:
     """`moxi.proc.run(..., terminal=True)`; its docstring says what it does."""
     begun = time.monotonic()
     child_env = proc._lifeline_env(env, None)
@@ -280,7 +283,8 @@ def run(argv: proc.Argv, *, timeout_s: float, watch: Callable[[str], bool] | Non
     ended, code = how(proc._argv(argv), deadline=begun + timeout_s, watch=watch,
                       env=child_env, cwd=cwd, first_signal=first_signal,
                       grace_s=proc.KILL_GRACE if grace_s is None else grace_s, tag=tag,
-                      on_start=on_start, end_leftovers=end_leftovers, screen=screen)
+                      on_start=on_start, end_leftovers=end_leftovers, screen=screen,
+                      keys=keys)
     return proc.TerminalRun(code=code, output=screen.finish(), ended=ended,
                             elapsed_s=time.monotonic() - begun)
 
@@ -294,11 +298,34 @@ def _started(on_start, pid: int) -> None:
         on_start(proc.identity(pid) or proc.ProcId(pid, 0.0))
 
 
+def _look(screen: Screen, watch, keys) -> tuple[bool, bytes]:
+    """Show the screen's plain text to `watch`, then to `keys`: whether `watch` said to
+    end the run, and what `keys` gave to type (nothing once `watch` said so)."""
+    if watch is None and keys is None:
+        return False, b""
+    text = screen.text()
+    if watch is not None and watch(text):
+        return True, b""
+    return False, b"" if keys is None else _typed(keys(text))
+
+
+def _typed(given) -> bytes:
+    """What a `keys` callback gave, as the bytes to write: bytes as they are, text as
+    UTF-8, nothing for None or empty. Any other type raises, an empty one too."""
+    if given is None:
+        return b""
+    if isinstance(given, str):
+        return given.encode("utf-8")
+    if isinstance(given, (bytes, bytearray, memoryview)):
+        return bytes(given)
+    raise TypeError(f"keys gave {type(given).__name__}: it gives bytes, text or None")
+
+
 # -- POSIX --------------------------------------------------------------------------------
 
 def _run_posix(argv: list[str], *, deadline: float, watch, env, cwd, first_signal: str,
-               grace_s: float, tag, on_start, end_leftovers: bool,
-               screen: Screen) -> tuple[str, int]:
+               grace_s: float, tag, on_start, end_leftovers: bool, screen: Screen,
+               keys=None) -> tuple[str, int]:
     import fcntl
     import functools
     import struct
@@ -316,10 +343,13 @@ def _run_posix(argv: list[str], *, deadline: float, watch, env, cwd, first_signa
             preexec_fn=functools.partial(fcntl.ioctl, 0, termios.TIOCSCTTY, 0))
         os.close(slave)
         slave = -1
+        # What `keys` gives is written without waiting, so a child that doesn't read its
+        # input never holds the run.
+        os.set_blocking(master, False)
         try:
             _started(on_start, child.pid)
             ended, code = _follow_posix(child, master, screen, deadline=deadline,
-                                        watch=watch, first_signal=first_signal,
+                                        watch=watch, keys=keys, first_signal=first_signal,
                                         grace_s=grace_s)
             if end_leftovers:
                 _end_tagged(child.pid, tag, first_signal=first_signal, grace_s=grace_s)
@@ -341,13 +371,17 @@ def _run_posix(argv: list[str], *, deadline: float, watch, env, cwd, first_signa
 
 
 def _follow_posix(child: subprocess.Popen, master: int, screen: Screen, *,
-                  deadline: float, watch, first_signal: str,
+                  deadline: float, watch, keys, first_signal: str,
                   grace_s: float) -> tuple[str, int]:
     """Read the terminal until the run ends, and end it: how it ended, and the child's
-    exit code."""
+    exit code. `watch` and `keys` are shown the screen after each read and after each
+    `_STILL_S` with nothing read; what `keys` gives waits in `typing` until the terminal
+    takes it, and is dropped once the run ends or the terminal refuses it."""
     import select
 
     reading = True
+    typing = b""
+    looked = time.monotonic()
     while True:
         if child.poll() is not None:
             # What the child left on the terminal ends with it, and what it wrote is read.
@@ -360,31 +394,56 @@ def _follow_posix(child: subprocess.Popen, master: int, screen: Screen, *,
             return proc.ENDED_DEADLINE, _end_group(child, master, screen, reading=reading,
                                                    first_signal=first_signal,
                                                    grace_s=grace_s)
+        fresh = False
         if not reading:
+            typing = b""
             try:
                 child.wait(min(left, _STEP_S))
             except subprocess.TimeoutExpired:
                 pass
-            continue
-        ready, _, _ = select.select([master], [], [], min(left, _STEP_S))
-        if not ready:
-            continue
-        data = _read(master)
-        if not data:
-            reading = False  # every holder of the terminal has closed it
-            continue
-        screen.feed(data)
-        if watch is not None and watch(screen.text()):
-            return proc.ENDED_WATCH, _end_group(child, master, screen, reading=reading,
-                                                first_signal=first_signal, grace_s=grace_s)
+        else:
+            ready, writable, _ = select.select([master], [master] if typing else [], [],
+                                               min(left, _STEP_S))
+            if writable and time.monotonic() < deadline:
+                typing = _write(master, typing)
+            data = _read(master) if ready else None
+            if data == b"":
+                reading = False  # every holder of the terminal has closed it
+            elif data:
+                screen.feed(data)
+                fresh = True
+        if fresh or time.monotonic() - looked >= _STILL_S:
+            looked = time.monotonic()
+            end, typed = _look(screen, watch, keys)
+            if end:
+                return proc.ENDED_WATCH, _end_group(child, master, screen, reading=reading,
+                                                    first_signal=first_signal,
+                                                    grace_s=grace_s)
+            if reading:
+                typing += typed
 
 
-def _read(master: int) -> bytes:
-    """The next bytes on the terminal, or b"" at its end (Linux says EIO there)."""
+def _write(master: int, data: bytes) -> bytes:
+    """Write to the terminal's input as much of `data` as it takes now; what is left. A
+    write the terminal refuses (it is closed) drops all of it."""
+    try:
+        took = os.write(master, data)
+    except BlockingIOError:
+        return data
+    except OSError:
+        return b""
+    return data[took:]
+
+
+def _read(master: int) -> bytes | None:
+    """The next bytes on the terminal, b"" at its end (Linux says EIO there), or None when
+    it has nothing now."""
     import errno
 
     try:
         return os.read(master, 65536)
+    except BlockingIOError:
+        return None
     except OSError as exc:
         if exc.errno == errno.EIO:
             return b""
@@ -404,9 +463,10 @@ def _drain(master: int, screen: Screen, until: float) -> bool:
         if not ready:
             return False
         data = _read(master)
-        if not data:
+        if data == b"":
             return True
-        screen.feed(data)
+        if data:
+            screen.feed(data)
 
 
 def _end_group(child: subprocess.Popen, master: int, screen: Screen, *, reading: bool,
@@ -431,7 +491,7 @@ def _end_group(child: subprocess.Popen, master: int, screen: Screen, *, reading:
             data = _read(master)
             if data:
                 screen.feed(data)
-            else:
+            elif data == b"":
                 reading = False
         elif not reading:
             time.sleep(min(left, _STEP_S))
@@ -457,11 +517,61 @@ def _end_tagged(pgid: int, tag: str | None, *, first_signal: str, grace_s: float
 # child has ended, in seconds; and how long that wait may take at most.
 _SETTLE_S = 0.2
 _SETTLE_MAX_S = 2.0
+# The most one write to the console's input carries, in bytes, so the deadline is looked
+# at between writes.
+_TYPE_BYTES = 4096
+
+
+class _ConsoleKeys:
+    """What `keys` gives, written to the console's input from a thread of its own that
+    the run never waits on, started at the first bytes.
+
+    `put(data)` queues bytes; `stop()` drops what is queued and stops a write the console
+    is still taking. Nothing is written at or after the deadline, nor once a write is
+    refused (`PseudoConsole.write` raised), and what is left then is dropped."""
+
+    def __init__(self, console, deadline: float):
+        import queue
+        import threading
+
+        self._console = console
+        self._deadline = deadline
+        self._queued: queue.SimpleQueue = queue.SimpleQueue()
+        self._stopped = False
+        self.thread: threading.Thread | None = None
+
+    def put(self, data: bytes) -> None:
+        import threading
+
+        if not data or self._stopped:
+            return
+        if self.thread is None:
+            self.thread = threading.Thread(target=self._type, name="moxi-terminal-keys",
+                                           daemon=True)
+            self.thread.start()
+        self._queued.put(data)
+
+    def stop(self) -> None:
+        self._stopped = True
+        self._queued.put(None)
+        if self.thread is not None and self.thread.is_alive():
+            self._console.cancel_io(self.thread.native_id)
+
+    def _type(self) -> None:
+        while (data := self._queued.get()) is not None:
+            at = 0
+            while at < len(data):
+                if self._stopped or time.monotonic() >= self._deadline:
+                    break
+                try:
+                    at += self._console.write(data[at:at + _TYPE_BYTES])
+                except OSError:
+                    self._stopped = True
 
 
 def _run_windows(argv: list[str], *, deadline: float, watch, env, cwd, first_signal: str,
-                 grace_s: float, tag, on_start, end_leftovers: bool,
-                 screen: Screen) -> tuple[str, int]:
+                 grace_s: float, tag, on_start, end_leftovers: bool, screen: Screen,
+                 keys=None) -> tuple[str, int]:
     import queue
     import threading
 
@@ -486,68 +596,89 @@ def _run_windows(argv: list[str], *, deadline: float, watch, env, cwd, first_sig
 
     reader = threading.Thread(target=pump, name="moxi-terminal-read", daemon=True)
     reader.start()
+    typing = _ConsoleKeys(console, deadline)
     try:
         pid = console.start(subprocess.list2cmdline(argv), env=env, cwd=cwd, job=job)
         try:
             _started(on_start, pid)
             ended = _follow_windows(console, chunks, screen, deadline=deadline,
-                                    watch=watch)
+                                    watch=watch, keys=keys, typing=typing)
         except BaseException as exc:
             if isinstance(exc, KeyboardInterrupt):
                 _interrupted(argv, pid)
             raise
-        _end_job(job, console)
+        finally:
+            typing.stop()
+        _end_job(job, console, None)
         code = console.exit_code()
     finally:
-        _end_job(job, console)  # what the child left ends on every end
-        _close_windows(console, reader, chunks, screen)
-        job.close()
+        try:
+            # what the child left ends on every end, and is waited for here alone
+            _end_job(job, console, grace_s if end_leftovers else None)
+        finally:
+            _close_windows(console, reader, chunks, screen, typing.thread)
+            job.close()
     # `TerminateProcess` gives a process it ends exit code 1, as terminating the job does.
     return ended, 1 if code is None else code
 
 
-def _end_job(job, console) -> None:
+def _end_job(job, console, leftovers_grace_s: float | None) -> None:
     """End everything in the run's job and the console's process, and wait up to
-    `KILL_GRACE` for that process to be gone."""
+    `KILL_GRACE` for that process to be gone. With `leftovers_grace_s` (`end_leftovers`),
+    wait up to that long for the job to hold no running process, as `proc.run` does."""
     try:
         job.terminate()
     except OSError:
         pass
     console.terminate()
     console.wait(int(proc.KILL_GRACE * 1000))
+    if leftovers_grace_s is not None:
+        proc._await_job_empty(job, leftovers_grace_s)
 
 
-def _follow_windows(console, chunks, screen: Screen, *, deadline: float, watch) -> str:
+def _follow_windows(console, chunks, screen: Screen, *, deadline: float, watch,
+                    keys=None, typing: _ConsoleKeys | None = None) -> str:
     """Read the console until its process exits, `watch` says to end the run, or the
-    deadline passes, and say which; the caller ends what is left."""
+    deadline passes, and say which; the caller ends what is left. `watch` and `keys` are
+    shown the screen after each read and after each `_STILL_S` with nothing read, and
+    what `keys` gives goes to `typing`."""
     import queue
 
     reading = True
+    looked = time.monotonic()
     while True:
         if console.exit_code() is not None:
             return proc.ENDED_EXIT
         left = deadline - time.monotonic()
         if left <= 0:
             return proc.ENDED_DEADLINE
+        fresh = False
         if not reading:
             console.wait(int(min(left, _STEP_S) * 1000))
-            continue
-        try:
-            data = chunks.get(timeout=min(left, _STEP_S))
-        except queue.Empty:
-            continue
-        if data is None:
-            reading = False
-            continue
-        screen.feed(data)
-        if watch is not None and watch(screen.text()):
-            return proc.ENDED_WATCH
+        else:
+            try:
+                data = chunks.get(timeout=min(left, _STEP_S))
+            except queue.Empty:
+                data = b""
+            if data is None:
+                reading = False
+            elif data:
+                screen.feed(data)
+                fresh = True
+        if fresh or time.monotonic() - looked >= _STILL_S:
+            looked = time.monotonic()
+            end, typed = _look(screen, watch, keys)
+            if end:
+                return proc.ENDED_WATCH
+            if typed and reading and typing is not None:
+                typing.put(typed)
 
 
-def _close_windows(console, reader, chunks, screen: Screen) -> None:
+def _close_windows(console, reader, chunks, screen: Screen, writer=None) -> None:
     """Read what the console still holds once its process has ended, close it, and let
     go of it. The console renders what its process wrote a moment after the write, so it
-    is closed only once its output has been still for `_SETTLE_S`."""
+    is closed only once its output has been still for `_SETTLE_S`. `writer`, the thread
+    typing keys, ends with the console's input; its handles are let go only once it has."""
     import queue
 
     ended = False
@@ -564,10 +695,13 @@ def _close_windows(console, reader, chunks, screen: Screen) -> None:
     # On older Windows, closing waits until what the console wrote is read: `reader`
     # goes on reading meanwhile.
     console.close_console()
-    reader.join(proc.KILL_GRACE)
-    if reader.is_alive():
-        console.cancel_read(reader.native_id)
-        reader.join(proc.KILL_GRACE)
+    for thread in (reader, writer):
+        if thread is None:
+            continue
+        thread.join(proc.KILL_GRACE)
+        if thread.is_alive():
+            console.cancel_io(thread.native_id)
+            thread.join(proc.KILL_GRACE)
     while not ended:
         try:
             data = chunks.get_nowait()
@@ -577,5 +711,5 @@ def _close_windows(console, reader, chunks, screen: Screen) -> None:
             ended = True
         else:
             screen.feed(data)
-    if not reader.is_alive():
+    if not reader.is_alive() and (writer is None or not writer.is_alive()):
         console.close()

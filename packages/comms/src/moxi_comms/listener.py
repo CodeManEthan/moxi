@@ -17,8 +17,8 @@ that says so, before the start's layer one and roster or the prompt's deltas, wh
 gets as any session does. When no new adapter can be started, or its bind is refused,
 the line says that mail has stopped and why. The daemon replaces a gone adapter first,
 at once (`adapters.respawn`), and that adapter leaves the line in a one-shot note in the
-session's runtime directory; the next start or prompt prints it in the same place, once
-(`take_note`), unless the event started a new adapter itself and has a line of its own.
+session's runtime directory. A refusal note is printed once before the next event's own
+line; an ordinary note is printed only when the event has no line (`take_note`).
 
 **comms' tools.** A session whose launch carries comms' MCP entry (the wrapper stamped
 the token and the URL, `moxi_comms.mcp.additions.carries`) gets layer one's tools form at
@@ -52,7 +52,10 @@ from .constants import NAME_ENV
 
 import os
 import time
-from pathlib import Path
+
+TYPE_CHECKING = False
+if TYPE_CHECKING:
+    from pathlib import Path
 
 #: The harnesses this listener answers for.
 HARNESSES = ("claude",)
@@ -105,18 +108,19 @@ def session_dir_of(env) -> Path | None:
     return session_dir if session_dir.is_dir() else None
 
 
-def take_note(env) -> str | None:
-    """The line a new adapter the daemon started left for this session
-    (`respawn.NOTE`), taken once: the note is renamed away before it is read, so two
-    events at once print it once, and removed. None when there is none."""
+def take_note(env, name: str | None = None) -> str | None:
+    """The line in this session's respawn note `name` (`respawn.NOTE` by default),
+    taken once: the note is renamed away before it is read, so two events at once print
+    it once, and removed. None when there is none."""
     from .adapters.respawn import NOTE
 
     session_dir = session_dir_of(env)
     if session_dir is None:
         return None
-    taken = session_dir / f".{NOTE}.taken.{os.getpid()}"
+    name = NOTE if name is None else name
+    taken = session_dir / f".{name}.taken.{os.getpid()}"
     try:
-        os.rename(session_dir / NOTE, taken)
+        os.rename(session_dir / name, taken)
     except OSError:
         return None
     try:
@@ -149,9 +153,16 @@ def answer(event) -> str | None:
     elif state is not None:
         text, _online = shim_roster.delta(socket_path, state, env=env,
                                           timeout=QUERY_TIMEOUT)
+    from .adapters import respawn
+
     line = respawn_gone_adapter(env, wait_s=max(0.0, deadline - time.monotonic()))
-    note = take_note(env)
-    if line is None:
+    refused = take_note(env, respawn.REFUSED_NOTE)
+    note = take_note(env, respawn.NOTE)
+    if refused is not None:
+        following = line if line is not None else note
+        line = (refused if following is None or following == refused
+                else f"{refused}\n{following}")
+    elif line is None:
         line = note
     if line is None:
         return text
@@ -167,9 +178,13 @@ def respawn_gone_adapter(env, *, wait_s: float = QUERY_TIMEOUT) -> str | None:
 
     The new adapter (`adapters.respawn`) binds the same name from the claim file. Its
     start and its word are waited for at most `wait_s` together, inside turns' bound;
-    one that comes later still binds. A respawn that can't run or whose bind fails leaves the claim file, so the
-    next start or prompt tries again and says the same. A headless session's adapter is
-    not replaced: the line says the session ends with it (`headless_ended_line`)."""
+    one that comes later still binds. A respawn that can't run or whose bind fails leaves
+    the claim file, so the next start or prompt tries again and says the same. A refusal
+    that comes after this wait is kept in a one-shot note and said at the next event. A
+    headless session's adapter is not replaced: the line says the session ends with it
+    (`headless_ended_line`). On Windows the session's wrapper replaces its adapter itself
+    (`session.Keeper`), so none is started here and the gone adapter is only logged at
+    info."""
     from . import claimfile
     from .adapters import respawn
     from .claimhold import CLAIM_SOCKET_ENV
@@ -180,6 +195,13 @@ def respawn_gone_adapter(env, *, wait_s: float = QUERY_TIMEOUT) -> str | None:
     for key, record in claimfile.all_records(env):
         if record.get("socket") != str(value) or not claimfile.adapter_gone(record):
             continue
+        if respawn.WRAPPER_REPLACES:
+            # Imported here: turns imports this module at every start and prompt, and
+            # logging would weigh on each.
+            import logging
+
+            logging.getLogger("comms.listener").info(respawn.WRAPPER_REPLACES_LINE, key)
+            return None
         who = (record.get("claim") or {}).get("qualified") or "this session"
         try:
             word = respawn.respawn_adapter(env, key, record, wait_s=wait_s)
@@ -222,15 +244,30 @@ def headless_ended_line(who: str) -> str:
             f"with it and {who} is released; no new adapter is started for it.")
 
 
-def mail_stopped_line(who: str, why: str) -> str:
-    """The line for a session whose adapter is gone and could not be replaced."""
+#: How `mail_stopped_line` ends where the next prompt tries again.
+TRIES_AGAIN = ("the next prompt tries a new adapter again, or relaunch the session to "
+               "get its mail back")
+
+
+def mail_stopped_line(who: str, why: str, then: str = TRIES_AGAIN) -> str:
+    """The line for a session whose adapter is gone and could not be replaced. `then`
+    says what gets its mail back."""
     return (f"comms: mail has stopped for {who}. This session's comms adapter is gone, "
             f"and {why}. No message reaches this session and a send from it is refused; "
-            "the next prompt tries a new adapter again, or relaunch the session to get "
-            "its mail back.")
+            f"{then}.")
 
 
-__all__ = ["HARNESSES", "MEMORY", "QUERY_TIMEOUT", "answer", "headless_ended_line",
-           "mail_stopped_line",
-           "memory_path", "respawn_gone_adapter", "respawn_line", "session_dir_of",
-           "take_note"]
+__all__ = [
+    "HARNESSES",
+    "MEMORY",
+    "QUERY_TIMEOUT",
+    "TRIES_AGAIN",
+    "answer",
+    "headless_ended_line",
+    "mail_stopped_line",
+    "memory_path",
+    "respawn_gone_adapter",
+    "respawn_line",
+    "session_dir_of",
+    "take_note",
+]

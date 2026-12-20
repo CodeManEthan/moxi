@@ -71,11 +71,13 @@ from moxi_sessions import api as sessions
 T = sessions.testing
 now = time.time()
 specs = json.loads(sys.argv[1])
+zone = sys.argv[3] if len(sys.argv) > 3 else None
+today = {"zone": zone} if zone is not None else {}
 oldest_today_s = max([s["hours_ago"] for s in specs if s["today"]] or [0]) * 3600
 for spec in specs:
     cwd = sys.argv[2] + "/" + spec["folder"]
     age_s = spec["hours_ago"] * 3600
-    start = T.today_at(age_s, oldest_s=oldest_today_s, now=now) if spec["today"] else now - age_s
+    start = T.today_at(age_s, oldest_s=oldest_today_s, now=now, **today) if spec["today"] else now - age_s
     t = T.ClaudeTranscript(Path(sessions.root("claude")), session_id=spec["session"],
                            project=cwd.replace("/", "-"), cwd=cwd, start=start, step=20.0)
     if spec["title"]:
@@ -166,9 +168,10 @@ def seed_readings(shell, script: str) -> None:
 
 
 def seed_shell(ui_shells, sessions: list[dict], *, projects: tuple[str, ...] = PROJECTS,
-               readings: bool = True, **options):
+               readings: bool = True, zone: str | None = None, **options):
     """A shell of its own with `sessions` written and indexed, `projects` added first
-    (none on a shell that leaves projects out) and, with `readings`, `READINGS` stored."""
+    (none on a shell that leaves projects out) and, with `readings`, `READINGS` stored.
+    Sessions meant to be today use `zone`, or the seed process's local zone when None."""
     shell = ui_shells(**options)
     work_dir = Path(shell.env["HOME"]) / "work"
     for name in {spec["folder"] for spec in sessions} | set(projects):
@@ -176,7 +179,10 @@ def seed_shell(ui_shells, sessions: list[dict], *, projects: tuple[str, ...] = P
     for key in projects:
         done = shell.moxi("projects", "add", key, "--root", str(work_dir / key))
         assert done.returncode == 0, done.stdout + done.stderr
-    run(shell, sys.executable, "-c", SEED, json.dumps(sessions), str(work_dir))
+    seed_args = [sys.executable, "-c", SEED, json.dumps(sessions), str(work_dir)]
+    if zone is not None:
+        seed_args.append(zone)
+    run(shell, *seed_args)
     build_index(shell)
     if readings:
         seed_readings(shell, READINGS)

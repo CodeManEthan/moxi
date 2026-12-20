@@ -18,6 +18,9 @@ SEGMENT = "moxi_cache.segment"
 DAEMONS = {"watch": {"command": "moxi-cache-watch",
                      "doc": "the watcher that keeps clock records of live Claude sessions",
                      "stop": "process"}}
+#: The watcher's health, which `moxi doctor` runs while its unit is active: it fails when
+#: the watcher has stopped, can't list Claude's sessions, or keeps records with no clock.
+HEALTH = {"watch": "moxi_cache.health:check"}
 #: cache's page server, which the browser UI shell starts. Nothing here imports it.
 PAGE = "moxi_cache.page:PAGE"
 #: What cache offers the browser UI shell: its panel, and a chip any host may place.

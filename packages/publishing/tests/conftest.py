@@ -10,6 +10,7 @@ generator, so no test file holds one whole.
 
 from __future__ import annotations
 
+import io
 import os
 import random
 import shutil
@@ -25,16 +26,28 @@ GITCONFIG = ("[user]\n\tname = operator\n\temail = operator@example.test\n"
 
 
 def git(cwd: Path, *args: str, check: bool = True, env: dict | None = None,
-        stdin_data: str | None = None) -> subprocess.CompletedProcess:
-    """Run git in `cwd` with this process's (fenced) environment plus `env`."""
+        stdin_data: str | bytes | None = None) -> subprocess.CompletedProcess:
+    """Run git in `cwd` with this process's (fenced) environment plus `env`.
+
+    `stdin_data` reaches git as written: a str goes as its UTF-8 bytes, so no newline
+    becomes CRLF on Windows (text-mode stdin writes one). stdout and stderr come back as
+    text, decoded as text mode decodes them, with universal newlines."""
     full = dict(os.environ)
     full.update(env or {})
-    done = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True,
-                          env=full, timeout=60, input=stdin_data)
+    data = stdin_data.encode("utf-8") if isinstance(stdin_data, str) else stdin_data
+    done = subprocess.run(["git", *args], cwd=cwd, capture_output=True, env=full,
+                          timeout=60, input=data)
+    done.stdout, done.stderr = _text(done.stdout), _text(done.stderr)
     if check and done.returncode != 0:
         raise AssertionError(f"git {' '.join(args)} failed ({done.returncode}):\n"
                              f"{done.stdout}{done.stderr}")
     return done
+
+
+def _text(raw: bytes) -> str:
+    """`raw` decoded as `subprocess.run(text=True)` decodes a child's output: UTF-8 in
+    Python's UTF-8 mode, else the locale's encoding, with universal newlines."""
+    return io.TextIOWrapper(io.BytesIO(raw), encoding=io.text_encoding(None)).read()
 
 
 def token(seed: int = 7) -> str:
@@ -66,6 +79,9 @@ def template(tmp_path_factory) -> Path:
     repo = where / "proj-a"
     for args in (("init", "-q", str(repo)),):
         subprocess.run(["git", *args], check=True, env=env, capture_output=True)
+    for key, value in (("maintenance.auto", "false"), ("gc.auto", "0")):
+        subprocess.run(["git", "config", key, value], cwd=repo, check=True, env=env,
+                       capture_output=True)
     (repo / "README.md").write_text("proj-a\n", encoding="utf-8")
     for args in (("add", "README.md"), ("commit", "-q", "-m", "start")):
         subprocess.run(["git", *args], cwd=repo, check=True, env=env, capture_output=True)
@@ -185,6 +201,15 @@ def write(repo: Path, path: str, text: str) -> None:
     target.write_text(text, encoding="utf-8")
 
 
+def runner_labels(job: str) -> list[str]:
+    """The labels GitHub's jobs list gives a job named `job` on the hosted runner its name
+    suggests: Windows or macOS when it says so, else Linux."""
+    for word, label in (("windows", "windows-latest"), ("macos", "macos-latest")):
+        if word in job:
+            return [label]
+    return ["ubuntu-latest"]
+
+
 class Fake:
     """GitHub's API and the package index, answering from what a test sets."""
 
@@ -195,9 +220,13 @@ class Fake:
         # earlier attempts, a list per attempt, which only `filter=all` answers with.
         self.runs: dict[str, list[dict]] = {}
         self.full_jobs = list(FULL_JOBS)                   # each new run's, concluded success
+        # job name: its runner labels, as the jobs list gives them; a job not named here
+        # gets the hosted runner its name suggests (`runner_labels`).
+        self.labels: dict[str, object] = {}
         self.index: dict[str, dict[str, list[dict]]] = {}  # dist: {version: [file]}
         self.tags: list[str] = []
         self.broken: set[str] = set()                      # path prefixes answering 500
+        self.page_errors: dict[tuple[str, int], int] = {}  # (path prefix, page): status
         self.asked: list[str] = []
         self.queries: list[str] = []                       # each URL's query string
 
@@ -230,6 +259,16 @@ class Fake:
         self.queries.append(parts.query)
         if any(path.startswith(p) for p in self.broken):
             return 500, None
+        page = int(query.get("page", ["1"])[0])
+        for (prefix, failed_page), status in self.page_errors.items():
+            if path.startswith(prefix) and page == failed_page:
+                return status, None
+        per_page = int(query.get("per_page", ["100"])[0])
+
+        def paged(items):
+            start = (page - 1) * per_page
+            return items[start:start + per_page]
+
         bits = path.strip("/").split("/")
         if bits[0] == "pypi":
             files = self.index.get(bits[1])
@@ -249,7 +288,7 @@ class Fake:
             runs = [{"id": f"{sha}-{n}", "head_sha": run.get("head_sha", sha),
                      "event": run["event"], "head_branch": run["branch"]}
                     for n, run in enumerate(self.runs.get(sha, []))]
-            return 200, {"workflow_runs": runs}
+            return 200, {"total_count": len(runs), "workflow_runs": paged(runs)}
         if rest[:2] == ["actions", "runs"]:
             sha, _, n = rest[2].rpartition("-")
             runs = self.runs.get(sha, [])
@@ -257,9 +296,11 @@ class Fake:
             jobs = list(run.get("jobs", []))
             if query.get("filter", ["latest"])[0] == "all":
                 jobs = [job for attempt in run.get("earlier", []) for job in attempt] + jobs
-            return 200, {"jobs": [{"name": name, "conclusion": c,
-                                   "status": "in_progress" if c is None else "completed"}
-                                  for name, c in jobs]}
+            answer = [{"name": name, "conclusion": c,
+                       "status": "in_progress" if c is None else "completed",
+                       "labels": self.labels.get(name, runner_labels(name))}
+                      for name, c in jobs]
+            return 200, {"total_count": len(answer), "jobs": paged(answer)}
         if rest[:3] == ["git", "matching-refs", "tags"]:
             prefix = "/".join(rest[3:])
             return 200, [{"ref": f"refs/tags/{t}"} for t in self.tags if t.startswith(prefix)]

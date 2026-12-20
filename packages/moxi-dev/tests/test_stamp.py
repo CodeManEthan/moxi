@@ -99,6 +99,15 @@ def test_the_inputs_are_web_sources_tools_and_the_lock():
     assert not stamp.is_input("packages/ui/web")
 
 
+def test_the_outputs_are_the_files_under_a_package_s_outdir():
+    assert stamp.is_output("packages/ui/src/moxi_ui/web/page.js")
+    assert stamp.is_output("packages/page-kit/src/moxi_page_kit/web/page.js")
+    assert not stamp.is_output("packages/ui/src/moxi_ui/web")
+    assert not stamp.is_output("packages/ui/src/moxi_ui/page.py")
+    assert not stamp.is_output("packages/ui/web/src/page.ts")
+    assert not stamp.is_output("packages/ui/src/moxi_sessions/web/page.js")
+
+
 def test_a_package_reads_its_own_sources_and_the_shared_ones_in_byte_order():
     paths = ["tools/web/b.mjs", "packages/a/web/z.ts", "packages/a/web/ä.ts",
              "packages/a/web/Z.ts", "packages/b/web/a.ts", stamp.LOCK]
@@ -292,12 +301,14 @@ def test_check_fails_a_stale_stamp_before_the_sync(repo, capsys):
     assert result.code == 1
     assert calls == [["uv", "lock", "--check"]]
     assert ("| packages: alpha | lock pass | tags pass | refs pass | names pass | ruff pass | "
-            "renames none | release pass | pronouns pass | machine pass | times pass | stamps fail | web not run | "
+            "renames none | release pass | pronouns pass | machine pass | times pass | reads pass | stamps fail | web not run | "
             "sync not run |") in result.line()
     assert "npm run build" in capsys.readouterr().err
     rebuild(repo)
     result = check.check(repo, env={"PATH": "/usr/bin"}, run=lambda cmd, cwd, env, **_: 0)
-    assert result.code == 0 and "stamps pass" in result.line()
+    # The stamp passes; the change touched a web input the check can't compare without the
+    # root's node_modules, so it still fails, at the compare.
+    assert result.code == 1 and "| stamps pass | web fail | sync not run |" in result.line()
 
 
 def test_check_fails_a_stale_stamp_when_the_touched_pick_picks_nothing(repo, capsys):

@@ -80,6 +80,8 @@ ID = re.compile(r"[CS]([1-9][0-9]*)")
 _QUESTION = re.compile(r"[QP][1-9][0-9]*")
 #: The item of a ruling of a decision: its key, `=` and what the operator chose.
 _DECISION = re.compile(r"B[1-9][0-9]*\.M[1-9][0-9]*=[a-z]+")
+#: The item of the operator's answer for a switch: its id, `=` and `on` or `off`.
+_SWITCH = re.compile(r"N[1-9][0-9]*=[a-z]+")
 
 
 @dataclass(frozen=True)
@@ -222,6 +224,10 @@ KINDS: tuple[Kind, ...] = (
     Kind("a ruling of a decision",
          lambda rules: rules.partition("=")[0]
          if rules and _DECISION.fullmatch(rules) else None, undo=lambda ruling: {}),
+    # The same for a switch: one taken back leaves it with no answer.
+    Kind("a ruling of a switch",
+         lambda rules: rules.partition("=")[0]
+         if rules and _SWITCH.fullmatch(rules) else None, undo=lambda ruling: {}),
 )
 
 

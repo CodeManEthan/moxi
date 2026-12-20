@@ -90,7 +90,7 @@ def test_after_an_ingest_the_index_and_ingest_rows_say_what_is_there():
     rows = by_name()
     index_row = rows["index"]
     assert index_row.state == "ok"
-    assert "generation 1" in index_row.detail and "schema 3" in index_row.detail
+    assert "generation 1" in index_row.detail and "schema 4" in index_row.detail
     assert "2 messages and calls" in index_row.detail
     assert "still filling" not in index_row.detail
     assert "claude: last walk " in rows["ingest"].detail
@@ -211,6 +211,7 @@ def test_a_harness_with_no_root_is_not_a_walk_missing():
     assert row.state == "ok", row.detail
     assert "codex: nothing to read, no root at " in row.detail
     assert "opencode: nothing to read, no root at " in row.detail
+    assert "pi: nothing to read, no root at " in row.detail
     os.makedirs(api.root("codex"), exist_ok=True)
     row = by_name()["ingest"]
     assert row.state == "warn" and "codex: no walk yet" in row.detail

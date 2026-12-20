@@ -29,8 +29,10 @@ Each subscription is checked by `load`. One whose fields do not hold, or whose r
 `run[0]` is not an executable file, is refused, and the others are kept. Two refusals hold
 on Windows only:
 
-- A subscription with `requires_env`, since a process's environment can't be read there
-  (`env_checkable`): "a process's environment can't be read on this system".
+- A subscription with `requires_env`, since `requires_env` is checked against the
+  environment a session's process started with, and Windows shows only its current one
+  (`env_checkable`): "Windows shows only a process's current environment, not the one it
+  started with".
 - One whose resolved `run[0]` is a `.cmd` or `.bat` file (`windows_batch`), since Windows
   runs a batch file through cmd.exe, which reads `&`, `|`, `%`, `^` and other characters
   in its words, so a word of `run` would reach a shell the subscription did not name. The
@@ -154,7 +156,7 @@ import os
 import re
 import sys
 import time
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from importlib import metadata
 from pathlib import Path
@@ -203,7 +205,8 @@ ASK_FILES_KEPT = 32
 TAIL_BYTES = 4 * 1024
 
 #: Why a subscription with `requires_env` is refused where `env_checkable` is false.
-ENV_REFUSAL = "a process's environment can't be read on this system"
+ENV_REFUSAL = ("Windows shows only a process's current environment, not the one it "
+               "started with")
 #: Why a Windows subscription whose `run[0]` is a batch file is refused.
 BATCH_REFUSAL = ("cmd.exe would read this batch file's arguments: name an .exe, or name "
                  "cmd.exe itself as run[0]")
@@ -524,14 +527,17 @@ def load(config_entries, *, modules: Iterable[Subscription | Refusal] | None = N
 # --- the process's environment -----------------------------------------------------------
 
 def read_process_env(pid: int) -> dict[str, str] | None:
-    """A process's environment as it was started, or None when it cannot be read: always
-    on Windows, and for a process that is gone or another user's (`moxi.proc.process_env`)."""
+    """A process's environment, or None when it cannot be read: for a process that is
+    gone or another user's (`moxi.proc.process_env`). Linux and macOS read the one it
+    started with; Windows reads its current one, so a subscription with `requires_env`
+    is refused there at load (`env_checkable`) and this is not asked."""
     return _proc.process_env(pid)
 
 
 def env_checkable() -> bool:
-    """Whether a process's environment can be read on this system, so a subscription's
-    `requires_env` can be checked: True on Linux and macOS, False on Windows.
+    """Whether a process's environment as it started can be read on this system, so a
+    subscription's `requires_env` can be checked: True on Linux and macOS, False on
+    Windows, which shows only a process's current environment.
 
     It asks the platform, not a process, so it costs no read. Where it is False, a
     subscription with `requires_env` is refused at load (`check`).
@@ -558,7 +564,7 @@ ENV_UNREAD = "the process's environment cannot be read"
 
 def missing_env(sub: Subscription, env: Mapping[str, str] | None) -> list[str]:
     """The `requires_env` entries a process's environment does not meet, in words; only
-    `ENV_UNREAD` where the environment can't be read (always on Windows)."""
+    `ENV_UNREAD` where the environment can't be read."""
     if env is None:
         return [ENV_UNREAD]
     out = []
@@ -770,25 +776,31 @@ class Timer:
 
     # -- the tick ---------------------------------------------------------------------------
 
-    def tick(self, live: Mapping[str, Mapping] | None, now: float | None = None) -> list[dict]:
+    def tick(self, live: Mapping[str, Mapping] | None, now: float | None = None, *,
+             held: Collection[str] = ()) -> list[dict]:
         """One tick over the watcher's records of the live sessions (`live`, keyed by
-        session id), or None when the watcher could not read the live list. Returns the
-        asks it started."""
+        session id), or None when the watcher could not read the live list. `held` names
+        the sessions whose list the watcher could not read this tick: the timer keeps
+        what it holds for them and asks nothing about them. Returns the asks it
+        started."""
         try:
-            return self._tick(live, now)
+            return self._tick(live, now, held)
         finally:
             self._unread.clear()
 
-    def _tick(self, live: Mapping[str, Mapping] | None, now: float | None) -> list[dict]:
+    def _tick(self, live: Mapping[str, Mapping] | None, now: float | None,
+              held: Collection[str]) -> list[dict]:
         now = self.now() if now is None else now
         self.reap(now)
         loaded = self.reload()
         if live is None:
             return []
-        self.tracks = {k: v for k, v in self.tracks.items() if k[1] in live}
+        held = frozenset(held) - set(live)
+        self.tracks = {k: v for k, v in self.tracks.items() if k[1] in live or k[1] in held}
         self.environs = {k: v for k, v in self.environs.items()
-                         if k[0] in live and live[k[0]].get("pid") == k[1]}
-        self.unverified = {k: v for k, v in self.unverified.items() if k in live}
+                         if k[0] in held or (k[0] in live and live[k[0]].get("pid") == k[1])}
+        self.unverified = {k: v for k, v in self.unverified.items()
+                           if k in live or k in held}
         started = []
         for session, record in live.items():
             clock = _clock(record)

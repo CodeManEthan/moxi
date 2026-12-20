@@ -1,6 +1,6 @@
 [project]
 name = "moxi-tunnel"
-version = "0.2.0"
+version = "0.2.1"
 description = "An address that something off the box can reach, for a loopback service: Tailscale Serve, Tailscale Funnel or a Cloudflare named tunnel, recording only what it applied."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -20,7 +20,7 @@ classifiers = [
     "Topic :: System :: Networking",
 ]
 # The core with the daemon switch and the uninstall listeners tunnel relies on.
-dependencies = ["moxi>=0.1.9,<0.2"]
+dependencies = ["moxi>=0.1.14,<0.2"]
 
 [project.urls]
 Homepage = "https://github.com/CodeManEthan/moxi"

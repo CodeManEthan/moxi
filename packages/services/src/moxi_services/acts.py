@@ -51,6 +51,7 @@ from __future__ import annotations
 import os
 import shutil
 import sys
+import time
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
@@ -153,9 +154,11 @@ def _ident(target) -> str:
 
 def resolve(ident: str) -> Row:
     """The row an id names: a user row from the store, or a module row from the
-    installed modules' declarations. An unknown id is `Refused` (exit 3)."""
+    installed modules' declarations. `services/<name>` with the name of one of services'
+    own units names that module row, never a stored row. An unknown id is `Refused`
+    (exit 3)."""
     module, name = rows.parse_id(ident)
-    if rows.is_user(module):
+    if rows.is_user(module) and name not in rows.own_units():
         row = store.get(name)
         if row is None:
             raise Refused(f"no service is named {name}",
@@ -167,6 +170,14 @@ def resolve(ident: str) -> Row:
             return row
     raise Refused(f"{module}/{name} is no daemon or timer of an installed module",
                   "`moxi services list` shows every row's id")
+
+
+def _refuse_own_name(name: str) -> None:
+    """`Refused` (exit 3) when `name` is one of services' own units, which no user row
+    may take."""
+    kind = rows.own_units().get(name)
+    if kind is not None:
+        raise Refused(f"{name} is services' own {kind}; choose another name", None)
 
 
 def adopted_kind(ref: str, *, is_timer: bool = False) -> str | None:
@@ -201,14 +212,31 @@ def _refuse_unless_actable(row: Row) -> None:
 
 # --- the core lock ----------------------------------------------------------------------
 
+def _take_core_lock(stack: ExitStack, timeout_s: float) -> None:
+    """The core lock, entered on `stack`, waited for the whole `timeout_s` seconds before
+    `moxi.files.LockTimeout`. A timed lock wait on Windows ends on the system's clock
+    tick (about 15.6 ms), so it can give up a tick early; a wait that ends before the
+    deadline, read on the performance counter, is waited again for the time left."""
+    deadline = time.perf_counter() + timeout_s
+    left = timeout_s
+    while True:
+        try:
+            stack.enter_context(moxi.files.lock(moxi.paths.core_lock(),
+                                                timeout_s=max(left, 0.0), nested=True))
+            return
+        except moxi.files.LockTimeout:
+            left = deadline - time.perf_counter()
+            if left <= 0:
+                raise
+
+
 @contextmanager
 def _locked() -> Iterator[None]:
     """The core lock, waited for `LOCK_TIMEOUT` seconds; then `Busy` (exit 75), with
     nothing written."""
     stack = ExitStack()
     try:
-        stack.enter_context(moxi.files.lock(moxi.paths.core_lock(), timeout_s=LOCK_TIMEOUT,
-                                            nested=True))
+        _take_core_lock(stack, LOCK_TIMEOUT)
     except moxi.files.LockTimeout as exc:
         who = f"pid {exc.holder}" if exc.holder else "another process"
         raise Busy(f"the core lock stayed held by {who} (an install, or another act) "
@@ -225,8 +253,7 @@ def between_acts(timeout_s: float) -> Iterator[None]:
     `Busy`."""
     stack = ExitStack()
     try:
-        stack.enter_context(moxi.files.lock(moxi.paths.core_lock(), timeout_s=timeout_s,
-                                            nested=True))
+        _take_core_lock(stack, timeout_s)
     except moxi.files.LockTimeout as exc:
         who = f"pid {exc.holder}" if exc.holder else "another process"
         raise Busy(f"the rows weren't read: the core lock stayed held by {who} (an "
@@ -303,9 +330,10 @@ def _check_enabled(row: Row, *, enabled: bool, lines: list[str], wrapped: bool =
 
 
 def _kinds(row: UserRow) -> dict[str, str]:
-    """The `kinds` an adopted row's acts pass: its unit read as the row's kind. Only Task
-    Scheduler reads it, where a task doesn't say its own kind."""
-    return {row.unit: row.kind}
+    """The `kinds` an adopted row's acts pass: its unit read as the row's kind, a
+    triggered row's as a daemon. Only Task Scheduler reads it, where a task doesn't say
+    its own kind."""
+    return {row.unit: rows.unit_kind(row.kind)}
 
 
 def _word(*, enabled: bool) -> str:
@@ -432,6 +460,9 @@ def disable(ident: str, *, by: str = BY) -> Outcome:
 def _switch_body(ident: str, *, enabled: bool, by: str, lines: list[str]):
     row = resolve(ident)
     _refuse_unless_actable(row)
+    if isinstance(row, UserRow) and row.kind == "triggered":
+        raise Refused(f"{row.id} runs when another unit's run ends; turn that unit's "
+                      "row off", None)
     if isinstance(row, ModuleRow):
         return _switch_module(row, enabled=enabled, by=by, lines=lines)
     if row.form == "written":
@@ -589,6 +620,7 @@ def add_written(name: str, argv: Sequence[str], *, is_timer: bool = False,
 def _add_written(name, argv, *, is_timer, every, at, days, cwd, health, project,
                  launches_session, doc, enable, resolve_argv, by, lines):
     rows.check_name(name)
+    _refuse_own_name(name)
     argv = list(argv)
     if not argv or not isinstance(argv[0], str) or not argv[0]:
         raise Usage("give the command to run after --", None)
@@ -641,30 +673,55 @@ def _forget(name: str) -> None:
 
 
 def add_adopted(name: str, ref: str, *, enable: bool | None, is_timer: bool = False,
+                triggered: bool = False,
+                every: str | None = None, at: Sequence[str] | None = None,
+                days: Sequence[str] | None = None,
                 health: Sequence[str] | None = None, project: str | None = None,
                 launches_session: bool = False, doc: str = "", by: str = BY) -> Outcome:
     """Adopt foreign unit `ref` as row `name`, recording `enable` as what is true at the
     supervisor and making the unit match it. Its own file is never written; a Linux timer
-    is wrapped by the core's drop-in, or not adopted.
+    is wrapped by the core's drop-in, or not adopted. A timer's `every`, or `at` with
+    `days`, is the schedule its unit runs on, recorded on the row and never written into
+    the unit; a timer given none has no period of its own.
 
-    `enable` None is asked wrongly (exit 2), with what the supervisor reads now. A unit
-    that is missing, whose on/off can't be read, in moxi's own namespace, or already held
-    by another row is refused (exit 3). On systemd a unit is held too when it is tied by a
-    timer's Triggers to one another row holds: the service a timer triggers, or the timer
-    that triggers a service."""
+    `triggered` adopts a systemd service another unit's run starts. The row is stored on,
+    and the unit's own on/off is left as it is: `enable` is None, and there is no
+    `--timer`, schedule, `health` or `launches_session`. Elsewhere it is refused.
+
+    `enable` None is asked wrongly (exit 2), with what the supervisor reads now, except
+    for a triggered row. A unit that is missing, whose on/off can't be read (unless it is
+    triggered), in moxi's own namespace, or already held by another row is refused (exit
+    3). On systemd a unit is held too when it is tied by a timer's Triggers to one another
+    row holds: the service a timer triggers, or the timer that triggers a service."""
     return _outcome("add")(_add_adopted)(
-        name, ref, enable=enable, is_timer=is_timer, health=health, project=project,
+        name, ref, enable=enable, is_timer=is_timer, triggered=triggered, every=every,
+        at=at, days=days, health=health, project=project,
         launches_session=launches_session, doc=doc, by=by)
 
 
-def _add_adopted(name, ref, *, enable, is_timer, health, project, launches_session, doc,
-                 by, lines):
+def _add_adopted(name, ref, *, enable, is_timer, triggered, every, at, days, health,
+                 project, launches_session, doc, by, lines):
     rows.check_name(name)
+    _refuse_own_name(name)
+    if triggered:
+        if is_timer:
+            raise Usage("--triggered takes no --timer", None)
+        if enable is not None:
+            raise Usage("--triggered takes neither --enable nor --disable", None)
+        if every is not None or at is not None or days is not None:
+            raise Usage("--triggered takes no schedule", None)
+        if health:
+            raise Usage("--triggered takes no --health: a health check runs only on a running daemon", None)
+        if launches_session:
+            raise Usage("--triggered takes no --launches-session: only a timer's run asks before it spends usage", None)
     backend = units.backend()
+    if triggered and backend != "systemd":
+        raise Refused("only systemd starts a unit when another unit's run ends", None)
     if backend is None:
         raise Refused("no supervisor on this system, so there is no unit to adopt", None)
-    kind = rows.check_ref(ref, backend, is_timer=is_timer)
-    fields = dict(name=name, form="adopted", kind=kind, unit=ref, health=_list(health),
+    kind = rows.check_ref(ref, backend, is_timer=is_timer, triggered=triggered)
+    fields = dict(name=name, form="adopted", kind=kind, unit=ref, every=every,
+                  at=rows.schedule_at(_list(at)), days=_list(days), health=_list(health),
                   project=project, platform=sys.platform, doc=doc,
                   launches_session=launches_session)
     rows.check_fields(fields)
@@ -677,7 +734,7 @@ def _add_adopted(name, ref, *, enable, is_timer, health, project, launches_sessi
     # Other rows' timers here are read with the REF, in the same status call, for what
     # their Triggers name.
     timers = _timers(name) if backend == "systemd" else []
-    kinds = {ref: kind}
+    kinds = {ref: rows.unit_kind(kind)}
     read = {s.name: s for s in units.status([], foreign=[ref, *timers], kinds=kinds)}
     st = read.get(ref)
     triggers = {unit: read[unit].triggers for unit in timers if unit in read}
@@ -685,7 +742,8 @@ def _add_adopted(name, ref, *, enable, is_timer, health, project, launches_sessi
     _adoptable(ref, kind, st, enable=enable)
     if project is not None:
         fields["project"] = projects_link.lookup(project)
-    probe = UserRow(**{**dict.fromkeys(UserRow._fields), **fields, "enabled": enable,
+    stored_on = True if kind == "triggered" else enable
+    probe = UserRow(**{**dict.fromkeys(UserRow._fields), **fields, "enabled": stored_on,
                        "removing": False})
     wrapped = state.is_wrapped(probe) and backend == "systemd"
     retry = f"moxi services {'enable' if enable else 'disable'} {name}"
@@ -693,7 +751,12 @@ def _add_adopted(name, ref, *, enable, is_timer, health, project, launches_sessi
         # Again under the lock: another add of the same unit, or of one its Triggers
         # ties to it, may have written its row since the check above.
         _held(name, ref, st, triggers)
-        store.write(lambda c: store.insert(c, enabled=enable, by=by, **fields))
+        store.write(lambda c: store.insert(c, enabled=stored_on, by=by, **fields))
+        if kind == "triggered":
+            # Its on and off belong to the unit whose run starts it. Leave this unit as
+            # the supervisor has it, including a static instance that says neither.
+            lines.append(f"{rows.row_id(MODULE, name)} adopts {ref} as triggered, on")
+            return moxi.exit.OK, None
         if wrapped:
             if not _wrap(probe, lines):
                 return _wrap_refused(probe, lines), None
@@ -778,6 +841,10 @@ def _adoptable(ref: str, kind: str, st: units.UnitState | None,
     if st.wrapped is not None:
         raise Refused(f"{ref} is already wrapped by {st.wrapped.module} for "
                       f"{st.wrapped.module}/{st.wrapped.name}", None)
+    if kind == "triggered":
+        # A static template's instance reads neither enabled nor disabled. This kind is
+        # the one whose on/off the supervisor may not be able to say.
+        return
     if st.enabled is None:
         raise Refused(f"{ref}: whether it is on can't be read"
                       + (f" ({st.detail})" if st.detail else "")
@@ -840,12 +907,17 @@ def remove(ident: str, *, by: str = BY) -> Outcome:
     """Remove a user row: a written row's unit, then the row; an adopted row with its unit
     left as it was (a Linux timer unwrapped, and disabled first when its key was off,
     since without the gate it would run). A module row is refused: it goes with its
-    module."""
+    module. A user row stored under the name of one of services' own units, which every
+    other act and read leaves hidden, is removed here."""
     return _outcome("remove")(_remove_body)(ident, by=by)
 
 
 def _remove_body(ident: str, *, by: str, lines: list[str]):
-    row = resolve(ident)
+    # A stored row under the name of one of services' own units is reached only here.
+    module, name = rows.parse_id(ident)
+    row = store.get(name) if rows.is_user(module) else None
+    if row is None:
+        row = resolve(ident)
     if isinstance(row, ModuleRow):
         raise Refused(f"{row.id} comes with its module", f"moxi uninstall {row.module}")
     if row.form == "written":
@@ -890,6 +962,10 @@ def _remove_written(row: UserRow, by: str, lines: list[str]):
 
 def _no_unit_here(row: UserRow) -> str | None:
     """Why a row can have no unit here, or None."""
+    kind = rows.own_units().get(row.name)
+    if kind is not None:
+        # The unit of that name is services' own, never this row's: it is left alone.
+        return f"its name is services' own {kind}'s, whose unit is left as it is"
     if not row.here:
         return (f"it was added on {row.platform}; a unit left there is removed by the "
                 "next install there")

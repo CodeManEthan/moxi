@@ -2,7 +2,10 @@
 
 from types import SimpleNamespace
 
-from moxi_rounds import decisions, next_step, notice_timer, notices, state, steps
+import pytest
+
+from moxi_rounds import (decisions, install_steps, next_step, notice_timer, notices, starting,
+                         state, steps)
 from moxi_rounds.errors import Unmet
 
 
@@ -57,8 +60,9 @@ class FakeComms:
         return told
 
 
-def settings(minutes=60):
-    return {"defaults.stall_notice_minutes": minutes, "projects": {}, "models": {}}
+def settings(minutes=60, *, tell_stalls=True):
+    return {"defaults.stall_notice_minutes": minutes, "notices.tell_stalls": tell_stalls,
+            "projects": {}, "models": {}}
 
 
 def group(stage="B1", *, state="waiting", reason="a check is owed"):
@@ -529,3 +533,110 @@ def test_each_pass_retries_the_landed_lines(monkeypatch):
     notice_timer.scan(settings=settings(), comms=comms, clock=lambda: 0)
 
     assert ("landed",) in asked
+
+
+def test_a_pass_closes_install_steps_the_record_carries(monkeypatch):
+    calls = []
+
+    def record(**kwargs):
+        calls.append(kwargs)
+        return install_steps.Close(marked=())
+
+    monkeypatch.setattr(install_steps, "installed", record)
+    install_round(monkeypatch, lambda: [])
+    notice_timer.scan(settings=settings(), comms=None, clock=lambda: 0)
+    notice_timer.scan(settings=settings(), comms=None, clock=lambda: 1)
+
+    assert [one["by"] for one in calls] == ["rounds", "rounds"]
+    assert calls[0]["settings"]["defaults.stall_notice_minutes"] == 60
+
+
+# -- a pass that looks for no stall ------------------------------------------------------
+
+def stall_row(name="proj-a/work", *, revision="one"):
+    """Record a stall of `name` that was due and told."""
+    key = [name, "B1", "check"]
+    notices.append({"event": notices.SEEN, "obligation": key, "revision": revision}, now=0)
+    notices.append({"event": notices.DUE, "obligation": key, "revision": revision}, now=60)
+    notices.append({"event": notices.SENT, "obligation": key, "revision": revision,
+                    "delivery": [{"to": "owner-a", "delivery": "error", "owner": True,
+                                  "why": "socket broke", "message_id": None}]}, now=60)
+
+
+def test_without_stalls_a_pass_does_its_other_jobs_and_reads_no_round(monkeypatch):
+    install_round(monkeypatch, lambda: [group()])
+    done = []
+
+    def read_no_round(*_args, **_kwargs):
+        pytest.fail("a pass that looks for no stall read a round")
+
+    for module, name in ((notice_timer.next_step, "read"), (notice_timer.showing, "show"),
+                         (notice_timer.checking, "seen_of"),
+                         (notice_timer.folders, "slugs")):
+        monkeypatch.setattr(module, name, read_no_round)
+    monkeypatch.setattr(install_steps, "installed", lambda **_kwargs: done.append("installed"))
+    monkeypatch.setattr(starting, "start_ready", lambda **_kwargs: done.append("started"))
+    monkeypatch.setattr(notice_timer, "_lander_retries",
+                        lambda **_kwargs: done.append("lander"))
+    comms = FakeComms()
+    retry = comms.retry_told
+    monkeypatch.setattr(comms, "retry_told", lambda module, *, prefix: (
+        done.append(tuple(prefix)), retry(module, prefix=prefix))[1])
+
+    written = notice_timer.scan(settings=settings(tell_stalls=False), comms=comms,
+                                clock=lambda: 7200)
+
+    assert written == [] and comms.calls == []
+    assert done == ["installed", "lander", ("stall",), ("lander-handover",), ("landed",),
+                    "started"]
+    assert not notices.record_file().exists()
+
+
+def test_without_stalls_one_comms_accepted_is_still_retried(monkeypatch):
+    install_round(monkeypatch, lambda: [group()])
+    comms = FakeComms()
+    comms.outcome["B1"] = "error"
+    notice_timer.scan(settings=settings(), comms=comms, clock=lambda: 0)
+    notice_timer.scan(settings=settings(), comms=comms, clock=lambda: 3600)
+    comms.outcome["B1"] = "live"
+
+    written = notice_timer.scan(settings=settings(tell_stalls=False), comms=comms,
+                                clock=lambda: 7200)
+
+    assert [one["event"] for one in written] == [notices.SENT]
+    assert {one["delivery"] for one in written[0]["delivery"]} == {"live"}
+    assert len(comms.calls) == 1
+
+
+def test_no_stall_is_given_from_the_record_while_none_are_looked_for(
+        monkeypatch, write_config):
+    stall_row()
+    assert [one["name"] for one in notices.stalled_rows()] == ["proj-a/work"]
+
+    write_config("[notices]\ntell_stalls = false\n")
+    monkeypatch.setattr(notices, "read", lambda **_kwargs: pytest.fail("the record was read"))
+
+    assert notices.stalled_rows() == []
+    assert notices.stalled_rows("proj-a/work") == []
+    assert notices.stalled_rows("proj-a/work", settings=settings(tell_stalls=False)) == []
+
+
+def test_next_the_list_and_the_page_show_no_old_stall_while_none_are_looked_for(
+        tmp_path, add_project, write_config):
+    from moxi_rounds import listing, opening, pagehandlers
+
+    name = "proj-a/work"
+    add_project("proj-a", notes_root=tmp_path / "notes")
+    opening.open_round(name, description="a placeholder round", by="planner", flow="fix")
+    stall_row(name)
+
+    def shown():
+        [listed] = listing.rounds().rounds
+        [on_page] = pagehandlers.Board().current()["rounds"]
+        return [len(next_step.read(name)["stalls"]), len(listed.stalls),
+                len(on_page["stalls"])]
+
+    write_config("[notices]\ntell_stalls = true\n")
+    assert shown() == [1, 1, 1]
+    write_config("[notices]\ntell_stalls = false\n")
+    assert shown() == [0, 0, 0]

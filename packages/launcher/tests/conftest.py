@@ -11,6 +11,7 @@ from datetime import datetime, timedelta
 import pytest
 from moxi import config
 
+import launcher_starts as starts
 from moxi_launcher import names, settings, startup, store
 from moxi_launcher.compose import common
 
@@ -100,6 +101,17 @@ NAMED_AT = datetime(2026, 11, 8, 12, 45)
 
 
 @pytest.fixture(autouse=True)
+def keep_worker_cwd(monkeypatch):
+    """Put every test's cwd back at its teardown, whatever stood in for the exec.
+
+    A terminal start chdirs into the launch's folder and a stand-in returns
+    without changing back; saving the cwd on the test's `monkeypatch` first
+    means its undo restores it, for every stand-in, current and later.
+    """
+    starts.keep_cwd(monkeypatch)
+
+
+@pytest.fixture(autouse=True)
 def no_reaper(monkeypatch):
     """Each queue tick ends the Moxi scopes whose waiter is gone (`moxi.proc.reap`): a
     test's tick never ends this machine's own. A test of the reaper puts its own in."""
@@ -152,6 +164,33 @@ def waiter_in_process(monkeypatch):
                             output=output, env=launch.env)
 
     monkeypatch.setattr(targets, "_under_waiter", under)
+
+
+@pytest.fixture(autouse=True)
+def no_waiter_outlives_its_test(fence, monkeypatch):
+    """End, with its tree, every real waiter (`moxi launcher wait`) a test started that
+    still runs when the test ends. A waiter's paths are in the test's short directory,
+    whose one-character name the fence gives again to a later test once it is removed,
+    so a waiter left running settles under that later test's queue lock, and the later
+    test's tick reads `busy`."""
+    from moxi import proc
+
+    from moxi_launcher import targets
+
+    started: list[proc.ProcId] = []
+    real = targets._spawn
+
+    def spawn(argv, *args, **kwargs):
+        pid = real(argv, *args, **kwargs)
+        if isinstance(pid, int) and list(argv[1:3]) == ["launcher", "wait"] \
+                and (found := proc.identity(pid)) is not None:
+            started.append(found)
+        return pid
+
+    monkeypatch.setattr(targets, "_spawn", spawn)
+    yield
+    for waiter_id in started:
+        proc.end_tree(waiter_id)
 
 
 @pytest.fixture(autouse=True)

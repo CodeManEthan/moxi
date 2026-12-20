@@ -22,10 +22,10 @@ def fresh_counts(monkeypatch, tmp_path):
 
 
 def call(tool="Read", tool_input=None, *, started_at=100.0, session_id="s1",
-         seconds=0, calls=0, env=None):
+         seconds=0, calls=0, env=None, **kw):
     stamped = {rl.RUN_LIMIT_ENV: rl.run_limit_stamp(seconds, calls), **dict(env or {})}
     return ToolCall(harness="claude", session_id=session_id, agent_id=None, tool=tool,
-                    input=tool_input or {}, env=stamped, turn_started_at=started_at)
+                    input=tool_input or {}, env=stamped, turn_started_at=started_at, **kw)
 
 
 def denied(the_call) -> str | None:
@@ -165,10 +165,10 @@ def test_the_report_exception_needs_the_listed_command(monkeypatch):
     assert denied(report) == "run limit reached (0 calls, 100 s): finish now"
 
 
-def test_the_shipped_guard_covers_claude_calls_and_runs_by_the_stamp():
+def test_the_shipped_guard_covers_claude_and_pi_calls_and_runs_by_the_stamp():
     guard = {item.name: item for item in GUARDS}["run-limit"]
     assert guard.problems() == []
-    assert guard.calls == {"claude": ("*",)}
+    assert guard.calls == {"claude": ("*",), "pi": ("*",)}
     assert (guard.judge, guard.on_error, guard.sessions, guard.switch) == (
         "moxi_turns.run_limit:judge", "deny", "moxi_turns.run_limit:stamped", None)
 
@@ -329,6 +329,39 @@ def test_the_seconds_bound_warns_at_its_percent(monkeypatch):
     assert admitted(call(seconds=100)) is None
 
 
+def test_a_restart_gives_the_seconds_again_and_keeps_the_call_count(monkeypatch):
+    now = [110.0]
+    monkeypatch.setattr(rl, "_clock", lambda: now[0])
+    monkeypatch.setattr(rl, "_warn_settings", lambda env: None)
+    assert denied(call(seconds=60, calls=3)) is None
+    now[0] = 170.0
+    assert denied(call(seconds=60, calls=3, limit_started_at=150.0)) is None
+    now[0] = 210.0
+    assert denied(call(seconds=60, calls=3, limit_started_at=150.0)) == \
+        "run limit reached (2 calls, 60 s): finish now"
+    now[0] = 205.0
+    assert denied(call(seconds=60, calls=3, limit_started_at=150.0)) is None
+    assert denied(call(seconds=60, calls=3, limit_started_at=204.0)) == \
+        "run limit reached (3 calls, 1 s): finish now"
+
+
+def test_the_warning_comes_again_for_each_restart_by_the_seconds_only(monkeypatch):
+    now = [148.0]
+    monkeypatch.setattr(rl, "_clock", lambda: now[0])
+
+    def line(**kw):
+        return getattr(admitted(call(seconds=60, calls=10, **kw)), "line", None)
+
+    assert "60 seconds" in line()                   # 48 s of 60
+    assert line() is None
+    assert line(limit_started_at=147.0) is None
+    now[0] = 195.0
+    assert "60 seconds" in line(limit_started_at=147.0)
+    assert line(limit_started_at=147.0) is None
+    for _ in range(4):                              # past 80% of the calls too
+        assert line(limit_started_at=194.0) is None
+
+
 def test_warn_percent_zero_gives_no_warning(monkeypatch):
     monkeypatch.setattr(rl, "_clock", lambda: 100.75)
     monkeypatch.setattr(rl, "_warn_settings", lambda env: None)
@@ -416,6 +449,30 @@ def test_the_api_names_the_reached_read_and_the_guards_harnesses():
     assert moxi_turns.run_limit_covers("claude") is True
     assert moxi_turns.run_limit_covers("codex") is False
     assert moxi_turns.run_limit_covers("opencode") is False
+    assert moxi_turns.run_limit_covers("pi") is True
+
+
+def test_a_pi_sessions_refusal_is_marked_and_read_back(monkeypatch):
+    monkeypatch.setattr(rl, "_clock", lambda: 100.75)
+    assert rl.run_limit_reached("pi", "pi-s1") is False
+    pi_call = call(calls=1, session_id="pi-s1")
+    pi_call = ToolCall(**{**pi_call.__dict__, "harness": "pi", "tool": "read"})
+    assert [denied(pi_call) for _ in range(2)][1] is not None
+    assert rl.run_limit_reached("pi", "pi-s1") is True
+    assert rl.run_limit_reached("claude", "pi-s1") is False
+    rl.mark_refused("pi", "pi-s2")
+    assert rl.run_limit_reached("pi", "pi-s2") is True
+
+
+def test_a_codemode_call_and_each_call_its_script_makes_count_on_pi():
+    def pi(tool, tool_use_id):
+        base = call(calls=2, session_id="pi-s3")
+        return ToolCall(**{**base.__dict__, "harness": "pi", "tool": tool,
+                           "tool_use_id": tool_use_id})
+
+    assert denied(pi("codemode", "c1")) is None
+    assert denied(pi("read", "c1/1")) is None
+    assert denied(pi("bash", "c1/2")).startswith("run limit reached (2 calls,")
 
 
 # -- every run-limit refusal marks the session -----------------------------------------
@@ -502,13 +559,13 @@ def test_the_claude_endpoints_refusal_path_marks_its_session():
     from moxi_turns import claude_leg as leg
     from moxi_turns.claude_endpoint import ClaudeHarness
 
-    known = SimpleNamespace(endpoint=SimpleNamespace(
+    known = SimpleNamespace(_carry=None, endpoint=SimpleNamespace(
         ledger=SimpleNamespace(session_id="s-known"), env={}))
     assert ClaudeHarness.handle(known, leg.PATH_RUN_LIMIT_REFUSED,
                                 {"session_id": "s-body"}) == {}
     assert rl.run_limit_reached("claude", "s-known") is True
     assert rl.run_limit_reached("claude", "s-body") is False
-    unknown = SimpleNamespace(endpoint=SimpleNamespace(
+    unknown = SimpleNamespace(_carry=None, endpoint=SimpleNamespace(
         ledger=SimpleNamespace(session_id=None), env={}))
     assert ClaudeHarness.handle(unknown, leg.PATH_RUN_LIMIT_REFUSED,
                                 {"session_id": "s-body"}) == {}

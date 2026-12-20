@@ -12,7 +12,7 @@ import moxi.config
 from moxi import harnesses, paths
 
 HOME = "/users/someone"
-NAMES = ["claude", "codex", "opencode", "grok", "muse", "antigravity"]
+NAMES = ["claude", "codex", "copilot", "opencode", "grok", "muse", "antigravity", "pi"]
 #: The tool marks the codex row ships, which a setting row's marks join.
 CODEX_MARKS = ("CODEX_CI", "CODEX_SESSION_ID", "CODEX_THREAD_ID")
 
@@ -37,8 +37,12 @@ def test_the_shipped_rows_in_order_with_their_facts():
             claude.tool_marks) == ("Claude Code", ("claude",), "CLAUDE_CONFIG_DIR",
                                    "~/.claude", ("CLAUDECODE",))
     assert [rows[n].display_name for n in NAMES] == [
-        "Claude Code", "Codex", "OpenCode", "Grok Build", "Muse Code", "Antigravity"]
+        "Claude Code", "Codex", "Copilot CLI", "OpenCode", "Grok Build", "Muse Code",
+        "Antigravity", "Pi"]
     assert rows["antigravity"].programs == ("agy",)
+    pi = rows["pi"]
+    assert (pi.programs, pi.own_dir_env, pi.own_dir) == (
+        ("pi",), "PI_CODING_AGENT_DIR", "~/.pi/agent")
     assert rows["grok"].own_dir_env == "GROK_HOME"
     assert rows["opencode"].own_dir == ""
     assert {n: rows[n].tool_marks for n in NAMES} == {
@@ -47,7 +51,9 @@ def test_the_shipped_rows_in_order_with_their_facts():
         "opencode": ("OPENCODE", "OPENCODE_PID"),
         "grok": ("GROK_AGENT", "GROK_SESSION_ID"),
         "muse": ("MUSE_SESSION_ID", "MUSE_THREAD_ID", "MUSE_TOOL_USE_ID"),
-        "antigravity": ()}
+        "copilot": (),
+        "antigravity": (),
+        "pi": ("PI_CODING_AGENT", "PI_SESSION_ID", "PI_SESSION_FILE")}
 
 
 def test_the_default_setting_changes_no_shipped_row():
@@ -60,14 +66,14 @@ def test_the_default_setting_changes_no_shipped_row():
 # -- the join --------------------------------------------------------------------------------
 
 def test_a_new_name_adds_a_harness_with_every_key():
-    rows, lines = joined({"name": "copilot", "display_name": "Copilot CLI",
-                          "programs": ["copilot"], "own_dir_env": "COPILOT_HOME",
-                          "own_dir": "~/.copilot", "tool_marks": ["COPILOT_RUN"]})
+    rows, lines = joined({"name": "kilo", "display_name": "Kilo CLI",
+                          "programs": ["kilo"], "own_dir_env": "KILO_HOME",
+                          "own_dir": "~/.kilo", "tool_marks": ["KILO_RUN"]})
     assert lines == []
-    assert list(rows) == [*NAMES, "copilot"]
-    assert rows["copilot"] == harnesses.Facts(
-        "copilot", "Copilot CLI", ("copilot",), "COPILOT_HOME", "~/.copilot",
-        ("COPILOT_RUN",), built_in=False)
+    assert list(rows) == [*NAMES, "kilo"]
+    assert rows["kilo"] == harnesses.Facts(
+        "kilo", "Kilo CLI", ("kilo",), "KILO_HOME", "~/.kilo",
+        ("KILO_RUN",), built_in=False)
 
 
 def test_a_new_row_needs_no_key_but_its_name():
@@ -110,16 +116,16 @@ def test_an_empty_list_on_a_shipped_name_removes_nothing():
 def test_a_row_never_takes_a_program_or_mark_another_shipped_harness_has(key, value):
     name = "claude" if key == "programs" else "codex"
     rows, lines = joined({"name": name, key: [*value, "extra"]},
-                         {"name": "copilot", key: value})
+                         {"name": "kilo", key: value})
     owner = "antigravity" if key == "programs" else "claude"
     what = "program" if key == "programs" else "tool mark"
     assert getattr(rows[name], key)[-1] == "extra"
     assert value[0] not in getattr(rows[name], key)
-    assert getattr(rows["copilot"], key) == ()
+    assert getattr(rows["kilo"], key) == ()
     assert lines == [
         f"harnesses row 1 ({name}): {what} {value[0]} is {owner}'s, which comes with Moxi, "
         "so it is not read",
-        f"harnesses row 2 (copilot): {what} {value[0]} is {owner}'s, which comes with "
+        f"harnesses row 2 (kilo): {what} {value[0]} is {owner}'s, which comes with "
         "Moxi, so it is not read"]
 
 
@@ -150,9 +156,9 @@ def test_a_repeated_name_keeps_the_first_row():
 
 BAD = [
     ("display_name", ""), ("display_name", "  "), ("display_name", 3),
-    ("programs", "copilot"), ("programs", [""]), ("programs", ["two words"]),
-    ("programs", ["bin/copilot"]), ("programs", ["bin\\copilot"]),
-    ("programs", ["copilot.exe"]), ("programs", ["copilot.EXE"]), ("programs", [3]),
+    ("programs", "kilo"), ("programs", [""]), ("programs", ["two words"]),
+    ("programs", ["bin/kilo"]), ("programs", ["bin\\kilo"]),
+    ("programs", ["kilo.exe"]), ("programs", ["kilo.EXE"]), ("programs", [3]),
     ("own_dir_env", "1HOME"), ("own_dir_env", "MY-HOME"), ("own_dir_env", 3),
     ("own_dir", "relative/dir"), ("own_dir", "~other/x"), ("own_dir", 3),
     ("tool_marks", "A_MARK"), ("tool_marks", ["MY-MARK"]), ("tool_marks", [""]),
@@ -168,8 +174,8 @@ PROBLEM = {
 
 @pytest.mark.parametrize("key, value", BAD)
 def test_a_new_row_with_a_bad_key_is_skipped_with_one_line(key, value):
-    rows, lines = joined({"name": "copilot", "programs": ["copilot"], key: value})
-    assert "copilot" not in rows
+    rows, lines = joined({"name": "kilo", "programs": ["kilo"], key: value})
+    assert "kilo" not in rows
     assert lines == [f"harnesses row 1 is skipped: its {key} is {PROBLEM[key]}"]
 
 
@@ -198,10 +204,10 @@ def test_good_keys_pass():
 # -- reading the setting ---------------------------------------------------------------------
 
 def test_the_table_reads_the_setting_from_the_config_file():
-    moxi.config.add_item("moxi", "harnesses", {"name": "copilot", "programs": ["copilot"]},
+    moxi.config.add_item("moxi", "harnesses", {"name": "kilo", "programs": ["kilo"]},
                          by="test")
-    assert harnesses.known()["copilot"].programs == ("copilot",)
-    assert harnesses.display_name("copilot") == "copilot"
+    assert harnesses.known()["kilo"].programs == ("kilo",)
+    assert harnesses.display_name("kilo") == "kilo"
 
 
 def test_known_falls_back_to_the_shipped_rows_on_an_unreadable_config():
@@ -237,6 +243,14 @@ def test_own_dir_unset_or_empty_is_the_default_under_the_env_s_home(value, monke
 def test_own_dir_takes_the_variable_s_value():
     assert harnesses.own_dir("codex", linux(CODEX_HOME="/x/cx")) == Path("/x/cx")
     assert harnesses.own_dir("opencode", linux(OPENCODE_CONFIG_DIR="/x/oc")) == Path("/x/oc")
+    assert harnesses.own_dir("pi", linux(PI_CODING_AGENT_DIR="/x/pi")) == Path("/x/pi")
+
+
+@pytest.mark.parametrize("value", [None, ""])
+def test_pi_s_own_dir_unset_or_empty_is_its_agent_dir_under_the_home(value, monkeypatch):
+    monkeypatch.setattr(paths, "_WINDOWS", False)
+    given = linux() if value is None else linux(PI_CODING_AGENT_DIR=value)
+    assert harnesses.own_dir("pi", given) == Path(HOME, ".pi", "agent")
 
 
 @pytest.mark.parametrize("value, under", [("~", ""), ("~/cx", "cx")])
@@ -266,6 +280,7 @@ def test_own_dir_on_windows_reads_the_profile_without_home(monkeypatch):
     assert harnesses.own_dir("codex", {**win, "CODEX_HOME": "~\\cx"}) == Path(profile + "\\cx")
     assert harnesses.own_dir("codex", {**win, "CODEX_HOME": ""}) == Path(profile + "/.codex")
     assert paths.claude_home(win) == Path(profile + "/.claude")
+    assert harnesses.own_dir("pi", win) == Path(profile + "/.pi/agent")
 
 
 def test_own_dir_raises_when_nothing_places_the_home(monkeypatch):
@@ -282,12 +297,12 @@ def test_a_home_that_ends_in_a_separator_makes_no_double_separator(monkeypatch):
 
 
 def test_own_dir_of_a_configured_row_reads_the_setting():
-    moxi.config.add_item("moxi", "harnesses", {"name": "copilot", "own_dir_env": "COPILOT_HOME",
-                                               "own_dir": "~/.copilot"}, by="test")
+    moxi.config.add_item("moxi", "harnesses", {"name": "kilo", "own_dir_env": "KILO_HOME",
+                                               "own_dir": "~/.kilo"}, by="test")
     given = {**os.environ, **dict(HOME=HOME, USERPROFILE=HOME)}
-    given.pop("COPILOT_HOME", None)
-    assert harnesses.own_dir("copilot", given) == Path(HOME, ".copilot")
-    assert harnesses.own_dir("copilot", {**given, "COPILOT_HOME": "/c"}) == Path("/c")
+    given.pop("KILO_HOME", None)
+    assert harnesses.own_dir("kilo", given) == Path(HOME, ".kilo")
+    assert harnesses.own_dir("kilo", {**given, "KILO_HOME": "/c"}) == Path("/c")
 
 
 def test_a_shipped_name_s_own_dir_reads_no_config(monkeypatch):

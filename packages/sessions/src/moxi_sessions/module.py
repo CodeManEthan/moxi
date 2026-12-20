@@ -1,6 +1,6 @@
 """The announcement of Moxi's sessions module, which moxi.modules reads.
 
-It offers interfaces 2 to 8, the read API in `moxi_sessions.api` (interface 3 is 2
+It offers interfaces 2 to 13, the read API in `moxi_sessions.api` (interface 3 is 2
 plus `retention()`; interface 4 is 3 plus the list of sessions, `sessions_list`;
 interface 5 is 4 plus `session_facts`, which names sessions asked for by key; interface 6
 is 5 plus the archive folders, `corpus` and `find`'s `include_archives`; interface 7 is 6
@@ -8,19 +8,24 @@ plus `writer`, who wrote a message, `opening`, what it opens with, and `cut_loca
 the local-path cut; interface 8 is 7 plus the ordered harness roots `roots()`,
 `HarnessRoot`, `cowork_dirs()`, `session_of()`, `held_in` on listings and rows,
 reading a root handed in by its kind, Grok Build's reader and test builder, and
-`SkillLoad` and `SKILL_LOAD_VERSION`), the verb
-`moxi sessions`, a setup that prints how long each harness keeps its transcripts, and,
-with the `ui` extra, a page in the browser UI shell that lists the sessions and shows one
-session's last turns, and a block other pages may place for that view. With the
-`secrets` extra, `moxi sessions read` redacts what it prints. With the `turns` extra, turns
-enforces sessions' transcript-read guard, off until the install's question or its switch
-turns it on. With the `projects` extra and the `ui` one, the page server folds the
-sessions into projects, and the `project-facts` component reports them on the Projects
-page. With the `connector` extra, the public MCP host serves `list_sessions` and
-`read_session` to the Claude apps, every text through secrets' chat redaction.
+`SkillLoad` and `SKILL_LOAD_VERSION`; interface 9 is 8 plus `turn_end` and
+`TurnEnd`; interface 10 is 9 plus the `unmapped` record kind, `Unmapped`; interface
+11 is 10 plus Muse Code's full record mapping, `muse.CHECKED_VERSIONS` and
+`testing.MuseSession`; interface 12 is 11 plus the cut list, `make_cut_list` and
+`find_markers`, and `named_under`, the roots a tool call reaches; interface 13 is 12
+with Grok's and Muse's readers put right, and no new name), the verb `moxi sessions`, a
+setup that prints how long each harness keeps its transcripts, and, with the `ui` extra,
+a page in the browser UI shell that lists the sessions and shows one session's last
+turns, and a block other pages may place for that view. With the `secrets` extra, `moxi
+sessions read` redacts what it prints. With the `turns` extra, turns enforces sessions'
+transcript-read guard, off until the install's question or its switch turns it on. With
+the `projects` extra and the `ui` one, the page server folds the sessions into projects,
+and the `project-facts` component reports them on the Projects page. With the
+`connector` extra, the public MCP host serves `list_sessions` and `read_session` to the
+Claude apps, every text through secrets' chat redaction.
 """
 
-INTERFACES = frozenset({2, 3, 4, 5, 6, 7, 8})
+INTERFACES = frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13})
 API = "moxi_sessions.api"
 CLI = "moxi_sessions.cli:main"
 SUMMARY = ("Read each harness's own session records in one shape: find a session and its "
@@ -87,7 +92,7 @@ COMPONENTS = {
                "attributes": {
                    "harness": {"type": "enum",
                                "values": ["claude", "codex", "opencode", "muse", "grok",
-                                          "antigravity"],
+                                          "antigravity", "pi"],
                                "required": True, "doc": "the harness that wrote the session"},
                    "session": {"type": "string", "required": True,
                                "doc": "the harness's own session id (a Codex thread id)"},

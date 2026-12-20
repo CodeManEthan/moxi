@@ -241,7 +241,7 @@ def view(call: Any) -> dict[str, Any]:
                       for e in _items(found)],
             "rows": [{**r, **facts} for r, facts in zip(outcome["rows"],
                                                          view_mod.row_facts(done))],
-            "item_notes": list(done.run.item_notes),
+            "item_notes": [*done.run.item_notes, *view_mod.agents_off_notes(plan)],
             "global": _view_global(install.global_preview_of(plan, done.run), found),
             "codex_skills": outcome["codex_skills"],
         }
@@ -294,6 +294,41 @@ def source_dir(call: Any) -> dict[str, Any]:
     answer["reinstalls"] = sourcedir.reinstalls(
         loadout_dir, enabled=machine.reinstall_on_commit, seconds=doctor.STATUS_SECONDS)
     return answer
+
+
+def items(call: Any) -> dict[str, Any]:
+    """`GET /api/items`: each item's description and bounded git facts, and the strays."""
+    from moxi_loadout import doctor, homes, install, itemfacts
+
+    try:
+        with homes.as_page():
+            done = install.status_plan(git=_git(), git_seconds=doctor.PLACE_GIT_SECONDS)
+        return {"problem": None, **itemfacts.summaries(done, _items(done.plan.manifest), _git())}
+    except Exception as exc:  # noqa: BLE001 - a read says what failed, it never raises
+        return {"problem": _problem(exc, "the items"), "items": [], "strays": []}
+
+
+def item(call: Any) -> dict[str, Any]:
+    """`GET /api/item`: one listed item, global instructions or stray to read."""
+    from moxi_loadout import doctor, homes, install, itemfacts
+
+    try:
+        with homes.as_page():
+            done = install.status_plan(git=_git(), git_seconds=doctor.PLACE_GIT_SECONDS)
+        found = itemfacts.detail(done, call.query["section"], call.query["kind"],
+                                 call.query["name"], _git())
+    except Exception as exc:  # noqa: BLE001 - a read names its failure
+        raise lb.Refused(_problem(exc, "the item")) from None
+    if found is None:
+        raise lb.Refused("loadout: that item is no longer listed")
+    return found
+
+
+def kept_lines(call: Any) -> dict[str, Any]:
+    """`GET /api/kept`: each recorded copy that still exists."""
+    from moxi_loadout import kept
+
+    return {"kept": kept.read()}
 
 
 def replace_preview(call: Any) -> dict[str, Any]:
@@ -541,7 +576,26 @@ def global_remove(call: Any) -> Any:
     return _start(["global", "remove"], key=_job(call.body))
 
 
-__all__ = ["status", "view", "listing", "global_preview", "source_dir", "replace_preview",
+def take(call: Any) -> Any:
+    """`POST /api/take`: `moxi loadout take PATH [--user | --project P]`, as a job."""
+    body = call.body
+    if body.get("user") and body.get("project") is not None:
+        raise lb.Refused("loadout: name the user section or a project section, not both")
+    flags = ["--user"] if body.get("user") else []
+    if body.get("project") is not None:
+        flags.append(_section(body["project"]))
+    return _start(["take", body["path"], *flags], key=_job(body))
+
+
+def kept_dismiss(call: Any) -> Any:
+    """`POST /api/kept-dismiss`: forget one kept line, never its copy."""
+    from moxi_loadout import kept
+
+    kept.dismiss(call.body["copy"])
+    return {}
+
+
+__all__ = ["status", "view", "listing", "global_preview", "source_dir", "items", "item", "kept_lines", "replace_preview",
            "projects", "drift", "job", "add", "remove",
            "enable", "disable", "global_mode", "install", "replace", "copy_back",
-           "global_remove"]
+           "global_remove", "take", "kept_dismiss"]

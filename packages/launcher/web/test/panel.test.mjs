@@ -5,7 +5,7 @@ import {
   applyFixed, choiceKey, choiceOf, chosenPreset, commandLine, dropsShown, emptyGroups, fieldsFor, filledFields,
   fixedConflict, fixedField, fixedFormValue, fixedNote, fixedOf, followedOf, formPath,
   HARNESS, keepLabel, launchBody, launchesView, leaveOutChoice, NO_PRESET, olderLaunchesPath, olderPath, outcomeOf, parseCatalog,
-  parseForm, parsePasts, parsePresets, parsePreview, pastItem, pastView, personOnly, presetLines, presetProblems, presetsOf,
+  parseForm, parsePasts, parsePresets, parsePreview, pastItem, pastView, presetLines, presetProblems, presetsOf,
   quote, refusalLine, requestOf, resumeBody, shownValue, slotMadeWords, sourceNote, statusOf, targetOf,
 } from "../src/panel.ts";
 import { timesFor } from "../../../ui/web/src/times.ts";
@@ -25,9 +25,9 @@ const LAUNCHER = [field("harness", { type: "enum", default: "claude", values: ["
 const CATALOG = {
   state: "up", detail: null,
   harnesses: [
-    { name: "claude", person_only: false, fields: [...LAUNCHER, field("model"), field("effort", { type: "enum", values: ["low", "high"] }),
+    { name: "claude", fields: [...LAUNCHER, field("model"), field("effort", { type: "enum", values: ["low", "high"] }),
                                field("remote_control", { optional_value: true })] },
-    { name: "codex", person_only: true, fields: [...LAUNCHER, field("model"), field("sandbox")] },
+    { name: "codex", fields: [...LAUNCHER, field("model"), field("sandbox")] },
   ],
 };
 const catalog = parseCatalog(CATALOG);
@@ -41,9 +41,6 @@ test("the catalog reads per harness, and an error or a bad body is told apart", 
                    { state: "error", detail: "it broke", harnesses: [] });
   assert.equal(parseCatalog({ state: "up", detail: null }), null);
   assert.equal(parseCatalog("nope"), null);
-  assert.equal(personOnly(catalog, "claude"), false);
-  assert.equal(personOnly(catalog, "codex"), true);
-  assert.equal(personOnly(catalog, "missing"), false);
 });
 
 test("a harness's form shows that harness in its harness row, each name once", () => {
@@ -509,12 +506,16 @@ const STATE = { session_id: "s1", request_id: "q1", relaunch: null, recycle: nul
                 since: null, why: null, word: null, run_id: null, unreadable: null };
 
 test("the launches list marks the live rows and this visit's launches", () => {
-  const rows = [ROW, { ...ROW, request_id: "q2", session_id: "s2", stale: true, state: "spawning", target: "headless" }];
-  const view = launchesView(feed({ state: "up", detail: null, launches: rows }),
-                            feed({ state: "up", detail: null, sessions: [STATE], refused: null }), TIMES, new Set(["q2"]));
+  const rows = [{ ...ROW, run: "running" },
+                { ...ROW, request_id: "q2", session_id: "s2", stale: true, state: "spawning", target: "headless", run: "-" }];
+  const states = feed({ state: "up", detail: null, sessions: [STATE], refused: null });
+  const view = launchesView(feed({ state: "up", detail: null, launches: rows }), states, TIMES, new Set(["q2"]));
   assert.equal(view.state, "up");
-  assert.deepEqual(view.rows.map((r) => [r.request, r.live, r.mine, r.state]),
-                   [["q1", true, false, "first-sent"], ["q2", false, true, "spawning (stale)"]]);
+  assert.deepEqual(view.rows.map((r) => [r.request, r.run, r.live, r.mine, r.state]),
+                   [["q1", "running", true, false, "first-sent"], ["q2", "-", false, true, "spawning (stale)"]]);
+  // A row whose run ended is not live, whatever the live launches' states still hold.
+  const ended = launchesView(feed({ state: "up", detail: null, launches: [{ ...ROW, run: "ended" }] }), states, TIMES);
+  assert.equal(ended.rows[0].live, false);
   assert.equal(view.rows[0].label, "claude · slot 3");
   assert.equal(view.rows[0].preset, "seat reviewer");
   assert.equal(view.rows[0].when, "2026-10-31 10:01");

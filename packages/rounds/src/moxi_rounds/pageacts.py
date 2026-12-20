@@ -7,7 +7,8 @@ the operator sends it, through rounds' own calls, each under the round's lock wi
 wait of `WAIT_S`, `actors.default()` as who recorded it and a page pointer of its own,
 `page:<page>/<act id>@<UTC second>`, `<page>` being the module whose page or door the
 act came through (`PAGE_NAME` for rounds' own page): an option picked (`PICK`), a
-decision accepted or rejected (`ACCEPT`, `REJECT`), a job marked done (`DONE`), a
+decision accepted or rejected (`ACCEPT`, `REJECT`), a switch answered on or off (`ON`,
+`OFF`, the ruling `N<n>=on|off`), a job marked done (`DONE`), a
 question parked with nothing to wait for (`PARK`), a parking taken back (`UNPARK`, a
 ruling of `revoke:` the parking that stands), and a question closed by an earlier
 ruling that answers it (`ANSWERED_BY`, recorded with that ruling's own pointer). An
@@ -69,8 +70,8 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from . import (actors, answering, builds, checking, ci_refs, corrections, dropping, folders,
-               leads, log, pointers, questions, removal, ruling, step_workers, telling,
-               waits, write)
+               leads, log, pointers, questions, removal, ruling, step_workers, switches,
+               telling, waits, write)
 from . import settings as own
 from . import state as states
 from .errors import BadName, Locked, NoLog, NoRound, Refused, RoundsError, UnfencedTest, Unmet
@@ -90,11 +91,12 @@ EACH = "each"
 # The kinds of draft.
 PICK, ACCEPT, REJECT, DONE, PARK, UNPARK, ANSWERED_BY = (
     "pick", "accept", "reject", "done", "park", "unpark", "answered-by")
+ON, OFF = switches.ON, switches.OFF
 WORDS, CORRECT, EXPLAIN = "words", "correct", "explain"
 #: The kinds the page records on Send.
-PAGE_KINDS = (PICK, ACCEPT, REJECT, DONE, PARK, UNPARK, ANSWERED_BY)
+PAGE_KINDS = (PICK, ACCEPT, REJECT, ON, OFF, DONE, PARK, UNPARK, ANSWERED_BY)
 #: The kinds the connector door records itself; the rest it runs as agent kinds.
-CONNECTOR_KINDS = (PICK, ACCEPT, REJECT, DONE, PARK, UNPARK)
+CONNECTOR_KINDS = (PICK, ACCEPT, REJECT, ON, OFF, DONE, PARK, UNPARK)
 #: The kinds the chosen agent words and records, or that need no record.
 AGENT_KINDS = (WORDS, CORRECT, EXPLAIN)
 KINDS = PAGE_KINDS + AGENT_KINDS
@@ -121,8 +123,9 @@ NOTHING_TO_RECORD = "Nothing for you to record."
 class Draft:
     """One answer from the tray: its `act` id, the `holder` (`<project>/<slug>`, or a
     project's key), the `item` it answers (`Q<n>`, `P<n>`, `C<n>`, `S<n>`, `B<n>.M<k>`,
-    `B<n>.W<k>`), its `kind`, the option it `chose`, the operator's `text` (own words, a
-    correction, a done job's note, or what to explain), for a draft sent again its
+    `B<n>.W<k>`, a switch's `N<n>`), its `kind`, the option it `chose`, the operator's
+    `text` (own words, a correction, a done job's note, or what to explain), for a
+    draft sent again its
     `tell` id, for `ANSWERED_BY` the earlier `ruling` that answers the question
     (`C<n>`, `S<n>` or `<project>/<slug>:C<n>`), and a separate `said` quotation when
     the door supplied both text fields."""
@@ -334,6 +337,7 @@ def _record(draft: Draft, held: _Held, at: str, *, by: str, settings,
             page: str = PAGE_NAME) -> dict:
     """Record one draft of the page's kinds, or find the record its act id made; its
     receipt's facts. Raises a `RoundsError` for a refusal."""
+    _fits_switch(draft)
     found = on_record(draft.holder, draft.act, settings)
     if found is not None:
         return {**_facts(found, draft), "again": True}
@@ -347,13 +351,13 @@ def _record(draft: Draft, held: _Held, at: str, *, by: str, settings,
                             by=by, wait_s=WAIT_S, settings=settings)
         return {"record": ruled.event.get("record"), "at": ruled.event.get("at"),
                 "ruling": {"id": ruled.id, "text": ruled.text}}
-    if draft.kind in (PICK, ACCEPT, REJECT, PARK, UNPARK):
+    if draft.kind in (PICK, ACCEPT, REJECT, ON, OFF, PARK, UNPARK):
         if draft.kind == PICK:
             if not draft.chose:
                 raise Refused([_unmet(f"a pick of {draft.item} names no option",
                                       "pick one of the question's options")])
             ruled = ruling.rule(draft.holder, item=draft.item, chose=draft.chose, **common)
-        elif draft.kind in (ACCEPT, REJECT):
+        elif draft.kind in (ACCEPT, REJECT, ON, OFF):
             ruled = ruling.rule(draft.holder, item=f"{draft.item}={draft.kind}", **common)
         elif draft.kind == PARK:
             ruled = ruling.rule(draft.holder, item=f"park:{draft.item}", **common)
@@ -367,6 +371,21 @@ def _record(draft: Draft, held: _Held, at: str, *, by: str, settings,
     return {"record": ptr, "at": at, "done": draft.item,
             "closed": any(one.closed is not None for one in writes),
             "already": done.found}
+
+
+def _fits_switch(draft: Draft) -> None:
+    """Refuse `on` or `off` on an item that is no switch, and `accept` or `reject` on a
+    switch, each with the answer that item takes."""
+    is_switch = switches.ID.fullmatch(draft.item or "") is not None
+    if draft.kind in (ON, OFF) and not is_switch:
+        raise Refused([_unmet(f"{draft.kind} answers a switch (N<n>), and {draft.item} "
+                              "is none",
+                              "accept or reject a decision, pick an option of a "
+                              "question, or mark a job done")])
+    if draft.kind in (ACCEPT, REJECT) and is_switch:
+        raise Refused([_unmet(f"{draft.kind} answers a decision, and {draft.item} is a "
+                              "switch",
+                              f"answer {draft.item} {ON} or {OFF}")])
 
 
 def _freed(draft: Draft, before: _Held, settings) -> dict:
@@ -434,7 +453,7 @@ def _recorded_line(done: _Done) -> str:
     if draft.said and draft.said != draft.text:
         own_words += ("\n  The operator also supplied this quotation:\n"
                       f"{quoted(draft.said)}")
-    if draft.kind in (PICK, ACCEPT, REJECT, ANSWERED_BY):
+    if draft.kind in (PICK, ACCEPT, REJECT, ON, OFF, ANSWERED_BY):
         ruled = receipt.get("ruling") or {}
         said = f"recorded as {ruled.get('id')}: {ruled.get('text')}"
         return f"- {where}: {draft.kind}, {said} ({receipt.get('record')}){own_words}"
@@ -1000,7 +1019,8 @@ def agents(comms: Any) -> dict:
 
 
 __all__ = ["WAIT_S", "PAGE_NAME", "ACT_ID", "EACH", "PICK", "ACCEPT", "REJECT",
-           "DONE", "PARK", "UNPARK", "ANSWERED_BY", "WORDS", "CORRECT", "EXPLAIN", "PAGE_KINDS",
+           "ON", "OFF", "DONE", "PARK", "UNPARK", "ANSWERED_BY", "WORDS", "CORRECT",
+           "EXPLAIN", "PAGE_KINDS",
            "CONNECTOR_KINDS", "RECORDED_BY_PAGE",
            "AGENT_KINDS", "KINDS", "RECORDED", "NOT_TOLD", "SENT", "REFUSED", "KEPT",
            "THIS_MESSAGE", "TEXT", "SAID", "NOTHING_TO_RECORD", "Draft", "Receipts", "on_record",

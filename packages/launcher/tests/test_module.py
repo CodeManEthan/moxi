@@ -38,7 +38,7 @@ def test_the_launcher_offers_its_queue_observation_on_interface_5(found):
 def test_it_declares_its_optional_links_as_extras(found):
     assert set(found.optional) == {"turns", "comms", "slots", "projects", "ui", "notes",
                                    "cache", "usage", "sessions", "cloud", "connector", "secrets",
-                                   "fleet", "loadout", "rounds", "machines"}
+                                   "fleet", "rounds", "machines"}
     extras = set(metadata.distribution("moxi-launcher").metadata.get_all("Provides-Extra"))
     assert set(found.optional) == extras
 
@@ -57,14 +57,17 @@ def test_its_doctor_target_answers_with_rows(found, monkeypatch):
     assert found.doctor == "moxi_launcher.doctor:rows"
     monkeypatch.setattr(joiner, "cache_api", lambda: None)
     rows = list(doctor.rows(read=lambda argv: None))
-    assert [(row.name, row.state) for row in rows] == [("catalog.claude", "off"),
+    assert [(row.name, row.state) for row in rows] == [("catalog.antigravity", "off"),
+                                                       ("catalog.claude", "off"),
                                                        ("catalog.codex", "off"),
+                                                       ("catalog.copilot", "off"),
                                                        ("catalog.grok", "off"),
                                                        ("catalog.muse", "off"),
-                                                       ("catalog.antigravity", "off"),
                                                        ("catalog.opencode", "off"),
+                                                       ("catalog.pi", "off"),
                                                        ("queue", "off"),
                                                        ("queue.path", "off"),
+                                                       ("relaunch.fallback", "ok"),
                                                        ("usage.store", "off")]
 
 
@@ -76,7 +79,8 @@ def test_session_env_names_the_exact_stamps_not_the_prefix(found):
                                      "MOXI_USAGE_ACCOUNT",
                                      "MOXI_USAGE_CROSSING_AT", "MOXI_USAGE_WARN_AT",
                                      "MOXI_USAGE_STOP_AT", "MOXI_USAGE_STOP_HANDOFF",
-                                     "MOXI_USAGE_STOP_HANDOFFS", "MOXI_USAGE_STOP_WAY_OUT"}
+                                     "MOXI_USAGE_STOP_HANDOFFS", "MOXI_USAGE_STOP_ROOT",
+                                     "MOXI_USAGE_STOP_WAY_OUT"}
     assert not any(name.endswith("_") for name in found.session_env)
     assert {"MOXI_LAUNCHER_REQUEST", "MOXI_LAUNCHER_RELAUNCH"} <= modules.session_env()
 

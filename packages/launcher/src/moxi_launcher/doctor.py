@@ -2,8 +2,7 @@
 
 The core already checks the launcher's settings and its declared stores. The launcher adds
 one row per harness, `catalog.<harness>`: the installed harness's `--help` against the
-shipped flag catalog (`moxi_launcher.catalog.diff`). A person-only harness's row also
-warns when the core placer still holds a target under a folder that harness reads.
+shipped flag catalog (`moxi_launcher.catalog.diff`).
 
 * `fail`: a flag a catalog row spells is no longer listed, so a launch that sets the row
   would be refused by the harness. This holds when another `--help` could not be read.
@@ -52,22 +51,29 @@ A record is fresh when its `seen_at` is no older than its own `stale_after`.
 from __future__ import annotations
 
 import os
+import plistlib
+import shlex
 import sqlite3
+import subprocess
 import time
 from collections.abc import Iterator, Mapping, Sequence
 from typing import Any
 
-from moxi import harnesses as harness_table
+from moxi import harnesses as harness_table, modules, units
 from moxi.doctor import Row
 from moxi.store import StoreError
 
 # keep-sorted start
+from . import accounts
 from . import cachetimers
 from . import catalog
 from . import firing
 from . import joiner
+from . import live
+from . import notices
 from . import presets
 from . import rotation
+from . import settings
 from . import store
 from . import usage_client
 # keep-sorted end
@@ -80,6 +86,7 @@ KEEP_WARM = "keep-warm.timer"
 #: The queue's switch row name, and its timer's PATH row name.
 QUEUE = "queue"
 QUEUE_PATH = "queue.path"
+RELAUNCH_FALLBACK = "relaunch.fallback"
 #: The restart of cache's watcher: by services where it runs the watcher, else by hand.
 RESTART = ("moxi services restart cache/watch, or without services stop moxi cache watch "
            "and start it again")
@@ -92,7 +99,13 @@ def rows(read: catalog.Reader | None = None) -> Iterator[Row]:
         yield from catalog_rows(catalog.diff(harness, read=read))
     yield queue_row()
     yield queue_path_row()
+    yield relaunch_fallback_row()
     yield usage_store_row()
+    yield from account_conflict_rows()
+    if (service_row := account_service_row()) is not None:
+        yield service_row
+    if (pass_env_row := account_pass_env_row()) is not None:
+        yield pass_env_row
     cache = joiner.cache_api()
     if cache is not None:
         yield keep_warm_row(cache)
@@ -114,6 +127,176 @@ def usage_store_row() -> Row:
                    f"usage resolves {current}, but the queue last observed {recorded}",
                    "remove MOXI_USAGE_STATE_HOME from launcher service and relaunch env")
     return Row(MODULE, "usage.store", "ok", f"usage and the queue resolve {current}")
+
+
+def account_conflict_rows(*, env: Mapping[str, str] | None = None) -> Iterator[Row]:
+    """Pins that still use pre-list resolution, especially disagreeing pairs."""
+    try:
+        found = presets.read(env=env)
+    except Exception:  # noqa: BLE001 -- the presets doctor/check names the unreadable file
+        return
+    base = str(found.defaults.get("harness") or catalog.launcher()["harness"].default)
+    defaults_harness = base
+    if not accounts.configured(defaults_harness, env):
+        default_pair = accounts.raw_conflict(found.defaults, defaults_harness, env)
+        if default_pair is not None:
+            yield Row(
+                MODULE, "account.defaults", "warn",
+                f"defaults: {default_pair[0]}; account keeps this resolution until the "
+                "core accounts list is configured",
+                "add this harness's accounts to moxi.accounts, then make the pins agree")
+        elif found.defaults.get(accounts.ACCOUNT):
+            yield Row(
+                MODULE, "account.defaults", "warn",
+                f"defaults: account {found.defaults[accounts.ACCOUNT]} still resolves "
+                "through usage until the core accounts list is configured",
+                "add this harness's accounts to moxi.accounts")
+        elif found.defaults.get("profile_dir"):
+            pin = accounts.pin_id(found.defaults, defaults_harness, env)
+            yield Row(
+                MODULE, "account.defaults", "warn",
+                f"defaults: profile_dir resolves to account {pin}; it keeps today's "
+                "profile selection until the core accounts list is configured",
+                "add this harness's accounts to moxi.accounts")
+    for preset in found.all():
+        harness = str(preset.harness or base)
+        if accounts.configured(harness, env):
+            continue
+        effective = {**found.defaults, **preset.values}
+        pair = accounts.raw_conflict(effective, harness, env)
+        pin = accounts.pin_id(effective, harness, env)
+        names_account = accounts.ACCOUNT in preset.values
+        names_profile = "profile_dir" in preset.values
+        if not (names_account or names_profile):
+            continue
+        if pair is not None:
+            detail = (f"{preset.where}: {pair[0]}; account keeps this resolution until "
+                      "the core accounts list is configured")
+        elif names_account:
+            detail = (f"{preset.where}: account {pin} still resolves through usage until "
+                      "the core accounts list is configured")
+        else:
+            detail = (f"{preset.where}: profile_dir resolves to account {pin}; it keeps "
+                      "today's profile selection until the core accounts list is "
+                      "configured")
+        yield Row(MODULE, f"account.{preset.where}", "warn", detail,
+                  "add this harness's accounts to moxi.accounts, then make the pins agree")
+    for item in rotation.entries(found):
+        if not item.usage_account or accounts.configured(item.harness, env):
+            continue
+        held = None
+        if item.preset:
+            kind, _, name = item.preset.partition(".")
+            held = found.table(kind).get(name) if kind in presets.KINDS else None
+        pin = (accounts.pin_id({**found.defaults, **held.values}, item.harness, env)
+               if held is not None else None)
+        if pin is not None and pin != item.usage_account:
+            words = (f"rotation.{item.name} usage_account names {item.usage_account}, but "
+                     f"preset {item.preset} pins {pin}; the preset keeps today's launch "
+                     "resolution until the core accounts list is configured")
+        elif pin is not None:
+            words = (f"rotation.{item.name} usage_account and preset {item.preset} both "
+                     f"name {pin}; it still resolves through usage until the core "
+                     "accounts list is configured")
+        else:
+            words = (f"rotation.{item.name} usage_account {item.usage_account} still "
+                     "resolves through usage until the core accounts list is configured")
+        yield Row(MODULE, f"account.rotation.{item.name}", "warn", words,
+                  "add this harness's accounts to moxi.accounts, then make the pins agree")
+
+
+def _service_profile_dirs() -> list[tuple[str, str]]:
+    """Launcher or queue services whose own environment pins Claude's folder.
+
+    systemd reads the service's effective environment from the user manager;
+    launchd reads the `EnvironmentVariables` of the unit's plist, the file
+    `moxi.units` writes for it. Task Scheduler tasks carry no service
+    environment at all: a task's XML holds only its action's command,
+    arguments and working directory, and its writer passes a unit's
+    variables only as the gate's `--home` argument, so this says nothing
+    on that backend.
+    """
+    backend = units.backend()
+    if backend == "systemd":
+        return _systemd_profile_dirs()
+    if backend == "launchd":
+        return _launchd_profile_dirs()
+    return []
+
+
+def _systemd_profile_dirs() -> list[tuple[str, str]]:
+    found: list[tuple[str, str]] = []
+    for unit in units.ids(MODULE, "queue", "timer"):
+        if not unit.endswith(".service"):
+            continue
+        try:
+            ran = subprocess.run(
+                ["systemctl", "--user", "show", unit, "--property=Environment", "--value"],
+                capture_output=True, text=True, timeout=5, check=False)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if ran.returncode != 0:
+            continue
+        for word in shlex.split(ran.stdout):
+            name, equal, value = word.partition("=")
+            if equal and name == "CLAUDE_CONFIG_DIR" and value:
+                found.append((unit, value))
+    return found
+
+
+def _launchd_profile_dirs() -> list[tuple[str, str]]:
+    # launchd's unit files are the plists in ~/Library/LaunchAgents, one per
+    # label `moxi.units` gives in `units.ids`.
+    from pathlib import Path
+
+    agents = Path(os.path.expanduser("~")) / "Library" / "LaunchAgents"
+    found: list[tuple[str, str]] = []
+    for label in units.ids(MODULE, "queue", "timer"):
+        try:
+            body = plistlib.loads((agents / f"{label}.plist").read_bytes())
+        except (OSError, ValueError):
+            continue
+        if not isinstance(body, dict):
+            continue
+        variables = body.get("EnvironmentVariables")
+        if not isinstance(variables, dict):
+            continue
+        value = variables.get("CLAUDE_CONFIG_DIR")
+        if isinstance(value, str) and value:
+            found.append((str(body.get("Label") or label), value))
+    return found
+
+
+def account_pass_env_row() -> Row | None:
+    """Warn when a relaunch pass list names a harness home variable, which the
+    recorded account's environment is applied after, so it is removable."""
+    from moxi.config import ConfigError
+
+    try:
+        current = settings.current()
+    except (ConfigError, OSError):
+        return None
+    found = [key for key in ("relaunch.pass_env", "relaunch.director_pass_env")
+             if "CLAUDE_CONFIG_DIR" in current[key]]
+    if not found:
+        return None
+    detail = (f"{', '.join(found)} lists CLAUDE_CONFIG_DIR; a relaunch, repair or "
+              "resume applies its row's recorded account after the pass list, so "
+              "the entry does not change the account")
+    return Row(MODULE, "account.relaunch-pass-env", "warn", detail,
+               "remove CLAUDE_CONFIG_DIR from relaunch.pass_env and "
+               "relaunch.director_pass_env")
+
+
+def account_service_row() -> Row | None:
+    """Warn when a launcher service would hand every launch one inherited profile."""
+    found = _service_profile_dirs()
+    if not found:
+        return None
+    detail = "; ".join(f"{name} carries CLAUDE_CONFIG_DIR={value}" for name, value in found)
+    return Row(MODULE, "account.service-env", "warn", detail,
+               "remove CLAUDE_CONFIG_DIR from the launcher or queue service environment, "
+               "then reinstall or restart that service")
 
 
 def child_rows() -> Iterator[Row]:
@@ -150,12 +333,11 @@ def catalog_row(diff: catalog.Diff) -> Row:
     if diff.missing:
         command = catalog.load(diff.harness).command or diff.harness
         return Row(MODULE, name, "off", f"{command} is not on PATH")
-    row = _catalog_diff_row(diff)
-    return _reads_row(diff.harness, row)
+    return _catalog_diff_row(diff)
 
 
 def _catalog_diff_row(diff: catalog.Diff) -> Row:
-    """One installed harness's catalog/help result, before its reads-folder check."""
+    """One installed harness's catalog/help result."""
     name = f"catalog.{diff.harness}"
     # A help that could not be read doesn't hide a flag removed from one that could.
     errors = [h.error for h in diff.helps if h.error]
@@ -174,140 +356,16 @@ def _catalog_diff_row(diff: catalog.Diff) -> Row:
                         f"{_flags(h.added)}")
         if h.gone:
             said.append(f"{h.command} no longer lists {_flags(h.gone)}")
+        if h.mismatched:
+            said.append(f"{h.command} shows another value shape for "
+                        f"{_flags(h.mismatched)} than the catalog holds")
     if said:
         return Row(MODULE, name, "warn", "; ".join(said) + _version(diff),
                    "nothing to do now: an unknown flag "
-                   + ("passes on after --" if catalog.passes_on(diff.harness)
+                   + ("needs --off-posture" if catalog.passes_on(diff.harness)
                       else "is refused"))
     helps = " and ".join(h.command for h in diff.helps)
     return Row(MODULE, name, "ok", f"the catalog matches {helps}{_version(diff)}")
-
-
-def _reads_row(harness: str, row: Row) -> Row:
-    """Add the placed-target warning to a person-only catalog row."""
-    own = catalog.load(harness)
-    if own.launched_by != "person" or not own.reads:
-        return row
-    from moxi import place
-
-    found = [(target, read) for target in place.targets()
-             if (read := _read_location(target.path, own.reads)) is not None]
-    if not found:
-        return row
-    command = own.command or harness
-    count = len(found)
-    kinds = {target.kind for target, _read in found}
-    if kinds == {"skill"}:
-        things = "skill" if count == 1 else "skills"
-    elif kinds == {"agent"}:
-        things = "agent file" if count == 1 else "agent files"
-    else:
-        things = "target" if count == 1 else "targets"
-    paths = ", ".join(_shown_path(target.path) for target, _read in found)
-    warning = f"Moxi placed {count} {things} where {command} reads them: {paths}"
-    fixes: list[str] = []
-    sources = [(target, *_target_source(target, read)) for target, read in found]
-    if any(source == "built-in" for _target, source, _key in sources):
-        fixes.append("run moxi install to move them")
-    keys = []
-    for _target, source, key in sources:
-        if source != "setting":
-            continue
-        if key is not None and key not in keys:
-            keys.append(key)
-    fixes.extend(f"your setting {key} points there; point it at another folder and run "
-                 "moxi install" for key in keys)
-    detail = warning if row.state == "ok" else f"{row.detail}; {warning}"
-    fix = "; ".join(filter(None, (row.fix, *fixes))) or None
-    return Row(row.module, row.name, "warn" if row.state == "ok" else row.state,
-               detail, fix, needs=row.needs)
-
-
-def _target_source(target: Any, read: str) -> tuple[str | None, str | None]:
-    """Where a matched target's directory came from, including loadout's project row."""
-    if target.owner != "loadout" or read.startswith(("~", "/")):
-        return target.source, target.key
-    from moxi import config, modules
-
-    found = modules.load("loadout")
-    if not found.ok:
-        return None, None
-    try:
-        settings = config.load("loadout", config.schema_for(found))
-    except config.ConfigError:
-        return None, None
-    key = "project_folders"
-    if settings.source(key) != config.FILE:
-        return "built-in", None
-    row = settings[key].get(target.harness)
-    kind = "skills" if target.kind == "skill" else "agents"
-    if (isinstance(row, Mapping) and kind in row
-            and _project_setting_points_to_target(target, read, row[kind])):
-        return "setting", key
-    return "built-in", None
-
-
-def _project_setting_points_to_target(target: Any, read: str, value: object) -> bool:
-    """Whether a project-relative setting still names the matched placement directory."""
-    if not isinstance(value, str) or not value:
-        return False
-    target_dir = os.path.normpath(os.path.abspath(os.fspath(target.target_dir)))
-    read_dir = os.path.normpath(read).strip(os.sep)
-    target_with_separator = os.path.normcase(target_dir + os.sep)
-    marker = os.path.normcase(os.sep + read_dir + os.sep)
-    position = target_with_separator.rfind(marker)
-    if position < 0:
-        return False
-    project_dir = target_dir[:position] or os.sep
-    configured = value if os.path.isabs(value) else os.path.join(project_dir, value)
-    configured_dir = os.path.normcase(os.path.normpath(os.path.abspath(configured)))
-    return configured_dir == os.path.normcase(target_dir)
-
-
-def _read_location(target: os.PathLike[str], reads: Sequence[str]) -> str | None:
-    """The first catalog reads folder containing ``target``, including a relative part."""
-    from moxi import paths
-
-    path = os.path.normcase(os.path.normpath(os.path.abspath(os.fspath(target))))
-    for read in reads:
-        if read.startswith("~"):
-            root = paths.home() / read[2:] if read.startswith(("~/", "~\\")) \
-                else paths.home()
-            if _inside(path, root):
-                return read
-        elif os.path.isabs(read):
-            if _inside(path, read):
-                return read
-        else:
-            wanted = tuple(os.path.normcase(part) for part in os.path.normpath(read).split(os.sep)
-                           if part not in ("", "."))
-            parts = tuple(os.path.normcase(part) for part in os.path.normpath(path).split(os.sep)
-                          if part)
-            if wanted and any(parts[index:index + len(wanted)] == wanted
-                              for index in range(len(parts) - len(wanted) + 1)):
-                return read
-    return None
-
-
-def _inside(path: str, root: os.PathLike[str] | str) -> bool:
-    root_path = os.path.normcase(os.path.normpath(os.path.abspath(os.fspath(root))))
-    try:
-        return os.path.commonpath((path, root_path)) == root_path
-    except ValueError:
-        return False
-
-
-def _shown_path(path: os.PathLike[str]) -> str:
-    from moxi import paths
-
-    absolute = os.path.abspath(os.fspath(path))
-    try:
-        relative = os.path.relpath(absolute, paths.home())
-    except (LookupError, ValueError):
-        return absolute
-    if relative == os.pardir or relative.startswith(os.pardir + os.sep):
-        return absolute
-    return "~" if relative == "." else "~/" + relative.replace(os.sep, "/")
 
 
 def _rotation_commands() -> list[str]:
@@ -340,6 +398,51 @@ def queue_row() -> Row:
                    "on; nobody is told if it stops (watch.enabled is off)",
                    "moxi config set launcher watch.enabled true")
     return Row(MODULE, QUEUE, "ok", "on; the watch tells the queue owner if it stops")
+
+
+def relaunch_fallback_row() -> Row:
+    """Whether a failed live launch has an awake agent recipient besides itself."""
+    from moxi.config import ConfigError
+
+    from . import settings
+
+    try:
+        current = settings.current()
+    except (ConfigError, OSError) as exc:
+        return Row(MODULE, RELAUNCH_FALLBACK, "warn",
+                   f"the launcher's config can't be read: {exc}")
+    fallback = str(current[RELAUNCH_FALLBACK] or "").strip()
+    if fallback:
+        return Row(MODULE, RELAUNCH_FALLBACK, "ok",
+                   f"failed relaunch notices can fall back to {fallback}")
+    comms = None
+    if modules.available("comms"):
+        found = modules.load("comms", interface=4)
+        comms = found.api if found.ok else None
+    try:
+        with store.reading() as conn:
+            rows = [] if conn is None else live.live(conn)
+    except (StoreError, sqlite3.Error, OSError):
+        rows = []
+    for launch in rows:
+        if not launch.identity:
+            continue
+        names = notices.directors(launch)
+        if comms is not None:
+            names = notices.recipients(
+                comms, names, notices.policy_directors(launch, comms))
+            names = notices.without_identity(
+                comms, names, launch.identity or "", launch.scope)
+        else:
+            own = f"{launch.identity}@{launch.scope}" if launch.scope else launch.identity
+            names = [name for name in names if name not in (launch.identity, own)]
+        if not names:
+            return Row(MODULE, RELAUNCH_FALLBACK, "warn",
+                       f"a failed relaunch of {launch.identity} reaches only the operator's mail; "
+                       "set relaunch.fallback",
+                       "moxi config set launcher relaunch.fallback NAME")
+    return Row(MODULE, RELAUNCH_FALLBACK, "ok",
+               "every live launch has an awake agent recipient besides itself")
 
 
 def queue_path_row() -> Row:

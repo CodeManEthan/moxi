@@ -23,11 +23,19 @@ COMPONENTS = {
 - `home_as: "main"` is a piece for the main spot. Home has one spot, and shows the main
   piece with the lowest `order` among the installed modules (ties go to the module whose
   name sorts first).
+- `home_as: "facts"` draws nothing. It reports facts about things another module's row
+  draws, by key; see [Facts about another module's things](#facts-about-another-modules-things).
 - Without `home_as`, a block with `home: True` is shown on the modules view, as before.
 
 `home_as` needs `home: True` and `place: "block"`. With anything else, or with another
 word, the component is refused and the modules view says why. `order` is a whole number
 from 0 to 999; a missing or wrong one reads as 500.
+
+`about` says what kind of key facts are joined by: `session` (a launch id) or `harness`
+(a harness's name). A `facts` component must carry one, to say what its facts are about.
+A `row` component may, to say it draws things of that kind and takes facts about them.
+Another word, an `about` on any other component, or a `facts` component without one is
+refused, and the modules view says why.
 
 The `order` scale for a main piece: under 100 for a piece that is the reason most people
 open Moxi. A row's `order` is only its place among the rows; the shell's own Health row is
@@ -138,6 +146,69 @@ What Home does with it:
 Declare `open` among the component's `attributes` (`{"open": {"type": "bool"}}`) when it
 opens.
 
+### Items and figures
+
+A report may carry two more lists, both optional. A report that sends neither is read as
+before, and today Home still draws every row from its `parts`.
+
+```js
+detail: {
+  parts: [{ text: "1 session uncovered", heavy: true }],
+  needs: 20,
+  items: [{ key: "20261201-1614-planner", title: "planner", words: "goes cold at 05:07 PM",
+            harness: "claude", harness_label: "Claude Code", model: "opus", detail: "slot 4" }],
+  figures: [{ label: "Claude Code", value: 9, harness: "claude" },
+            { label: "Codex weekly", value: 92, unit: "%", max: 100, tick: 61, harness: "codex" }],
+}
+```
+
+| field | what it means |
+|---|---|
+| `items` | One per thing that needs the user. Read only while the report's `needs` is above 0, and then every one: there is no cap. |
+| `figures` | The row's numbers. Home reads the first 6 good ones and no more. |
+
+An item:
+
+| field | what it means |
+|---|---|
+| `key` | What the item is about, unique in the report: a launch id, `questions`, a plan window's id. A second item with a key already taken is left out. |
+| `title` | The thing, on one line: a session's name, `3 questions`, `Codex weekly`. |
+| `words` | The need in words, such as `goes cold at 05:07 PM`. |
+| `needs` | Optional. A number on the scale below; absent or not above 0, the item takes the report's `needs`. |
+| `harness`, `harness_label`, `model` | Optional. The harness's name, its display name and the model, for the harness mark. |
+| `detail` | Optional. One dim line: a slot, an excerpt the component wrote, a reset time. |
+| `href` | Optional. Where the item links: a path on the shell, or an `http` or `https` address. Any other kind of address is left out. |
+
+A figure:
+
+| field | what it means |
+|---|---|
+| `label` | What is counted or measured, on one line: `running`, `Codex weekly`. |
+| `value` | A number: the count, or the used part of a meter. |
+| `unit` | Optional: `%`, `jobs`. |
+| `max` | Optional, a number above 0. With it the figure is a meter of `value` out of `max`; without it, a count. |
+| `tick` | Optional, with `max`: one mark on the meter, on the same scale, such as the part of a window's time gone. |
+| `harness`, `harness_label` | Optional. The harness the figure belongs to, and its display name. |
+
+Home leaves out an item without a `key`, a one-line `title` or `words`, and a figure
+without a one-line `label` or a number for `value`, as it leaves out a part without a
+text. An optional field of the wrong type reads as absent, the rest of the item or figure
+is kept. Figures never take a state colour: say what is wrong in an item's words.
+
+### `needs-drawn`
+
+`needs-drawn` is the boolean attribute Home sets on a row component whose items it draws,
+each once, in a group of what needs the user. While it is set the component leaves out of
+its own drawing every thing it sent as an item, by key, and draws the rest as before.
+Declare it among the component's `attributes`, as `open` is:
+
+```python
+"attributes": {"open": {"type": "bool"}, "needs-drawn": {"type": "bool"}},
+```
+
+This Home draws no such group and sets the attribute on no component, so a component
+that declares it draws as it does without it.
+
 ### The `needs` scale
 
 | `needs` | when |
@@ -157,11 +228,68 @@ line, `This phone reads only here.` A row's
 component runs on the phone too, so every route and topic it reads must be one the
 gateway serves, with paths and free text marked. Leave out an act the phone cannot reach.
 
+## Facts about another module's things
+
+A component reads only its own module. When another module knows something about the
+things a row draws, such as which sessions are in a turn or the name typed for a session,
+it says so in a facts component, and Home hands the facts to the row as data. Neither
+names the other.
+
+```python
+COMPONENTS = {
+    "session-facts": {"script": "session-facts.js", "title": "Turns",
+                      "doc": "Which sessions are in a turn", "contract": 1,
+                      "place": "block", "home": True, "home_as": "facts",
+                      "about": "session", "order": 100},
+}
+```
+
+Home places each installed facts component once, in a host that is never shown, on the
+desk and on the phone. The component reports its facts by dispatching an event from
+itself whenever they change:
+
+```js
+this.dispatchEvent(new CustomEvent("moxi-home-facts", {
+  bubbles: true, composed: true,
+  detail: { facts: [{ key: "20261201-1614-planner", mark: "working", words: "in a turn" }] },
+}));
+```
+
+| field | what it means |
+|---|---|
+| `key` | What the fact is about: a launch id for `about: "session"`, a harness's name for `about: "harness"`. |
+| `name` | Optional. A name to show for the thing, on one line. |
+| `mark` | Optional. `working` or `idle`; another word is left out. |
+| `words` | Optional. The state's word. |
+
+Each report replaces the component's last; `null`, or no event yet, is nothing to report.
+A fact without a key, a second fact for a key, and a fact left with no field are left out.
+A component whose route the phone can't read reports nothing there.
+
+What Home does with them:
+
+- **Merged by key.** Home joins every facts component's facts of one kind by key. Two that
+  give one field of one key: the lower `order` wins, then the module and name that sort
+  first.
+- **Handed as data.** Home sets the result as the `facts` property of every row component
+  whose `about` is the same kind: an object by key, each value
+  `{name?, mark?, words?, figures?}`, with no prototype. It sets it once the component is
+  placed, `{}` while there are no facts, and again each time the facts change; a report
+  that changes nothing sets nothing.
+- **A harness's figures.** For `about: "harness"`, each key also gets `figures`: every
+  figure of every row report that names that harness, in the rows' order.
+
+The row draws a fact in its own rows with ui's own elements, `<moxi-ui-mark>` for `mark`.
+Its own state for a thing wins over a fact's `mark`; a fact's `name` wins over its own
+name. With no fact for a thing it draws what it would without facts.
+
 ## The Health row
 
 The shell's own row. It reads the doctor run the shell keeps (`GET /m/ui/api/checks`, the
 topic `ui.checks`) and says `All checks pass`, how many checks warn, or how many fail; a
-failing check gives it `needs: 30`. Opened, it lists only the checks that fail or warn,
+failing check gives it `needs: 30`. Once a run that worked is read, its report carries two
+count figures, `failing` and `warnings`. It sends no items: while a check fails, its line
+is what needs the user, and opening it is how to act on it. Opened, it lists only the checks that fail or warn,
 each with its fix to copy, the way to the full list on the modules view, and `Check
 again`. On the phone it shows the counts and each check's module and name, and no text
 of the check's own. Each path in the name that starts a word, or follows `:` or `=`, with

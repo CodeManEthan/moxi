@@ -1860,6 +1860,7 @@ REEXPORTS = {
     "parse_patch": "moxi_repo.added",
     "quote_arg": "moxi_repo.run",
     "read_added": "moxi_repo.added",
+    "reads_anonymously": "moxi_repo.anonymous",
     "resolve_project": "moxi_repo.projects",
     "resolve_repo": "moxi_repo.gitconf",
     "saved_spec": "moxi_repo.committer",

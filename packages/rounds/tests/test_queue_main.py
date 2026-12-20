@@ -245,11 +245,10 @@ def test_a_requested_head_stays_wanted_after_the_target_moves(
     assert main_pushes(fake) == [first]
 
 
-@pytest.mark.parametrize("word", [ci.ABSENT, queue_ci.CANCELLED])
-def test_with_no_ref_a_requested_head_is_given_up_though_the_target_moved_first(
-        repo, ready, fake, lander_pass, write_config, word):
+def test_with_no_ref_an_absent_requested_head_is_given_up_though_the_target_moved_first(
+        repo, ready, fake, lander_pass, write_config):
     write_config(config_text(table='director = "dir-a"'))
-    head = a_red_batch_on(repo, ready, fake, lander_pass, word=word)
+    head = a_red_batch_on(repo, ready, fake, lander_pass, word=ci.ABSENT)
     assert gave_up() == []
     hand_commit(repo, "hand.txt")
     lander_pass(batching.ABSENT_S)
@@ -353,24 +352,20 @@ def test_a_given_up_m_is_still_read_and_a_run_pushed_by_hand_lets_its_batch_go_o
     assert queue().running().role == batching.CONFIRMATION
 
 
-@pytest.mark.parametrize("word, said", [
-    (ci.ABSENT, "never showed"),
-    (queue_ci.CANCELLED, "was cancelled"),
-], ids=["absent", "cancelled"])
-def test_with_no_ref_a_red_batchs_m_with_no_run_or_a_cancelled_one_is_given_up_and_still_read(
-        repo, ready, fake, lander_pass, write_config, comms, word, said):
+def test_with_no_ref_a_red_batchs_absent_m_is_given_up_and_still_read(
+        repo, ready, fake, lander_pass, write_config, comms):
     write_config(config_text(table='director = "dir-a"'))
-    head = a_red_batch_on(repo, ready, fake, lander_pass, word=word)
+    head = a_red_batch_on(repo, ready, fake, lander_pass, word=ci.ABSENT)
     assert main_pushes(fake) == [] and gave_up() == []
     lander_pass(batching.ABSENT_S)
     assert gave_up() == [(head, batching.NO_REF_WHY)]
     lander_pass(2 * batching.ABSENT_S)
     told_dir = comms.to("dir-a")
     assert len(told_dir) == 1 and "names no ref" in told_dir[0]
-    assert f"main's full run at {head[:12]} {said}" in told_dir[0]
+    assert f"main's full run at {head[:12]} never showed" in told_dir[0]
     assert "run the full workflows there by hand and the lander reads that run" in (
         told_dir[0])
-    assert (f"main's full run at {head[:12]} {said}, and the ci setting names no "
+    assert (f"main's full run at {head[:12]} never showed, and the ci setting names no "
             "ref to push it to") in queue_view.lines(queue(), lander_runs=False)
     assert queue().member(ROUND, "B1").state == queue_file.HELD
     fake.words[head] = ci.GREEN

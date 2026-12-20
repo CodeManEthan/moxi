@@ -12,13 +12,31 @@ events and hands each digest to it, named by the digest's id as its `ref`.
     the binding        ClaudeShim.start(): registered before `claude` starts
     the tool token     its hash registered after every bind, the first before `claude`
     the claim socket   ClaudeShim's ClaimHolder, rooted at the `claude` process
-    finding            turns.find(harness_pid=<claude>), once a second until an endpoint answers
+    finding            by the launch's proofs (below), once a second until an endpoint answers
     the stop handler   Session.handle_stops(on_stop): the decision is ClaudeShim.on_stop
     release points     each TurnEnded, and an idle session (no turn open, mail queued)
     a digest           Session.deliver(text, ref=<digest>, by="comms", senders=<its
                        senders>), settled from its turn's end
     interrupt mail     Session.steer(text, ref=<digest>, by="comms", senders=<its
                        senders>) into the running turn
+
+**Whose endpoint.** comms knows the session's harness only from turns' record of it, the
+pid an endpoint answers, and takes an endpoint as this launch's only when the launch
+proves it. The session's root is the wrapper's process; the launched process is what
+the wrapper ran (on Linux and macOS the root itself, kept across the exec; on Windows
+the wrapper's child, named on the adapter's stdin):
+
+    the exec kept the pid   the endpoint's harness is the root (Linux, macOS)
+    the session id          the endpoint answers the id the launch named, or the one a
+                            look learned, as its own or an earlier one of its launch,
+                            and its harness runs under the launched process (any system)
+
+Either proof counts only for an endpoint whose harness is `claude`: an endpoint of
+another name, one comms has no note for included, is closed and never taken. A launch
+that names no id (an unnamed resume) has the first proof only. When nothing
+answers by it but an endpoint runs under the root (a program that runs Claude as its
+child), the adapter never takes that endpoint: it says once, in its log and the
+session's note, that it can't tell which session is the launch's, and mail waits.
 
 **Finding the endpoint.** Turns' Claude runner starts the endpoint at the session's
 start, and it answers once it has its session id. Until this adapter has found it, mail
@@ -54,8 +72,15 @@ boundary like any other.
 names every delivery the turn took, the opening one and each steered one, by ref, so each
 digest settles from its own turn:
 
-    turn ended answer                  handled: the daemon deletes its rows
+    turn ended answer                  handled: the daemon deletes its rows; a limit
+                                       hold and its episode end
     turn ended otherwise               unhandled: the daemon hands it again later
+    turn ended synthetic (no request)  unhandled, and a limit hold stands: no plain or
+                                       interrupt mail is handed in until a turn ends
+                                       answer or the hold's deadline passes (the stated
+                                       reset, else a backoff from 60 s to 30 min); the
+                                       session's directors, else the queue owner, are
+                                       told once per episode
 
 What a hand-in's own outcome does before a turn names it:
 
@@ -98,12 +123,13 @@ monitor's report) included. While no turn runs, the watch asks for `done`'s read
 `cold` the daemon's `session` read of its own name, and, before an automatic cause
 fires, the session's busy count (`Session.agents()`), which the host offers while a run
 holds background work. The first cause ends the session: one log line, `headless session
-ended: <cause>`, and SIGTERM to the host through its pidfd (`headless.end`). The host
+ended: <cause>`, and the host ended through its handle (`headless.end`). The host
 holds a lifeline only this adapter holds, so it ends with the adapter too, by any death,
 and no new adapter is started for it (`respawn`).
 
-**What ends it.** `claude`'s exit, seen on the handle the wrapper took before it forked
-(a pidfd, so a reused pid cannot stand in for it). The adapter closes its binding, which
+**What ends it.** `claude`'s exit, seen on the adapter's handle on it (`moxi.proc.Handle`,
+taken after the fork and checked against the start time the wrapper read before it, so a
+reused pid cannot stand in for it). The adapter closes its binding, which
 deregisters the name, and removes its claim socket and claim file. An adapter that dies
 first leaves its claim file (an adapter whose watch on `claude` fails keeps it too): a
 socket that answers no one under a live `claude` (`claimfile.adapter_gone`). The daemon
@@ -119,15 +145,20 @@ from __future__ import annotations
 
 import logging
 import os
-import select
 import threading
 import time
 
-from .. import constants
+from moxi.proc import Handle, ProcId
+
+from .. import constants, teller
 from . import headless as headless_mod
-from .claude_shim import DELIVERY_BY, ClaudeShim, takes_report
+from .claude_shim import DELIVERY_BY, ClaudeShim, takes_report, takes_report_kind
 
 log = logging.getLogger("comms.claude.adapter")
+
+#: The harness name of the endpoints this adapter takes. An endpoint of any other name,
+#: one comms has no note for included, is never this launch's.
+HARNESS = "claude"
 
 #: How often the adapter looks for its session's endpoint while it has none: once
 #: a second.
@@ -142,6 +173,10 @@ LOOK = "look"
 RELOOK = "relook"
 #: The outcome that settles a digest `handled`.
 ANSWER = "answer"
+#: The first backoff step of a limit hold with no stated reset, in seconds.
+LIMIT_HOLD_FIRST_S = 60.0
+#: The longest backoff step of a limit hold with no stated reset, in seconds.
+LIMIT_HOLD_MAX_S = 1800.0
 #: The steer refusals that fall back to `deliver`: no turn runs to take the text, or the
 #: host has no accepted load.
 STEER_FALLBACK = ("idle", "loading")
@@ -149,12 +184,21 @@ STEER_FALLBACK = ("idle", "loading")
 GONE = "gone"
 
 
-def _hand_args(fn, ref, senders, report) -> dict:
+def _hand_args(fn, ref, senders, report, report_kind=None) -> dict:
     """The keyword arguments of one hand-in. `report` is included when `fn` accepts it."""
     args = {"ref": ref, "by": DELIVERY_BY, "senders": senders}
     if report is not None and takes_report(fn):
         args["report"] = report
+        if report_kind == "finding" and takes_report_kind(fn):
+            args["report_kind"] = report_kind
     return args
+
+
+def _moment(epoch: float) -> str:
+    """A wall time as the operator reads it."""
+    from moxi import times
+
+    return times.moment(epoch)
 
 
 def _turns_api():
@@ -192,12 +236,13 @@ class Hand:
     its endpoint's loss, for the next look to judge."""
 
     def __init__(self, ref, digest, text: str, delivery, *, steer: bool, senders=(),
-                 report: str | None = None):
+                 report: str | None = None, report_kind: str | None = None):
         self.ref = ref
         self.digest = digest
         self.text = text
         self.senders = tuple(senders)
         self.report = report
+        self.report_kind = report_kind
         self.delivery = delivery
         self.steer = steer
         self.boundary = not steer
@@ -219,8 +264,9 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
     """One Claude Code session's comms: the shim's binding, queue and ledger, delivered
     through turns.
 
-    `harness_pid` is the session's `claude` process, which `find(harness_pid=…)` matches:
-    for a headless launch, turns' Claude host. `turns` is the `moxi_turns` API
+    `harness_pid` is the session's root (the wrapper's process; on Linux and macOS
+    `claude`, or for a headless launch turns' Claude host, after the exec). `launched`
+    and `unplaced` are as in the attributes below. `turns` is the `moxi_turns` API
     (injectable for a test). A headless launch passes its `brief` and `exit_rule`
     (`HeadlessEnding`)."""
 
@@ -234,13 +280,22 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
                  wait_retry: float = WAIT_RETRY, clock=time.monotonic,
                  brief: str | None = None,
                  exit_rule: headless_mod.ExitRule | None = None,
-                 watch_clock=time.monotonic, headless_tick_s: float = headless_mod.TICK_S):
+                 watch_clock=time.monotonic, headless_tick_s: float = headless_mod.TICK_S,
+                 launched=None, unplaced=None):
         self._init_headless(exit_rule, watch_clock=watch_clock, tick_s=headless_tick_s)
         #: A headless launch's brief, handed to the session as its first turn once.
         self.brief = brief
         self._brief_handed = False
         self.shim = shim
         self.harness_pid = int(harness_pid)
+        #: `launched()`: the pid of the process the wrapper ran, None until it is known.
+        #: The root's own pid where the exec kept it (Linux, macOS).
+        self.launched = launched if launched is not None else lambda: self.harness_pid
+        #: `unplaced(line)` writes the session's note when the launch's endpoint can't
+        #: be told apart (an unnamed resume through a program that runs Claude as its
+        #: child); said once.
+        self.unplaced = unplaced
+        self._unplaced_said = False
         self.turns = turns if turns is not None else _turns_api()
         self.look_interval = look_interval
         self.idle_poll = idle_poll
@@ -267,6 +322,20 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
         self._threads: list[threading.Thread] = []
         self._seen = 0
         self._settled_at: float | None = None
+        #: The limit hold: its deadline on `self._clock`, its kind and words, the
+        #: episode's start (wall seconds), the next backoff step and whether its
+        #: notice was told. The episode stays open after its deadline passes.
+        self._hold_deadline: float | None = None
+        self._hold_kind: str | None = None
+        self._hold_words: str | None = None
+        self._hold_started: float | None = None
+        self._hold_step: float = LIMIT_HOLD_FIRST_S
+        self._hold_notified = False
+        self._hold_resets_at: float | None = None
+        #: The turn the standing hold was armed for, so the same turn's second
+        #: report (its delivery's `Ended` and its watch's `TurnEnded`, in either
+        #: order) does not arm it again.
+        self._hold_armed_turn_id: str | None = None
         shim.handover = self._handover
         shim.endpoint = False
         if exit_rule is not None:
@@ -328,11 +397,14 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
         """One look for the session's endpoint. True when one was found, its stops
         handled and its watch begun."""
         t = self.turns
-        s = t.find(harness_pid=self.harness_pid)
+        s = self._find()
         if s is None:
             return False
         try:
-            stops = s.handle_stops(self._on_stop)
+            # The stop handler is a capability: a session that doesn't offer it takes
+            # mail at its turn boundaries only.
+            stops = (s.handle_stops(self._on_stop) if "stop-handler" in s.capabilities
+                     else None)
         except t.TurnsError as exc:
             log.info("the session's endpoint did not take this adapter as its stop "
                      "handler (%s); looking again", exc)
@@ -381,6 +453,50 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
             # that turn's end.
             self.shim.notify_activity(LOOK if first else RELOOK)
         return True
+
+    def _find(self):
+        """The launch's endpoint by its proofs, or None. Only a Claude endpoint is the
+        launch's. Every endpoint read and not taken is closed."""
+        t = self.turns
+        launched = self.launched()
+        if launched is None:
+            return None                         # the wrapper hasn't named it yet
+        kept = launched == self.harness_pid
+        if kept:
+            s = _claude(t.find(harness_pid=launched))
+            if s is not None:
+                return s
+        named = self.shim.session_id
+        if named:
+            return self._by_id(named, launched)
+        if kept and not self._unplaced_said:
+            below = _claude(t.find(descendant_of_pid=launched))
+            if below is not None:
+                _close(below)
+                self._unplaced_said = True
+                log.warning("%s", UNPLACED)
+                if self.unplaced is not None:
+                    try:
+                        self.unplaced(UNPLACED)
+                    except Exception:                          # noqa: BLE001
+                        log.exception("the session's note could not be written")
+        return None
+
+    def _by_id(self, named: str, launched: int):
+        """The Claude endpoint that answers `named` and whose harness runs under
+        `launched`: every live endpoint is read, so another terminal's session of the same
+        id, and an endpoint of another harness, are passed over."""
+        found = None
+        for s in self.turns.sessions():
+            info = s.info
+            answers = (info.get("session_id") == named
+                       or named in (info.get("earlier") or ()))
+            if (found is None and answers and s.harness == HARNESS
+                    and _runs_under(s.pid, launched)):
+                found = s
+            else:
+                _close(s)
+        return found
 
     # ------------------------------------------------------------------ headless
     def _deliver_brief(self, s) -> None:
@@ -455,7 +571,7 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
                 self.shim.settle_steered(hand.digest, handled=False)
             settled = True
         if settled:
-            self.shim._send_turn()
+            self.shim._send_turn(hand_in_failed=True)
 
     def _learn_session(self, session_id) -> None:
         """The session id a look read. The first one this adapter learns is not a new
@@ -581,6 +697,14 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
                     boundary_named = True
                 else:
                     self.shim.settle_steered(hand.digest, handled=handled)
+            if handled:
+                self._end_limit_episode()
+            else:
+                self._set_limit_hold(
+                    synthetic=getattr(event, "synthetic", False),
+                    error_kind=getattr(event, "error_kind", None), error=error,
+                    resets_at=getattr(event, "resets_at", None), turn_id=event.turn_id,
+                    holds_mail=boundary_named or any(h is not None for h in named))
             if boundary_named:
                 # The boundary digest's own turn: it settles, and the next one goes in.
                 self.shim.on_turn_boundary(failed=not handled, answered=handled)
@@ -601,9 +725,118 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
                                      phase="brief" if is_brief else "later",
                                      brief_completed=brief_completed)
 
+    # ------------------------------------------------------------------ limit hold
+    @property
+    def limit_hold(self) -> bool:
+        """Whether a limit hold stands (no mail is handed in)."""
+        return self._hold_deadline is not None
+
+    def _set_limit_hold(self, *, synthetic, error_kind, error, resets_at,
+                        holds_mail: bool, turn_id=None) -> None:
+        """Arm the limit hold from a synthetic turn's end, under the lock, before
+        any boundary flush. A stated reset in the future is the deadline; a past
+        one counts as none stated, as does none, and takes the backoff step. One
+        turn arms it once: its delivery's `Ended` and its watch's `TurnEnded`
+        both report the same turn, in either order."""
+        if not synthetic:
+            return
+        if (self._hold_deadline is not None and self._hold_started is not None
+                and turn_id == self._hold_armed_turn_id):
+            return
+        self._hold_armed_turn_id = turn_id
+        now_wall = time.time()
+        if self._hold_started is None:
+            self._hold_started = now_wall
+            self._hold_step = LIMIT_HOLD_FIRST_S
+            self._hold_notified = False
+        self._hold_kind = error_kind
+        self._hold_words = error
+        self._hold_resets_at = resets_at if resets_at and resets_at > now_wall else None
+        if self._hold_resets_at is not None:
+            self._hold_deadline = self._clock() + (self._hold_resets_at - now_wall)
+        else:
+            step = min(max(self._hold_step, 0.0), LIMIT_HOLD_MAX_S)
+            self._hold_deadline = self._clock() + step
+            self._hold_step = min(step * 2 if step else LIMIT_HOLD_FIRST_S,
+                                  LIMIT_HOLD_MAX_S)
+        self.shim.delivery_hold = True
+        log.info("limit hold for %s: kind %s, %s", self.shim.identity or self.shim.name,
+                 error_kind, error)
+        if holds_mail or self.shim.queue:
+            self._notify_limit_hold()
+
+    def _end_limit_episode(self) -> None:
+        """A turn ended `answer`: the hold and its episode end, under the lock."""
+        self._hold_deadline = None
+        self._hold_started = None
+        self._hold_resets_at = None
+        self._hold_armed_turn_id = None
+        self._hold_step = LIMIT_HOLD_FIRST_S
+        self._hold_notified = False
+        self.shim.delivery_hold = False
+
+    def _notify_limit_hold(self) -> None:
+        """Tell the session's directors (else the queue owner) once per episode,
+        on a short worker thread. Never carries a message's text."""
+        if self._hold_notified or self._hold_started is None:
+            return
+        self._hold_notified = True
+        name = self.shim.identity or self.shim.name or "the session"
+        kind = self._hold_kind or "an API error"
+        words = f": {self._hold_words}" if self._hold_words else ""
+        if self._hold_resets_at is not None:
+            when = f"it resets at {_moment(self._hold_resets_at)}"
+        else:
+            deadline_wall = time.time() + max(self._hold_deadline - self._clock(), 0.0) \
+                if self._hold_deadline is not None else time.time()
+            when = (f"no reset stated; it tries again at {_moment(deadline_wall)}, "
+                    f"backing off to every {LIMIT_HOLD_MAX_S / 60:g} min")
+        text = (f"comms holds mail for {name}: its turn ended on {kind}{words} with no "  # noqa: MX7 -- `when` is already a times.moment reading
+                f"model request, and {when}. A successful request ends the hold sooner.")  # noqa: MX7 -- `when` is already a times.moment reading
+        log.info("%s", text)
+        directors = tuple(self.shim.directors or ())
+        key = ("limit-hold", str(name), str(int(self._hold_started)))
+
+        def tell() -> None:
+            try:
+                if directors:
+                    teller.tell("comms", "comms-notices", key, directors, text)
+                else:
+                    teller.tell("comms", "comms-notices", key, None, text,
+                                to_queue_owner=True)
+            except Exception:  # noqa: BLE001
+                log.exception("telling the limit hold for %s failed", name)
+
+        threading.Thread(target=tell, daemon=True, name="comms-limit-hold").start()
+
+    def _hold_expired(self) -> bool:
+        """The hold's deadline passed with no turn open: clear the hold (the
+        episode stays open) and make one probe or one release point. The probe
+        waits for the idle tick's guards (an endpoint, no open headless brief,
+        no boundary digest still waiting, no blocked shim); while one fails
+        the hold stands and the mail stays queued."""
+        if self._hold_deadline is None or self.turn_open:
+            return False
+        if self._clock() < self._hold_deadline:
+            if self.shim.queue:
+                self._notify_limit_hold()
+            return False
+        if (self.session is None or headless_mod.BRIEF_REF in self.hands
+                or self.boundary is not None or self.shim.awaiting_completion
+                or self.shim.blocked):
+            return False
+        self._hold_deadline = None
+        self._hold_armed_turn_id = None
+        self.shim.delivery_hold = False
+        if self.shim.queue:
+            self.shim.on_turn_boundary(idle=True)
+            return self.boundary is not None
+        self.shim.notify_activity(LOOK)
+        return False
+
     # ------------------------------------------------------------------ delivery
     def _handover(self, text: str, digest, *, steer: bool = False, senders=(),
-                  report: str | None = None) -> None:
+                  report: str | None = None, report_kind: str | None = None) -> None:
         """The shim's hand-over: one digest to the endpoint, named by its id, with
         `by="comms"` and its messages' `senders`. `report` is the invocation id of a
         granted send, passed on only when the endpoint's method accepts it. Called
@@ -616,11 +849,12 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
         else:
             try:
                 call = s.steer if steer and self._can_steer() else s.deliver
-                d = call(text, **_hand_args(call, ref, senders, report))
+                d = call(text, **_hand_args(call, ref, senders, report, report_kind))
             except Exception as exc:                                 # noqa: BLE001
                 log.warning("the hand-in of digest %s failed: %s", digest, exc)
                 d = _Unsent(t.Lost(f"the hand-in failed: {type(exc).__name__}: {exc}"), ref)
-        hand = Hand(ref, digest, text, d, steer=steer, senders=senders, report=report)
+        hand = Hand(ref, digest, text, d, steer=steer, senders=senders, report=report,
+                    report_kind=report_kind)
         log.info("handed digest %s to turns by %s as delivery %s", digest,
                  "steer" if steer else "deliver", d.id)
         self.hands[ref] = hand
@@ -675,7 +909,7 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
             try:
                 hand.delivery = s.deliver(
                     hand.text, **_hand_args(s.deliver, hand.ref, hand.senders,
-                                            hand.report))
+                                            hand.report, hand.report_kind))
             except Exception as exc:                                 # noqa: BLE001
                 hand.delivery = _Unsent(t.Lost(f"the hand-in failed: {type(exc).__name__}: "
                                                f"{exc}"), hand.ref)
@@ -705,6 +939,16 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
                     handled = result.outcome == ANSWER
                     log.info("digest %s: its turn ended %s; it is %s", hand.digest,
                              result.outcome, "handled" if handled else "unhandled")
+                    if handled:
+                        self._end_limit_episode()
+                    else:
+                        self._set_limit_hold(
+                            synthetic=getattr(result, "synthetic", False),
+                            error_kind=getattr(result, "error_kind", None),
+                            error=getattr(result, "error", None),
+                            resets_at=getattr(result, "resets_at", None),
+                            turn_id=getattr(result, "turn_id", None),
+                            holds_mail=True)
                     if hand.boundary:
                         self.shim.on_turn_boundary(failed=not handled, answered=handled)
                     else:
@@ -718,10 +962,10 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
                     log.info("digest %s %s (%s): it is unhandled", hand.digest,
                              "was refused" if refused else "was lost", reason)
                 if hand.boundary:
-                    self.shim._complete_turn(failed=True)
+                    self.shim._complete_turn(failed=True, hand_in_failed=True)
                 else:
                     self.shim.settle_steered(hand.digest, handled=False)
-                    self.shim._send_turn()
+                    self.shim._send_turn(hand_in_failed=True)
         if gone:
             self._endpoint_gone(generation, f"digest {hand.digest}: {reason}")
 
@@ -747,7 +991,7 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
                 else:
                     self.shim.settle_steered(hand.digest, handled=False)
             if settled:
-                self.shim._send_turn()
+                self.shim._send_turn(hand_in_failed=True)
             self.shim._clear_block()
             self.shim.notify_endpoint(present=False)
         _close(*held)
@@ -792,6 +1036,14 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
         notify carries no `kind`, so it releases nothing held."""
         with self._lock:
             shim = self.shim
+            if self._hold_deadline is not None:
+                # A limit hold hands nothing in, plain or interrupt mail alike,
+                # until its deadline passes with no turn open.
+                if not self.turn_open and self._clock() >= self._hold_deadline:
+                    return self._hold_expired()
+                if shim.queue:
+                    self._notify_limit_hold()
+                return False
             if (self.session is None or not shim.queue
                     or headless_mod.BRIEF_REF in self.hands):
                 # Nothing goes, steered mail included, while a headless brief is open.
@@ -831,25 +1083,64 @@ def _close(*things) -> None:
 
 # --------------------------------------------------------------------------- the process
 
-def wait_for_exit(fd: int, stop: threading.Event | None = None) -> None:
-    """Block until the process `fd` (a pidfd) refers to has ended, or `stop` is set."""
-    poller = select.poll()
-    poller.register(fd, select.POLLIN)
+#: The line an adapter writes once, to its log and the session's note, when an unnamed
+#: resume's program runs Claude as its child, so no proof names the launch's endpoint.
+UNPLACED = ("comms can't tell which session is this launch's: resume it by id, or point "
+            "--claude at the program itself")
+
+
+def _claude(s):
+    """`s` when it is a Claude endpoint; else None, `s` closed."""
+    if s is None or s.harness == HARNESS:
+        return s
+    _close(s)
+    return None
+
+
+def _runs_under(pid, ancestor: int) -> bool:
+    """Whether `pid` is `ancestor` or runs under it, by the walk up through the core's
+    process reader (a gone parent, or one newer than its child, is the walk's top)."""
+    from ..membership import DEFAULT_PROC
+
+    if not isinstance(pid, int):
+        return False
+    return any(p == ancestor for p, _ in DEFAULT_PROC.ancestry(pid))
+
+
+def wait_for_exit(handle: Handle, stop: threading.Event | None = None) -> None:
+    """Block until the process `handle` names has ended, or `stop` is set."""
     while not (stop is not None and stop.is_set()):
-        if poller.poll(500):
+        if handle.wait(0.5):
             return
 
 
-def ended(fd: int) -> bool:
-    """Whether the process `fd` (a pidfd) refers to has ended, without waiting."""
-    poller = select.poll()
-    poller.register(fd, select.POLLIN)
-    return bool(poller.poll(0))
+def ended(handle: Handle) -> bool:
+    """Whether the process `handle` names has ended, without waiting."""
+    return handle.ended()
 
 
-def serve(shim: ClaudeShim, harness_pid: int, harness_fd: int, *, say=None,
+def watch_root(root: ProcId | None, ready_fd: int) -> Handle | None:
+    """The adapter's handle on the session's root, `root` as the wrapper read it before
+    the fork. It is taken here, after the fork, in the process that waits on it (macOS's
+    kqueue is not inherited across a fork), and the root's start time is checked after
+    it is taken, so a reused pid never stands in for the root. None, after the wrapper
+    is told `FAILED` on `ready_fd`, when it can't be taken: the root has ended, or the
+    system gives no handle."""
+    from .word import FAILED, teller
+
+    try:
+        if root is None:
+            raise ProcessLookupError("the wrapper could not read its own start time")
+        return Handle.open(root.pid, root.started)
+    except OSError as exc:
+        teller(ready_fd)(FAILED, f"its process could not be watched: {exc}")
+        return None
+
+
+def serve(shim: ClaudeShim, harness_pid: int, harness_fd: Handle, *, say=None,
           turns=None, respawned: bool = False, brief: str | None = None,
-          exit_rule: headless_mod.ExitRule | None = None) -> int:
+          exit_rule: headless_mod.ExitRule | None = None, launched=None,
+          unplaced=None) -> int:
     """The adapter process's life: bind, give the wrapper its word, deliver until
     `claude` ends, close.
 
@@ -860,8 +1151,9 @@ def serve(shim: ClaudeShim, harness_pid: int, harness_fd: int, *, say=None,
     before `claude` starts. Once bound, the supervisor binds again whenever the daemon
     comes back from an outage.
 
-    `harness_fd` is a handle on the wrapper's own process, which becomes `claude` at its
-    exec. A wrapper that gave up waiting has ended, so this adapter serves nobody: it
+    `harness_fd` is a handle (`moxi.proc.Handle`) on the session's root, the wrapper's
+    own process, which becomes `claude` at its exec on Linux and macOS. `launched` and
+    `unplaced` go to the `ClaudeAdapter`. A wrapper that gave up waiting has ended, so this adapter serves nobody: it
     ends without binding when the wrapper is gone before the bind starts, and when its
     `BOUND` can't be delivered (`say` returns False) it lets go of the name and ends
     with `moxi.exit.TEMPFAIL`, before it delivers anything. A `say` that returns
@@ -876,7 +1168,7 @@ def serve(shim: ClaudeShim, harness_pid: int, harness_fd: int, *, say=None,
     A headless launch (`exit_rule` and `brief`) starts its exit watch at the bind, hands
     the brief in at the first look, and ends the host on the first cause
     the watch fires (`headless.end`, on `harness_fd`): one log line, `headless session
-    ended: <cause>`, and SIGTERM to the host. A host that ends first gets the line with
+    ended: <cause>`, and the host ended through its handle. A host that ends first gets the line with
     cause `host-ended`.
 
     `respawned` is a new adapter for a session whose adapter is gone while `claude` runs
@@ -900,7 +1192,7 @@ def serve(shim: ClaudeShim, harness_pid: int, harness_fd: int, *, say=None,
         shim.layer_form = layer_one_form(os.environ)
         shim.tool_token = ToolToken.from_env()
     adapter = ClaudeAdapter(shim, harness_pid, turns=turns, brief=brief,
-                            exit_rule=exit_rule)
+                            exit_rule=exit_rule, launched=launched, unplaced=unplaced)
     adapter.on_headless_end = lambda cause, waiting, why: headless_mod.end(
         harness_fd, cause, waiting=waiting, why=why, say=log.info)
     try:
@@ -942,5 +1234,5 @@ def serve(shim: ClaudeShim, harness_pid: int, harness_fd: int, *, say=None,
     return 0
 
 
-__all__ = ["ClaudeAdapter", "Hand", "LOOK_INTERVAL", "WAIT_RETRY", "ended", "serve",
-           "wait_for_exit"]
+__all__ = ["ClaudeAdapter", "Hand", "LIMIT_HOLD_FIRST_S", "LIMIT_HOLD_MAX_S", "LOOK_INTERVAL",
+           "UNPLACED", "WAIT_RETRY", "ended", "serve", "wait_for_exit", "watch_root"]

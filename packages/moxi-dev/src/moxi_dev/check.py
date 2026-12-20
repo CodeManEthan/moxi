@@ -65,20 +65,29 @@ package name stops it there, before any step runs. Then, in order:
    Then the shown-time step (`moxi_dev.times`): every shipped Python and TypeScript
    source formats a moment through the core or ui formatter, or carries an `MX7`
    reason or a matching pending row.
+   Then the read step (`moxi_dev.reads`): no package names another member it doesn't
+   declare. Every member's `.py` files are read for a dynamic import, a module-level
+   `pytest_plugins`, a `moxi.modules` load, a child's script, another member's folder
+   pulled by a path and a `touches` glob that names a member outside the package's set
+   (`moxi_dev.passes.member_sets`, read from the `pyproject.toml` files). Each such read
+   is printed as `reads: <package> reaches <member> (<path>:<line>, <mark>)` with the fix,
+   the declaration in the package's `[dependency-groups] dev`. A name the step can't read
+   is printed `unread`, one line a package, and fails nothing. A plain `import` is the
+   lint's (deptry's).
 3. Pick the packages. The changed paths are the commits since the branch left `main`
    (`git merge-base main HEAD`, or `--base REV` in place of `main`) plus the working
    tree's staged, unstaged and untracked files. The check runs the packages the change
    touches (`touch`, `pick`): a path under `packages/<p>/` touches `p`, the check's own
    folder `packages/moxi-dev/` included, and one under `packages/` outside every member
    touches nothing. A root path touches the packages whose tests read it. `README.md`
-   touches `memory`, publishing's two workflow files `publishing`, and `ci.yml` and
-   `queue.yml` `moxi-dev` (`READ_BY`); the other workflows (`.github/`), `docs/` and
-   `CONTRIBUTING.md` touch nothing (`PICKS_NOTHING`); the root `pyproject.toml` touches
-   `moxi` and `moxi-dev`, the license, the git files and the static steps' allow files
-   `moxi-dev`, `tools/web/client.d.ts` `ui` and `moxi-dev`, and the lock and
-   `SECURITY.md` nothing (`ROOT_READERS`). A page's generated `build-stamp.txt` picks
-   nothing. Any other root path, the web toolchain's other files and a root file added
-   later among them, picks every package. No dependent is added.
+   touches `memory`, publishing's two workflow files `publishing`, and `ci.yml`,
+   `check.yml` and `queue.yml` `moxi-dev` (`READ_BY`); the other workflows (`.github/`),
+   `docs/` and `CONTRIBUTING.md` touch nothing (`PICKS_NOTHING`); the root
+   `pyproject.toml` touches `moxi` and `moxi-dev`, the license, the git files and the
+   static steps' allow files `moxi-dev`, `tools/web/client.d.ts` `ui` and `moxi-dev`,
+   and the lock and `SECURITY.md` nothing (`ROOT_READERS`). A page's generated
+   `build-stamp.txt` picks nothing. Any other root path, the web toolchain's other files
+   and a root file added later among them, picks every package. No dependent is added.
 
    With `--with-dependents` the pick is wider, as CI runs it. A path under
    `packages/moxi-dev/` picks every package, but its rename table, which the renames
@@ -86,10 +95,14 @@ package name stops it there, before any step runs. Then, in order:
    outside every member, and every root path but those `READ_BY` and `PICKS_NOTHING`
    name, the lock, root `pyproject.toml` and `tools/web/client.d.ts` among them, picks
    every package. A page's generated `build-stamp.txt` picks its package. Then every
-   package that depends on a picked one, by its declared dependencies, optional
-   dependencies or dependency groups, is picked too, and so on until nothing is added: a
-   plain path filter would skip a dependent's tests and its contract check. An edge to
-   `moxi-dev` is left out of that, since every package lists it in its dev group.
+   package that depends on a picked one, by its declared dependencies or optional
+   dependencies, is picked too, and so on until nothing is added: a plain path filter
+   would skip a dependent's tests and its contract check. Last, each package whose
+   dependency groups name a package picked so far is picked, once: the change reaches
+   its tests but not what it ships, so nothing that depends on it is picked for it. A
+   break that only such a package's dependents would show is left to a run of every
+   package. An edge to `moxi-dev` is left out of both, since every package lists it in
+   its dev group.
    `--with-dependents` goes with `--base`, `--finding`, `--pick`, `--leave-out` and the
    merge queue's package jobs; with `--full`, `--static` or `--only` it is a usage
    error. `--full` picks every package.
@@ -136,8 +149,19 @@ package name stops it there, before any step runs. Then, in order:
    no Node. Thus a hand-edited stamp still fails when the touched pick picks no package.
    Then, when `node` and `npm` are on PATH and the root's `node_modules` exists,
    `npm run check` compares the built files byte for byte with what the pinned
-   toolchain makes from their sources, so a built file edited by hand fails too; without
-   them a printed line says the compare was left out. A failure here stops the check.
+   toolchain makes from their sources, so a built file edited by hand fails too. Without
+   them a printed line says the compare was left out and why. Where the check picks by
+   the changed paths and one of them is a web input (`stamp.is_input`: a package's `web/`
+   files, `tools/web/`, the root's npm lock) or a built file (`stamp.is_output`: a file
+   under a package's `src/moxi_<name>/web/`), the line also says the change touched web
+   inputs or built files and the step fails (`web fail`), since the check could not
+   check that change; otherwise, under `--full` and under `--package`, it reads
+   `web skipped` and passes. Once the compare passes, a check whose changed paths hold a
+   web input, and a `--full` check, run every web workspace's Node tests with
+   `npm test --workspaces --if-present` (`NODE_TESTS`), the merge queue's web job's line,
+   so a change to one page runs the tests of every page that reads it; a failure reads
+   `web fail`. A check whose changes hold no web input, and a `--package` check without
+   `--full`, run no Node tests. A failure here stops the check.
 5. Sync the check's own environment, `.moxi-dev/env-3.12` under the root, with every
    package, extra and group at the lowest Python the packages support. The root's own
    `.venv` is never touched. A failed sync stops the check here.
@@ -237,8 +261,8 @@ package name stops it there, before any step runs. Then, in order:
    prints the scope's memory state at once and ends the check by that signal, with no
    summary.
 
-The tags, references, names, Ruff, renames, release, pronoun, machine-text and shown-time
-steps all
+The tags, references, names, Ruff, renames, release, pronoun, machine-text, shown-time
+and read steps all
 run even when one before them failed, as do each package's lint and each package's
 tests, so one run shows every failure of its kind. Outside `--full`, when a static step
 failed the check stops there, printing `moxi-dev check: a static step failed, so the
@@ -261,8 +285,8 @@ expected, `uv` not on PATH, a private-names list secrets can't read). The summar
 printed in every case but a caller's signal.
 
 `--static` reads the workspace and runs step 2 alone, over the whole repository: the
-tag, comment-reference, naming, Ruff, renames, release, pronoun, machine-text and shown-time
-steps,
+tag, comment-reference, naming, Ruff, renames, release, pronoun, machine-text, shown-time
+and read steps,
 with the same printed lines, the same summary line (every other step `not run`,
 `packages: none`, `temp not run`, `memory not run`) and the same exit codes. It reads no
 changed paths and no worker count, makes no memory scope and runs no lock check, so no
@@ -324,8 +348,8 @@ from moxi import config, proc
 from moxi import exit as codes
 from moxi.paths import REAL_PLACES_ENV, publish_real_places
 
-from . import (durations, lint, machine_text, naming, passes, pronouns, refs, release,
-               rename, ruff_check, scope, stamp, tags, temp, times)
+from . import (durations, lint, machine_text, naming, passes, pronouns, reads, refs, rename,
+               ruff_check, scope, stamp, temp, times)
 from .kit_names import (CHANGED_ENV, DURATIONS_ENV, FINDING_ENV, FINDING_NAME,
                         LEAVE_OUT_ENV, PARENT_PID_ENV, SELECTION_ENV, STACKS_AT_ENV,
                         STACKS_ENV, TIERS_ENV, TIMED_ENV, durations_journal,
@@ -361,6 +385,9 @@ SUITE_BOUND_S = 900.0
 #: over the workers instead of queued on one. The check, the pre-check's parts and its
 #: settings all read them here, so the three agree.
 DIST_ARGS: tuple[str, ...] = ("--dist", "worksteal")
+#: npm's arguments for every web workspace's Node tests, the merge queue's web job's test
+#: line: after a passing compare, a check over a web input and a `--full` check run them.
+NODE_TESTS: tuple[str, ...] = ("test", "--workspaces", "--if-present")
 #: The most workers a suite takes that runs browser tests with declared browser tooling
 #: (`declares_browser`). Under work stealing every worker of such a suite drives its own
 #: Chromium until it exits, so its memory grows
@@ -412,7 +439,10 @@ class Package:
     dir: str                 # its directory under packages/
     dist: str                # its distribution name, normalized
     path: Path
-    requires: frozenset[str] = frozenset()   # the workspace packages it depends on
+    # the workspace packages its dependencies and optional dependencies name
+    requires: frozenset[str] = frozenset()
+    # those only its dependency groups name: what its own tests and tools use
+    dev_requires: frozenset[str] = frozenset()
     browser: bool = False    # it has browser tests or declares browser test tooling
     # its declarations name browser test tooling, whose fixtures start a Chromium in
     # every worker of its session
@@ -445,19 +475,28 @@ def requirement_extras(requirement: str) -> frozenset[str]:
                      if name.strip())
 
 
-def _requirement_strings(data: dict) -> list[str]:
+def _run_strings(data: dict) -> list[str]:
+    """The requirement strings of a package's dependencies and optional dependencies."""
     project = data.get("project", {})
     strings = list(project.get("dependencies", []))
     for extra in project.get("optional-dependencies", {}).values():
         strings += extra
-    for group in data.get("dependency-groups", {}).values():
-        # An {include-group = ...} entry names a group of the same file, read here anyway.
-        strings += [entry for entry in group if isinstance(entry, str)]
     return strings
 
 
-def _requirements(data: dict) -> set[str]:
-    return {name for name in map(requirement_name, _requirement_strings(data)) if name}
+def _group_strings(data: dict) -> list[str]:
+    """The requirement strings of a package's dependency groups."""
+    # An {include-group = ...} entry names a group of the same file, read here anyway.
+    return [entry for group in data.get("dependency-groups", {}).values()
+            for entry in group if isinstance(entry, str)]
+
+
+def _requirement_strings(data: dict) -> list[str]:
+    return _run_strings(data) + _group_strings(data)
+
+
+def _required(strings: Sequence[str]) -> set[str]:
+    return {name for name in map(requirement_name, strings) if name}
 
 
 def declares_browser(data: dict) -> bool:
@@ -503,13 +542,15 @@ def load_workspace(root: Path) -> list[Package]:
             raise CheckError(f"workspace member {member}: its pyproject.toml names no "
                              f"project") from exc
         declared = declares_browser(package_data)
-        loaded.append((path, normalize(name), _requirements(package_data),
+        loaded.append((path, normalize(name), _required(_run_strings(package_data)),
+                       _required(_group_strings(package_data)),
                        declared or has_browser_marker(path), declared))
-    dists = {dist for _, dist, _, _, _ in loaded}
+    dists = {dist for _, dist, _, _, _, _ in loaded}
     return [Package(dir=path.name, dist=dist, path=path,
-                    requires=frozenset((requires & dists) - {dist}), browser=browser,
-                    declares_browser=declared)
-            for path, dist, requires, browser, declared in loaded]
+                    requires=frozenset((run & dists) - {dist}),
+                    dev_requires=frozenset((dev & dists) - run - {dist}),
+                    browser=browser, declares_browser=declared)
+            for path, dist, run, dev, browser, declared in loaded]
 
 
 # The check's own distribution. Every package lists it in its dev group, so picking
@@ -527,10 +568,11 @@ PICKS_NOTHING = frozenset({".github", "docs", "CONTRIBUTING.md", "README.md"})
 # Root paths a package's tests read, each with that package's folder in `packages/`: a
 # change to one picks the package. memory's contract test reads the package table in the
 # root README; publishing's tests hold its workflow files equal to its templates; the
-# check's own tests hold the full check's workflow and the merge queue's.
+# check's own tests hold the full check's workflow, a branch tip's and the merge queue's.
 READ_BY = {"README.md": "memory",
            ".github/workflows/publishing.yml": "publishing",
            ".github/workflows/release.yml": "publishing",
+           ".github/workflows/check.yml": "moxi-dev",
            ".github/workflows/ci.yml": "moxi-dev",
            ".github/workflows/queue.yml": "moxi-dev"}
 
@@ -635,9 +677,11 @@ def touch(packages: Sequence[Package], path: str) -> Touch:
 def pick(packages: Sequence[Package], paths: Sequence[str], *,
          with_dependents: bool) -> list[Package]:
     """The packages the changed paths pick: the touched ones (`touch`), or with
-    `with_dependents` the wider pick and every package that depends on one.
+    `with_dependents` the wider pick and the packages that depend on one.
 
-    A dependent is found through every edge a package declares but one to `CHECK_DIST`."""
+    The wider pick follows `Package.requires` from package to package until nothing is
+    added, then adds each package whose `Package.dev_requires` names one so reached, and
+    follows nothing on from those. An edge to `CHECK_DIST` counts in neither."""
     picked_dirs: set[str] = set()
     for path in paths:
         reading = touch(packages, path)
@@ -646,13 +690,17 @@ def pick(packages: Sequence[Package], paths: Sequence[str], *,
             return list(packages)
         picked_dirs |= reach
     picked = {package.dist for package in packages if package.dir in picked_dirs}
-    grew = with_dependents
-    while grew:
-        grew = False
-        for package in packages:
-            if package.dist not in picked and (package.requires - {CHECK_DIST}) & picked:
-                picked.add(package.dist)
-                grew = True
+    if with_dependents:
+        grew = True
+        while grew:
+            grew = False
+            for package in packages:
+                if (package.dist not in picked
+                        and (package.requires - {CHECK_DIST}) & picked):
+                    picked.add(package.dist)
+                    grew = True
+        picked |= {package.dist for package in packages
+                   if (package.dev_requires - {CHECK_DIST}) & picked}
     return [package for package in packages if package.dist in picked]
 
 
@@ -817,6 +865,7 @@ STATIC_STEPS = (
     "pronouns",
     "machine",
     "times",
+    "reads",
 )
 
 
@@ -923,6 +972,7 @@ class Result:
     pronouns: str = "not run"
     machine: str = "not run"
     shown_times: str = "not run"
+    reads: str = "not run"
     stamps: str = "not run"
     web: str = "not run"
     sync: str = "not run"
@@ -1013,7 +1063,7 @@ class Result:
                 f"lock {self.lock} | tags {self.tags} | refs {self.refs} | "
                 f"names {self.names} | ruff {self.ruff} | renames {self.renames} | "
                 f"release {self.release} | pronouns {self.pronouns} | "
-                f"machine {self.machine} | times {self.shown_times} | "
+                f"machine {self.machine} | times {self.shown_times} | reads {self.reads} | "
                 f"stamps {self.stamps} | "
                 f"web {self.web} | sync {self.sync} | "
                 f"lint {self.lint_text()} | {suites} | timed {timed} | {self.timing()} | "
@@ -1168,7 +1218,8 @@ def check(root: Path, *, full: bool = False, base: str | None = None,
             steps = _Steps(root, members, workers, env, run, plan, result,
                            changed=changed, findings=findings, base=base or "main",
                            file_args=file_args,
-                           with_dependents=with_dependents, probe=probe, suite_bound_s=bound_s,
+                           with_dependents=with_dependents, is_named=given is not None,
+                           probe=probe, suite_bound_s=bound_s,
                            sweep=lambda: _swept(sweep), standing=standing, listing=listed)
             if steps.all(chosen, whole_tree=not packages):
                 result.code = 0
@@ -1254,6 +1305,8 @@ class _Steps:
     base: str = "main"
     file_args: Sequence[str] = ()             # --test-file, --leave-out-test-file
     with_dependents: bool = False
+    #: Whether `--package` named the packages: the web step then reads no changed paths.
+    is_named: bool = False
     probe: Probe = chromium_probe
     suite_bound_s: float = SUITE_BOUND_S
     sweep: Callable[[], None] = lambda: None
@@ -1297,7 +1350,8 @@ class _Steps:
         if not chosen:
             result.web = result.sync = "skipped"
             return ok
-        if whole_tree and not _web(root, env, run, result):
+        changed = None if self.is_named else self.changed
+        if whole_tree and not _web(root, env, run, result, changed=changed, full=full):
             return False
         synced = self.sync()
         if synced is None:
@@ -1330,7 +1384,8 @@ class _Steps:
 
     def static(self) -> bool:
         """The tag, comment-reference, naming, Ruff, renames, release, pronoun,
-        machine-text and shown-time steps over the whole tree, each run after a failure;
+        machine-text, shown-time and read steps over the whole tree, each run after a
+        failure;
         True when all passed."""
         ok = True
         for name in STATIC_STEPS:
@@ -1343,6 +1398,7 @@ class _Steps:
             "machine": self.machine,
             "names": self.names,
             "pronouns": self.pronouns,
+            "reads": self.reads,
             "refs": self.references,
             "release": self.release,
             "renames": self.renames,
@@ -1567,6 +1623,11 @@ class _Steps:
                       flush=True)
 
     def tags(self) -> bool:
+        # Imported here, not at the top, as `release` is: each imports moxi-publishing,
+        # which a release test's fence (moxi-dev installed without its requirements)
+        # lacks, and that fence's tests import this module.
+        from . import tags
+
         try:
             hits = tags.scan(self.root)
         except (OSError, subprocess.CalledProcessError) as exc:
@@ -1579,6 +1640,8 @@ class _Steps:
     def release(self) -> bool:
         """The release step; where the check reads changed paths, it also compares each
         member's version and floors with the fork point's."""
+        from . import release  # here, not at the top: see the tag step
+
         fork = None if self.changed is None else fork_point(self.root, self.base)
         problems, exceptions = release.audit(self.root, fork=fork)
         for exception in exceptions:
@@ -1604,6 +1667,8 @@ class _Steps:
             hits = machine_text.scan(self.root)
         except (OSError, subprocess.SubprocessError) as exc:
             raise CheckError(f"the machine-text step could not list the files ({exc})") from exc
+        except machine_text.SecretsMissing as exc:
+            raise CheckError(str(exc)) from exc
         except machine_text.SetUnavailable as exc:
             raise CheckError(machine_text.unreadable(exc)) from exc
         for hit in hits:
@@ -1621,6 +1686,18 @@ class _Steps:
             print(f"moxi-dev check: {hit}", flush=True)
         self.result.shown_times = "fail" if hits else "pass"
         return not hits
+
+    def reads(self) -> bool:
+        try:
+            found = reads.scan(self.root)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise CheckError(f"the read step could not read the tree ({exc})") from exc
+        for hit in found.reads:
+            print(f"moxi-dev check: {hit}", flush=True)
+        for line in reads.unread_lines(found.unread):
+            print(f"moxi-dev check: {line}", flush=True)
+        self.result.reads = "fail" if found.reads else "pass"
+        return not found.reads
 
     def references(self) -> bool:
         try:
@@ -1733,8 +1810,14 @@ def _stamps(root: Path, chosen: Sequence[Package], result: Result) -> bool:
     return not problems
 
 
-def _web(root: Path, env: Mapping[str, str], run: Run, result: Result) -> bool:
-    """`npm run check` when the stamps step found a page and Node can run it here."""
+def _web(root: Path, env: Mapping[str, str], run: Run, result: Result, *,
+         changed: Sequence[str] | None = None, full: bool = False) -> bool:
+    """`npm run check` when the stamps step found a page and Node can run it here, then,
+    once it passes, every web workspace's Node tests (`NODE_TESTS`) when the `changed`
+    paths hold a web input (`stamp.is_input`) or the check is `full`; a failure of either
+    reads `fail`. Where Node can't run, a check whose `changed` paths hold a web input or
+    a built file (`stamp.is_output`) fails; one with neither, or with no changed paths
+    (`--full`, `--package`), reads `skipped`."""
     if result.stamps != "pass":
         result.web = "none"
         return True
@@ -1744,12 +1827,18 @@ def _web(root: Path, env: Mapping[str, str], run: Run, result: Result) -> bool:
     if missing or not (root / "node_modules").is_dir():
         why = (f"no {' or '.join(missing)} on PATH" if missing
                else "no node_modules at the root (run `npm ci`)")
+        touched = changed is not None and any(stamp.is_input(rel) or stamp.is_output(rel)
+                                              for rel in changed)
+        said = ("; the change touched web inputs or built files, so the check fails"
+                if touched else "")
         print(f"moxi-dev check: the built web files were not compared with their "
-              f"sources: {why}", file=sys.stderr, flush=True)
-        result.web = "skipped"
-        return True
+              f"sources: {why}{said}", file=sys.stderr, flush=True)
+        result.web = "fail" if touched else "skipped"
+        return not touched
     # The path `which` found: on Windows npm is `npm.cmd`, which a bare `npm` can't start.
     ok = run([found["npm"], "run", "check"], root, env) == 0
+    if ok and (full or (changed is not None and any(stamp.is_input(rel) for rel in changed))):
+        ok = run([found["npm"], *NODE_TESTS], root, env) == 0
     result.web = "pass" if ok else "fail"
     return ok
 
@@ -1759,7 +1848,7 @@ def _parser() -> argparse.ArgumentParser:
         prog="moxi-dev check",
         description="Run the checks a change must pass before it merges: the lock, the "
                     "tag, comment-reference, naming and Ruff checks, the renames step, "
-                    "the release, pronoun, machine-text and shown-time steps, "
+                    "the release, pronoun, machine-text, shown-time and read steps, "
                     "then the import rules and the tests "
                     "of every package the change touches (or of the packages "
                     "--package or --leave-out select), in an environment of the "
@@ -1774,9 +1863,10 @@ def _parser() -> argparse.ArgumentParser:
                         help="count the changes since HEAD left REV, and compare the "
                              "durations with REV's records (default: main)")
     parser.add_argument("--with-dependents", action="store_true",
-                        help="check every package that depends on a touched one as well, "
-                             "and every package when the lock or another root file "
-                             "changes, as CI does")
+                        help="check every package that depends on a touched one as well "
+                             "(through a dependency group, only the package that "
+                             "declares it), and every package when the lock or another "
+                             "root file changes, as CI does")
     parser.add_argument("--finding", metavar="L<n>", action="append", default=[],
                         help="run only the tests marked with this finding; may be given "
                              "more than once")
@@ -1799,7 +1889,7 @@ def _parser() -> argparse.ArgumentParser:
                              "folder; give it once for each file")
     parser.add_argument("--static", action="store_true",
                         help="run only the tag, comment-reference, naming, Ruff, renames, "
-                             "release, pronoun, machine-text and shown-time steps, over the whole "
+                             "release, pronoun, machine-text, shown-time and read steps, over the whole "
                              "repository")
     parser.add_argument("--pick", action="store_true",
                         help="print the packages the change picks, as one JSON line, and "
@@ -1858,6 +1948,9 @@ def only(root: Path, step: str, paths: Sequence[str] = ()) -> int:
         hits = scanner(root)
     except (rename.RenameError, OSError, subprocess.SubprocessError) as exc:
         print(f"moxi-dev check: {step} could not read the tree ({exc})", file=sys.stderr)
+        return 2
+    except machine_text.SecretsMissing as exc:
+        print(f"moxi-dev check: {exc}", file=sys.stderr)
         return 2
     except machine_text.SetUnavailable as exc:
         print(f"moxi-dev check: {machine_text.unreadable(exc)}", file=sys.stderr)

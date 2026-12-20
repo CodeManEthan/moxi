@@ -131,6 +131,16 @@ chat with a verified agent's mail (one `claude -p --cloud` run that starts a tur
   redact it; a ring found closed just before `claude` would run, so it never ran; or
   comms' config or the ring state that couldn't be read or written).
 
+**Telling the operator.** `tell_operator(module, name, key, text, ring_line, *, ring)`
+joins the teller and the ring (`moxi_comms.api.operator`): `text` told once per `key`
+under `module`'s send-only `name` to the connector identity, with no heads-up, then, only
+when that copy is new and `ring` is true, one `ring_chat(by=module, what=ring_line)`. A
+`too-soon` of at most `OPERATOR_RING_WAIT_MAX_S` (65 s) is waited out and rung once more;
+`off` and `failed` are returned, not tried again. It returns an `OperatorTell`: the copy's
+state (`copy_state`, a `TOLD_STATES` value, `already-told`, or `none`), the ring's answer
+(`ring_state`, a `RINGING_STATES` value or `not-rung`), the record, the `Ringing` and
+`why`. With no connector identity nothing is sent and the ring reads `off`.
+
 **Telling (interface 4).** The teller sends a module's message under the send-only name
 reserved for that module, from that module's own code outside every session, once per key
 the caller gives. Each try is recorded before its send and its outcome after, in one
@@ -194,11 +204,16 @@ every other refusal and comms' `unknown` end the send.
   `Agent`, `Owner` and `RosterRow` carry both lists, read from the claim files.
 * `CODEX_RESUME`: True when the Codex wrapper, `moxi comms codex --name N`, takes
   `--resume THREAD_ID`; a comms without it has no resume.
-* `ENDS_ON_BIND_TIMEOUT`: a frozenset of harness names, `{"claude", "codex"}`: the
+* `WRAPPERS`: a frozenset of harness names, `{"codex", "opencode"}`: the harnesses
+  whose comms wrapper takes `--name`, scope and director flags, and turns' host flags.
+  A launcher treats a comms without it as offering only the Codex wrapper.
+* `ENDS_ON_BIND_TIMEOUT`: a frozenset of harness names, `{"claude", "codex",
+  "opencode", "pi"}`: the
   harnesses whose comms wrapper ends the launch with exit 75 (`moxi.exit.TEMPFAIL`) when
   its bind isn't answered in the wrapper's wait, and never starts the harness without
   the name. A comms without it has wrappers that start the harness anyway.
-* `HEADLESS`: a frozenset of harness names, `{"claude", "codex"}`: the harnesses whose
+* `HEADLESS`: a frozenset of harness names, `{"claude", "codex", "opencode", "pi"}`: the
+  harnesses whose
   comms wrapper takes `--headless`, `--exit WHEN` and `--brief`/`--brief-file`, a session
   with no window that holds its name and ends by its exit rule. A comms without it has
   no headless launch; a comms whose set lacks a harness has none for that harness.
@@ -206,8 +221,8 @@ every other refusal and comms' `unknown` end the send.
   `--exit` values, in order); raises `ValueError` with the wrapper's words for a value
   the wrapper would refuse, and for a harness `HEADLESS` doesn't name. Its `cold_gap` says whether the rule warns that mail sent
   once the cache is cold waits for the name's next holder.
-* `BIND_WAIT`: the longest a wrapper the launcher starts (Claude's or Codex's) waits for
-  its bind, in seconds, read from the wrappers' own waits.
+* `BIND_WAIT`: the longest a wrapper the launcher starts waits for its bind, in seconds,
+  read from the wrappers' own waits.
 * `DaemonError`, `DaemonOffline`: what a read raises when the daemon refuses or is down.
 * `moxi_comms.api.tokens`: the token store the box's own consumers read.
 """
@@ -240,6 +255,7 @@ from .. import sending as _sending
 from .. import teller as _teller
 from .. import wire as _wire
 from ..adapters import codex_wrapper as _codex_wrapper
+from ..adapters import opencode_wrapper as _opencode_wrapper
 from ..adapters import session as _claude_wrapper
 from ..adapters.headless import HEADLESS, parse_exit
 from ..claimhold import ClaimServer
@@ -250,21 +266,39 @@ from ..constants import (BACKEND_ENV, CLAIM_SOCKET_ENV, COMMAND_ENV, DIRECTORS_E
                          SHIM_SOCKET_ENV, TOKEN_ENV, TOKEN_STORE_ENV, URL_ENV)
 from ..scoping import GLOBAL, NAME_RE, is_auto_name, qualify, split_tag
 from ..ring import RINGING_STATES, Ringing
+from .operator import RING_WAIT_MAX_S as OPERATOR_RING_WAIT_MAX_S
+from .operator import OperatorTell, tell_operator
 from ..sending import (DELIVERIES, EXIT_CODES, OUTCOMES, DeleteResult, Recipient, Refusal,
                        Sender, SendResult)
 
-#: The newest interface this module is (it offers 2 through 6).
-INTERFACE = 6
+#: The newest interface this module is (it offers 2 through 7).
+INTERFACE = 7
 
 #: The Codex wrapper takes `--resume THREAD_ID` (with `--name`) and reports a resume.
 CODEX_RESUME = True
 
-#: The harnesses whose comms wrapper ends the launch, exit 75, when its bind isn't
-#: answered in its wait: neither starts its harness under a name it doesn't hold.
-ENDS_ON_BIND_TIMEOUT = frozenset({"claude", "codex"})
+#: The harnesses whose wrapper takes `--name`, scope and director flags, and turns'
+#: host flags.
+WRAPPERS = frozenset({
+    "codex",
+    "opencode",
+})
 
-#: The longest the Claude and Codex wrappers wait for their bind, in seconds.
-BIND_WAIT = max(_claude_wrapper.READY_WAIT, _codex_wrapper.READY_WAIT)
+#: The harnesses whose comms wrapper ends the launch, exit 75, when its bind isn't
+#: answered in its wait: none starts its harness under a name it doesn't hold.
+ENDS_ON_BIND_TIMEOUT = frozenset({
+    "claude",
+    "codex",
+    "opencode",
+    "pi",
+})
+
+#: The longest the hosted wrappers wait for their bind, in seconds.
+BIND_WAIT = max(
+    _claude_wrapper.READY_WAIT,
+    _codex_wrapper.READY_WAIT,
+    _opencode_wrapper.READY_WAIT,
+)
 
 #: A read's default wait for the daemon, in seconds.
 READ_DEADLINE = 10.0
@@ -1206,7 +1240,7 @@ __all__ = [
     "GrantRefused", "GRANT_CONFLICT", "GRANT_REFUSED",
     "delivered_messages", "DeliveredMessage", "ring_chat", "Ringing",
     "RINGING_STATES",
-    "Recipient", "Refusal", "CODEX_RESUME", "ENDS_ON_BIND_TIMEOUT", "BIND_WAIT",
+    "Recipient", "Refusal", "CODEX_RESUME", "WRAPPERS", "ENDS_ON_BIND_TIMEOUT", "BIND_WAIT",
     "HEADLESS", "parse_exit", "OUTCOMES", "DELIVERIES", "EXIT_CODES", "POSTURES", "ClaimServer", "attributed",
     "session", "session_of", "caller_identity", "roster", "owner", "Roster", "Agent",
     "Standing", "Waiting", "Owner", "roster_rows", "RosterRow", "CacheFact",
@@ -1220,4 +1254,5 @@ __all__ = [
     "SHIM_SOCKET_ENV", "TOKEN_ENV", "TOKEN_STORE_ENV", "URL_ENV",
     "tell", "retry_told", "told_records", "Told", "Send", "Try", "TELL_BOUND_S",
     "TELL_KEEP_DAYS", "SENDING_S", "TOLD_STATES", "SEND_STATES", "RETRIED",
+    "tell_operator", "OperatorTell", "OPERATOR_RING_WAIT_MAX_S",
 ]

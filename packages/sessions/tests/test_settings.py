@@ -44,3 +44,10 @@ def test_show_json_marks_turning_the_transcript_read_guard_off_as_able_to_hurt(c
     hurt = keys["guard.transcript_read"]["hurts"]
     assert (hurt["when"], hurt["says"], hurt["stays"]) == ("off", "turns this guard off", False)
     assert hurt["confirm"]
+
+
+def test_pis_root_has_its_label_and_shows_under_more(capsys):
+    keys = show_json(capsys)
+    assert keys["pi.root"]["label"] == "Pi sessions"
+    assert keys["pi.root"]["common"] is False
+    assert sum(1 for key in keys.values() if key["common"]) <= COMMON_MAX

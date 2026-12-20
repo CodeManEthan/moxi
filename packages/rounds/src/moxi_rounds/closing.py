@@ -11,7 +11,8 @@ that stopped short is made by the next write, whatever that write is.
 - the plan is done: every step of the round's flow is done or skipped, and every stage
   of its plan is finished; a flow with a `build` step needs at least one finished stage;
 - nothing is open: no build is open, no question holds the close (`holds.on_close`),
-  none open or parked, and no waiting item is open (`waiting_items`);
+  none open or parked, no waiting item is open (`waiting_items`), and no switch is
+  open (`switches.open_of`), due or not, with a stage or without one;
 - every decision that is the operator's (`decisions.to_rule`: the flow has a `ratify`
   step that is not skipped, the project's `ratify` setting names its weight, and a
   finished build declared it) is ruled, and every finished build has a report that
@@ -49,7 +50,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 
 from . import builds as built
 from . import decisions, findings, flows, folders, holds, questions, report_block
-from . import stages, steps, write
+from . import stages, steps, switches, write
 from . import numbers as counted
 from . import settings as own
 from . import waits as waiting_items
@@ -107,9 +108,10 @@ def _plan_done(state: states.State, on_closed: Closed, ratify: str, *,
 
 
 def _nothing_open(state: states.State, on_closed: Closed, ratify: str) -> Iterator[str]:
-    """Nothing is open: no build, no question that holds the close, and no waiting
-    item. Which questions hold it is the hold rule's to say; this names each as it
-    reads now."""
+    """Nothing is open: no build, no question that holds the close, no waiting item
+    and no switch. Which questions hold it is the hold rule's to say; this names each as
+    it reads now. A switch is read from the log alone, as the fold leaves it: nothing
+    here reads the config."""
     for build in built.builds(state):
         if build.ended is None and not decisions.finished(state, build):
             yield f"build of {build.stage}, open"
@@ -118,6 +120,8 @@ def _nothing_open(state: states.State, on_closed: Closed, ratify: str) -> Iterat
         yield f"question {question.id}, {reads}"
     for wait in waiting_items.open_of(state):
         yield f"waiting item {wait.key}, open"
+    for one in switches.open_of(state):
+        yield f"switch {one.id}, open"
 
 
 def _ratified(state: states.State, on_closed: Closed, ratify: str) -> Iterator[str]:
@@ -191,6 +195,8 @@ def waits(state: states.State, *, on_closed: Closed | None = None,
     is the project's `ratify` setting (`ratify_of`), `majors` when left out."""
     asked = _never if on_closed is None else on_closed
     setting = RATIFY_DEFAULT if ratify is None else ratify
+    # Step rows, including retro's nested read, and the remaining conditions ask the
+    # same history. The decision readers keep that shared computation for them.
     lines = list(_plan_done(state, asked, setting, seen=seen, every=every))
     for condition in CONDITIONS[1:]:
         lines += condition(state, asked, setting)

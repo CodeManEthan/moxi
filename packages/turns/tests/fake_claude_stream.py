@@ -10,7 +10,10 @@ What Claude Code does with a message, as the stub does it: between turns every w
 message starts at once, all of them in one turn; during a turn a `next` (or unnamed)
 message joins it at the turn's next step and a `later` one waits for its end; a
 background task's report starts a turn of its own between turns and joins a running one.
-`stop_task` stops a background task, which Claude Code answers with a turn of its own;
+`stop_task` stops a background task: on Linux Claude Code answers it with a turn of
+its own, and on macOS it starts no turn for it, so the stopped task's notice is held
+and joins the next turn that starts for any reason, as a replayed user message ahead
+of that turn's prompt, whose `result` names only that turn's own messages.
 `cancel_async_message` withdraws a message still waiting.
 
 A message's text may hold steps, each `[[word args]]`, run in order in its turn:
@@ -20,8 +23,13 @@ A message's text may hold steps, each `[[word args]]`, run in order in its turn:
     [[bg KIND ID S]]     a background task (shell, monitor or subagent) that reports
                          after S seconds; 0 never reports
     [[child]]            a real process tree: a child in a session of its own whose own
-                         child sits in a group of its own (pids in children.json)
-    [[tool NAME]]        a main-loop tool call: PostToolUse
+                         child sits in a group of its own (pids in children.json);
+                         that group of its own is the Linux tree, while on macOS a
+                         background shell's command stays in its `zsh`'s process
+                         group, and the watch ends it either way
+    [[tool NAME [N]]]    a main-loop tool call: PostToolUse, with `tool_input`
+                         `{"name": NAME}` and `tool_response` `{"status": 200, "json":
+                         <N characters, default 2>, "summary": "ok"}`
     [[subtool NAME]]     a subagent's tool call: PostToolUse with its agent id
     [[subprompt]]        a subagent's UserPromptSubmit
     [[compact]]          a compaction: SessionStart `compact`
@@ -39,6 +47,8 @@ Driven by its environment:
                               children.json
     FAKE_STREAM_NO_HOOKS      set: no SessionStart before the first init (hooks off)
     FAKE_STREAM_NO_LIFECYCLE  set: no command_lifecycle lines (an older Claude Code)
+    FAKE_STREAM_STOP_NOTICE   how a stopped task's notice arrives: `turn` (the
+                              Linux shape, the default) or `join` (the macOS shape)
     FAKE_CLAUDE_VERSION       what `--version` prints
 """
 
@@ -101,6 +111,8 @@ class Stub:
         self.tasks: dict[str, dict] = {}
         self.turn_open = False
         self.lifecycle = not os.environ.get("FAKE_STREAM_NO_LIFECYCLE")
+        self.stop_notice = os.environ.get("FAKE_STREAM_STOP_NOTICE", "turn")
+        self.held: list[str] = []
 
     # -- records and output ----------------------------------------------------------
 
@@ -176,8 +188,14 @@ class Stub:
         with self.cond:
             if request.get("subtype") == "stop_task":
                 task = self.tasks.pop(request.get("task_id"), None)
-                if task is not None:
-                    # Claude Code answers a stopped task with a turn of its own.
+                if task is not None and self.stop_notice == "join":
+                    # macOS: no turn for the stop; the notice joins the next turn.
+                    self.held.append(
+                        f"<task-notification><task-id>{request['task_id']}"
+                        "</task-id></task-notification>")
+                    self.tasks_changed()
+                elif task is not None:
+                    # Linux: Claude Code answers a stopped task with a turn of its own.
                     task["due"] = time.monotonic()
                     task["stopped"] = True
                     self.tasks[f"{request['task_id']}-stopped"] = {**task,
@@ -231,10 +249,19 @@ class Stub:
         for msg in msgs:
             self.life(msg, "started")
         self.emit({"type": "system", "subtype": "init", "cwd": os.getcwd()})
+        with self.cond:
+            held, self.held = self.held, []
+        for notice in held:
+            self.emit({"type": "user", "uuid": str(uuid.uuid4()),
+                       "message": {"role": "user", "content": notice},
+                       "parent_tool_use_id": None, "isReplay": True,
+                       "origin": {"kind": "task-notification"}})
         self.emit({"type": "rate_limit_event", "rate_limit_info": {"unifiedWindows": {
             "seven_day": {"utilization": 0.5, "resetsAt": 1795842000}}}})
         prompt_id = str(uuid.uuid4())
         uuids = [m["uuid"] for m in msgs]
+        for notice in held:
+            self.hook("UserPromptSubmit", prompt_id=prompt_id, prompt=notice)
         text = "\n\n".join(m["text"] for m in msgs) if msgs else report
         self.hook("UserPromptSubmit", prompt_id=prompt_id, prompt=text)
         steps = [step for m in msgs for step in STEP.findall(m["text"])]
@@ -261,7 +288,11 @@ class Stub:
                                   str(self.dir / "children.json")],
                                  start_new_session=True)
             elif word == "tool":
-                self.hook("PostToolUse", tool_name=args[0], tool_use_id="toolu-1")
+                size = int(args[1]) if len(args) > 1 else 2
+                self.hook("PostToolUse", tool_name=args[0], tool_use_id="toolu-1",
+                          tool_input={"name": args[0]},
+                          tool_response={"status": 200, "json": "x" * size,
+                                         "summary": "ok"})
             elif word == "subtool":
                 self.hook("PostToolUse", tool_name=args[0], tool_use_id="toolu-2",
                           agent_id="agent-1", agent_type="general-purpose")

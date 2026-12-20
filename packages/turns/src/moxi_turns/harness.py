@@ -1,7 +1,7 @@
 """What an adapter gives the endpoint core: the harness half of an endpoint.
 
 One adapter per harness: the Claude Code endpoint half, the Codex host, the
-OpenCode host. The endpoint core (`endpoint.Endpoint`) owns the caller address, the turn
+OpenCode host, the Pi endpoint half (`pi_endpoint.PiHarness`). The endpoint core (`endpoint.Endpoint`) owns the caller address, the turn
 ledger, the deliveries, the stop handler and the listeners; the adapter owns the harness.
 They meet here.
 
@@ -47,18 +47,27 @@ happened comes back through the endpoint's adapter-side calls:
                                           a Ready event; updates addressing, and with
                                           `ready` raises Ready with that source and
                                           asks no listener (an accepted load)
-    endpoint.prompt(text, origin, delivery_id=None, opens=None) -> str | None
+    endpoint.prompt(text, origin, delivery_id=None, opens=None, api=None,
+                    hold_later=False) -> str | None
                                           a UserPromptSubmit; returns the added context.
                                           `delivery_id` names the delivery the adapter
                                           handed in as this prompt; `opens` says whether
-                                          it opens a turn (None: no turn is open now)
-    endpoint.turn_started(turn_id, delivery_id=None)
+                                          it opens a turn (None: no turn is open now);
+                                          `api` is the model's request API where known.
+                                          With `hold_later` (Pi) it returns the context
+                                          and a `LaterHold` at once, and the fired
+                                          children's holds stay open for
+                                          `endpoint.hold_wait(id)` or
+                                          `endpoint.hold_release(id, reason)`
+    endpoint.turn_started(turn_id, delivery_id=None, prompted=None)
                                           a main-loop turn started; the adapter's tie
-                                          names the delivery that took it
+                                          names the delivery that took it; `prompted`
+                                          says whether an asked prompt opened it
+                                          (False: never own; None: can't tell)
     endpoint.turn_started(turn_id, command="compact")
                                           a main-loop turn the harness ran for a turns
                                           compaction (Codex runs one as a turn)
-    endpoint.turn_started(turn_id, held=True)
+    endpoint.turn_started(turn_id, held=True, prompted=None)
                                           a main-loop turn started whose delivery, if
                                           any, is decided later (Claude Code's tie):
                                           the ledger opens it now, its events wait
@@ -69,7 +78,9 @@ happened comes back through the endpoint's adapter-side calls:
     endpoint.lost(delivery_id, reason)    the adapter cannot say which turn, if any,
                                           took a delivery (reason `untied: …`)
     endpoint.learn_session(session_id)    the adapter learned the session's id
-    endpoint.turn_ended(turn_id, outcome) the open main-loop turn ended
+    endpoint.turn_ended(turn_id, outcome, stop_reason=None)
+                                          the open main-loop turn ended; an ACP adapter
+                                          gives its protocol stop reason
     endpoint.entering(delivery_id) -> str | None
                                           a delivery is about to take effect: an
                                           only-if-idle one is re-checked against the
@@ -215,6 +226,10 @@ class Live:
     #: read (it could not be, or the harness has no box to read). Last, so a positional
     #: `Live(agents, draft, shells)` keeps its meaning.
     box: str | None = None
+    #: Work the profile declares unreported: it never keeps the session busy.
+    unreported: int = 0
+    #: Of `unreported`, the background shells: left out once, not twice.
+    unreported_shells: int = 0
 
     @classmethod
     def of(cls, agents: Agents, *, draft: bool = False) -> Live:
@@ -233,7 +248,10 @@ class Live:
         command with `stop_shells` reads it."""
         if self.agents is None:
             return include_shells or self.without_shells is None or self.without_shells > 0
-        return self.agents - (0 if include_shells else max(0, self.shells)) > 0
+        counted = self.agents - max(0, self.unreported)
+        if not include_shells:
+            counted -= max(0, self.shells - max(0, self.unreported_shells))
+        return counted > 0
 
 
 @dataclass(frozen=True)
@@ -294,7 +312,7 @@ class CommandRequest:
 class Harness:
     """The base an adapter builds on. Every method but `attach` is the adapter's to write."""
 
-    #: "claude", "codex" or "opencode".
+    #: "claude", "codex", "opencode" or "pi".
     name: str = ""
     #: What this session can do: a subset of `results.CAPABILITIES`.
     can: frozenset[str] = frozenset()
@@ -303,11 +321,19 @@ class Harness:
     pid: int = 0
     #: The session's working directory.
     cwd: str = ""
-    #: The version of the harness-side code the endpoint talks to (the Claude runner), or
-    #: None.
+    #: The version of the harness-side code the endpoint talks to (the Claude runner, Pi's
+    #: extension), or None.
     mod_version: str | None = None
     #: How long the core waits for `live()` before it reads the live facts as unreadable.
     live_wait_s: float = 2.0
+    #: The longest a Stop can take before the harness lets it pass unanswered, or None
+    #: when it sets none. The endpoint keeps its Stop bound, plus the `STOP_MARGIN_S`
+    #: each layer above it waits, within it.
+    stop_ceiling_s: float | None = None
+    #: Whether the calls this harness gives turns' guards read when the run limit's
+    #: seconds last started (`ToolCall.limit_started_at`). Where they don't, the guard
+    #: counts from the turn's start, so the endpoint never starts the limit again.
+    guards_read_restarts: bool = False
 
     def attach(self, endpoint) -> None:
         self.endpoint = endpoint
@@ -325,7 +351,9 @@ class Harness:
     def tool_points() -> dict[str, bool]:
         """Where this harness lets turns act at a tool call and put text the model reads:
         `pre`, before the call runs (where guards run), and `after`, once it ran. The
-        base has neither. A static method, so the doctor can read it off the class."""
+        base has neither. A static method, so the doctor can read it off the class. A
+        harness whose points depend on a file placed for the account reads it for the
+        process's own environment."""
         return {"pre": False, "after": False}
 
     def after_tool_point(self) -> str | None:
@@ -350,6 +378,12 @@ class Harness:
         oldest first, read live from the harness. The base gives none."""
         return ()
 
+    def reply_text(self) -> str | None:
+        """The main loop's visible assistant text in the current turn so far, read live
+        from the harness; None when there is none or the harness cannot read it mid-turn.
+        The base gives none."""
+        return None
+
     def steering(self, delivery_id: str) -> None:
         """A steer is being recorded, under the endpoint's lock: no harness call here."""
 
@@ -371,6 +405,12 @@ class Harness:
 
     def on_expired(self, delivery_id: str) -> None:
         pass
+
+    def on_command_settled(self, request: CommandRequest, result) -> None:
+        """A command the core accepted settled with `result`, however it settled (the
+        adapter's word, a Ready, the core's bound, the endpoint's end). Called under the
+        core's lock, once per command: it may write a short record, and must not wait on
+        anything else."""
 
     def close(self) -> None:
         pass

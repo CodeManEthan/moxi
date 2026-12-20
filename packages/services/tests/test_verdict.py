@@ -14,9 +14,9 @@ import pytest
 from moxi_dev.testing import time_settings
 
 from moxi.units import UnitState, Wrapped
-from moxi_services import rows, store, verdict
+from moxi_services import alerts, rows, silence, store, verdict
 from moxi_services.rows import ModuleRow
-from moxi_services.verdict import judge
+from moxi_services.verdict import View, judge
 
 from services_kit import add, adopted, written
 
@@ -406,6 +406,10 @@ OTHER_VERDICTS = {
         is_enabled=True)),
     "running": (("ok", "running"), lambda: judge(
         user(enabled=True), st(), is_enabled=True)),
+    "triggered idle": (("ok", "idle"), lambda: judge(
+        user(form="adopted", name="note", kind="triggered", unit="x@failure.service",
+             enabled=True),
+        st(state="inactive", enabled=None, detail="static"), is_enabled=True)),
     "idle under its socket": (("ok", "listening"), lambda: judge(
         module_row(), st(state="inactive", enabled=None, module="notes", name="sync"),
         is_enabled=True, socket=st("socket", enabled=True, module="notes", name="sync"))),
@@ -474,6 +478,45 @@ def test_every_cause_is_one_a_case_gives():
         given.add("not-wrapped")
     assert given == set(verdict.CAUSES)
     assert len(verdict.CAUSES) == len(set(verdict.CAUSES))
+
+
+def test_a_triggered_row_is_judged_by_its_last_run_and_the_pass_tells_it():
+    row = user(form="adopted", name="note", kind="triggered", unit="x@failure.service",
+               enabled=True)
+    idle = judge(row, st(state="inactive", enabled=None, detail="static"), is_enabled=True)
+    assert (idle.state, idle.reason, idle.cause) == (
+        "ok", "idle until another unit's run starts it", "idle")
+    running = judge(row, st(state="active", enabled=None), is_enabled=True)
+    assert (running.state, running.cause) == ("ok", "running")
+    failed = judge(row, st(state="failed", enabled=None, detail="exit 1", log="the log"),
+                   is_enabled=True)
+    assert (failed.state, failed.reason, failed.fix, failed.cause) == (
+        "warn", "last run failed (exit 1)", "the log", "last-run")
+    missing = judge(row, st(state="missing", enabled=None), is_enabled=True)
+    assert (missing.state, missing.cause) == ("fail", "missing")
+
+    view = View(row, st(state="failed", enabled=None, detail="exit 1", log="the log"),
+                flag=True, health=None, verdict=failed)
+    failing = alerts.failing_views([view])
+    assert [(one.module, one.name) for one in failing] == [
+        ("services", "services/note last run")]
+    minute = 60.0
+    t0 = 1_796_000_000.0
+    episodes, owed = alerts.fold({}, failing, now=t0, gap_s=None)
+    episodes = alerts.mark_told(episodes, owed, now=t0)
+    episodes, owed = alerts.fold(episodes, failing, now=t0 + 15 * minute, gap_s=15 * minute)
+    assert [(one.section, one.row) for one in owed] == [
+        ("new", ("services", "services/note last run"))]
+    episodes = alerts.mark_told(episodes, owed, now=t0 + 15 * minute)
+    clear = View(row, st(state="inactive", enabled=None), flag=True, health=None,
+                 verdict=idle)
+    episodes, owed = alerts.fold(episodes, alerts.failing_views([clear]),
+                                 now=t0 + 30 * minute, gap_s=15 * minute)
+    episodes = alerts.mark_told(episodes, owed, now=t0 + 30 * minute)
+    assert owed == []
+    _, owed = alerts.fold(episodes, [], now=t0 + 45 * minute, gap_s=15 * minute)
+    assert [one.section for one in owed] == ["cleared"]
+    assert silence.timers([view, clear]) == []
 
 
 def test_the_cause_is_in_the_verdicts_dict():

@@ -553,7 +553,9 @@ export function boot(deps: ShellDeps): void {
       button.focus();
       return;
     }
-    if (event.key !== "Tab" || event.altKey || event.ctrlKey || event.metaKey) return;
+    // Option-Tab is how Safari on macOS walks links, so the band takes it as Tab; Alt+Tab
+    // elsewhere is the system's window switch and never reaches the page.
+    if (event.key !== "Tab" || event.ctrlKey || event.metaKey) return;
     const names = [...band.querySelectorAll<HTMLAnchorElement>("a")];
     const on = document.activeElement;
     const at = names.indexOf(on as HTMLAnchorElement);

@@ -60,7 +60,6 @@ export function refusalOf(value: unknown): Refusal | null {
 /** One harness's form: the launcher's rows, then the harness's own. */
 export interface Harness {
   name: string;
-  personOnly: boolean;
   fields: FieldDescriptor[];
   /** The generated child form for this harness: null when the catalog sends none. */
   child?: ChildFields | null;
@@ -118,8 +117,7 @@ export function parseCatalog(data: unknown): Catalog | null {
   const out: Harness[] = [];
   for (const item of harnesses) {
     if (!isTable(item) || typeof item.name !== "string" || !Array.isArray(item.fields)) continue;
-    out.push({ name: item.name, personOnly: item.person_only === true, fields: descriptors(item.fields),
-               child: childFieldsOf(item.child) });
+    out.push({ name: item.name, fields: descriptors(item.fields), child: childFieldsOf(item.child) });
   }
   return { state: "up", detail: null, harnesses: out, childKeys: childKeysOf(read.fields.child_keys) };
 }
@@ -143,11 +141,6 @@ export function fieldsFor(catalog: Catalog | null, harness: string): FieldDescri
     out.push(field.name === HARNESS ? { ...field, default: harness } : field);
   }
   return out;
-}
-
-/** Whether the harness's catalog lets only the person start it. */
-export function personOnly(catalog: Catalog | null, harness: string): boolean {
-  return catalog?.harnesses.find((item) => item.name === harness)?.personOnly ?? false;
 }
 
 /** One value a preset sets: a list row's in `items`, any other's in `value`. An inline
@@ -925,7 +918,10 @@ export interface LaunchItem {
   reason: string | null;
   /** The session id, when the launch has one. */
   session: string | null;
-  /** Its process runs (the stream's live launches hold it); a state chip goes beside it. */
+  /** Its run as the row sends it (`LaunchRow.run`); null when the row says none. */
+  run: string | null;
+  /** Its run is `running` and the stream's live launches hold it: a state chip goes beside
+   * it. */
   live: boolean;
   /** Started from this panel in this visit. */
   mine: boolean;
@@ -958,7 +954,8 @@ export function dropsShown(shown: Launches | null, next: Launches | null): boole
 }
 
 /** The launch log's newest rows, then the `older` pages read after them, each launch once,
- * each live one marked so from the live launches' states. */
+ * each with its run as its row says; one whose run is `running` and which the live
+ * launches' states hold is marked live, for its state chip. */
 export function launchesView(launches: FeedState<Launches>, states: FeedState<States> | null,
                              times: Times,
                              mine: ReadonlySet<string> = new Set(),
@@ -977,7 +974,8 @@ export function launchesView(launches: FeedState<Launches>, states: FeedState<St
     preset: row.preset_kind && row.preset_name ? `${row.preset_kind} ${row.preset_name}` : null,
     reason: row.reason,
     session: row.session_id,
-    live: live.has(row.request_id),
+    run: row.run ?? null,
+    live: row.run === "running" && live.has(row.request_id),
     mine: mine.has(row.request_id),
     name: row.name,
     harness: row.harness,
