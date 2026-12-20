@@ -3,8 +3,9 @@
 `setup()` is the announcement's `SETUP`. In order:
 
 1. **Roots.** Which harness roots and archive folders sessions found, how many sessions
-   each holds, and which archive folders don't answer. When
-   it finds Codex sessions that turns didn't start, it says memory reads them only on a
+   each holds, and which archive folders don't answer. Setup says nothing, here or in
+   step 2, of a Grok or Muse that has no root here and nothing in the index
+   (`status.left_out`). When it finds Codex sessions that turns didn't start, it says memory reads them only on a
    catch-up walk, and points at the `ingest` timer that runs one every hour: the install
    asks about the timer right after setup, and setup prints the line that turns it on.
 2. **Retention.** memory indexes transcripts where each harness keeps them, so nothing
@@ -341,11 +342,15 @@ def setup(*, ask: Callable[[str], str] | None = None, out: TextIO | None = None,
           env: Mapping[str, str] | None = None) -> int:
     """`SETUP`. `ask` stands in for the question at the keyboard and returns the answer
     typed; with no terminal nothing is asked. Returns 0, or 1 when a write failed."""
+    from . import status
+
     out = sys.stdout if out is None else out
     env = os.environ if env is None else env
     if ask is None and sys.stdin is not None and sys.stdin.isatty():
         ask = _ask
     harnesses = _harnesses(env)
+    absent = status.left_out(harnesses, env)
+    harnesses = tuple(h for h in harnesses if h not in absent)
     outside = roots(harnesses, out, env)
     timer_lines(outside, timer_on=_timer_on(env), out=out)
     retention_lines(harnesses, out, env)

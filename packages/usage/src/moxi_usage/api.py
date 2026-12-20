@@ -116,7 +116,8 @@ Room (under interface 6; `moxi_usage.limits`, and `windows` from `moxi_usage.win
 * `check_rule(harness, mapping)`: every problem with the rule's shape, and a harness
   with no reader or a main window its reader does not give. It reads no reading.
 * `windows(harness)`: the main windows that harness's reader can give (`5h` and `7d`
-  for Claude, Codex and Antigravity, `7d` for Grok), or none when it has no reader.
+  for Claude, Codex and Antigravity, `7d` for Muse and Grok), or none when it has no
+  reader.
 
 Passive job observations (under interface 12; `moxi_usage.jobs`):
 
