@@ -36,6 +36,10 @@
   no such cap.
 - A queued build or fix job that makes several commits is no longer told that one was
   expected; one that makes none still is.
+- Interface 7 adds `stage_jobs(ended_since)`: each queue job still open or ended after
+  the given time, with its state, `work_dir`, recorded round step and end time as plain
+  values. It opens the launch log read-only, changes no schema and returns an empty tuple
+  without creating a store when no queue exists.
 - The queue reads a round's folder once a tick, not several times for each job. With many
   queued jobs of long rounds a tick took minutes, and nothing started until it ended.
 - An OpenCode launch whose `model` row names a model `keep_warm` or `recycle_on_expiry`
