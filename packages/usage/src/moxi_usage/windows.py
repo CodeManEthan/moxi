@@ -21,12 +21,14 @@ from __future__ import annotations
 
 import math
 
+ANTIGRAVITY = "antigravity"
 CLAUDE = "claude"
 CODEX = "codex"
 GROK = "grok"
 
 #: A Codex reading that names no limit id is the account's main limit, `codex`; Claude's
 #: plan windows are limit `plan`.
+ANTIGRAVITY_LIMIT = "gemini"
 CODEX_LIMIT = "codex"
 GROK_LIMIT = "credits"
 PLAN_LIMIT = "plan"
@@ -46,7 +48,8 @@ UNAVAILABLE = "unavailable"
 ROW_STATES = (FRESH, RESET, UNAVAILABLE)
 
 #: Each harness's main limit; its reader's declared windows are always shown.
-MAIN_LIMIT = {CLAUDE: PLAN_LIMIT, CODEX: CODEX_LIMIT, GROK: GROK_LIMIT}
+MAIN_LIMIT = {CLAUDE: PLAN_LIMIT, CODEX: CODEX_LIMIT, GROK: GROK_LIMIT,
+              ANTIGRAVITY: ANTIGRAVITY_LIMIT}
 #: Labels by duration; any other duration is labelled by its minutes.
 LABELS = {FIVE_HOUR: "5h", SEVEN_DAY: "7d"}
 
@@ -57,7 +60,8 @@ DISABLED = ("the harness says this window does not apply now; it applies again "
 
 #: The main windows each reader can give. A harness absent from here has no reader.
 #: A reader added later adds its harness to this map and nothing else.
-READERS = {CLAUDE: ("5h", "7d"), CODEX: ("5h", "7d"), GROK: ("7d",)}
+READERS = {CLAUDE: ("5h", "7d"), CODEX: ("5h", "7d"), GROK: ("7d",),
+           ANTIGRAVITY: ("5h", "7d")}
 
 #: The harnesses that choose their shorter window's length, which can change between
 #: reports or be left unsaid. Each gets one shorter row of its main limit, from its
@@ -125,7 +129,8 @@ def label(minutes: int | None, limit_id: str, slot: str | None = None) -> str:
     return text
 
 
-__all__ = ["CLAUDE", "CODEX", "GROK", "PLAN_LIMIT", "CODEX_LIMIT", "GROK_LIMIT",
+__all__ = ["ANTIGRAVITY", "ANTIGRAVITY_LIMIT",
+           "CLAUDE", "CODEX", "GROK", "PLAN_LIMIT", "CODEX_LIMIT", "GROK_LIMIT",
            "FIVE_HOUR", "SEVEN_DAY",
            "CHOSEN_LENGTH",
            "CLAUDE_KINDS", "DISABLED", "FRESH", "RESET", "UNAVAILABLE", "ROW_STATES", "NO_PERCENT",

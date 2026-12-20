@@ -116,6 +116,7 @@ def test_usages_rows_for_turns_name_each_event_and_the_marks_floor():
 
     assert listeners.LISTENERS == (
         (("after-tool",), "moxi_usage.mark:on_tool", {"floor": "moxi_usage.mark:floor"}),
+        (("prompt",), "moxi_usage.mark:on_prompt"),
         (("gone",), "moxi_usage.mark:gone"),
         (("usage",), "moxi_usage.listeners:usage"),
         (("codex_limits",), "moxi_usage.listeners:codex_limits"))

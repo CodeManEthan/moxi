@@ -7,6 +7,49 @@
   ask, and a replay keeps the mode it ran in. A start posture is recorded as not applied,
   and a launch that brings instructions is refused. Its sandbox, skip-permissions and
   settings rows are refused there when chosen.
+- An OpenCode launch whose `model` row names a model `keep_warm` or `recycle_on_expiry`
+  can never act on says so in one warning line and goes on: a model cache has no lifetime
+  for (the line names cache's `[[lifetime]]` rows), a free model, or, for `keep_warm` and
+  `recycle_on_expiry = compact`, one whose cache lasts 360 s or less.
+- Muse launches on the `acp` target. `trust_cwd` and `disable_request_user_input` reach it
+  there, and the new posture row `session_mode` sets when Muse asks before a tool runs. A
+  row a harness's `acp` mode doesn't take is refused when you chose it.
+- A rotation entry's `fork_base` table may name a `model`. Jobs use only a base that
+  resolves to their model, and tables for different models keep separate base records,
+  demand, build budgets and failure latches.
+- OpenCode has an `acp` mode for turns' shared ACP host. It takes the launch directory and
+  compaction control, preserves the person's OpenCode config environment for the host to
+  resolve, records default rows the mode leaves out, and refuses chosen rows or extra flags
+  the ACP host cannot carry.
+- A self relaunch leaves a person `relaunch.person_s` from the end of the last turn no
+  delivery opened, where it counted from that turn's start and could exit right after a
+  long answer. Any turn after the one the agent asked in now calls the relaunch off: the
+  run ends `changed`, word `later-turn`, and the session is told to bring its handoff up
+  to date and run the command again, once no turn is open and unless it already has.
+- A launch set to relaunch itself is told so at its mark even when the launch log is busy
+  (usage asks again; needs a usage with this change) or was moved on by a newer launcher
+  while the session's endpoint ran (the log is then read without a write).
+- A prompt you typed, steered into a running child (`refire = "feed"`), now asks turns to
+  start the child's time limit again: the feeder passes turns' `restart_limit` with it.
+  turns does so for a Claude Code or Pi child in a session of its own that reports to its
+  parent; its README lists the cases where it doesn't, such as a Codex child. Either way
+  the prompt ends with a line telling the child it is a new question to search for and cover
+  in its final report, sending a new report if one is already held. Replies, asks, the
+  rest of a brief and the deliveries `own-and-deliveries` admits do neither, and a prompt
+  that starts a new child has no such line. With a turns older than interface
+  8 prompts are steered as before, and the feeder's log says so once a run.
+
+## 0.1.5 (2026-12-18)
+
+- Known problem: with turns' `codex` extra installed, a Codex launch on Windows fails in a
+  terminal or with a comms name, because turns' Codex host can't start there yet. A
+  headless launch with a comms name can still say it started and exit 0; the error is in
+  its run log.
+- `--target acp` starts a session under turns' ACP host, detached and with no window, for
+  a harness turns has an ACP profile for. The brief goes in as the first turn, and resume,
+  exit, steer and the wrap-up reach the session. A model, passed-on flags, a fork and a
+  comms name are refused on this target for now. GitHub's Copilot CLI is a new harness,
+  `copilot`, which launches on this target only. See "The ACP target" in the README.
 - A queued slot run held at a screen nobody answers is now ended by its waiter after
   `queue.held_screen_end_s` (1800 seconds by default; 0 only tells, otherwise read as
   60 to 86400) and its job fails `held-screen`, naming the screen, never later than

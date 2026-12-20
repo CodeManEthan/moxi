@@ -47,7 +47,13 @@ def ready(loadout_clone, extra=""):
                         by="test")
 
 
-def test_it_refuses_unreleased_modules_without_install_from(loadout_clone):
+def test_it_refuses_unreleased_modules_without_install_from(loadout_clone, monkeypatch):
+    from moxi import catalogue
+
+    rows = "".join(f'[[module]]\nname = "{name}"\ndistribution = "moxi-{name}"\n'
+                   'summary = "A module"\nunreleased = true\n' for name in ("cloud", "loadout"))
+    listed = catalogue.parse("version = 1\n" + rows)
+    monkeypatch.setattr(catalogue, "load", lambda *args, **kwargs: listed)
     write_config('loadout_repo = "acme/loadout"\n')
     made = script.make()
     assert made.text is None

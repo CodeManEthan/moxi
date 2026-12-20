@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- `moxi-dev check --with-dependents`, and `--pick` with it, no longer carries a change
+  past a dependency group. It follows dependencies and optional dependencies from package
+  to package as before, then adds each package whose dependency groups name one it
+  reached, and nothing that depends on a package added that way. A break that only those
+  would show is found by a run of every package. The lock, the root files and the check's
+  own code still pick every package, and the pick without the flag is unchanged.
+
+## 0.1.2 (2026-12-18)
+
 - What other packages' tests take from moxi-dev imports without moxi-publishing,
   moxi-secrets or Ruff, as a release test's fence (moxi-dev installed without its
   requirements) has it: `moxi_dev.keep_sorted` reads Markdown's prose lines from the new

@@ -1150,6 +1150,30 @@ def test_a_checkout_of_the_target_not_clean_waits_and_the_landing_is_tried_again
     assert queue().member(ROUND, "B1").state == queue_file.LANDED
 
 
+def test_a_waiting_landing_does_not_go_ahead_while_the_queue_file_ends_in_half_a_line(
+        repo, ready, fake, lander_pass):
+    ready()
+    lander_pass()
+    (repo.root / "tracked.txt").write_text("not committed", encoding="utf-8")
+    repo.git("add", "tracked.txt")
+    lander_pass()
+    lander_pass()
+    repo.git("rm", "--cached", "--quiet", "tracked.txt")
+    (repo.root / "tracked.txt").unlink()
+    path, main = queue_file.queue_file("proj-a"), repo.rev("main")
+    whole = path.read_bytes()
+    path.write_bytes(whole + b'{"event": "run", "sta')
+
+    with queue_file.kept("proj-a"):
+        said = lander_pass()
+        assert repo.rev("main") == main
+        assert any("proj-a's queue.jsonl ends in a line with no line end" in line
+                   and str(path) in line for line in said)
+        path.write_bytes(whole)
+        lander_pass()
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+
+
 # -- a lander killed ---------------------------------------------------------------------
 
 def test_a_candidate_on_the_target_already_is_finished_member_by_member(

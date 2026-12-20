@@ -259,7 +259,8 @@ def _request(args: argparse.Namespace):
     asked = presets.Request(seat=args.seat, project_preset=args.project_preset,
                             left_out=left_out)
     harness = catalog.typed_harness(args.rest) or presets.harness_of(asked)
-    parsed = catalog.parse(args.rest, harness)
+    parsed = catalog.parse(args.rest, harness, off_posture=args.off_posture,
+                           source="the command line")
     if parsed.warning:
         _warn(parsed.warning)
     typed = dict(parsed.values)
@@ -267,6 +268,7 @@ def _request(args: argparse.Namespace):
     return api.LaunchRequest(seat=args.seat, project_preset=args.project_preset,
                              typed=typed, extra=tuple(parsed.extra),
                              tail=parsed.tail,
+                             extra_source="the command line",
                              off_posture=args.off_posture, left_out=left_out,
                              children=tuple(getattr(args, "child", None) or ()),
                              cwd=os.getcwd(),

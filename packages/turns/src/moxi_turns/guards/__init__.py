@@ -166,7 +166,10 @@ class ToolCall:
     when the guard `wants` them, else nothing. `permission_mode` is the session's
     permission mode as an ask carries it (`bypassPermissions`, `plan`, ...), None at the
     call step. `turn_started_at` is the endpoint ledger's wall-clock start of the open
-    main turn, or None when no start was reported.
+    main turn, or None when no start was reported. `limit_started_at` is when the run
+    limit's seconds last started again in that turn, or None when nothing restarted them;
+    `limit_start` reads it now, for a judge that decides some time after the call was
+    asked, and is None where the harness cannot.
     """
 
     harness: str
@@ -183,6 +186,9 @@ class ToolCall:
     #: The endpoint ledger's wall-clock start of the open main turn, or None when no turn
     #: is open or its start was not reported.
     turn_started_at: float | None = None
+    limit_started_at: float | None = None
+    limit_start: Callable[[], float | None] | None = field(default=None, repr=False,
+                                                           compare=False)
 
 
 @dataclass(frozen=True)
@@ -992,11 +998,15 @@ NO_NESTED_AGENTS_DENY = (
 #: `bash` and `powershell`, the extension's own `SHELL_TOOLS`; Pi has no subagent and no
 #: question tool, so no-nested-agents and question mode name nothing there. Antigravity's
 #: subagent call never asks, so no-nested-agents names no Antigravity call; its question
-#: name is the one its ACP call carries.
+#: name is the one its ACP call carries. Muse runs a command by `bash` or `powershell`
+#: and `monitor`, and types into a live shell by `bash_input` or `powershell_input`, whose
+#: text its profile gives as `command`. Muse starts subagents by `workflow`.
 GUARDS = (
     Guard(name="removal",
           calls={"antigravity": ("run_command",),
                  "claude": ("Bash",), "codex": ("Bash",),
+                 "muse": ("bash", "bash_input", "monitor", "powershell",
+                          "powershell_input"),
                  "opencode": ("bash", "shell"), "pi": ("bash", "powershell")},
           match={"command": REMOVAL_MATCH}, match_flags="i",
           judge="moxi_turns.guards.removal:judge", on_error="allow", switch="guards.removal",
@@ -1006,6 +1016,7 @@ GUARDS = (
     Guard(name="no-nested-agents",
           calls={"claude": ("Agent", "Task"),
                  "codex": ("spawn_agent", "collaborationspawn_agent"),
+                 "muse": ("workflow",),
                  "opencode": ("task", "subagent")}, who="agents",
           deny=NO_NESTED_AGENTS_DENY, switch="guards.no_nested_agents",
           doc="Stop subagents from starting subagents of their own."),
