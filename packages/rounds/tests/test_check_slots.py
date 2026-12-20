@@ -1247,6 +1247,45 @@ def test_a_held_command_keeps_the_spacing_and_the_floor_but_waits_for_no_load(
     assert time.time() - kept["at_s"] < 60
 
 
+@pytest.mark.parametrize("load, most_s, apart_s", [
+    (5.0, 30, 15), (17.0, 30, 30), (50.0, 30, 30), (50.0, 0, 120), (17.0, 0, 120)])
+def test_a_held_commands_spacing_is_capped_at_any_load(
+        fenced, holder, monkeypatch, load, most_s, apart_s):
+    """Beside the last started run, at each load; a part's spacing is never capped."""
+    at_load(monkeypatch, load)
+    on = check_line.Limits(at_once=2, need_mib=0, start_spacing_s=SPACING,
+                           hold_spacing_max_s=most_s, load_wait_max_s=1)
+    hold_as(holder, 1, "precheck", run_tag=TAG)
+    started_ago(apart_s - 2)
+    words = refused_as(command(), limits=on, memory_mib=100)
+    assert f"waiting between starts: {apart_s} s apart at load {load}, the last" in words
+    started_ago(apart_s)
+    assert take_as(command(), limits=on, memory_mib=100).k == 2
+    if load == 17.0:
+        started_ago(119)
+        assert "120 s apart" in refused_as(part(), limits=on, memory_mib=100)
+
+
+def test_a_held_command_starts_at_once_when_the_last_started_run_let_its_place_go(
+        fenced, monkeypatch):
+    at_load(monkeypatch, 17.0)
+    started_ago(1)
+    on = check_line.Limits(at_once=2, need_mib=0, start_spacing_s=SPACING,
+                           hold_spacing_max_s=30)
+    assert take_as(command(), limits=on).k == 1
+
+
+def test_a_held_command_waits_behind_a_part_the_load_holds(fenced, monkeypatch):
+    at_load(monkeypatch, 50.0)
+    on = check_line.Limits(at_once=1, need_mib=0, start_spacing_s=SPACING,
+                           hold_spacing_max_s=30)
+    check_line.take(lock(), part())
+    with pytest.raises(check_line.NotFree, match="1 ahead of you") as caught, \
+            check_line.slot(lock(), command(), limits=lambda: on, limit_s=0):
+        pass
+    assert caught.value.timed_out
+
+
 # -- a run of several tickets --------------------------------------------------------------
 
 def rounds_in_line() -> list[str]:

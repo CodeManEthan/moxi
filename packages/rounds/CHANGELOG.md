@@ -11,8 +11,9 @@
   `precheck_workers` test workers, and so does a plain `moxi rounds precheck`, which took
   no place before. `moxi rounds line --hold` runs a command of your own in a place. A
   lander never waits for a part or a held command. `check_lock.start_spacing_s`,
-  `load_wait_max_s` and `start_free_mib`, all off, space the line's starts by the
-  machine's load and hold them while memory is short.
+  `load_wait_max_s`, `start_free_mib` and `hold_spacing_max_s`, all off, space the line's
+  starts by the machine's load while the run started last holds its place, and hold them
+  while memory is short.
 - One unreadable queue file no longer ends the notice timer's pass. The timer skips that
   repo until the next pass, then continues retries for other repos, Landed lines and the
   self-start.

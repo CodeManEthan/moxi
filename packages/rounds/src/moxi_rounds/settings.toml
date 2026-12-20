@@ -412,7 +412,7 @@ unit = "MiB"
 [check_lock.start_spacing_s]
 type = "table"
 default = {}
-doc = "The seconds between two starts in the machine's check line, by how loaded the machine is: each key a 1-minute load average above 0, each value the seconds that must have passed since the line's last start while the load is under that key, the lowest key the load is under giving the figure. It counts only while the run started last still holds its place: once that run has let the place go, the next start waits for no spacing. At or above the highest key nothing starts, until check_lock.load_wait_max_s. Such as { \"10\" = 15, \"15\" = 30 }. Read before every start, one with no place held included, except a lander's. A moxi rounds line --hold run keeps the spacing but is never held by the load itself: at or above the highest key its spacing is that key's seconds. Empty reads no load and keeps no spacing. The load is psutil's getloadavg, which on Windows reads 0 until it has sampled."
+doc = "The seconds between two starts in the machine's check line, by how loaded the machine is: each key a 1-minute load average above 0, each value the seconds that must have passed since the line's last start while the load is under that key, the lowest key the load is under giving the figure. It counts only while the run started last still holds its place: once that run has let the place go, the next start waits for no spacing. At or above the highest key nothing starts, until check_lock.load_wait_max_s. Such as { \"10\" = 15, \"15\" = 30 }. Read before every start, one with no place held included, except a lander's. A moxi rounds line --hold run keeps the spacing but is never held by the load itself: at or above the highest key its spacing is that key's seconds, and check_lock.hold_spacing_max_s caps it at any load. Empty reads no load and keeps no spacing. The load is psutil's getloadavg, which on Windows reads 0 until it has sampled."
 read = "use"
 label = "Seconds between check starts, by load"
 line = "Each key a load average, each value seconds. Nothing starts at or above the highest key."
@@ -434,6 +434,15 @@ read = "use"
 label = "Free memory before any check starts"
 line = "0 reads none. A landing is never held by it."
 unit = "MiB"
+
+[check_lock.hold_spacing_max_s]
+type = "int"
+default = 0
+doc = "The most seconds a moxi rounds line --hold run waits for the spacing of check_lock.start_spacing_s, whatever the load: its spacing is the table's figure for the load it reads, the highest key's at or above every key, or this when that is less. Like any spacing it counts only while the run started last still holds its place. 0 caps nothing. At least 0. Read only with check_lock.start_spacing_s set."
+read = "use"
+label = "Longest spacing before a held command"
+line = "0 caps nothing. Read only with start_spacing_s set."
+unit = "seconds"
 
 [lanes]
 type = "table"

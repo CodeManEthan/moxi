@@ -106,8 +106,9 @@ its place and its `run_tag`, and once it has let that place go the next start wa
 spacing. At or above the highest load nothing starts until a live ticket has waited
 `check_lock.load_wait_max_s`; then the first in line starts whatever the load, the highest
 load's seconds after the last start while that run holds its place. A command held a place
-by hand (step `hold`, `name` in place of a round) keeps the spacing but is never held by
-the load itself. These are tested after the limits above.
+by hand (step `hold`, `name` in place of a round) keeps the spacing, at most
+`check_lock.hold_spacing_max_s` of it when that is above 0, and is never held by the load
+itself, so it reads no wait limit. These are tested after the limits above.
 
 **A lander** waits for whole checks and other landers alone. The places of pre-check
 parts and held commands, orphans of them too, are neither held nor free to it: it takes
@@ -1043,8 +1044,9 @@ class Limits:
     before every start but a lander's: the seconds between starts by the load, while the
     run started last holds its place (`start_spacing_s`, pairs of a load and its seconds,
     the lowest load first; none reads no load), how long a ticket may wait before the load alone holds nothing
-    (`load_wait_max_s`, 0 for never) and the free memory there must be
-    (`start_free_mib`, 0 for no floor). `problem` is set while
+    (`load_wait_max_s`, 0 for never), the free memory there must be
+    (`start_free_mib`, 0 for no floor) and the most seconds the spacing holds a held
+    command (`hold_spacing_max_s`, 0 for all of it). `problem` is set while
     the settings can't be read: the figures are then the last good ones.
     `pressure_problem` is why the core's config can't be read while no figure read from
     it before stands: while places follow memory no run then starts beside others."""
@@ -1063,6 +1065,7 @@ class Limits:
     start_spacing_s: tuple[tuple[float, float], ...] = ()
     load_wait_max_s: int = 0
     start_free_mib: int = 0
+    hold_spacing_max_s: int = 0
     pressure_max: float = 0.0
     problem: str | None = None
     pressure_problem: str | None = None
@@ -1710,12 +1713,14 @@ class Gate:
     there must be (`free_mib`, 0 for no floor), and the seconds between starts by the
     load (`spacing_s`, as `Limits.start_spacing_s`), counted from the last one
     (`since_start_s`, None when its run holds no place now). With `any_load` a load at or above the
-    highest figure holds nothing: that figure's seconds are then the spacing."""
+    highest figure holds nothing: that figure's seconds are then the spacing. No spacing
+    is more than `spacing_max_s`, when that is above 0."""
 
     free_mib: int = 0
     spacing_s: tuple[tuple[float, float], ...] = ()
     since_start_s: float | None = None
     any_load: bool = False
+    spacing_max_s: float = 0
 
     def why_not(self, load: Callable[[], float], free_mib: int | None
                 ) -> tuple[str | None, dict]:
@@ -1727,9 +1732,11 @@ class Gate:
         if self.spacing_s:
             now = load()
             top, top_s = self.spacing_s[-1]
+            apart_s = next((one_s for under, one_s in self.spacing_s if now < under), top_s)
+            if self.spacing_max_s > 0:
+                apart_s = min(apart_s, self.spacing_max_s)
             figures.update(load=now, load_max=top, since_start_s=self.since_start_s,
-                           spacing_s=next((one_s for under, one_s in self.spacing_s
-                                           if now < under), top_s))
+                           spacing_s=apart_s)
         if self.free_mib > 0 and free_mib is not None and free_mib < self.free_mib:
             return "floor", figures
         if self.spacing_s:
@@ -1940,14 +1947,15 @@ def disk_reader(lock_path: Path, record: Mapping) -> Callable[[], int]:
 
 def _gate(lock_path: Path, record: Mapping, limits: Limits, held: list[Held]) -> Gate:
     """What holds the start of the run `record` names, now, beside the places `held`. The
-    load alone holds no held command (step `hold`), and no one once a live ticket has
-    waited `load_wait_max_s`."""
+    load alone holds no held command (step `hold`), whose spacing is at most
+    `hold_spacing_max_s`, and no one once a live ticket has waited `load_wait_max_s`."""
     if not limits.start_spacing_s:
         return Gate(free_mib=limits.start_free_mib)
+    by_hand = record.get("step") == HOLD_STEP
     return Gate(free_mib=limits.start_free_mib, spacing_s=limits.start_spacing_s,
                 since_start_s=since_last_start(lock_path, held),
-                any_load=(record.get("step") == HOLD_STEP
-                          or _waited_out(lock_path, limits.load_wait_max_s)))
+                any_load=by_hand or _waited_out(lock_path, limits.load_wait_max_s),
+                spacing_max_s=limits.hold_spacing_max_s if by_hand else 0)
 
 
 def _waited_out(lock_path: Path, max_s: int) -> bool:
@@ -2511,7 +2519,7 @@ def _wait(lock_path: Path, stack: ExitStack, record: Mapping, *, first: bool, sa
             reason = "held" if decision is None else decision.reason
             key = (reason, at_once, read.need_mib, read.reserve_growth, read.workers_max,
                    read.pressure_max, read.disk_need_mib, read.start_free_mib,
-                   read.start_spacing_s,
+                   read.start_spacing_s, read.hold_spacing_max_s,
                    None if decision is None else decision.own_need)
             if key != said:
                 say(_held_words(lock_path, at_once, len(ahead), first=first)

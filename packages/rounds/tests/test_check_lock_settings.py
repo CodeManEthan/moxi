@@ -3,7 +3,7 @@
 (`reserve_mib`, `growth_mib`), its peak figures (`peak_runs`, `peak_min_runs`),
 `check_lock.by_memory` and `check_lock.workers_max`, read again by a waiting run
 (`checking.LockLimits`), its load gate (`start_spacing_s`, `load_wait_max_s`,
-`start_free_mib`), the check table's `wait_for_verdict`, `precheck_before_verdict` and
+`start_free_mib`, `hold_spacing_max_s`), the check table's `wait_for_verdict`, `precheck_before_verdict` and
 `precheck_workers`, and `memory_mib` in a project's `check` and in its `ci.local`, which fills `{memory_mib}` in
 that table's own command lines."""
 
@@ -357,16 +357,19 @@ def test_the_load_gate_is_off_as_shipped(write_config):
     assert read["check_lock.start_spacing_s"] == {}
     assert read["check_lock.load_wait_max_s"] == 0
     assert read["check_lock.start_free_mib"] == 0
+    assert read["check_lock.hold_spacing_max_s"] == 0
 
 
 def test_the_load_gate_reads_as_set_with_the_lowest_load_first(write_config):
     write_config('[check_lock]\nstart_spacing_s = { "15" = 30, "9.5" = 0.5, 18 = 120 }\n'
-                 "load_wait_max_s = 5400\nstart_free_mib = 10000\n")
+                 "load_wait_max_s = 5400\nstart_free_mib = 10000\nhold_spacing_max_s = 30\n")
     read = settings.load()
     assert settings.start_spacing(read["check_lock.start_spacing_s"]) == (
         (9.5, 0.5), (15.0, 30.0), (18.0, 120.0))
     assert read["check_lock.load_wait_max_s"] == 5400
     assert read["check_lock.start_free_mib"] == 10000
+    assert read["check_lock.hold_spacing_max_s"] == 30
+    assert checking.lock_limits(read).hold_spacing_max_s == 30
 
 
 @pytest.mark.parametrize("text, key, problem", [
@@ -384,6 +387,8 @@ def test_the_load_gate_reads_as_set_with_the_lowest_load_first(write_config):
     ("load_wait_max_s = 1.5", "check_lock.load_wait_max_s", None),
     ("start_free_mib = -1", "check_lock.start_free_mib", "at least 0"),
     ("start_free_mib = true", "check_lock.start_free_mib", None),
+    ("hold_spacing_max_s = -1", "check_lock.hold_spacing_max_s", "at least 0"),
+    ("hold_spacing_max_s = 1.5", "check_lock.hold_spacing_max_s", None),
 ])
 def test_the_load_gate_refuses_what_cant_be_read(text, key, problem):
     error = refusal(f"[check_lock]\n{text}\n")
