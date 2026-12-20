@@ -6,6 +6,8 @@
   tick and its job settles done; such a job is never launched again, after a wall-clock
   cut or any other end. One that ends without that result ends no-result (failed), and
   the jobs after it stay held.
+- The queue reads a round's folder once a tick, not several times for each job. With many
+  queued jobs of long rounds a tick took minutes, and nothing started until it ended.
 - An OpenCode launch whose `model` row names a model `keep_warm` or `recycle_on_expiry`
   can never act on says so in one warning line and goes on: a model cache has no lifetime
   for (the line names cache's `[[lifetime]]` rows), a free model, or, for `keep_warm` and
