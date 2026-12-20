@@ -1017,7 +1017,7 @@ def marked_entry(one: Switch, reading: Reading | None, *, record: str | None,
 def mark(target: str, switch_id: str, *, by: str, record: str | None = None,
          settings=None, core: Core | None = None, comms: Any = telling.LOAD,
          wait_s: float = write.WAIT_S, at: str | None = None,
-         carry=None) -> Written:
+         carry=None, send_on: bool = True) -> Written:
     """Mark the step of the switch `switch_id` of the round `target` done, reading its
     key on this machine (`marked_entry` says what is written). A mark that closes the
     last open step of a landed stage sends its On line (`landed.tell_on`).
@@ -1071,7 +1071,8 @@ def mark(target: str, switch_id: str, *, by: str, record: str | None = None,
     if not written.events:
         return _written(name, written, switch_id, event=None, found=True)
     done = _written(name, written, switch_id, event=written.events[0])
-    _tell_on(name, written, done.switch, settings=settings, comms=comms)
+    if send_on:
+        _tell_on(name, written, done.switch, settings=settings, comms=comms)
     return done
 
 

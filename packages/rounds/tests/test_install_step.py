@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 from moxi import source
 from test_finish import ROUND, build_of, configure, of_type, ready, repo  # noqa: F401
+from test_landed import FakeComms
 
 from moxi_rounds import (builds, finishing, folders, install_steps, log, opening, places,
                         state, switches, write)
@@ -480,8 +481,9 @@ def test_installed_writes_nothing_without_a_done_record(tmp_path):
     assert unreadable.marked == () and "not JSON" in unreadable.pending
 
 
-def test_installed_closes_a_carried_landing_and_a_second_run_writes_nothing(
-        git_repo, tmp_path):
+def test_installed_closes_a_carried_landing_and_tells_it_once(
+        git_repo, tmp_path, write_config, monkeypatch):
+    switch_id = "N" + "1"
     head = git_repo.rev()
     landing = git_repo.commit("work.txt", "the work")
     prefix = tmp_path / "py"
@@ -489,9 +491,14 @@ def test_installed_closes_a_carried_landing_and_a_second_run_writes_nothing(
                  commit=landing)
     add_project("proj-a", git_repo.root, tmp_path / "notes")
     path = put_switch("proj-a/a-round", landing=head, prefix=prefix)
+    write_config('[defaults]\nlanded_to = ["fleet-lead"]\n')
+    comms = FakeComms()
+    monkeypatch.setattr(
+        install_steps.landed, "tell_on",
+        lambda *_args, **_kwargs: pytest.fail("an install close sent an On line"))
 
-    closed = install_steps.installed(by="lead", prefix=str(prefix))
-    again = install_steps.installed(by="lead", prefix=str(prefix))
+    closed = install_steps.installed(by="lead", prefix=str(prefix), comms=comms)
+    again = install_steps.installed(by="lead", prefix=str(prefix), comms=comms)
 
     assert [(one.name, one.switch_id, one.commit) for one in closed.marked] == [
         ("proj-a/a-round", "N1", landing)]
@@ -500,6 +507,9 @@ def test_installed_closes_a_carried_landing_and_a_second_run_writes_nothing(
     assert event["read"] is True and event["value"] == landing
     assert event["host"] == places.host() and event["turn"] == "on"
     assert "record" not in event
+    assert comms.to("fleet-lead") == [
+        f"Installed: proj-a/a-round B1 ({switch_id}); the install at {prefix} is at "
+        f"{landing[:12]}."]
 
 
 def test_installed_leaves_a_step_the_record_does_not_carry_and_one_for_another_install(
