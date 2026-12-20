@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- One unreadable queue file no longer ends the notice timer's pass. The timer skips that
+  repo until the next pass, then continues retries for other repos, Landed lines and the
+  self-start.
 - `notices.tell_stalls` (true by default) turns off the stall part of the notice timer
   alone. While it is false the timer closes install steps, retries notices and starts
   ready stages, but reads no round for stalls, and `next`, the list and the page show

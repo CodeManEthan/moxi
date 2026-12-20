@@ -27,10 +27,16 @@ def _lander_retries(*, env=None, comms=telling.LOAD, settings=None) -> None:
     loaded = own.load() if settings is None else settings
     api = telling.comms_api() if comms is telling.LOAD else comms
     for entry in sorted(root.iterdir(), key=lambda path: path.name):
-        if entry.is_dir():
+        if not entry.is_dir():
+            continue
+        try:
             telling.handover(entry.name, env=env, comms=api)
             if _owed(entry.name, env=env, comms=api):
                 _retry_repo(entry.name, env=env, comms=api, settings=loaded)
+        except UnfencedTest:
+            raise
+        except Exception:  # a later pass retries this repo's durable notices
+            continue
 
 
 def _owed(repo: str, *, env=None, comms) -> bool:

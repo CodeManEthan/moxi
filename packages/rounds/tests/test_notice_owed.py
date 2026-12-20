@@ -34,14 +34,14 @@ def teller(comms, repo=REPO) -> telling.Teller:
     return telling.Teller(repo, comms=comms, say=lambda _line: None)
 
 
-def keep(comms, *sends, source=SOURCE, state="told", why="") -> None:
+def keep(comms, *sends, source=SOURCE, state="told", why="", repo=REPO) -> None:
     """Give comms a kept lander notice of `source` that no row of the queue file comes
     from."""
-    queue_file.queue_dir(REPO).mkdir(parents=True, exist_ok=True)
-    key = teller(None).key(source)
+    queue_file.queue_dir(repo).mkdir(parents=True, exist_ok=True)
+    key = teller(None, repo).key(source)
     comms.told[key] = SimpleNamespace(
         key=key, text=TEXT, sends=sends, state=state, why=why,
-        fields={"repo": REPO, "source_key": source, "about": "landed"})
+        fields={"repo": repo, "source_key": source, "about": "landed"})
 
 
 def send(state="sent", *, to="lead-a", outcome=None, delivery=None, why="", tries=1):
@@ -65,8 +65,8 @@ def drop(to="lead-a") -> None:
         "about": "landed", "text": TEXT, "delivery": telling.DROPPED, "by": "tester"})
 
 
-def rows() -> list[dict]:
-    return queue_file.read(REPO).told
+def rows(repo=REPO) -> list[dict]:
+    return queue_file.read(repo).told
 
 
 # -- nothing owed ------------------------------------------------------------------------
@@ -212,6 +212,47 @@ def test_only_the_repo_with_a_notice_owed_is_retried(comms, retries):
     comms.told[teller(comms, "proj-b").key(SOURCE)].sends = (send("refused", why="gone"),)
     notice_timer._lander_retries(comms=comms)
     assert retries == ["proj-b"]
+
+
+@pytest.mark.parametrize("broken", [
+    pytest.param(b"{", id="cut-off-last-line"),
+    pytest.param(b"{not json}\n", id="does-not-parse"),
+])
+def test_one_unreadable_repo_does_not_hide_another_repos_notice(
+        comms, broken):
+    other = "proj-b"
+    keep(comms, send("trying"), state="trying")
+    keep(comms, send(delivery="live"), repo=other)
+    path = queue_file.queue_file(REPO)
+    path.write_bytes(broken)
+
+    notice_timer._lander_retries(comms=comms)
+
+    assert len(rows(other)) == 1 and comms.to("lead-a") == []
+    path.unlink()
+    notice_timer._lander_retries(comms=comms)
+    assert len(rows()) == 1 and len(rows(other)) == 1
+    assert len(comms.to("lead-a")) == 1
+    notice_timer._lander_retries(comms=comms)
+    assert len(rows()) == 1 and len(rows(other)) == 1
+    assert len(comms.to("lead-a")) == 1
+
+
+def test_an_ends_partly_repo_does_not_stop_landed_lines_or_the_self_start(
+        comms, monkeypatch):
+    keep(comms, send("trying"), state="trying")
+    queue_file.queue_file(REPO).write_bytes(b"{}")
+    reached = []
+    monkeypatch.setattr(notice_timer, "_close_installed", lambda **_given: None)
+    monkeypatch.setattr(notice_timer.notices, "folded", lambda **_given: {})
+    monkeypatch.setattr(notice_timer.landed, "retry",
+                        lambda _comms: reached.append("landed"))
+    monkeypatch.setattr(notice_timer.starting, "start_ready",
+                        lambda **_given: reached.append("self-start"))
+
+    assert notice_timer.scan(
+        settings={"notices.tell_stalls": False}, comms=comms, clock=lambda: 0) == []
+    assert reached == ["landed", "self-start"]
 
 
 # -- a notice a person dropped -----------------------------------------------------------
