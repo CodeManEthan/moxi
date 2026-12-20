@@ -164,11 +164,11 @@ def test_an_open_at_the_codes_version_ends_a_half_made_store(tmp_path, monkeypat
 
     monkeypatch.setattr(_store_claim, "core_may_be_installed", lambda: False)
     monkeypatch.setattr(_store_claim, "source", pytest.fail)
-    held = sqlite3.connect(path, isolation_level=None)
-    held.execute("BEGIN IMMEDIATE")
+    held_conn = sqlite3.connect(path, isolation_level=None)
+    held_conn.execute("BEGIN IMMEDIATE")
     assert store.migrate(conn, ["SELECT 1", "SELECT 2"]) == 2
-    held.execute("ROLLBACK")
-    held.close()
+    held_conn.execute("ROLLBACK")
+    held_conn.close()
     assert _store_claim._row(conn) == ("new", "3")
 
     assert store.migrate(conn, ["SELECT 1", "SELECT 2"]) == 2
@@ -266,18 +266,18 @@ def test_a_current_store_needs_no_location_look_for_a_loose_core(tmp_path, monke
 def test_an_installed_copy_claims_a_current_store_without_waiting(tmp_path, monkeypatch):
     path = tmp_path / "store.db"
     conn = seeded(path, 1, source("checkout", tmp_path / "checkout"))
-    environment = source("installed", tmp_path / "venv")
+    env = source("installed", tmp_path / "venv")
     monkeypatch.setattr(_store_claim, "core_may_be_installed", lambda: True)
-    monkeypatch.setattr(_store_claim, "source", lambda: environment)
-    held = sqlite3.connect(path, isolation_level=None)
-    held.execute("BEGIN IMMEDIATE")
+    monkeypatch.setattr(_store_claim, "source", lambda: env)
+    held_conn = sqlite3.connect(path, isolation_level=None)
+    held_conn.execute("BEGIN IMMEDIATE")
 
     assert store.migrate(conn, ["SELECT 1"]) == 1
     assert owner(conn)[0] == "checkout"
-    held.execute("ROLLBACK")
+    held_conn.execute("ROLLBACK")
     assert store.migrate(conn, ["SELECT 1"]) == 1
-    assert owner(conn) == ("installed", environment.root)
-    held.close()
+    assert owner(conn) == ("installed", env.root)
+    held_conn.close()
     conn.close()
 
 
@@ -329,7 +329,7 @@ def test_an_older_migrate_ignores_the_claim_table(tmp_path):
     conn.close()
 
 
-def test_site_folders_win_over_repository_and_symlink_shapes(tmp_path, monkeypatch):
+def test_site_dirs_win_over_repository_and_symlink_shapes(tmp_path, monkeypatch):
     repo = tmp_path / "account-repository"
     repo.mkdir()
     (repo / ".git").mkdir()
@@ -346,7 +346,7 @@ def test_site_folders_win_over_repository_and_symlink_shapes(tmp_path, monkeypat
 
 
 @pytest.mark.parametrize("mark", ["dir", "file"])
-def test_a_git_folder_or_file_makes_a_checkout(tmp_path, monkeypatch, mark):
+def test_a_git_dir_or_file_makes_a_checkout(tmp_path, monkeypatch, mark):
     checkout = tmp_path / "checkout"
     package = checkout / "src" / "moxi_demo"
     package.mkdir(parents=True)
@@ -481,22 +481,22 @@ def site_lists(monkeypatch, *, prefix: Path, purelib: Path, platlib: Path,
 
 
 @pytest.mark.parametrize("place", ["purelib", "platlib", "shared", "user"])
-def test_each_site_folder_is_installed_also_under_a_home_that_is_a_repository(
+def test_each_site_dir_is_installed_also_under_a_home_that_is_a_repository(
         tmp_path, monkeypatch, place):
     home = tmp_path / "home"
     (home / ".git").mkdir(parents=True)
-    folders = {name: home / name / "site-packages"
+    dirs = {name: home / name / "site-packages"
                for name in ("purelib", "platlib", "shared", "user")}
-    site_lists(monkeypatch, prefix=home / "venv", purelib=folders["purelib"],
-               platlib=folders["platlib"], shared=[folders["shared"]],
-               user=folders["user"])
+    site_lists(monkeypatch, prefix=home / "venv", purelib=dirs["purelib"],
+               platlib=dirs["platlib"], shared=[dirs["shared"]],
+               user=dirs["user"])
 
-    assert _store_claim._package_source((package_file(folders[place]),)).kind == "installed"
+    assert _store_claim._package_source((package_file(dirs[place]),)).kind == "installed"
     assert _store_claim._package_source((package_file(home / "src"),)) \
         == source("checkout", home)
 
 
-def test_an_environment_at_a_checkouts_root_does_not_make_its_code_installed(
+def test_an_env_at_a_checkouts_root_does_not_make_its_code_installed(
         tmp_path, monkeypatch):
     checkout = tmp_path / "checkout"
     (checkout / ".git").mkdir(parents=True)
