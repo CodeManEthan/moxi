@@ -340,25 +340,42 @@ def _agent(item: Mapping[str, object], kind: str) -> Agent | None:
         return None
     state, final = _state(item.get("status") or item.get("state"))
     title = item.get("description") or item.get("title") or item.get("command")
-    parent = item.get("parentSessionId") or item.get("parent_id")
+    parent = item.get("parentSessionId") or item.get("parent_session_id")
     return Agent(str(ident), kind, state, final,
                  description=title if isinstance(title, str) else None,
                  parent_id=parent if isinstance(parent, str) else None)
 
 
-def _listed(answer: object, key: str, kind: str) -> tuple[Agent, ...]:
-    values = answer.get(key) if isinstance(answer, Mapping) else None
-    values = values if isinstance(values, list) else []
-    return tuple(entry for item in values if isinstance(item, Mapping)
-                 and (entry := _agent(item, kind)) is not None)
+def _listed(answer: object, key: str) -> list[Mapping[str, object]]:
+    """The list in one of Grok's answers, which hold it inside a `result` of their own. An
+    answer without it raises, so that the host doesn't read it as an empty list."""
+    inner = answer.get("result") if isinstance(answer, Mapping) else None
+    values = inner.get(key) if isinstance(inner, Mapping) else None
+    if not isinstance(values, list):
+        raise ValueError(f"Grok's answer holds no {key}")
+    return [item for item in values if isinstance(item, Mapping)]
 
 
 def listed_subagents(answer: object) -> tuple[Agent, ...]:
-    return _listed(answer, "subagents", "subagent")
+    return tuple(entry for item in _listed(answer, "subagents")
+                 if (entry := _agent(item, "subagent")) is not None)
 
 
 def listed_tasks(answer: object) -> tuple[Agent, ...]:
-    return _listed(answer, "tasks", "shell")
+    """Grok's background commands. Its list also holds the commands a call still waits for,
+    and gives an end as `completed` with an exit code in place of a status."""
+    found = []
+    for item in _listed(answer, "tasks"):
+        if item.get("is_backgrounded") is False:
+            continue
+        status = "running"
+        if item.get("completed") is True:
+            status = ("stopped" if item.get("explicitly_killed") is True
+                      else "completed" if item.get("exit_code") == 0 else "failed")
+        entry = _agent({**item, "status": status}, "shell")
+        if entry is not None:
+            found.append(entry)
+    return tuple(found)
 
 
 def session_notification(host, params: Mapping[str, object]) -> dict:
@@ -373,10 +390,13 @@ def session_notification(host, params: Mapping[str, object]) -> dict:
         entry = _agent(update, "subagent")
         if entry is not None:
             host.record_agent(entry)
-    elif kind.startswith("task_") or kind in ("task", "background_task"):
-        entry = _agent(update, "shell")
-        if entry is not None:
-            host.record_agent(entry)
+    elif kind == "background_tasks":
+        # Each notice lists every background command of the session, the ended ones too.
+        tasks = update.get("tasks")
+        for item in tasks if isinstance(tasks, list) else ():
+            entry = _agent(item, "shell") if isinstance(item, Mapping) else None
+            if entry is not None:
+                host.record_agent(entry)
     if kind == "response_completed" and isinstance(update.get("usage"), Mapping):
         host._update({"sessionUpdate": "usage_update", **update["usage"]},  # noqa: SLF001
                      session_id=params.get("sessionId"))

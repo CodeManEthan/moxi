@@ -264,17 +264,72 @@ def test_a_hook_call_left_from_before_clear_and_a_subagents_call_are_judged(host
 
 
 def test_live_subagents_and_tasks_merge_with_notifications(hosted):
+    def task(name, **more):
+        return {"task_id": name, "command": "sleep 9", "description": f"does {name}",
+                "completed": False, "exit_code": None, "explicitly_killed": False,
+                "is_backgrounded": True, **more}
+
     env = {
-        "FAKE_ACP_SUBAGENTS": json.dumps([{"sessionId": "child-list", "status": "running"}]),
-        "FAKE_ACP_TASKS": json.dumps([{"taskId": "task-1", "status": "running",
-                                       "command": "sleep"}]),
+        "FAKE_ACP_SUBAGENTS": json.dumps([{
+            "subagentId": "child-list", "childSessionId": "child-list",
+            "parentSessionId": "main", "description": "a child"}]),
+        "FAKE_ACP_TASKS": json.dumps([
+            task("runs"), task("ends", completed=True, exit_code=0),
+            task("fails", completed=True, exit_code=3),
+            task("killed", completed=True, explicitly_killed=True),
+            task("waited-for", is_backgrounded=False)]),
     }
     host, _ = hosted(env=env)
-    emit(host, MARK, host.session_id, {"sessionUpdate": "subagent_completed",
-                                      "sessionId": "child-notice", "status": "completed"})
+    emit(host, MARK, host.session_id, {"sessionUpdate": "subagent_finished",
+                                      "subagent_id": "child-notice", "status": "completed"})
     agents = host.agents()
-    assert agents.complete and {a.id for a in agents.entries} == {
-        "child-list", "child-notice", "task-1"}
+    assert agents.complete
+    assert {a.id: (a.kind, a.state, a.final, a.description, a.parent_id)
+            for a in agents.entries} == {
+        "child-list": ("subagent", "running", False, "a child", "main"),
+        "child-notice": ("subagent", "done", True, None, None),
+        "runs": ("shell", "running", False, "does runs", None),
+        "ends": ("shell", "done", True, "does ends", None),
+        "fails": ("shell", "failed", True, "does fails", None),
+        "killed": ("shell", "stopped", True, "does killed", None)}
+
+
+def test_a_live_list_grok_answers_without_the_list_is_incomplete(hosted):
+    host, _ = hosted(env={"FAKE_ACP_TASKS": "null"})
+    agents = host.agents()
+    assert agents.entries == () and agents.complete is False
+
+
+def test_a_background_tasks_notice_records_every_command_it_lists(hosted):
+    host, _ = hosted()
+
+    def tell(**states):
+        emit(host, MARK, host.session_id, {"sessionUpdate": "background_tasks", "tasks": [
+            {"task_id": name, "command": "sleep 9", "description": f"does {name}",
+             "kind": "bash", "status": status} for name, status in states.items()]})
+        return {a.id: (a.kind, a.state, a.final) for a in host.agents().entries}
+
+    assert tell(one="running", two="running") == {
+        "one": ("shell", "running", False), "two": ("shell", "running", False)}
+    assert host.agents().busy()
+    assert tell(one="completed", two="failed") == {
+        "one": ("shell", "done", True), "two": ("shell", "failed", True)}
+    assert not host.agents().busy()
+
+
+def test_a_subagents_later_notices_keep_its_description_and_parent(hosted):
+    host, _ = hosted()
+    def notice(**update):
+        emit(host, MARK, host.session_id, {"subagent_id": "child-1", **update})
+
+    notice(sessionUpdate="subagent_spawned", description="a child", parent_session_id="main")
+    emit(host, "session/update", "child-1", {"sessionUpdate": "tool_call", "toolCallId": "c",
+                                             "title": "Execute `ls`"})
+    notice(sessionUpdate="subagent_progress", parent_session_id="main")
+    notice(sessionUpdate="subagent_finished", status="cancelled")
+    [entry] = host.agents().entries
+    assert (entry.id, entry.state, entry.final, entry.description, entry.parent_id) == (
+        "child-1", "stopped", True, "a child", "main")
 
 
 @pytest.mark.parametrize("command", ["/always-approve", "/hooks-remove", "/yolo"])

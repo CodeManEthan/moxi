@@ -14,14 +14,8 @@
   Before each session it opens, a clear's included, the host reads the files Grok takes its
   permission mode and rules from. It refuses where one sets another mode, unless it was
   started with `--off-posture`. The doctor has rows for the guards, the sandbox and xAI's
-  terms. An ACP call
-  that gets no answer in time now says which harness and which call, a harness that needs a
-  sign-in says how, and one that ends before it answers or doesn't take its API key says so.
-  started with `--off-posture`, and where a mode or an allow rule lets calls that a guard
-  covers run without asking. A guard that misses calls Grok never asks about is named with the
-  reason, and the doctor has rows for the guards, the sandbox and xAI's terms. A call Grok
-  doesn't answer in time is named with Grok's name, and Grok says how to sign in, that it ended
-  before it answered, or that it didn't take its API key.
+  terms. A call Grok doesn't answer in time is named with Grok's name, and Grok says how to
+  sign in, that it ended before it answered, or that it didn't take its API key.
 - A permission option over ACP is named by its `optionId`, in what is read and in every
   answer, and a guard with only `acp` entries matches a call by its ACP kind where the
   harness's tool names are read.

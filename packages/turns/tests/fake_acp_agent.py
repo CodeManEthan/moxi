@@ -249,12 +249,13 @@ for line in sys.stdin:
         if request_id is not None:
             result(request_id, {})
     elif method == "_x.ai/interject":
-        result(request_id, {"status": "queued"})
+        result(request_id, {"result": {"status": "queued"}})
     elif method == "_x.ai/subagent/list_running":
-        result(request_id, {"subagents": json.loads(
-            os.environ.get("FAKE_ACP_SUBAGENTS", "[]"))})
+        result(request_id, {"result": {"subagents": json.loads(
+            os.environ.get("FAKE_ACP_SUBAGENTS", "[]"))}})
     elif method == "_x.ai/task/list":
-        result(request_id, {"tasks": json.loads(os.environ.get("FAKE_ACP_TASKS", "[]"))})
+        result(request_id, {"result": {
+            "tasks": json.loads(os.environ.get("FAKE_ACP_TASKS", "[]"))}})
     elif method == "test/request-client":
         pending_client = request_id
         send({"jsonrpc": "2.0", "id": "from-agent",

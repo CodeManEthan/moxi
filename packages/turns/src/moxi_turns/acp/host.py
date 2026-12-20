@@ -16,6 +16,7 @@ import unicodedata
 import uuid
 from collections.abc import Iterable, Mapping
 from concurrent.futures import Future, wait as wait_for
+from dataclasses import replace
 from pathlib import Path
 
 from moxi_turns import codex_hooks, protocol
@@ -1647,11 +1648,16 @@ class AcpHost(Harness):
                 self._deny_interaction(record, deny)
 
     def record_agent(self, entry: Agent) -> None:
-        """Keep a profile notification's latest subagent or task record."""
+        """Keep a profile notification's latest subagent or task record. A later notice
+        that leaves out the description or the parent keeps the ones already known."""
         with self._lock:
             old = self._children.get(entry.id)
-            if old is None or old.final is not True:
+            if old is None:
                 self._children[entry.id] = entry
+            elif old.final is not True:
+                self._children[entry.id] = replace(
+                    entry, description=entry.description or old.description,
+                    parent_id=entry.parent_id or old.parent_id)
 
     def withdraw_profile_question(self, key: object) -> None:
         """Close the open private question whose detail carries ``toolCallId``."""
@@ -1673,9 +1679,13 @@ class AcpHost(Harness):
         if state not in ("pending", "running", "waiting", "idle", "done", "failed", "stopped"):
             state = "running"
         title = update.get("title") or update.get("description")
+        title = title if isinstance(title, str) else None
+        parent = None if existing is None else existing.parent_id
+        if parent is not None:
+            # The harness's own notice named this child: a title here is one of its calls'.
+            title = existing.description or title
         self._children[child_id] = Agent(
-            child_id, "subagent", state, final=final,
-            description=title if isinstance(title, str) else None)
+            child_id, "subagent", state, final=final, description=title, parent_id=parent)
 
     def _update(self, update: dict, *, session_id: object = None) -> None:
         kind = update.get("sessionUpdate")
