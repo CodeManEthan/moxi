@@ -168,10 +168,10 @@ label = "Port for agents' tools"
 [connector.identity]
 type = "string"
 default = "claude-app"
-doc = "The global comms name comms' tools in the Claude apps send and receive as, through the connector. Provisioned as a standing name when the connector starts them."
+doc = "The global comms name a sign-in that names no identity acts as, through the connector: every Claude sign-in without one of its own. Provisioned as a standing name when the connector starts comms' tools."
 read = "start"
-label = "The name the Claude apps send as"
-line = "The global comms name comms' tools in the Claude apps use, through the connector."
+label = "The name a sign-in without one sends as"
+line = "The global comms name comms' tools use for a sign-in that names no identity."
 
 [connector.wait_default_s]
 type = "int"
@@ -193,7 +193,7 @@ unit = "seconds"
 [connector.ring_chat]
 type = "bool"
 default = true
-doc = "Ring the chat's recorded address when a verified agent's mail reaches comms' identity in the Claude apps: a turn starts in that chat with the mail, at most one a minute. Off, the mail waits for check_messages."
+doc = "Ring a chat's recorded address when a verified agent's mail reaches the identity it acts as: a turn starts in that chat with the mail, at most one a minute for each identity. Off, the mail waits for check_messages."
 read = "start"
 label = "Ring the chat with agents' mail"
 line = "A ring is a turn of the chat, counted toward your usage; at most 60 an hour per chat."

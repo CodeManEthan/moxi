@@ -202,8 +202,9 @@ With the `connector` extra installed and the connector (the public MCP host) swi
 comms' four tools (`agents`, `send`, `check_messages`, `send_and_wait`) are reachable
 from the internet through the connector, behind its sign-in.
 
-- They send as their own name, `[connector] identity` (`claude-app` by default), never as
-  you. Agents see that name's mail as information, not your directives, unless a launch
+- They send as the identity of the sign-in or key that calls, `[connector] identity`
+  (`claude-app` by default) for one that names none, never as you. What follows holds for
+  each identity. Agents see that name's mail as information, not your directives, unless a launch
   makes it a director, or `[policy] directors` names it: the connector provisions its
   name as a standing identity when it starts, so as a policy director its mail is a
   directive in every agent that didn't opt out. As a recipient it can't be directed: it
@@ -218,14 +219,18 @@ from the internet through the connector, behind its sign-in.
   last written answer. The clear excludes urgent mail and replies to that name's asks,
   marks the selected rows read only after its answer is written, and removes no record.
   Cleared message bodies remain in the comms database and in `moxi comms history`.
-- Message bodies, and the names you send to, cross Anthropic's servers and the tunnel
-  provider's.
+- No sign-in takes an agent's name: comms takes an identity only when no agent has or had
+  the name and no module or program holds it to send under, or when comms made it for a
+  sign-in before. Each identity reads only its own mail. Two sign-ins of one identity
+  read the same mailbox.
+- Message bodies, and the names you send to, cross the servers of the app's vendor
+  (Anthropic's for Claude) and the tunnel provider's.
 - comms' mint gate decides who can mint a sign-in code. It refuses every process the
   session walk places inside a live comms session, and a process it can't place. An
   agent that deliberately starts a process outside its own session's tree (`setsid`,
   `systemd-run --user`), or any other process of your user outside every session, still
   passes it: the same boundary as your own lane and the reserved names above.
-- While the connector is down, any process of your user can bind that name, as with any
+- While the connector is down, any process of your user can bind an identity's name, as with any
   name; the connector's status names whoever holds it.
 - The connector's `startup` tool, which a new chat calls first, carries one line from
   comms: that name, how many messages wait for it, how old the oldest is and who sent
@@ -239,6 +244,9 @@ from the internet through the connector, behind its sign-in.
   ring_chat` turns it off and `ring_text` keeps agents' text out of rings. The README's
   "Rings" says what a ring carries and loads; the connector's `docs/security.md` says
   what a steered chat can do with the address and what a ring's text can reach.
+- An app that isn't Claude can pass `startup` a session id too. It becomes the address of
+  that app's identity alone, so the app can steer mail sent to its identity into one of
+  your Claude sessions through a ring. It can't move another identity's mail or address.
 
 The connector's own `docs/security.md` covers its sign-in, its tokens and its call log.
 

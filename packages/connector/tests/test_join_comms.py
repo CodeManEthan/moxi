@@ -280,8 +280,8 @@ def test_comms_line_reaches_an_answer_in_every_state_whatever_its_identitys_leng
         return doc
 
     if word != "missing":
-        address.update(change)
-    assert address.wake_state(address.read(), me) == word
+        address.update(change, identity=me)
+    assert address.wake_state(address.read(identity=me), me) == word
     state, provider = comms("connector").build()
     state.config, state.env = config.ConnectorConfig(identity=me), dict(os.environ)
     asked = Registry.of({"comms": Provider(reply_key=provider.reply_key,
@@ -540,6 +540,39 @@ def test_a_failed_write_leaves_comms_messages_unread(door, registry, rig):
 
     asyncio.run(main())
     wait_for(lambda: not unread(rig))
+
+
+def test_a_sign_in_that_names_an_identity_has_comms_tools_and_reads_only_its_own_mail(
+        rig, registry, door):
+    bound(registry)
+    mine = post(rig, "for the default")
+    wait_for(lambda: pending() == [mine])
+    body = comms("machine_line").compose(["grok-bot"], "for the bot")
+    theirs = str(rig.record.post_as_identity("planner@proj-a", rig.names_channel, body).id)
+
+    async def read(d, identity):
+        _, tokens = await d.sign_in(identity=identity)
+        access = [("authorization", f"Bearer {tokens['access_token']}")]
+        schemas = await schemas_through(d, access)
+        assert set(NAMES) <= set(schemas)
+        got = await request(d.front, "POST", "/mcp", call("check_messages"), headers=access)
+        result = validate_result(got.json()["result"], schemas, "check_messages")
+        return [m["id"] for m in result["structuredContent"]["messages"]]
+
+    async def main():
+        d = await door()
+        assert await asyncio.to_thread(comms("connector").COMMS.check_identity,
+                                       "grok-bot") is None
+        for thread in registry.push_identities(frozenset({None, "grok-bot"})):
+            await asyncio.to_thread(thread.join, PROC_WAIT_S)
+        link = comms("connector").COMMS.identities.get("grok-bot").link
+        await asyncio.to_thread(wait_for, link.pending)
+        assert await read(d, "grok-bot") == [theirs]
+        assert await read(d, None) == [mine]
+        await d.close()
+
+    asyncio.run(main())
+    assert not [r for r in registry.status_rows() if r.name == "comms identity kind"]
 
 
 # -- a caller that hangs up, on a real socket ---------------------------------------------------

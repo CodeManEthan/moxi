@@ -16,11 +16,11 @@ one name. It registers with the daemon as one of the daemon's adapter **kinds**:
 | `claude-shim` | `moxi-comms-claude` | a Claude Code session |
 | `codex` | `moxi-comms-codex` | a Codex thread, through `codex app-server` |
 | `opencode` | `moxi comms opencode` (also `moxi-comms-opencode`) | an OpenCode session, through Moxi turns' OpenCode host (see [OpenCode](#opencode)) |
-| `connector` | none: comms' provider runs in the connector | the Claude apps, through the connector; a person kind |
+| `connector` | none: comms' provider runs in the connector | the chat apps, through the connector; a person kind |
 | `speech` | none: voice binds it | a person speaking and listening through voice, which binds the operator's name as it; a person kind |
 
 A live row of `api.roster_rows()` and `agents --json` bound as the `connector` kind
-carries `via`, `Claude's apps, through the connector`, while the connector module is
+carries `via`, `A chat app, through the connector`, while the connector module is
 installed; every other row's `via` is null. The Comms page shows it after the name.
 
 `moxi install comms` puts the wrappers in the `moxi` tool's environment, and uv puts none

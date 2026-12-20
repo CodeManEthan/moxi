@@ -42,8 +42,8 @@ line of doc and, for a few, the one variable that overrides it for one process:
     enabled = true                          # serve comms' tools over MCP
     port    = 8450                          # on 127.0.0.1, always
 
-    [connector]                             # comms' tools in the Claude apps
-    identity       = "claude-app"           # the name they send and receive as
+    [connector]                             # comms' tools in the chat apps
+    identity       = "claude-app"           # the name of a sign-in that names none
     wait_default_s = 45                     # send_and_wait's wait, in seconds
     wait_max_s     = 90                     # the longest wait a call may ask for
     ring_chat      = true                   # ring the chat's recorded address
@@ -235,8 +235,8 @@ CONNECTOR_WAIT_CEILING = 99
 
 @dataclass
 class ConnectorConfig:
-    """`[connector]`: what comms' tools in the Claude apps send and receive as, how long
-    `send_and_wait` waits, how mail rings the chat (`ring_chat`, `ring_text`, the
+    """`[connector]`: what comms' tools send and receive as for a sign-in that names no
+    identity, how long `send_and_wait` waits, how mail rings the chat (`ring_chat`, `ring_text`, the
     `claude` command), and who besides the queue owner is told when rings can't wake it
     (`ring_alert_to`, read at each alert). The rest is read by comms' provider when the
     connector starts it."""

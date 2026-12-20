@@ -449,6 +449,7 @@ comms	packages/comms/src/moxi_comms/config.py	load	name	environ	config_env
 comms	packages/comms/src/moxi_comms/config.py	load	name	environ	env
 comms	packages/comms/src/moxi_comms/connector/__init__.py	link, result=self.api.Result, on_refused=self.api.Result.refused,	keep	refused	refused
 comms	packages/comms/src/moxi_comms/connector/__init__.py	return self.api.Result.refused("offline", tools_mod.OFFLINE_TEXT)	keep	refused	refused
+comms	packages/comms/src/moxi_comms/connector/__init__.py	return self.api.Result.refused(	keep	refused	refused
 comms	packages/comms/src/moxi_comms/connector/__init__.py	wait_default_s=cfg.connector.wait_default, wait_max=cfg.connector.wait_max,	use	cfg.connector.wait_default	cfg.connector.wait_default_s
 comms	packages/comms/src/moxi_comms/connector/__init__.py	wait_default_s=cfg.connector.wait_default, wait_max=cfg.connector.wait_max,	use	cfg.connector.wait_max	cfg.connector.wait_max_s
 comms	packages/comms/src/moxi_comms/connector/gate.py	-	name	NAME_VAR	NAME_ENV

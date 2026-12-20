@@ -1495,13 +1495,13 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
 
     st = sub.add_parser("status", help="one session's mail: what is queued for its name, "
                                        "the replies it owes and its adapter's last "
-                                       "refusal")
+                                       "refusal; then each chat app's identity")
     st.add_argument("--session", metavar="ID",
                     help="the session whose claim file records this launch or harness "
                          "session id (default: this process's own session)")
     st.add_argument("--json", action="store_true",
                     help="one JSON object: name, state, kind, queued, owed, last_refusal, "
-                         "adapter_gone, daemon_running")
+                         "adapter_gone, daemon_running, app_identities")
     st.set_defaults(func=cmd_status)
 
     ex = sub.add_parser("exit-session", help="end a headless session by its name")

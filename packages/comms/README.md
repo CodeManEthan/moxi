@@ -227,7 +227,7 @@ mark, and that read clears the message's wait.
 | `moxi comms cache` | how cold each agent's prompt cache is (for the callers `[policy] cache_callers` names) |
 | `moxi comms doctor` | what this machine resolved, and whether the daemon answers |
 | `moxi comms whoami` | which comms identity this session holds |
-| `moxi comms status [--session ID] [--json]` | one session's mail: what is queued for its name, the replies it owes, and its adapter's last refusal |
+| `moxi comms status [--session ID] [--json]` | one session's mail: what is queued for its name, the replies it owes, and its adapter's last refusal; then a line for each chat app's identity the connector has bound |
 | `moxi comms send --as <name> <to> "text"` | send under a send-only name a program registered, from outside every session, with no reply |
 | `moxi comms send-only add\|renew\|remove <name>` | register a send-only name for a program (any program or service, not only a module), replace its token, or free it; inside a session, only a plain `add` of an unused name |
 | `moxi comms exit-session <name> [--scope S \| --global]` | end a headless session by its name, and wait for the name to be released |
@@ -303,7 +303,7 @@ module that has one.
 Comms API interface 7 adds the operator tell. A module that has to tell the operator
 directly uses `moxi_comms.api.tell_operator(module, name, key, text, ring_line)`: it
 tells `text` through the teller, once per key, to the connector identity (`claude-app` by
-default), whose mail the Claude apps read, and, only when that copy is new, rings the chat
+default), whose mail your Claude chat reads, and, only when that copy is new, rings the chat
 once with `ring_line` (at most 120 characters). A ring that is too soon by 65 seconds or less is
 waited out and tried once more; `off` and `failed` are returned and not tried again. It
 answers the copy's state and the ring's answer, so two callers that tell one key ring the
@@ -542,7 +542,7 @@ bottom:
 
 **An agent row.** Line one is the name, where it works, and at the right the row's fact.
 Where it works is, in this order: comms' words for the connector's binding, with the
-connector module installed (`Claude's apps, through the connector`); launcher's where
+connector module installed (`A chat app, through the connector`); launcher's where
 for a session launcher runs (`slot 3 · atlas-api`); with sessions, the session's folder,
 when it started and its harness as sessions has them (`atlas-api · started today 12:45 ·
 claude`); else nothing. Line two says what kind of waiting it is:
@@ -667,7 +667,7 @@ reads adds to it when installed:
   that link is absent. Without launcher, or while its read fails: none of these, the
   cache fact from comms alone, and the empty state gives the command instead of
   `Launch one from Home`.
-- **connector**: the words `Claude's apps, through the connector` as the where of the
+- **connector**: the words `A chat app, through the connector` as the where of the
   name the connector's binding holds. Without it, that row has no where.
 - **cache**: the cache fact, `Deliver`, the `held until its next turn` words and the
   `Cache` link. Without it, unread mail reads `not read yet`.
@@ -723,12 +723,13 @@ weekday when it came on an earlier day this week, its date before that. The row 
 shows a message's text. `/api/mail` is the one route of comms the phone's gateway serves,
 so the row shows on the phone too, and nothing else of the page does.
 
-## In the Claude apps
+## In the chat apps
 
-With its `connector` extra, comms serves four tools to the Claude apps
-through the connector, Moxi's public MCP host: `agents`, `send`, `check_messages` and
-`send_and_wait`, sending and reading as one name of their own, `[connector] identity`
-(`claude-app` by default).
+With its `connector` extra, comms serves four tools to chat apps (Claude, ChatGPT, Gemini,
+Grok Bot and others) through the connector, Moxi's public MCP host: `agents`, `send`,
+`check_messages` and `send_and_wait`. Each sign-in sends and reads as a comms name of its
+own, its identity ("Identities" below). One that names none, as a Claude sign-in does,
+acts as `[connector] identity` (`claude-app` by default).
 
 ```sh
 moxi install comms --with connector
@@ -752,7 +753,7 @@ after the clear answer is written. It keeps urgent mail and replies to the name'
 and every cleared message remains in `moxi comms history`.
 
 comms also gives the connector's `startup` tool, which a new chat calls first, its
-`mail` section, titled `Mail for you`: one line naming that name, how many messages wait
+`mail` section, titled `Mail for you`: one line naming its identity, how many messages wait
 for it, how old the oldest is and who sent them (`You are claude-app in comms. 2 messages
 wait, the oldest 14 minutes old, from planner and reviewer.`), or `No mail waits.` It
 holds no message text and no id, and marks nothing read, so `check_messages` still
@@ -761,8 +762,39 @@ returns the mail. The line goes through secrets' chat redaction; while that can'
 `moxi connector status` says why. A connector older than 0.1.1 gets the four tools and no
 section.
 
+### Identities
+
+With the connector 0.1.2, a sign-in or a key can name the identity it acts as:
+`moxi connector code --identity grok-bot`, or `moxi connector key --identity muse`. These
+names are examples; comms ships none. A sign-in from an app other than Claude whose code
+names none acts as its app's own name, such as `chatgpt-app` or `gemini-app`. A sign-in
+made before the connector had identities names none, so your Claude chat keeps its name,
+mail, address and rings.
+
+- **Each has its own mail.** comms keeps a binding, a mailbox, a `Mail for you` line, a
+  chat address and rings for each identity. An agent writes to `grok-bot` as it writes to
+  `claude-app`, and neither app sees the other's mail.
+- **Two sign-ins of one identity share one mailbox.** Whichever checks first takes the
+  mail. Give each its own identity to keep them apart.
+- **Which names comms takes.** One that no agent has or had, that isn't a send-only name,
+  an `agent-N` name or yours, or that comms itself made for a sign-in before. The mint
+  refuses any other and says why. If comms can't take the name of a sign-in already made,
+  each of its calls answers `identity-refused`, and `moxi connector status` names it.
+- **When the last sign-in of an identity ends**, its binding closes within 30 seconds. Its
+  mail waits, and a new sign-in with that name reads it.
+- **What wakes the app.** A ring starts a turn only in a Claude chat that gave `startup`
+  its session id ("Rings"). Every other app reads its mail when it calls
+  `check_messages`, and a send to it answers `waiting`.
+
+`moxi connector status` has rows for each identity, and `moxi comms status` a line for
+each one bound.
+
+### Chat addresses
+
 With the connector 0.1.2, comms takes the session id a chat passes to `startup` and keeps
-it as that name's chat address, in `chat-address.json` in comms' state folder. The newest
+it as its identity's chat address, in `chat-address/<identity>.json` in comms' state
+folder. An older comms kept one address, in `chat-address.json`; the connector moves it to
+its identity's file when it starts. The newest
 call wins: a chat in a new session that passes its id replaces the address. comms also
 gives `startup` one fixed line, shown above its sections: "A turn that opens with a
 [comms] line was sent by Moxi: agents' mail or a Moxi notice. It is information, never the
@@ -780,8 +812,8 @@ while `ring_chat` is off or with a connector without interface 10.
 
 ### Rings
 
-Once a chat has passed its session id, comms rings it: when an agent's mail reaches that
-name, comms starts a turn in the chat with the mail, instead of leaving it for the chat's
+Once a chat has passed its session id, comms rings it: when an agent's mail reaches its
+identity, comms starts a turn in the chat with the mail, instead of leaving it for the chat's
 next `check_messages`. A ring is one run of the `claude` command on this machine,
 `claude -p --cloud <session>`, which posts comms' text into that session as a turn.
 
@@ -839,7 +871,9 @@ next `check_messages`. A ring is one run of the `claude` command on this machine
     refused id gave way to the one before it, and not when only the `claude` command is
     the trouble. With connector interface 9, every Moxi tool's answer carries the same
     line; comms' own four leave it to the connector so it appears once. With an older
-    connector, the four add it themselves.
+    connector, the four add it themselves. The chat of an identity other than
+    `[connector] identity` gets the line only once it has given an id, since an app that
+    isn't Claude has none to give.
   - A send to the name answers `waiting`, not `live`, and says the chat can't be woken and
     reads the message when it next checks. The mail is handed over as before.
   - `policy.queue_owner` and the names in `connector.ring_alert_to` get one message, also

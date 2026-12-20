@@ -1,12 +1,13 @@
-"""comms' four tools in the Claude apps: `agents`, `send`, `check_messages` and
-`send_and_wait`, offered to the connector as one provider.
+"""comms' four tools in the chat apps: `agents`, `send`, `check_messages` and
+`send_and_wait`, offered to the connector as one provider. One `Tools` serves one
+identity; the provider has one for each identity it binds.
 
 Each tool answers like comms' own tools for sessions: one short text part, written to be
 read aloud, and a structured value under the tool's output schema. A refusal is an error
 result with a `refusal` code, never an exception.
 
-* **Who sends.** Only the provider's identity (`[connector] identity`, `claude-app` by
-  default), through its live binding's token: `sending.run` with a bound sender, through
+* **Who sends.** Only the calling sign-in's identity (`[connector] identity`, `claude-app`
+  by default, for one that names none), through its live binding's token: `sending.run` with a bound sender, through
   the daemon's socket, so every check the send verb makes runs. Never the operator.
   Its context notes open single-reply asks instead of refusing over them, and names
   cures in the connector's words (`sending.CURES_CONNECTOR`).
@@ -70,6 +71,9 @@ POSTURES = ("none", "optional", "once", "open")
 OFFLINE_TEXT = ("comms isn't reachable from the connector right now; try again in a "
                 "moment. Nothing was sent or read.")
 HELD_TEXT = ("comms' tools can't send or read: {detail}. Nothing was sent or read.")
+#: What a call through a sign-in whose identity comms doesn't take answers.
+IDENTITY_REFUSED_TEXT = ("This sign-in's identity, {name}, can't be used by comms' tools: "
+                         "{why}. Mint a new code with another --identity.")
 #: A reply that will come later.
 LATER = "Its reply comes first on your next send or check_messages."
 
@@ -371,7 +375,8 @@ class Tools:
 
     def __init__(self, link, *, result: Callable, on_refused: Callable, wait_default_s: int,
                  wait_max: int, record=None, env: Mapping[str, str] | None = None,
-                 clock: Callable[[], float] = time.time, tells_wake: bool = True):
+                 clock: Callable[[], float] = time.time, tells_wake: bool = True,
+                 asks_first: bool = True):
         self.link = link
         self.result = result
         self.on_refused = on_refused
@@ -381,6 +386,8 @@ class Tools:
         self.env = env
         self.clock = clock
         self.tells_wake = tells_wake
+        #: Whether the wake line also asks for a first session id (`chat_address.wake_line`).
+        self.asks_first = asks_first
         self.waiting = 0
         #: Held from a call's look at the buffer until its digest is open.
         self._opening = asyncio.Lock()
@@ -408,8 +415,9 @@ class Tools:
         is off, when there is no ringer."""
         if self.ringer is None:
             return None
-        return await asyncio.to_thread(chat_address.wake_line, self.ringer.identity,
-                                       self.ringer.env)
+        return await asyncio.to_thread(
+            functools.partial(chat_address.wake_line, self.ringer.identity,
+                              self.ringer.env, asks_first=self.asks_first))
 
     # ---------------------------------------------------------------- agents
     @_tells_wake
@@ -803,7 +811,9 @@ class Tools:
         if self.ringer is not None:
             from ..ring import write_done
 
-            await asyncio.to_thread(write_done, list(ids), self.ringer.env)
+            await asyncio.to_thread(
+                functools.partial(write_done, list(ids), self.ringer.env,
+                                  identity=self.ringer.identity))
 
     async def _waiting_old(self) -> int:
         """The daemon's count of the identity's unread mail: the rows its queue holds for

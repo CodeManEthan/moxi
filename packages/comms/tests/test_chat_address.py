@@ -16,6 +16,8 @@ from moxi import modules
 
 from moxi_comms import connector
 from moxi_comms import chat_address as address
+from moxi_comms import config as config_mod
+from moxi_comms.connector.identities import Identities
 
 ME = "claude-app"
 T0 = 1_800_000_000.0
@@ -38,7 +40,7 @@ def ring_state(doc):
 def test_the_first_call_writes_the_address_and_an_empty_ring_state():
     record(A, T0)
     doc = address.read()
-    assert address.address_path().name == "chat-address.json"
+    assert address.address_path().parts[-2:] == ("chat-address", f"{ME}.json")
     assert (doc["identity"], doc["session"], doc["stale"]) == (ME, A, None)
     assert doc["at"] == doc["changed_at"] == address.stamp(T0)
     assert ring_state(doc) == address.RING_DEFAULTS
@@ -411,10 +413,21 @@ needs_3 = pytest.mark.skipif(
 
 
 def fake_link(identity, operator):
-    return SimpleNamespace(identity=identity, bound=True, start=lambda: None,
+    return SimpleNamespace(identity=identity, bound=True,
+                           start=lambda wait: None, wait_first=lambda wait=0: True,
                            stop=lambda: None, status=lambda: [("identity", "ok", identity)],
                            waiter=asyncio.Event, forget=lambda event: None,
                            pending=lambda: [])
+
+
+def taking(comms, *, rings: bool) -> None:
+    """Put `comms` as after its start, its default identity bound to a fake link and
+    nothing running: `rings` is `[connector] ring_chat`."""
+    cfg = config_mod.load()
+    cfg.connector.ring_chat = rings
+    comms.config, comms.env = cfg.connector, dict(os.environ)
+    comms.identities = Identities(cfg, comms.env, make_link=fake_link,
+                                  make_tools=comms._make_tools, rings=False)
 
 
 @needs_3
@@ -443,10 +456,9 @@ def test_startup_is_told_the_word_while_ringing_is_on_and_nothing_is_rung(rings,
     if words is None:
         pytest.skip("the connector module has no SESSION_WORDS")
     ran = []
-    monkeypatch.setattr(connector.ring_mod, "ring_chat", lambda **kw: ran.append(kw))
+    monkeypatch.setattr("moxi_comms.ring.ring_chat", lambda **kw: ran.append(kw))
     comms, provider = connector.build(_host.api, make_link=fake_link)
-    comms.config = SimpleNamespace(identity=ME, ring_chat=rings)
-    comms.env = dict(os.environ)
+    taking(comms, rings=rings)
     said = [provider.on_chat_session(A)]
     address.update(lambda old: after(OK_A, doc=old))
     said.append(provider.on_chat_session(A))
@@ -468,8 +480,7 @@ def test_a_connector_without_the_words_gets_no_answer_and_the_id_is_kept():
         "Gate", "NOTE_MAX_CHARS", "Provider", "Reading", "Result", "Section", "StatusRow",
         "Tool")})
     comms, provider = connector.build(older, make_link=fake_link)
-    comms.config = SimpleNamespace(identity=ME, ring_chat=True)
-    comms.env = dict(os.environ)
+    taking(comms, rings=True)
     assert provider.on_chat_session(A) is None
     assert address.read()["session"] == A
 
@@ -492,8 +503,8 @@ def test_under_interface_2_the_provider_takes_no_session_and_gives_no_note():
     assert all(r.name != "chat address" for r in built.status())
 
 
-def test_interface_falls_back_from_9_to_3_to_2_then_1(monkeypatch):
-    offered = {3: object(), 2: object(), 1: object()}
+def test_interface_falls_back_from_9_to_8_to_3_to_2_then_1(monkeypatch):
+    offered = {8: object(), 3: object(), 2: object(), 1: object()}
 
     def load(name, interface=None):
         api = offered.get(interface)
@@ -503,11 +514,13 @@ def test_interface_falls_back_from_9_to_3_to_2_then_1(monkeypatch):
         return SimpleNamespace(ok=True, api=api, state="present", reason=None)
 
     monkeypatch.setattr(connector.modules, "load", load)
+    assert connector._interface() is offered[8]
+    del offered[8]
     assert connector._interface() is offered[3]
     del offered[3]
     assert connector._interface() is offered[2]
     del offered[2]
     assert connector._interface() is offered[1]
     del offered[1]
-    with pytest.raises(ImportError, match="interface 9, 3, 2 or 1"):
+    with pytest.raises(ImportError, match="interface 9, 8, 3, 2 or 1"):
         connector._interface()

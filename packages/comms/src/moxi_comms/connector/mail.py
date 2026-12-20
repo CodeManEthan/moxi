@@ -1,5 +1,5 @@
-"""comms' section of the connector's `startup` tool: the mail waiting for the provider's
-identity, as one line a new chat in the Claude apps reads first.
+"""comms' section of the connector's `startup` tool: the mail waiting for the calling
+sign-in's identity, as one line a new chat reads first.
 
 The section is read from the link's pushed mail (`Link.pending()`), which is in memory:
 it opens no digest, calls no daemon and marks nothing read, so `check_messages` still

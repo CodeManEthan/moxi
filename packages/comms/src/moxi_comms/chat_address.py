@@ -1,10 +1,14 @@
-"""The chat's address: the Claude Code session id a chat in the Claude apps gave the
-connector's `startup` tool, kept as where comms' connector identity's chat can be reached.
+"""An app identity's chat address: the Claude Code session id a chat gave the connector's
+`startup` tool, kept as where the chat of one of comms' connector identities can be
+reached.
 
-One file, `chat-address.json` in comms' state folder (`paths.state_dir()`), holds it:
+One file an identity, `chat-address/<identity>.json` in comms' state folder
+(`paths.state_dir()`), holds it (a name over `NAME_MAX_CHARS` is cut and ends in a hash
+of itself):
 
 * `identity`, the connector identity the address belongs to;
-* `session`, the id as startup was given it, in its `session_` or `cse_` form;
+* `session`, the id as startup was given it, in its `session_` or `cse_` form, or null
+  while no chat has given one;
 * `at`, when startup last gave it, and `changed_at`, when the session last changed (UTC,
   `YYYY-MM-DDTHH:MM:SSZ`);
 * `stale`, null, or `{"at": ..., "reason": ...}` once a ring found the session gone;
@@ -13,8 +17,14 @@ One file, `chat-address.json` in comms' state folder (`paths.state_dir()`), hold
   `next_ring_at` and `last_at`.
 
 Every change is one write: the file is read, changed and replaced whole under its lock
-file, `chat-address.json.lock` (`moxi.files.update`), so two processes never interleave
-one. Nothing holds the lock for longer than that read and write.
+file beside it, `<identity>.json.lock` (`moxi.files.update`), so two processes never
+interleave one. Nothing holds the lock for longer than that read and write. Where a
+function takes `identity=None`, None is the default identity, `[connector] identity`.
+
+`ensure` makes an identity's file, with no session, before comms first provisions the
+name, so the file also says that the name is comms' own (`known`): a name some agent
+holds has none. An older comms kept the one address in `chat-address.json`; `move_old`
+makes it that file's identity's own at the provider's start, ring state and all.
 
 **Whether the chat can be woken** is one word, `wake_state`, which the line in comms' own
 tools, the sender's word and the alert all read:
@@ -46,8 +56,7 @@ address fields; the ring state stays as it was, an open attempt included. The ne
 wins: an id for the same session (the text after the first `_` matches, so the `session_`
 and `cse_` forms of one session are the same session) refreshes `at`, keeps the form
 given and clears `stale`; an id for another session also sets `changed_at`, is `untried`,
-and leaves an id that works in `kept`. When the file holds another identity's address, the
-call writes this identity's in its place.
+and leaves an id that works in `kept`.
 
 It answers what the file then says of the id, one of four words for startup to show
 (`startup_word`): `works`, its last ring was accepted; `refused-before`, it is the last id
@@ -64,6 +73,7 @@ stored, shown or logged, which puts the id's form (`session_` or `cse_`) in its 
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -75,8 +85,12 @@ from .paths import state_dir
 
 log = logging.getLogger("comms.chat_address")
 
-#: The address file's name in comms' state folder.
-FILE = "chat-address.json"
+#: The folder of the address files in comms' state folder, and the one file an older comms
+#: kept there instead.
+ADDRESS_DIR = "chat-address"
+OLD_FILE = "chat-address.json"
+#: The longest identity that names its file whole.
+NAME_MAX_CHARS = 128
 #: The wake state's fields, with what a first id starts them at.
 WAKE_DEFAULTS = {"wake": "untried", "worked": False, "accepted": False, "bad": 0,
                  "lost": None, "kept": None, "refused": None, "alert": None, "alerted": []}
@@ -111,9 +125,27 @@ SESSION_ID = re.compile(r"(?<![0-9A-Za-z])(session|cse)_[0-9A-Za-z]{8,}", re.IGN
 TAIL_MIN_CHARS = 8
 
 
-def address_path(env=None) -> Path:
-    """`STATE/comms/chat-address.json`."""
-    return state_dir(env) / FILE
+def _identity(identity: str | None, env) -> str:
+    """`identity`, or for None the default one, `[connector] identity`."""
+    if identity is not None:
+        return identity
+    from . import config
+
+    return config.load(dict(env) if env is not None else None).connector.identity
+
+
+def address_path(env=None, *, identity: str | None = None) -> Path:
+    """`STATE/comms/chat-address/<identity>.json`."""
+    name = _identity(identity, env)
+    if len(name) > NAME_MAX_CHARS:
+        digest = hashlib.sha256(name.encode("utf-8")).hexdigest()
+        name = f"{name[:NAME_MAX_CHARS - len(digest)]}.{digest}"
+    return state_dir(env) / ADDRESS_DIR / f"{name}.json"
+
+
+def old_path(env=None) -> Path:
+    """`STATE/comms/chat-address.json`, an older comms' one address."""
+    return state_dir(env) / OLD_FILE
 
 
 def stamp(t: float) -> str:
@@ -159,13 +191,18 @@ def parse(data: bytes | None) -> dict | None:
     return doc if isinstance(doc, dict) else None
 
 
-def read(env=None) -> dict | None:
-    """The file's fields, or None when it is missing or unreadable. Takes no lock: every
-    write replaces the file whole, so a read sees one whole version."""
+def read(env=None, *, identity: str | None = None) -> dict | None:
+    """The fields of `identity`'s file, or None when it is missing or unreadable. Takes no
+    lock: every write replaces the file whole, so a read sees one whole version."""
     try:
-        return parse(address_path(env).read_bytes())
+        return parse(address_path(env, identity=identity).read_bytes())
     except OSError:
         return None
+
+
+def known(identity: str, env=None) -> bool:
+    """Whether comms made `identity` for a sign-in: its address file exists."""
+    return address_path(env, identity=identity).exists()
 
 
 def dumps(doc: dict) -> bytes:
@@ -176,15 +213,16 @@ class _Unchanged(Exception):
     """`fn` of `update` returned None: leave the file as it is."""
 
 
-def update(fn: Callable[[dict | None], dict | None], env=None) -> dict | None:
-    """Change the file in one write under its lock: `fn` gets the fields (None when the
-    file is missing or unreadable) and returns the new ones. Returns what was written.
-    When `fn` returns None, nothing is written and None is returned: `fn` read the file
-    under its lock and changed nothing."""
+def update(fn: Callable[[dict | None], dict | None], env=None, *,
+           identity: str | None = None) -> dict | None:
+    """Change `identity`'s file in one write under its lock: `fn` gets the fields (None
+    when the file is missing or unreadable) and returns the new ones. Returns what was
+    written. When `fn` returns None, nothing is written and None is returned: `fn` read
+    the file under its lock and changed nothing."""
     from moxi import files
 
-    path = address_path(env)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path = address_path(env, identity=identity)
+    files.private_dir(path.parent)
     written: dict = {}
 
     def change(data: bytes | None) -> bytes:
@@ -203,6 +241,61 @@ def update(fn: Callable[[dict | None], dict | None], env=None) -> dict | None:
     except _Unchanged:
         return None
     return written
+
+
+def ensure(identity: str, env=None) -> None:
+    """Make `identity`'s file, with no session, when it has none."""
+    if known(identity, env):
+        return
+    blank = {**RING_DEFAULTS, "messages": {}, **WAKE_DEFAULTS, "alerted": [],
+             "identity": identity, "session": None, "at": None, "changed_at": None,
+             "stale": None}
+    update(lambda old: blank if old is None else None, env, identity=identity)
+
+
+def move_old(env=None) -> str | None:
+    """Make an older comms' `chat-address.json` its identity's own file, as it is, under
+    the old file's lock, and remove it. Returns None when that is done or there is none,
+    else why the old file was left where it is: its identity's file exists already and
+    says something else, or it names no identity.
+
+    A move cut between its write and its removal leaves two equal files, and the next
+    one removes the old."""
+    from moxi import files
+
+    from .scoping import NAME_RE
+
+    old = old_path(env)
+    if not old.exists():
+        return None
+    with files.lock(old.with_name(old.name + ".lock")):
+        try:
+            data = old.read_bytes()
+        except FileNotFoundError:
+            return None
+        identity = (parse(data) or {}).get("identity")
+        if not isinstance(identity, str) or not NAME_RE.fullmatch(identity):
+            return f"{old} names no identity, so it was left as it is"
+        path = address_path(env, identity=identity)
+        files.private_dir(path.parent)
+        held = None
+
+        def change(new: bytes | None) -> bytes:
+            nonlocal held
+            held = new
+            if new is not None:
+                raise _Unchanged
+            return data
+
+        try:
+            files.update(path, change)
+        except _Unchanged:
+            if held != data:
+                return (f"{old} was left as it is: {identity} has an address file of its "
+                        "own already")
+        old.unlink()
+    log.info("chat address: moved %s's address to its own file", identity)
+    return None
 
 
 def wake_state(doc: dict | None, identity: str) -> str:
@@ -349,11 +442,17 @@ def command_seen(doc: dict, identity: str, now: float, *, found: bool) -> bool:
     return True
 
 
-def wake_line(identity: str, env=None, *, max_chars: int | None = None) -> str | None:
+def wake_line(identity: str, env=None, *, max_chars: int | None = None,
+              asks_first: bool = True) -> str | None:
     """The one line an answer to `identity`'s chat ends with while mail can't wake it, and
     how to turn that on again, or None. Never the id. Without the `claude` command there is
     none: the chat can't repair that. A line over `max_chars` shows the start of the
-    identity and `…`, so a long name never costs the words."""
+    identity and `…`, so a long name never costs the words. With `asks_first` false
+    there is none either while no id is recorded: an app that isn't Claude has none to
+    give."""
+    state = wake_state(read(env, identity=identity), identity)
+    if state == MISSING and not asks_first:
+        return None
     said = {
         FAILING: "Mail can't wake this chat: the last ring to it failed.",
         FELL_BACK: "Mail may wake another chat, not this one: the session id last given "
@@ -361,7 +460,7 @@ def wake_line(identity: str, env=None, *, max_chars: int | None = None) -> str |
         MISSING: "Mail can't wake this chat: no session id is recorded for it.",
         STALE: "Mail can't wake this chat: the session id last given was refused as "
                "archived or not found.",
-    }.get(wake_state(read(env), identity))
+    }.get(state)
     if said is None:
         return None
     before = f"{said} If your startup identifier is "
@@ -396,7 +495,7 @@ def record_session(identity: str, session: str, *, env=None,
         before = wake_state(old, identity)
         return with_session(old, identity, session, clock())
 
-    doc = update(given, env)
+    doc = update(given, env, identity=identity)
     log.info("chat address: recorded for %s", identity)
     return startup_word(doc or {}, before)
 
@@ -405,7 +504,7 @@ def status_rows(identity: str, env=None) -> list[tuple[str, str, str]]:
     """The address row, `chat address`: whether one is recorded for `identity`, when,
     when it last changed, whether it is stale, and what else keeps mail from waking the
     chat. Never the id."""
-    doc = read(env)
+    doc = read(env, identity=identity)
     if doc is None or doc.get("identity") != identity or not doc.get("session"):
         return [("chat address", "ok",
                  f"none recorded for {identity}: no chat has given startup its session "
@@ -427,11 +526,12 @@ def status_rows(identity: str, env=None) -> list[tuple[str, str, str]]:
             else ("chat address", "ok", text)]
 
 
-__all__ = ["ACCEPTED", "ADDRESS_FIELDS", "ALERTS", "BAD", "BAD_ENDS", "CANT_WAKE", "ENDS",
-           "FAILING", "FELL_BACK", "FILE", "GONE", "MISSING", "NOT_TESTED", "NO_COMMAND",
-           "NO_START", "REFUSED_BEFORE", "RING_DEFAULTS", "SESSION_ID", "STALE",
+__all__ = ["ACCEPTED", "ADDRESS_DIR", "ADDRESS_FIELDS", "ALERTS", "BAD", "BAD_ENDS", "CANT_WAKE", "ENDS",
+           "FAILING", "FELL_BACK", "GONE", "MISSING", "NAME_MAX_CHARS", "NOT_TESTED",
+           "NO_COMMAND", "NO_START", "OLD_FILE", "REFUSED_BEFORE", "RING_DEFAULTS", "SESSION_ID", "STALE",
            "TAIL_MIN_CHARS", "UNTRIED",
            "WAKE_DEFAULTS", "WAKE_FIELDS", "WORKS", "address_path", "command_seen", "ended",
-           "form", "hide_session", "parse", "read", "record_session", "same_session",
+           "ensure", "form", "hide_session", "known", "move_old", "old_path", "parse",
+           "read", "record_session", "same_session",
            "stamp", "startup_word", "status_rows", "update", "wake_line", "wake_state",
            "with_session"]

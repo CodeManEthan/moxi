@@ -82,7 +82,7 @@ WAITING_NOTE = ("NOTE: {name} is bound, but its session has had no turns endpoin
 WAITING_NOTE_CONNECTOR = ("NOTE: {name}'s session can't be reached right now, so the "
                           "message is held until it is reachable.")
 
-#: The NOTE for the Claude apps' chat while no ring can wake it, in either vocabulary, and
+#: The NOTE for an app's chat while no ring can wake it, in either vocabulary, and
 #: what its name holds in `SendPlan.waiting`.
 CHAT_ASLEEP = "chat-asleep"
 CHAT_ASLEEP_NOTE = ("NOTE: {name}'s chat can't be woken right now, so it reads the message "
@@ -150,7 +150,7 @@ _ENDS = {_REFUSED: (OUTCOME_REFUSED, moxi_exit.REFUSED),
 #:   held-cold  held for the recipient's next release point, its cache read cold;
 #:   held-flag  held because the send carried `[held]`;
 #:   waiting    the recipient is bound and its session has no endpoint, so its adapter
-#:              holds the mail until it finds one; or it is the Claude apps' chat, and no
+#:              holds the mail until it finds one; or it is an app's chat, and no
 #:              ring can wake it, so it reads the mail when it next checks;
 #:   unbound    no session holds the name; the message waits for one that does;
 #:   operator   the operator, who has no session to hold for.
@@ -1324,21 +1324,22 @@ def _say_notes(ctx: Context, plan) -> None:
 
 
 def _asleep(ctx, targets) -> dict:
-    """The Claude apps' chat among `targets` while ringing is on and no ring can wake it,
-    by the one state its address file keeps: `{name: CHAT_ASLEEP}`, else empty. Only the
-    connector's own binding of `[connector] identity` is that chat."""
+    """Each app identity among `targets` whose chat no ring can wake while ringing is on,
+    by the one state its address file keeps: `{name: CHAT_ASLEEP}`. An app no chat of
+    which has given `startup` a session id is one. Only the connector's own bindings are
+    app identities."""
     bound = {t.label for t in targets if t.adapter == "connector"}
     if not bound:
         return {}
-    connector = config.load(env=ctx.env).connector
-    if not connector.ring_chat or connector.identity not in bound:
+    if not config.load(env=ctx.env).connector.ring_chat:
         return {}
-    state = chat_address.wake_state(chat_address.read(ctx.env), connector.identity)
-    return {connector.identity: CHAT_ASLEEP} if state in chat_address.CANT_WAKE else {}
+    return {name: CHAT_ASLEEP for name in bound
+            if chat_address.wake_state(chat_address.read(ctx.env, identity=name), name)
+            in chat_address.CANT_WAKE}
 
 
 def _waiting_note(qualified: str, seconds, ctx) -> str:
-    """The NOTE for a bound recipient that can't be reached now: the Claude apps' chat
+    """The NOTE for a bound recipient that can't be reached now: an app's chat
     that can't be woken (`CHAT_ASLEEP`); else one with no endpoint, in the connector's
     words, that the message is held, or with how long it has had none."""
     if seconds == CHAT_ASLEEP:
@@ -1372,7 +1373,7 @@ class SendPlan:
     notes: list
     ask_notes: list
     #: Bound recipients whose session has no turns endpoint, each with how long it has
-    #: had none (seconds, None when the daemon did not say), and the Claude apps' chat
+    #: had none (seconds, None when the daemon did not say), and an app's chat
     #: while it can't be woken (`CHAT_ASLEEP`).
     waiting: dict = field(default_factory=dict)
     #: Line zero carries `[interrupt]` (`--interrupt`, to a non-operator).

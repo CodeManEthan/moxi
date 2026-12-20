@@ -467,13 +467,13 @@ def test_a_claim_that_finds_the_file_changed_writes_nothing_and_goes_once_allowe
     real = address.update
     calls = []
 
-    def racing(fn, env=None):
+    def racing(fn, env=None, **kw):
         if not calls:
             calls.append(1)
             real(lambda old: (lambda d: (ring.claim(d, identity=ME, session=A, ids=[],
                                                     now=T0, by="ring_chat"), d)[1])(
-                ring.view(old)), env)
-        return real(fn, env)
+                ring.view(old)), env, **kw)
+        return real(fn, env, **kw)
 
     ring.address_mod.update = racing
     try:
@@ -804,11 +804,11 @@ def failing_write(monkeypatch, nth):
     would."""
     real, calls = address.update, []
 
-    def update(fn, env=None):
+    def update(fn, env=None, **kw):
         calls.append(fn)
         if len(calls) == nth:
             raise OSError("no space left on device")
-        return real(fn, env)
+        return real(fn, env, **kw)
     monkeypatch.setattr(address, "update", update)
 
 
@@ -868,9 +868,9 @@ def after_claim(monkeypatch, then):
     a hook between the claim and the thread's check."""
     real, calls = address.update, []
 
-    def update(fn, env=None):
+    def update(fn, env=None, **kw):
         calls.append(fn)
-        got = real(fn, env)
+        got = real(fn, env, **kw)
         if len(calls) == 1:
             then()
         return got

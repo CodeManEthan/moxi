@@ -1,8 +1,9 @@
-"""comms' provider's link to the daemon: the identity's one binding, as a client on the
+"""comms' provider's link to the daemon: one identity's one binding, as a client on the
 daemon's socket, like the CLI and every adapter.
 
-`Link` holds one binding of the provider's identity (`[connector] identity`, a global
-standing name), bound as the adapter kind `connector`, on a connection of its own:
+`Link` holds one binding of one of the provider's identities (the default one,
+`[connector] identity`, or one a sign-in names; each a global standing name), bound as
+the adapter kind `connector`, on a connection of its own:
 
 * **At start** it provisions the identity as a standing name when the directory has no
   row for it (the code behind `moxi-comms-provision --standing`), then binds. Standing,
@@ -106,7 +107,12 @@ class Link:
         self._thread = threading.Thread(target=self._supervise, daemon=True,
                                         name="comms-connector-link")
         self._thread.start()
-        self._first.wait(wait)
+        self.wait_first(wait)
+
+    def wait_first(self, wait: float = FIRST_WAIT) -> bool:
+        """Wait up to `wait` seconds for the first bind's answer, whatever it is. True
+        once there is one."""
+        return self._first.wait(wait)
 
     def stop(self, wait: float = 5.0) -> None:
         """Close the binding and end the supervisor. The daemon puts every row the binding
@@ -175,7 +181,7 @@ class Link:
             self.holder = None
             self.generation += 1
             state = self._set(BOUND, f"bound as {self.identity}, adapter {KIND}")
-        log.info("comms' tools for the Claude apps are bound as %s", self.identity)
+        log.info("comms' tools for the chat apps are bound as %s", self.identity)
         self._wakeup()
         return state
 
@@ -364,5 +370,5 @@ def _as_id(mid) -> tuple:
     return (0, int(text), "") if text.isdigit() else (1, 0, text)
 
 
-__all__ = ["BOUND", "HELD", "HELD_RETRY", "KIND", "Link", "OFFLINE", "REFUSED", "STARTING",
-           "STOPPED"]
+__all__ = ["BOUND", "FIRST_WAIT", "HELD", "HELD_RETRY", "KIND", "Link", "OFFLINE",
+           "REFUSED", "STARTING", "STOPPED"]

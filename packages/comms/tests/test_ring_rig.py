@@ -521,7 +521,8 @@ def test_ring_chat_with_ringing_off_is_off(tmp_path):
 # --------------------------------------------------------------------------- the provider
 
 def fake_link(identity, operator):
-    return SimpleNamespace(identity=identity, bound=True, start=lambda: None,
+    return SimpleNamespace(identity=identity, bound=True,
+                           start=lambda wait: None, wait_first=lambda wait=0: True,
                            stop=lambda: None, status=lambda: [("identity", "ok", identity)],
                            waiter=asyncio.Event, forget=lambda event: None,
                            pending=lambda: [])
@@ -578,7 +579,8 @@ def test_startups_hand_off_wakes_the_ringer_for_mail_already_waiting():
     from test_ring import FakeLink, msg
 
     link = FakeLink()
-    link.start = link.stop = lambda: None
+    link.start, link.stop = (lambda wait: None), (lambda: None)
+    link.wait_first, link.status = (lambda wait=0: True), (lambda: [])
     link.push(msg(1))
     comms, provider = connector.build(_host3.api, make_link=lambda identity, operator: link)
     runner = Runner()

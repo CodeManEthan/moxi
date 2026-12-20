@@ -1,6 +1,7 @@
 """The ringer: the asyncio task comms' provider starts on the connector's loop, which rings
-the connector identity's chat with the link's mail, a verified agent's (`ring`, which
-holds the steps, the state, the text and the command this task runs).
+one connector identity's chat with its link's mail, a verified agent's (`ring`, which
+holds the steps, the state, the text and the command this task runs). Each identity the
+provider binds has a ringer of its own.
 
 It is owned by `tools.Tools` and reads that object's `waiting` and takes its `_opening`,
 so no ring picks mail while a `send_and_wait` call runs. It waits for a push, a
@@ -243,9 +244,10 @@ class Ringer:
 
     def look(self, now: float) -> dict:
         """The file, read, with an attempt open past its age closed first (one write)."""
-        doc = address_mod.read(self.env)
+        doc = address_mod.read(self.env, identity=self.identity)
         if doc is not None and open_wait(view(doc), now) == 0.0:
-            doc = address_mod.update(lambda old: aged_closed(old, now), self.env)
+            doc = address_mod.update(lambda old: aged_closed(old, now), self.env,
+                                     identity=self.identity)
         return view(doc)
 
     def _command_seen(self, now: float) -> None:
@@ -258,8 +260,8 @@ class Ringer:
             changed = address_mod.command_seen(doc, self.identity, now, found=found)
             return doc if changed else None
 
-        if change(address_mod.read(self.env)) is not None:
-            address_mod.update(change, self.env)
+        if change(address_mod.read(self.env, identity=self.identity)) is not None:
+            address_mod.update(change, self.env, identity=self.identity)
 
     def _settle(self, digest, cls: str) -> None:
         if digest is None:
@@ -295,7 +297,7 @@ class Ringer:
                      "set [connector] claude to its path, mail waits for check_messages")]
         if self.held is not None and self.clock() < self.held[1]:
             return [("ring", "warn", self.held[2])]
-        doc = view(address_mod.read(self.env))
+        doc = view(address_mod.read(self.env, identity=self.identity))
         seq = int(doc.get("seq") or 0)
         opened = doc.get("attempt")
         if opened:

@@ -19,7 +19,7 @@ live. Numbers named here are in `src/moxi_comms/constants.py`.
 - **Delivery adapters** connect to the daemon, bind a name, and put mail in front of a
   model at a turn boundary: `claude-shim` (a Claude Code session), `codex` (turns'
   Codex host) and `opencode` (turns' OpenCode host). The kind `connector` is comms'
-  provider in the connector, which serves the Claude apps, and `speech` is a person
+  provider in the connector, which serves the chat apps, and `speech` is a person
   speaking through voice, which binds the operator's name as it. Both are person kinds,
   so their mail is never held and their cache is never read.
   A send-only name is one a module or a registered program sends under and nobody binds

@@ -1447,11 +1447,12 @@ def heads_up_text(module: str, recipient: str, subject: str, delivery: str,
     when, and why comms holds it (from its `delivery`)."""
     from moxi import times
 
-    from . import config
+    from . import chat_address, config
 
     if delivery == "unbound":
         why = f"no session holds {recipient}"
-    elif delivery == "waiting" and recipient == config.load().connector.identity:
+    elif delivery == "waiting" and (recipient == config.load().connector.identity
+                                    or chat_address.known(recipient)):
         why = f"the {recipient} chat can't be woken"
     elif delivery == "waiting":
         why = f"{recipient}'s session has no endpoint yet"

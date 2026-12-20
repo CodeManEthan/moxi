@@ -109,8 +109,8 @@ scoped sender: no module declares its word, and it is not a send-only name in `r
   frame line to closing line) per message, in order. It reads the text alone, never the
   store or the daemon, and a body's text names no message.
 
-**Ringing the chat.** The connector's `startup` tool records the session id a chat in
-the Claude apps gives it as the connector identity's chat address, and comms rings that
+**Ringing the chat.** The connector's `startup` tool records the session id a chat gives
+it as the chat address of the identity its sign-in acts as, and comms rings that
 chat with a verified agent's mail (one `claude -p --cloud` run that starts a turn there).
 
 * `ring_chat(*, by, what, identity=None)` rings that chat with one line of the calling
@@ -1000,7 +1000,7 @@ class RosterRow:
     so it is None for every row on a box without the cache module. `policy_directors` is
     the part of a live row's `directors` only the box's `[policy] directors` gave. `via`
     is comms' words
-    for what a live row's binding is when its adapter kind says so: `Claude's apps,
+    for what a live row's binding is when its adapter kind says so: `A chat app,
     through the connector` for the connector's kind while the connector module is
     installed; None for every other row."""
 
@@ -1022,7 +1022,7 @@ class RosterRow:
     policy_directors: tuple = ()
 
 
-#: The module that hosts comms' tools in the Claude apps, which bind as the connector kind.
+#: The module that hosts comms' tools in the chat apps, which bind as the connector kind.
 _CONNECTOR_MODULE = "connector"
 
 
@@ -1215,8 +1215,8 @@ def delivered_messages(text: str) -> tuple[DeliveredMessage, ...]:
 
 
 def ring_chat(*, by: str, what: str, identity: str | None = None) -> Ringing:
-    """Ring the connector identity's chat with one line of `by`'s fixed words, `what`, and
-    say what happened (a `Ringing`). Runs `claude` here and waits for it."""
+    """Ring the chat of `identity`, a connector identity (None: the default one), with one
+    line of `by`'s fixed words, `what`, and say what happened (a `Ringing`). Runs `claude` here and waits for it."""
     return _ring.ring_chat(by=by, what=what, identity=identity)
 
 

@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Each app signed in to the connector acts as a comms identity of its own. With a connector
+  that offers interface 8 (0.1.2), a sign-in or key that names an identity sends, reads,
+  is rung and gets its `Mail for you` line as that name, with its own mailbox. One that
+  names none, as every sign-in made before does, acts as `connector.identity` as it did.
+  comms refuses a name an agent has or had, a send-only name, an `agent-N` name and the
+  operator's, at the mint and with `identity-refused` on each call.
+- The chat address is one file for each identity, `chat-address/<identity>.json`. The
+  connector moves the old `chat-address.json`, with its ring state, when it starts. If
+  both exist it leaves the old one, and a row of `moxi connector status` says so.
+- `moxi connector status` has rows for each identity, and `moxi comms status` a line for
+  each one bound (`app_identities` in `--json`).
+- A send to an app whose chat can't be woken answers `waiting` for every identity, not
+  only `connector.identity`.
+- comms' words for a connector binding, `via` in `api.roster_rows()`, are `A chat app,
+  through the connector`. They were `Claude's apps, through the connector`.
 - With connector interface 9, the wake-up repair line reaches every Moxi tool answer,
   names the configured startup identity, and appears once. With an older connector,
   comms' four tools keep adding it themselves.

@@ -345,8 +345,9 @@ def test_comms_declares_its_stores():
         "root": "state", "path": "comms.db", "kind": "sqlite", "private": True,
         "retention": "keep", "rebuildable": False}
     assert set(module.STORES) == {"comms", "cards", "tokens", "codex", "opencode",
-                                  "chat-address", "chat-address-lock", "ring"}
-    for name in ("cards", "tokens", "codex", "opencode", "ring"):
+                                  "chat-address", "chat-address-lock", "chat-addresses",
+                                  "ring", "wakes", "wakes-lock"}
+    for name in ("cards", "tokens", "codex", "opencode", "ring", "chat-addresses"):
         assert module.STORES[name]["kind"] == "dir" and module.STORES[name]["lazy"]
     address = module.STORES["chat-address"]
     assert (address["path"], address["kind"], address["private"], address["lazy"]) == (
@@ -355,7 +356,14 @@ def test_comms_declares_its_stores():
     assert (lock["path"], lock["kind"], lock["private"], lock["lazy"]) == (
         "chat-address.json.lock", "file", True, True)
     assert module.STORES["ring"]["path"] == ring.RING_DIR
-    assert lock["path"] == address_mod.address_path().name + ".lock"
+    assert address["path"] == address_mod.old_path().name
+    addresses = module.STORES["chat-addresses"]
+    assert addresses["private"] and not addresses["rebuildable"]
+    assert addresses["path"] == address_mod.address_path().parent.name
+    for name, path in (("wakes", "wakes.json"), ("wakes-lock", "wakes.json.lock")):
+        store_row = module.STORES[name]
+        assert (store_row["path"], store_row["kind"], store_row["private"],
+                store_row["lazy"]) == (path, "file", True, True)
 
 
 # --------------------------------------------------------------------------- the gate
