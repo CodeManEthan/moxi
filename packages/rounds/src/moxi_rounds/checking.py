@@ -1700,7 +1700,8 @@ def _local_coordinated(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
             root=found.worktree, limits=lambda: limits,
             available=held.available or check_line.available_mib))
     except check_line.NotFree as exc:
-        on_wait((exc.reason or exc.words, limits.at_once, limits.need_mib,
+        on_wait((exc.reason or exc.words,
+                 None if exc.window is None else exc.window.at_s, limits.at_once, limits.need_mib,
                  limits.reserve_growth, limits.by_memory, limits.workers_max,
                  limits.disk_need_mib, exc.need), exc.words)
         return None
