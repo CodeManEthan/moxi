@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- `moxi usage points` gives every account and harness the same fixed four-class work
+  unit: 1,000 fresh-input, 10,000 cache-read, 800 cache-write and 200 output tokens per
+  whole bundle. It passively calibrates account-window capacity from attributed token
+  flow and provider percentage movement, keeps absent classes and provenance labels
+  explicit, shows burn and fill time, and profiles recent queued jobs with `points jobs`.
+  Python interface 14 exposes the converter, planner results and immutable bundle
+  fingerprint. Account plan allowances may name a period and reset anchor, and
+  `points.burn_hours` sets the recent burn window.
+
 - `moxi usage limits` and the Usage page read Antigravity's plan limits from `agy usage
   --json` (agy 1.5.22 or later): the Gemini group's 5-hour and weekly windows as its
   main limit, and the Claude and GPT group as `5h 3p` and `7d 3p` (on the page,
