@@ -4,14 +4,19 @@ through the core's `proc.plain_text`, played by a fake terminal run. No test sta
 
 from __future__ import annotations
 
+import dataclasses
+import logging
+import os
 import subprocess
+import threading
 import time
 
 import pytest
 
 from moxi import proc
 from moxi_usage import grok_screen as gs
-from moxi_usage import limit_commands, readings
+from moxi_usage import cli, limit_commands, readings
+from moxi_usage import limits as limits_mod
 
 WIDTH, HEIGHT = 120, 40
 EMAIL, TOKEN = "someone@example.com", "tok-1234secret"
@@ -82,6 +87,7 @@ class FakeTerminal:
         self.start, self.moves, self.clock = start, moves, clock
         self.typed: list[str] = []
         self.calls: list[dict] = []
+        self.shown: list[str] = []
 
     def __call__(self, argv, *, terminal, timeout_s, env, cwd, on_start, watch, keys):
         self.calls.append({"argv": list(argv), "env": env, "cwd": cwd,
@@ -91,6 +97,7 @@ class FakeTerminal:
         began = self.clock.at
         while self.clock.at - began < timeout_s:
             text = proc.plain_text(sent)
+            self.shown.append(text)
             if watch(text):
                 return proc.TerminalRun(-15, text, proc.ENDED_WATCH, 1.0)
             key = keys(text)
@@ -293,10 +300,14 @@ def test_another_limit_line_gives_the_note():
 
 @pytest.mark.parametrize("out, code, outcome", [
     (b"No background service processes found.\r\n", 0, None),
-    (b"leader 1234 /run/user/1000/grok.sock idle\n", 0, "grok-service"),
+    (b"PID 1234 (Reachable) -- /example/.grok/leader.sock\n", 0, "grok-service"),
+    (b"PID ? (Stale) -- ?\r\nPID 99 (Reachable) -- /example/b.sock\r\n", 0, "grok-service"),
+    (b"error: registry unreadable\n", 0, "service-unknown"),
+    (b"usage: grok leader <command>\n", 0, "service-unknown"),
+    (b"PID 1234 (Reachable) -- /example/a.sock\nsomething new\n", 0, "service-unknown"),
     (b"No background service processes found.\n", 1, "service-unknown"),
     (b"", 0, "service-unknown"),
-    (b"No background service processes found.\nleader 9\n", 0, "service-unknown"),
+    (b"No background service processes found.\nPID 9 (Reachable) -- /x\n", 0, "service-unknown"),
     (b"No running background service processes found.\n", 0, "service-unknown"),
 ])
 def test_the_service_check(out, code, outcome):
@@ -320,7 +331,7 @@ def test_the_service_check_fails_safe(exc):
 
 def test_a_skip_starts_no_terminal_run():
     def busy(argv, timeout_s):
-        return subprocess.CompletedProcess(argv, 0, b"leader 77 /tmp/x.sock\n", b"")
+        return subprocess.CompletedProcess(argv, 0, b"PID 77 (Reachable) -- /tmp/x.sock\n", b"")
 
     answer, fake = play(READY, HAPPY, captured=busy)
     assert answer.outcome == "grok-service" and fake.calls == [] and fake.typed == []
@@ -352,8 +363,14 @@ def runner(monkeypatch, tmp_path):
     monkeypatch.setattr(proc, "run", run)
     monkeypatch.setattr(proc, "terminal_here", lambda: None)
     monkeypatch.setattr(gs.time, "monotonic", clock)
-    env = {"PATH": str(bin_dir), "HOME": str(tmp_path)}
+    grok_home = tmp_path / "grok-home"
+    grok_home.mkdir()
+    (grok_home / gs.SIGN_IN_FILE).write_text("made up", encoding="utf-8")
     monkeypatch.setenv("PATH", str(bin_dir))
+    monkeypatch.setenv("GROK_HOME", str(grok_home))
+    for name in gs.KEY_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+    env = dict(os.environ)  # the fence's homes, which Windows places the store by
     return {"calls": calls, "fake": fake, "script": script, "env": env}
 
 
@@ -377,13 +394,11 @@ def test_the_runner_stores_the_screen_reading(runner):
         stored = conn.execute("SELECT * FROM readings").fetchall()
     finally:
         conn.close()
-    assert len(stored) == 1
-    text = repr(stored) + repr(result)
-    assert EMAIL not in text and TOKEN not in text and "plan" not in text.lower()
+    assert len(stored) == 1 and "plan" not in repr(stored).lower() + repr(result).lower()
 
 
 def test_the_runner_skips_while_a_service_runs(runner):
-    runner["script"]["leader"] = b"leader 77 /tmp/x.sock pid 4242\n"
+    runner["script"]["leader"] = b"PID 4242 (Reachable) -- /tmp/x.sock\n"
     result = run_reader(runner)
     assert result.outcome == "grok-service" and runner["fake"].calls == []
     assert "grok leader list" in result.reason and "4242" not in result.reason
@@ -411,15 +426,13 @@ def test_the_screen_changed_reason_names_its_detail(runner):
 
 
 def test_every_outcome_has_its_own_words():
-    for outcome in ("exited", "grok-service", "no-weekly", "not-ready", "not-started",
-                    "other-account", "service-unknown", "unread", "unsupported"):
+    for outcome in ("exited", "grok-service", "no-weekly", "not-finished", "not-ready",
+                    "not-signed-in", "not-started", "other-account", "service-unknown", "unread", "unsupported"):
         words = limit_commands.reason_for(limit_commands.GROK_READER, outcome, env={})
         assert words != outcome and "{" not in words
 
 
 def test_the_switch_off_starts_nothing(runner, monkeypatch):
-    from moxi_usage import limits as limits_mod
-
     monkeypatch.setattr(limit_commands, "READERS", (limit_commands.GROK_READER,))
     monkeypatch.setattr(limits_mod, "_is_process_root", lambda account, env: True)
     from moxi_usage import settings as settings_mod
@@ -447,8 +460,6 @@ def test_the_switch_off_starts_nothing(runner, monkeypatch):
 
 
 def test_the_claim_and_hold_through_the_runner(runner, monkeypatch):
-    from moxi_usage import limits as limits_mod
-
     monkeypatch.setattr(limit_commands, "READERS", (limit_commands.GROK_READER,))
     monkeypatch.setattr(limits_mod, "_is_process_root", lambda account, env: True)
     first = limits_mod.limits(harness="grok", now=NOW, env=runner["env"])
@@ -456,3 +467,221 @@ def test_the_claim_and_hold_through_the_runner(runner, monkeypatch):
     assert row.used_percent == 42.0
     limits_mod.limits(harness="grok", now=NOW + 60, env=runner["env"])
     assert len(runner["fake"].calls) == 1
+
+
+# --- signed in or not -----------------------------------------------------------------
+
+@pytest.mark.parametrize("variable", ["HOME", "USERPROFILE"])
+def test_the_sign_in_file_counts_in_groks_own_home(variable, tmp_path, monkeypatch):
+    from moxi import paths
+
+    monkeypatch.setattr(paths, "_WINDOWS", variable == "USERPROFILE")
+    home, moved = tmp_path / "home", tmp_path / "moved"
+    (home / ".grok").mkdir(parents=True)
+    moved.mkdir()
+    env = {variable: str(home)}
+    assert not gs.has_sign_in(env, tmp_path)
+    (home / ".grok" / gs.SIGN_IN_FILE).write_text("", encoding="utf-8")
+    assert gs.has_sign_in(env, tmp_path)
+    assert not gs.has_sign_in({**env, "GROK_HOME": str(moved)}, tmp_path)
+    (moved / gs.SIGN_IN_FILE).write_text("", encoding="utf-8")
+    assert gs.has_sign_in({**env, "GROK_HOME": str(moved)}, tmp_path)
+    assert gs.has_sign_in({**env, "GROK_HOME": "moved"}, tmp_path)
+
+
+@pytest.mark.parametrize("name", gs.KEY_VARIABLES)
+def test_an_api_key_counts_and_an_empty_one_does_not(name, tmp_path):
+    env = {"HOME": str(tmp_path), "USERPROFILE": str(tmp_path)}
+    assert gs.has_sign_in({**env, name: TOKEN}, tmp_path)
+    assert not gs.has_sign_in({**env, name: ""}, tmp_path)
+
+
+def test_the_sign_in_file_is_never_opened(runner, monkeypatch):
+    import builtins
+    import io
+
+    opened = []
+    for owner, name in ((builtins, "open"), (io, "open"), (os, "open")):
+        real = getattr(owner, name)
+
+        def watched(path, *args, _real=real, **kw):
+            opened.append(str(path))
+            return _real(path, *args, **kw)
+
+        monkeypatch.setattr(owner, name, watched)
+    assert run_reader(runner).outcome == "ok"
+    assert not [path for path in opened if path.endswith(gs.SIGN_IN_FILE)]
+
+
+@pytest.fixture
+def only_grok(runner, monkeypatch):
+    """The runner fixture, with Grok's row the only one `limits` reads."""
+    monkeypatch.setattr(limit_commands, "READERS", (limit_commands.GROK_READER,))
+    monkeypatch.setattr(limits_mod, "_is_process_root", lambda account, env: True)
+    return runner
+
+
+def grok_row(runner, now):
+    found = limits_mod.limits(harness="grok", now=now, env=runner["env"])
+    return next(row for row in found.rows if row.harness == "grok")
+
+
+def attempt(runner):
+    conn = readings.open_store(runner["env"])
+    try:
+        return conn.execute("SELECT outcome FROM command_reads").fetchall()
+    finally:
+        conn.close()
+
+
+def test_a_signed_out_grok_is_never_started_and_the_row_keeps_its_figures(
+        only_grok, tmp_path):
+    assert grok_row(only_grok, NOW).used_percent == 42.0
+    only_grok["calls"].clear()
+    only_grok["fake"].calls.clear()
+    (tmp_path / "grok-home" / gs.SIGN_IN_FILE).unlink()
+    row = grok_row(only_grok, NOW + 3700)
+    assert only_grok["calls"] == [] and only_grok["fake"].calls == []
+    assert row.used_percent == 42.0 and "Grok isn't signed in" in row.note
+    assert attempt(only_grok) == [("not-signed-in",)]
+
+
+# --- a read that outlasts its caller --------------------------------------------------
+
+def test_a_read_that_never_gets_ready_has_an_outcome_before_it_ends(only_grok, monkeypatch):
+    blank = [""] * HEIGHT
+    only_grok["fake"].start = blank
+    waiting, leave = threading.Event(), threading.Event()
+    real = proc.run
+
+    def run(argv, **kw):
+        if kw.get("terminal"):
+            waiting.set()
+            assert leave.wait(30)
+        return real(argv, **kw)
+
+    monkeypatch.setattr(proc, "run", run)
+    asker = threading.Thread(target=grok_row, args=(only_grok, NOW), daemon=True)
+    asker.start()
+    try:
+        assert waiting.wait(30)
+        # what the store holds if the asking process ends here
+        assert attempt(only_grok) == [("not-finished",)]
+        row = grok_row(only_grok, NOW + 10)
+        assert "has not finished" in row.reason
+    finally:
+        leave.set()
+        asker.join(30)
+    assert not asker.is_alive()
+    assert attempt(only_grok) == [("not-ready",)]
+    assert "did not show its dispatch box" in grok_row(only_grok, NOW + 20).reason
+
+
+# --- nothing of the screen leaves ------------------------------------------------------
+
+SECRET_TAB = [*TAB[:2], f"  Weekly limit ({EMAIL} {TOKEN})", *TAB[3:6],
+              f"  {EMAIL} {TOKEN}", TAB[7]]
+
+
+def secret_screens(tab, *, box="/usage"):
+    """The whole run with the email and token in a session row of every screen, and in
+    `tab`."""
+    listed, closed = frame(agents=True), frame(agents=True)
+    menu = frame(agents=True, box=box, menu=MENU)
+    window = frame(agents=True, window=tab)
+    return listed, moves((listed, "\t", listed), (listed, "/usage", menu),
+                         (menu, "\r", window), (window, "\x1b", closed),
+                         (closed, "\x03", EXIT))
+
+
+def everything_said(runner, capsys, caplog):
+    """What one read gives out: the text and `--json` of `moxi usage limits`, every log
+    record with its exception, and the readings store's files."""
+    caplog.set_level(logging.DEBUG)
+    assert cli.main(["limits", "--harness", "grok"]) == 0
+    assert cli.main(["limits", "--harness", "grok", "--json"]) == 0
+    shown = capsys.readouterr()
+    formatter = logging.Formatter("%(name)s %(message)s")
+    records = [formatter.format(record) + repr(record.__dict__) for record in caplog.records]
+    path = readings.path()
+    files = [item.read_bytes().decode("utf-8", "replace")
+             for item in path.parent.glob(path.name + "*")]
+    conn = readings.open_store()
+    try:
+        tables = [repr(conn.execute(f"SELECT * FROM {name}").fetchall())
+                  for name in ("readings", "command_reads")]
+    finally:
+        conn.close()
+    assert "grok" in shown.out and "grok" in tables[1] and files
+    return {"text and json": shown.out + shown.err, "log": "".join(records),
+            "store files": "".join(files), "tables": "".join(tables)}
+
+
+def assert_nothing_leaked(said):
+    for where, text in said.items():
+        for secret in (EMAIL, TOKEN):
+            assert secret not in text, f"the screen's text reached the {where}"
+
+
+@pytest.mark.parametrize("case, outcome", [
+    ("read", "ok"), ("unread", "unread"), ("no weekly", "no-weekly"),
+    ("box", "screen-changed"), ("service", "grok-service"),
+    ("unknown service", "service-unknown"), ("raises", "unsupported"),
+])
+def test_no_screen_text_leaves_the_read(only_grok, monkeypatch, capsys, caplog, case, outcome):
+    monkeypatch.setattr(time, "time", lambda: NOW)
+    tab = {"unread": with_rows((4, f"  {EMAIL} {TOKEN}")),
+           "no weekly": with_rows((2, f"  {EMAIL} {TOKEN}"))}.get(case, SECRET_TAB)
+    box = f"{EMAIL} {TOKEN}" if case == "box" else "/usage"
+    fake = only_grok["fake"]
+    fake.start, fake.moves = secret_screens(tab, box=box)
+    if case == "service":
+        only_grok["script"]["leader"] = f"PID 7 (Reachable) -- /{EMAIL}/{TOKEN}".encode()
+    elif case == "unknown service":
+        only_grok["script"]["leader"] = f"{EMAIL} {TOKEN}".encode()
+    elif case == "raises":
+        def fail(text, *, now):
+            raise RuntimeError(text)
+
+        monkeypatch.setattr(gs, "parse_tab", fail)
+    said = everything_said(only_grok, capsys, caplog)
+    assert attempt({"env": None}) == [(outcome,)]
+    if "service" not in case:  # both were on the screens the reader was shown
+        assert EMAIL in fake.shown[0] and TOKEN in fake.shown[0]
+        inside = [line for text in fake.shown for line in text.split("\n")
+                  if "│" in line and EMAIL in line and TOKEN in line]
+        assert inside
+    assert_nothing_leaked(said)
+
+
+@pytest.mark.parametrize("way", ["detail", "note", "log", "exception", "reading"])
+def test_the_privacy_check_fails_on_a_reader_that_leaks(
+        only_grok, monkeypatch, capsys, caplog, way):
+    monkeypatch.setattr(time, "time", lambda: NOW)
+    fake = only_grok["fake"]
+    fake.start, fake.moves = secret_screens(SECRET_TAB)
+
+    def leaky(program, **kw):
+        answer = gs.read(program, **kw)
+        screen = fake.shown[0]
+        if way == "detail":
+            return dataclasses.replace(answer, outcome="screen-changed", detail=screen)
+        if way == "note":
+            return dataclasses.replace(answer, notes=(screen,))
+        if way == "reading":
+            return dataclasses.replace(answer,
+                                       reading=answer.reading._replace(plan_type=screen))
+        log = logging.getLogger("moxi.usage")
+        if way == "log":
+            log.info("read %s", screen)
+        else:
+            try:
+                raise RuntimeError(screen)
+            except RuntimeError:
+                log.exception("the read failed")
+        return answer
+
+    monkeypatch.setattr(limit_commands, "READERS", (
+        dataclasses.replace(limit_commands.GROK_READER, terminal=leaky),))
+    with pytest.raises(AssertionError, match="the screen's text reached the"):
+        assert_nothing_leaked(everything_said(only_grok, capsys, caplog))

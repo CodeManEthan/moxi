@@ -6,11 +6,16 @@ on the core's private terminal (`moxi.proc.run(..., terminal=True)`), types
 shared runner (`moxi_usage.limit_commands`) calls it after its version check, through
 the Grok row's `terminal` field.
 
+- **The sign-in check.** `has_sign_in` says whether Grok has a sign-in here, from the
+  presence of Grok's sign-in file or an API key variable alone; neither one's content is
+  read. The runner asks it before it starts any Grok process, because a Grok with no
+  sign-in opens the person's browser at its first start.
 - **The service check.** Before the dashboard, `grok leader list` runs once as a
   captured command. The dashboard starts only when it exits 0 and its whole output,
-  stripped, is exactly `NO_SERVICE`; output that names no "No ..." line gives
-  `GROK_SERVICE`, and anything else (a failure, the deadline, no output, other words)
-  gives `SERVICE_UNKNOWN`. Its output is read in memory only.
+  stripped, is exactly `NO_SERVICE`; output whose every line is a listed service
+  (`PID 1234 (Reachable) -- SOCKET`) gives `GROK_SERVICE`, and anything else (a failure,
+  the deadline, no output, other words) gives `SERVICE_UNKNOWN`. Its output is read in
+  memory only.
 - **The keys.** `Steps` types a key only into a state it can see: `/usage` into a bare
   input row, one `Tab` first when no "No agents yet" line shows within `SETTLE_S`
   seconds of the box (Grok draws the line after it), then `Enter` only while
@@ -30,11 +35,12 @@ from __future__ import annotations
 import re
 import subprocess
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
-from moxi import proc
+from moxi import harnesses, proc
 
 from .readings import GROK, Reading
 from .windows import GROK_LIMIT, SEVEN_DAY
@@ -60,6 +66,12 @@ SCREEN_LINES = 40
 SERVICE_TIMEOUT_S = 5.0
 #: The one answer of `grok leader list` that lets the dashboard start.
 NO_SERVICE = "No background service processes found."
+#: One service as `grok leader list` prints it; a stale one's pid and socket are `?`.
+_SERVICE_LINE = re.compile(r"PID (?:\d+|\?) \([^()]+\) -- \S.*")
+#: The file Grok keeps its sign-in in, in its own folder.
+SIGN_IN_FILE = "auth.json"
+#: The variables Grok reads an API key from.
+KEY_VARIABLES = ("XAI_API_KEY", "GROK_CODE_XAI_API_KEY")
 #: Seconds past a week a reset may lie and still be a weekly window's.
 _WEEK_S = 7 * 86_400 + 3_600
 
@@ -121,6 +133,22 @@ class ScreenRead:
     notes: tuple[str, ...] = ()
 
 
+# --- the sign-in check ----------------------------------------------------------------
+
+def has_sign_in(env: Mapping[str, str], cwd: Path) -> bool:
+    """Whether a Grok started with `env` in `cwd` has a sign-in: an API key variable is
+    set, or `SIGN_IN_FILE` is in Grok's own folder (`GROK_HOME`, else `.grok` under the
+    home folder `env` places). Only that the file is there is asked; it is never opened.
+    A sign-in that has run out still reads as one."""
+    if any(env.get(name) for name in KEY_VARIABLES):
+        return True
+    try:
+        own = harnesses.own_dir(GROK, env)
+        return own is not None and (cwd / own / SIGN_IN_FILE).is_file()
+    except (LookupError, OSError):
+        return False
+
+
 # --- the service check ----------------------------------------------------------------
 
 def service_check(program: str, captured: Callable[[list[str], float], Any]) -> str | None:
@@ -136,9 +164,10 @@ def service_check(program: str, captured: Callable[[list[str], float], Any]) -> 
     text = (_text(run.stdout) + _text(run.stderr)).strip()
     if text == NO_SERVICE:
         return None
-    if not text or any(line.strip().startswith("No ") for line in text.splitlines()):
-        return SERVICE_UNKNOWN
-    return GROK_SERVICE
+    listed = [line.strip() for line in text.splitlines() if line.strip()]
+    if listed and all(_SERVICE_LINE.fullmatch(line) for line in listed):
+        return GROK_SERVICE
+    return SERVICE_UNKNOWN
 
 
 def _text(data: Any) -> str:
@@ -422,6 +451,7 @@ __all__ = [
     # keep-sorted start
     "EXITED",
     "GROK_SERVICE",
+    "KEY_VARIABLES",
     "NOT_READY",
     "NO_SERVICE",
     "NO_TERMINAL",
@@ -430,12 +460,14 @@ __all__ = [
     "SCREEN_CHANGED",
     "SCREEN_TIMEOUT_S",
     "SERVICE_UNKNOWN",
+    "SIGN_IN_FILE",
     "SOURCE",
     "STEP_S",
     "ScreenRead",
     "Steps",
     "Tab",
     "UNREAD",
+    "has_sign_in",
     "menu_ready",
     "parse_tab",
     "read",

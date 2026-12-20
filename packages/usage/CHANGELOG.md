@@ -6,7 +6,8 @@
   hour (`limits.grok_pull_after_s`, 3600, at least 900) it starts `grok dashboard` in
   the background, off-screen, on a private terminal with Grok's self-update off. It types
   `/usage`, reads the weekly percent and reset, and quits Grok. It sends no prompt and
-  starts no session, and it skips the read while `grok leader list` shows a Grok
+  starts no session. It starts no Grok process while Grok isn't signed in (no sign-in
+  file and no API key), and it skips the read while `grok leader list` shows a Grok
   background service. The reading is stored with source `grok-screen` beside the log
   reader's. It is on by default; turn it off with "Read Grok's limits" on the Settings
   page or `limits.pull_grok = false`. A reader row may now give its own words for any

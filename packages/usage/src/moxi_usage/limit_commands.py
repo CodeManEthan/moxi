@@ -14,9 +14,15 @@ name in the command's stderr. A row may give its own words for any outcome
 
 A row with `terminal` set reads a screen in place of a command: the runner first asks
 the core whether a private terminal can be opened (`NO_TERMINAL` when not, with no
-process started), runs the version check, then calls `terminal` with the program, the
+process started), then runs the version check and calls `terminal` with the program, the
 child environment, the `commands/` folder and a captured-run callable for any check it
-runs before its screen. Grok's row is the one such row (`moxi_usage.grok_screen`).
+runs before its screen. Grok's row is the one such row (`moxi_usage.grok_screen`). Such a
+read can outlast the process that asked for it, so its attempt is written `NOT_FINISHED`
+when it is claimed (`moxi_usage.limits`), and its own outcome replaces that at the end.
+
+A row with `signed_in` set asks it, with the child environment and the `commands/`
+folder, before any process starts: on False the outcome is `NOT_SIGNED_IN` and the
+program is never started.
 
 An outcome is a short word; `reason` gives its fixed words. No text a harness
 prints goes into a reason, a log line or the store, beyond the version and exit
@@ -77,6 +83,8 @@ UNSUPPORTED = "unsupported"
 OTHER_ACCOUNT = "other-account"
 INTERRUPTED = "interrupted"
 NO_TERMINAL = "no-terminal"
+NOT_SIGNED_IN = "not-signed-in"
+NOT_FINISHED = "not-finished"
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -125,6 +133,7 @@ class Reader:
     refusal_reasons: Mapping[str, str] = field(default_factory=dict)
     reasons: Mapping[str, str] = field(default_factory=dict)
     terminal: Callable[..., Any] | None = None
+    signed_in: Callable[[Mapping[str, str], Path], bool] | None = None
 
 
 def _no_decode(stdout: Any, **_: Any) -> Decoded:  # noqa: ARG001 - a screen row decodes no stdout
@@ -137,6 +146,12 @@ def _grok_screen(program: str, **kw: Any) -> Any:
     return grok_screen.read(program, **kw)
 
 
+def _grok_signed_in(env: Mapping[str, str], cwd: Path) -> bool:
+    from . import grok_screen
+
+    return grok_screen.has_sign_in(env, cwd)
+
+
 #: Grok's words for its screen read's outcomes.
 _GROK_REASONS = {
     "exited": "{program} dashboard exited before Moxi read its usage screen",
@@ -145,8 +160,12 @@ _GROK_REASONS = {
                      "the next read"),
     "no-terminal": "reading Grok's usage screen needs a private terminal: {terminal}",
     "no-weekly": "Grok's usage screen shows no weekly limit",
+    "not-finished": ("the last read of Grok's usage screen has not finished; Moxi tries "
+                     "again at the next read"),
     "not-ready": ("{program} dashboard did not show its dispatch box within 20 seconds; is "
                   "Grok signed in, and is its dashboard on?"),
+    "not-signed-in": ("Grok isn't signed in (Moxi found no Grok sign-in file and no API "
+                      "key), so Moxi did not start it; sign in with {program} login"),
     "not-started": "{program} dashboard could not be started",
     "other-account": "{program} dashboard reads only the account Moxi runs as",
     "screen-changed": ("Grok's usage screen did not look as Moxi expects{detail}; a Grok "
@@ -167,7 +186,7 @@ GROK_READER = Reader(
     pull_after_key="limits.grok_pull_after_s", switch_key="limits.pull_grok",
     source="grok-screen", decode=_no_decode,
     extra_env={"GROK_DISABLE_AUTOUPDATER": "1", "TERM": "xterm-256color"},
-    reasons=_GROK_REASONS, terminal=_grok_screen)
+    reasons=_GROK_REASONS, terminal=_grok_screen, signed_in=_grok_signed_in)
 
 #: The readers, one per harness. A harness reader adds its row here.
 READERS: tuple[Reader, ...] = (
@@ -378,6 +397,8 @@ def read_one(reader: Reader, *, usage_account_id: str, source_root: str,
             return failed(NO_TERMINAL)
         child_env = _child_env(reader, env)
         cwd = commands_dir(env)
+        if reader.signed_in is not None and not reader.signed_in(child_env, cwd):
+            return failed(NOT_SIGNED_IN)
         if is_stopped():
             return interrupted()
         try:
@@ -575,7 +596,9 @@ __all__ = [
     "FAILED",
     "GROK_READER",
     "INTERRUPTED",
+    "NOT_FINISHED",
     "NOT_INSTALLED",
+    "NOT_SIGNED_IN",
     "NOT_STARTED",
     "NO_TERMINAL",
     "OK",
