@@ -10,9 +10,6 @@
   harness reads, such as a `.claude/settings.json` with a `defaultMode` or Grok's own
   `config.toml` with a `permission_mode`, would change its permission mode; `--off-posture`
   allows it.
-  allows it. A launch is refused (`guard-missed`) when a mode or an allow rule of yours lets
-  calls that a guard covers run without asking, and a guard that misses calls Grok never asks
-  about is named in a warning.
 - The queue reads a round's folder once a tick, not several times for each job. With many
   queued jobs of long rounds a tick took minutes, and nothing started until it ended.
 - An OpenCode launch whose `model` row names a model `keep_warm` or `recycle_on_expiry`
