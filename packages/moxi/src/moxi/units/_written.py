@@ -72,6 +72,23 @@ def record(change: UnitChange) -> None:
     _change(write)
 
 
+def mark_person(module: str, name: str, digest: str) -> None:
+    """Record that a person answered yes for this exact declaration digest.
+
+    The partial row is joined with the unit's write later. A later write of another
+    digest replaces it without the mark.
+    """
+    def mark(data: dict) -> None:
+        key = f"{module}/{name}"
+        entry = data.get(key)
+        if not isinstance(entry, dict) or entry.get("digest") != digest:
+            entry = {"digest": digest}
+            data[key] = entry
+        entry["person"] = True
+
+    _change(mark)
+
+
 def forget(module: str) -> None:
     """Drop every write record for ``module``."""
     prefix = f"{module}/"
