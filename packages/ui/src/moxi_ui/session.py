@@ -114,6 +114,9 @@ connection: contextvars.ContextVar[tuple[Any, Any] | None] = contextvars.Context
 #: callable inside `check`, so the router can end a long-lived request with its session.
 admitted: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "moxi_ui_admitted", default=None)
+#: Whether the browser or phone session admitted for this request carries the person mark.
+person_mark: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "moxi_ui_person_mark", default=False)
 
 
 # --- the request's headers ------------------------------------------------------------
@@ -687,6 +690,7 @@ class Sessions:
         """Gate 4 of `check`: True to admit, by the class of the one entry `check` found.
         A request a session admits has that session's id hash in `admitted`."""
         admitted.set(None)
+        person_mark.set(False)
         headers = view.headers
         if entry is not None and entry.raw_path == WORKER_PATH:
             return entry.method == "GET" and is_worker_request(headers)
@@ -707,6 +711,7 @@ class Sessions:
         if id_hash is None:
             return False
         admitted.set(id_hash)
+        person_mark.set(self.store.person_of(id_hash))
         return True
 
     def _token_class(self, view: RequestView) -> bool:

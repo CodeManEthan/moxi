@@ -9,8 +9,8 @@ request goes on it, the token included.
   string goes with it unchanged.
 - **Headers.** Upstream gets only the browser's `Accept`, `Accept-Language`,
   `Content-Type`, `Content-Length`, `If-None-Match`, `Last-Event-ID` and
-  `Idempotency-Key`, plus the server's token and the Host it admits (`127.0.0.1:<port>`
-  on TCP, `localhost` on a Unix socket).
+  `Idempotency-Key`, plus the server's token, the Host it admits (`127.0.0.1:<port>`
+  on TCP, `localhost` on a Unix socket), and the person mark for a marked session.
   Downstream gets the module's headers less the hop-by-hop ones and `Set-Cookie`, with any
   header of loopback's fixed set that is missing added.
 - **Connections.** A read reuses a kept-alive connection from the server's pool (at most
@@ -46,7 +46,9 @@ from typing import Any
 import h11
 from moxi_ui.loopback.api import NotOurServer, Table, complete, response_headers
 
+from .api import PERSON_HEADER
 from .router import forwarded
+from .session import person_mark
 from .starter import Conn, Server, ServerGone, StartFailed, Use
 
 __all__ = [
@@ -115,12 +117,14 @@ class _NoAnswer(Exception):
     """The request went to the server and no answer head came back."""
 
 
-def upstream_headers(headers: Iterable[tuple[bytes, bytes]], *, host: str, token: str
+def upstream_headers(headers: Iterable[tuple[bytes, bytes]], *, host: str, token: str,
+                     person: bool = False
                      ) -> list[tuple[bytes, bytes]]:
     """The headers a page server gets: `Host` and the token first, then the browser's
     headers of the allowlist, in order. A browser's own `Host` or token never passes."""
+    marked = [(PERSON_HEADER.lower().encode("ascii"), b"1")] if person else []
     return [(b"host", host.encode("ascii")), (b"x-moxi-token", token.encode("ascii")),
-            *forwarded(headers)]
+            *marked, *forwarded(headers)]
 
 
 def downstream(headers: Iterable[tuple[bytes, bytes]]) -> list[tuple[bytes, bytes]]:
@@ -308,7 +312,7 @@ class Client:
     async def request(self, module: str, method: str, target: str, *,
                       headers: Iterable[tuple[bytes, bytes]] = (),
                       body: bytes | AsyncIterable[bytes] = b"", act: bool = False,
-                      streaming: bool = False) -> Response:
+                      streaming: bool = False, person: bool = False) -> Response:
         """Send one request to `module`'s server and return its `Response` once the
         answer's head is in. `target` is the upstream path and query. `headers` are the
         browser's; only the allowlist of them is sent. `act` sends it on a newly proved
@@ -344,7 +348,8 @@ class Client:
                 # request's count, or a drain would wait for a request that is gone.
                 response._discard()
                 raise
-            sent = _framed(upstream_headers(browser, host=_host(server), token=server.info.token),
+            sent = _framed(upstream_headers(browser, host=_host(server),
+                                            token=server.info.token, person=person),
                            method, body)
             try:
                 await response._send(method, target, sent, body)
@@ -490,7 +495,8 @@ class Proxy:
                 body = _streamed(receive)
             response = await self.client.request(
                 module, method, target.decode("ascii"), headers=headers, body=body,
-                act=entry.kind in ("act", "upload"), streaming=entry.stream)
+                act=entry.kind in ("act", "upload"), streaming=entry.stream,
+                person=person_mark.get())
         except BrowserGone:
             return
         except UpstreamError as exc:

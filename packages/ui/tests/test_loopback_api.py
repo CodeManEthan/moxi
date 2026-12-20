@@ -54,12 +54,14 @@ def test_ui_at_interface_3_reaches_the_api():
     modules.reset()
 
 
-def test_ui_offers_interface_3_and_names_loopback_in_its_api():
+def test_ui_offers_interface_4_and_names_its_new_api():
     from moxi_ui import api as ui_api
     from moxi_ui import module as ui_module
 
-    assert ui_module.INTERFACES == frozenset({1, 2, 3})
-    assert "loopback" in ui_api.__all__
+    assert ui_module.INTERFACES == frozenset({1, 2, 3, 4})
+    assert {"PERSON_HEADER", "loopback", "person"} <= set(ui_api.__all__)
+    assert ui_api.PERSON_HEADER == "X-Moxi-Person"
+    assert ui_api.person() is False
 
 
 def test_loading_ui_imports_the_base_only_when_loopback_is_read():

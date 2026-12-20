@@ -46,6 +46,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from moxi_ui import api as _ui_api
 from moxi_ui.loopback.check import (
     TOKEN_PATTERN,
     Profile,
@@ -852,7 +853,13 @@ class PageApp:
             where = entry.raw_path
         try:
             if response is None:
-                response = await self._dispatch(entry, scope, receive)
+                name = _ui_api.PERSON_HEADER.lower().encode("ascii")
+                values = _header_values(scope, name)
+                person_token = _ui_api._person_request.set(values == [b"1"])
+                try:
+                    response = await self._dispatch(entry, scope, receive)
+                finally:
+                    _ui_api._person_request.reset(person_token)
             if response is not None:
                 await response(scope, receive, sending)
         except asyncio.CancelledError:

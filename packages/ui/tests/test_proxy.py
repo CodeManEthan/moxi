@@ -29,6 +29,7 @@ from moxi_ui.loopback.api import RuntimeInfo, proof
 
 from moxi_ui import listen
 from moxi_ui import proxy as proxy_mod
+from moxi_ui.api import PERSON_HEADER
 from moxi_ui.proxy import Client, Proxy, UpstreamError, downstream, upstream_headers
 from moxi_ui.router import shell_profile, shell_table
 from moxi_ui.serve import Shell
@@ -274,6 +275,7 @@ BROWSER_HEADERS = [
     (b"user-agent", b"Test/1"), (b"accept", b"application/json"),
     (b"accept-language", b"en"), (b"if-none-match", b'"v1"'), (b"last-event-id", b"7"),
     (b"connection", b"keep-alive"), (b"accept-encoding", b"gzip"),
+    (PERSON_HEADER.lower().encode(), b"1"),
 ]
 
 
@@ -351,6 +353,10 @@ def test_the_header_helpers():
     assert upstream_headers([(b"Accept", b"*/*"), (b"Host", b"evil"), (b"Cookie", b"c")],
                             host="localhost", token="T" * 43) == [
         (b"host", b"localhost"), (b"x-moxi-token", b"T" * 43), (b"Accept", b"*/*")]
+    assert upstream_headers([(PERSON_HEADER.encode(), b"0")], host="localhost",
+                            token="T" * 43, person=True) == [
+        (b"host", b"localhost"), (b"x-moxi-token", b"T" * 43),
+        (PERSON_HEADER.lower().encode(), b"1")]
     out = downstream([(b"Content-Type", b"text/plain"), (b"Set-Cookie", b"x=1"),
                       (b"Transfer-Encoding", b"chunked"), (b"Cache-Control", b"no-cache")])
     names = [name for name, _ in out]
@@ -694,6 +700,7 @@ PAGE = Page(
     routes=(
         Route("/api/echo", "read", H + ":echo", query={"n": Field("int", required=False)},
               returns={"n": Out("int")}),
+        Route("/api/person", "read", H + ":person", returns={"person": Out("bool")}),
         Route("/api/crash", "read", H + ":crash", returns={"n": Out("int")}),
         Route("/api/act", "act", H + ":act", body={"n": Field("int", required=False)},
               returns={"count": Out("int")}),
@@ -709,6 +716,7 @@ HANDLERS = '''
 import asyncio
 import os
 
+from moxi_ui import api as ui_api
 from moxi_ui.loopback.server import Topics
 
 TOPICS = Topics("tick")
@@ -727,6 +735,10 @@ def _acted():
 
 def echo(call):
     return {"n": call.query.get("n", 0)}
+
+
+def person(call):
+    return {"person": ui_api.person()}
 
 
 def crash(call):
@@ -805,7 +817,7 @@ class Rig:
     """The shell's request path, `worker_layer(guard(prove(router)))` with its real profile,
     over real starters, and one signed-in browser."""
 
-    def __init__(self, shell, tmp_path, **kwargs):
+    def __init__(self, shell, tmp_path, *, person: bool = False, **kwargs):
         runtime_dir, state_dir, self.files, mounts = shell
         self.starters = Starters(runtime_dir=runtime_dir, state_dir=state_dir,
                                  log=state_dir / "logs" / "shell.log", **kwargs)
@@ -814,7 +826,7 @@ class Rig:
                                              self.harness.sessions, ("127.0.0.1", "localhost"))
         self.proxy = Proxy(self.starters, table=lambda: self.harness.profile.table)
         self.harness.router.proxy = self.proxy
-        self.cookie, self.key = self.harness.sign_in()
+        self.cookie, self.key = self.harness.sign_in(person=person)
 
     def browser(self, method: str, path: str, *, headers=(), body: bytes = b"",
                 query: bytes = b"") -> Browser:
@@ -885,6 +897,22 @@ def test_a_module_gets_only_the_allowlisted_headers_and_the_token(shell, tmp_pat
         assert proofs and all(set(p["names"]) == {"host", "x-moxi-nonce"} for p in proofs)
         assert sorted(echo["names"]) == sorted(
             ["host", "x-moxi-token", "accept", "accept-language", "if-none-match"])
+
+    drive(rig, body)
+
+
+@pytest.mark.parametrize("marked", [False, True])
+def test_a_module_gets_the_sessions_person_mark_not_the_browsers(shell, tmp_path, marked):
+    rig = Rig(shell, tmp_path, person=marked)
+
+    async def body(rig):
+        forged = b"0" if marked else b"1"
+        got = await rig.send("GET", "/m/pxpage/api/person",
+                             headers=[(PERSON_HEADER.encode(), forged)])
+        assert got.status == 200 and got.json() == {"person": marked}
+        seen = [row for row in rig.seen() if row["path"] == "/api/person"]
+        assert len(seen) == 1
+        assert (PERSON_HEADER.lower() in seen[0]["names"]) is marked
 
     drive(rig, body)
 

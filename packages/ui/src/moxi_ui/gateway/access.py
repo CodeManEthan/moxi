@@ -65,7 +65,7 @@ from moxi_ui.loopback.api import Entry, RequestView, Table, response_headers
 
 from .. import session as _session
 from ..router import NAVIGATION
-from ..session import SessionStore, Static, admitted, cookie_ids, key_of
+from ..session import SessionStore, Static, admitted, cookie_ids, key_of, person_mark
 from . import pairing, passkeys
 from .address import Kept
 from .devices import Device, Devices, Full
@@ -352,6 +352,7 @@ class Access:
         """Gate 4 on the gateway's profile: True to admit, by the class of the one entry
         `check` found. A request a session admits has its id hash in `admitted`."""
         admitted.set(None)
+        person_mark.set(False)
         headers = view.headers
         if entry is not None and entry.raw_path == _session.WORKER_PATH:
             return entry.method == "GET" and _session.is_worker_request(headers)
@@ -363,11 +364,11 @@ class Access:
             return self._admit(self.signed_in(headers))
         return self._admit(self.signed_in(headers, need_key=True))
 
-    @staticmethod
-    def _admit(id_hash: str | None) -> bool:
+    def _admit(self, id_hash: str | None) -> bool:
         if id_hash is None:
             return False
         admitted.set(id_hash)
+        person_mark.set(self.store.person_of(id_hash))
         return True
 
     def signed_in(self, headers: Iterable[tuple[bytes, bytes]], *,
