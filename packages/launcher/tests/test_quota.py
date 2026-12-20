@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -225,12 +226,124 @@ def test_a_clear_after_the_latest_card_removes_the_hold(conn):
     assert quota.hold(conn, "antigravity", "neon", at=NOW) is None
 
 
+def test_usage_asked_finds_the_run_marker(conn):
+    asked_job = job(conn)
+    queue_store.add_event(conn, asked_job, quota.USAGE_ASKED_EVENT,
+                          {"request_id": "r-1", "slot": "3", "at": store.stamp(NOW)},
+                          once_key="quota-usage-asked:r-1", at=store.stamp(NOW))
+    found = quota.usage_asked(conn, "r-1")
+    assert found is not None and found.kind == "quota-usage-asked"
+    assert quota.usage_asked(conn, "r-2") is None
+
+
+# -- usage's reset for a card --------------------------------------------------------------
+
+
+def limit(resets_at: datetime | None, *, limit_id="gemini", minutes=300, used=100.0,
+          state="fresh"):
+    """One row as usage's `limits` gives it; `None` for a reset it doesn't know."""
+    return SimpleNamespace(harness="antigravity", limit_id=limit_id,
+                           window_minutes=minutes, state=state, used_percent=used,
+                           resets_at="unknown" if resets_at is None
+                           else resets_at.timestamp())
+
+
+def card_at(reset: datetime | None) -> quota.Card:
+    """A card whose reset parsed to `reset`, or one that fell back to 24 hours."""
+    return quota.Card("Individual quota reached.",
+                      (reset or NOW + timedelta(hours=24)).timestamp(),
+                      parsed=reset is not None)
+
+
+HOUR = timedelta(hours=1)
+
+
+def test_reset_from_one_spent_window():
+    real = NOW + HOUR - timedelta(seconds=40)
+    found = quota.usage_reset(
+        [limit(real), limit(NOW + HOUR, limit_id="3p", used=97.0)],
+        card_at(NOW + HOUR), seen_at=NOW)
+    assert found == quota.UsageReset(real.timestamp(), "gemini", 300)
+
+
+def test_reset_from_nearest_spent_within_5_minutes_of_card():
+    near = NOW + HOUR + timedelta(minutes=1)
+    rows = [limit(NOW + HOUR - timedelta(minutes=4), limit_id="3p"), limit(near)]
+    found = quota.usage_reset(rows, card_at(NOW + HOUR), seen_at=NOW)
+    assert found is not None
+    assert (found.limit_id, found.room_at) == ("gemini", near.timestamp())
+    edge = [limit(NOW + HOUR + timedelta(minutes=5))]
+    assert quota.usage_reset(edge, card_at(NOW + HOUR), seen_at=NOW) is not None
+
+
+def test_reset_from_card_disagrees_keeps_card():
+    rows = [limit(NOW + HOUR + timedelta(minutes=5, seconds=1)),
+            limit(NOW + timedelta(days=3), limit_id="3p", minutes=10080)]
+    assert quota.usage_reset(rows, card_at(NOW + HOUR), seen_at=NOW) is None
+
+
+def test_reset_from_same_clock_time_on_a_later_day_keeps_card():
+    seen_at = _chicago(2026, 12, 17, 21, 45)
+    read = quota.card(_clock_rows("Resets 10:47 PM."), seen_at=seen_at, zone=CHICAGO)
+    assert read.parsed
+    rows = [limit(_chicago(2026, 12, 20, 22, 47), limit_id="3p", minutes=10080)]
+    assert quota.usage_reset(rows, read, seen_at=seen_at) is None
+
+
+def test_reset_from_unparsed_card_takes_earliest_spent():
+    rows = [limit(NOW + timedelta(days=3), limit_id="3p", minutes=10080),
+            limit(NOW + timedelta(hours=30)),
+            limit(NOW + HOUR, limit_id="3p", used=99.9)]
+    found = quota.usage_reset(rows, card_at(None), seen_at=NOW)
+    assert found == quota.UsageReset((NOW + timedelta(hours=30)).timestamp(),
+                                     "gemini", 300)
+
+
+@pytest.mark.parametrize("read", [card_at(NOW + HOUR), card_at(None)])
+def test_reset_from_no_spent_window_no_answer(read):
+    assert quota.usage_reset([limit(NOW + HOUR, used=97.0)], read, seen_at=NOW) is None
+    assert quota.usage_reset([], read, seen_at=NOW) is None
+
+
+def test_reset_from_reset_behind_read_not_spent():
+    rows = [limit(NOW - timedelta(seconds=1)), limit(NOW)]
+    assert quota.usage_reset(rows, card_at(NOW + timedelta(minutes=1)),
+                             seen_at=NOW) is None
+    assert quota.usage_reset(rows, card_at(None), seen_at=NOW) is None
+
+
+def test_reset_from_unavailable_rows_no_answer():
+    rows = [limit(None, used="unknown", state="unavailable"),
+            limit(NOW + HOUR, state="reset"),
+            limit(NOW + HOUR, used="unknown"),
+            limit(None),
+            limit(NOW + HOUR, minutes="unknown")]
+    assert quota.usage_reset(rows, card_at(None), seen_at=NOW) is None
+
+
+@pytest.mark.parametrize(("minutes", "words"), [
+    (300, "5-hour"), (10080, "7-day"), (90, "90-minute")])
+def test_reset_words_name_usage_s_window(minutes, words):
+    found = quota.UsageReset(1.0, "gemini", minutes)
+    assert quota.reset_words(card_at(None), found) == \
+        f"agy usage's reset for its {words} gemini window"
+
+
 def test_event_detail_has_the_public_fields_and_no_more():
+    window = quota.UsageReset(1.0, "gemini", 300)
+    named = quota.detail(
+        harness="antigravity", usage_account=None, entry="neon", room_at=1.0,
+        seen_at=store.stamp(NOW), slot="3", request_id="r-1", card_text="c",
+        reset_from=quota.FROM_USAGE, window=window)
+    assert set(named) == {*quota_detail(), "limit_id", "window_minutes"}
+    assert (named["reset_from"], named["limit_id"], named["window_minutes"]) == (
+        "agy-usage", "gemini", 300)
     assert quota_detail() == {
         "card": "Individual quota reached",
         "entry": "neon",
         "harness": "antigravity",
         "request_id": "r-1",
+        "reset_from": "card",
         "room_at": (NOW + timedelta(hours=1)).timestamp(),
         "seen_at": store.stamp(NOW),
         "slot": "3",
