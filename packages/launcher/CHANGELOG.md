@@ -4,6 +4,8 @@
 
 - Codex launches on the `acp` target. The new `access_mode` posture row selects read-only,
   workspace-write, agent or full-access mode through turns' shared ACP host.
+- The queue reads a round's folder once a tick, not several times for each job. With many
+  queued jobs of long rounds a tick took minutes, and nothing started until it ended.
 - An OpenCode launch whose `model` row names a model `keep_warm` or `recycle_on_expiry`
   can never act on says so in one warning line and goes on: a model cache has no lifetime
   for (the line names cache's `[[lifetime]]` rows), a free model, or, for `keep_warm` and
