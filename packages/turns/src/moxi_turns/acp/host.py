@@ -279,10 +279,12 @@ class AcpHost(Harness):
         self._steers: list[Delivery] = []
         #: Each sent steer's request, by delivery id, until the turn it opens adopts it.
         self._steer_requests: dict[str, Future] = {}
-        #: The id and answer text of the turn a held steer is about to open.
+        #: The id of the turn the next held steer is about to open.
         self._next_turn: str | None = None
-        self._next_answer: list[str] = []
-        self._next_turn_activity = False
+        #: What the agent did for each steer whose turn isn't open yet, by delivery id: the
+        #: steers it acted on, and its answer's text so far.
+        self._steer_acted: set[str] = set()
+        self._steer_answers: dict[str, list[str]] = {}
         self._compacting = False
         #: The current turn's prompts with their origins, for a guard that reads them.
         self._prompts: list[tuple[str | None, str]] = []
@@ -908,9 +910,9 @@ class AcpHost(Harness):
             self._stop_held = False
             self._answer = []
             if sent is not None:
-                self._answer, self._next_answer = self._next_answer, []
-                self._turn_activity, self._next_turn_activity = \
-                    self._next_turn_activity, False
+                self._answer = self._steer_answers.pop(delivery.id, [])
+                self._turn_activity = delivery.id in self._steer_acted
+                self._steer_acted.discard(delivery.id)
                 self._next_turn = None
             self._prompts = [(delivery.by, delivery.text)]
             self.chat_delivery(delivery, "delivered")
@@ -1018,8 +1020,7 @@ class AcpHost(Harness):
             # With a steer's request open, the agent's work goes on under it: no stop.
             goes_on = bool(self._steer_requests)
             if goes_on:
-                self._next_turn, self._next_answer = uuid.uuid4().hex, []
-                self._next_turn_activity = False
+                self._next_turn = uuid.uuid4().hex
         for delivery in reversed(steers):
             self.endpoint.on_steer_held(delivery.id)
         try:
@@ -1117,8 +1118,9 @@ class AcpHost(Harness):
             self._steers = [one for one in self._steers if one.id != delivery_id]
             if self._steer_requests.pop(delivery_id, None) is not None \
                     and not self._steer_requests:
-                self._next_turn, self._next_answer = None, []
-                self._next_turn_activity = False
+                self._next_turn = None
+            self._steer_acted.discard(delivery_id)
+            self._steer_answers.pop(delivery_id, None)
 
     def fork(self, delivery: Delivery) -> None:
         self.endpoint.on_refused(delivery.id, "unsupported")
@@ -1449,7 +1451,7 @@ class AcpHost(Harness):
         with self._lock:
             self._interactions[interaction_id] = record
             if turn_id is not None:
-                self._turn_activity = True
+                self._note_activity()
         self.endpoint.interaction_opened(record)
         self._chat.add("interaction", item_id=f"interaction:{interaction_id}",
                        interaction=copy.deepcopy(record), state="open",
@@ -1724,10 +1726,27 @@ class AcpHost(Harness):
             acted = usage != self._usage and _counted(usage)
             self._usage = usage
         if acted and not self._replaying:
-            if self._turn_id is not None:
-                self._turn_activity = True
-            elif self._next_turn is not None:
-                self._next_turn_activity = True
+            self._note_activity()
+
+    def _note_activity(self) -> None:
+        """Credit what the agent just did to the prompt it works on. Holds the lock."""
+        steer = self._working_steer()
+        if steer is not None:
+            self._steer_acted.add(steer)
+        elif self._turn_id is not None:
+            self._turn_activity = True
+
+    def _working_steer(self) -> str | None:
+        """The steer, its turn not open yet, that the agent works on now, or None while it
+        works on the open turn's own prompt. The agent answers each prompt before it goes on
+        to the next, so it is the first steer whose request is still open; a late piece that
+        comes after the last one's answer is that one's. Holds the lock."""
+        if self._turn_id is not None and (self._pending is None or not self._pending.done()):
+            return None
+        for delivery_id, sent in self._steer_requests.items():
+            if not sent.done():
+                return delivery_id
+        return next(reversed(self._steer_requests), None) if self._turn_id is None else None
 
     def _route_update(self, update: dict, *, session_id: object = None,
                       ) -> tuple[bool, str | None]:
@@ -1774,12 +1793,13 @@ class AcpHost(Harness):
             open_turn = self._turn_id is not None
             since = None if self._last_closed_at is None \
                 else (time.monotonic() - self._last_closed_at) * 1000
-            if not open_turn and self._next_turn is not None:
-                # Work of the held steer whose turn is about to open.
+            steer = self._working_steer()
+            if steer is not None:
+                # Work of a held steer whose turn isn't open yet.
                 content = update.get("content")
                 text = content.get("text") if isinstance(content, dict) else None
                 if kind == "agent_message_chunk" and isinstance(text, str):
-                    self._next_answer.append(text)
+                    self._steer_answers.setdefault(steer, []).append(text)
                 return False, turn_id
             if not open_turn and kind in WORK_UPDATES and (since is None or since > self.profile.late_grace_ms):
                 if self.profile.self_start:

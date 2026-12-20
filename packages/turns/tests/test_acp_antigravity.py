@@ -215,6 +215,20 @@ def test_two_steers_each_open_a_turn_in_order(turns_env, home, tmp_path):
         assert len(set(turns)) == 3
 
 
+def test_two_steers_sent_at_once_are_both_answered(turns_env, home, tmp_path):
+    # The second goes out before the first has its turn, so the agent's work on it can
+    # arrive while the first still waits. That work is the second's: neither is lost.
+    with hosted(tmp_path) as (host, endpoint, log):
+        first = endpoint.deliver("work", by="page")
+        until(lambda: host._pending is not None)  # noqa: SLF001
+        one = endpoint.steer("more work", by="page")
+        two = endpoint.steer("finish", by="page")
+        ends = [endpoint.wait(d.id, "ended", WAIT_S) for d in (first, one, two)]
+        assert [getattr(end, "outcome", end) for end in ends] == ["answer"] * 3
+        assert len({end.turn_id for end in ends}) == 3
+        assert [end.answer for end in ends] == [None, None, "all done"]
+
+
 def test_a_steer_keeps_a_working_subagent_running_until_the_work_ends(
         turns_env, home, tmp_path):
     with hosted(tmp_path) as (host, endpoint, _log):
@@ -408,7 +422,8 @@ def test_compact_goes_as_prompt_text_and_opens_no_turn(turns_env, home, tmp_path
 
 
 def test_the_doctor_says_what_guards_cannot_see_and_which_settings_stop_a_launch(
-        turns_env, home):
+        turns_env, home, monkeypatch):
+    monkeypatch.setattr(doctor, "_found_command", lambda _word: "/bin/agy")
     assert "antigravity" in profiles.names()
     rows = {name: (state, detail) for name, state, detail in
             antigravity.doctor_rows(os.environ)}
