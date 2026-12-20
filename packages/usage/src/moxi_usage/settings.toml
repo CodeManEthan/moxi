@@ -72,6 +72,23 @@ label = "Ask Codex again after"
 group = "Limits"
 unit = "seconds"
 
+[limits.muse_pull_after_s]
+type = "int"
+default = 600
+doc = "Seconds after which the newest Muse limits reading counts as stale, so limits runs muse usage --json for a new one; 0 or more."
+read = "use"
+label = "Ask Muse again after"
+group = "Limits"
+unit = "seconds"
+
+[limits.pull_muse]
+type = "bool"
+default = true
+doc = "Run muse usage --json to read Muse's plan limits, with Muse's self-update off for that one call; false starts no muse process for limits."
+read = "use"
+label = "Read Muse's limits"
+group = "Limits"
+
 [limits.antigravity_pull_after_s]
 type = "int"
 default = 600
