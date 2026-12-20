@@ -164,8 +164,9 @@ def armed_timers(*, runner=None) -> ArmedTimers:
     """The user's timers that this system's supervisor currently holds armed.
 
     A system timer counts only when its file or enable link is on the user's own side.
-    A user-manager timer made without a file counts too. A failed read gives
-    `ArmedTimers.problem`; this call changes nothing and takes no lock.
+    A user-manager timer made without a file counts too. A read that
+    failed, in whole or in part, gives `ArmedTimers.problem`, beside the refs it did read;
+    this call changes nothing and takes no lock.
     """
     try:
         impl = _backend.implementation()

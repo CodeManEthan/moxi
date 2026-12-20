@@ -3,7 +3,8 @@
 ## Unreleased
 
 - New `moxi.units.armed_timers()`: a read-only inventory of this account's armed timers,
-  with supervisor refs and a problem when the inventory cannot be read. It covers user
+  with supervisor refs, and a problem when the inventory cannot be read in full (one
+  LaunchAgents plist that can't be parsed, for example). It covers user
   and transient systemd timers, scheduled LaunchAgents, and this user's time-triggered
   Task Scheduler tasks outside the Microsoft folder.
 

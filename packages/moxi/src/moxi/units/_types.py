@@ -152,7 +152,7 @@ class ArmedTimers:
     """The user's timers that the supervisor currently holds armed.
 
     `refs` are supervisor names, sorted. `problem` says why the inventory could not be
-    read, and `refs` is then empty.
+    read in full; `refs` then holds only what was read, which may be nothing.
     """
 
     backend: str | None

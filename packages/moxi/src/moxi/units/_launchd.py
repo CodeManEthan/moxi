@@ -600,23 +600,32 @@ class LaunchdBackend:
         """Scheduled plists in this account's LaunchAgents directory.
 
         The plist on disk is the account-owned definition; no loaded-domain read is
-        needed to decide whether it belongs to this account.
+        needed to decide whether it belongs to this account. A plist that can't be read
+        may be a timer, so each one is named in `problem`, beside the refs the others gave.
         """
         try:
-            paths = sorted(self.agents.glob("*.plist"))
+            # Not `Path.glob`, which takes a directory it can't list for an empty one.
+            paths = sorted(self.agents / name for name in os.listdir(self.agents)
+                           if name.endswith(".plist"))
+        except FileNotFoundError:
+            return ArmedTimers(self.name)
         except OSError as exc:
             return ArmedTimers(self.name,
                                problem=f"the LaunchAgents directory cannot be read: {exc}")
         refs = set()
+        unread = []
         for path in paths:
-            body = _load(path)
-            if body is None or not any(key in body for key in (
-                    "StartInterval", "StartCalendarInterval")):
+            try:
+                body = _read_plist(path)
+            except ValueError as exc:
+                unread.append(str(exc))
+                continue
+            if not any(key in body for key in ("StartInterval", "StartCalendarInterval")):
                 continue
             label = body.get("Label")
             if isinstance(label, str) and label:
                 refs.add(label)
-        return ArmedTimers(self.name, tuple(sorted(refs)))
+        return ArmedTimers(self.name, tuple(sorted(refs)), "; ".join(unread) or None)
 
     # -- a foreign timer's wrap: systemd only --------------------------------------------------
 
@@ -781,6 +790,24 @@ def _load(path: Path) -> dict | None:
     except (OSError, ValueError, ExpatError):
         return None
     return body if isinstance(body, dict) else None
+
+
+def _read_plist(path: Path) -> dict:
+    """A plist file's top-level dict (XML or binary); `ValueError`, naming the file and
+    why, when it can't be opened or parsed or holds something else."""
+    import plistlib
+
+    try:
+        with open(path, "rb") as fh:
+            body = plistlib.load(fh)
+    except OSError as exc:
+        raise ValueError(f"{path} cannot be opened: {exc.strerror or exc}") from exc
+    except Exception as exc:  # noqa: BLE001 -- plistlib's parse failures vary by format
+        raise ValueError(f"{path} cannot be read as a plist: "
+                         f"{exc or type(exc).__name__}") from exc
+    if not isinstance(body, dict):
+        raise ValueError(f"{path} cannot be read as a plist: its top level is not a dict")
+    return body
 
 
 def _sockets_differ(change: UnitChange) -> bool:

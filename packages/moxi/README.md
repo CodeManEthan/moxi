@@ -335,7 +335,8 @@ behalf, and `moxi uninstall` removes what it wrote:
   missing from a unit's PATH.
   `moxi.units.armed_timers()` reads the account's armed timer refs without changing them:
   user-side and transient systemd timers, scheduled plists in `~/Library/LaunchAgents`,
-  or this user's time-triggered tasks outside Task Scheduler's Microsoft folder.
+  or this user's time-triggered tasks outside Task Scheduler's Microsoft folder. Its
+  `problem` says why when they could not all be read.
   Each file is marked as Moxi's, and a file Moxi didn't write is never touched unless
   `--replace` moves it aside. A link already pointing at the module's own skill (one you
   moved there by hand, say) is taken over as Moxi's, with no flag. A skill or agent file

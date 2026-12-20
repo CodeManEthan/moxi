@@ -685,7 +685,8 @@ class Backend(Protocol):
     def armed_timers(self, fence: Fence) -> ArmedTimers:
         """The user's timers that are armed now, through read-only supervisor calls.
 
-        A failed inventory gives `ArmedTimers.problem`, never an empty successful read.
+        An inventory that failed, in whole or in part, gives `ArmedTimers.problem`, never
+        a successful read.
         """
         ...
 

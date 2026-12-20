@@ -108,6 +108,51 @@ def test_launchd_lists_scheduled_plists_from_this_accounts_agents_dir(tmp_path):
         "launchd", ("com.example.mine", "com.example.system"))
 
 
+def _launchd(agents):
+    return LaunchdBackend(agents=agents, uid=501).armed_timers(
+        Fence("launchd", lambda *args, **kwargs: None))
+
+
+def test_a_launch_agent_that_cannot_be_parsed_is_a_failed_read_beside_the_timers(tmp_path):
+    both = {"Label": "com.example.both", "ProgramArguments": ["/usr/bin/true"],
+            "StartInterval": 600, "KeepAlive": True}
+    (tmp_path / "com.example.both.plist").write_bytes(plistlib.dumps(both))
+    del both["StartInterval"]
+    (tmp_path / "com.example.kept.plist").write_bytes(
+        plistlib.dumps({**both, "Label": "com.example.kept"}))
+    (tmp_path / "com.example.broken.plist").write_text("<plist><dict><key>Label")
+
+    found = _launchd(tmp_path)
+
+    assert found.refs == ("com.example.both",) and not found.ok
+    assert "com.example.broken.plist cannot be read as a plist" in found.problem
+    assert "com.example.kept" not in found.problem
+
+
+@pytest.mark.parametrize("body", [
+    plistlib.dumps(["not", "a", "dict"]),
+    b"",
+    b"bplist00 cut short",
+    b"<plist><dict><key>When</key><date>soon</date></dict></plist>",
+], ids=["a list", "empty", "cut short", "a bad date"])
+def test_every_kind_of_unreadable_plist_names_its_file(tmp_path, body):
+    (tmp_path / "com.example.bad.plist").write_bytes(body)
+    found = _launchd(tmp_path)
+    assert found.refs == () and "com.example.bad.plist" in found.problem
+
+
+def test_a_launch_agent_that_cannot_be_opened_is_a_failed_read(tmp_path):
+    (tmp_path / "com.example.gone.plist").symlink_to(tmp_path / "nowhere")
+    found = _launchd(tmp_path)
+    assert "com.example.gone.plist cannot be opened" in found.problem
+
+
+def test_a_launch_agents_directory_that_cannot_be_listed_is_a_failed_read(tmp_path):
+    (tmp_path / "file").write_text("")
+    assert "directory cannot be read" in _launchd(tmp_path / "file").problem
+    assert _launchd(tmp_path / "absent") == units.ArmedTimers("launchd")
+
+
 def _task_xml(user, trigger="CalendarTrigger", *, enabled=True):
     flag = "true" if enabled else "false"
     return (f'<Task xmlns="{NS}"><Triggers><{trigger}><Enabled>{flag}</Enabled>'
