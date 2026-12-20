@@ -421,6 +421,26 @@ def test_an_installed_format_is_asked_after_the_built_ins_and_bad_ones_are_named
     assert dict(have.broken)["a-broken"] == "won't load: no module named nowhere"
 
 
+def test_the_formats_group_is_read_through_the_core_and_a_lost_target_is_named(monkeypatch):
+    from moxi import modules
+
+    from moxi_sessions.formats import GROUP, installed
+
+    asked = []
+
+    def extensions(group):
+        asked.append(group)
+        return [modules.Extension(module="lost", name="lost",
+                                  target="moxi_sessions_nowhere:FORMAT",
+                                  distribution="moxi-lost")]
+
+    monkeypatch.setattr(modules, "extensions", extensions)
+    have = installed()
+    assert asked == [GROUP]
+    assert [f.name for f in have.formats] == ["claude-code", "codex", "opencode-export"]
+    assert have.broken == (("lost", "won't load: No module named 'moxi_sessions_nowhere'"),)
+
+
 def test_a_raising_format_fails_only_its_member_and_a_bad_session_is_refused(places,
                                                                              monkeypatch):
     from moxi_sessions import uploads

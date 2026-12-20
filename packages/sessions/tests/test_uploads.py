@@ -1107,12 +1107,34 @@ def test_each_stored_entry_point_hears_the_sessions_written(places):
     assert result.notes == ["b wasn't told of the sessions stored: no walk today"]
 
 
+def test_the_stored_group_is_read_through_the_core_and_a_lost_target_is_noted(monkeypatch):
+    from moxi import modules
+
+    from moxi_sessions.formats import STORED_GROUP
+    from moxi_sessions.uploads import SessionResult, UploadResult, _tell_stored
+
+    asked = []
+
+    def extensions(group):
+        asked.append(group)
+        return [modules.Extension(module="lost", name="lost",
+                                  target="moxi_sessions_nowhere:stored",
+                                  distribution="moxi-lost")]
+
+    monkeypatch.setattr(modules, "extensions", extensions)
+    result = UploadResult(sessions=[SessionResult("claude", SID, "added")])
+    _tell_stored(result)
+    assert asked == [STORED_GROUP]
+    assert result.notes == ["lost wasn't told of the sessions stored: "
+                            "No module named 'moxi_sessions_nowhere'"]
+
+
 def test_memory_registers_a_stored_entry_point():
-    from importlib.metadata import entry_points
+    from moxi import modules
 
     from moxi_sessions.formats import STORED_GROUP
 
-    names = {ep.name: ep.value for ep in entry_points(group=STORED_GROUP)}
+    names = {ext.name: ext.target for ext in modules.extensions(STORED_GROUP)}
     assert names.get("memory") == "moxi_memory.start:stored"
 
 

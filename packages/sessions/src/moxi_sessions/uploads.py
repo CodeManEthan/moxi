@@ -51,14 +51,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from moxi import files
+from moxi import files, modules
 from moxi.paths import Layout
 
 from . import claude, codex
 from .builtin_formats import BUILT_IN
 from .formats import (MAIN, SUBAGENT, WORKFLOW, Budget, FileSession, Member, OpenCodeSession,
-                      PastBudget, READ, READ_ERRORS, REFUSE, SKIP, STORED_GROUP, first_line,
-                      installed, picked, route, unread)
+                      PastBudget, READ, READ_ERRORS, REFUSE, SKIP, STORED_GROUP,
+                      entry_failure, first_line, installed, picked, route, unread)
 from .shape import CLAUDE, CODEX, OPENCODE
 from .source import (ARCHIVE, CLOUD, COWORK, LIVE, UPLOADED, WORKFLOW_DIR, HarnessRoot,
                      Source, upload_root, uploads_dir)
@@ -1304,13 +1304,7 @@ def _tell_stored(result: UploadResult, entries: Sequence[Any] | None = None) -> 
     if not written:
         return
     if entries is None:
-        try:
-            from importlib.metadata import entry_points
-
-            entries = list(entry_points(group=STORED_GROUP))
-        except Exception as exc:  # noqa: BLE001 - a broken environment tells no one
-            result.notes.append(f"{STORED_GROUP} can't be read: {first_line(exc)}")
-            return
+        entries = modules.extensions(STORED_GROUP)
     for ep in sorted(entries, key=lambda e: e.name):
         try:
             told = ep.load()
@@ -1318,7 +1312,7 @@ def _tell_stored(result: UploadResult, entries: Sequence[Any] | None = None) -> 
                 told(harness, tuple(ids))
         except Exception as exc:  # noqa: BLE001 - one that fails is named, the rest go on
             result.notes.append(f"{ep.name} wasn't told of the sessions stored: "
-                                f"{first_line(exc)}")
+                                f"{entry_failure(exc)}")
 
 
 # --- listing and removing ---------------------------------------------------------------------

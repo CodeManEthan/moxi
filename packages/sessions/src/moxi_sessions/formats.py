@@ -35,6 +35,8 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, BinaryIO
 
+from moxi import modules
+
 #: The entry-point group formats are installed under.
 GROUP = "moxi.sessions.formats"
 #: The entry-point group called with each harness and the session ids an upload wrote.
@@ -194,6 +196,14 @@ def first_line(exc: BaseException) -> str:
     return text.splitlines()[0] if text else type(exc).__name__
 
 
+def entry_failure(exc: BaseException) -> str:
+    """Why loading or calling an entry point failed (`first_line`): for an
+    `ExtensionError`, the error its target's import raised."""
+    if isinstance(exc, modules.ExtensionError) and exc.__cause__ is not None:
+        exc = exc.__cause__
+    return first_line(exc)
+
+
 #: What reading a member's bytes can raise: the OS's errors, and a zip member's damaged
 #: bytes (a bad CRC, a broken deflate stream, a member cut short).
 READ_ERRORS = (OSError, EOFError, zipfile.BadZipFile, zlib.error)
@@ -250,17 +260,12 @@ def installed(entries: Sequence[Any] | None = None) -> Installed:
     names = {fmt.name for fmt in out}
     broken: list[tuple[str, str]] = []
     if entries is None:
-        try:
-            from importlib.metadata import entry_points
-
-            entries = list(entry_points(group=GROUP))
-        except Exception as exc:  # noqa: BLE001 - a broken environment costs the add-ons
-            return Installed(tuple(out), (("*", f"the group can't be read: {exc}"),))
+        entries = modules.extensions(GROUP)
     for ep in sorted(entries, key=lambda e: e.name):
         try:
             obj = ep.load()
         except Exception as exc:  # noqa: BLE001 - a format that won't load is named
-            broken.append((ep.name, f"won't load: {first_line(exc)}"))
+            broken.append((ep.name, f"won't load: {entry_failure(exc)}"))
             continue
         why = _why_bad(obj)
         if why is None and obj.name in names:
