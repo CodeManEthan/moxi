@@ -1475,7 +1475,7 @@ def test_a_help_shape_that_differs_from_the_table_is_named():
     assert "--verbose" in result.mismatched
 
 
-def test_a_hand_in_root_must_name_an_existing_folder(tmp_path):
+def test_a_hand_in_root_must_exist(tmp_path):
     catalog.refuse_values("claude", {"hand_in_root": str(tmp_path)})
     catalog.refuse_values("claude", {"hand_in_root": ""})
     plain_file = tmp_path / "file"
