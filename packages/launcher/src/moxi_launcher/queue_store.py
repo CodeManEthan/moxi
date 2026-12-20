@@ -28,7 +28,8 @@ Its `told` holds, as JSON, how it was told: the teller's key and its state as la
 has none. A send the teller ended without a post is its own `notice-refused` event.
 
 `queue_bases` is the fork-base registry: one row per base build, keyed by rotation entry,
-work and the repository's canonical Git common directory, with the generation it was
+work, the repository's canonical Git common directory and the table's model, empty when
+the table names none, with the generation it was
 built for (the configured ref's commit, the inputs' digest and the resolved rows'
 digest), the cause of the build (`first`, `expiry`, `generation`, `retry`), its state
 (`building` until its base job ends, then `ready` or `failed`, with why; a ready build
@@ -83,6 +84,7 @@ URGENT = "urgent"
 #: A base build's states and the failures in a row that latch its generation.
 BASE_STATES = ("building", "ready", "failed", "expired", "displaced")
 LATCH_FAILURES = 3
+BaseKey = tuple[str, str, str, str]
 
 _COLUMNS = ("seq", "job_id", "created_at", "actor", "work", "harness", "chain", "notify",
             "cwd", "state", "reason", "brief", "settings_json", "runs_json", "entry",
@@ -239,6 +241,7 @@ class Base:
     entry: str
     work: str
     common_dir: str
+    model: str
     generation: str
     oid: str
     inputs_digest: str
@@ -254,16 +257,16 @@ class Base:
     ended_at: str | None
 
     @property
-    def key(self) -> tuple[str, str, str]:
-        return (self.entry, self.work, self.common_dir)
+    def key(self) -> BaseKey:
+        return (self.entry, self.work, self.common_dir, self.model)
 
     def as_json(self) -> dict[str, Any]:
         return dict(self.__dict__)
 
 
-_BASE_COLUMNS = ("id", "entry", "work", "common_dir", "generation", "oid", "inputs_digest",
-                 "rows_digest", "cause", "state", "why", "job_seq", "job_id", "request_id",
-                 "session_id", "started_at", "ended_at")
+_BASE_COLUMNS = ("id", "entry", "work", "common_dir", "model", "generation", "oid",
+                 "inputs_digest", "rows_digest", "cause", "state", "why", "job_seq",
+                 "job_id", "request_id", "session_id", "started_at", "ended_at")
 _BASE_SELECT = "SELECT " + ", ".join(_BASE_COLUMNS) + " FROM queue_bases"
 
 
@@ -278,27 +281,29 @@ class Demand:
     entry: str
     work: str
     common_dir: str
+    model: str
     cause: str
     job_id: str | None
     notify: str | None
     at: str
 
     @property
-    def key(self) -> tuple[str, str, str]:
-        return (self.entry, self.work, self.common_dir)
+    def key(self) -> BaseKey:
+        return (self.entry, self.work, self.common_dir, self.model)
 
 
-_DEMAND_SELECT = ("SELECT entry, work, common_dir, cause, job_id, notify, at "
+_DEMAND_SELECT = ("SELECT entry, work, common_dir, model, cause, job_id, notify, at "
                   "FROM queue_base_demand")
 
 
 # -- reading ----------------------------------------------------------------------------
 
 
-def bases(conn: sqlite3.Connection, key: tuple[str, str, str]) -> list[Base]:
-    """The base builds of `key` (entry, work, common directory), newest first."""
+def bases(conn: sqlite3.Connection, key: BaseKey) -> list[Base]:
+    """The base builds of `key` (entry, work, common directory, model), newest first."""
     return [_base(v) for v in conn.execute(
-        _BASE_SELECT + " WHERE entry = ? AND work = ? AND common_dir = ? ORDER BY id DESC",
+        _BASE_SELECT + " WHERE entry = ? AND work = ? AND common_dir = ? AND model = ? "
+        "ORDER BY id DESC",
         key)]
 
 
@@ -328,7 +333,7 @@ def demands(conn: sqlite3.Connection) -> list[Demand]:
                                              "common_dir")]
 
 
-def demand(conn: sqlite3.Connection, key: tuple[str, str, str], cause: str, *,
+def demand(conn: sqlite3.Connection, key: BaseKey, cause: str, *,
            job: Job | None = None, at: str | None = None) -> None:
     """Record that a base of `key` is asked for, for `cause`, by `job`: one row per key,
     keeping the first ask's job, notify name and time, and the latest cause."""
@@ -337,18 +342,18 @@ def demand(conn: sqlite3.Connection, key: tuple[str, str, str], cause: str, *,
                 at or store.now())
 
 
-def _demand(conn: sqlite3.Connection, key: tuple[str, str, str], cause: str,
+def _demand(conn: sqlite3.Connection, key: BaseKey, cause: str,
             job_id: str | None, notify: str | None, at: str) -> None:
-    conn.execute("INSERT INTO queue_base_demand (entry, work, common_dir, cause, job_id, "
-                 "notify, at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (entry, work, "
-                 "common_dir) DO UPDATE SET cause = excluded.cause",
+    conn.execute("INSERT INTO queue_base_demand (entry, work, common_dir, model, cause, "
+                 "job_id, notify, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT "
+                 "(entry, work, common_dir, model) DO UPDATE SET cause = excluded.cause",
                  (*key, cause, job_id, notify, at))
 
 
-def drop_demand(conn: sqlite3.Connection, key: tuple[str, str, str]) -> None:
+def drop_demand(conn: sqlite3.Connection, key: BaseKey) -> None:
     with store._writing(conn):
         conn.execute("DELETE FROM queue_base_demand WHERE entry = ? AND work = ? "
-                     "AND common_dir = ?", key)
+                     "AND common_dir = ? AND model = ?", key)
 
 
 def failures_in_a_row(found: Sequence[Base], generation: str) -> list[Base]:
@@ -578,7 +583,7 @@ def add(conn: sqlite3.Connection, *, job_id: str, by: str, work: str, harness: s
     return kept
 
 
-def add_base(conn: sqlite3.Connection, *, key: tuple[str, str, str], generation: str,
+def add_base(conn: sqlite3.Connection, *, key: BaseKey, generation: str,
              oid: str, inputs_digest: str, rows_digest: str, cause: str, job_id: str,
              harness: str, cwd: str, brief: str, settings: Mapping[str, Any],
              notify: str | None = None, at: str | None = None) -> tuple[Job, Base]:
@@ -588,7 +593,7 @@ def add_base(conn: sqlite3.Connection, *, key: tuple[str, str, str], generation:
     as `add` does."""
     store._check_size("brief", brief)
     when = at or store.now()
-    entry, work, common_dir = key
+    entry, work, common_dir, model = key
     with store._writing(conn):
         held = conn.execute(
             "SELECT job_id FROM queue_jobs WHERE state NOT IN ('done','failed','removed') "
@@ -596,11 +601,11 @@ def add_base(conn: sqlite3.Connection, *, key: tuple[str, str, str], generation:
         if held is not None:
             raise IdInUse(held[0])
         cursor = conn.execute(
-            "INSERT INTO queue_bases (entry, work, common_dir, generation, oid, "
+            "INSERT INTO queue_bases (entry, work, common_dir, model, generation, oid, "
             "inputs_digest, rows_digest, cause, state, job_id, started_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'building', ?, ?)",
-            (entry, work, common_dir, generation, oid, inputs_digest, rows_digest, cause,
-             job_id, when))
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'building', ?, ?)",
+            (entry, work, common_dir, model, generation, oid, inputs_digest, rows_digest,
+             cause, job_id, when))
         base_id = int(cursor.lastrowid)
         made = {"id": base_id, "entry": entry}
         kept = {**{k: v for k, v in settings.items() if k != FIRST_RANK}, "base": made}
@@ -610,7 +615,7 @@ def add_base(conn: sqlite3.Connection, *, key: tuple[str, str, str], generation:
             "VALUES (?, ?, 'queue', ?, ?, ?, ?, ?, 'waiting', ?, ?, '[]', ?)",
             (job_id, when, work, harness, job_id, notify, cwd, brief, _encode(kept), when))
         conn.execute("DELETE FROM queue_base_demand WHERE entry = ? AND work = ? "
-                     "AND common_dir = ?", key)
+                     "AND common_dir = ? AND model = ?", key)
         job = get(conn, int(cursor.lastrowid))
         conn.execute("UPDATE queue_bases SET job_seq = ? WHERE id = ?", (job.seq, base_id))
         _add_event(conn, job, NewEvent("added", {"by": "queue", "work": work,
@@ -1004,13 +1009,14 @@ def sweep(conn: sqlite3.Connection, keep_days: float, *, at: str | None = None,
         old_bases = [_base(v) for v in conn.execute(
             _BASE_SELECT + " WHERE state != 'building' AND ended_at < ? ORDER BY id "
             "LIMIT ?", (cutoff, limit))]
-        latched: dict[tuple[tuple[str, str, str], str], bool] = {}
+        latched: dict[tuple[BaseKey, str], bool] = {}
         doomed = []
         for base in old_bases:
             mark = (base.key, base.generation)
             if mark not in latched:
                 found = [_base(v) for v in conn.execute(
                     _BASE_SELECT + " WHERE entry = ? AND work = ? AND common_dir = ? "
+                    "AND model = ? "
                     "ORDER BY id DESC", base.key)]
                 latched[mark] = len(failures_in_a_row(found, base.generation)) \
                     >= LATCH_FAILURES
@@ -1060,6 +1066,7 @@ __all__ = [
     "AddChange",
     "BASE_STATES",
     "Base",
+    "BaseKey",
     "CHECK_AFTER",
     "CHECK_OWED",
     "Demand",
