@@ -9,8 +9,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from moxi_rounds import (commissioning, finishing, freezing, log, needs, notice_timer,
-                         opening, ruling, starting, step_workers, steps)
+from moxi_rounds import (commissioning, finishing, freezing, log, marking, needs,
+                         notice_timer, on_hold, opening, ruling, starting, step_workers,
+                         steps)
 from moxi_rounds import state as states
 from moxi_rounds.cli import main
 from moxi_rounds.errors import BadArgument, Refused
@@ -275,6 +276,78 @@ def test_a_stage_that_waits_is_not_touched_and_nothing_is_told(planned, comms, h
     assert [key for key in comms.told if "B2" in key] == []
 
 
+def test_a_stage_on_hold_is_not_started_or_told(planned, comms):
+    own_dir = planned()
+    starting.set_start(ROUND, "B2", builder="coder-9", by=LEAD)
+    finished(own_dir)
+    marking.set_hold(ROUND, "B2", held=True, record=PTR, by=LEAD)
+    before = log.round_log(own_dir).read_bytes()
+    said = []
+
+    [done] = starting.start_ready(by="timer", comms=comms, say=said.append)
+
+    assert done.outcome == on_hold.WORDS
+    assert done.line == f"{ROUND} B2 is on hold: stage's mark, record {PTR}"
+    assert said == [done.line]
+    assert log.round_log(own_dir).read_bytes() == before
+    assert not events(own_dir, "build.commissioned")
+    assert comms.told == {}
+
+
+def test_a_stage_under_its_projects_hold_is_not_started(planned, comms):
+    own_dir = planned()
+    starting.set_start(ROUND, "B2", builder="coder-9", by=LEAD)
+    finished(own_dir)
+    marking.set_hold("proj-a", None, held=True, record=PTR, by=LEAD)
+
+    [done] = starting.start_ready(by="timer", comms=comms)
+
+    assert done.line == f"{ROUND} B2 is on hold: project's mark, record {PTR}"
+    assert not events(own_dir, "build.commissioned")
+    assert comms.told == {}
+
+
+def test_a_stage_released_by_name_under_its_projects_hold_is_started(planned, comms):
+    own_dir = planned()
+    starting.set_start(ROUND, "B2", builder="coder-9", by=LEAD)
+    finished(own_dir)
+    marking.set_hold("proj-a", None, held=True, record=PTR, by=LEAD)
+    marking.set_hold(ROUND, "B2", held=False, record=PTR, by=LEAD)
+
+    [done] = starting.start_ready(by="timer", comms=comms)
+
+    assert done.outcome == starting.READY
+    assert events(own_dir, "build.commissioned")[0]["builder"] == "coder-9"
+
+
+def test_a_held_stage_is_started_by_the_pass_after_its_release(planned, comms):
+    own_dir = planned()
+    starting.set_start(ROUND, "B2", builder="coder-9", by=LEAD)
+    finished(own_dir)
+    marking.set_hold(ROUND, "B2", held=True, record=PTR, by=LEAD)
+    [held] = starting.start_ready(by="timer", comms=comms)
+    marking.set_hold(ROUND, "B2", held=False, record=PTR, by=LEAD)
+
+    [started] = starting.start_ready(by="timer", comms=comms)
+
+    assert held.outcome == on_hold.WORDS and started.outcome == starting.READY
+    assert events(own_dir, "build.commissioned")[0]["builder"] == "coder-9"
+
+
+def test_a_hand_commission_still_releases_a_held_stage_with_a_self_start_set(
+        planned, comms):
+    own_dir = planned()
+    starting.set_start(ROUND, "B2", builder="coder-9", by=LEAD)
+    finished(own_dir)
+    marking.set_hold(ROUND, "B2", held=True, record=PTR, by=LEAD)
+
+    made = commissioning.commission(ROUND, "B2", builder="by-hand", by=LEAD)
+
+    assert made.event["builder"] == "by-hand" and "self_start" not in made.event
+    assert on_hold.of(folded(own_dir), states.State(), "B2") is None
+    assert starting.start_ready(by="timer", comms=comms) == []
+
+
 def test_a_stage_commissioned_by_hand_meanwhile_tells_nothing(planned, comms,
                                                                monkeypatch):
     own_dir = planned()
@@ -329,6 +402,25 @@ def test_a_start_cut_off_after_its_commission_is_told_by_the_next_pass(
     assert list(comms.told) == [(starting.STARTED, ROUND, "B2", made["build"])]
     assert starting.start_ready(by="timer", comms=comms) == []
     assert len(comms.calls) == 1
+
+
+def test_a_start_cut_off_before_its_brief_stays_cut_off_while_on_hold(
+        planned, comms, monkeypatch):
+    own_dir = planned()
+    finished(own_dir)
+    kill_once(monkeypatch, starting, "_write")
+    with pytest.raises(Killed):
+        start(comms)
+    [made] = events(own_dir, "build.commissioned")
+    marking.set_hold(ROUND, "B2", held=True, record=PTR, by=LEAD)
+    before = log.round_log(own_dir).read_bytes()
+
+    [held] = starting.start_ready(by="timer", comms=comms)
+
+    assert held.outcome == on_hold.WORDS
+    assert log.round_log(own_dir).read_bytes() == before
+    assert not (Path(places_expand(made["scratch"])) / starting.BLOCK_FILE).exists()
+    assert comms.told == {}
 
 
 def test_a_queued_start_cut_off_at_its_tell_is_told_and_not_queued_twice(

@@ -61,9 +61,9 @@ from pathlib import Path
 
 from moxi import files
 
-from . import (acts, briefing, commissioning, ending, flows, folders, leads, needs, places,
-               questions, showing, sizing, stages, step_workers, steps, telling, verdicts,
-               write)
+from . import (acts, briefing, commissioning, ending, flows, folders, leads, needs, on_hold,
+               places, questions, showing, sizing, stages, step_workers, steps, telling,
+               verdicts, write)
 from . import settings as own
 from . import state as states
 from .errors import (BadArgument, BadBlock, NoLog, NoRound, Refused, RoundsError,
@@ -135,9 +135,10 @@ class SetStart:
 @dataclass(frozen=True)
 class Start:
     """What the self-start did with one stage: the round's `name`, the `stage`, its
-    `outcome` (`QUEUED`, `READY`, `TAKEN`, `NOT_STARTED` or `GONE`), the `lead` told
-    (None when the round has none), the `step` and `code` of a refusal, the `build` id
-    and the `block` and `brief` files written, and `line`, what it said."""
+    `outcome` (`QUEUED`, `READY`, `TAKEN`, `NOT_STARTED`, `GONE` or
+    `on_hold.WORDS`), the `lead` told (None when the round has none), the `step` and
+    `code` of a refusal, the `build` id and the `block` and `brief` files written, and
+    `line`, what it said."""
 
     name: str
     stage: str
@@ -331,7 +332,13 @@ def _run(rounds: Iterable[tuple[str, showing.Shown]], *, by: str, settings, comm
             if built is not None:
                 cut_off = _cut_off(state, stage.id) if built == stages.BUILDING else None
                 if cut_off is not None:
-                    done.append(_resume(ctx, state, cut_off))
+                    hold = on_hold.of(state, shown.register, stage.id)
+                    done.append(_held(ctx, hold) if hold is not None
+                                else _resume(ctx, state, cut_off))
+                continue
+            hold = on_hold.of(state, shown.register, stage.id)
+            if hold is not None:
+                done.append(_held(ctx, hold))
                 continue
             step = steps.one(state, steps.COMMISSION, stage.id, name=name,
                              register=shown.register)
@@ -354,6 +361,15 @@ class _Context:
     api: object
     env: object
     say: Callable[[str], None] | None
+
+
+def _held(ctx: _Context, hold: on_hold.Hold) -> Start:
+    """Say why the self-start passed over the stage, without telling anyone."""
+    line = (f"{ctx.name} {ctx.stage} is {on_hold.WORDS}: "
+            f"{on_hold.said(hold.data())}")
+    if ctx.say is not None:
+        ctx.say(line)
+    return Start(ctx.name, ctx.stage, on_hold.WORDS, line, lead=ctx.lead)
 
 
 def _gone(ctx: _Context, state: states.State, *, reader) -> list[Start]:
