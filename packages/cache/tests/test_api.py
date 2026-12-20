@@ -270,3 +270,42 @@ def test_uncovered_is_none_while_the_watcher_does_not_read():
     for tick_at, listed_at in ((now, now - 600), (now, None), (now - 600, now - 600)):
         put_reading(tick_at=tick_at, listed_at=listed_at, uncovered=[entry])
         assert api.uncovered() is None
+# --- lifetime_s -------------------------------------------------------------------------------
+
+USER_ROW = """
+[[lifetime]]
+harness = "opencode"
+provider = "google"
+models = ["gemini-a"]
+seconds = 900
+anchor = "request-start"
+source = "https://example.com/caching"
+checked = 2026-10-05
+"""
+
+
+@pytest.mark.parametrize("harness, provider, model, want", [
+    ("opencode", "openai", "gpt-6-astra", 1800),
+    ("opencode", "anthropic", "any-model", 300),
+    ("opencode", "opencode", "big-pickle", 0),
+    ("opencode", "google", "gemini-a", None),
+    ("opencode", "openai", "another-model", None),
+    ("codex", "openai", "gpt-5.6-sol", 5400),
+    ("claude", "anthropic", "any-model", None),
+    ("pi", "anthropic", "any-model", None),
+])
+def test_lifetime_s_gives_the_rows_seconds_zero_for_free_and_none_for_no_row(
+        harness, provider, model, want):
+    assert api.lifetime_s(harness, provider, model) == want
+    assert "lifetime_s" in api.__all__
+
+
+def test_lifetime_s_reads_the_users_own_rows(own_roots):
+    write_cache_config(own_roots, USER_ROW)
+    assert api.lifetime_s("opencode", "google", "gemini-a") == 900
+
+
+def test_lifetime_s_raises_for_a_table_that_does_not_load(own_roots):
+    write_cache_config(own_roots, USER_ROW.replace("seconds = 900", "seconds = 0"))
+    with pytest.raises(ValueError, match="seconds"):
+        api.lifetime_s("opencode", "openai", "gpt-6-astra")

@@ -206,7 +206,9 @@ def panel_shell(ui_shells, reach: str = "start", *, small: bool = False) -> Iter
         env = {"PATH": shell_path(stub), "FAKE_CLAUDE_DIR": str(stub.state),
                "FAKE_CLAUDE_VERSION": "2.1.296", "MOXI_TURNS_RUNTIME_DIR": str(runtime_root),
                "CLAUDE_CONFIG_DIR": str(claude_dir)}
-        shell = ui_shells(home=home, env=env, leave_out=others() if small else [])
+        without = ("claude",) if reach == "absent" else ()
+        shell = ui_shells(home=home, env=env, leave_out=others() if small else [],
+                          without=without)
         try:
             panel = Panel(shell, stub, runtime_root, is_small=small, claude_dir=claude_dir)
             if reach == "start":

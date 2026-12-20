@@ -17,6 +17,8 @@ that has cache as an optional module reaches this module only through
   its main conversation's (the clock's request) and each subagent's, as `Requests`
   (`read` or `unknown`, `REQUESTS_KINDS`; one `SubagentRequest` per subagent). Claude
   and OpenCode sessions. Never raises.
+* `lifetime_s(harness, provider, model)`: the seconds the lifetime table counts for a
+  model, 0 for a free one, None for one with no row.
 * `TIMED_HARNESSES`: the harnesses whose live sessions the watcher keeps clock records
   for, so the timer asks about them.
 * `clock_records()`: every clock record the watcher keeps, as written, for display
@@ -157,6 +159,23 @@ def last_requests(harness, session_id, *, projects_root=None, cache_source=None,
                                 f"the requests read failed ({type(exc).__name__}: {exc})")
 
 
+def lifetime_s(harness, provider, model) -> int | None:
+    """How long the lifetime table in force (the shipped rows and the user's own) counts a
+    model's prompt cache warm: its row's seconds, 0 for a free row (a cold cache costs
+    nothing there, so no lifetime is counted), or None when no row covers it.
+
+    It answers for a model, before any session runs on it. `read` answers for a session,
+    whose measured row a drift record may have lowered. Claude and Pi sessions' lifetimes
+    aren't in the table, so both give None. A table that can't be loaded raises
+    `table.TableError`, a `ValueError`: no lifetime is known then, which is not None's "no
+    row".
+    """
+    row = _table.load_table().lookup(harness, provider, model)
+    if row is None:
+        return None
+    return 0 if row.free else row.seconds
+
+
 def clock_records() -> list[dict]:
     """Every clock record in the watcher's directory that holds to the format
     (`records.valid`), as written, sorted by `session`. A missing or unreadable directory
@@ -239,6 +258,7 @@ __all__ = [
     "asking",
     "clock_records",
     "last_requests",
+    "lifetime_s",
     "open_store",
     "projects_root",
     "read",

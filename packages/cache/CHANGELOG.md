@@ -19,6 +19,11 @@
   `uncovered`. The watcher's doctor row and `moxi cache doctor` warn about them; they no
   longer count as sessions without a clock, so the row doesn't fail for them.
   `api.uncovered()` gives them to other modules, and None while the watcher isn't reading.
+- `api.lifetime_s(harness, provider, model)`: the seconds the lifetime table counts for a
+  model, 0 for a free one and None for one with no row.
+
+## 0.1.8 (2026-12-18)
+
 - The watcher keeps clock records for the OpenCode sessions turns' OpenCode host runs,
   from turns' live list alone, with the host's pid and its report of the session's
   database (`cache_source`) and default agent's model (`agent_model`). A tick whose
