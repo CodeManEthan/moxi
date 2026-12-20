@@ -685,7 +685,8 @@ def test_the_check_refuses_a_levels_table_that_breaks_a_rule(levels, key, says):
 
 def test_a_level_may_be_named_and_ordered_freely_within_the_rule():
     assert settings.check_text(_tables(levels={
-        "now": {"order": 10, "runs": "alone"},
+        "-now--first-of-every-level-in-each-line-of-the-queue": {"order": 10,
+                                                                 "runs": "alone"},
         "soon": {"order": 20, "runs": "batched", "asks": True},
         "usual": {"order": 30, "runs": "batched", "plain": True},
         "shelf": {"order": 40, "runs": "never"}}, kinds={"any": {"level": "soon"}})) is None

@@ -3872,7 +3872,7 @@ starts within its level, -99 to 99, higher first, default 0) and the guards it r
 `moxi config rounds check` refuses a table that breaks a rule, naming it: the order
 must read the levels that run alone, then the batched ones, then the one that never
 runs; exactly one level runs never; exactly one is plain; a never level neither asks nor
-lands while paused; a name is lower-case words joined by `-`. It also names each open
+lands while paused; a name is lower-case letters, digits and dashes. It also names each open
 build whose recorded level is no longer configured, or now declares other values, and
 still passes: a build keeps what its level declared when it was set, so a config edit
 never moves an open build. Only that command prints the note, not `moxi config set` or

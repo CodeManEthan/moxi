@@ -1000,11 +1000,13 @@ KIND_KEYS = ("level", "doc", "rank", "needs_target_red", "needs_ruling", "names_
              "unblocks_level")
 #: The range of a build's rank within its level, higher first.
 RANK_MIN, RANK_MAX = -99, 99
+#: A level's or a kind's name: lower-case letters, digits and dashes.
+_TABLE_NAME = re.compile(r"[a-z0-9-]+")
 
 
 def _check_names(file, where, value, what: str) -> None:
-    """`value` is a table of `[<where>.<name>]` tables, at least one, each name a
-    lower-case word or words joined by `-`."""
+    """`value` is a table of `[<where>.<name>]` tables, at least one, each named in
+    lower-case letters, digits and dashes."""
     if not isinstance(value, dict):
         raise ConfigError(file, where, f"is {flows.kind_of(value)}, not a table",
                           f"write each {what} as a [{where}.<name>] table")
@@ -1013,10 +1015,9 @@ def _check_names(file, where, value, what: str) -> None:
                           f"give at least one [{where}.<name>] table, or remove [{where}] "
                           "to read the shipped default")
     for name in value:
-        if len(name) > _ITEM_ID_CHARS or not _ITEM_ID.fullmatch(name):
+        if not _TABLE_NAME.fullmatch(name):
             raise ConfigError(file, f"{where}.{name}", f"is not a {what}'s name",
-                              "name it in lower-case words of letters and digits joined "
-                              f"by -, at most {_ITEM_ID_CHARS} characters")
+                              "name it in lower-case letters, digits and dashes")
 
 
 def _check_levels(file, where, value) -> None:
