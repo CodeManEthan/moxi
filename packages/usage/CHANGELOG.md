@@ -12,6 +12,11 @@
   reader's. It is on by default; turn it off with "Read Grok's limits" on the Settings
   page or `limits.pull_grok = false`. A reader row may now give its own words for any
   outcome, and a row with `terminal` set reads a screen in place of a command.
+- An Antigravity conversation another one names is indexed as its subagent under its
+  parent: its `parent_session` comes from the listing where its header names none, so
+  the parent's session row shows its cost. A row already indexed under the old kind
+  takes the listing's kind, agent id and parent on the next pass without being read
+  again and without a rebuild, and no request total changes for it.
 - `moxi usage limits` and the Usage page read Muse's plan limits from `muse usage
   --json` (Muse 1.5.0 or later): its weekly window, and its shorter window as one row
   with the length Muse gives, or labelled `window` when it gives none. The read turns

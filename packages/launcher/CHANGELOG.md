@@ -4,6 +4,11 @@
 
 - Codex launches on the `acp` target. The new `access_mode` posture row selects read-only,
   workspace-write, agent or full-access mode through turns' shared ACP host.
+- `moxi launcher queue add` now refuses `fixer-in-queue` when a rounds fix job for the
+  same round and stage has not ended. `--handoff-of JOB` atomically replaces a
+  continuing fixer, or one held after a run, from its `state: left` hand-off and moves
+  jobs waiting after it to the replacement. Deliberately split fix groups therefore
+  enter the queue one at a time.
 - The queue asks rounds for a step's tier only when a lane could take the job, right before
   it starts. It asked for every waiting step at every tick, and each answer reads the
   round's builds in git. Until then a waiting job shows the tier it was last given, and may

@@ -495,6 +495,108 @@ def test_an_archive_id_pointed_at_a_new_path_drops_the_old_paths_rows(readings, 
     assert result.deleted == 1 and result.lanes["archive:old"]["other_root"] == 0
 
 
+# --- the antigravity lane ---------------------------------------------------------------
+
+def antigravity_conversation(root, name, children=(), *, step=1, entries=((100, 11),)):
+    session_dir = root / "brain" / name / ".system_generated"
+    path = session_dir / "logs" / "transcript.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = [{"type": "USER_INPUT", "created_at": "2026-12-01T01:02:03Z",
+              "step_index": 0, "content": "go"}]
+    for offset, (fresh, output) in enumerate(entries):
+        lines.append({"type": "PLANNER_RESPONSE", "created_at": "2026-12-01T01:02:04Z",
+                      "step_index": step + offset, "model": "model-a",
+                      "input_tokens": fresh, "output_tokens": output,
+                      "status": "DONE", "source": "MODEL"})
+    path.write_text("".join(json.dumps(line) + "\n" for line in lines),
+                    encoding="utf-8")
+    for child in children:
+        tracking = session_dir / "subagents" / f"{child}.json"
+        tracking.parent.mkdir(parents=True, exist_ok=True)
+        tracking.write_text("", encoding="utf-8")
+    return path
+
+
+def antigravity_request(path, *, step, fresh, output):
+    line = {"type": "PLANNER_RESPONSE", "created_at": "2026-12-01T01:03:04Z",
+            "step_index": step, "model": "model-a", "input_tokens": fresh,
+            "output_tokens": output, "status": "DONE", "source": "MODEL"}
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(line) + "\n")
+
+
+def index_totals():
+    [total] = rows("SELECT COUNT(*) AS requests, COALESCE(SUM(input), 0) AS input, "
+                   "COALESCE(SUM(output), 0) AS output FROM requests WHERE won = 1")
+    return (total["requests"], total["input"], total["output"])
+
+
+def test_an_antigravity_child_is_filed_under_its_parent_from_the_listing(readings):
+    root = Path(sessions.root("antigravity"))
+    antigravity_conversation(root, "parent", ("child",), step=1, entries=((100, 11),))
+    antigravity_conversation(root, "child", step=11, entries=((200, 22),))
+
+    result = run(readings, lanes=["antigravity"])
+
+    assert result.read == 2
+    by_session = {row["session_id"]: row for row in files("antigravity")}
+    assert by_session["parent"]["kind"] == "main"
+    assert by_session["parent"]["parent_session"] is None
+    child = by_session["child"]
+    assert child["kind"] == "subagent" and child["agent_id"] == "child"
+    assert child["parent_session"] == "parent"
+    assert index_totals() == (2, 300, 33)
+
+
+def test_a_listing_entry_without_a_parent_id_behaves_as_before():
+    class OldEntry:
+        pass
+
+    assert index._listed_parent(OldEntry()) is None
+
+
+def test_an_old_antigravity_child_row_takes_the_new_kind_without_a_reread(readings):
+    root = Path(sessions.root("antigravity"))
+    antigravity_conversation(root, "parent", ("done", "grows"), step=1,
+                             entries=((100, 11),))
+    antigravity_conversation(root, "done", step=11, entries=((200, 22),))
+    grows_path = antigravity_conversation(root, "grows", step=21, entries=((300, 33),))
+    run(readings, lanes=["antigravity"])
+    conn = store.connect()
+    try:
+        conn.execute("UPDATE files SET kind = 'main', agent_id = NULL, "
+                     "parent_session = NULL WHERE session_id IN ('done', 'grows')")
+        conn.commit()
+    finally:
+        conn.close()
+    before = index_totals()
+    assert before == (3, 600, 66)
+
+    result = run(readings, lanes=["antigravity"])
+
+    assert result.read == 0 and result.reused == 3
+    by_session = {row["session_id"]: row for row in files("antigravity")}
+    for name in ("done", "grows"):
+        assert by_session[name]["kind"] == "subagent"
+        assert by_session[name]["agent_id"] == name
+        assert by_session[name]["parent_session"] == "parent"
+    assert index_totals() == before
+
+    antigravity_request(grows_path, step=22, fresh=400, output=44)
+    antigravity_conversation(root, "new", step=31, entries=((500, 55),))
+    tracking = (root / "brain" / "parent" / ".system_generated" / "subagents"
+                / "new.json")
+    tracking.write_text("", encoding="utf-8")
+    result = run(readings, lanes=["antigravity"])
+
+    by_session = {row["session_id"]: row for row in files("antigravity")}
+    for name in ("done", "grows", "new"):
+        assert by_session[name]["kind"] == "subagent"
+        assert by_session[name]["agent_id"] == name
+        assert by_session[name]["parent_session"] == "parent"
+    assert index_totals() == (5, 1500, 165)
+
+
 # --- the codex lane ---------------------------------------------------------------------
 
 def rollout(root, thread, *, output=40, **kw):
