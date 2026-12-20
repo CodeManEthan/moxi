@@ -9,6 +9,12 @@
   was disabled before its hold disabled. `hold` refuses a timer. The hold leaves
   `definition(ref).digest` unchanged. launchd may restart the old loaded definition until
   the next login; the other two keep the daemon off after its current process exits.
+- New `moxi.code.Held` and `moxi.code.look` let a long-lived process report whether a
+  Moxi file it already loaded differs from the installed copy. The fail-open import
+  observer notices updates before later Moxi imports. Installed files are compared on one
+  background worker that neither an import nor a look waits for; a look answers `unknown`
+  until it ends. A placed plugin copy can be included in the reading. A RECORD newer than
+  the process on its first read now makes the process `old` without a timestamp tolerance.
 
 ## 0.1.15 (2026-12-19)
 
