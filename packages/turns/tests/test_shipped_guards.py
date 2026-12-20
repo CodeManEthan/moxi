@@ -64,6 +64,7 @@ def guards_switches() -> set[str]:
 
 def test_the_declarations_match_the_design():
     assert REMOVAL.calls == {"claude": ("Bash",), "codex": ("Bash",),
+                             "copilot": ("Bash",),
                              "grok": ("run_terminal_command", "monitor"),
                              "muse": ("bash", "bash_input", "monitor", "powershell",
                                       "powershell_input"),
@@ -76,6 +77,7 @@ def test_the_declarations_match_the_design():
     nested = BY_NAME["no-nested-agents"]
     assert nested.calls == {"claude": ("Agent", "Task"),
                             "codex": ("spawn_agent", "collaborationspawn_agent"),
+                            "copilot": ("Agent",),
                             "grok": ("spawn_subagent",),
                             "muse": ("workflow",),
                             "opencode": ("task", "subagent")}
@@ -84,8 +86,9 @@ def test_the_declarations_match_the_design():
     assert nested.deny == guards.NO_NESTED_AGENTS_DENY
     q = BY_NAME["question-mode"]
     assert (q.calls, q.who, q.wants, q.on_error, q.switch) == (
-        {"claude": ("AskUserQuestion",), "grok": ("ask_user_question",)},
-        "any", ("prompts",), "deny", "guards.question_mode")
+        {"claude": ("AskUserQuestion",), "copilot": ("AskUserQuestion",),
+         "grok": ("ask_user_question",)}, "any",
+        ("prompts",), "deny", "guards.question_mode")
     assert q.judge == "moxi_turns.guards.question:judge"
     assert q.deadline_ms == 3000
     assert guards.LISTENERS == ((("prompt",), "moxi_turns.guards.question:on_prompt"),

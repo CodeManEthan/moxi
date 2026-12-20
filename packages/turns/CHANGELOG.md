@@ -19,6 +19,19 @@
 - A permission option over ACP is named by its `optionId`, in what is read and in every
   answer, and a guard with only `acp` entries matches a call by its ACP kind where the
   harness's tool names are read.
+- turns runs GitHub Copilot CLI over ACP (`copilot --acp`, tested on 1.0.129). Its hooks go
+  in a plugin folder for the launch and judge every tool call, a subagent's included, on
+  Linux, macOS and Windows; a launch whose calls a guard covers is refused where they can't
+  run, and a session that loses them ends before its next prompt. Copilot's session events
+  end a turn while an attached shell still runs. The removal, no-nested-agents and question
+  mode guards cover Copilot. `moxi-turns-acp-host` takes `--mode`, `--keep-stricter`,
+  `--model` and `--agent-arg`, and reads back what it set. A covered launch is refused when
+  workflow scripts can bypass the hooks. Copilot's post-tool hook runs after-tool rows.
+- turns runs Codex over ACP (`codex-acp`, tested on 2.12.1), defaulting to the person's
+  installed Codex or the bundled CLI by setting. Its merged `CODEX_CONFIG` carries AIR,
+  block-form instructions, token-referenced MCP servers and process-wide trusted hooks.
+  A guarded launch turns terminal shells off only when that Codex confirms the switch,
+  and otherwise reports the uncovered input and offers interaction-point guards only.
 - A Codex, Claude, OpenCode or ACP host keeps a stop ask that lands during launch, in a
   weak-reference callback or in a Python finalizer, and repeated asks leave cleanup whole.
 - turns runs Muse Code over ACP (`muse acp`, tested on 1.5.1). Its hooks go in a hook file

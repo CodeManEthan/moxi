@@ -266,7 +266,8 @@ def test_paths_are_marked_path_and_what_may_hold_the_brief_redact():
 
 def test_a_launch_request_takes_every_settable_catalog_key_and_no_other():
     settable = {row.name: row for rows in (catalog.launcher(), catalog.load("claude"),
-                                           catalog.load("codex"), catalog.load("grok"),
+                                           catalog.load("codex"), catalog.load("copilot"),
+                                           catalog.load("grok"),
                                            catalog.load("muse"), catalog.load("antigravity"),
                                            catalog.load("opencode"), catalog.load("pi"))
                 for row in rows if row.settable}
