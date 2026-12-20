@@ -926,6 +926,8 @@ class _Tick:
         the one that counts and the walk finds a lane, room and its place. A tick that
         did not read its entries ends, counts and makes none: its bases wait as ordinary
         jobs wait."""
+        from . import forkbase
+
         counted: dict[str, int] = {}
         for job in queue_store.jobs(self.conn, ("launching", "running")):
             if job.settings.get("base") and job.entry:
@@ -948,8 +950,9 @@ class _Tick:
 
             for made, build in bases.make_demanded(may):
                 counted[build.entry] = made.seq
-                self.lines.append(f"made base job {made.job_id} for {build.entry}/"
-                                  f"{build.work} ({build.cause})")
+                name = forkbase.base_name(build.entry, build.work, build.model)
+                self.lines.append(f"made base job {made.job_id} for {name} "
+                                  f"({build.cause})")
         for job in self._waiting_bases():
             holds = self._holds(job, held_places)
             if holds:

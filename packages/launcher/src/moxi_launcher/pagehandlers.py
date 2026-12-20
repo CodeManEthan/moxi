@@ -1485,7 +1485,6 @@ def _queue_answer(answer: Any, room_expected: str | None) -> dict[str, Any] | No
 
 def _queue_rotation(item: Mapping[str, Any]) -> dict[str, Any]:
     accepts = item.get("accepts")
-    fork_bases = item.get("fork_base")
     return {
         "name": str(item["name"]),
         "harness": str(item["harness"]),
@@ -1496,11 +1495,6 @@ def _queue_rotation(item: Mapping[str, Any]) -> dict[str, Any]:
         "wall_clock_s": int(item.get("wall_clock_s", 14400)),
         "target": str(item.get("target") or "headless"),
         "accepts": [str(w) for w in accepts] if isinstance(accepts, list) else None,
-        "fork_base": [
-            {"work": str(table.get("work") or ""),
-             "model": (str(table["model"]) if table.get("model") is not None else None)}
-            for table in fork_bases if isinstance(table, Mapping)
-        ] if isinstance(fork_bases, list) else [],
         "has_rule": bool(item.get("has_rule", False)),
         "pulled": bool(item.get("pulled", False)),
         "answer": _queue_answer(item.get("answer"), item.get("room_expected")),

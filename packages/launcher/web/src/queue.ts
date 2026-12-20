@@ -363,7 +363,6 @@ export class LauncherQueue extends LitElement {
         <span class="dim small" data-field="wall-clock">wall clock ${wallClockText(entry.wall_clock_s)}</span>
       </div>
       <p class="dim small" data-field="room">${entryRoomText(entry)}</p>
-      ${entry.fork_base.map((table) => html`<p class="dim small" data-field="fork-base">fork base ${table.work}${table.model ? `, model ${table.model}` : ""}</p>`)}
       ${entry.refused.map((line) => html`<p class="problem small" data-field="refused">refused: ${line}</p>`)}
       ${entry.warnings.map((line) => html`<p class="warn small" data-field="warning">warning: ${line}</p>`)}
       ${entry.wrap_marks_note ? html`<p class="warn small" data-field="wrap-marks">${entry.wrap_marks_note}</p>` : nothing}

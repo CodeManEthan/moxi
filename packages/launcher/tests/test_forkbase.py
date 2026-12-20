@@ -439,8 +439,9 @@ def test_a_model_table_builds_on_that_model_and_two_models_keep_separate_bases(
     world.write(table=world.table(model="opus") + world.table(model="sonnet"))
     world.add("opus-ask", model="opus")
     world.add("sonnet-ask", model="sonnet")
-    run()
+    done = run()
     first_job = base_job()
+    assert f"made base job {first_job.job_id} for c1/check model opus (first)" in done.lines
     assert first_job.settings["model"] == "opus"
     assert [(base.model, base.state) for base in builds()] == [("opus", "building")]
     assert [(demand.model, demand.cause) for demand in asked()] == [("sonnet", "first")]
@@ -469,15 +470,84 @@ def test_a_model_table_builds_on_that_model_and_two_models_keep_separate_bases(
     assert sonnet_run["fork_base"]["base"] == by_model["sonnet"].id
 
 
-def test_the_first_of_a_no_model_and_default_model_pair_serves_the_jobs(world):
+@pytest.mark.parametrize("models", [(None, "opus"), ("opus", None)])
+def test_the_first_of_a_no_model_and_default_model_pair_serves_the_jobs(world, models):
     project = '\n[project.p]\nharness = "claude"\nmodel = "opus"\n'
-    world.write(table=world.table() + world.table(model="opus"), preset="project.p",
-                extra=project)
+    tables = [world.table() if model is None else world.table(model=model)
+              for model in models]
+    world.write(table="".join(tables), preset="project.p", extra=project)
     world.add("ask")
     run()
     [base] = builds()
-    assert base.model == "" and base_job().settings.get("model") is None
+    assert base.model == (models[0] or "")
+    assert base_job().settings.get("model") == models[0]
     assert asked() == []
+
+
+def test_a_job_in_another_repository_names_the_repository_not_the_model(world):
+    other = world.root / "other"
+    other.mkdir()
+    git(other, "init", "-q", "-b", "main")
+    (other / "x.md").write_text("x\n")
+    git(other, "add", ".")
+    git(other, "commit", "-q", "-m", "one")
+    world.write(table=world.table(model="opus") + world.table(model="sonnet"))
+    queue.add(queue.Asked(brief_file=str(world.job_brief), job_id="away",
+                          harness="claude", cwd=str(other), caller_cwd=str(world.root),
+                          work="check", model="opus"))
+    run()
+    assert find("away").last_run["fresh_because"] == ["another repository"]
+    assert builds() == [] and asked() == []
+
+
+def two_models_built(world, monkeypatch, *, ready: int) -> queue_store.Job:
+    """Tables for opus and sonnet, the first `ready` of their bases ready, no ordinary job
+    left running. Returns the last base job."""
+    monkeypatch.setattr(api, "reuse_mismatch", lambda request, request_id, env=None: ())
+    monkeypatch.setattr(api, "_mismatches",
+                        lambda request, resolved, parent_request_id, env=None: ())
+    world.write(table=world.table(model="opus") + world.table(model="sonnet"))
+    for model in ("opus", "sonnet"):
+        world.add(f"{model}-ask", model=model)
+    run()
+    for job_id in ("opus-ask", "sonnet-ask"):
+        finish(find(job_id))
+    finish(base_job())
+    run(T0 + timedelta(seconds=60))
+    if ready == 2:
+        finish(base_job())
+        run(T0 + timedelta(seconds=120))
+    return base_job()
+
+
+def test_a_cold_base_of_one_model_expires_and_the_others_is_forked(world, monkeypatch):
+    two_models_built(world, monkeypatch, ready=2)
+    opus, sonnet = builds()
+    assert [(opus.model, opus.state), (sonnet.model, sonnet.state)] == [
+        ("opus", "ready"), ("sonnet", "ready")]
+    monkeypatch.setattr(forkbase, "cache_clock", by_session({
+        opus.session_id: forkbase.Reading("cold", 400.0),
+        sonnet.session_id: forkbase.Reading("warm", 30.0)}))
+    world.add("opus-next", model="opus")
+    world.add("sonnet-next", model="sonnet")
+    run(T0 + timedelta(seconds=180))
+    states = {base.id: base.state for base in builds()}
+    assert (states[opus.id], states[sonnet.id]) == ("expired", "ready")
+    assert find("opus-next").last_run.get("fork_base") is None
+    assert find("sonnet-next").last_run["fork_base"]["base"] == sonnet.id
+
+
+def test_displacing_the_base_of_one_model_leaves_the_others_ready(world, monkeypatch):
+    building = two_models_built(world, monkeypatch, ready=1)
+    assert building.settings["model"] == "sonnet" and building.state == "running"
+    world.write(table=world.table(model="opus") + world.table(model="sonnet"),
+                max_running=1)
+    world.add("j", model="opus")
+    run(T0 + timedelta(seconds=120))
+    assert [(base.model, base.state) for base in builds()] == [
+        ("opus", "ready"), ("sonnet", "displaced")]
+    assert find("j").last_run["fork_base"]["base"] == builds()[0].id
+    assert [demand.model for demand in asked()] == ["sonnet"]
 
 
 def test_an_alias_table_does_not_match_a_job_naming_a_full_model_id(world):
