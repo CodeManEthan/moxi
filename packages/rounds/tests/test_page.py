@@ -160,6 +160,20 @@ def test_the_board_fits_its_shape_and_holds_every_kind_of_row(kit):
                for one in value["rounds"] for part in one["phrase"])
 
 
+def test_every_line_serves_its_stage_s_facts_and_every_round_when_it_opened(kit):
+    value = board_value(kit)
+    for one in value["rounds"]:
+        assert one["opened_at"]
+        assert [version["n"] for version in one["versions"]] == list(
+            range(1, len(one["versions"]) + 1))
+        assert all(set(line) == set(page.LINE.items) for line in one["lines"])
+    waits = [wait for one in value["rounds"] for line in one["lines"]
+             for wait in line["waits"]]
+    assert waits
+    assert all(wait["kind"] in board.steps.WAIT_KINDS for wait in waits)
+    assert all(wait["reason"] and wait["fix"] for wait in waits)
+
+
 def test_a_huge_question_is_cut_on_the_board(kit):
     value = board_value(kit)
     longest = max(len(one["text"]) for one in value["waiting"]["questions"])

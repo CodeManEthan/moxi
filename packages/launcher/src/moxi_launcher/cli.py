@@ -25,7 +25,7 @@ launched.
     moxi launcher handoffs [--key KEY] [--json]
     moxi launcher deliver REQUEST_ID --pid PID
     moxi launcher fire INVOCATION
-    moxi launcher end-child REQUEST_ID
+    moxi launcher end-child REQUEST_ID [--report-deadline UNIX_TIME]
     moxi launcher wait REQUEST_ID --db FILE --log FILE --cwd DIR --argv JSON
     moxi launcher relaunch --self --handoff FILE [--dry-run] [--json]
     moxi launcher relaunch SESSION_ID|IDENTITY [--handoff FILE] [--dry-run] [--json]
@@ -62,7 +62,7 @@ launched.
     moxi launcher queue first JOB [JOB...] [--clear] [--json]
     moxi launcher queue show JOB [--json]
     moxi launcher queue hold JOB [--reason TEXT] [--json]
-    moxi launcher queue release JOB [--json]
+    moxi launcher queue release JOB | --room ENTRY [--json]
     moxi launcher queue remove JOB [--end] [--json]
 
 `run` launches; `preview` prints the argv and environment a launch would use and starts
@@ -85,9 +85,10 @@ records a handoff as picked, this session's waiting one when no FILE is named, s
 next start no longer points to it; `handoffs` lists a key's handoffs and which still wait
 for their seat, a `--key` in the folder of that key's newest launch. `deliver` is internal:
 the detached process that sends a terminal launch's
-first turn. `fire` and `end-child` are internal too: the detached process that launches a
-child a prompt fired, and the one that ends a child. `wait` is internal too: a headless
-launch's waiter, which runs its harness and writes its end. `serve` is internal too: the
+first turn. `fire`, `feed-child` and `end-child` are internal too: the detached processes
+that launch a child a prompt fired, feed its running turn, and end it. `wait` is internal
+too: a headless launch's waiter, which runs its harness and writes its end. `serve` is
+internal too: the
 far side of a launch or a read another machine's launcher asks over ssh, reading one JSON
 request on stdin.
 
@@ -258,7 +259,8 @@ def _request(args: argparse.Namespace):
     asked = presets.Request(seat=args.seat, project_preset=args.project_preset,
                             left_out=left_out)
     harness = catalog.typed_harness(args.rest) or presets.harness_of(asked)
-    parsed = catalog.parse(args.rest, harness)
+    parsed = catalog.parse(args.rest, harness, off_posture=args.off_posture,
+                           source="the command line")
     if parsed.warning:
         _warn(parsed.warning)
     typed = dict(parsed.values)
@@ -266,6 +268,7 @@ def _request(args: argparse.Namespace):
     return api.LaunchRequest(seat=args.seat, project_preset=args.project_preset,
                              typed=typed, extra=tuple(parsed.extra),
                              tail=parsed.tail,
+                             extra_source="the command line",
                              off_posture=args.off_posture, left_out=left_out,
                              children=tuple(getattr(args, "child", None) or ()),
                              cwd=os.getcwd(),
@@ -336,7 +339,35 @@ def preview_json(composition) -> dict:
             "first_turn": composition.first,
             "not_applied": list(composition.not_applied),
             "warnings": list(composition.warnings), "values": dict(composition.values),
-            "skills_hash": composition.skills_hash}
+            "skills_hash": composition.skills_hash,
+            "start_plan": _start_json(getattr(composition, "start_plan", None))}
+
+
+def _start_json(plan) -> dict | None:
+    """A preview's start plan as `preview --json` gives it, or None without one."""
+    if plan is None:
+        return None
+    return {"harness": plan.harness, "total": plan.total,
+            "entries": [{"name": e.name, "kind": e.kind, "share": e.share,
+                         "kept_chars": e.kept_chars, "size": e.size}
+                        for e in plan.entries]}
+
+
+def _start_lines(plan, asked: Mapping[str, int]) -> list[str]:
+    """A preview's start plan as `preview` prints it: the total, then each start entry's
+    kept characters and the room its other text holds when every entry fills its own.
+    Kept text is whole only when the plan holds every character `asked` gives it."""
+    lines = [f"start context, {plan.total} characters on {plan.harness}:"]
+    for e in plan.entries:
+        kept, want = e.kept_chars, asked.get(e.name, 0)
+        if want > kept:
+            held = f"{want} to keep, cut to at most {kept}, then {e.share} for the rest"
+        elif kept:
+            held = f"{kept} kept whole, then {e.share} for the rest"
+        else:
+            held = f"{e.share}"
+        lines.append(f"  {e.name}: {held}")
+    return lines
 
 
 def _preview(args: argparse.Namespace, prog: str) -> int:
@@ -369,8 +400,15 @@ def _preview(args: argparse.Namespace, prog: str) -> int:
         if isinstance(git, dict) and git.get("line"):
             line += f"; {git['line']}"
         print(f"folder trust: {line}")
+    reach = composition.values.get("reach")
+    if isinstance(reach, dict) and reach.get("line"):
+        print(f"reach: {reach['line']}")
     if composition.skills_hash is not None:
         print(f"skills kept: {composition.skills_hash}")
+    if getattr(composition, "start_plan", None) is not None:
+        for line in _start_lines(composition.start_plan,
+                                 getattr(composition, "start_kept", {})):
+            print(line)
     if composition.first:
         print("first turn, sent once the session is ready:")
         for line in composition.first.splitlines():
@@ -1056,6 +1094,12 @@ def _fire(args: argparse.Namespace, prog: str) -> int:
     return firing.fire(args.invocation)
 
 
+def _feed_child(args: argparse.Namespace, prog: str) -> int:
+    from . import feed
+
+    return feed.run(args.parent, args.child)
+
+
 def _child(args: argparse.Namespace, prog: str) -> int:
     from . import firing
 
@@ -1073,7 +1117,10 @@ def _child(args: argparse.Namespace, prog: str) -> int:
     except ValueError as exc:
         print(f"{prog} child: {exc}", file=sys.stderr)
         return codes.ERROR
-    print(f"child {args.name} fired: {invocation}")
+    if invocation is None:
+        print(f"child {args.name} queued for its running fork")
+    else:
+        print(f"child {args.name} fired: {invocation}")
     return codes.OK
 
 
@@ -1098,7 +1145,8 @@ def _child_wait(args: argparse.Namespace, prog: str) -> int:
     if not states:
         print("no child fired by name in this session")
     for name, state in states:
-        print(f"{name}: {state}")
+        print(f"{name}: queued for its running fork" if state == firing.QUEUED
+              else f"{name}: {state}")
     if not done:
         print(f"the wait ended after {wait_s:g} s with children still running")
         return codes.ERROR
@@ -1108,7 +1156,7 @@ def _child_wait(args: argparse.Namespace, prog: str) -> int:
 def _end_child(args: argparse.Namespace, prog: str) -> int:
     from . import firing
 
-    return firing.end(args.request_id)
+    return firing.end(args.request_id, report_deadline=args.report_deadline)
 
 
 # -- acts on launched sessions --------------------------------------------------------------
@@ -1290,6 +1338,8 @@ def _queue(args: argparse.Namespace, prog: str) -> int:
     if args.action == "hold":
         return _said(queue.hold(args.job, reason=args.reason), args)
     if args.action == "release":
+        if args.room is not None:
+            return _said(queue.release_room(args.room), args)
         return _said(queue.release(args.job), args)
     return _said(queue.remove(args.job, end=args.end), args)
 
@@ -1425,6 +1475,7 @@ VERBS: dict[str, Callable[[argparse.Namespace, str], int]] = {
     "end-child": _end_child,
     "exit-session": _exit_session,
     "exits": _exits,
+    "feed-child": _feed_child,
     "fire": _fire,
     "fork": _fork,
     "handoff": _handoff,
@@ -1486,10 +1537,12 @@ LAUNCH_EPILOG = ("Any flag of the launcher's or the harness's catalog may follow
                  "moxi launcher catalog lists them. A flag the catalog does not know is "
                  "passed on to the harness, after one warning.")
 #: `run --help`'s own line: where a slot launch goes.
-RUN_EPILOG = (f"{LAUNCH_EPILOG} --target slot --slot N runs the session in slot N, making "
-              "its session again when it is missing; a slot held by another holder, a "
-              "park's reservation among them, is refused. Without --slot it takes the "
-              "lowest slot with no session running and no hold, else a new one.")
+RUN_EPILOG = (f"{LAUNCH_EPILOG} --target slot --slot N runs the session in slot N. A slot N "
+              "that does not exist is refused (moxi slots create N makes it); a slot "
+              "whose session is gone has that session made again just before the start; "
+              "an occupied slot, or one held by another holder, a park's reservation "
+              "among them, is refused. Without --slot it takes the lowest slot with no "
+              "session running and no hold, else a new one.")
 
 
 def build_parser(prog: str = "moxi launcher") -> argparse.ArgumentParser:
@@ -1569,7 +1622,8 @@ def build_parser(prog: str = "moxi launcher") -> argparse.ArgumentParser:
                                       "rows. set rotation NAME writes a run queue rotation "
                                       "entry: harness, in_rotation, preset, off_posture, "
                                       "max_running, accepts, target, and the limit rule as "
-                                      "limit.marks='[...]', limit.wrap_marks='[...]' and "
+                                      "limit.plan=HARNESS, limit.marks='[...]', "
+                                      "limit.wrap_marks='[...]' and "
                                       "limit.when_unknown=wait|go.")
     presets.add_argument("action", nargs="?", choices=PRESET_ACTIONS, default="list",
                          help="list (the default), list child, show NAME, check, set "
@@ -1629,6 +1683,13 @@ def build_parser(prog: str = "moxi launcher") -> argparse.ArgumentParser:
                             description="Internal: launch the child of one firing and tell "
                                         "its parent how it went.")
     fire.add_argument("invocation", metavar="INVOCATION", help="the firing's invocation id")
+    feed_child = verbs.add_parser(
+        "feed-child", help="internal: feed a reporting child's running turn",
+        description="Internal: steer queued prompts, asks and replies into a running "
+                    "child, or fire queued work after it ends.")
+    feed_child.add_argument("parent", metavar="PARENT_SESSION",
+                            help="the parent session's id")
+    feed_child.add_argument("child", metavar="CHILD", help="the child's running name")
     child = verbs.add_parser("child", help="fire one of this session's children",
                              description="Fire the child preset NAME, turned on for this "
                                          "session, now: it launches as its preset says and "
@@ -1648,6 +1709,9 @@ def build_parser(prog: str = "moxi launcher") -> argparse.ArgumentParser:
                                              "sender and exit its session.")
     end_child.add_argument("request_id", metavar="REQUEST_ID",
                            help="the child launch's request id")
+    end_child.add_argument("--report-deadline", type=float, metavar="UNIX_TIME",
+                           help="first wait while the child's report is on its way to its "
+                                "parent, at most until this Unix time in seconds")
     wait = verbs.add_parser("wait", help="internal: run a headless launch's harness and "
                                          "write its end",
                             description="Internal: the waiter of a headless launch. Start "
@@ -1985,16 +2049,22 @@ def _queue_parsers(verbs) -> None:
     first.add_argument("--json", action="store_true", help="print one JSON object")
     for action, what in (("show", "show one job: settings, state, runs and events"),
                          ("hold", "hold a waiting job by hand"),
-                         ("release", "let a held job go"),
+                         ("release", "let a held job go, or clear an entry's quota hold"),
                          ("remove", "take a job out")):
         one = actions.add_parser(action, help=what, allow_abbrev=False,
                                  description=what[0].upper() + what[1:] + ".")
-        one.add_argument("job", metavar="JOB", help="the job's id")
+        if action == "release":
+            one.add_argument("job", nargs="?", metavar="JOB", help="the job's id")
+        else:
+            one.add_argument("job", metavar="JOB", help="the job's id")
         if action == "hold":
             one.add_argument("--reason", metavar="TEXT", help="why it is held")
         if action == "remove":
             one.add_argument("--end", action="store_true",
                              help="end a running job's run first, then take it out")
+        if action == "release":
+            one.add_argument("--room", metavar="ENTRY",
+                             help="clear the active quota-card hold for rotation ENTRY")
         one.add_argument("--json", action="store_true", help="print one JSON object")
 
 
@@ -2060,6 +2130,12 @@ def _check_keep_warm(parser: argparse.ArgumentParser, args: argparse.Namespace) 
                      "session, or one of hold, release or holds")
 
 
+def _check_queue(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """Refuse a queue release that names both or neither of its targets."""
+    if args.action == "release" and bool(args.job) == bool(args.room):
+        parser.error("queue release takes a JOB or --room ENTRY, not both")
+
+
 def parse(argv: Sequence[str] | None = None, *, prog: str = "moxi launcher"
           ) -> argparse.Namespace:
     """Parse `argv`. For `run` and `preview` what the parser does not know is kept, in
@@ -2076,6 +2152,8 @@ def parse(argv: Sequence[str] | None = None, *, prog: str = "moxi launcher"
         _check_relaunch(parser, args)
     if args.verb == "keep-warm":
         _check_keep_warm(parser, args)
+    if args.verb == "queue":
+        _check_queue(parser, args)
     if args.verb == "log" and (args.machine is not None or args.all_machines):
         if args.machine is not None and args.all_machines:
             parser.error("log takes --machine NAME or --all-machines, not both")

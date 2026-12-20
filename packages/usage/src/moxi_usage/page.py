@@ -501,8 +501,13 @@ STATUS = {
 #: reading gave beside the window. The age of a reading is `now` minus `seen_at`, the
 #: last report of those figures, or `observed_at` when the reading was not reported
 #: again. `opened` is when the window started, null when the readings cannot say.
+#: `usage_account_id` and `usage_account_name` name the usage account the reading
+#: belongs to, null when the reading names none; two accounts of one harness give
+#: rows of the same harness and limit, told apart by the account id.
 WINDOW = lb.Out("table", items={
     "harness": _TEXT,
+    "usage_account_id": _MAYBE,
+    "usage_account_name": _MAYBE_SAYS,
     "limit_id": _TEXT,
     "window_minutes": _MAYBE_INT,
     "label": _TEXT,

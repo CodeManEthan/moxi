@@ -54,6 +54,26 @@ default = ""
 doc = "A file of glue words, one per line, used in place of the packaged English list. Empty uses the packaged list."
 read = "use"
 
+[prompt_note.enabled]
+type = "bool"
+default = false
+doc = "Add the prompt note in place of the reminder at each prompt of every session."
+read = "use"
+
+[prompt_note.identities]  # noqa: MX4 -- this is a list of comms identities; comms' archive.identities is its legacy identities file
+type = "list"
+items = "str"
+default = []
+doc = "The comms identities whose sessions get the prompt note while prompt_note.enabled is off."
+read = "use"
+needs = "comms"
+
+[prompt_note.wait_ms]
+type = "int"
+default = 800
+doc = "The most the note may take at a prompt, in milliseconds, 100 to 1500; past it the note is sent with what was counted, or the reminder."
+read = "use"
+
 [reminder.enabled]
 type = "bool"
 default = true
@@ -101,6 +121,45 @@ read = "use"
 type = "int"
 default = 8
 doc = "How many search hits a recall puts in its brief before it starts, from each part of its first search: the project's, and under project-first the one beyond it as well; 0 runs no first search."
+read = "use"
+
+[snapshot.exclude_notes]
+type = "list"
+items = "str"
+default = []
+doc = "Globs under the notes root, matched against each notes file's path, that every memory snapshot leaves out: list the folders that hold hand-test sets here."
+read = "use"
+
+[snapshot.notes_dirs]
+type = "list"
+items = "str"
+default = []
+doc = "Notes folders outside the notes root that every memory snapshot also freezes, each an absolute path or one starting with ~."
+read = "use"
+
+[snapshot.marker_files]
+type = "list"
+items = "str"
+default = []
+doc = "Files whose lines are markers, each an absolute path or one starting with ~: a session or notes file holding a marker line is cut or left out of every memory snapshot."
+read = "use"
+
+[snapshot.marker_min_words]
+type = "int"
+default = 8
+doc = "The fewest words a marker line may hold; a shorter line in a marker file stops the cut, naming the file and line."
+read = "use"
+
+[snapshot.review_days]
+type = "int"
+default = 7
+doc = "How many days before a memory snapshot's moment its review reads for records that may carry the prompt or its plan."
+read = "use"
+
+[snapshot.review_shown]
+type = "int"
+default = 30
+doc = "How many of the records sharing the most of the prompt's words a memory snapshot's review lists."
 read = "use"
 
 # Keys an earlier memory read, kept declared so a file that still sets one is told what

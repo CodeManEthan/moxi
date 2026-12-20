@@ -421,13 +421,23 @@ def events(conn: sqlite3.Connection, seq: int) -> list[QueueEvent]:
 
 
 def events_log(conn: sqlite3.Connection, *, limit: int | None = None,
-               before: str | datetime | None = None) -> list[QueueEvent]:
-    """Every queue event, newest first, at most `limit`, only those before `before`."""
-    sql, params = _EVENT_SELECT, []
+               before: str | datetime | None = None,
+               kinds: Iterable[str] | None = None) -> list[QueueEvent]:
+    """Every queue event, newest first, at most `limit`, only those before `before`, and
+    only of `kinds` when given (chosen in the query, so the rest are never parsed)."""
+    sql, params, where = _EVENT_SELECT, [], []
     if before is not None:
         moment = before if isinstance(before, datetime) else store.parse_time(before)
-        sql += " WHERE at < ?"
+        where.append("at < ?")
         params.append(store.stamp(moment))
+    if kinds is not None:
+        kinds = tuple(kinds)
+        if not kinds:
+            return []
+        where.append(f"kind IN ({', '.join('?' * len(kinds))})")
+        params.extend(kinds)
+    if where:
+        sql += " WHERE " + " AND ".join(where)
     sql += " ORDER BY at DESC, id DESC"
     if limit is not None:
         sql += " LIMIT ?"

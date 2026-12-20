@@ -180,6 +180,9 @@ base before the lander ranks or asks for a full run. A test that fails there is
 target-own; one that passes twice runs once at the candidate and is new only when it
 fails there. A new test file is new without a run. Any incomplete run or a test that
 passes at both commits records the fallback and takes the path below in the same pass.
+So does a retest whose waits for the check line add up to `ABSENT_S`, or that has held
+the pass for `RETEST_PASS_S` when a run is due. Each run's report goes to a temporary
+folder of its own.
 
 With no focused retest, or after its fallback, two or more members whose base has no
 full run read and whose main is not known red are ranked at once. The lander ranks test
@@ -313,6 +316,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import tempfile
 import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -339,6 +343,10 @@ CARRY_PLACE = ".queue-carry"
 BRANCH_PREFIX = queue_file.BRANCH_PREFIX
 #: How long after its push a candidate's run may read absent before it is pushed again.
 ABSENT_S = 600.0
+#: How long one focused retest may hold a pass, in seconds: no run of it starts later.
+RETEST_PASS_S = 1200.0
+#: The start of the name of the temporary folder a focused retest's report goes to.
+RETEST_DIR_PREFIX = "moxi-rounds-retest-"
 #: The local run's job name, as a red candidate names it.
 LOCAL_JOB = ci.LOCAL_JOB
 #: Why a batch ended.
@@ -452,6 +460,32 @@ def place_of(settings, repo: str) -> Path:
 def carry_place_of(settings, repo: str) -> Path:
     """The worktree a carry's check runs in for `repo`."""
     return places.worktree_dir(settings) / repo / CARRY_PLACE
+
+
+@dataclasses.dataclass
+class _RetestTime:
+    """One pass's focused retest in time: when it `began_s`, and how long the batch has
+    waited for the check line for it (`waited_s`), all its waits together."""
+
+    began_s: float
+    waited_s: float = 0.0
+
+    def held_out(self, now_s: float) -> str | None:
+        """Why no run may start at `now_s`, however free the line is, or None."""
+        if now_s - self.began_s >= RETEST_PASS_S:
+            return f"the retest held the pass for {RETEST_PASS_S / 60:g} minutes"
+        return None
+
+    def waited_out(self, now_s: float) -> str | None:
+        """Why a wait that ended with no place at `now_s` was the last, or None."""
+        if self.waited_s >= ABSENT_S:
+            return "the check line stayed busy"
+        return self.held_out(now_s)
+
+    def left_s(self, now_s: float) -> float:
+        """How long a run asked for at `now_s` may wait for its place."""
+        return max(0.0, min(ABSENT_S - self.waited_s,
+                            RETEST_PASS_S - (now_s - self.began_s)))
 
 
 @dataclasses.dataclass(frozen=True)
@@ -588,6 +622,10 @@ class _Pass:
     # -- the pass ------------------------------------------------------------------------
 
     def run(self) -> None:
+        # A file that takes no event is refused here, before the pass pushes or lands
+        # what it then couldn't record.
+        with queue_file.appending(self.repo, self.env):
+            pass
         if self.ci is not None and not self.recover_move_route():
             return
         self.retry_owed_finishes()
@@ -1428,6 +1466,8 @@ class _Pass:
             if finished is not None and finished.unrecorded is not None:
                 self.say(f"lander of {self.repo}: {name} {stage} finished; "
                          f"{finished.unrecorded}")
+            if finished is not None and finished.install is not None:
+                self.say(f"lander of {self.repo}: {name} {stage}: {finished.install}")
         self.clear_member_wait(member, "write")
         queue = queue_file.read(self.repo, self.env)
         member = queue.member(name, stage)
@@ -2140,7 +2180,9 @@ class _Pass:
 
         None means the check line was busy and the next pass tries again. Every other
         end records one ``retest`` run event and returns it. A short pass runs none
-        and gives None.
+        and gives None. The batch's waits for the check line last at most `ABSENT_S`
+        together, and no run starts once the retest has held the pass for
+        `RETEST_PASS_S`; either limit is a fallback.
         """
         if self.short:
             return None
@@ -2170,17 +2212,15 @@ class _Pass:
                     target_test["main"] = list(reused)
                     target_test["reused"] = True
         runs: list[dict] = []
+        spent = self.retest_time(batch)
         for try_n in (1, 2):
             groups = self.retest_groups(
                 tests, lambda one, n=try_n: one.get("class") is None
                 and len(one.get("main") or ()) < n)
             for group in groups:
                 run, results, problem, busy = self.retest_group(
-                    batch, batch.main, "main", try_n, group)
-                if busy is not None:
-                    if self.retest_waited_out(batch, busy):
-                        return self.record_retest(batch, tests, runs,
-                                                  why="the check line stayed busy")
+                    batch, batch.main, "main", try_n, group, spent)
+                if busy:
                     return None
                 if run is not None:
                     runs.append(run)
@@ -2198,11 +2238,8 @@ class _Pass:
             and one.get("main") == [retesting.PASSED, retesting.PASSED])
         for group in groups:
             run, results, problem, busy = self.retest_group(
-                batch, str(batch.candidate), "candidate", 1, group)
-            if busy is not None:
-                if self.retest_waited_out(batch, busy):
-                    return self.record_retest(batch, tests, runs,
-                                              why="the check line stayed busy")
+                batch, str(batch.candidate), "candidate", 1, group, spent)
+            if busy:
                 return None
             if run is not None:
                 runs.append(run)
@@ -2257,17 +2294,44 @@ class _Pass:
                     return list(main)
         return None
 
+    def retest_time(self, batch: queue_file.Batch) -> _RetestTime:
+        """A focused retest that begins now. A wait an earlier pass recorded counts from
+        its start."""
+        now_s = self.clock()
+        waited = self.retest_wait(batch)
+        return _RetestTime(now_s, 0.0 if waited is None else max(
+            0.0, now_s - float(waited.get("at_s") or 0)))
+
     def retest_group(self, batch: queue_file.Batch, commit: str, at: str, try_n: int,
-                     group: dict) -> tuple[dict | None, dict[str, str | None],
-                                           str | None, float | None]:
-        """Run one retest group. The last value, when the check line was busy, is when
-        this wait for it began; it waits no longer than what is left of the batch's
-        `ABSENT_S` since its first such wait."""
+                     group: dict, spent: _RetestTime
+                     ) -> tuple[dict | None, dict[str, str | None], str | None, bool]:
+        """Run one retest group: its run's record, its results, why the retest falls
+        back (None when it goes on), and whether the check line was busy with time left
+        in `spent`, so the next pass tries again. The run writes its report to a
+        temporary folder of its own, gone once the report is read: a test run may not
+        write to rounds' state folder."""
+        over = spent.held_out(self.clock())
+        if over is not None:
+            return None, {}, over, False
+        problem = self.ready_retest_place(commit)
+        if problem is not None:
+            return None, {}, problem, False
+        try:
+            made = tempfile.TemporaryDirectory(prefix=RETEST_DIR_PREFIX,
+                                               ignore_cleanup_errors=True)
+        except OSError as exc:
+            return None, {}, f"no temporary folder for the report: {exc}", False
+        with made as report_dir:
+            return self.retest_run(batch, commit, at, try_n, group, spent,
+                                   Path(report_dir) / "retest.xml")
+
+    def retest_run(self, batch: queue_file.Batch, commit: str, at: str, try_n: int,
+                   group: dict, spent: _RetestTime, report: Path
+                   ) -> tuple[dict | None, dict[str, str | None], str | None, bool]:
+        """`retest_group`'s run, its JUnit file at ``report``."""
         declared = None if self.declared is None else self.declared.retest
         if declared is None:
             raise ValueError("the project declares no retest")
-        self.at_commit(commit)
-        report = queue_file.queue_dir(self.repo, self.env) / "retest.xml"
         values: dict[str, object] = {
             write.ROUND: f"queue/{self.repo}", "stage": batch.id, "repo": self.repo,
             "root": str(self.place), "tests": group["tests"],
@@ -2276,16 +2340,19 @@ class _Pass:
         words = retesting.argv(declared.command, {**values, "report": str(report.absolute())},
                                group["tests"])
         if retesting.too_long(words):
-            return None, {}, "the ids are too long for one command line", None
-        began = self.clock()
-        waited = self.retest_wait(batch)
-        left = ABSENT_S if waited is None else ABSENT_S - (
-            began - float(waited.get("at_s") or 0))
+            return None, {}, "the ids are too long for one command line", False
+        asked_s = self.clock()
         try:
             ran = self.ci.retest(self.place / str(group["dir"]), values, report,
-                                 wait_s=max(left, 0.0))
+                                 wait_s=spent.left_s(asked_s))
         except check_line.NotFree:
-            return None, {}, None, began
+            now_s = self.clock()
+            spent.waited_s += max(0.0, now_s - asked_s)
+            over = spent.waited_out(now_s)
+            if over is None:
+                self.record_retest_wait(batch, now_s - spent.waited_s)
+            return None, {}, over, over is None
+        spent.waited_s += max(0.0, self.clock() - asked_s - ran.duration_s)
         results, report_state = retesting.read_report(report, group["tests"])
         record = {"at": at, "try": try_n, "commit": commit, "dir": group["dir"],
                   "job": group["job"], "argv": list(ran.argv),
@@ -2298,12 +2365,14 @@ class _Pass:
                    "signal": "a run ended by a signal",
                    "could not start": "a run could not start"}.get(
                        ran.ended, "a run could not start")
-            return record, {}, why, None
+            return record, {}, why, False
+        if report_state == retesting.MISSING:
+            return record, results, f"the run wrote no report; read {ran.output}", False
         if any(result == retesting.SKIPPED for result in results.values()):
-            return record, results, "a test was skipped", None
+            return record, results, "a test was skipped", False
         if any(result is None for result in results.values()):
-            return record, results, "no result for a test", None
-        return record, results, None, None
+            return record, results, "no result for a test", False
+        return record, results, None, False
 
     def retest_wait(self, batch: queue_file.Batch) -> dict | None:
         """The batch's first recorded wait for the check line for its retest."""
@@ -2314,19 +2383,14 @@ class _Pass:
                      and one.get("batch") == batch.id and one.get("reason") == reason),
                     None)
 
-    def retest_waited_out(self, batch: queue_file.Batch, began: float) -> bool:
-        """Record the focused retest's check-line wait, begun at ``began``, or say it
-        has lasted too long."""
-        waited = self.retest_wait(batch)
-        since = began if waited is None else float(waited.get("at_s") or 0)
-        if self.clock() - since >= ABSENT_S:
-            return True
-        if waited is None:
+    def record_retest_wait(self, batch: queue_file.Batch, at_s: float) -> None:
+        """Record the batch's wait for the check line for its retest, begun at ``at_s``,
+        unless one is recorded."""
+        if self.retest_wait(batch) is None:
             queue_file.append(self.repo, {"event": queue_file.WAITING,
                                           "reason": f"the check line, for the retest at "
                                                     f"{batch.main[:12]}",
-                                          "batch": batch.id, "at_s": began}, self.env)
-        return False
+                                          "batch": batch.id, "at_s": at_s}, self.env)
 
     def record_retest(self, batch: queue_file.Batch, tests: list[dict], runs: list[dict],
                       *, why: str | None = None) -> dict:
@@ -2854,13 +2918,7 @@ class _Pass:
                            ) -> bool:
         """Whether a focused retest found a test failing twice at main at ``head``."""
         queue = queue_file.read(self.repo, self.env) if queue is None else queue
-        if queue.main_at(head) is not None:
-            return False
-        return any(run.get("kind") == RETEST and run.get("state") == "read"
-                   and run.get("head") == head
-                   and any(test.get("class") == retesting.FAILS_MAIN
-                           for test in run.get("tests") or ())
-                   for batch in queue.batches for run in batch.runs)
+        return queue.main_at(head) is None and head in _retest_failed_heads(queue)
 
     def push_head(self, head: str, runs: list[dict]) -> None:
         """Push `head` to the target's `ci` ref, forced: the one way any caller pushes
@@ -2940,8 +2998,9 @@ class _Pass:
         for one in owed_heads(queue_file.read(self.repo, self.env)):
             self.read_said(target, one)
         queue = queue_file.read(self.repo, self.env)
+        failed = _retest_failed_heads(queue)
         retested = next((one.main for one in reversed(queue.batches)
-                         if self.retest_failed_head(one.main, queue=queue)), None)
+                         if one.main in failed and queue.main_at(one.main) is None), None)
         if retested is not None and retested not in owed_heads(queue):
             self.read_said(target, retested, push=True)
         if head is not None:
@@ -3721,6 +3780,35 @@ class _Pass:
         if git.head() != commit:
             git.run_git("checkout", "--quiet", "--force", "--detach", commit)
 
+    def ready_retest_place(self, commit: str) -> str | None:
+        """Put the lander's own worktree at `commit` with its untracked files gone;
+        why no retest may run there, or None when it is ready. Ignored files stay."""
+        expected = place_of(self.settings, self.repo)
+        git_dir = places.worktree_git_dir(self.place)
+        try:
+            root_git = Path(QueueGit(self.root).run_git(
+                "rev-parse", "--absolute-git-dir")[1].strip()).resolve()
+        except GitError as exc:
+            return f"the lander's worktree could not be checked: {exc.reason}"
+        if (self.place.absolute() != expected.absolute() or git_dir is None
+                or git_dir.resolve().parent != (root_git / "worktrees").resolve()):
+            return (f"refused to clear {self.place}: it is not the lander's own "
+                    f"worktree at {expected}")
+        git = QueueGit(self.place)
+        try:
+            common = Path(git.run_git("rev-parse", "--git-common-dir")[1].strip())
+            if not common.is_absolute():
+                common = self.place / common
+            top = Path(git.run_git("rev-parse", "--show-toplevel")[1].strip())
+            if common.resolve() != root_git or top.resolve() != self.place.resolve():
+                return (f"refused to clear {self.place}: it is not the lander's own "
+                        f"worktree at {expected}")
+            self.at_commit(commit)
+            git.run_git("clean", "-ffd")
+        except GitError as exc:
+            return f"the lander's worktree could not be cleared: {exc.reason}"
+        return None
+
     def record_carry(self, batch: queue_file.Batch, **fields) -> None:
         """Record one `carry` run on the batch."""
         self.run_event(batch, CARRY, **fields)
@@ -4442,6 +4530,14 @@ def _check_words(check: dict) -> str:
     if check.get("kind") == SCOPED_CHECK:
         return f"the scoped check of the merge passed{took}"
     return "no check of the merge is recorded"
+
+
+def _retest_failed_heads(queue: queue_file.Queue) -> set:
+    """The heads at which a focused retest found a test failing twice at main."""
+    return {run.get("head") for batch in queue.batches for run in batch.runs
+            if run.get("kind") == RETEST and run.get("state") == "read"
+            and any(test.get("class") == retesting.FAILS_MAIN
+                    for test in run.get("tests") or ())}
 
 
 def _newest(runs: list[dict], kind: str, **fields) -> dict | None:

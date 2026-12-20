@@ -561,13 +561,16 @@ def test_a_tilde_entry_is_a_file(tmp_path, monkeypatch):
 
 def test_turns_settings_declare_the_keys_with_their_defaults():
     keys = config.schema().keys
-    expect = {"guards.run": ("list", [], "use"),
+    expect = {"acp.v2_harnesses": ("list", [], "start"),
+              "acp.commands": ("table", {}, "start"),
+              "acp.bundled_cli": ("list", [], "start"),
+              "guards.run": ("list", [], "use"),
               "guards.removal": ("bool", False, "use"),
               "guards.no_nested_agents": ("bool", False, "use"),
               "guards.question_mode": ("bool", False, "use"),
               "guards.max_wait_ms": ("int", 3000, "use"),
               "after_tool.wait_ms": ("int", 300, "use"),
-              "prompt.own_origins": ("list", ["composer", "bridge"], "use")}
+              "prompt.own_origins": ("list", ["composer", "bridge", "page"], "use")}
     for name, (kind, default, read) in expect.items():
         key = keys[name]
         assert (key.type, key.default, key.read, key.env) == (kind, default, read, None)

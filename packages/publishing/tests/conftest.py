@@ -10,6 +10,7 @@ generator, so no test file holds one whole.
 
 from __future__ import annotations
 
+import io
 import os
 import random
 import shutil
@@ -25,16 +26,28 @@ GITCONFIG = ("[user]\n\tname = operator\n\temail = operator@example.test\n"
 
 
 def git(cwd: Path, *args: str, check: bool = True, env: dict | None = None,
-        stdin_data: str | None = None) -> subprocess.CompletedProcess:
-    """Run git in `cwd` with this process's (fenced) environment plus `env`."""
+        stdin_data: str | bytes | None = None) -> subprocess.CompletedProcess:
+    """Run git in `cwd` with this process's (fenced) environment plus `env`.
+
+    `stdin_data` reaches git as written: a str goes as its UTF-8 bytes, so no newline
+    becomes CRLF on Windows (text-mode stdin writes one). stdout and stderr come back as
+    text, decoded as text mode decodes them, with universal newlines."""
     full = dict(os.environ)
     full.update(env or {})
-    done = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True,
-                          env=full, timeout=60, input=stdin_data)
+    data = stdin_data.encode("utf-8") if isinstance(stdin_data, str) else stdin_data
+    done = subprocess.run(["git", *args], cwd=cwd, capture_output=True, env=full,
+                          timeout=60, input=data)
+    done.stdout, done.stderr = _text(done.stdout), _text(done.stderr)
     if check and done.returncode != 0:
         raise AssertionError(f"git {' '.join(args)} failed ({done.returncode}):\n"
                              f"{done.stdout}{done.stderr}")
     return done
+
+
+def _text(raw: bytes) -> str:
+    """`raw` decoded as `subprocess.run(text=True)` decodes a child's output: UTF-8 in
+    Python's UTF-8 mode, else the locale's encoding, with universal newlines."""
+    return io.TextIOWrapper(io.BytesIO(raw), encoding=io.text_encoding(None)).read()
 
 
 def token(seed: int = 7) -> str:
@@ -188,6 +201,15 @@ def write(repo: Path, path: str, text: str) -> None:
     target.write_text(text, encoding="utf-8")
 
 
+def runner_labels(job: str) -> list[str]:
+    """The labels GitHub's jobs list gives a job named `job` on the hosted runner its name
+    suggests: Windows or macOS when it says so, else Linux."""
+    for word, label in (("windows", "windows-latest"), ("macos", "macos-latest")):
+        if word in job:
+            return [label]
+    return ["ubuntu-latest"]
+
+
 class Fake:
     """GitHub's API and the package index, answering from what a test sets."""
 
@@ -198,6 +220,9 @@ class Fake:
         # earlier attempts, a list per attempt, which only `filter=all` answers with.
         self.runs: dict[str, list[dict]] = {}
         self.full_jobs = list(FULL_JOBS)                   # each new run's, concluded success
+        # job name: its runner labels, as the jobs list gives them; a job not named here
+        # gets the hosted runner its name suggests (`runner_labels`).
+        self.labels: dict[str, object] = {}
         self.index: dict[str, dict[str, list[dict]]] = {}  # dist: {version: [file]}
         self.tags: list[str] = []
         self.broken: set[str] = set()                      # path prefixes answering 500
@@ -272,7 +297,8 @@ class Fake:
             if query.get("filter", ["latest"])[0] == "all":
                 jobs = [job for attempt in run.get("earlier", []) for job in attempt] + jobs
             answer = [{"name": name, "conclusion": c,
-                       "status": "in_progress" if c is None else "completed"}
+                       "status": "in_progress" if c is None else "completed",
+                       "labels": self.labels.get(name, runner_labels(name))}
                       for name, c in jobs]
             return 200, {"total_count": len(answer), "jobs": paged(answer)}
         if rest[:3] == ["git", "matching-refs", "tags"]:

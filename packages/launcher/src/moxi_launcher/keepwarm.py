@@ -190,9 +190,9 @@ def _ask(conn: sqlite3.Connection, session_id: str, turns: Any, slots_api: Any, 
     row = recycle.resolved(conn, session_id, turns)
     if isinstance(row, Verdict):
         return row
-    if catalog.plain(row.harness):
-        plain = catalog.PlainHarness(row.harness, "keep warm")
-        return Verdict(None, plain.code, plain.problem)
+    if not catalog.traits(row.harness).cache:
+        unreached = catalog.not_reached(row.harness, "keep warm")
+        return Verdict(None, unreached.code, unreached.problem)
     if not on(conn, row, session_id):
         return Verdict(None, "off", f"launch {row.request_id} does not keep warm")
     api = slots.api() if slots_api is LOOK else slots_api
@@ -921,8 +921,9 @@ def _check_on(conn: sqlite3.Connection, row: store.LaunchRow, sid: str | None) -
     """Refuse a hold verb unless the launch keeps warm by itself."""
     if launch_on(row):
         return
-    hint = ("launch it with keep_warm on to use holds" if row.harness in catalog.CACHE_TIMED
-            else f"keep-warm keeps only {', '.join(catalog.CACHE_TIMED)} sessions warm")
+    timed = catalog.cache_timed()
+    hint = ("launch it with keep_warm on to use holds" if row.harness in timed
+            else f"keep-warm keeps only {', '.join(timed)} sessions warm")
     raise relaunch.Refused("off", f"launch {row.request_id} does not keep its session "
                                   "warm, so it takes no holds", hint)
 

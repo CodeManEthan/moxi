@@ -853,10 +853,12 @@ def test_moxi_config_rounds_check_refuses_a_default_brief_line_by_its_key(write_
 
 
 def test_a_legacy_drift_ignore_is_warned_by_the_config_check_and_never_refused(capsys):
-    assert settings.check_text(project('drift_ignore = ["docs/ledger.tsv"]')) is None
+    # With the render judge off, the config check warns of nothing else.
+    off = "\nrender = { enabled = false }"
+    assert settings.check_text(project('drift_ignore = ["docs/ledger.tsv"]' + off)) is None
     assert capsys.readouterr().err.splitlines() == [
         "warning: [projects.proj-a] sets drift_ignore, which is read as more globs of "
         "bookkeeping.paths; fix: move its globs to bookkeeping.paths and remove "
         "drift_ignore"]
-    assert settings.check_text(project('bookkeeping = { paths = ["docs/*"] }')) is None
+    assert settings.check_text(project('bookkeeping = { paths = ["docs/*"] }' + off)) is None
     assert capsys.readouterr().err == ""

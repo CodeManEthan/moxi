@@ -31,9 +31,15 @@ started before that, still running, may, and the job ends that run (`CompactJob`
    of turns' pace (`rate`, `in-flight`) a quiet session holds as `rate`, so the exit is
    asked at most once a minute while the pace holds. A session whose current
    id is no longer the run's (a `/clear` since: the conversation that armed the run is
-   gone) ends the run `changed`, untouched. Then, for every run, the
-   model the relaunch comes back on (`pin.choose`), read on each pass, a `model` event
-   when it changed.
+   gone) ends the run `changed`, untouched. So does a turn after the one the agent asked
+   in, whoever opened it (a message, a subagent's or a shell's completion notice), as soon
+   as a read sees it, word `later-turn`: the handoff doesn't know of it, so the agent
+   brings the handoff up to date and asks again. A turn no delivery opened holds until
+   `relaunch.person_s` after its end; for the turn the agent asked in, which may have ended
+   before the job started, the arm's `asked-in` event says whether it is one, and one
+   turns couldn't tell yet counts as one. Then, for
+   every run, the model the relaunch comes back on (`pin.choose`), read on each pass, a
+   `model` event when it changed.
 2. Hold the slot for the run (`slots.hold`, holder the run id) for 510 s. A hold left by
    a dead run of the same launch (its job gone) is released under that run's id and the
    hold taken again, once. Refused: `not-held`.
@@ -47,7 +53,8 @@ started before that, still running, may, and the job ends that run (`CompactJob`
    go on to the pane; a refusal that clears by itself (`busy-turn`, `draft`,
    `busy-agents`, `stale-turn`, `rate`, `in-flight`, `loading`) sends a self run back to
    step 1 with the hold released, after a 2 s pause, and ends a director's run `held`;
-   `not-allowed` and `unsupported` end it `not-exited`.
+   `not-allowed` and `unsupported` end it `not-exited`. A self run refused because a turn
+   came since that read (`busy-turn`, `stale-turn`) ends `changed` there.
 4. The exit dialog. Within `relaunch.dialog_s`: a pane that ended goes on; once the dialog
    has fully matched on two reads at least 0.5 s apart, the last checks (turns' facts show
    the same turn number and no open turn; the pane shows no person) and then at once the
@@ -90,7 +97,12 @@ live endpoint other than the old one passes the claim check, rechecking each tim
 `MOVES` times. At the exit the run goes back to step 1 on the new endpoint, a self run
 waiting again for a fresh turn number and a director's run reading it from the new
 endpoint (its count restarts), with the hold, warm and launch checks taken again; the wait
-waits on with a watch of the new endpoint; the note goes to it. With `claude` ended, no
+waits on with a watch of the new endpoint; the note goes to it. A self run then tells later
+turns by the new endpoint's own count, which starts at 0 and counts a turn it took over
+while open as 1: once the turn the agent asked in was seen to end, every turn it counts
+came later, and until then every turn after its first. A later turn the old endpoint's
+watch had already seen still ends the run; a person's window goes on from what that watch
+saw. With `claude` ended, no
 new endpoint by the bound, the moves spent or another harness, the run goes on as it
 always did: to the pane from the exit, `gone` from the wait, the old endpoint for the note.
 The look-up writes no claim.
@@ -117,8 +129,15 @@ posture, first turn and model pin are the
 original run's: the pin from the original's last `model` event, or read from the old
 session's transcript when it wrote none.
 
-Each run ends with its outcome and tells whom `notices` says. As it starts, each job
-deletes ended runs older than `records.keep_days`.
+Each run ends with its outcome and tells whom `notices` says. A self run a later turn
+called off ends at once, its hold released, so the agent can ask again in that same turn;
+its job then waits, up to `relaunch.wait_s` from the run's end, to send its note while no
+turn is open, and sends none once the agent has asked again (`note_when_idle`). As it
+starts, each job deletes ended runs older than `records.keep_days`.
+
+An outside relaunch (mode `outside`) uses `outside.OutsideJob`: it skips the wait and
+turns exit, makes the last safety reads, and closes the launch's checked process tree
+before returning to this job's name, respawn and first-turn steps.
 
 **A launch through the page server** is no run: its record is its launch row. The
 launcher's page server writes what it was asked for as a request file,
@@ -209,8 +228,9 @@ BIND_WAIT_S, BIND_POLL_S = 60.0, 2.0
 FIRST_READS, FIRST_READ_S = 5, 0.2
 #: The outcomes after which a run's session is down and its record can launch it again.
 REPAIRABLE = ("relaunch-failed", "gone", "exit-pending", "error")
-#: The events that mark a run as having acted on its session (the exit, or later).
-ACTED = ("exit", "respawn")
+#: The events that mark a run as having acted on its session (the outside close, exit,
+#: or later).
+ACTED = ("close", "exit", "respawn")
 #: The most times a run follows its session to a new endpoint (`follow_move`).
 MOVES = 3
 #: How often a run looks a moved session up again, in seconds; a new endpoint takes the
@@ -460,6 +480,17 @@ class RelaunchJob:
         #: How many times the run followed its session to a new endpoint.
         self.moves = 0
         self.watch: quiet.Watch | None = None
+        #: The turn a self run's later turns are told from, on the endpoint it waits on: the
+        #: one the agent asked in, or after a move its number there (`count_afresh`). None
+        #: until it is read.
+        self.asked_in: int | None = None
+        #: Whether the turn the agent asked in was seen to end.
+        self.asking_ended = False
+        #: The number of a turn seen after the one the agent asked in, else None.
+        self.later_turn: int | None = None
+        #: The time of the latest turn no delivery opened that a watch of an earlier
+        #: endpoint saw (`quiet.Watch.person_seen`).
+        self.person_turn_at: float | None = None
         #: The ids of the entries turns judged stale that the wait went past, recorded.
         self.passed: set[str] = set()
         self.holder = run_id
@@ -553,9 +584,8 @@ class RelaunchJob:
             except _Ended:
                 pass
         finally:
-            if self.watch is not None:
-                self.watch.close()
-                self.watch = None
+            if self.later_turn is None:    # the note of a run called off waits on the watch
+                self._close_watch()
             self._release()
         try:
             if self.ended_here:
@@ -569,6 +599,7 @@ class RelaunchJob:
                                 cache=cache, slots_api=self.slots_api,
                                 comms=self.comms, current=self.settings, now=self.wall())
         finally:
+            self._close_watch()
             if self.target is not None:
                 self.target.close()
         return self.outcome or "ended"
@@ -576,6 +607,7 @@ class RelaunchJob:
     def steps(self) -> None:
         run = self.run
         assert run is not None
+        self.asked_in = run.turn_number
         self.target = self._find()
         if run.mode == "self" and run.state == "armed":
             if not store.advance_run(self.conn, run.run_id, "waiting", leaving=("armed",)):
@@ -737,11 +769,19 @@ class RelaunchJob:
             self.sleep(MOVE_STEP_S)
         self.moves += 1
         if self.watch is not None:
-            self.watch.close()
-            self.watch = None
+            self.person_turn_at = self.watch.person_seen()
+            self.note_later_turn(self.watch.turn_number)
+            if self.asked_in is not None and self.watch.ended_number == self.asked_in:
+                self.asking_ended = True
+            self._close_watch()
         if old is not None:
             old.close()
         self.target, self.endpoint = found, new_endpoint
+        if self.run.mode == "self":
+            try:
+                self.asked_in = self.count_afresh(found.session.facts().turn_number)
+            except Exception:  # noqa: BLE001  (an unread number is read by the next wait)
+                self.asked_in = None
         self.event("moved", {"from": _endpoint_text(old_endpoint, old),
                              "to": _endpoint_text(new_endpoint, found),
                              "why": why, "move": self.moves})
@@ -779,6 +819,7 @@ class RelaunchJob:
                 reading = watch.read(**read)
                 continue
             self.check_stop()
+            self.end_if_later_turn(reading.facts)
             first = reading.first
             holds = first or self.paced()
             if holds is not None and holds.word != said:
@@ -819,13 +860,77 @@ class RelaunchJob:
 
     def _watch(self) -> quiet.Watch:
         """The watch of the run's session, opened when there is none."""
+        try:
+            return self._open_watch()
+        except Exception as exc:  # noqa: BLE001  (a watch that can't start ends the run)
+            self.end("error", "turns-failed",
+                     f"the session's watch could not start: {_words(exc)}")
+
+    def _open_watch(self) -> quiet.Watch:
         if self.watch is None:
-            try:
-                self.watch = quiet.Watch(self.target.session, clock=self.wall)
-            except Exception as exc:  # noqa: BLE001  (a watch that can't start ends it)
-                self.end("error", "turns-failed",
-                         f"the session's watch could not start: {_words(exc)}")
+            self.watch = quiet.Watch(
+                self.target.session, clock=self.wall,
+                person_turn_number=self.asked_by_person(),
+                person_turn_at=self.person_turn_at)
         return self.watch
+
+    def _close_watch(self) -> None:
+        if self.watch is not None:
+            self.watch.close()
+            self.watch = None
+
+    def asked_by_person(self) -> int | None:
+        """The number of the turn the agent asked in, when the arm recorded it as one no
+        delivery opened, or couldn't tell (`relaunch.ASKED_IN`): a turn not known counts as
+        a person's. None otherwise, and once the run moved: a new endpoint counts its turns
+        afresh."""
+        from . import relaunch
+
+        if self.moves:
+            return None
+        for event in store.run_events(self.conn, self.run_id):
+            if (event.kind == relaunch.ASKED_IN
+                    and event.detail.get("no_delivery") is not False):
+                return event.detail.get("turn_number")
+        return None
+
+    def count_afresh(self, number: int | None) -> int | None:
+        """The turn the agent asked in as a new endpoint that gives `number` counts it:
+        its count starts at 0, and only a turn still open then is in it, as 1. So 0 once
+        that turn was seen to end, and never more than 1."""
+        if self.asking_ended:
+            return 0
+        return None if number is None else min(number, 1)
+
+    def note_later_turn(self, number: int | None) -> None:
+        """Keep turn `number` when it came after the one the agent asked in."""
+        if (self.later_turn is None and number is not None and self.asked_in is not None
+                and number > self.asked_in):
+            self.later_turn = number
+
+    def end_if_later_turn(self, facts: Any | None) -> None:
+        """A turn after the one the agent asked in calls a self run off: the handoff doesn't
+        know of it. The run ends `changed`, word `later-turn`, untouched. Facts not read say
+        nothing, and facts of another session id are `end_if_changed`'s: a `/clear` counts
+        its turns afresh."""
+        if self.run.mode != "self" or facts is None or self._other_session(facts):
+            return
+        number = getattr(facts, "turn_number", None)
+        if self.asked_in is None:
+            self.asked_in = self.count_afresh(number) if self.moves else number
+        if number is not None and number == self.asked_in and not facts.turn_open:
+            self.asking_ended = True
+        self.note_later_turn(number)
+        if self.later_turn is not None:
+            self.end("changed", notices.LATER_TURN,
+                     f"turn {self.later_turn} came after the turn that asked for the "
+                     "relaunch")
+
+    def _other_session(self, facts: Any | None) -> str | None:
+        """The session id the facts give when it is not the run's, else None."""
+        found = getattr(facts, "session_id", None)
+        return (found if isinstance(found, str) and found
+                and found != self.run.session_id else None)
 
     def paced(self) -> quiet.Hold | None:
         """The hold `rate` while a refusal of turns' pace keeps the run out of the exit,
@@ -846,8 +951,8 @@ class RelaunchJob:
                 facts = self.target.session.facts()
             except Exception:  # noqa: BLE001  (an id not read is no change)
                 facts = None
-        found = getattr(facts, "session_id", None)
-        if isinstance(found, str) and found and found != self.run.session_id:
+        found = self._other_session(facts)
+        if found is not None:
             self.end("changed", "changed",
                      f"the session's current id is {found}, not {self.run.session_id}: "
                      "the conversation that armed the run is gone")
@@ -982,11 +1087,13 @@ class RelaunchJob:
 
     def dialog(self, number: int | None) -> None:
         """Step 4: the exit dialog, answered after its last checks, or a pane that
-        ended."""
+        ended. At the bound, a dialog the last read showed on the pane ends the run
+        `dialog-unmatched` with that read's why; no dialog ends it `no-dialog`."""
         api, slot, pane = self.slots_api, self.slot, self.pane_id
         screen = api.CLAUDE_EXIT_DIALOG
         deadline = self.clock() + float(self.setting("relaunch.dialog_s"))
         full_at: float | None = None
+        present, full, why = False, False, ""
         while True:
             self.check_stop()
             if pane:
@@ -1011,8 +1118,10 @@ class RelaunchJob:
             if seen is not None and seen.dead:
                 self.event("pane-ended", {"pane_id": pane})
                 return
-            matched = (seen is not None and seen.full
-                       and getattr(seen.screen, "name", None) == screen.name)
+            if seen is not None:
+                present = getattr(seen.screen, "name", None) == screen.name
+                full, why = present and seen.full, seen.why
+            matched = seen is not None and full
             now = self.clock()
             if not matched:
                 full_at = None
@@ -1021,8 +1130,13 @@ class RelaunchJob:
             elif now - full_at >= SETTLE_S:
                 self.answer(number)
                 return
+            if now >= deadline and present:
+                self.end("not-exited", stuck.DIALOG_UNMATCHED,
+                         f"the exit dialog is on the pane and matched, but did not hold "
+                         f"for {SETTLE_S} s before the bound" if full else
+                         f"the exit dialog is on the pane but does not match: {why}")
             if now >= deadline:
-                self.end("not-exited", "no-dialog",
+                self.end("not-exited", stuck.NO_DIALOG,
                          f"no exit dialog, and no end of the pane, within "
                          f"{self.setting('relaunch.dialog_s')} s")
             if pane is None:
@@ -1200,7 +1314,11 @@ class RelaunchJob:
             return
         told = notices.settings_of(self.settings)
         events = store.run_events(self.conn, self.run_id)
-        if notices.owes_note(run, outcome, events):
+        if notices.waits_for_idle(run) and run.mode == "self":
+            if self.note_when_idle(run) is not False:
+                return
+            outcome = notices.NOTE_NOT_TAKEN
+        elif notices.owes_note(run, outcome, events):
             if self.target is not None and self.endpoint_gone():
                 self.follow_move("the endpoint ended before the note")
             session = self.target.session if self.target is not None else None
@@ -1213,6 +1331,65 @@ class RelaunchJob:
         notices.notify(self.conn, run, self.row, outcome, comms=self.comms,
                        repairable=repairable(run, events), clock=self.clock,
                        sleep=self.sleep, **told)
+
+    def note_when_idle(self, run: store.Run) -> bool | None:
+        """Send the note of the self run `run`, which a later turn called off, while no
+        turn is open: True when it was taken, False when it was tried and not taken, None
+        when it was not sent (`note_off`), which its `note` event says with the reason.
+
+        While a turn is open the session is read at the watch's events alone; otherwise
+        every `POLL_S`, as a turn that came first refuses the note. Whether the agent asked
+        again is read after the session and right before the note: an ask made in a turn
+        after that read moves the turn number, and turns refuses the note."""
+        wait_s = float(self.setting("relaunch.wait_s"))
+        bound = store.parse_time(run.updated_at).timestamp() + wait_s
+        facts, seen = None, 0
+        while True:
+            try:
+                watch = self._open_watch()
+                gone = watch.gone
+            except Exception as exc:  # noqa: BLE001  (no watch: no session to tell)
+                watch, gone = None, _words(exc)
+            if gone is not None:
+                if watch is not None and self.follow_move(f"the watch ended: {gone}"):
+                    facts = None
+                    continue
+                notices.note_not_sent(self.conn, run, "the session ended before the note "
+                                                      f"could go: {gone}")
+                return None
+            if facts is None or not facts.turn_open or watch.events != seen:
+                seen = watch.events
+                try:
+                    facts = self.target.session.facts()
+                except Exception:  # noqa: BLE001  (read again at the next pass)
+                    facts = None
+            why = self.note_off(run, bound, wait_s)
+            if why is not None:
+                notices.note_not_sent(self.conn, run, why)
+                return None
+            if facts is not None and not facts.turn_open:
+                taken = notices.note_if_idle(self.conn, run, self.target.session,
+                                             turn_number=facts.turn_number, wait_s=wait_s)
+                if taken is not None:
+                    return taken
+            watch.wait(seen, POLL_S)
+
+    def note_off(self, run: store.Run, bound: float, wait_s: float) -> str | None:
+        """Why the waiting note of `run` is not sent any more, else None: the job was told
+        to stop, the wall time passed `bound`, or the launch's agent asked for a relaunch
+        since, whether that run is open or has ended."""
+        if self.stop_asked is not None:
+            return f"the job was sent {self.stop_asked}"
+        if self.wall() > bound:
+            return f"a turn was open, or the session not idle, for {wait_s:g} s"
+        older = False
+        for other in store.runs(self.conn, request_id=run.request_id):    # newest first
+            if other.run_id == run.run_id:
+                older = True
+            elif (other.kind == "relaunch" and other.mode == "self"
+                  and (not older or other.open)):
+                return f"the session asked for a relaunch again: run {other.run_id}"
+        return None
 
     def _first_read(self) -> store.Run | None:
         for attempt in range(FIRST_READS):
@@ -1500,6 +1677,7 @@ def launch_request(request_id: str, data: Mapping[str, Any]):
                             "launcher wrote", "preview the launch again and launch it")
     return api.LaunchRequest(seat=text("seat"), project_preset=text("project_preset"),
                              typed=typed, extra=tuple(str(word) for word in extra),
+                             extra_source="the page",
                              off_posture=bool(data.get("off_posture")),
                              left_out=tuple(str(name) for name in left_out),
                              filled=tuple(str(name) for name in filled),
@@ -1676,7 +1854,14 @@ def run(kind: str, run_id: str, *, signals: bool = False, **seams: Any) -> str:
     signal (SIGTERM, SIGINT, SIGHUP) is noted for the job to act on at its next step."""
     conn = store.connect(create=False)
     try:
-        job = JOBS[kind](conn, run_id, **seams)
+        job_class = JOBS[kind]
+        if kind == "relaunch":
+            recorded = store.get_run(conn, run_id)
+            if recorded is not None and recorded.mode == "outside":
+                from .outside import OutsideJob
+
+                job_class = OutsideJob
+        job = job_class(conn, run_id, **seams)
         if signals:
             for name in ("SIGTERM", "SIGINT", "SIGHUP"):
                 if hasattr(signal, name):

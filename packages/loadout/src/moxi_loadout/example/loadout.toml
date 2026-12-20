@@ -1,4 +1,4 @@
-# loadout.toml: what moxi loadout places for each harness (Claude Code, Codex, OpenCode).
+# loadout.toml: what loadout places for Claude Code, Codex, OpenCode and Pi.
 #
 # Every item below is commented out. Take the # off the start of a line to use it, then
 # run `moxi loadout install`. `moxi loadout status` says what is placed and what is not.
@@ -10,8 +10,8 @@
 # The global instruction file: off (loadout touches none), managed (your own CLAUDE.md
 # and AGENTS.md stay, and loadout adds its part to each) or if-absent (global.md is
 # placed where a harness has no global file). Text for one harness goes in
-# global.claude.md, global.codex.md or global.opencode.md beside global.md: each harness
-# reads global.md and its own part.
+# global.claude.md, global.codex.md, global.opencode.md or global.pi.md beside global.md:
+# each harness reads global.md and its own part.
 #[global]
 #mode = "off"
 
@@ -32,7 +32,7 @@
 #skills = ["app-deploy"]
 #agents = ["app-lead"]
 
-# Each item's own settings. harnesses defaults to every harness.
+# Each item's own settings. harnesses defaults to every loadout adapter on this machine.
 #[skill.review]
 #harnesses = ["claude"]
 
@@ -51,8 +51,8 @@
 #timeout = 10
 #harnesses = ["claude", "codex"]
 
-# A shell rule names a command's leading words; claude, codex and opencode take each
-# harness's own form.
+# A shell rule names a command's leading words; Claude, Codex and OpenCode take each
+# harness's own form. Pi takes no loadout permission form.
 #[permissions.git-reads]
 #allow = [{ shell = ["git", "status"] }, { shell = ["git", "diff"] }]
 #claude = { allow = ["WebFetch(domain:docs.python.org)"] }

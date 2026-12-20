@@ -2,12 +2,13 @@
 the connector identity's chat with the link's mail, a verified agent's (`ring`, which
 holds the steps, the state, the text and the command this task runs).
 
-It is owned by `tools.Tools` and reads that object's `waiting`, takes its `_opening` and
-adds to its `consumed`, so no ring picks mail while a `send_and_wait` call runs and a
-message the ring carried is never shown again by a later wait. It waits for a push, a
+It is owned by `tools.Tools` and reads that object's `waiting` and takes its `_opening`,
+so no ring picks mail while a `send_and_wait` call runs. It waits for a push, a
 bind or a close of the link, the end of the last running `send_and_wait` (`kick`), an
-address startup's hand-off wrote (`wake`), or the time the clock allows; blocking work (the file, the open and settle, `claude`) runs off
-the loop in threads. `status_rows` gives the provider's `ring` row.
+address startup's hand-off wrote (`wake`), the time the clock allows, or `IDLE_LOOK_S`;
+blocking work (the file, the open and settle, `claude`, the alert) runs off the loop in
+threads. Each look that doesn't go straight on to another posts the alert the address
+owes (`ring.tell_owed`). `status_rows` gives the provider's `ring` row.
 """
 
 from __future__ import annotations
@@ -23,15 +24,18 @@ from ..client import DaemonError, DaemonOffline
 from ..ring import (ABORT, ACCEPTED, BY_LINK, RING_GAP_S, UNKNOWN, Attempt, Plan,
                     address_ok, aged_closed, attempt, clock_wait, log_attempt, notice_text,
                     open_wait, plan, resolve, ring_identity, framed_text, ringable,
-                    run_claude, shown_reason, view)
+                    run_claude, shown_reason, tell_owed, view)
 from ..ring import redaction as default_redaction
 
 log = logging.getLogger("comms.connector.ringer")
 
+#: The longest the loop waits between two looks, in seconds, so a `claude` command found
+#: again, or an alert another process's ring owes, is seen without new mail.
+IDLE_LOOK_S = 300
 
 class Ringer:
     """The ringer: one asyncio task on the connector's loop, owned by `tools` (its
-    `waiting`, `_opening` and `consumed`), ringing `identity`'s chat for the link's
+    `waiting` and `_opening`), ringing `identity`'s chat for the link's
     mail. `carries_text` is `[connector] ring_text`: a ring carries the mail in frames,
     or, false, only the notice. `redaction` is comms' `chat_redaction.redaction`; `run`
     the command's runner; `clock` the wall clock; `resolver` resolves the claude
@@ -110,6 +114,7 @@ class Ringer:
                     delay = float(RING_GAP_S)
                 if delay == 0:
                     continue
+                delay = IDLE_LOOK_S if delay is None else min(delay, IDLE_LOOK_S)
                 waits = [asyncio.ensure_future(event.wait()),
                          asyncio.ensure_future(self._kick.wait())]
                 try:
@@ -123,11 +128,20 @@ class Ringer:
 
     # ---------------------------------------------------------------- one look
     async def once(self) -> float | None:
-        """One pass of the steps: look, pick and open, then the attempt. Returns the
-        seconds until the next look is due (None: only at the next wake; 0: now)."""
+        """One look, then, unless the next is due now, the alert the address owes.
+        Returns the seconds until the next look is due (None: only at the next wake; 0:
+        now); an alert still owed is tried again within `RING_GAP_S`."""
+        delay = await self._look_and_ring()
+        if delay != 0 and await asyncio.to_thread(tell_owed, self.identity, self.env):
+            return float(RING_GAP_S) if delay is None else min(delay, RING_GAP_S)
+        return delay
+
+    async def _look_and_ring(self) -> float | None:
+        """One pass of the steps: look, pick and open, then the attempt."""
         now = self.clock()
         claude = self.resolver(self.claude_setting)
         self.missing = claude is None
+        await asyncio.to_thread(self._command_seen, now)
         if claude is None:
             return None
         if self.held is not None:
@@ -144,12 +158,27 @@ class Ringer:
         wait = clock_wait(doc, now)
         if wait > 0:
             return wait
-        if self.tools.waiting or not ringable(self.link.pending(), doc):
+        if self.tools.waiting:
             return None
         async with self.tools._opening:
             if self.tools.waiting:
                 return None
-            picked = ringable(self.link.pending(), doc)
+            awaited = self.tools.awaited
+            picked = []
+            try:
+                has_unread = getattr(self.link, "has_unread", False)
+                if has_unread:
+                    front = await asyncio.to_thread(
+                        self.link.unread, {"order": "newest", "front": "only",
+                                           "skip_replies_to": sorted(awaited)})
+                    picked = ringable(front.get("messages") or (), doc)
+            except (DaemonError, DaemonOffline) as exc:
+                log.warning("the ring couldn't read front mail: %s", exc)
+                return None
+            if not picked:
+                pending = [p for p in self.link.pending()
+                           if str(p.get("reply_to") or "") not in awaited]
+                picked = ringable(pending, doc)
             if not picked:
                 return None
             # secrets' first import, its entry-point scan and the chat sets' self-test
@@ -172,14 +201,11 @@ class Ringer:
             await asyncio.to_thread(self._settle, digest, ABORT)
             return None
         ids = [*kept, *counted]
-        loop = asyncio.get_running_loop()
         settled: list[str] = []
 
         def settle(cls: str) -> None:
             settled.append(cls)
             self._settle(digest, cls)
-            if cls == ACCEPTED and digest is not None:
-                loop.call_soon_threadsafe(self._consumed, list(kept))
 
         try:
             text = await asyncio.to_thread(self._text, the_plan, kept, picked,
@@ -222,6 +248,19 @@ class Ringer:
             doc = address_mod.update(lambda old: aged_closed(old, now), self.env)
         return view(doc)
 
+    def _command_seen(self, now: float) -> None:
+        """Keep in the address's state whether the claude command was found: a write only
+        when that changes it."""
+        found = not self.missing
+
+        def change(old):
+            doc = dict(old or {})
+            changed = address_mod.command_seen(doc, self.identity, now, found=found)
+            return doc if changed else None
+
+        if change(address_mod.read(self.env)) is not None:
+            address_mod.update(change, self.env)
+
     def _settle(self, digest, cls: str) -> None:
         if digest is None:
             return
@@ -230,14 +269,6 @@ class Ringer:
         except (DaemonError, DaemonOffline) as exc:
             log.warning("the ring's digest %s couldn't be settled (%s); its messages "
                         "wait again", digest, exc)
-
-    def _consumed(self, ids) -> None:
-        from .tools import SHOWN_MAX
-
-        for mid in ids:
-            self.tools.consumed[mid] = None
-        while len(self.tools.consumed) > SHOWN_MAX:
-            self.tools.consumed.popitem(last=False)
 
     def _record(self, result: Attempt, ids, picked, redact, session, below, more,
                 claude) -> None:

@@ -69,21 +69,51 @@ def test_the_set_of_wrappers_that_end_on_a_bind_timeout_is_what_they_do(
         assert (ran.code, ran.execs) == (moxi_exit.TEMPFAIL, []), ran.err
     else:
         assert len(ran.execs) == 1, "a wrapper outside the set starts its harness anyway"
-    assert api.ENDS_ON_BIND_TIMEOUT == frozenset({"claude", "codex"})
+    assert api.ENDS_ON_BIND_TIMEOUT == frozenset({
+        "claude",
+        "codex",
+        "opencode",
+        "pi",
+    })
     assert isinstance(api.ENDS_ON_BIND_TIMEOUT, frozenset)
+
+
+def test_wrappers_names_the_hosted_wrappers_that_take_a_name_and_host_flags():
+    """The launcher composes a named launch only through the wrappers this API names."""
+    from moxi_comms.adapters import codex_wrapper, opencode_wrapper
+
+    assert api.WRAPPERS == frozenset({
+        "codex",
+        "opencode",
+    })
+    assert isinstance(api.WRAPPERS, frozenset)
+    codex = codex_wrapper.build_parser().parse_args(
+        ["--name", "w", "--model", "m", "--no-window"])
+    opencode = opencode_wrapper.build_parser().parse_args(
+        ["--name", "w", "--model", "p/m", "--no-window"])
+    assert (codex.name, codex.model, codex.no_window) == ("w", "m", True)
+    assert (opencode.name, opencode.model, opencode.no_window) == ("w", "p/m", True)
 
 
 def test_headless_names_the_wrappers_that_take_a_headless_launch():
     """The launcher lifts its refusal of a headless launch with an identity for the
     harnesses `HEADLESS` names, so it names only a wrapper that takes the flags."""
-    from moxi_comms.adapters import codex_wrapper, session
+    from moxi_comms.adapters import codex_wrapper, opencode_wrapper, session
 
-    assert api.HEADLESS == frozenset({"claude", "codex"})
+    assert api.HEADLESS == frozenset({
+        "claude",
+        "codex",
+        "opencode",
+        "pi",
+    })
     assert isinstance(api.HEADLESS, frozenset)
     args = codex_wrapper.build_parser().parse_args(
         ["--name", "w", "--headless", "--exit", "after=2h", "--brief", "go"])
     assert (args.headless, args.exit, args.brief) == (True, ["after=2h"], "go")
     args = session.build_parser().parse_args(
+        ["--name", "w", "--headless", "--exit", "after=2h", "--brief", "go"])
+    assert (args.headless, args.exit, args.brief) == (True, ["after=2h"], "go")
+    args = opencode_wrapper.build_parser().parse_args(
         ["--name", "w", "--headless", "--exit", "after=2h", "--brief", "go"])
     assert (args.headless, args.exit, args.brief) == (True, ["after=2h"], "go")
 
@@ -98,10 +128,14 @@ def test_parse_exit_is_the_wrappers_parser():
         api.parse_exit(["idle=90"], harness="codex")
 
 
-def test_the_bind_wait_is_the_longer_wrappers_wait():
-    from moxi_comms.adapters import codex_wrapper, session
+def test_the_bind_wait_is_the_longest_wrappers_wait():
+    from moxi_comms.adapters import codex_wrapper, opencode_wrapper, session
 
-    assert api.BIND_WAIT == max(session.READY_WAIT, codex_wrapper.READY_WAIT)
+    assert api.BIND_WAIT == max(
+        session.READY_WAIT,
+        codex_wrapper.READY_WAIT,
+        opencode_wrapper.READY_WAIT,
+    )
     assert api.BIND_WAIT == 15.0
     assert isinstance(api.BIND_WAIT, float)
 
@@ -137,7 +171,7 @@ def test_interface_2_holds_its_names():
         "DaemonError", "DaemonOffline", "delete", "DeleteResult",
         "identity_state", "IdentityState", "Holder", "IDENTITY_STATES", "send_as", "send_under",
         "session_of", "caller_identity", "roster_rows", "RosterRow", "CacheFact",
-        "CODEX_RESUME",
+        "CODEX_RESUME", "WRAPPERS",
         "ENDS_ON_BIND_TIMEOUT", "BIND_WAIT", "HEADLESS", "parse_exit", "BACKEND_ENV", "CLAIM_SOCKET_ENV",
         "COMMAND_ENV", "DIRECTORS_ENV", "GLOBAL_ENV", "MOCK_BACKEND_ENV", "NAME_ENV",
         "OPERATOR_ENV", "POLICY_DIRECTORS_ENV", "policy_directors", "queue_owner", "effective", "PROJECT_ENV", "SCOPE_ENV", "SECRET_PREFIX_ENV",

@@ -2,6 +2,73 @@
 
 ## Unreleased
 
+## 0.1.1 (2026-12-18)
+
+- `moxi memory snapshot add NAME --at TIME` cuts a memory snapshot: a named, read-only
+  copy of what recall reads as it stood just before a moment, for hand tests whose
+  prompt later sessions have already seen. It holds a copy of the index trimmed to the
+  rows and tool-result tails dated before the moment and purged so no byte of it holds
+  the text the trims took out; sessions' cut list of the Claude Code, Codex and Pi
+  transcript files with the byte each is read to (a record dated before the moment that
+  sits after a later-dated one is left out of both); the session table and recall log as
+  they stood; each notes folder as at the moment; config copies pointed at those parts;
+  and a manifest and `excluded.jsonl` that hold no record text. It lives in the new
+  `snapshots` folder of memory's data folder, declared as a store, and an uninstall's
+  purge asks about it. The cut runs no ingest, writes nothing live, and refuses until
+  the live index has caught up to the moment. Every index writer refuses a snapshot's
+  index (meta `snapshot_at`).
+- Markers: a session whose records before the moment hold a line of a marker file
+  (config `snapshot.marker_files`, `--markers`) or the prompt's opening is cut just
+  before the first, keeping its lead-up, and a notes file holding one is left out;
+  `--sweep-transcripts` also reads the transcript files. A marker in a message the person
+  typed refuses the cut until `--cut-session`, `--keep-session` or `--exclude-session`
+  settles it.
+- `--prompt-file` turns on the review: the records of the days before the moment most
+  likely to carry the prompt or its plan (its opening, and the records sharing most of
+  its words, rarer words weighing more), listed for the person to settle before the cut
+  runs. The manifest keeps a SHA-256 of the prompt, never its text.
+- New settings `snapshot.exclude_notes`, `snapshot.notes_dirs`, `snapshot.marker_files`,
+  `snapshot.marker_min_words` (8), `snapshot.review_days` (7) and
+  `snapshot.review_shown` (30). memory needs moxi-sessions with interface 12 and
+  moxi-notes with interface 3 to cut one.
+
+- A report's `[session <id>]` reference is checked through the index's indexes, so the
+  check no longer reads the whole `rows` table and stays quick on a large index. The
+  index gains two indexes for it (schema 4): sources by session id, and subagent rows by
+  `agent_id`. A generation at schema 3 gains them when memory next writes to it, which
+  reads the `rows` table once while it holds the writer lock; searches go on meanwhile.
+  Until then an id that names no main session is looked for by reading the whole table.
+  An older moxi-memory refuses to read a schema-4 generation (`written by a newer
+  version`).
+- The recall brief says how a point about a claim or an assumption is written: the
+  statement quoted in its speaker's own words, then the verdict and what is true with
+  its source, never the statement restated with the verdict in front of it, which can
+  turn its sense around.
+- memory's start line, start lists and prompt answer leave out what tells a session to
+  run a command its launch refuses it (turns' `refused_command`): a session refused
+  `moxi memory search` gets the start line's `moxi sessions read` sentence alone and
+  nothing at a prompt; one refused `moxi sessions read` gets the search sentences, no
+  start lists (its row is still written) and a prompt note without read commands; one
+  refused both gets none of them. memory needs the turns release with
+  `refused_command`.
+- A recall's first search is faster with the same hits: it walks the notes root once
+  for both parts of `project-first` (a project notes directory the walk doesn't reach,
+  outside the root or through a link, is walked on its own), scores each file without
+  case-folding it whole, and runs the parts' session searches and the notes scan at
+  once. One difference: a letter outside ASCII that case-folds to ASCII letters (a long
+  s, a sharp s, the Kelvin sign, a ligature) no longer matches an ASCII keyword.
+- `memory.recall` called with `later_ok` set in the firing's facts returns the brief
+  before its first search runs, with a line saying the hits will be steered in, and a
+  function that runs the first search and returns its block, so the launcher starts the
+  child at once. Called without it, the builder returns the whole brief as before.
+- The prompt note can replace the reminder for every session with
+  `prompt_note.enabled`, or for the sessions of selected comms identities with
+  `prompt_note.identities`; both are off by default. It weighs each prompt inside a
+  session bound fixed at the endpoint's start, falls back without blocking or breaking a
+  prompt, and keeps a text-free 90-day record of each prompt's outcome. `prompt_note.wait_ms`
+  bounds the weighing from 100 to 1500 ms, 800 by default. `moxi memory status` reports
+  the scope and seven days of note, partial, fallback and median timing counts. To compare
+  noted sessions with others like for like, keep `reminder.enabled` on.
 - `moxi memory weigh` prints the short memory note for a prompt or UTF-8 standard input:
   parts mentioned in past sessions, their session counts and last times, new and common
   parts, and the closest sessions. It takes search's project, scratch, fork and subagent

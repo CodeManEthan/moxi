@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+- `api.lifetime_s(harness, provider, model)`: the seconds the lifetime table counts for a
+  model, 0 for a free one and None for one with no row.
+
+## 0.1.8 (2026-12-18)
+
+- The watcher keeps clock records for the OpenCode sessions turns' OpenCode host runs,
+  from turns' live list alone, with the host's pid and its report of the session's
+  database (`cache_source`) and default agent's model (`agent_model`). A tick whose
+  `claude agents` can't be read still writes OpenCode's records, and a record leaves only
+  at a tick that read its own harness's list. An OpenCode clock is read when the database
+  or its `-wal` file changes, when the host's report changes, when the last read was
+  `unknown`, or at least every third tick (`watch.OPENCODE_EVERY`). A session whose host
+  reported nothing reads `unknown` and its record has no clock. Each record carries its
+  session's harness. The timer's `tick` takes `held`, the sessions whose list the watcher
+  couldn't read this tick, and keeps its state for them.
+- `api.TIMED_HARNESSES`, `("claude", "opencode")`: the harnesses the watcher times.
+- An OpenCode clock with a lifetime carries `response_s` 0.0, since its stamp is already
+  at or before the request's start.
+- `api.last_requests` reads OpenCode sessions too, with `cache_source`: the main
+  session's last request, the clock's, and each child session's newest, at any depth,
+  through sessions' child listing.
+- The watcher's health row leaves `no-cache` records and OpenCode records that read
+  `unknown` out of its no-clock rule, and its not-reading fix says that stopping the
+  watcher or uninstalling cache also stops keep-warm and recycle on expiry for OpenCode
+  launches.
 - cache reads Pi sessions: `api.read("pi", session_id, cache_source=...)` and
   `moxi cache read --harness pi` give a Pi session's clock from its session file, found
   through sessions under the Pi sessions root the caller names, or every Pi root sessions

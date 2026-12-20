@@ -8,7 +8,7 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
-from moxi_dev import keep_sorted, release
+from moxi_dev import keep_sorted, prose
 
 MARK = "keep-sorted"
 ROOT = Path(__file__).resolve().parents[1]
@@ -198,14 +198,14 @@ def test_additions_in_one_gap_conflict(tmp_path):
                   block('"b",', '"cc",', '"d",', '"f",')) > 0
 
 
-# --- release.prose_lines ------------------------------------------------------------------
+# --- prose.prose_lines --------------------------------------------------------------------
 
 
 def test_prose_lines_leave_out_fences_of_backticks_and_tildes():
     text = "a\n```\nb\n````\nc\n~~~\nd\n```\ne\n~~~\nf\n   ```py\ng\n```\nh\n"
-    assert list(release.prose_lines(text)) == [(1, "a"), (5, "c"), (11, "f"), (15, "h")]
+    assert list(prose.prose_lines(text)) == [(1, "a"), (5, "c"), (11, "f"), (15, "h")]
 
 
 def test_prose_lines_close_a_fence_only_with_its_own_character_at_least_as_long():
     text = "````\n```\n~~~~\n````\nout\n"
-    assert list(release.prose_lines(text)) == [(5, "out")]
+    assert list(prose.prose_lines(text)) == [(5, "out")]

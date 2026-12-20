@@ -9,6 +9,11 @@
     moxi memory status [--json]
     moxi memory export [--root DIR] [--to DIR] [--no-push]
     moxi memory import DIR
+    moxi memory snapshot add NAME --at TIME [--prompt-file FILE] [--markers FILE]...
+                                 [--exclude-notes GLOB]... [--exclude-session ID]...
+                                 [--keep-session ID]... [--cut-session ID]...
+                                 [--keep-notes PATH]... [--notes-dir DIR]...
+                                 [--sweep-transcripts]
 
 `search` prints each hit (harness, session id, time, project, row kind, then a snippet),
 the hits holding every word first and, where hits holding only some of the words fill the
@@ -48,6 +53,12 @@ exit 0, or 1 when it was refused or its commit or push failed.
 `import` builds the index from an export folder instead of from transcripts and turns
 ingest off (`moxi_memory.importer`): its line, then exit 0, or 1 when it was refused.
 While the index came from an export, `ingest` and `reindex` say so and exit 1.
+
+`snapshot add` cuts a memory snapshot named NAME as everything stood just before TIME
+(`moxi_memory.snapshot`): it prints a line for each part it froze, then the snapshot's
+folder, and exits 0; a cut it refuses prints why, with each record still to settle and
+the fix, and exits 3, having left nothing behind. With `--prompt-file` it reviews the
+records most likely to carry the prompt or its plan (`moxi_memory.snapshot_review`).
 
 `status` prints the index's rows, reads and backlog, whether the first full read has
 finished, whether a rebuild is running, a request waiting, the session table's counts
@@ -402,6 +413,30 @@ def _counts(by: dict) -> str:
     return ", ".join(f"{k} {v}" for k, v in sorted(by.items())) or "none"
 
 
+def _prompt_note_line(summary: dict[str, object]) -> str:
+    """The prompt-note scope and its seven-day health as one status line."""
+    scope = summary.get("scope")
+    if scope == "all":
+        setting = "on for every session"
+    elif scope == "identities":
+        setting = f"on for {summary.get('identities', 0)} identities"
+    elif scope == "off":
+        setting = "off"
+    else:
+        setting = "unknown (memory's config can't be read)"
+    notes = int(summary.get("notes", 0))
+    partial = int(summary.get("partial", 0))
+    reminders = summary.get("reminders", {})
+    reminder_count = sum(reminders.values()) if isinstance(reminders, dict) else 0
+    reasons = (f" ({_counts(reminders)})" if isinstance(reminders, dict) and reminders
+               else "")
+    median = summary.get("median_elapsed_ms")
+    median_text = "none" if median is None else f"{median:g} ms"
+    reminder_word = "reminder" if reminder_count == 1 else "reminders"
+    return (f"prompt note: {setting}; last 7 days: {notes} notes ({partial} partial), "
+            f"{reminder_count} {reminder_word}{reasons}, median {median_text}")
+
+
 def _status(args, out, prog: str) -> int:
     from . import status as stat
 
@@ -457,6 +492,7 @@ def _status(args, out, prog: str) -> int:
     else:
         print(f"request waiting: {s.waiting['kind']}, asked {show(s.waiting['asked_at'])}",
               file=out)
+    print(_prompt_note_line(s.prompt_note), file=out)
     if s.index == stat.OK:
         if s.rebuilt is None:
             print("last rebuild: none yet", file=out)
@@ -511,12 +547,43 @@ def _import(args, out, prog: str) -> int:
     return done.code
 
 
+def _snapshot(args, out, prog: str) -> int:
+    from . import snapshot
+
+    try:
+        at = times.read_local(args.at)
+    except (ValueError, OverflowError, OSError) as exc:
+        print(f"{prog} snapshot add: --at {exc}", file=sys.stderr)
+        return codes.USAGE
+    ask = snapshot.Ask(name=args.name, at=at, exclude_notes=tuple(args.exclude_notes),
+                       exclude_sessions=tuple(args.exclude_session),
+                       notes_dirs=tuple(args.notes_dir), prompt_file=args.prompt_file,
+                       markers=tuple(args.markers), keep_sessions=tuple(args.keep_session),
+                       cut_sessions=tuple(args.cut_session),
+                       keep_notes=tuple(args.keep_notes),
+                       sweep_transcripts=args.sweep_transcripts)
+    try:
+        added = snapshot.add(ask, say=lambda line: print(line, file=out))
+    except snapshot.Refused as exc:
+        print(f"{prog} snapshot add: {exc.what}", file=sys.stderr)
+        for line in exc.lines:
+            print(f"  {line}", file=sys.stderr)
+        if exc.fix:
+            print(f"  fix: {exc.fix}", file=sys.stderr)
+        return codes.REFUSED
+    for line in added.lines:
+        print(line, file=out)
+    print(f"snapshot {added.name} cut at {show(added.at)}: {added.path}", file=out)
+    return codes.OK
+
+
 _VERBS = {
     "export": _export,
     "import": _import,
     "ingest": _ingest,
     "reindex": _reindex,
     "search": _search,
+    "snapshot": _snapshot,
     "status": _status,
     "weigh": _weigh,
 }
@@ -615,6 +682,54 @@ def _parser(prog: str) -> argparse.ArgumentParser:
                                      "transcripts, switch to it, and turn ingest off "
                                      "while config import.from names the folder.")
     p.add_argument("export_dir", metavar="DIR", help="the export folder")
+
+    p = verbs.add_parser("snapshot", help="cut a memory snapshot",
+                         description="Memory snapshots: frozen copies of the index, the "
+                                     "session table, the transcripts and the notes as they "
+                                     "stood just before a moment.")
+    snapshot_verbs = p.add_subparsers(dest="snapshot_verb", metavar="VERB")
+    snapshot_verbs.required = True
+    p = snapshot_verbs.add_parser(
+        "add", help="cut a memory snapshot",
+        description="Cut a memory snapshot named NAME of everything dated before TIME: a "
+                    "trimmed copy of the index and the session table, a list of the "
+                    "transcript files up to TIME, and the notes as they stood then. It "
+                    "runs no ingest and writes nothing outside memory's snapshots folder.")
+    p.add_argument("name", metavar="NAME",
+                   help="the snapshot's name: lower-case letters, digits and -")
+    p.add_argument("--at", required=True, metavar="TIME",
+                   help="the moment: everything dated before it is kept, everything at or "
+                        "after it left out. Set it at or before the first record that "
+                        "planned the test, not at the prompt's own time. A time as Moxi "
+                        "shows one, ISO 8601 or epoch seconds")
+    p.add_argument("--prompt-file", metavar="FILE",
+                   help="the test prompt's text: lists the records before TIME most "
+                        "likely to carry it or its plan, each to settle before the cut "
+                        "runs, and marks its opening. Only its SHA-256 is kept")
+    p.add_argument("--markers", action="append", default=[], metavar="FILE",
+                   help="a file of marker lines, beside config snapshot.marker_files: a "
+                        "session holding one is cut just before it, a notes file holding "
+                        "one left out (repeatable)")
+    p.add_argument("--sweep-transcripts", action="store_true",
+                   help="also read every transcript file up to TIME for the markers, not "
+                        "only the index; takes minutes on a large machine")
+    p.add_argument("--exclude-notes", action="append", default=[], metavar="GLOB",
+                   help="leave out notes files this glob under a notes folder matches, "
+                        "beside config snapshot.exclude_notes (repeatable)")
+    p.add_argument("--exclude-session", action="append", default=[], metavar="ID",
+                   help="leave this session out whole (repeatable)")
+    p.add_argument("--keep-session", action="append", default=[], metavar="ID",
+                   help="settle this session as unrelated: kept up to TIME, a marker in it "
+                        "not applied (repeatable)")
+    p.add_argument("--cut-session", action="append", default=[], metavar="ID",
+                   help="cut this session just before a marker in a message the person "
+                        "typed (repeatable)")
+    p.add_argument("--keep-notes", action="append", default=[], metavar="PATH",
+                   help="settle this notes file as unrelated: its path, or its path under "
+                        "its notes folder (repeatable)")
+    p.add_argument("--notes-dir", action="append", default=[], metavar="DIR",
+                   help="also freeze this notes folder outside the notes root, beside "
+                        "config snapshot.notes_dirs (repeatable)")
     return parser
 
 
