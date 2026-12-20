@@ -1883,8 +1883,8 @@ taking the lock. A lander is started in a transient user unit (`systemd-run --us
 --collect`), else in a session of its own, so it outlives the session that started it.
 Either way it runs the interpreter of its starter in the repo's root, with its starter's
 `PATH`, `HOME`, `SSH_AUTH_SOCK`, `GH_TOKEN`, `GITHUB_TOKEN`, `GH_CONFIG_DIR`, the XDG
-roots and every `MOXI_` variable, and appends its output to `lander.log` beside the
-lock. It exits once nothing keeps it (no member waits, no batch runs, no message is
+roots, `TMPDIR`, `TEMP`, `TMP` and every `MOXI_` variable, and appends its output to
+`lander.log` beside the lock. It exits once nothing keeps it (no member waits, no batch runs, no message is
 still being tried, no head it pushed for a full run still owed a read): it releases the
 lock, reads the queue again, and goes on if a member joined meanwhile and no other lander
 took the lock. A full run it did not push keeps it for nothing. A red batch waiting on a
@@ -2082,10 +2082,23 @@ is new. A new test file is new without a run. If a run cannot produce every resu
 the test passes at both commits, the lander records why and takes the full-run path in
 the same pass. With no `retest` table this step is off.
 
+The candidate's local check may already have used the lander's worktree. Before every
+focused run, the lander puts its own worktree at that run's commit and removes every
+untracked file and folder, nested repositories included. Ignored files stay, because
+they hold environments and caches. The retest command therefore needs to make an
+ignored environment match the checked-out commit exactly; with uv, include `uv run
+--exact`. A test this machine cannot run, such as one whose fixture needs a missing
+tool, counts as failing at the base and excuses the batch; use `jobs` to leave jobs this
+machine cannot reproduce out.
+
 Each focused run holds the machine's check line, first in line, and ends at the table's
-`timeout_s`. A batch waits for the line at most ten minutes in all, counted from its
-first wait; then the lander records that the line stayed busy and takes the full-run
-path. A test that fails only one of the two base runs is also recorded as flaky
+`timeout_s`. A batch's waits for the line add up to at most ten minutes, and no run
+starts once the retest has held the lander's pass for twenty; at either end the lander
+records why and takes the full-run path. Each run writes its report to a temporary
+folder of its own, made in the system's temporary folder and removed once the report is
+read. Keep that folder outside Moxi's own: a test run may not write there, and a run
+that wrote no report is recorded with the name of the log to read, `retest.log` beside
+`lander.log`. A test that fails only one of the two base runs is also recorded as flaky
 at main when its batch is excused. Its second excuse in seven days puts it on the flake
 list and tells the director once. `moxi rounds queue --repo KEY` prints that list; seven
 days with no new excuse take a test off it.
@@ -2944,12 +2957,16 @@ no unit. The carry onto a moved target does not read it.
 `retest`, also left out by default, is the focused red-batch command described under
 The merge queue. Its `command` is one string split with no shell. One word must be
 exactly `{tests}`, which expands to one argument per pytest id, and the command must use
-`{report}` for the JUnit XML file it writes. It may also use `{job}`, `{dir}`, `{root}`
-and `{memory_mib}`. `timeout_s` is required and bounds each run. `memory_mib` admits the
+`{report}` for the JUnit XML file it writes. It may also use `{job}`, `{dir}`, `{root}`,
+`{memory_mib}` and `{workers}`. `timeout_s` is required and bounds each run. `memory_mib` admits the
 run to the machine's check line, and with the core setting `memory_cap.checks` on the run
 is capped at that figure, as `ci.local` is. A retest the cap refuses (no cap backend, or no
 `memory_mib` while `memory_cap.required` is on) runs nothing and takes no place, and the
-lander takes the full-run path. Optional `jobs` limits retesting to matching CI job
+lander takes the full-run path. Optional `workers` is how many test workers one run uses,
+a whole number of at least 1, which the run declares to the check line. Left out, the run
+counts as using every CPU of the machine it runs on, so with `check_lock.workers_max` set
+it waits for every run that uses a worker: give `workers = 1` for a command that runs
+pytest in one process. Optional `jobs` limits retesting to matching CI job
 names, with `*` standing for any text:
 
 ```toml
@@ -2957,6 +2974,7 @@ names, with `*` standing for any text:
 command = "pytest --junitxml {report} {tests}"
 timeout_s = 600
 memory_mib = 2048
+workers = 1
 jobs = ["scoped"]
 ```
 
@@ -3292,8 +3310,8 @@ anywhere else it is your promise, and admission trusts it. Inside a container wi
 memory limit, psutil reads the host's free memory, not the limit, so keep `at_once` at 1
 there.
 
-`workers`, in a project's `check`, in its `ci.local` and in a project's lane table, is how
-many test workers one run of that command uses, a whole number of at least 1.
+`workers`, in a project's `check`, in its `ci.local`, in its `ci.retest` and in a
+project's lane table, is how many test workers one run of that command uses, a whole number of at least 1.
 `{workers}` in that table's command lines is filled with it, so the command and the
 figure can't disagree; where the table declares none, the placeholder stays as written.
 The run's ticket, its holder record and its `check.ran` name it (a lander's `ci.local`

@@ -10,6 +10,15 @@
   send left to try, holds a result the queue file lacks, a row was never submitted, or
   comms can't say what it keeps. A pass with nothing owed reads each repo's queue file
   and comms' record of its notices once.
+- The focused retest gives a result: its report goes to a temporary folder a test run may
+  write to, where rounds' state folder refused it, and a lander keeps the `TMPDIR`, `TEMP`
+  and `TMP` of whoever started it. `ci.retest` takes `workers`, the test workers one run
+  uses, which it declares to the check line and which fills `{workers}`; left out, it
+  counts as every CPU. A batch's waits for the line add up to at most ten minutes, and no
+  run starts once the retest has held the pass for twenty. A run that wrote no report is
+  recorded with the name of its log. Each run now starts from its commit with untracked
+  leftovers removed, and a lander whose inherited temporary folder disappears falls
+  back to the system temporary folder.
 - A lander pass reads the queue's record once, however many notices are kept: the lander
   keeps the events it has parsed and parses only what was appended since, and folding
   them takes time in step with the file. A notice's result is written only after a second
