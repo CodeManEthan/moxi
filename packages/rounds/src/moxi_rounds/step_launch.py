@@ -22,8 +22,8 @@ from __future__ import annotations
 from pathlib import Path
 
 from . import (brake, builds, check_line, checking, drift, flows, folders, index, leads,
-               log, model_tiers, next_step, places, prechecking, questions, report_block,
-               showing, step_workers, steps)
+               log, model_tiers, next_step, places, questions, report_block, showing,
+               step_workers, steps)
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, NoLog, Refused, RoundsError, Unmet, Unreadable
@@ -219,9 +219,8 @@ CHECK_FAILED_AT_TIP = "check-failed-at-tip"
 CHECK_NOT_READY = "check-not-ready"
 CHECK_IN_LINE = "check-in-line"
 CHECK_STEP_OWNED = "check-step-owned"
-PRECHECK_OWED = "precheck-owed"
 DUE_REASONS = (BUILD_ENDED, CHECK_PASSED_AT_TIP, CHECK_FAILED_AT_TIP, CHECK_NOT_READY,
-               CHECK_IN_LINE, CHECK_STEP_OWNED, PRECHECK_OWED)
+               CHECK_IN_LINE, CHECK_STEP_OWNED)
 
 
 def check_due(name: str, stage: str, *, settings=None) -> dict:
@@ -237,10 +236,7 @@ def check_due(name: str, stage: str, *, settings=None) -> dict:
     - `check-in-line`: a ticket of the machine's check line, waiting or holding a
       place, names the round, the stage and the check;
     - `check-step-owned`: the stage's check step has an active worker record, a name
-      or `queued`;
-    - `precheck-owed`: a pre-check's gate applies to the build, and no record says its
-      pre-check owes nothing at the tip under its merge-base with the target
-      (`prechecking.owed`).
+      or `queued`.
 
     Returns `{"round", "stage", "due", "reason", "detail", "cwd", "lead", "tip",
     "run"}`: `detail` a line saying why it isn't due (None when due), `cwd` the build's
@@ -323,11 +319,6 @@ def check_due(name: str, stage: str, *, settings=None) -> dict:
     if owner is not None:
         whose = "queued for the pull" if owner.queued else f"held by {owner.worker}"
         return not_due(CHECK_STEP_OWNED, f"the check step of {stage} is {whose}")
-    if prechecking.owed(state, build, settings=settings, tip=tip):
-        return not_due(PRECHECK_OWED,
-                       f"no pre-check of {stage} says nothing is owed at its tip "
-                       f"{(tip or 'unknown')[:12]}: moxi rounds precheck {found.name} "
-                       f"{stage} until it says so")
     return {**said, "due": True}
 
 

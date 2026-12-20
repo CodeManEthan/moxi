@@ -2,9 +2,10 @@
 
 ## Unreleased
 
-- The check the tick queues after a build waits until rounds reads its pre-check passed at
-  the tip, stands aside for a chain bound after the build through any of its jobs, and
-  never holds a job bound after it once it fails.
+- A check the tick queues after a build no longer holds jobs bound `--after` it when it
+  fails or is removed: those jobs go on (each told once), the failure notice says none is
+  held and that a landing released this way is refused at the finish gate, and an `--again`
+  copy still holds its waiters.
 - The queue asks rounds for a step's tier only when a lane could take the job, right before
   it starts. It asked for every waiting step at every tick, and each answer reads the
   round's builds in git. Until then a waiting job shows the tier it was last given, and may

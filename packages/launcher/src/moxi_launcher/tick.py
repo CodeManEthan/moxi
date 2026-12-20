@@ -18,9 +18,9 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
    base job only after the displacement pass in step 5, unless that pass ended it, and
    only once presets.toml reads; one whose entry is gone ends `no-entry-accepts`); a
    run that has ended and was not settled by its waiter is settled here (`settle`);
-   then reads, for each job of a stage's build step that ended `done` (by its waiter or
-   here), whether the stage's check follows it, and queues it if so: once, or again
-   while the build's pre-check is owed (`moxi_launcher.queued_check`);
+   then reads, once, for each job of a stage's build step that ended `done` (by its
+   waiter or here), whether the stage's check follows it, and queues it if so
+   (`moxi_launcher.queued_check`);
 3. sweeps ended jobs older than `queue.keep_days` and their hand-off folders, lets the
    teller try again the queue's sends it still holds, and tells the notices not yet
    told; this runs at every tick, the switch on or off, so a send held over the
@@ -1097,7 +1097,9 @@ class _Tick:
                 text = (f"queue: {job.chain}: {job.job_id} waited on {binding['id']}, the "
                         f"check the tick queued for {mark.get('round')} "
                         f"{mark.get('stage')}, which ended {end}; a check the tick queued "
-                        f"holds no job, so {job.job_id} goes on.")
+                        f"holds no job, so {job.job_id} goes on. A landing released this "
+                        "way is refused at the finish gate, because no check has passed "
+                        "at the tip.")
                 _add_notices(self.conn, job, text, f"after-released:{job.seq}:"
                              f"{binding['id']}")
             elif end != "done":
@@ -2866,11 +2868,8 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
         changes["settings"] = {k: v for k, v in job.settings.items()
                                if k not in WAIT_KEYS}
     if state == "done" and queued_check.build_step(job.settings) is not None:
-        # The next tick reads whether the stage's check follows it. A copy of a build
-        # that waited on its pre-check carries when that one was read, not its own.
-        changes["settings"] = {**{k: v for k, v in job.settings.items()
-                                  if k != queued_check.READ_AT},
-                               queue_store.CHECK_OWED: True}
+        # The next tick reads whether the stage's check follows it.
+        changes["settings"] = {**job.settings, queue_store.CHECK_OWED: True}
     new = queue_store.update(conn, job.seq, expect=("launching", "running"),
                              events=events, at=store.stamp(moment), **changes)
     return new
@@ -3275,7 +3274,8 @@ def _held_behind_words(conn, job: queue_store.Job) -> str:
         return "Held behind it: 0 job(s)."
     if queued_check.is_tick_check(job):
         return (f"Waiting on it: {len(behind)} job(s), first {behind[0].job_id}; a check "
-                "the tick queued holds none of them.")
+                "the tick queued holds none of them. A landing released this way is "
+                "refused at the finish gate, because no check has passed at the tip.")
     return f"Held behind it: {len(behind)} job(s), first {behind[0].job_id}."
 
 

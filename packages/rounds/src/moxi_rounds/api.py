@@ -355,10 +355,9 @@ def check_due(name: str, stage: str) -> dict:
     `build-ended` (no open build), `check-passed-at-tip`, `check-failed-at-tip` (a run
     at the tip failed and none passed there), `check-not-ready` (`next` reads the check
     step as other than ready), `check-in-line` (a check of the stage waits in the
-    machine's check line or holds a place of its lock), `check-step-owned` (the
-    check step has a worker record, a name or `queued`) and `precheck-owed` (a
-    pre-check's gate applies to the build and no record says its pre-check owes nothing
-    at the tip), and `detail` says it in a line; both are None when due. `cwd` is the build's worktree, `lead` the round's
+    machine's check line or holds a place of its lock) and `check-step-owned` (the
+    check step has a worker record, a name or `queued`), and `detail` says it in a
+    line; both are None when due. `cwd` is the build's worktree, `lead` the round's
     lead's name and `tip` the branch's tip, each None where it can't be read. `run` is
     `{"n", "exit", "log"}` for the run a `-at-tip` reason names (its event number, exit
     code, None when it was ended at its time limit, and output file), else None. Takes

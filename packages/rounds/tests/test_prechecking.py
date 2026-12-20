@@ -70,12 +70,6 @@ SETTINGS = textwrap.dedent("""
 """)
 
 
-#: What a fake part's command runs to commit in the worktree while the call is under way.
-COMMIT = ('import subprocess; subprocess.run(["git", "-c", "user.name=coder", "-c", '
-          '"user.email=coder@example.test", "commit", "-q", "--allow-empty", "-m", '
-          '"during"], check=True)')
-
-
 @pytest.fixture
 def repo(git_repo, tmp_path):
     """The project `proj-a`, whose root is the test's git repo, keeping its rounds under
@@ -105,7 +99,7 @@ class Kit:
         self.settings_plan()
 
     def configure(self, *, extra: str = "", run_words: str | None = None,
-                  timeout_s: int | None = None, project: str = "") -> None:
+                  timeout_s: int | None = None) -> None:
         run = run_words or (f"{PY} {sh(self.root / 'part.py')} {sh(self.part_plan)} "
                             "--base {base} --round {round} {part}")
         reading = f"{PY} {sh(self.root / 'settings.py')} {sh(self.settings_file)}"
@@ -114,8 +108,7 @@ class Kit:
                   f"precheck_run = {json.dumps(run)}", f"settings = {json.dumps(reading)}"]
         if timeout_s is not None:
             fields.append(f"timeout_s = {timeout_s}")
-        self.write_config(f"[projects.proj-a]\n{project}"
-                          f"check = {{ {', '.join(fields)}{extra} }}\n")
+        self.write_config(f"[projects.proj-a]\ncheck = {{ {', '.join(fields)}{extra} }}\n")
 
     def plan(self, **fields) -> None:
         self.part_plan.write_text(json.dumps({"record": str(self.records), **fields}),
@@ -304,81 +297,15 @@ def test_the_verb_prints_the_part_s_line_then_its_own(build, kit, capsys):
                      f"pass, recorded | owed 2 | next: moxi rounds precheck {ROUND} B1"]
 
 
-def test_with_nothing_owed_that_answer_is_recorded_and_the_check_is_named(
-        build, kit, repo, capsys):
-    path, tree, made = build
+def test_with_nothing_owed_nothing_is_recorded_and_the_check_is_named(build, kit, capsys):
+    path, tree, _made = build
     kit.plan(part=None, entry=None)
 
     assert main(["precheck", ROUND, "B1"]) == 0
 
     assert of(path) == []
-    [event] = of(path, prechecking.DONE)
-    assert {key: event[key] for key in ("stage", "build", "commit", "merge_base",
-                                        "fingerprint", "run")} == {
-        "stage": "B1", "build": made.event["n"], "commit": tree.rev(),
-        "merge_base": repo.rev("main"), "fingerprint": the_fingerprint(),
-        "run": kit.calls()[-1]["run"]}
     assert (f"nothing owed at {tree.rev()[:12]}; moxi rounds check {ROUND} B1 may take its "
             "place") in capsys.readouterr().out
-
-
-def test_a_part_s_result_is_no_record_that_nothing_is_owed(build, kit):
-    path, _tree, _made = build
-    kit.plan(part="static:tags", owed=0)
-
-    prechecking.precheck(ROUND, "B1", by="coder")
-
-    assert len(of(path)) == 1 and of(path, prechecking.DONE) == []
-
-
-def test_nothing_owed_under_wait_is_refused_with_nothing_recorded(build, kit):
-    path, _tree, _made = build
-    kit.plan(part=None, entry=None)
-
-    assert "could not be read" in refused(path, wait=True)
-
-
-def test_nothing_owed_with_a_commit_made_during_the_call_records_nothing(build, kit):
-    path, _tree, _made = build
-    kit.plan(part=None, entry=None, do=[COMMIT])
-
-    said = refused(path)
-
-    assert "moved" in said and "nothing is recorded" in said
-
-
-def test_a_build_checked_elsewhere_records_no_answer(build, kit):
-    path, _tree, _made = build
-    kit.plan(part=None, entry=None)
-    kit.configure(
-        extra=', scoped = "make check --base {base}"',
-        project='land = "queue"\ncheck_by = "ci"\nci = { workflows = ["ci.yml"], '
-                'build_workflows = ["check.yml"], local = "none", remote = "origin", '
-                'ref = "ci/{branch}" }\n')
-    before = path.read_bytes()
-
-    done = prechecking.precheck(ROUND, "B1", by="coder")
-
-    assert done.not_needed is not None and kit.calls() == []
-    assert path.read_bytes() == before
-
-
-def test_done_at_gives_the_build_s_answers_at_the_tip_and_merge_base(build, kit, repo):
-    path, tree, made = build
-    tip, base = tree.rev(), repo.rev("main")
-    common = {"stage": "B1", "build": made.event["n"], "commit": tip, "merge_base": base,
-              "fingerprint": "3" * 64, "run": "0" * 16}
-    for odd in ({"commit": "1" * 40}, {"merge_base": "2" * 40},
-                {"build": made.event["n"] + 1000}, {"fingerprint": "4" * 64}):
-        log.append(path, prechecking.DONE, {**common, **odd}, by="someone")
-
-    from moxi_rounds import builds
-
-    state = states.fold(log.read(path))
-    [one] = builds.builds(state)
-    found = prechecking.done_at(state, one, tip=tip, merge_base=base)
-
-    assert [event["fingerprint"] for event in found] == ["4" * 64]
 
 
 @pytest.mark.parametrize("owed, count", [(["lint", "x", "y"], 3), (3, 3), (0, 0)])
@@ -561,7 +488,9 @@ def test_a_part_started_at_another_settings_reading_is_not_waited_on(build, kit)
 
 def test_a_commit_made_during_the_run_records_nothing(build, kit):
     path, _tree, _made = build
-    kit.plan(do=[COMMIT])
+    kit.plan(do=['import subprocess; subprocess.run(["git", "-c", "user.name=coder", "-c", '
+                 '"user.email=coder@example.test", "commit", "-q", "--allow-empty", "-m", '
+                 '"during"], check=True)'])
 
     said = refused(path)
 
@@ -869,14 +798,11 @@ def test_the_events_are_kept_and_read_as_the_build_s_readings(build, kit):
     prechecking.precheck(ROUND, "B1", by="coder")
     kit.plan(part="static:tags")
     prechecking.precheck(ROUND, "B1", by="coder")
-    kit.plan(part=None, entry=None)
-    prechecking.precheck(ROUND, "B1", by="coder")
 
     from moxi_rounds import builds
 
     state = states.fold(log.read(path))
     [one] = builds.builds(state)
     assert [reading.type for reading in one.readings] == [prechecking.STARTED,
-                                                          prechecking.RAN,
-                                                          prechecking.DONE]
+                                                          prechecking.RAN]
     assert {reading.commit for reading in one.readings} == {tree.rev()}
