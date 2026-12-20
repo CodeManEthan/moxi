@@ -3580,6 +3580,29 @@ second one either, and a `moxi rounds check` that would need a place here is ref
 since the place was given for COMMAND's own memory and workers. It names no round and records nothing in one,
 and rounds sets no memory cap on it.
 
+**Between two whole checks.** Once several whole checks are due, each run's next part
+stands behind every whole check waiting, so the parts, plain pre-checks and held commands
+could wait for hours. `check_lock.between_checks_s`, 0 as shipped, gives them a window:
+when a whole check lets its place go and another whole check waits, for that many seconds
+they start ahead of the waiting whole check, as memory, the workers and the gate allow, and
+a run already under way stands where its first part stood, so the window goes to
+finishing the runs it lets in. The whole check waits, saying `waiting for the window after
+a whole check (check_lock.between_checks_s): runs that are not whole checks may start
+first for 542 s more; 3 ahead of you`. The window ends early when none of those runs
+waits or holds a place and the line stands unchanged for a poll, and when the first of
+them is refused, with none of them holding a place, for a reason that would not hold the
+whole check too (its own memory, workers, disk, or that it runs alone); what holds every
+start alike, the load, the free memory floor, a place held by a run that must run alone
+or declares no memory, ends nothing. Once it is over, the whole check waits only for what
+those runs then hold. A lander ignores it, and so does a whole check raised above them
+with `moxi rounds line --first`, whose start ends it. It is kept in `check.window.json`
+beside the check lock.
+
+```toml
+[check_lock]
+between_checks_s = 600
+```
+
 **A lander's run** never waits for a pre-check part or a held command, nor for one left
 running by a job that died: it takes the lowest place no run holds, above `at_once` when
 they have the rest, and is admitted as though they held none, by the free memory there

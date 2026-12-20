@@ -13,7 +13,9 @@
   lander never waits for a part or a held command. `check_lock.start_spacing_s`,
   `load_wait_max_s`, `start_free_mib` and `hold_spacing_max_s`, all off, space the line's
   starts by the machine's load while the run started last holds its place, and hold them
-  while memory is short.
+  while memory is short. `check_lock.between_checks_s`, also off, gives the parts, plain
+  pre-checks and held commands a set time after a whole check ends to start ahead of the
+  next whole check waiting, ending early when none of them can use it.
 - One unreadable queue file no longer ends the notice timer's pass. The timer skips that
   repo until the next pass, then continues retries for other repos, Landed lines and the
   self-start.

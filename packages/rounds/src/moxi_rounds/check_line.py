@@ -111,6 +111,25 @@ by hand (step `hold`, `name` in place of a round) keeps the spacing, at most
 `check_lock.hold_spacing_max_s` of it when that is above 0, and is never held by the load
 itself, so it reads no wait limit. These are tested after the limits above.
 
+**The window after a whole check.** With `check_lock.between_checks_s` above 0, a whole
+check (any run but a lander's, a pre-check part's, a plain pre-check's or a held
+command's) that lets its place go while another whole check waits, live and fresh, opens
+a window for that many seconds, written in the same hold of the line's lock as its record
+is removed (`check.window.json`, `window_now`); a whole check that dies holding its place
+opens none. While it is open the line is in `window_order`: at one priority the runs that
+are not whole checks stand ahead of the whole checks, each where its run's first ticket
+stood (`kept_n`, which `take` keeps from the `line_n` given before it moves the ticket
+behind the whole checks waiting), and a whole check tries no place but waits, saying so
+(on a lane, refused with the reason `window`). A whole check raised above every live
+ticket and place of those runs does not wait, and a whole check's start ends the window.
+It ends early, `ended_at_s` written, when the first of those runs is refused with none
+of them holding a place for a reason that would not hold the first whole check waiting
+(its own `alone`, `memory_mib`, memory need, workers or disk, by the figures on that
+whole check's ticket, a figure it lacks ending nothing), and when a waiting whole check
+reads none of them waiting or holding a place and the line's state unchanged for at
+least `LINE_POLL_S` since it first read it so. A place held with no record that can be
+read counts as theirs. A lander passes it by.
+
 **A lander** waits for whole checks and other landers alone. The places of pre-check
 parts and held commands, orphans of them too, are neither held nor free to it: it takes
 the lowest place no run holds, above `at_once` when parts have the rest, its waiting
