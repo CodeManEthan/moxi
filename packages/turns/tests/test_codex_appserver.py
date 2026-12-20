@@ -1,43 +1,32 @@
 """App-server liveness and child ownership, with synthetic processes."""
 
-import socket
+import errno
 import subprocess
 import sys
 from types import SimpleNamespace
 
 import pytest
 
+import unix_listener
 from moxi_turns import codex_appserver, unix_link
 from moxi_turns.codex_appserver import AppServer, AppServerBusy, socket_answers
 
-needs_python_unix = pytest.mark.skipif(
-    sys.platform == "win32",
-    reason="Windows: this synthetic listener needs Python's AF_UNIX",
-)
-
-
-@needs_python_unix
-def test_a_socket_file_is_not_liveness(tmp_path):
-    path = tmp_path / "app.sock"
+def test_a_socket_file_is_not_liveness(turns_env):
+    path = turns_env / "app.sock"
     path.touch()
     assert not socket_answers(path, timeout=0.01)
 
-    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     path.unlink()
-    server.bind(str(path))
-    server.listen(1)
+    server = unix_listener.listen(path)
     try:
         assert socket_answers(path)
     finally:
         server.close()
 
 
-@needs_python_unix
-def test_a_live_socket_is_never_replaced(tmp_path):
-    path = tmp_path / "app.sock"
-    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    listener.bind(str(path))
-    listener.listen(1)
+def test_a_live_socket_is_never_replaced(turns_env):
+    path = turns_env / "app.sock"
+    listener = unix_listener.listen(path)
     child = AppServer(
         path, argv=[sys.executable, "-c", "import time; time.sleep(30)"],
     )
@@ -73,6 +62,51 @@ def test_only_a_refused_windows_connect_means_no_server(monkeypatch, code, answe
         with pytest.raises(OSError) as caught:
             socket_answers("app.sock")
         assert caught.value.errno == 10055
+
+
+@pytest.mark.parametrize("code", [errno.ENOTSOCK, errno.EAGAIN, errno.EACCES])
+def test_off_windows_every_failed_connect_means_no_server(monkeypatch, code):
+    def failed(path, timeout_s):
+        raise OSError(code, "synthetic")
+
+    monkeypatch.setattr(unix_link, "connect", failed)
+    monkeypatch.setattr(unix_link, "_WINDOWS", False)
+    assert not socket_answers("app.sock")
+
+
+def waiting(monkeypatch, *answers):
+    """An AppServer with a live child whose socket gives `answers` in turn, the last again
+    and again: an exception is raised."""
+    left = list(answers)
+
+    def answer(path, timeout=1.0):
+        one = left.pop(0) if len(left) > 1 else left[0]
+        if isinstance(one, Exception):
+            raise one
+        return one
+
+    monkeypatch.setattr(codex_appserver, "socket_answers", answer)
+    child = AppServer("app.sock", argv=["unused"])
+    child.process = SimpleNamespace(poll=lambda: None)
+    return child
+
+
+def test_the_wait_goes_on_past_a_busy_moment(monkeypatch):
+    busy = OSError(10055, "queue full")
+    child = waiting(monkeypatch, False, busy, TimeoutError("slow"), True)
+    assert child.wait_for_socket(timeout=20, interval=0.001)
+
+
+def test_the_wait_gives_the_last_error_when_its_time_runs_out(monkeypatch):
+    child = waiting(monkeypatch, OSError(10055, "queue full"))
+    with pytest.raises(OSError, match="queue full"):
+        child.wait_for_socket(timeout=0.05, interval=0.001)
+
+
+def test_the_wait_ends_at_once_on_a_path_too_long(monkeypatch):
+    child = waiting(monkeypatch, OSError(errno.ENAMETOOLONG, "too long"), True)
+    with pytest.raises(OSError, match="too long"):
+        child.wait_for_socket(timeout=20, interval=0.001)
 
 
 def test_a_full_windows_queue_is_never_unlinked(monkeypatch, tmp_path):

@@ -17,6 +17,9 @@ from pathlib import Path
 _WINDOWS = os.name == "nt"
 _AF_UNIX = 1
 _SOCK_STREAM = 1
+#: What Python opens its own sockets with. Without it Windows runs one blocking call at a
+#: time on the handle, so a thread parked in `recv` holds up another thread's `send`.
+_WSA_FLAG_OVERLAPPED = 0x01
 _WSA_FLAG_NO_HANDLE_INHERIT = 0x80
 _WSAEWOULDBLOCK = 10035
 _WSAECONNREFUSED = 10061
@@ -96,7 +99,7 @@ class _Winsock:
             0,
             None,
             0,
-            _WSA_FLAG_NO_HANDLE_INHERIT,
+            _WSA_FLAG_OVERLAPPED | _WSA_FLAG_NO_HANDLE_INHERIT,
         )
         if handle == self._invalid:
             raise _windows_error(self._last_error())
@@ -207,11 +210,14 @@ def connect(path: str | os.PathLike, timeout_s: float) -> socket.socket:
 
 
 def no_server(exc: OSError) -> bool:
-    """Whether `exc` means that no server owns the requested socket path."""
-    code = getattr(exc, "winerror", None)
-    if code == _WSAECONNREFUSED or exc.errno == _WSAECONNREFUSED:
+    """Whether `exc`, a failed connect, reads as no server at the socket path.
+
+    On Windows only a refused connect does; any other error there means that something
+    holds the path. On other systems every failed connect does.
+    """
+    if not _WINDOWS:
         return True
-    return not _WINDOWS and exc.errno in {errno.ECONNREFUSED, errno.ENOENT}
+    return _WSAECONNREFUSED in (getattr(exc, "winerror", None), exc.errno)
 
 
 __all__ = ["connect", "no_server", "refusal"]

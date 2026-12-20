@@ -39,6 +39,7 @@ message reaches a model.
 from __future__ import annotations
 
 import contextlib
+import errno
 import json
 import logging
 import os
@@ -459,8 +460,13 @@ class AppServer:
     def wait_for_socket(self, timeout: float = 30.0, interval: float = 0.05) -> bool:
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            if socket_answers(self.socket_path, timeout=min(interval, 0.05)):
-                return True
+            try:
+                if socket_answers(self.socket_path, timeout=min(interval, 0.05)):
+                    return True
+            except OSError as exc:
+                # A busy moment passes; a path too long for a socket doesn't.
+                if exc.errno == errno.ENAMETOOLONG:
+                    raise
             if not self.alive:
                 return False
             time.sleep(interval)

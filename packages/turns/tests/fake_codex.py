@@ -175,9 +175,12 @@ class AppServer:
     def run(self) -> int:
         from websockets.sync.server import unix_serve
 
+        import unix_listener
+
         stop = threading.Event()
         signal.signal(signal.SIGTERM, lambda *_: stop.set())
-        server = unix_serve(self.handle, path=self.socket, compression=None)
+        server = unix_serve(self.handle, sock=unix_listener.listen(self.socket),
+                            compression=None)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         echo = os.environ.get("FAKE_CODEX_ECHO")
         event("app-server", echo=os.environ.get(echo) if echo else None,

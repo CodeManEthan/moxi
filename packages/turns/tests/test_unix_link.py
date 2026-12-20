@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import os
-import socket
 import sys
+import threading
+import time
 
 import pytest
 
+import unix_listener
 from moxi_turns import unix_link
+from moxi_turns.codex_appserver import AppServer
 
 
 class FakeApi:
@@ -66,18 +69,73 @@ def windows_link(monkeypatch, api, sock, *, wait=None, wrap_error=None):
         monkeypatch.setattr(unix_link, "_wait_for_windows_socket", wait)
 
 
-def test_posix_connect_returns_a_blocking_socket(tmp_path):
-    if sys.platform == "win32":
-        pytest.skip("Python has no AF_UNIX on Windows")
-    path = tmp_path / "app.sock"
-    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    listener.bind(str(path))
-    listener.listen(1)
-    link = unix_link.connect(path, timeout_s=1)
+def test_connect_returns_a_blocking_socket_of_this_process_alone(turns_env):
+    path = turns_env / "app.sock"
+    listener = unix_listener.listen(path)
+    link = unix_link.connect(path, timeout_s=5)
     try:
         assert link.gettimeout() is None
+        inheritable = os.get_handle_inheritable if os.name == "nt" else os.get_inheritable
+        assert not inheritable(link.fileno())
     finally:
         link.close()
+        listener.close()
+
+
+def test_a_send_goes_out_while_another_thread_waits_in_recv(turns_env):
+    path = turns_env / "app.sock"
+    listener = unix_listener.listen(path)
+    link = unix_link.connect(path, timeout_s=5)
+    far, _ = listener.accept()
+    far.settimeout(10)
+    got = []
+    reader = threading.Thread(target=lambda: got.append(link.recv(16)), daemon=True)
+    sender = threading.Thread(target=lambda: link.sendall(b"question"), daemon=True)
+    try:
+        reader.start()
+        # Nothing shows that a thread is inside `recv`; give it the time to get there.
+        time.sleep(0.2)
+        sender.start()
+        # The far side answers only what it has received, so a send held up by the
+        # waiting `recv` ends in `far`'s timeout here.
+        assert far.recv(16) == b"question"
+        far.sendall(b"answer")
+        reader.join(10)
+        assert got == [b"answer"]
+    finally:
+        link.close()
+        far.close()
+        listener.close()
+
+
+@pytest.mark.parametrize("left", ["no file", "a dead server's file"])
+def test_nobody_at_the_path_reads_as_no_server(turns_env, left):
+    path = turns_env / "app.sock"
+    if left != "no file":
+        unix_listener.listen(path).close()
+        assert path.exists()
+    with pytest.raises(OSError) as caught:
+        unix_link.connect(path, timeout_s=5)
+    assert unix_link.no_server(caught.value)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="off Windows a full queue reads as no server")
+def test_a_full_queue_is_a_server_and_keeps_its_file(turns_env):
+    path = turns_env / "app.sock"
+    listener = unix_listener.listen(path, backlog=1)
+    links = []
+    try:
+        with pytest.raises(OSError) as caught:
+            for _ in range(64):
+                links.append(unix_link.connect(path, timeout_s=1))
+        assert not unix_link.no_server(caught.value)
+        child = AppServer(path, argv=[sys.executable, "-c", "pass"])
+        with pytest.raises(OSError):
+            child.start()
+        assert child.process is None and path.exists()
+    finally:
+        for link in links:
+            link.close()
         listener.close()
 
 
@@ -135,13 +193,3 @@ def test_windows_path_limit_names_the_length_and_settings(monkeypatch):
     with pytest.raises(OSError) as caught:
         unix_link.connect(path, timeout_s=1)
     assert caught.value.errno != 10061
-
-
-@pytest.mark.skipif(sys.platform != "win32", reason="Windows handle inheritance")
-def test_winsock_opens_a_non_inheritable_handle():
-    api = unix_link._Winsock()
-    handle = api.open()
-    try:
-        assert not os.get_handle_inheritable(handle)
-    finally:
-        api.close(handle)
