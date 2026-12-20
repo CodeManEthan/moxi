@@ -12,8 +12,8 @@
 - Grok Build can run under the shared ACP host. The host knows it by the extensions it
   names, keeps its own update off, and ends a turn Grok began by itself on Grok's own notice.
   Before each session it opens, a clear's included, the host reads the files Grok takes its
-  permission mode and rules from. It refuses where one sets another mode, unless it was
-  started with `--off-posture`. The doctor has rows for the guards, the sandbox and xAI's
+  permission mode from. It refuses where one sets another mode, unless it was started with
+  `--off-posture`. The doctor has rows for the guards, the sandbox and xAI's
   terms. A call Grok doesn't answer in time is named with Grok's name, and Grok says how to
   sign in, that it ended before it answered, or that it didn't take its API key.
 - A permission option over ACP is named by its `optionId`, in what is read and in every

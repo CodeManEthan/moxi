@@ -549,9 +549,14 @@ def test_a_projects_config_sets_no_mode(places):
     assert places.check() is None
 
 
+#: Grok reads no system file on Windows.
+NO_SYSTEM = pytest.mark.skipif(sys.platform == "win32", reason="Grok has no system files here")
+
+
 @pytest.mark.parametrize("name,base", [
-    ("managed_config.toml", "home"), ("managed_config.toml", "system"),
-    ("requirements.toml", "home"), ("requirements.toml", "system")])
+    ("managed_config.toml", "home"), ("requirements.toml", "home"),
+    pytest.param("managed_config.toml", "system", marks=NO_SYSTEM),
+    pytest.param("requirements.toml", "system", marks=NO_SYSTEM)])
 def test_every_grok_admin_file_that_can_turn_asking_off_is_read(places, name, base):
     folder = places.home / ".grok" if base == "home" else grok.SYSTEM_GROK
     folder.mkdir(parents=True, exist_ok=True)
