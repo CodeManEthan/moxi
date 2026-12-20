@@ -21,6 +21,7 @@ from pathlib import Path
 from moxi_turns import codex_hooks, protocol
 from moxi_turns.endpoint import Endpoint, package_version
 from moxi_turns.harness import CommandRequest, Delivery, Harness, Live
+from moxi_turns.host_life import _Life, _Stopped
 from moxi_turns.results import Agent, Agents, Passed, Ran, Refused, StopFacts
 
 from . import mcp
@@ -1797,7 +1798,7 @@ def main(argv: list[str] | None = None) -> int:
     from moxi import exit as moxi_exit
     from moxi import proc as moxi_proc
 
-    from moxi_turns.codex_host import _Life, _Stopped, _why
+    from moxi_turns.codex_host import _why
 
     parser = argparse.ArgumentParser(prog="moxi-turns-acp-host")
     parser.add_argument("--harness", required=True)
@@ -1814,11 +1815,11 @@ def main(argv: list[str] | None = None) -> int:
     instructions = Path(args.instructions_file).read_text(encoding="utf-8") \
         if args.instructions_file else None
     life = _Life()
-    life.install()
-    if moxi_proc.lifeline_kind() is not None:
-        moxi_proc.lifeline(on_close=life.on_lifeline)
     endpoint = None
     try:
+        life.install()
+        if moxi_proc.lifeline_kind() is not None:
+            moxi_proc.lifeline(on_close=life.on_lifeline)
         _host, endpoint = launch(get(args.harness), cwd=args.cwd, resume=args.resume,
                                  instructions=instructions,
                                  needs_guards=args.needs_guards,
@@ -1827,20 +1828,20 @@ def main(argv: list[str] | None = None) -> int:
         while not endpoint.wait_closed(0.5):
             pass
     except _Stopped:
-        life.armed = False
+        life.disarm()
         if endpoint is None:
             print(f"moxi-turns-acp-host: the launch was stopped before the session was "
                   f"ready ({life.reason})", file=sys.stderr, flush=True)
             return moxi_exit.ERROR
         endpoint.stop(f"the ACP host was stopped ({life.reason})")
     except Exception as exc:  # noqa: BLE001 -- the launch failure is printed for its caller
-        life.armed = False
+        life.disarm()
         if endpoint is not None:
             endpoint.stop(f"the ACP host failed: {exc}")
         print(f"moxi-turns-acp-host: the ACP launch failed: {_why(exc)}", file=sys.stderr,
               flush=True)
         return moxi_exit.ERROR
-    life.armed = False
+    life.disarm()
     return moxi_exit.OK
 
 
