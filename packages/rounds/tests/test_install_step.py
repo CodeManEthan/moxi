@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -10,8 +11,8 @@ from moxi import source
 from test_finish import ROUND, build_of, configure, of_type, ready, repo  # noqa: F401
 from test_landed import FakeComms
 
-from moxi_rounds import (builds, finishing, folders, install_steps, log, opening, places,
-                        state, switches, write)
+from moxi_rounds import (builds, finishing, folders, index, install_steps, listing, log,
+                         opening, paths, places, state, switches, write)
 from moxi_rounds import settings as own
 from moxi_rounds.cli import main
 from moxi_rounds.errors import BadArgument, Refused
@@ -569,6 +570,39 @@ def test_a_local_origin_is_closed_through_the_sources_repo(git_repo, tmp_path):
 
     assert marked.commit == landing
     assert marked_of(path)[0]["value"] == landing
+
+
+#: The count main's index rows were made under before install rows carried their kind.
+MAIN_DERIVED = 37
+
+
+def test_an_install_row_indexed_by_main_is_made_again_as_the_directors(
+        git_repo, tmp_path):
+    landing = git_repo.rev()
+    add_project("proj-a", git_repo.root, tmp_path / "notes")
+    put_switch("proj-a/a-round", landing=landing, prefix=tmp_path / "py")
+    rounds_dir = folders.home("proj-a").rounds_dir
+    index.refresh("proj-a", rounds_dir, "a-round")
+    # As main's code left the row, under its count: needs director, none of the install
+    # fields.
+    conn = sqlite3.connect(paths.index_file())
+    with conn:
+        (body,) = conn.execute("SELECT body FROM items WHERE kind = ?",
+                               (index.SWITCH,)).fetchone()
+        old = {key: value for key, value in json.loads(body).items()
+               if key not in {"kind", "landing", "repo", "prefix", "host"}}
+        conn.execute("UPDATE items SET body = ? WHERE kind = ?",
+                     (json.dumps(old), index.SWITCH))
+        conn.execute("UPDATE logs SET derived = ?", (MAIN_DERIVED,))
+    conn.close()
+    assert old["needs"] == "director"
+
+    (item,) = index.read("proj-a", rounds_dir, "a-round").of(index.SWITCH)
+
+    read = switches.from_body(item.id, item.body)
+    assert (read.kind, read.needs, read.landing) == ("install", "director", landing)
+    assert switches.owner(read, fenced=False) == switches.DIRECTOR
+    assert listing.operator_owes({**item.body, "due": True}) is None
 
 
 def _read_as(monkeypatch, body: dict) -> dict:
