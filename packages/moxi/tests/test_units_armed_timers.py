@@ -147,7 +147,7 @@ def test_a_launch_agent_that_cannot_be_opened_is_a_failed_read(tmp_path):
     assert "com.example.gone.plist cannot be opened" in found.problem
 
 
-def test_a_launch_agents_directory_that_cannot_be_listed_is_a_failed_read(tmp_path):
+def test_a_launch_agents_dir_that_cannot_be_listed_is_a_failed_read(tmp_path):
     (tmp_path / "file").write_text("")
     assert "directory cannot be read" in _launchd(tmp_path / "file").problem
     assert _launchd(tmp_path / "absent") == units.ArmedTimers("launchd")
