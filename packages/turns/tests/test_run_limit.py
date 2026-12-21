@@ -168,7 +168,7 @@ def test_the_report_exception_needs_the_listed_command(monkeypatch):
 def test_the_shipped_guard_covers_claude_and_pi_calls_and_runs_by_the_stamp():
     guard = {item.name: item for item in GUARDS}["run-limit"]
     assert guard.problems() == []
-    assert guard.calls == {"claude": ("*",), "pi": ("*",)}
+    assert guard.calls == {"claude": ("*",), "grok": ("*",), "pi": ("*",)}
     assert (guard.judge, guard.on_error, guard.sessions, guard.switch) == (
         "moxi_turns.run_limit:judge", "deny", "moxi_turns.run_limit:stamped", None)
 

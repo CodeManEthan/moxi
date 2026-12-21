@@ -134,9 +134,9 @@ class Harness:
     def send(self, method="GET", path="/", *, headers=(), body=b"", **kw):
         return asyncio.run(_drive(self.asgi, scope(method, path, headers=headers, **kw), body))
 
-    def sign_in(self):
+    def sign_in(self, *, person: bool = False):
         """A live session: `(cookie header, key header)`."""
-        session_id, key = self.store.mint()
+        session_id, key = self.store.mint(person=person)
         return (b"cookie", b"moxi-ui=" + session_id.encode()), (b"x-moxi-key", key.encode())
 
 

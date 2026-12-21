@@ -42,6 +42,11 @@ named options. The events:
   the tool's result (below).
 - `usage`: a usage reading from the harness, as given; answers ignored.
 - `codex_limits`: a Codex rate-limits reading, as given; answers ignored.
+- `interaction`: an ACP session's permission prompt or question, its record on the event
+  as `interaction`; answers ignored. It is told once policy has judged the request and
+  left it open, so an open record (`closed_at` None) is one that waits for an answer, and
+  again when any request closes. A request policy answers is told closed only, and so is
+  one answered or withdrawn before policy is done.
 - `invocation`: an invocation of the session (a child it fired) ended, with the id, the
   child, the end and its reason; answers ignored.
 
@@ -328,7 +333,7 @@ def start_ceiling(harness: str) -> int:
 def load(entries: Iterable | None = None, *, order: Iterable[str] | None = None,
          limit: int | None = None, env=None) -> Registry:
     """Read the group from this environment (or from `entries`, each with `.name` and
-    `.load()`, for tests), with the start list from turns' config unless `order` and
+    `.load()`: the group as a caller read it, or a test's), with the start list from turns' config unless `order` and
     `limit` are given. Never raises."""
     if entries is None:
         from moxi import modules

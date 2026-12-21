@@ -23,6 +23,10 @@
     alive(session_id) -> bool | None        # interface 5: whether a session still runs
     usage_state_home() -> str | None        # interface 5: queue-observed usage store
     fork_points(session_ids) -> dict        # interface 6: each fork's parent and start
+    stage_jobs(ended_since) -> tuple[dict, ...]  # interface 7: open and recent queue jobs
+    leave_count(request_id, ...) -> CountAnswer  # interface 8: a queued run waits
+    rejoin_count(request_id, ...) -> CountAnswer  # interface 8: it can start its work
+    end_count_wait(request_id, ...) -> CountAnswer  # interface 8: its wait ended
     stuck(session_id) -> bool               # whether the session's stuck mark still holds
     launch_on(machine, words) -> LaunchedOn # a launch on another machine (`remote`)
     machine_launches() -> list[dict]        # every recorded machine's launches, here too
@@ -184,6 +188,16 @@ has a launch of its own, so its point is its own. An id no launch holds, a launc
 no fork, and a resume whose earlier launch the log no longer holds answer None: the
 caller can't tell where the fork's own turns begin.
 
+**A queued run's wait** (interface 8): a queued command job's run carries its request id
+in `QUEUE_RUN_ENV`. A process of that run (its root or one descending from it) may tell
+the queue, about its own job only, that it waits on something before its work
+(`leave_count`), that it can start that work (`rejoin_count`, `holding` when it holds the
+place it runs in) and that its wait ended, whether or not the work ran
+(`end_count_wait`). Each is one write transaction of the launch log and answers a
+`CountAnswer`: its `outcome`, the `words` to print (empty when there is nothing to say)
+and the counts read. With `queue.run_waits_max` at 0 and no mark standing, none of them
+writes anything or gives words. `counting` holds the rules.
+
 **The launches running now** (interface 2): `running()` gives each launch not `failed`
 that records a process or an endpoint, newest first, with whether its process runs now
 (`live.alive`); by default only those whose process runs. It reads the launch log and the
@@ -210,6 +224,7 @@ import sys
 import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -228,10 +243,12 @@ from . import compose
 from . import first
 from . import handoffs
 from . import identity
+from . import key_helper
 from . import live
 from . import names
 from . import parks
 from . import presets
+from . import queue_store
 from . import recycle
 from . import signin as signin_mod
 from . import slots
@@ -243,6 +260,11 @@ from .compose import Composition
 from .compose import common
 from .compose.common import KEEP_WARM_ENV
 from .compose.common import RECYCLE_ON_EXPIRY_ENV
+from .counting import CountAnswer
+from .counting import QUEUE_RUN_ENV
+from .counting import end_count_wait
+from .counting import leave_count
+from .counting import rejoin_count
 from .first import TURNS_ENV
 from .listeners import RELAUNCH_ENV
 from .listeners import REQUEST_ENV
@@ -721,6 +743,9 @@ def launch(request, *, env: Mapping[str, str] | None = None,
     located = reading = None
     if remote is not None:
         launch_env, located = _remote_harness(composition, launch_env)
+    key_refusal = key_helper.refusal(composition, launch_env)
+    if key_refusal is not None:
+        raise key_refusal
     command = target.prepare(composition, launch_env)
     if remote is not None:
         reading = _remote_signin(composition, launch_env)
@@ -875,11 +900,13 @@ def preview(request, *, env: Mapping[str, str] | None = None) -> Composition:
 def prepare(request, composition: Composition,
             env: Mapping[str, str] | None = None) -> str:
     """The command `request`'s launch would run, as its target finds it in the child's
-    environment (`preview`'s `composition`). Raises the target's refusal (a harness that
-    is not on the child's `PATH`); starts and writes nothing."""
-    caller = dict(os.environ if env is None else env)
-    child, _ = _child_base(request, caller)
-    launch_env = common.child_env(child, composition, moxi_modules.session_env())
+    environment (`preview`'s `composition`). Raises what `launch` refuses there: a
+    credential that takes precedence over the settings' `apiKeyHelper`, then the target's
+    refusal (a harness that is not on the child's `PATH`). Starts and writes nothing."""
+    launch_env = child_env(request, composition, env)
+    key_refusal = key_helper.refusal(composition, launch_env)
+    if key_refusal is not None:
+        raise key_refusal
     return targets.get(composition.target).prepare(composition, launch_env)
 
 
@@ -2166,6 +2193,60 @@ def _fork_point(conn: sqlite3.Connection, session_id: str) -> ForkPoint | None:
     return ForkPoint(row.fork_of, row.created_at)
 
 
+def stage_jobs(ended_since: str, *, timeout_s: float = 1.0,
+               env: Mapping[str, str] | None = None) -> tuple[dict[str, Any], ...]:
+    """Interface 7: every queue job that is open or ended after `ended_since`.
+
+    `ended_since` is ISO 8601 text with `Z` or a numeric UTC offset; fractional seconds
+    are optional. A time without an offset is refused.
+
+    Each dictionary holds `job_id`, `state`, `work_dir`, `round`, `stage`, `step` and
+    `ended_at`. The last four are None where the job records no round step or has not
+    ended. Times are UTC ISO 8601 text as the queue stores them. Jobs stay in added
+    order.
+
+    This opens an existing launch log read-only, without migrating it or taking a lock
+    a queue writer waits for. It returns an empty tuple when there is no launch log or
+    its schema predates the queue. Raises `Busy` when the store is held past `timeout_s`,
+    `moxi.store.StoreTooNew` when a newer launcher wrote it, and other read errors as
+    they come.
+    """
+    wanted = "ended_since must be an ISO 8601 time with Z or a numeric UTC offset"
+    try:
+        cutoff = datetime.fromisoformat(ended_since)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(wanted) from exc
+    if cutoff.tzinfo is None or cutoff.utcoffset() is None:
+        raise ValueError(wanted)
+    ended_since = store.stamp(cutoff)
+
+    db = store.path(env)
+    if not db.exists():
+        return ()
+    try:
+        conn = core_store.connect_read_only(db, timeout_s=timeout_s)
+    except core_store.StoreError:
+        if not db.exists():
+            return ()
+        raise
+    try:
+        version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+        if version > len(store.STEPS):
+            raise core_store.StoreTooNew(str(db), version, len(store.STEPS))
+        has_queue = conn.execute(
+            "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'queue_jobs'"
+        ).fetchone()
+        if has_queue is None:
+            return ()
+        return tuple(queue_store.stage_jobs(conn, ended_since))
+    except sqlite3.OperationalError as exc:
+        if store._busy(exc):
+            raise Busy(f"the launch log is busy: {exc}") from exc
+        raise
+    finally:
+        conn.close()
+
+
 def fork(session_id: str, *, target: str = "terminal", slot: int | str | None = None,
          stamps: Mapping[str, str] | None = None, request_id: str | None = None,
          brief: str | None = None, brief_file: str | None = None,
@@ -2346,6 +2427,7 @@ __all__ = [
     "ChildMark",
     "CommsOffline",
     "CommsUnanswered",
+    "CountAnswer",
     "DeclarationOtherName",
     "DeclarationUnknown",
     "DeclarationUsed",
@@ -2362,6 +2444,7 @@ __all__ = [
     "NotACallerChild",
     "PASSED_WORDS_LEFT_OUT",
     "PASSED_WORDS_UNJUDGED",
+    "QUEUE_RUN_ENV",
     "RECYCLE_ON_EXPIRY_ENV",
     "RELAUNCH_ENV",
     "REQUEST_ENV",
@@ -2383,6 +2466,7 @@ __all__ = [
     "check",
     "child_comms_name",
     "child_env",
+    "end_count_wait",
     "exit_code",
     "exit_session",
     "fork",
@@ -2393,9 +2477,11 @@ __all__ = [
     "launch_kind",
     "launch_kinds",
     "launch_name",
+    "leave_count",
     "open_hold",
     "prepare",
     "preview",
+    "rejoin_count",
     "release_hold",
     "reports_to_it",
     "reuse_mismatch",
@@ -2403,6 +2489,7 @@ __all__ = [
     "session_roots",
     "settable_rows",
     "slots_here",
+    "stage_jobs",
     "stuck",
     "turn_result_path",
     "usage_state_home",
