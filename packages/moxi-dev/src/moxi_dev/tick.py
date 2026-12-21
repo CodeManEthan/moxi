@@ -55,6 +55,7 @@ import importlib.util
 import json
 import math
 import os
+import re
 import secrets
 import shutil
 import signal
@@ -75,7 +76,7 @@ try:
 except ImportError:
     msvcrt = None
 
-TICK_VERSION = 6
+TICK_VERSION = 7
 TICK_FORMAT = 1
 STAMP_FORMAT = 1
 SCHEDULE_FORMAT = 1
@@ -486,7 +487,14 @@ TICK_WIN = "tick_win.py"
 TICK_LOG = "tick.log"
 TICK_LOG_ROLL_MIB = 5
 SUMMARY_PREFIX = "moxi-dev timed: commit "
+NOT_MEASURED = re.compile(r"(?:^|, )not measured ([0-9]+)(?: \(| \|)")
 STEPS = ("lock", "stamp", "tree", "run", "take")
+
+
+def not_measured(summary: str | None) -> int | None:
+    """The not-measured count in a run's summary, or None when it has no count."""
+    found = NOT_MEASURED.search(summary) if summary is not None else None
+    return int(found.group(1)) if found is not None else None
 
 
 class Tick:
@@ -755,6 +763,8 @@ class Tick:
             code = 0
         elif self.cut:
             code = 1
+        elif self.run_exit == 3:
+            code = 0
         else:
             code = 2 if self.run_exit is None else self.run_exit
         if not self.by_hand:
@@ -777,7 +787,9 @@ class Tick:
         data = {"format": TICK_FORMAT, "machine": self.machine,
                 "started": _iso(self.started), "tick_version": TICK_VERSION,
                 "commit": self.commit, "steps": self.steps, "failure": self.failure,
-                "not_settled": self.not_settled, "summary": self.summary, "exit": code,
+                "not_settled": self.not_settled, "summary": self.summary,
+                "run_exit": self.run_exit, "not_measured": not_measured(self.summary),
+                "exit": code,
                 "invocation": None if WINDOWS else os.environ.get("INVOCATION_ID")}
         part = ticks / f"{where.name}.{os.getpid()}.part"
         try:
@@ -906,11 +918,12 @@ def main(argv: list[str] | None = None, *, run_dir: Path | None = None) -> int:
        then rename): `format`, `machine`, `started`, `tick_version`, `commit` (or null),
        `steps` (each of lock, stamp, tree, run, take: ok, failed, skipped, or `not
        settled` for the tree), `failure` (the first failure line), `not_settled` (the
-       cause), `summary` (the run's summary line), `exit`, `invocation` (systemd's
+       cause), `summary` (the run's summary line), `run_exit` (the run's exit, or null),
+       `not_measured` (the summary's count, or null), `exit`, `invocation` (systemd's
        `INVOCATION_ID`; null on Windows). Then the exit: 2 when the lock, the stamp, the
        checkout, the copy or a take failed, or the run was below normal priority; 0 for
-       a tree not settled, which is no failed run (its tick file says it); 1 for a run
-       cut at its bound; else the run's.
+       a tree not settled or a run that exited 3, neither a failed run (the tick file
+       keeps the cause); 1 for a run cut at its bound; else the run's.
 
     `--hand` runs steps 1, 3 and 4 with a run that isn't `--scheduled`, at `--slack` (the
     machine's factor by default), and writes no tick file. `--stamp-only` writes the

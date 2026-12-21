@@ -63,8 +63,8 @@ records most likely to carry the prompt or its plan (`moxi_memory.snapshot_revie
 `status` prints the index's rows, reads and backlog, whether the first full read has
 finished, whether a rebuild is running, a request waiting, the session table's counts
 what the last rebuild dropped and kept, and each folder as the last run found it. It
-exits 1 when there is no index, or one that can't
-be read.
+names a Grok or Muse with no root here and nothing in the index with `--json` alone. It
+exits 1 when there is no index, or one that can't be read.
 """
 
 from __future__ import annotations
@@ -444,6 +444,8 @@ def _status(args, out, prog: str) -> int:
     if args.json:
         print(json.dumps(s.to_json()), file=out)
         return codes.OK if s.index == stat.OK else codes.ERROR
+    # A harness with no store here and nothing indexed is named by `--json` alone.
+    absent = stat.left_out({*(s.backlog or ()), *s.last_walk, *s.roots})
     if s.index == stat.MISSING:
         print(f"index: none ({s.reason})", file=out)
     elif s.index == stat.UNREADABLE:
@@ -461,13 +463,15 @@ def _status(args, out, prog: str) -> int:
               "(compressed Codex rollouts, which sessions can't read)", file=out)
         if s.keeps_delivered is False:
             print(f"delivered messages: {stat.DELIVERED_BEHIND}", file=out)
-        walks = ", ".join(f"{h} {show(t)}" for h, t in sorted(s.last_walk.items()))
+        walks = ", ".join(f"{h} {show(t)}" for h, t in sorted(s.last_walk.items())
+                          if h not in absent)
         print(f"last ingest: {show(s.last_ingest)}; last walk: "
               f"{walks or 'none yet'}", file=out)
         if s.backlog is None:
             print("backlog: unknown (memory's config can't be read)", file=out)
         else:
-            known = {h: n for h, n in s.backlog.items() if n is not None}
+            known = {h: n for h, n in s.backlog.items()
+                     if n is not None and h not in absent}
             unknown = sorted(h for h, n in s.backlog.items() if n is None)
             line = (f"backlog: {sum(known.values())} sources changed since the last walk"
                     f" ({_counts(known)})")
@@ -503,7 +507,7 @@ def _status(args, out, prog: str) -> int:
         from . import roots
 
         records = {h: [roots.Root.from_json(r) for r in recs]
-                   for h, recs in s.roots.items()}
+                   for h, recs in s.roots.items() if h not in absent}
         lines = roots.lines(records)
         count = sum(len(recs) for recs in records.values())
         if not lines:

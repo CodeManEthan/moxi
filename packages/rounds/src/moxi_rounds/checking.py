@@ -69,7 +69,8 @@ and to append:
    proof must also prove every commit from the target's head through `T`.
 2. With the round's lock released, the machine's check lock is taken (below), and the
    argv runs in the worktree, stdin closed, with the caller's environment less every
-   `GIT_` variable and `gitreads.PASSED_ENV` (`gitreads.git_env`), its stdout and
+   `GIT_` variable and `gitreads.PASSED_ENV` (`gitreads.git_env`), and
+   `PYTEST_DEBUG_TEMPROOT` at a folder of its own (`check_temp`), its stdout and
    stderr written straight to `check-<n>.log` in the scratch folder (`n` one above the
    highest there). At the time limit, `timeout_s`
    when given, else the check's or the step's own `timeout_s`, else
@@ -88,6 +89,14 @@ and to append:
 
 A run the caller interrupts records nothing: the interrupt ends the run's tree and the
 verb before its append.
+
+**The quiet gate.** From the moment a run holds a place of the check lock it announces
+itself to the quiet gate (`quiet.enter`, with the install's record read at this
+process's start), and passes its ticket to the commands it runs (`quiet.passing`).
+On a live pending or a changed record it gives the place back, waits until the
+update clears (`quiet.wait_clear`) and starts again fresh (`quiet.restart`: `exec`
+on POSIX, a child on Windows). Started nested under a live ticket
+(`quiet.TICKET_ENV`) it writes no ticket and does not wait.
 
 **The pre-check's gate.** Where the repo's check table names `precheck` (with
 `precheck_run` and `settings`, the pre-check's commands `prechecking` runs), a run of
@@ -225,9 +234,9 @@ from typing import TYPE_CHECKING
 
 from moxi import proc
 
-from . import (builds, check_line, check_wait, findings, flows, folders, gitreads, log,
-               open_builds, paths, places, proof_gate, render_step, report_block, skips,
-               write)
+from . import (builds, check_line, check_temp, check_wait, findings, flows, folders,
+               gitreads, log, open_builds, paths, places, proof_gate, quiet, render_step,
+               report_block, skips, write)
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, Refused, RoundsError, Unmet
@@ -1290,6 +1299,10 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
         raise BadArgument(f"{timeout_s!r} is no time limit",
                           "give --timeout-s a number of seconds above 0")
     _step_name(name, stage, step)
+    # The quiet gate compares the install's record from the process's start; it
+    # announces only once this run holds a place of the check lock (`_announce_gate`).
+    gate: dict = {"stamp": quiet.record_stamp(), "stage": stage, "ticket": None,
+                  "tried": False, "stack": ExitStack()}
     if full and step is not None:
         raise BadArgument("--full runs the repo's check, and --step a step of your own",
                           "give one of them")
@@ -1365,7 +1378,7 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
 
     held = _Held(wait=wait, say=say, again=again, env=env, name=name, step=run_as,
                  limits=LockLimits(settings), on_poll=alert,
-                 on_held=on_held if if_due else None)
+                 on_held=on_held if if_due else None, quiet_gate=gate)
     ran_argv: list = []
 
     gated: list[dict] = []
@@ -1431,12 +1444,23 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
 
     # The place a run takes is let go only once its record is appended or refused.
     try:
-        with ExitStack() as keep:
-            written = write.record(
-                where, by=by, gates=[gate_and_keep],
-                act=act, event=event, long_act=True, wait_s=wait_s, at=at, env=env)
+        try:
+            with ExitStack() as keep:
+                written = write.record(
+                    where, by=by, gates=[gate_and_keep],
+                    act=act, event=event, long_act=True, wait_s=wait_s, at=at, env=env)
+        except _QuietBlocked:
+            # The slot is given back as `_check_lock` leaves; wait out the update,
+            # then start again fresh (exec on POSIX, a child on Windows).
+            quiet.wait_clear(env=env)
+            raise quiet.Restarted(quiet.restart()) from None
     except _AlreadyChecked as exc:
         return exc.found
+    finally:
+        gate["stack"].close()
+        if gate["ticket"] is not None:
+            quiet.remove(gate["ticket"].path)
+            gate["ticket"] = None
     if first[0].ci is not None:
         return _ci_checked(first[0], written, name=name, stage=stage)
     one = written.events[-1]
@@ -1488,12 +1512,43 @@ class _Held:
     available: object = None
     on_poll: object = None
     on_held: Callable[[], None] | None = None
+    #: The quiet gate's state for this run (a dict `check` makes), or None when the
+    #: run is not gated. Announced from the moment the run holds its slot.
+    quiet_gate: object = None
 
 
 def _now_held(held: _Held) -> None:
     """Call `held.on_held`, where one is given: the run now holds its place."""
     if held.on_held is not None:
         held.on_held()
+    _announce_gate(held)
+
+
+class _QuietBlocked(Exception):
+    """The quiet gate refused this run once it held its slot; its ticket is removed
+    and the slot is given back as this leaves `_check_lock`, then `check` waits for
+    the update to clear and starts again fresh."""
+
+
+def _announce_gate(held: _Held) -> None:
+    """Announce this run to the quiet gate, from the moment it holds its slot.
+
+    Writes the run's ticket once (`quiet.enter` with the record read at `check`'s
+    start) and passes it to the commands the run makes (`quiet.passing`). Nested
+    under a live ticket it writes none and does not wait. Raises `_QuietBlocked`
+    on a live pending or a changed record."""
+    gate = held.quiet_gate
+    if gate is None or gate["ticket"] is not None or gate["tried"]:
+        return
+    gate["tried"] = True
+    try:
+        ticket = quiet.enter("check", gate["stamp"], round_name=held.name,
+                             stage=gate["stage"], env=held.env)
+    except quiet.Blocked:
+        raise _QuietBlocked from None
+    gate["ticket"] = ticket
+    if ticket is not None:
+        gate["stack"].enter_context(quiet.passing(ticket))
 
 
 @contextmanager
@@ -1558,7 +1613,8 @@ def _run(found: _Look, argv: Sequence[str], timeout_s: float | None,
             _check_lock(held, found, memory_mib=memory_mib, workers=workers, alone=alone))
         output = _output_file(found.scratch)
         code, duration_s = run_held(taken, argv, cwd=found.worktree, output=output,
-                                    timeout_s=timeout_s, fix=fix, cap=plan, env=env)
+                                    timeout_s=timeout_s, fix=fix, cap=plan,
+                                    env=_with_ticket(env))
         return code, duration_s, output, taken, cap_fields(plan, code, output)
 
 
@@ -2008,28 +2064,35 @@ def run_held(taken: check_line.Taken, argv: Sequence[str], *, cwd: Path, output:
     command's first process once it starts, and holds its memory as sampled
     (`check_line.sampling`),
     whose peak is remembered for its repo and step; the command runs with the place's
-    tag, with `env`, else the caller's environment as `gitreads.git_env` gives it, and
+    tag, with `env`, else the caller's environment as `gitreads.git_env` gives it, and a
+    temp folder of its own in `PYTEST_DEBUG_TEMPROOT` (`check_temp.held`), and
     everything it started is ended before this returns, however it ends: SIGINT first,
     then SIGKILL `GRACE_S` later (read at the call). `cap`, when given, is the memory-cap
     plan made before the place was taken. Raises `RoundsError` with `fix` when the
-    command can't be started."""
+    command can't be started, and with its own fix when no temp folder has a place."""
     check_line.update_holder(taken.path, output=str(output), cwd=str(cwd))
-    started = time.monotonic()
     try:
-        with check_line.sampling(taken.path, peak_runs=taken.limits.peak_runs):
-            done = proc.run(list(argv), timeout_s=timeout_s,
-                            env=gitreads.git_env() if env is None else dict(env),
-                            cwd=cwd, output=output, first_signal="SIGINT",
-                            grace_s=GRACE_S, tag=taken.tag,
-                            on_start=functools.partial(check_line.name_first, taken.path),
-                            end_leftovers=True, cap=cap)
-        code: int | None = done.returncode
-    except subprocess.TimeoutExpired:
-        code = None
+        with check_temp.held(gitreads.git_env() if env is None else env,
+                             about={"argv": list(argv), "cwd": str(cwd),
+                                    "output": str(output)}) as temp:
+            started = time.monotonic()
+            code: int | None = None
+            try:
+                with check_line.sampling(taken.path, peak_runs=taken.limits.peak_runs):
+                    code = proc.run(
+                        list(argv), timeout_s=timeout_s, env=temp.env, cwd=cwd,
+                        output=output, first_signal="SIGINT", grace_s=GRACE_S,
+                        tag=taken.tag, end_leftovers=True, cap=cap,
+                        on_start=functools.partial(check_line.name_first,
+                                                   taken.path)).returncode
+            except subprocess.TimeoutExpired:
+                pass
+            duration_s = round(time.monotonic() - started, 3)
+            temp.ended(code)
     except OSError as exc:
         raise RoundsError(f"the command {shlex.join(argv)} could not be started in "
                           f"{cwd}: {exc}", fix) from None
-    return code, round(time.monotonic() - started, 3)
+    return code, duration_s
 
 
 # -- by CI -------------------------------------------------------------------------------
@@ -2876,8 +2939,19 @@ def _hand(found: _Look, read, *, env=None) -> None:
 
 def _run_env(found: _Look) -> dict[str, str]:
     """The environment of the gate's command and of a run here: with the list where
-    the run hands one on, else `gitreads.git_env()`'s."""
-    return gitreads.git_env() if found.handed is None else found.handed.env()
+    the run hands one on, else `gitreads.git_env()`'s. The quiet gate's ticket
+    (`quiet.TICKET_ENV`) is read now, since it is named only once the run holds
+    its slot, after any handed list was made."""
+    env = gitreads.git_env() if found.handed is None else found.handed.env()
+    return _with_ticket(env)
+
+
+def _with_ticket(env: Mapping[str, str] | None) -> dict[str, str] | None:
+    """`env` with this process's quiet ticket named, read now; None stays None."""
+    if env is None:
+        return None
+    named = quiet.ticket_name()
+    return env if named is None else {**env, quiet.TICKET_ENV: named}
 
 
 def _lanes_look(found: _Look, settings, *, lane: str | None, urgent: bool,

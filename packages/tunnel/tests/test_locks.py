@@ -6,6 +6,7 @@ from __future__ import annotations
 import subprocess
 import sys
 import threading
+from types import SimpleNamespace
 
 import pytest
 
@@ -96,6 +97,25 @@ def test_a_lock_held_past_the_wait_names_its_holder(which, core):
         assert not locks.holds_core() and not locks.holds_tunnel()
     finally:
         release(proc)
+
+
+def test_tunnel_lock_waits_again_when_a_timed_acquire_returns_early(monkeypatch):
+    """An early timed-acquire return spends the rest of the test's own clock."""
+    now_s = [100.0]
+    timeouts = []
+
+    class EarlyGate:
+        def acquire(self, *, timeout):
+            timeouts.append(timeout)
+            now_s[0] += timeout / 2 if len(timeouts) == 1 else timeout
+            return False
+
+    monkeypatch.setattr(locks, "time", SimpleNamespace(monotonic=lambda: now_s[0]))
+    monkeypatch.setattr(locks, "_gate", EarlyGate())
+    with pytest.raises(files.LockTimeout), locks.tunnel(timeout=0.2):
+        pass
+    assert timeouts == pytest.approx([0.2, 0.1])
+    assert now_s[0] == pytest.approx(100.2)
 
 
 def test_threads_of_one_process_take_turns_for_tunnel_lock():

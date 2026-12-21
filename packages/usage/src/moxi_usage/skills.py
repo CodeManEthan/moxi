@@ -71,7 +71,8 @@ WINDOW_DAYS = 30
 OLD_AFTER_S = 600
 #: The days Claude Code keeps transcripts when `cleanupPeriodDays` is unset.
 CLAUDE_UNSET_DAYS = 30
-#: The harnesses a live lane reads, in lane order.
+#: The harnesses whose skill loads the count reads, each from its live lane, in lane order.
+#: Another harness may have a lane for its requests and no loads read from it.
 LIVE = ("claude", "codex", "opencode")
 #: The codes of `missing`, in the order they are listed.
 CODES = ("index", "root", "held", "unread", "old", "compressed", "kept", "archived",

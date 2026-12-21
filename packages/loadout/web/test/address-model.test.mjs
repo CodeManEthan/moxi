@@ -3,7 +3,7 @@ import test from "node:test";
 
 import {
   addressPath, closed, filteredView, goneLine, goneLineOf, itemAddress, NOTHING_OPEN, parseRoute,
-  pathToWrite, projectChoices, projectNamed, routeOf, sameAddress, sectionFor, sectionsFor, unfilteredLine,
+  pathToWrite, projectChoices, projectNamed, routeOf, sameAddress, sectionFor, sectionsFor, unfilteredLine, withOptions,
 } from "../src/address-model.ts";
 import { problemsOf } from "../src/placed-model.ts";
 import { fullView, HOME, withRow } from "./fixtures.mjs";
@@ -205,4 +205,12 @@ test("the gone line the page checks from the view: an item or a kind, nothing el
   assert.equal(goneLineOf({ piece: "add", kind: "skill", name: "x" }, view, [], new Set(["skill/y"])),
                "x is no longer a file no section lists.");
   assert.equal(goneLineOf({ piece: "project", key: "nope" }, view), null);
+});
+
+test("the lens and the filter stay with what is opened, until one is turned off", () => {
+  const at = { piece: "page", show: "codex", only: "unused" };
+  assert.deepEqual(withOptions({ piece: "global" }, at), { piece: "global", show: "codex", only: "unused" });
+  assert.deepEqual(withOptions({ piece: "global", only: "claude" }, at), { piece: "global", show: "codex", only: "claude" });
+  assert.equal(routeOf(withOptions({ ...at, only: undefined }, at)), "show/codex");
+  assert.equal(routeOf(withOptions({ ...at, show: undefined }, at)), "only/unused");
 });

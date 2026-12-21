@@ -1002,10 +1002,11 @@ def send_to_the_chat(rig, monkeypatch, ends=(), *, argv=()):
     rings to it ended as `ends` (None: no id was given). Its result and what the verb
     said."""
     if ends is not None:
-        address.record_session(CHAT, CHAT_ID)
+        address.record_session(CHAT, CHAT_ID, names=(CHAT,))
         for end in ends:
             address.update(lambda doc, end=end: (
-                address.ended(doc, CHAT_ID, end, 0, "archived"), doc)[1])
+                address.ended(doc, CHAT_ID, end, 0, "archived"), doc)[1],
+                name=CHAT, names=(CHAT,))
     rig.shim(**PLANNER)
     client = DaemonClient(rig.daemon.socket_path).connect()
     seen, real = [], cli._render
@@ -1057,9 +1058,9 @@ def test_with_ringing_off_a_send_to_the_chat_reads_as_before(rig, monkeypatch):
 
 
 def test_the_chats_name_held_by_another_kind_of_session_is_no_chat(rig):
-    address.record_session(CHAT, CHAT_ID)
+    address.record_session(CHAT, CHAT_ID, names=(CHAT,))
     address.update(lambda doc: (address.ended(doc, CHAT_ID, address.GONE, 0, "archived"),
-                                doc)[1])
+                                doc)[1], name=CHAT, names=(CHAT,))
     rig.shim(**PLANNER)
     rig.shim(name=CHAT, global_=True)
     code, out = rig.cli(["send", CHAT, "are you there?", "--posture", "none"], **PLANNER)
