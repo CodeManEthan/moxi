@@ -44,6 +44,14 @@
 - Where Grok or Muse has no store on the machine and nothing in the index, setup, the
   doctor and the text of `moxi memory status` don't mention it.
 - The doctor's `start` row asks only about harnesses turns has a start for.
+- memory indexes Antigravity sessions too, as it does Grok's and Muse's, through a sessions
+  that offers interface 15: `antigravity` is a name `harnesses`, `--harness` and
+  `search_memory` take, in the default list. A config that sets `harnesses` adds it with
+  `moxi config set memory harnesses --add antigravity`. These sessions have no project, so a
+  search limited to a project doesn't find them.
+- An Antigravity tool output is searchable (with `--results`) only when the response
+  just before it made a call for it, and not when that response made a call that names a
+  secret path, since the file ties an output to its call by place alone.
 - Recall's session and start locks no longer give up a few ms before their timeout on
   Windows under Python 3.13 and later.
 

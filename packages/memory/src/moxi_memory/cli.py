@@ -63,8 +63,8 @@ records most likely to carry the prompt or its plan (`moxi_memory.snapshot_revie
 `status` prints the index's rows, reads and backlog, whether the first full read has
 finished, whether a rebuild is running, a request waiting, the session table's counts
 what the last rebuild dropped and kept, and each folder as the last run found it. It
-names a Grok or Muse with no root here and nothing in the index with `--json` alone. It
-exits 1 when there is no index, or one that can't be read.
+names a Grok, Muse or Antigravity with no root here and nothing in the index with `--json`
+alone. It exits 1 when there is no index, or one that can't be read.
 """
 
 from __future__ import annotations
