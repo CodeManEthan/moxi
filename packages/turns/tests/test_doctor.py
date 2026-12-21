@@ -88,7 +88,7 @@ def test_the_announcement_declares_the_doctor_budget_and_store():
     modules.reset()
     found = modules.load("turns", interface=2)
     assert found.state == modules.PRESENT, found.reason
-    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8})
+    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9})
     fork_found = modules.load("turns", interface=3)
     assert fork_found.state == modules.PRESENT, fork_found.reason
     shell_found = modules.load("turns", interface=4)
@@ -547,6 +547,7 @@ def test_with_no_guard_on_the_shipped_guards_read_off_with_their_switch(
     rows = guard_rows()
     assert rows["guards"].state == "ok" and rows["guards"].detail == "no guard is on"
     for gid, key in [("turns.removal", "guards.removal"),
+                     ("turns.kill", "kill_guard.enabled"),
                      ("turns.no-nested-agents", "guards.no_nested_agents"),
                      ("turns.question-mode", "guards.question_mode")]:
         row = rows[f"guard {gid}"]

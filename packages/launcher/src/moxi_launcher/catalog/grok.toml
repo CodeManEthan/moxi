@@ -2,8 +2,10 @@
 # moxi_launcher.catalog documents the fields. Grok is a plain harness: the general
 # composer launches it from this file alone. Modes: interactive (grok, in a terminal or a
 # slot, its first turn on the command line) and single (grok --prompt-file, headless, its
-# first turn in a run file). `moxi doctor` checks the rows against the installed
-# grok --help.
+# first turn in a run file). On the acp target turns' shared ACP host runs it
+# (compose/acp.py, mode acp), which takes the launch's directory and none of the other
+# rows here. `moxi doctor` checks the rows against the installed grok --help and
+# grok agent --help.
 
 [cwd]
 type = "path"
@@ -11,8 +13,7 @@ default = ""
 owned = true
 doc = "The directory Grok works in: the launch's own."
 fork = "copy"
-flag = "--cwd"
-modes = ["interactive", "single"]
+modes = { interactive = "--cwd", single = "--cwd", acp = { flag = "" } }
 
 [model]
 type = "string"
@@ -164,6 +165,20 @@ args = []
 targets = ["headless"]
 prompt = "file"
 prompt_flag = "--prompt-file"
+
+[catalog.modes.acp]
+words = "grok agent stdio"
+targets = ["acp"]
+
+[catalog.help.agent]
+command = ["grok", "agent", "--help"]
+modes = ["acp"]
+others = [
+  "--agent-profile", "--always-approve", "--cli-chat-proxy-base-url", "--debug",
+  "--debug-file", "--grok-ws-origin", "--grok-ws-url", "--help", "--leader",
+  "--leader-socket", "--model", "--no-leader", "--plugin-dir", "--reasoning-effort",
+  "--reauth", "--xai-api-base-url", "-h", "-m",
+]
 
 [catalog.help.grok]
 command = ["grok", "--help"]

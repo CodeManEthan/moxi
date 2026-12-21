@@ -107,9 +107,11 @@ edits the rows of kinds that exist, so make a new kind with `moxi config set`.
 
 For a session in a folder, each kind's folder is the first of these that answers:
 
-1. **project**: with projects installed, a folder the session's project row names for
-   the kind. projects' rows name no such folder yet, so today this rule only finds the
-   project for rule 4.
+1. **project**: with projects installed, the folder the session's project row names for
+   the directory kind (an absolute path as stored, or a relative path joined to the
+   kind's current root). Adding a project with `moxi projects add` fills each enabled
+   kind's computed path relative to its root, so moving the project's code keeps its
+   folder and moving the kind's root takes the folder with it.
 2. **excluded**: the session is under one of the kind's `exclude` folders: none.
 3. **inside**: the session is under the kind's root: its own folder.
 4. **computed**: the anchor is the session's project root (with projects), else the top
@@ -191,11 +193,14 @@ your word. A kind has a command or this setting, never both, so the set is refus
 ### Project folders outside the root
 
 The command and the cap cover the root, and rules 2 to 4 above only answer folders under
-it. Rule 1 can answer one outside it, from a project row's own folder for the kind; such
+it. Rule 1 can answer one outside it, from a project row's own folder set with
+`moxi projects set KEY --dir <kind>=PATH` or stored absolute before the root moved; such
 a folder is not backed up and not counted in the cap, and doctor's `<kind>: outside root`
-row and `moxi directories show KIND` name each one with what it misses. After you change a
-kind's root, the same row names the old root while it still holds files, so you can move
-them into the new one.
+row and `moxi directories show KIND` name each one with what it misses and the fix
+(`moxi projects set KEY --no-dir <kind>`). After you change a kind's root, the same row
+names the old root while it still holds files, so you can move them into the new one.
+Removing a project with `moxi projects remove KEY` is refused when it would move where
+an enabled directory kind's folder is found while that folder still holds files.
 
 ## The size cap
 

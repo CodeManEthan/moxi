@@ -74,7 +74,8 @@ def test_alternate_home_and_plan_are_checked_and_fingerprinted(tmp_path):
             f'home = {toml_path(tmp_path / "max")}\n'
             'plan = {tier = "Max 10x", source = "configured", windows = ['
             '{id = "plan", name = "5h", minutes = 300}, '
-            '{id = "plan", name = "7d", minutes = 10080, allowance = 10, unit = "x"}] }\n')
+            '{id = "plan", name = "7d", minutes = 10080, allowance = 10, unit = "x", '
+            'period = "7d"}] }\n')
     (account,) = parsed(text, home_env())
     assert account.source_root == accounts.normalize(tmp_path / "max" / "projects")
     assert account.plan is not None and account.plan.complete
@@ -112,6 +113,9 @@ def test_a_relative_alternate_expands_under_home_and_a_sole_row_is_default():
     ('[[usage_account]]\nid = "a"\nname = "A"\nharness = "claude"\nhome = "/x"\n'
      'plan = {tier = "Max", windows = [{id = "plan", name = "5h", minutes = 0}]}\n',
      "minutes"),
+    ('[[usage_account]]\nid = "a"\nname = "A"\nharness = "claude"\nhome = "/x"\n'
+     'plan = {tier = "Max", windows = [{id = "plan", name = "5h", minutes = 300, '
+     'allowance = 10, unit = "credit"}]}\n', "provider unit without a period"),
 ])
 def test_bad_rows_are_refused(text, problem):
     with pytest.raises(ConfigError, match=problem):

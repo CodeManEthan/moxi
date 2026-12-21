@@ -17,6 +17,7 @@ import pytest
 from moxi_ui.loopback.api import Conflict, Refused
 from moxi.paths import Layout, python
 from moxi_dev.testing import WINDOWS, timed_slack
+from moxi_ui import api as ui_api
 from moxi_ui import settings
 from moxi_ui.page import PAGE
 from moxi_ui.settings import MARK_NEXT_START, MARK_NOW, MARK_SWITCH
@@ -322,6 +323,27 @@ def test_every_command_is_python_dash_p_dash_m_moxi_from_the_runtime_dir():
     assert run.calls[-1][0][-3:] == ["demo", "count", "-4"]
     settings.change("demo", "tags", add="-z", cwd="/rt", env=None, run=run)
     assert "--add=-z" in run.calls[-1][0]
+
+
+@pytest.mark.parametrize("marked", [False, True], ids=["unmarked", "marked"])
+def test_set_unset_and_answer_put_only_the_requests_person_mark_on_the_write_child(marked):
+    base = {"A": "1", ui_api.PERSON_ENV: "forged"}
+    writes = []
+    for write in ({"value": "4"}, {"unset": True}):
+        run = Run()
+        settings.change("demo", "count", cwd="/rt", env=base, person=marked, run=run,
+                        **write)
+        assert run.calls[0][1]["env"] == base
+        writes.append(run.writes[0][1]["env"])
+    run = Run(stdout=b"answered\n", schema=ASKED)
+    settings.answer("demo", "guard.push", on=True, cwd="/rt", env=base, person=marked,
+                    run=run)
+    assert run.calls[0][1]["env"] == base
+    writes.append(run.writes[0][1]["env"])
+    assert base[ui_api.PERSON_ENV] == "forged"
+    assert [env.get(ui_api.PERSON_ENV) for env in writes] == (["1"] * 3 if marked else
+                                                               [None] * 3)
+    assert all(env["A"] == "1" for env in writes)
 
 
 def test_a_file_that_wont_parse_makes_the_section_read_only_with_its_text():
@@ -931,19 +953,19 @@ def test_the_variable_is_one_constant_that_the_module_declares():
     from moxi_ui import module
 
     assert settings.LOCKED_ENV == "MOXI_UI_LOCKED_SETTINGS"
-    assert list(module.INTERNAL_ENV) == [settings.LOCKED_ENV]
+    assert list(module.INTERNAL_ENV) == [settings.LOCKED_ENV, ui_api.PERSON_ENV]
 
 
 class _Shell:
     """A real shell over the `site` fixture, with a signed-in session's requests."""
 
-    def __init__(self, site):
+    def __init__(self, site, *, person=False):
         from moxi_ui.snapshot import ModuleSnapshot
         from test_snapshot import _serve
 
         self.shell, self.thread = _serve(snapshot=ModuleSnapshot(
             cwd=Layout("ui").runtime_dir(), dirs=[str(site)]))
-        session_id, key = self.shell.sessions.store.mint()
+        session_id, key = self.shell.sessions.store.mint(person=person)
         self.browser = [f"Cookie: moxi-ui={session_id}", f"X-Moxi-Key: {key}",
                         "Sec-Fetch-Site: same-origin", "Sec-Fetch-Mode: cors",
                         "Sec-Fetch-Dest: empty"]
@@ -965,6 +987,28 @@ class _Shell:
                                 "/m/ui/api/settings?module=ui", self.browser)
         assert status == 200
         return _by_name(data["sections"][0]["keys"])
+
+
+@pytest.mark.parametrize("marked", [False, True], ids=["unmarked", "marked"])
+def test_set_unset_and_answer_routes_pass_the_sessions_person_mark(site, monkeypatch, marked):
+    seen = []
+
+    def change(module, key, **kwargs):
+        seen.append(("unset" if kwargs["unset"] else "write", kwargs["person"]))
+        return {"ok": True, "lines": [], "warning": None, "fix": None}
+
+    def answer(module, key, **kwargs):
+        seen.append(("answer", kwargs["person"]))
+        return {"ok": True, "lines": [], "warning": None, "fix": None}
+
+    monkeypatch.setattr(settings, "change", change)
+    monkeypatch.setattr(settings, "answer", answer)
+    with _Shell(site, person=marked) as shell:
+        set_verb = settings.set_key.__name__.removesuffix("_key")
+        assert shell.post(set_verb, key="idle_s", value="60")[0] == 200
+        assert shell.post("unset", key="idle_s")[0] == 200
+        assert shell.post("answer", key="choice", answer="on")[0] == 200
+    assert seen == [("write", marked), ("unset", marked), ("answer", marked)]
 
 
 def _history():

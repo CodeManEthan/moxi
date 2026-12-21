@@ -547,6 +547,16 @@ STUBBORN = textwrap.dedent("""
     time.sleep(120)
     """)
 
+#: A far command that runs long and names itself in `argv[1]` once it runs. The file
+#: appears with its pid in it, so a test may wait for the file and then read it.
+LONG_RUN = textwrap.dedent("""
+    import os, sys, time
+    with open(sys.argv[1] + ".tmp", "w") as fh:
+        fh.write(str(os.getpid()))
+    os.replace(sys.argv[1] + ".tmp", sys.argv[1])
+    time.sleep(120)
+    """)
+
 
 def _stubborn_run(far, work, tmp_path) -> tuple[Far, int, Path]:
     marker = tmp_path / "stubborn.pid"
@@ -582,10 +592,8 @@ def test_serve_outlives_its_run_when_the_near_side_goes(far, work, tmp_path, std
 def test_the_near_side_gone_ends_a_long_far_command_at_once_on_every_system(
         far, work, tmp_path):
     marker = tmp_path / "long.pid"
-    long_run = (f"import os, time; open({str(marker)!r}, 'w').write(str(os.getpid())); "
-                "time.sleep(120)")
     one = far()
-    one.send(frames.REQUEST, request(work, [PY, "-c", long_run], timeout_s=300))
+    one.send(frames.REQUEST, request(work, [PY, "-c", LONG_RUN, str(marker)], timeout_s=300))
     send_all(one, work, tmp_path)
     one.until(frames.STARTED)
     wait_for(marker.exists, timeout=PROC_WAIT_S, what="the far command's start")
@@ -606,10 +614,8 @@ def test_on_windows_the_near_side_gone_stops_the_far_run_of_the_place_held(
         far, work, tmp_path):
     marker = tmp_path / "long.pid"
     stopped = tmp_path / "stopped.txt"
-    long_run = (f"import os, time; open({str(marker)!r}, 'w').write(str(os.getpid())); "
-                "time.sleep(120)")
     one = far(str(stopped), script=AS_WINDOWS)
-    one.send(frames.REQUEST, request(work, [PY, "-c", long_run], timeout_s=300))
+    one.send(frames.REQUEST, request(work, [PY, "-c", LONG_RUN, str(marker)], timeout_s=300))
     send_all(one, work, tmp_path)
     one.until(frames.STARTED)
     wait_for(marker.exists, timeout=PROC_WAIT_S, what="the far command's start")

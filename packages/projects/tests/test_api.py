@@ -21,11 +21,21 @@ def test_the_module_offers_interface_1_through_the_core():
 def test_the_module_offers_interface_2_with_for_paths():
     from moxi_projects import module
 
-    assert module.INTERFACES == frozenset({1, 2})
+    assert module.INTERFACES == frozenset({1, 2, 3})
     moxi.modules.reset()
     found = moxi.modules.load("projects", interface=2)
     assert found.ok, found.reason
     assert found.api.for_paths is api.for_paths
+
+
+def test_the_module_offers_interface_3_with_project_dirs(golden_copy):
+    moxi.modules.reset()
+    found = moxi.modules.load("projects", interface=3)
+    assert found.ok, found.reason
+    project = found.api.get("alpha")
+    assert dict(project.dirs) == {}
+    with pytest.raises(TypeError):
+        project.dirs["media"] = "code/alpha"
 
 
 def test_list_projects_answers_every_project_by_key(golden_copy):
@@ -76,7 +86,23 @@ def test_as_dict_gives_the_field_names_and_agents(golden_copy):
     assert api.get("alpha").as_dict() == {
         "key": "alpha", "root": os.path.join(golden_copy, "alpha"), "kind": "project",
         "lead": "lead-a", "associated": ["helper", "scout"], "notes_root": None,
-        "created": api.get("alpha").created, "agents": ["lead-a", "helper", "scout"]}
+        "created": api.get("alpha").created, "agents": ["lead-a", "helper", "scout"],
+        "dirs": {}}
+
+
+def test_a_project_with_dirs_is_read_only_and_hashable(golden_copy):
+    from moxi_projects import store
+
+    updated = store.write(lambda conn: store.update(
+        conn, "gamma", dirs={"media": "code/gamma", "datasets": os.path.join(golden_copy, "d")}))
+    again = api.get("GAMMA")
+    assert updated == again
+    assert hash(updated) == hash(again)
+    assert list(again.dirs.items()) == [("datasets", os.path.join(golden_copy, "d")),
+                                        ("media", os.path.normpath("code/gamma"))]
+    assert again.as_dict()["dirs"] == dict(again.dirs)
+    with pytest.raises(TypeError):
+        again.dirs["other"] = "x"
 
 
 def test_kinds_without_contributions_are_the_built_in_two(site):

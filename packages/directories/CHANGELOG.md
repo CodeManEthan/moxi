@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Contributes to projects through the `moxi.projects` entry-point group (interface 4):
+  `prepare` fills each enabled directory kind's computed relative path for a new
+  project's root so moving the code keeps its folder and moving the kind's root takes
+  the folder with it, and `refuse_remove` refuses removing a project when doing so would
+  move where an enabled directory kind's folder is found while it holds files.
+
 ## 0.1.0 (2026-12-18)
 
 - Named directory kinds for every project, such as media: found for each session, named in its start context and backed up by a command you set.

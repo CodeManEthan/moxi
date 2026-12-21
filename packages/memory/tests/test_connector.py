@@ -179,7 +179,9 @@ def test_the_tool_is_read_only_ends_with_the_untrusted_line_and_bounds_its_input
                               "description": "How many hits."}
     for switch in ("results", "subagents", "scratch", "forks"):
         assert props[switch]["default"] is False
-    assert props["harness"]["enum"] == ["claude", "codex", "opencode", "pi"]
+    assert props["harness"]["enum"] == ["claude", "codex", "opencode", "pi", "grok",
+                                        "muse", "antigravity"]
+    assert "Grok Build, Muse Code, Antigravity" in only.description
     assert isinstance(connector.MEMORY.limit, HOST.Limit)
 
 
@@ -473,6 +475,54 @@ def test_deliveries_ingested_from_a_transcript_are_found_with_their_writer():
     got = {h["writer"]: h["snippet"] for h in result.structured["hits"]}
     assert set(got) == {"hook", "task"}
     assert "comms mail" in got["hook"] and "probe ended" in got["task"]
+
+
+def test_grok_and_muse_sessions_are_found_with_the_models_answer():
+    from moxi_memory import links
+
+    kit = sessions_api.testing
+    grok = kit.GrokSession(sessions_api.root("grok"), cwd="/work/shop")
+    grok.user("a question about the platypus")
+    grok.assistant("the grok platypus answer", turn_id="p1")
+    muse = kit.MuseSession(sessions_api.root("muse"), cwd="/work/shop")
+    muse.head()
+    muse.user("a question about the platypus")
+    muse.started("r1")
+    muse.assistant("the muse platypus answer", run_id="r1")
+    grok.write()
+    muse.write()
+    ingest.run("walk", None, None, launcher=links.Link(links.NONE), then=lambda args: None)
+    result, _ = search({"words": "platypus answer", "project": "shop"})
+    got = {(h["harness"], h["writer"], h["session"]) for h in result.structured["hits"]}
+    assert got >= {("grok", "model", grok.session_id), ("muse", "model", muse.session_id)}
+    result, _ = search({"words": "platypus", "harness": "muse"})
+    assert {h["harness"] for h in result.structured["hits"]} == {"muse"}
+
+
+def test_an_antigravity_session_is_found_and_its_output_only_with_results():
+    from moxi_memory import links
+
+    root = sessions_api.root("antigravity")
+    path = os.path.join(root, "brain", "brain-1", ".system_generated", "logs",
+                        "transcript.jsonl")
+    os.makedirs(os.path.dirname(path))
+    steps = [{"type": "USER_INPUT", "content": "<USER_REQUEST>a platypus?</USER_REQUEST>"},
+             {"type": "PLANNER_RESPONSE", "content": "the platypus answer", "model": "m",
+              "input_tokens": 1, "tool_calls": [{"name": "run_command",
+                                                 "args": {"command": "ls"}}]},
+             {"type": "GENERIC", "content": "walrus.txt"}]
+    with open(path, "w", encoding="utf-8") as fh:
+        for n, step in enumerate(steps):
+            fh.write(json.dumps({"step_index": n, "created_at": "2026-12-01T01:02:03Z",
+                                 **step}) + "\n")
+    ingest.run("walk", None, None, launcher=links.Link(links.NONE), then=lambda args: None)
+    result, _ = search({"words": "platypus", "harness": "antigravity"})
+    assert {(h["writer"], h["session"], h["project"])
+            for h in result.structured["hits"]} == {("unknown", "brain-1", None),
+                                                    ("model", "brain-1", None)}
+    assert search({"words": "walrus"})[0].structured["hits"] == []
+    (hit,) = search({"words": "walrus", "results": True})[0].structured["hits"]
+    assert hit["harness"] == "antigravity" and hit["kind"] == "result"
 
 
 # --- the switches ------------------------------------------------------------------------

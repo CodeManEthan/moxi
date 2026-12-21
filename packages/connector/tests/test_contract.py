@@ -38,6 +38,13 @@ def test_interface_six_adds_the_identified_session_to_a_provider():
     assert api.Provider().on_chat_session is None
 
 
+def test_interface_eleven_is_the_session_hand_off_by_grant():
+    from moxi_connector import module
+
+    assert 11 in module.INTERFACES
+    assert module.INTERFACES == frozenset(range(1, 12))
+
+
 def test_interface_ten_adds_the_words_a_session_taker_may_answer():
     from moxi import modules
 
