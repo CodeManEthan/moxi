@@ -377,13 +377,13 @@ def harness_refusal(harness, tool, tool_input, home, **kw) -> str | None:
 
 def test_copilots_read_grep_glob_and_bash_are_judged_by_copilots_inputs(home):
     t = transcript(home)
-    folder = str(Path(t).parent)
-    for tool, tool_input in (("Read", {"path": t}), ("Grep", {"pattern": "x", "path": folder}),
-                             ("Glob", {"pattern": f"{word(folder)}/*.jsonl"}),
+    transcript_dir = str(Path(t).parent)
+    for tool, tool_input in (("Read", {"path": t}), ("Grep", {"pattern": "x", "path": transcript_dir}),
+                             ("Glob", {"pattern": f"{word(transcript_dir)}/*.jsonl"}),
                              ("Bash", {"command": f"cat {word(t)}"})):
         reason = harness_refusal("copilot", tool, tool_input, home)
         assert reason is not None and "moxi sessions read <session>" in reason, tool
-    assert harness_refusal("copilot", "Grep", {"pattern": "x"}, home, cwd=folder) is not None
+    assert harness_refusal("copilot", "Grep", {"pattern": "x"}, home, cwd=transcript_dir) is not None
     assert harness_refusal("copilot", "Read", {"path": "README.md"}, home) is None
     assert harness_refusal("copilot", "Bash", {"command": f"moxi sessions find {word(t)}"},
                            home) is None
@@ -412,16 +412,16 @@ def test_copilots_bash_is_read_as_powershell_too_on_windows(home, monkeypatch):
 
 def test_muses_read_file_and_search_are_judged_by_their_paths(home):
     t = transcript(home)
-    folder = str(Path(t).parent)
+    transcript_dir = str(Path(t).parent)
     for tool, tool_input in (("read_file", {"path": t}),
-                             ("search", {"pattern": "x", "paths": [folder]}),
-                             ("search", {"pattern": "x", "paths": ["src", folder]}),
-                             ("search", {"pattern": "x", "path": folder})):
+                             ("search", {"pattern": "x", "paths": [transcript_dir]}),
+                             ("search", {"pattern": "x", "paths": ["src", transcript_dir]}),
+                             ("search", {"pattern": "x", "path": transcript_dir})):
         reason = harness_refusal("muse", tool, tool_input, home)
         assert reason is not None and "moxi sessions read <session>" in reason, tool_input
-    assert harness_refusal("muse", "search", {"pattern": "x"}, home, cwd=folder) is not None
+    assert harness_refusal("muse", "search", {"pattern": "x"}, home, cwd=transcript_dir) is not None
     assert harness_refusal("muse", "search", {"pattern": "x", "paths": ["src"]}, home,
-                           cwd=folder) is not None
+                           cwd=transcript_dir) is not None
     assert harness_refusal("muse", "search", {"pattern": "x"}, home) is None
     assert harness_refusal("muse", "read_file", {"path": "README.md"}, home) is None
     assert harness_refusal("muse", "read_file", {"file_path": t}, home) is None
@@ -429,14 +429,14 @@ def test_muses_read_file_and_search_are_judged_by_their_paths(home):
 
 def test_muses_shell_tools_are_judged_where_their_workdir_says(home):
     t = word(transcript(home))
-    folder = word(Path(transcript(home)).parent)
+    transcript_dir = word(Path(transcript(home)).parent)
     for tool in ("bash", "bash_input", "monitor"):
         reason = harness_refusal("muse", tool, {"command": f"cat {t}"}, home)
         assert reason is not None and "moxi sessions read <session>" in reason, tool
         assert harness_refusal("muse", tool, {"command": "cat README.md"}, home) is None
         assert harness_refusal("muse", tool, {"command": f"moxi sessions find {t}"},
                                home) is None
-    relative = {"command": f"cat ./{SESSION}.jsonl", "workdir": folder}
+    relative = {"command": f"cat ./{SESSION}.jsonl", "workdir": transcript_dir}
     assert harness_refusal("muse", "bash", relative, home) is not None
     assert harness_refusal("muse", "bash", {"command": f"cat ./{SESSION}.jsonl"},
                            home) is None
