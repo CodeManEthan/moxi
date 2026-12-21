@@ -19,7 +19,7 @@
   `uncovered`. The watcher's doctor row and `moxi cache doctor` warn about them; they no
   longer count as sessions without a clock, so the row doesn't fail for them.
   Interface 2's `api.uncovered()` gives them to other modules, and None while the watcher
-  isn't reading; its `api.uncovered_fix(entries)` and `api.folder_words(folder)` give the
+  isn't reading; its `api.uncovered_fix(entries)` and `api.claude_dir_words(claude_dir)` give the
   fix and folder words cache's own row uses, so another module's row says the same.
 - Interface 2 adds `api.lifetime_s(harness, provider, model)`: the seconds the lifetime
   table counts for a model, 0 for a free one and None for one with no row.

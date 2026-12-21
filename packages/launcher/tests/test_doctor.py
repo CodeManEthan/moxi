@@ -609,7 +609,7 @@ def covering(entries, *, records=()):
                            [dict(e) for e in entries],
                            clock_records=lambda: [dict(r) for r in records],
                            uncovered_fix=cache_api.uncovered_fix,
-                           folder_words=cache_api.folder_words)
+                           claude_dir_words=cache_api.claude_dir_words)
 
 
 #: cache's fix for a session whose folder can be read, which the row gives as cache does.
@@ -682,11 +682,11 @@ def test_both_settings_are_named_and_both_fixes_given(log, offered, home):
     assert row.fix.startswith(UNLISTED_FIX + "; for a session whose folder")
 
 
-def test_the_fix_and_folder_words_are_what_cache_s_api_gives(log, offered):
+def test_the_fix_and_claude_dir_words_are_what_cache_s_api_gives(log, offered):
     """One owner for the words: the row says what cache's own row would."""
     api = covering([entry(SID)])
     api.uncovered_fix = lambda entries: f"cache's fix for {entries[0]['session']}"
-    api.folder_words = lambda folder: f"cache's words for {folder}"
+    api.claude_dir_words = lambda claude_dir: f"cache's words for {claude_dir}"
     row = clock(api)
     assert row.fix == f"cache's fix for {SID}"
     assert f"{SID} (keep-warm; cache's words for /home/you/.claude-other)" in row.detail

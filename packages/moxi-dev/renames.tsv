@@ -1409,6 +1409,7 @@ launcher	packages/launcher/src/moxi_launcher/doctor.py	keep_warm_row	name	error	
 launcher	packages/launcher/src/moxi_launcher/doctor.py	if any(entry["folder"] is not None for entry in entries):	keep	folder	folder
 launcher	packages/launcher/src/moxi_launcher/doctor.py	unplaced = [entry["session"] for entry in entries if entry["folder"] is None]	keep	folder	folder
 launcher	packages/launcher/src/moxi_launcher/doctor.py	claude_dir = entry["folder"]	keep	folder	folder
+launcher	packages/launcher/src/moxi_launcher/doctor.py	+ cache.claude_dir_words(own[0]["folder"]) + ")"	keep	folder	folder
 launcher	packages/launcher/src/moxi_launcher/exits.py	-	name	_refused	_on_refused
 launcher	packages/launcher/src/moxi_launcher/exits.py	ExitRun.act	name	error	exc
 launcher	packages/launcher/src/moxi_launcher/exits.py	_exit	kwonly	dry_run	dry_run

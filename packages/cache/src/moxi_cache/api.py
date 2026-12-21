@@ -3,7 +3,7 @@
 cache says what a session's cache is; the caller decides what to do about it. A caller
 that has cache as an optional module reaches this module only through
 `moxi.modules.load("cache", interface=...).api`. Interface 2 is interface 1 plus
-`lifetime_s`, `uncovered`, `uncovered_fix` and `folder_words`. cache 0.1.8 offers
+`lifetime_s`, `uncovered`, `uncovered_fix` and `claude_dir_words`. cache 0.1.8 offers
 interface 1 and lacks them all, so a caller that uses any of them loads interface 2 and
 treats that release as absent.
 
@@ -28,7 +28,7 @@ treats that release as absent.
   (`moxi cache timers` and cache's page both list them through it).
 * `uncovered()` (interface 2): the live Claude sessions with no clock that no account the
   watcher watches covers, or None while the watcher isn't reading.
-* `uncovered_fix(entries)` and `folder_words(folder)` (interface 2): cache's fix for some
+* `uncovered_fix(entries)` and `claude_dir_words(claude_dir)` (interface 2): cache's fix for some
   uncovered entries and its words for one's folder, so a caller's row says what cache's does.
 * `asking(env)`: the names of the timer subscriptions a watcher started now would ask
   about a process with this environment, the list it would write as a clock record's
@@ -226,12 +226,12 @@ def uncovered_fix(entries) -> str | None:
     return health.entries_fix(entries)
 
 
-def folder_words(folder) -> str:
+def claude_dir_words(claude_dir) -> str:
     """(interface 2) An uncovered entry's `folder` as cache's rows name it: `folder ~/...`
     with the home written `~`, or that it can't be read for None."""
     from . import health
 
-    return health.folder_words(folder)
+    return health.claude_dir_words(claude_dir)
 
 
 def asking(env) -> tuple[str, ...]:
@@ -278,8 +278,8 @@ __all__ = [
     "SubagentRequest",
     "TIMED_HARNESSES",
     "asking",
+    "claude_dir_words",
     "clock_records",
-    "folder_words",
     "last_requests",
     "lifetime_s",
     "open_store",

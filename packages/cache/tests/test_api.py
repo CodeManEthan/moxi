@@ -56,7 +56,7 @@ def test_interface_1_holds_its_names():
 
 
 def test_interface_2_adds_lifetime_and_uncovered():
-    assert {"lifetime_s", "uncovered", "uncovered_fix", "folder_words"} <= set(api.__all__)
+    assert {"lifetime_s", "uncovered", "uncovered_fix", "claude_dir_words"} <= set(api.__all__)
 
 
 @pytest.mark.parametrize("public_module", [api, opencode])
@@ -277,7 +277,7 @@ def test_uncovered_is_none_while_the_watcher_does_not_read():
     for tick_at, listed_at in ((now, now - 600), (now, None), (now - 600, now - 600)):
         put_reading(tick_at=tick_at, listed_at=listed_at, uncovered=[entry])
         assert api.uncovered() is None
-def test_uncovered_fix_and_folder_words_are_cache_s_own_row_s(monkeypatch):
+def test_uncovered_fix_and_claude_dir_words_are_cache_s_own_row_s(monkeypatch):
     """Another module's row names some of the entries; it gives cache's words for those."""
     from moxi_cache import health
 
@@ -290,9 +290,9 @@ def test_uncovered_fix_and_folder_words_are_cache_s_own_row_s(monkeypatch):
     assert api.uncovered_fix([placed, unplaced]) == health.uncovered_fix(
         {records.UNCOVERED: [placed, unplaced]})
     assert api.uncovered_fix([unplaced]).endswith("moxi cache read b")
-    assert api.folder_words(placed["folder"]) == f"folder ~{os.sep}.claude-other"
-    assert api.folder_words("/elsewhere/.claude") == "folder /elsewhere/.claude"
-    assert api.folder_words(None) == "its folder can't be read"
+    assert api.claude_dir_words(placed["folder"]) == f"folder ~{os.sep}.claude-other"
+    assert api.claude_dir_words("/elsewhere/.claude") == "folder /elsewhere/.claude"
+    assert api.claude_dir_words(None) == "its folder can't be read"
 
 
 # --- lifetime_s -------------------------------------------------------------------------------

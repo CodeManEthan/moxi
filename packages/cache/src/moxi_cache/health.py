@@ -122,7 +122,7 @@ def uncovered_words(reading: Mapping | None) -> str | None:
     uncovered = (reading or {}).get(records.UNCOVERED) or ()
     if not uncovered:
         return None
-    named = [f"{entry['session']} ({folder_words(entry['folder'])})"
+    named = [f"{entry['session']} ({claude_dir_words(entry['folder'])})"
              for entry in uncovered[:NAMED_MAX]]
     if len(uncovered) > NAMED_MAX:
         named.append(f"and {len(uncovered) - NAMED_MAX} more")
@@ -149,7 +149,7 @@ def entries_fix(uncovered: Sequence[Mapping]) -> str | None:
     return "; ".join(fixes) or None
 
 
-def folder_words(claude_dir: str | None) -> str:
+def claude_dir_words(claude_dir: str | None) -> str:
     """An uncovered session's Claude folder as the rows name it: `folder ~/...` with the
     home written `~`, or that it can't be read for None."""
     if claude_dir is None:
@@ -342,7 +342,7 @@ __all__ = [
     "judged",
     "load_records",
     "entries_fix",
-    "folder_words",
+    "claude_dir_words",
     "uncovered_fix",
     "uncovered_words",
     "unread_words",

@@ -60,7 +60,7 @@ or compacts it at expiry: `moxi cache doctor` and `moxi doctor` warn with the se
 its folder. Add the folder to the accounts list to cover it. A session whose folder can't
 be read is named once its process is 30 minutes old. `api.uncovered()` gives the same
 sessions to other modules, and None while the watcher isn't reading; `api.uncovered_fix`
-and `api.folder_words` give the fix and folder words for them, so a row that names some
+and `api.claude_dir_words` give the fix and folder words for them, so a row that names some
 says what cache's does. A Claude session in an
 unlisted folder that turns doesn't list either is one the watcher can't know of.
 

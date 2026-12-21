@@ -692,7 +692,7 @@ def _uncovered_words(named, cache: Any) -> str:
     count = len(named)
     launches = "launch has" if count == 1 else "launches have"
     shown = [f"{_launch_name(row, own)} ({' and '.join(settings)}; "
-             + cache.folder_words(own[0]["folder"]) + ")"
+             + cache.claude_dir_words(own[0]["folder"]) + ")"
              for (row, settings, _), own in named[:NAMED_MAX]]
     if count > NAMED_MAX:
         shown.append(f"and {count - NAMED_MAX} more")
