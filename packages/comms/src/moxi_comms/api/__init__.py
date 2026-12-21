@@ -194,8 +194,8 @@ every other refusal and comms' `unknown` end the send.
   sent: `unknown` when the binding history holds no binding of it then, and `standing`
   only when every binding that covers that second is. `said` (the quotes) and `asked` are
   set when the words count; otherwise both are None and `why` says why, with the cure.
-  `senders` is whose messages may carry them: the connector's identity, then `[words]
-  from`.
+  `senders` is whose messages may carry them: the connector's names (`[connector]
+  identity`, then `identities`), then `[words] from`.
 * Words count from a verified message of one of `senders` sent while it was bound as a
   standing identity, and from the operator's own verified message.
 * What that doesn't prove: the line is text in the message, and comms sees only who sent
@@ -797,8 +797,9 @@ _SESSION_TIERS = frozenset({
 
 def operator_words(message_id, *, timeout_s: float = READ_DEADLINE) -> OperatorWords:
     """The operator's words message `message_id` carries on its words line, when its
-    sender may carry them: the connector's identity or a name in `[words] from`, verified
-    and bound as a standing identity when it sent the message, or the operator.
+    sender may carry them: one of the connector's names (`[connector] identity` and
+    `identities`) or a name in `[words] from`, verified and bound as a standing identity
+    when it sent the message, or the operator.
 
     comms can't tell who wrote the line, only who sent the message. A process that reads
     the operator's credential, which any process of the same user can, can post an
@@ -809,7 +810,7 @@ def operator_words(message_id, *, timeout_s: float = READ_DEADLINE) -> OperatorW
     Raises `DaemonOffline` or `DaemonError` (the binding history that can't be read among
     them), and `moxi.config.ConfigError` when comms' config can't be read."""
     cfg = _config.load()
-    senders = tuple(dict.fromkeys((cfg.connector.identity, *cfg.words.senders)))
+    senders = tuple(dict.fromkeys((*cfg.connector.names, *cfg.words.senders)))
     message = attributed(message_id, timeout_s=timeout_s)
     if message is None:
         return OperatorWords(found=False, senders=senders, why=(

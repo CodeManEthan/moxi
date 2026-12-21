@@ -980,8 +980,8 @@ Comms API interface 8 reads it: `moxi_comms.api.operator_words(message_id)` answ
 quotes and the question when the message's sender may carry your words, and otherwise why
 they don't count. They count from:
 
-- the connector's name (`[connector] identity`), and the names in `[words] from`, which is
-  empty by default. The message has to be verified, and the name has to have been bound
+- the connector's names (`[connector] identity` and `identities`), and the names in
+  `[words] from`, which is empty by default. The message has to be verified, and the name has to have been bound
   as a standing identity when it was sent. Making a name standing later changes no older
   message.
 - you, from a message sent under the operator's name.

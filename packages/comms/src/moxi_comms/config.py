@@ -271,7 +271,7 @@ class ConnectorConfig:
 
 @dataclass
 class WordsConfig:
-    """`[words]`: the names, besides the connector's identity, whose messages may carry
+    """`[words]`: the names, besides the connector's names, whose messages may carry
     the operator's words (`from`), qualified as `--director` is. A name counts only for a
     message it sent while bound as a standing identity (`api.operator_words`)."""
 

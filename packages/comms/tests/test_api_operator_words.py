@@ -94,13 +94,23 @@ def test_a_body_with_windows_line_ends_counts(rig):
     assert read(rig, APP, f"A note.\r\n{LINE}\r\n").said == SAID
 
 
-def test_the_senders_are_the_connectors_name_then_the_settings(rig):
-    write_config(None, f'[connector]\nidentity = "phone"\n[words]\n'
-                       f'from = ["{RELAY}", "phone", "desk@acme", "{RELAY}"]\n')
+def test_a_second_connector_name_counts(rig):
+    write_config(None, f'[connector]\nidentity = "{APP}"\nidentities = ["{RELAY}"]\n')
+    stand(RELAY)
+    held(rig, RELAY)
+    got = read(rig, RELAY)
+    assert (got.found, got.said, got.asked, got.why) == (True, SAID, ASKED, None)
+    assert (got.author, got.tier, got.attribution) == (RELAY, "standing", "verified")
+    assert got.senders == (APP, RELAY)
+
+
+def test_the_senders_are_the_connectors_names_then_the_settings(rig):
+    write_config(None, f'[connector]\nidentity = "phone"\nidentities = ["call", "{RELAY}"]\n'
+                       f'[words]\nfrom = ["{RELAY}", "phone", "desk@acme", "{RELAY}"]\n')
     held(rig, OTHER)
     got = read(rig, OTHER)
-    assert got.senders == ("phone", RELAY, "desk@acme")
-    refused(got, "herald sent it", "phone or relay or desk@acme")
+    assert got.senders == ("phone", "call", RELAY, "desk@acme")
+    refused(got, "herald sent it", "phone or call or relay or desk@acme")
 
 
 def test_another_standing_name_does_not_count(rig):
