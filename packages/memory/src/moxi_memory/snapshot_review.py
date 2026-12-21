@@ -97,17 +97,28 @@ _UNKNOWN = "unknown"
 
 def tokens(text: str) -> list[str]:
     """`text`'s tokens, case folded, in order, cut as the index tokenizer cuts text."""
+    return [word.casefold() for word in _words(text)]
+
+
+def _opening_text(prompt: str) -> str:
+    """The prompt's first `OPENING_WORDS` words as written, not case folded, for a fixed
+    text match."""
+    return " ".join(_words(prompt)[:OPENING_WORDS])
+
+
+def _words(text: str) -> list[str]:
     from .search import token_char
 
     out, word = [], []
     for ch in text:
         if token_char(ch):
             word.append(ch)
-        elif word:
-            out.append("".join(word).casefold())
+            continue
+        if word:
+            out.append("".join(word))
             word = []
     if word:
-        out.append("".join(word).casefold())
+        out.append("".join(word))
     return out
 
 
@@ -123,11 +134,13 @@ def _plain(text: str) -> str:
 
 @dataclass(frozen=True)
 class Marker:
-    """One marker: its words, and where it came from (a file and line, or the prompt)."""
+    """One marker: its words, the line as fixed text, and where it came from (a file and
+    line, or the prompt)."""
 
     words: tuple[str, ...]
     source: str
     line: int
+    text: str = ""
 
     @property
     def plain(self) -> str:
@@ -185,7 +198,7 @@ def load_markers(files: Iterable[str], *, prompt: str | None, min_words: int) ->
             if len(words) < min_words:
                 raise Refused(f"marker file {path} line {number} holds {len(words)} words, "
                               f"fewer than {min_words}: {line.strip()[:80]}", fix)
-            out.markers.append(Marker(tuple(words), path, number))
+            out.markers.append(Marker(tuple(words), path, number, text=line.strip()))
             count += 1
         out.files.append({"path": path, "sha256": hashlib.sha256(data).hexdigest(),
                           "lines": count})
@@ -194,7 +207,7 @@ def load_markers(files: Iterable[str], *, prompt: str | None, min_words: int) ->
         if len(words) < min_words:
             raise Refused(f"the prompt file's opening holds {len(words)} words, fewer than "
                           f"{min_words}, too few to mark the test", fix)
-        out.markers.append(Marker(tuple(words), "prompt", 0))
+        out.markers.append(Marker(tuple(words), "prompt", 0, text=_opening_text(prompt)))
         out.prompt_opening = True
     return out
 

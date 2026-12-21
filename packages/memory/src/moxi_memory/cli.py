@@ -13,7 +13,7 @@
                                  [--exclude-notes GLOB]... [--exclude-session ID]...
                                  [--keep-session ID]... [--cut-session ID]...
                                  [--keep-notes PATH]... [--notes-dir DIR]...
-                                 [--sweep-transcripts]
+                                 [--repo-dir DIR]... [--sweep-transcripts]
 
 `search` prints each hit (harness, session id, time, project, row kind, then a snippet),
 the hits holding every word first and, where hits holding only some of the words fill the
@@ -561,7 +561,8 @@ def _snapshot(args, out, prog: str) -> int:
         return codes.USAGE
     ask = snapshot.Ask(name=args.name, at=at, exclude_notes=tuple(args.exclude_notes),
                        exclude_sessions=tuple(args.exclude_session),
-                       notes_dirs=tuple(args.notes_dir), prompt_file=args.prompt_file,
+                       notes_dirs=tuple(args.notes_dir), repo_dirs=tuple(args.repo_dir),
+                       prompt_file=args.prompt_file,
                        markers=tuple(args.markers), keep_sessions=tuple(args.keep_session),
                        cut_sessions=tuple(args.cut_session),
                        keep_notes=tuple(args.keep_notes),
@@ -697,8 +698,9 @@ def _parser(prog: str) -> argparse.ArgumentParser:
         "add", help="cut a memory snapshot",
         description="Cut a memory snapshot named NAME of everything dated before TIME: a "
                     "trimmed copy of the index and the session table, a list of the "
-                    "transcript files up to TIME, and the notes as they stood then. It "
-                    "runs no ingest and writes nothing outside memory's snapshots folder.")
+                    "transcript files up to TIME, the notes as they stood then, and each "
+                    "named repo cut to its last commit before TIME. It runs no ingest and "
+                    "writes nothing outside memory's snapshots folder.")
     p.add_argument("name", metavar="NAME",
                    help="the snapshot's name: lower-case letters, digits and -")
     p.add_argument("--at", required=True, metavar="TIME",
@@ -734,6 +736,9 @@ def _parser(prog: str) -> argparse.ArgumentParser:
     p.add_argument("--notes-dir", action="append", default=[], metavar="DIR",
                    help="also freeze this notes folder outside the notes root, beside "
                         "config snapshot.notes_dirs (repeatable)")
+    p.add_argument("--repo-dir", action="append", default=[], metavar="DIR",
+                   help="also freeze this repo, cut to its last commit before TIME, "
+                        "beside config snapshot.repo_dirs (repeatable)")
     return parser
 
 

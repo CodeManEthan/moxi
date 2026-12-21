@@ -22,8 +22,10 @@ calls it once, where a launch starts its child.
 
 **The run folder** is `runs/<launch id>/` in the snapshot's folder. It holds `state/`,
 `data/`, `runtime/`, the protected paths (`PROTECTED`) and the run's lock (`RUN_LOCK`).
-The snapshot itself is never written, so any number of runs, at once or later, see the
-same thing.
+The snapshot itself is never written. A run whose snapshot froze the repo the working
+folder lies in also gets its own clone of that repo under `work/`, made with
+`--no-hardlinks`, so a write there stays in the run. Any number of runs, at once or
+later, see the same snapshot.
 
 **A nested launch.** Inside a seat memory's places point into the snapshot, so a launch
 made from inside one finds its snapshot through the caller's run folder, which
@@ -41,7 +43,11 @@ launch in the launcher's live environment:
   folder;
 - `module`: the live data, state, cache and runtime folders of every installed Moxi
   module, the core's own folders left out; memory's data folder, which holds the
-  snapshots, carries the snapshot's frozen `notes/` as an exception;
+  snapshots, carries two exceptions, the snapshot's frozen `notes/` and this run's
+  `work/`;
+- `repo`: each live repo the snapshot holds a clone of;
+- `worktree` and `git`: each linked worktree of such a repo, and its common git folder,
+  where they lie outside the repo, as git lists them at launch;
 - `transcripts`: each transcript root, account root and archive folder sessions reads in
   the live environment, and each folder the snapshot's cut list was listed under or
   reads an archive copy from;
@@ -83,11 +89,15 @@ RUN_LOCK = "run.lock"
 #: The protected paths file's format version.
 PROTECTED_FORMAT = 1
 #: The kinds of protected entry.
+KIND_GIT = "git"
 KIND_HISTORY = "history"
 KIND_MODULE = "module"
 KIND_NOTES = "notes"
+KIND_REPO = "repo"
 KIND_TRANSCRIPTS = "transcripts"
-KINDS = (KIND_HISTORY, KIND_MODULE, KIND_NOTES, KIND_TRANSCRIPTS)
+KIND_WORKTREE = "worktree"
+KINDS = (KIND_GIT, KIND_HISTORY, KIND_MODULE, KIND_NOTES, KIND_REPO, KIND_TRANSCRIPTS,
+         KIND_WORKTREE)
 #: The harness history files, by harness, under the harness's own folder
 #: (`moxi.harnesses.own_dir`): the prompts typed in every session, and Claude Code's
 #: copies of the files its sessions edited.
@@ -106,7 +116,9 @@ class SnapshotPlan:
 
     * `name`, `snapshot_id`, `snapshot_dir`, `at`: the snapshot, its folder and its moment.
     * `launch_id`, `run_dir`: the launch and the run folder `make_snapshot_run` makes.
-    * `work_dir`: the seat's working folder.
+    * `work_dir`: the launch's working folder, as the launch named it.
+    * `seat_dir`: the seat's working folder: the matching place in the run's clone of the
+      repo `work_dir` lies in, or `work_dir` itself when it lies in the caller's run clone.
     * `env`: the variables the seat's session runs with, `SNAPSHOT_ENV` among them.
     * `notes`: each live notes folder the snapshot froze, to its frozen copy.
     * `caller_run_dir`: the caller's run folder, for a launch made from inside a seat.
@@ -119,6 +131,7 @@ class SnapshotPlan:
     launch_id: str
     run_dir: Path
     work_dir: Path
+    seat_dir: Path
     env: Mapping[str, str]
     notes: Mapping[str, Path] = field(default_factory=dict)
     caller_run_dir: Path | None = None
@@ -137,11 +150,14 @@ class ProtectedPath:
 
 @dataclass(frozen=True)
 class Protected:
-    """A run's protected paths, as `load_protected` read them."""
+    """A run's protected paths, as `load_protected` read them, and `work_dir`, the run
+    clone's folder the seat may write in: the run's own `work/`, or the caller's for a
+    launch from inside a seat that works in the caller's clone."""
 
     snapshot_dir: str
     run_dir: str
     entries: tuple[ProtectedPath, ...]
+    work_dir: str = ""
 
 
 class SnapshotRun:
@@ -183,8 +199,10 @@ def snapshot_plan(name: str | os.PathLike, *, launch_id: str, work_dir: str | os
     Raises `Refused`, with the fix, when the snapshot isn't there, was cut by a memory
     newer than this one, lacks a part a seat reads, or holds a cut list that can't be
     read, when the sessions installed doesn't offer the interface the snapshot-read guard
-    reads a call with, since the guard would refuse the seat's every call, or when inside a
-    seat `name` names another snapshot or a run folder of one."""
+    reads a call with, since the guard would refuse the seat's every call, when inside a
+    seat `name` names another snapshot or a run folder of one, and when `work_dir` lies in
+    no git repository (a limit of this version) or in a work tree the snapshot holds no
+    clone of (`snapshot_repo.seat_dir`)."""
     env = os.environ if env is None else env
     _check_launch_id(launch_id)
     work = Path(work_dir)
@@ -200,11 +218,14 @@ def snapshot_plan(name: str | os.PathLike, *, launch_id: str, work_dir: str | os
     _check_parts(snapshot_dir)
     _check_guard()
     run_dir = snapshot_dir / snapshot.RUNS_DIR / launch_id
+    from . import snapshot_repo
+
+    seat = snapshot_repo.seat_dir(snapshot_dir, run_dir, work, caller_run_dir=caller)
     return SnapshotPlan(
         name=found["name"], snapshot_id=snapshot_dir.name, snapshot_dir=snapshot_dir,
         at=float(found["at"]), launch_id=launch_id, run_dir=run_dir, work_dir=work,
-        env=_variables(snapshot_dir, run_dir), notes=_frozen_notes(snapshot_dir, found),
-        caller_run_dir=caller)
+        seat_dir=seat, env=_variables(snapshot_dir, run_dir),
+        notes=_frozen_notes(snapshot_dir, found), caller_run_dir=caller)
 
 
 def _check_launch_id(launch_id: str) -> None:
@@ -391,7 +412,8 @@ def make_snapshot_run(name: str | os.PathLike, *, launch_id: str,
                       env: Mapping[str, str] | None = None) -> SnapshotRun:
     """Make the run folder of a seat on the snapshot `name` (or the caller's run folder,
     as `snapshot_plan` takes it) for the launch `launch_id` working in `work_dir`: the
-    state template copied in, the run's `data/` and `runtime/`, the protected paths, and
+    state template copied in, the run's `data/` and `runtime/`, the protected paths, the
+    run's own clone of a repo the snapshot froze when the working folder lies in one, and
     the run's lock, held by this process (`SnapshotRun.release`). `notes_dir` is the
     launch's notes folder as the launch names it, if it names one. `env` is the
     launching process's environment (`os.environ` when None).
@@ -415,13 +437,23 @@ def make_snapshot_run(name: str | os.PathLike, *, launch_id: str,
                     run_dir / RUN_STATE_DIR / settings.MODULE)
         for part in (RUN_DATA_DIR, RUN_RUNTIME_DIR):
             files.private_dir(run_dir / part)
+        from . import snapshot_repo
+
+        own_work = run_dir / snapshot_repo.WORK_DIR
         if plan.caller_run_dir is not None:
-            entries = _moved(load_protected(plan.caller_run_dir).entries,
-                             plan.caller_run_dir, run_dir)
+            caller = load_protected(plan.caller_run_dir)
+            kept = None if _within(plan.seat_dir, own_work) else Path(caller.work_dir)
+            entries = _moved(caller.entries, plan.caller_run_dir, run_dir, keep=kept)
+            work = kept or own_work
         else:
             entries = protected_paths(plan, notes_dir=notes_dir, env=env)
+            work = own_work
         write_protected(run_dir, Protected(str(plan.snapshot_dir), str(run_dir),
-                                           tuple(entries)))
+                                           tuple(entries), str(work)))
+        if _within(plan.seat_dir, own_work):
+            snapshot_repo.clone_into_run(plan.snapshot_dir, run_dir, plan.work_dir)
+            # A working folder made after the commit the clone holds, so the seat starts.
+            plan.seat_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     except BaseException:
         hold.close()
         snapshot.remove_tree(run_dir)
@@ -464,11 +496,16 @@ def protected_paths(plan: SnapshotPlan, *, notes_dir: str | os.PathLike | None =
     own_notes = _launch_notes_dir(plan.work_dir, notes_dir)
     if own_notes is not None:
         add(KIND_NOTES, own_notes)
+    from . import snapshot_repo
+
     memory_data = os.path.normpath(os.path.abspath(settings.data_dir(env)))
+    notes_copy = str(plan.snapshot_dir / snapshot.NOTES_DIR)
+    work_copy = str(plan.run_dir / snapshot_repo.WORK_DIR)
     for module_dir in _module_dirs(env):
-        exceptions = ((str(plan.snapshot_dir / snapshot.NOTES_DIR),)
-                      if module_dir == memory_data else ())
+        exceptions = (notes_copy, work_copy) if module_dir == memory_data else ()
         add(KIND_MODULE, module_dir, exceptions)
+    for kind, path in snapshot_repo.protected_places(plan.snapshot_dir):
+        add(kind, path)
     for root in (*_transcript_roots(env),
                  *cut_list_roots(plan.snapshot_dir / snapshot.CUT_LIST)):
         add(KIND_TRANSCRIPTS, root)
@@ -554,9 +591,13 @@ def _history_files(env: Mapping[str, str]) -> list[str]:
     return out
 
 
-def _moved(entries: Iterable[ProtectedPath], old: Path, new: Path) -> list[ProtectedPath]:
-    """`entries` with each path under the run folder `old` moved under `new`."""
+def _moved(entries: Iterable[ProtectedPath], old: Path, new: Path, *,
+           keep: Path | None = None) -> list[ProtectedPath]:
+    """`entries` with each path under the run folder `old` moved under `new`, but for
+    those at or under `keep`, the caller's clone a nested seat goes on working in."""
     def move(path: str) -> str:
+        if keep is not None and _within(Path(path), keep):
+            return path
         rel = os.path.relpath(path, old)
         return path if rel == os.pardir or rel.startswith(os.pardir + os.sep) \
             else os.path.normpath(os.path.join(new, rel))
@@ -566,12 +607,24 @@ def _moved(entries: Iterable[ProtectedPath], old: Path, new: Path) -> list[Prote
             for e in entries]
 
 
+def _within(path: Path, top: Path) -> bool:
+    """True when `path` is `top` or lies under it, as written."""
+    rel = os.path.relpath(os.path.normpath(path), os.path.normpath(top))
+    return rel != os.pardir and not rel.startswith(os.pardir + os.sep)
+
+
+def _work_name() -> str:
+    from .snapshot_repo import WORK_DIR
+
+    return WORK_DIR
+
+
 def write_protected(run_dir: Path, protected: Protected) -> None:
     """Write the run's protected paths file, read-only."""
     from moxi import files
 
     data = {"protected": PROTECTED_FORMAT, "snapshot": protected.snapshot_dir,
-            "run": protected.run_dir,
+            "run": protected.run_dir, "work": protected.work_dir,
             "entries": [{"kind": e.kind, "path": e.path, "real": e.real,
                          "exceptions": [{"path": w, "real": r} for w, r in e.exceptions]}
                         for e in protected.entries]}
@@ -592,7 +645,9 @@ def load_protected(run_dir: str | os.PathLike) -> Protected:
                           tuple((_text(x["path"]), _text(x["real"]))
                                 for x in e["exceptions"]))
             for e in data["entries"])
-        return Protected(_text(data["snapshot"]), _text(data["run"]), entries)
+        run = _text(data["run"])
+        work = data.get("work") or os.path.join(run, _work_name())
+        return Protected(_text(data["snapshot"]), run, entries, _text(work))
     except (KeyError, TypeError) as exc:
         raise ValueError(f"{run_dir}'s {PROTECTED} is not a protected paths file "
                          f"({exc})") from None
@@ -637,10 +692,13 @@ __all__ = [
     "CONFIG_MODULES",
     "HISTORY",
     "KINDS",
+    "KIND_GIT",
     "KIND_HISTORY",
     "KIND_MODULE",
     "KIND_NOTES",
+    "KIND_REPO",
     "KIND_TRANSCRIPTS",
+    "KIND_WORKTREE",
     "NOTES_INTERFACE",
     "PROTECTED",
     "PROTECTED_FORMAT",

@@ -22,6 +22,8 @@ in its manifest. The folder holds:
   snapshot sets (`CONFIG_KEYS`) replaced;
 - `notes/`, each notes folder as it stood at the moment, the notes root in `notes/root/`
   and each other folder named in `notes/<n>/` (`moxi_notes.api.tree_at`);
+- `repos/`, each repo named at the cut, cloned through git and cut to its last commit
+  before the moment, one work tree in `repos/<n>/` (`moxi_memory.snapshot_repo`);
 - `runs/`, the only folder left writable, for the runs that use the snapshot.
 
 `runs.jsonl` beside the snapshots is the ledger of the sessions that ran in a snapshot
@@ -39,10 +41,12 @@ part folder, and notes writes its export there. Before anything is copied, the l
 must have read everything dated before the moment (`snapshot_index.check_caught_up`).
 
 The steps, in order: the checks, with the markers read and, given a prompt file, the
-review's look at the live index (`snapshot_review.prepare`); the index copy; the state
-copy; the notes; the settling (`snapshot_review.settle`): the marker hits in the index
-copy and, when asked, the transcripts, the marked notes files dropped, the review's look
-at the frozen notes, and a refusal while any hit or listed record is unsettled; the cut
+review's look at the live index (`snapshot_review.prepare`), and the repo checks
+(`snapshot_repo.prepare`), which write nothing; the index copy; the state copy; the notes;
+the repo clones (`snapshot_repo.write`); the settling (`snapshot_review.settle`): the
+marker hits in the index copy and, when asked, the transcripts, the marked notes files
+dropped, the review's look at the frozen notes, and a refusal while any hit or listed
+record is unsettled; the cut
 list, with each session cut at a marker cut at its own moment; the index trims, which
 read the cut list; the state template, from the trimmed index; the index's records; the
 config copies; the manifest and `excluded.jsonl`; the purge of the index copy and the
@@ -125,6 +129,7 @@ class Ask:
     exclude_notes: tuple[str, ...] = ()
     exclude_sessions: tuple[str, ...] = ()
     notes_dirs: tuple[str, ...] = ()
+    repo_dirs: tuple[str, ...] = ()
     prompt_file: str | None = None
     markers: tuple[str, ...] = ()
     keep_sessions: tuple[str, ...] = ()
@@ -240,10 +245,12 @@ def add(ask: Ask, *, env: Mapping[str, str] | None = None,
         raise Refused(f"a snapshot named {ask.name} exists", "choose another name")
     notes_dirs = _notes_dirs(ask, config)
     exclude_notes = (*config["snapshot.exclude_notes"], *ask.exclude_notes)
-    from . import snapshot_index, snapshot_review
+    from . import snapshot_index, snapshot_repo, snapshot_review
 
     review = snapshot_review.prepare(ask, config, env=env)
     snapshot_index.check_caught_up(ask.at, env=env)
+    repo_plans = snapshot_repo.prepare(ask, config, env=env, notes_dirs=notes_dirs,
+                                       exclude=exclude_notes, markers=review.markers)
     with _cutting(env) as (snapshot_id, part):
         cut = _Cut(ask, snapshot_id, part, snapshots_dir(env) / snapshot_id, env)
         _note(say, f"cutting {ask.name} into {part}")
@@ -252,6 +259,7 @@ def add(ask: Ask, *, env: Mapping[str, str] | None = None,
         copy_state(template, env=env)
         runs = ledger_sessions(env)
         held = _notes(cut, notes_dirs, exclude_notes)
+        snapshot_repo.write(cut, repo_plans)
         settled = snapshot_review.settle(
             review, ask, db=db, runs=runs, config=config, say=say,
             copies=snapshot_review.notes_copies(part, cut.manifest["notes"]))
@@ -646,6 +654,7 @@ def _write_own_files(cut: _Cut, *, exclude_notes: Sequence[str]) -> None:
         "params": {"exclude_notes": list(exclude_notes),
                    "exclude_sessions": list(ask.exclude_sessions),
                    "notes_dirs": list(ask.notes_dirs),
+                   "repo_dirs": list(ask.repo_dirs),
                    "prompt_file": ask.prompt_file, "markers": list(ask.markers),
                    "keep_sessions": list(ask.keep_sessions),
                    "cut_sessions": list(ask.cut_sessions),
