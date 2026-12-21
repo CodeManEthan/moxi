@@ -371,7 +371,7 @@ def test_shells_all_stopped_leave_no_word(conn):
 
 
 def test_a_codex_session_reads_its_cache_with_the_codex_sessions_dir(conn):
-    launched(conn, request_id="c1", harness="codex", target="terminal", session_id=NEW,
+    launched(conn, request_id="c1", harness="codex", target="headless", session_id=NEW,
              values={"recycle_on_expiry": "clear"}, env={"CODEX_HOME": "/home/x/.cx"})
     store.learn_session(conn, "c1", NEW, "sender")
     cache = FakeCache()
@@ -598,17 +598,19 @@ def test_an_unconfirmed_clear_checks_stuck_only_after_its_run_ended(conn, monkey
     seen = []
 
     def after(opened, row, session_id, run_id, **options):
-        seen.append((store.get_run(opened, run_id), options["cache"]))
+        seen.append((store.get_run(opened, run_id), options["cache"], options["env"]))
         return stuck.Reading("read")
 
     install_cache(monkeypatch, RequestsCache())
     monkeypatch.setattr(recycle.stuck, "after", after)
     session = FakeSession([Result("failed", "timeout")])
     verdict = recycle.ask_expiry(SID, conn=conn, turns=FakeTurns(session),
-                                 slots_api=FakeSlots(), settings=SETTINGS)
+                                 slots_api=FakeSlots(), settings=SETTINGS,
+                                 caller_env={"CODEX_HOME": "/home/you/.other"})
     assert verdict.outcome == "unconfirmed"
     assert len(seen) == 1 and not seen[0][0].open
     assert seen[0][1] is stuck.LOOK
+    assert seen[0][2] == {"CODEX_HOME": "/home/you/.other"}
 
 
 def test_the_default_cache_seam_stops_a_counted_expiry_ask(conn, monkeypatch):
@@ -1982,16 +1984,113 @@ def test_an_opencode_clear_never_acts_on_a_cold_read_of_code_changed(conn, monke
     assert session.commands == [] and store.runs(conn, request_id="o1") == []
 
 
-def test_a_codex_clear_still_acts_on_a_cold_read_of_code_changed(conn):
-    launched(conn, request_id="c1", harness="codex", target="terminal", session_id=NEW,
-             values={"recycle_on_expiry": "clear"})
+def codex_launch(conn, *, target="headless", expiry="clear"):
+    launched(conn, request_id="c1", harness="codex", target=target, session_id=NEW,
+             values={"recycle_on_expiry": expiry}, env={"CODEX_HOME": "/home/you/.codex"})
     store.learn_session(conn, "c1", NEW, "sender")
     session = FakeSession([ran()])
     session.session_id = NEW
-    verdict = recycle.ask_expiry(NEW, conn=conn, turns=FakeTurns(session),
-                                 slots_api=FakeSlots(), cache=CodedCache(recycle.CHANGED),
-                                 settings=SETTINGS)
-    assert verdict.outcome == "cleared"
+    return session
+
+
+def codex_ask(conn, session, cache, **kw):
+    return recycle.ask_expiry(NEW, conn=conn, turns=FakeTurns(session),
+                              slots_api=FakeSlots(), cache=cache, settings=SETTINGS,
+                              comms=None, **kw)
+
+
+def test_a_codex_clear_never_acts_on_a_cold_read_of_code_changed(conn):
+    session = codex_launch(conn)
+    verdict = codex_ask(conn, session, CodedCache(recycle.CHANGED))
+    assert (verdict.outcome, verdict.word) == (None, recycle.CHANGED)
+    assert session.commands == [] and store.runs(conn, request_id="c1") == []
+
+
+class DriftCache(FakeCache):
+    """A cold cache that also opens drift stores, each one recorded with its `learn`."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.opened = []
+
+    def open_store(self, *, learn):
+        made = SimpleNamespace(learn=learn)
+        self.opened.append(made)
+        return made
+
+
+class DriftWarmCache(WarmCache):
+    def __init__(self, *ages, **kw):
+        super().__init__(*ages, **kw)
+        self.opened = []
+
+    def open_store(self, *, learn):
+        made = SimpleNamespace(learn=learn)
+        self.opened.append(made)
+        return made
+
+
+def test_a_codex_clear_reads_with_a_read_only_drift_store(conn):
+    session = codex_launch(conn)
+    cache = DriftCache()
+    assert codex_ask(conn, session, cache).outcome == "cleared"
+    assert [made.learn for made in cache.opened] == [False]
+    assert cache.reads[0][2]["store"] is cache.opened[0]
+
+
+def test_a_claude_clear_opens_no_drift_store(conn):
+    cache = DriftCache()
+    assert ask(conn, cache=cache).verdict.outcome == "cleared"
+    assert cache.opened == [] and "store" not in cache.reads[0][2]
+
+
+def test_a_codex_compact_reads_every_time_with_one_read_only_store(conn):
+    session = codex_launch(conn, expiry="compact")
+    cache = DriftWarmCache(IN, ttl=3600.0, response=0.0)
+    verdict = codex_ask(conn, session, cache)
+    assert verdict.outcome == "compacted", verdict
+    assert [made.learn for made in cache.opened] == [False]
+    assert len(cache.reads) == 2
+    assert all(read[2]["store"] is cache.opened[0] for read in cache.reads)
+
+
+def test_a_store_that_will_not_open_reads_without_one(conn):
+    session = codex_launch(conn)
+
+    class Broken(FakeCache):
+        def open_store(self, *, learn):
+            raise OSError("no record")
+
+    cache = Broken()
+    assert codex_ask(conn, session, cache).outcome == "cleared"
+    assert "store" not in cache.reads[0][2]
+
+
+@pytest.mark.parametrize("target", ["terminal", "slot"])
+@pytest.mark.parametrize("expiry", ["clear", "compact"])
+def test_a_codex_launch_with_a_window_is_blocked_draft_and_never_commanded(conn, target,
+                                                                         expiry):
+    session = codex_launch(conn, target=target, expiry=expiry)
+    cache = (FakeCache() if expiry == "clear"
+             else WarmCache(IN, ttl=3600.0, response=0.0))
+    verdict = codex_ask(conn, session, cache)
+    assert (verdict.outcome, verdict.word) == ("blocked", "draft")
+    assert session.commands == []
+    [run] = store.runs(conn, request_id="c1")
+    assert (run.kind, run.outcome, run.word) == (expiry, "blocked", "draft")
+
+
+def test_a_codex_window_dry_run_says_blocked_and_writes_no_run(conn):
+    session = codex_launch(conn, target="terminal")
+    verdict = codex_ask(conn, session, FakeCache(), dry_run=True)
+    assert (verdict.outcome, verdict.word) == ("blocked", "draft")
+    assert store.runs(conn, request_id="c1") == []
+
+
+def test_an_opencode_launch_with_a_window_is_not_held_by_the_codex_lock(conn):
+    launched(conn, request_id="o2", harness="opencode", target="terminal", session_id=NEW)
+    row = store.get(conn, "o2")
+    assert recycle.codex_window(row) is None
 
 
 def test_an_opencode_session_compacts_in_its_window(conn, monkeypatch):
