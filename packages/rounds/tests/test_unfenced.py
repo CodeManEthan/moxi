@@ -16,8 +16,8 @@ import pytest
 from moxi import paths as core_paths, terminal
 from moxi.paths import Layout, UnfencedTest as CoreUnfencedTest
 
-from moxi_rounds import (folders, index, opening, paths, places, queue_file, removal,
-                         settings, sweeping, write)
+from moxi_rounds import (folders, index, opening, paths, places, queue_file, quiet,
+                         removal, settings, sweeping, write)
 from moxi_rounds.cli import main
 from moxi_rounds.errors import RoundsError, UnfencedTest
 
@@ -79,6 +79,7 @@ def _writers():
         "round lock": lambda: write.round_lock("proj-a", "a-round"),
         "project lock": lambda: write.project_lock("proj-a"),
         "queue": lambda: queue_file.queue_dir("proj-a"),
+        "quiet": quiet.quiet_dir,
         "scratch": places.scratch_root,
         "sweep trash": removal.trash_dir,
         "sweep start file": sweeping.started_file,

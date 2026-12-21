@@ -179,11 +179,13 @@ class Background:
     first process."""
 
     def __init__(self, place: Path, argv: Sequence[str],
-                 call: Callable[[Background], object], *, tag: str | None = None):
+                 call: Callable[[Background], object], *, tag: str | None = None,
+                 on_done: Callable[[], None] | None = None):
         self.place = place
         self.argv = tuple(str(word) for word in argv)
         self.tag = tag or check_line.new_tag()
         self._call = call
+        self._on_done = on_done
         self._stop = threading.Event()
         self._done = threading.Event()
         self._result: object = None
@@ -210,6 +212,8 @@ class Background:
                     self._tag_file.unlink(missing_ok=True)
             except OSError:
                 pass
+            if self._on_done is not None:
+                self._on_done()
             self._done.set()
 
     @property
@@ -414,7 +418,8 @@ class QueueCi:
                   memory_mib: int | None, step: str, output: Path,
                   values: Mapping[str, object], workers: int | None = None,
                   alone: bool = False, limit_s: float | None = None,
-                  background: Background | None = None) -> HeldRun:
+                  background: Background | None = None,
+                  command_env: Mapping[str, str] | None = None) -> HeldRun:
         try:
             cap = checking.check_cap(memory_mib, env=self.env)
         except (OSError, config.ConfigError) as exc:
@@ -455,7 +460,10 @@ class QueueCi:
             except OSError:
                 output_start = 0
             try:
-                with check_temp.held(gitreads.git_env(),
+                run_env = gitreads.git_env()
+                if command_env is not None:
+                    run_env.update(command_env)
+                with check_temp.held(run_env,
                                      about={"argv": list(argv), "cwd": str(place),
                                             "output": str(output)}) as temp:
                     began = time.monotonic()
@@ -525,16 +533,21 @@ class QueueCi:
     def start_check(self, place: Path, argv: Sequence[str], values: Mapping[str, object],
                     *, timeout_s: float, memory_mib: int | None = None,
                     workers: int | None = None, alone: bool = False,
-                    wait_s: float | None = None) -> Background:
+                    wait_s: float | None = None,
+                    command_env: Mapping[str, str] | None = None,
+                    on_done: Callable[[], None] | None = None) -> Background:
         """`check`'s run in a thread of this process, its handle given at once."""
         words = tuple(str(word) for word in argv)
         return Background(place, words, lambda running: self._held_run(
             place, words, timeout_s=timeout_s, memory_mib=memory_mib, workers=workers,
             alone=alone, step=CARRY_STEP, output=self.local_log.with_name("carry.log"),
-            values=values, limit_s=wait_s, background=running))
+            values=values, limit_s=wait_s, background=running,
+            command_env=command_env), on_done=on_done)
 
     def start_local(self, place: Path, values: Mapping[str, str], *,
-                    wait_s: float | None = None) -> Background:
+                    wait_s: float | None = None,
+                    command_env: Mapping[str, str] | None = None,
+                    on_done: Callable[[], None] | None = None) -> Background:
         """`local`'s run in a thread of this process, its handle given at once; its
         result is the `Local`. The setting must declare `local`."""
         if self.found.local is None:
@@ -548,11 +561,11 @@ class QueueCi:
                                  workers=self.found.local_workers,
                                  alone=self.found.local_alone, step=ci.LOCAL,
                                  output=self.local_log, values=values, limit_s=wait_s,
-                                 background=running)
+                                 background=running, command_env=command_env)
             return Local(ran.argv, ran.exit_code, ran.duration_s, ran.output, ran.held,
                          ran.ended)
 
-        return Background(place, argv, call)
+        return Background(place, argv, call, on_done=on_done)
 
     def retest(self, place: Path, values: Mapping[str, object], report: Path, *,
                wait_s: float | None = None) -> RetestRun:

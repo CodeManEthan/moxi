@@ -269,7 +269,7 @@ def test_comms_line_reaches_an_answer_in_every_state_whatever_its_identitys_leng
     config.check_text(f'[connector]\nidentity = "{me}"\n')
     first, second = "session_" + "d4" * 12, "session_" + "a1" * 12
     if word != "missing":
-        address.record_session(me, first)
+        address.record_session(me, first, names=(me,))
 
     def change(doc):
         if word == "fell-back":
@@ -280,8 +280,8 @@ def test_comms_line_reaches_an_answer_in_every_state_whatever_its_identitys_leng
         return doc
 
     if word != "missing":
-        address.update(change)
-    assert address.wake_state(address.read(), me) == word
+        address.update(change, name=me, names=(me,))
+    assert address.wake_state(address.read(name=me, names=(me,)), me) == word
     state, provider = comms("connector").build()
     state.config, state.env = config.ConnectorConfig(identity=me), dict(os.environ)
     asked = Registry.of({"comms": Provider(reply_key=provider.reply_key,
@@ -294,7 +294,7 @@ def test_comms_line_reaches_an_answer_in_every_state_whatever_its_identitys_leng
         return got
 
     line = asyncio.run(main())["wake"]
-    before, _, after = address.wake_line(me).partition(me)
+    before, _, after = address.wake_line(me, names=(me,)).partition(me)
     assert line.startswith(before) and line.endswith(after)
     shown = line[len(before):len(line) - len(after)]
     if length <= IDENTIFIER_MAX_CHARS:
@@ -772,8 +772,10 @@ def test_startup_hands_the_id_to_comms_and_records_it(registry):
         SimpleNamespace(log=logged.update)))
     assert logged["session"] == "recorded" and got.structured is None
     assert comms("connector").NOTE in got.text
+    connector_cfg = comms("config").load().connector
     assert [line for line in got.text.splitlines()
             if line in startup.SESSION_LINES.values()] == [startup.SESSION_NOT_TESTED]
     assert logged["session_word"] == "not-tested" and session not in got.text
-    kept = comms("chat_address").read()
+    kept = comms("chat_address").read(name=connector_cfg.identity,
+                                       names=connector_cfg.names)
     assert kept["session"] == session and (kept["seq"], kept["attempt"]) == (0, None)

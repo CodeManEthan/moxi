@@ -1650,6 +1650,7 @@ launcher	packages/launcher/src/moxi_launcher/targets.py	sweep	name	folder	run_di
 launcher	packages/launcher/src/moxi_launcher/targets.py	notes["CLAUDE_TRUST_DIR"] = {"folder": str(seed.trust_root(launch.cwd)),	keep	folder	folder
 launcher	packages/launcher/src/moxi_launcher/targets.py	the home folder `env` names (`HOME`, else `USERPROFILE`); None when one is unset."""	keep	HOME	HOME
 launcher	packages/launcher/src/moxi_launcher/targets.py	trust = {"folder": seeded.root_dir, "file": seeded.file, "seed": seeded.outcome}	keep	folder	folder
+launcher	packages/launcher/src/moxi_launcher/tick.py	round_dirs = _ROUND_DIRS.set({})	keep	set	set
 launcher	packages/launcher/src/moxi_launcher/waits.py	Reads.shared	name	err	exc
 launcher	packages/launcher/src/moxi_launcher/waits.py	directed	name	err	exc
 launcher	packages/launcher/tests/launcher_child.py	main	name	error	exc
@@ -6771,6 +6772,7 @@ turns	packages/turns/src/moxi_turns/endpoint.py	or d.state not in (_STEERING, _S
 turns	packages/turns/src/moxi_turns/guards/__init__.py	#: `any`, `main` or `agents`.	keep	any	any
 turns	packages/turns/src/moxi_turns/guards/__init__.py	WHO = ("any", "main", "agents")	keep	any	any
 turns	packages/turns/src/moxi_turns/guards/__init__.py	who: str = "any"	keep	any	any
+turns	packages/turns/src/moxi_turns/guards/kill_process.py	env = psutil.Process(pid).environ()  # noqa: MX3 -- psutil API	keep	environ	environ
 turns	packages/turns/src/moxi_turns/guards/removal.py	_closing_line	kwonly	tabs	tabs
 turns	packages/turns/src/moxi_turns/guards/removal.py	_word_passes	kwonly	has_rmdir	has_rmdir
 turns	packages/turns/src/moxi_turns/guards/run.py	Entry.covers	name	input	tool_input
@@ -7738,6 +7740,7 @@ usage	packages/usage/tests/test_bench.py	usage_block=usage(input=3, cache_read=c
 usage	packages/usage/tests/test_bench.py	usage_block=usage(input=rnd.randint(1, 20),	use	input=	input_tokens=
 usage	packages/usage/tests/test_browser_addresses.py	child.assistant("Found it.", usage=T.usage(input=100, output=400),	use	input=	input_tokens=
 usage	packages/usage/tests/test_browser_addresses.py	t.assistant("Done.", usage=T.usage(input=200, output=1000 + m * 500),	use	input=	input_tokens=
+usage	packages/usage/tests/test_browser_borders.py	BULK = [{"session": session_id(200 + n), "folder": "proj-b", "model": SONNET, "requests": 1, "output": 10,	keep	folder	folder
 usage	packages/usage/tests/test_browser_chart.py	-	name	test_without_projects_the_filter_is_folder_and_filters_by_the_whole_path	test_without_projects_the_filter_is_dir_and_filters_by_the_whole_path
 usage	packages/usage/tests/test_browser_chart.py	t.assistant("Done.", usage=T.usage(input=200, output=1000 + m * 500),	use	input=	input_tokens=
 usage	packages/usage/tests/test_browser_frame.py	t.assistant("Done.", usage=T.usage(input=200, output=1000 + m * 500),	use	input=	input_tokens=
@@ -8069,6 +8072,30 @@ launcher	packages/launcher/tests/test_replay.py	now = {"HOME": "/elsewhere", BUS
 launcher	packages/launcher/tests/test_replay.py	assert common.replay_env(base, now) == {"HOME": "/h", BUS: "unix:path=/run/user/7/now"}	keep	HOME	HOME
 launcher	packages/launcher/tests/test_replay.py	assert common.replay_env(base, {"HOME": "/elsewhere"}) == base	keep	HOME	HOME
 launcher	packages/launcher/tests/test_replay.py	assert common.replay_env({"HOME": "/h"}, {"HOME": "/elsewhere"}) == {"HOME": "/h"}	keep	HOME	HOME
+launcher	packages/launcher/src/moxi_launcher/page.py	"default": _table(target=_text(), slot=Out("int", nullable=True)),	keep	nullable	nullable
+launcher	packages/launcher/src/moxi_launcher/page.py	"scratch": Field("bool", required=False),	keep	required	required
+launcher	packages/launcher/src/moxi_launcher/page.py	"task": Field("string", required=False),	keep	required	required
+launcher	packages/launcher/src/moxi_launcher/page.py	#: `project` is the project cloud started it for. `refused` is the launcher's refusal	keep	refused	refused
+launcher	packages/launcher/src/moxi_launcher/pagehandlers.py	return {"refused": {"code": code, "row": row, "problem": problem, "hint": hint},	keep	refused	refused
+launcher	packages/launcher/src/moxi_launcher/pagehandlers.py	return {"refused": None, "lines": lines,	keep	refused	refused
+launcher	packages/launcher/src/moxi_launcher/pagehandlers.py	problem = _text_of(getattr(started, "refused", None)) or CLOUD_NO_LINE	keep	refused	refused
+launcher	packages/launcher/tests/test_browser_home_cloud.py	STARTED = {"refused": None, "lines": LINES, "link": LINK, "project": "shop"}	keep	refused	refused
+launcher	packages/launcher/tests/test_browser_home_cloud.py	REFUSED = {"refused": {"code": "cloud-refused", "row": None, "problem": "origin: not on GitHub",	keep	refused	refused
+launcher	packages/launcher/tests/test_browser_home_cloud.py	file.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
+launcher	packages/launcher/tests/test_page_cloud.py	base = dict(ok=True, how="link", project="shop", data_repos=[],	keep	ok	ok
+launcher	packages/launcher/tests/test_page_cloud.py	output=None, refused=None, code=None, later_field="ignored")	keep	refused	refused
+launcher	packages/launcher/tests/test_page_cloud.py	monkeypatch.setattr(pagehandlers, "_logged", set())	keep	set	set
+launcher	packages/launcher/tests/test_page_cloud.py	assert said == {"refused": {"code": "no-cloud", "row": None,	keep	refused	refused
+launcher	packages/launcher/tests/test_page_cloud.py	assert said["refused"]["code"] == "cloud-unloaded"	keep	refused	refused
+launcher	packages/launcher/tests/test_page_cloud.py	assert said["refused"]["problem"] == pagehandlers.CLOUD_UNLOADED[1].format(reason)	keep	refused	refused
+launcher	packages/launcher/tests/test_page_cloud.py	refused = cloud_start({"project": "shop"})["refused"]	keep	refused	refused
+launcher	packages/launcher/tests/test_page_cloud.py	assert said == {"refused": None, "link": LINK, "project": "shop", "lines": [	keep	refused	refused
+launcher	packages/launcher/tests/test_page_cloud.py	"refused": {"code": "cloud-refused", "row": None,	keep	refused	refused
+launcher	packages/launcher/tests/test_page_cloud.py	assert cloud_start({"project": "shop"})["refused"]["problem"] == pagehandlers.CLOUD_NO_LINE	keep	refused	refused
+launcher	packages/launcher/tests/test_page_cloud.py	refused = cloud_start({**body, "task": "fix the cart"})["refused"]	keep	refused	refused
+launcher	packages/launcher/tests/test_page_cloud.py	assert cloud_start({"scratch": True})["refused"]["problem"] == pagehandlers.NO_SCRATCH	keep	refused	refused
+launcher	packages/launcher/tests/test_page_cloud.py	assert said["refused"]["code"] == "error"	keep	refused	refused
+launcher	packages/launcher/tests/test_page_cloud.py	assert said["refused"]["problem"] == pagehandlers.UNEXPECTED.format("RuntimeError")	keep	refused	refused
 loadout	packages/loadout/src/moxi_loadout/strays.py	harness's `project_folders` entry. A folder that isn't there has nothing in it.	keep	project_folders	project_folders
 loadout	packages/loadout/src/moxi_loadout/strays.py	rel = plan.project_dirs.get(name, {}).get(dir_key)	keep	project_dirs	project_dirs
 loadout	packages/loadout/src/moxi_loadout/strays.py	held = set(place.placed_targets())	keep	set	set
@@ -8669,13 +8696,13 @@ comms	packages/comms/src/moxi_comms/ring.py	return REFUSED_CLASS, lines[0] if li
 comms	packages/comms/src/moxi_comms/connector/ringer.py	self.link.settle(digest, handled=cls == ACCEPTED)	keep	handled	handled
 comms	packages/comms/tests/test_ring.py	({"ok": False, "error": "Session not found: x"}, "refused", False, ("refused", 1)),	keep	refused	refused
 comms	packages/comms/tests/test_ring.py	({"ok": False, "error": "not signed in"}, "refused", False, ("refused", 1)),	keep	refused	refused
-comms	packages/comms/tests/test_ring.py	address.update(lambda old: {**old, "messages": {"1": {"state": "refused", "tries": 2,	keep	refused	refused
+comms	packages/comms/tests/test_ring.py	update(lambda old: {**old, "messages": {"1": {"state": "refused", "tries": 2,	keep	refused	refused
 comms	packages/comms/tests/test_ring.py	assert states() == {"1": ("refused", 2)}	keep	refused	refused
 comms	packages/comms/tests/test_ring.py	assert states()["1"] == ("refused", 1) and d["fails"] == 1	keep	refused	refused
 comms	packages/comms/tests/test_ring.py	address.update(lambda old: {**old, "messages": {"2": {"state": "refused", "tries": 1,	keep	refused	refused
 comms	packages/comms/tests/test_ring.py	assert states() == {"2": ("refused", 1)}	keep	refused	refused
 comms	packages/comms/tests/test_ring.py	"2": {"state": "refused", "tries": 2, "seq": 2}}})	keep	refused	refused
-comms	packages/comms/tests/test_ring.py	assert wake() == "stale" and "refused" in address.wake_line(ME)	keep	refused	refused
+comms	packages/comms/tests/test_ring.py	assert wake() == "stale" and "refused" in address.wake_line(ME, names=NAMES)	keep	refused	refused
 comms	packages/comms/tests/test_ring.py	assert wake() == "stale" and states() == {"1": ("refused", 1)}	keep	refused	refused
 comms	packages/comms/tests/test_ring_rig.py	tools = tools_mod.Tools(link, result=Result, on_refused=Result.refused,	keep	refused	refused
 comms	packages/comms/tests/test_ring_rig.py	], ids=["accepted", "not-found", "refused", "timeout", "no-answer", "raised", "abort"])	keep	refused	refused
@@ -8884,6 +8911,8 @@ turns	packages/turns/tests/test_listeners.py	assert any(m.startswith(f"start lis
 rounds	packages/rounds/tests/test_finish_lock.py	assert said.startswith("refused") and f"coder pid={first.own_pid} " in said	keep	refused	refused
 usage	packages/usage/tests/test_stop.py	"HOME": where.home, "USERPROFILE": where.home}	keep	HOME	HOME
 usage	packages/usage/tests/test_stop.py	env = {"MOXI_USAGE_STOP_AT": "2.5x", "HOME": where.home, "USERPROFILE": where.home}	keep	HOME	HOME
+usage	packages/usage/tests/test_grok_screen.py	@pytest.mark.parametrize("variable", ["HOME", "USERPROFILE"])	keep	HOME	HOME
+usage	packages/usage/tests/test_grok_screen.py	env = {"HOME": str(tmp_path), "USERPROFILE": str(tmp_path)}	keep	HOME	HOME
 launcher	packages/launcher/tests/launcher_starts.py	"""Stand in for the terminal target's start on this system; `record` gets each one."""	keep	record	record
 launcher	packages/launcher/tests/launcher_starts.py	record(command, list(argv), env, os.getcwd())	keep	record	record
 launcher	packages/launcher/tests/launcher_starts.py	record(argv[0], list(argv), env, str(cwd))	keep	record	record
@@ -8952,6 +8981,9 @@ comms	packages/comms/tests/test_shutdown.py	proc.wait(timeout=20)	keep	timeout	t
 usage	packages/usage/tests/test_allowlist.py	"git -C %s add -- up/.." % repo, want=DOTS_BEFORE_LINKS)	keep	want	want
 usage	packages/usage/tests/test_allowlist.py	name, {"file_path": notes + "/uplink/../outside.md"}, want=DOTS_BEFORE_LINKS)	keep	want	want
 usage	packages/usage/tests/test_allowlist.py	patch(add(notes + "/uplink/../outside.md", "x")), want=DOTS_BEFORE_LINKS)	keep	want	want
+usage	packages/usage/tests/test_page.py	self._gone.set()	keep	set	set
+usage	packages/usage/tests/test_page.py	gathering.set()	keep	set	set
+usage	packages/usage/tests/test_page.py	release.set()	keep	set	set
 comms	packages/comms/tests/test_cold_every_sender.py	"unhandled": unhandled_d}, timeout=5.0)	keep	timeout	timeout
 comms	packages/comms/tests/test_cold_every_sender.py	monkeypatch.setenv("HOME", str(tmp_path / "home"))	keep	HOME	HOME
 comms	packages/comms/tests/test_cold_every_sender.py	return [pushes.client.call("open_digest", {"ids": ids}, timeout=5.0)["digest"]]	keep	timeout	timeout
@@ -9109,6 +9141,8 @@ directories	packages/directories/tests/test_lookup.py	monkeypatch.setenv("HOME",
 directories	packages/directories/tests/test_lookup.py	store.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
 launcher	packages/launcher/src/moxi_launcher/queue_foreground.py	__all__ = ["CALLS", "DEADLINE_MS", "GUARD_ID", "MONITOR", "NAME", "QUEUE_JOB_ENV",	keep	NAME	NAME
 launcher	packages/launcher/tests/test_queued_check.py	assert added.settings["one_per"] == "folder"	keep	folder	folder
+launcher	packages/launcher/tests/test_first_text_live.py	home_dir = Path(os.environ["HOME"])	keep	HOME	HOME
+launcher	packages/launcher/tests/test_first_text_live.py	home_file = Path(os.environ["HOME"]) / "homefile.txt"	keep	HOME	HOME
 rounds	packages/rounds/src/moxi_rounds/step_launch.py	said = {"round": found.name, "stage": stage, "due": False, "reason": None,	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/step_launch.py	return (fields.get("round") == name and fields.get("stage") == stage	keep	round	round
 rounds	packages/rounds/tests/test_render_step.py	("round", "its round is"),	keep	round	round
@@ -9166,3 +9200,8 @@ turns	packages/turns/tests/test_acp_chat.py	assert item["state"] == "closed" and
 turns	packages/turns/tests/test_acp_chat.py	self.closed = 0	keep	closed	closed
 turns	packages/turns/tests/test_acp_chat.py	self.closed += 1	keep	closed	closed
 turns	packages/turns/tests/test_acp_chat.py	until(lambda: found.closed == 1)	keep	closed	closed
+turns	packages/turns/tests/test_shipped_guards.py	"any", ("prompts",), "deny", "guards.question_mode")	keep	any	any
+turns	packages/turns/src/moxi_turns/acp/grok.py	TABLE_RULE_KINDS = {"any": ASKED_KINDS, "bash": frozenset({"execute"}),	keep	any	any
+turns	packages/turns/src/moxi_turns/acp/grok.py	tool = rule.get("tool", "any")	keep	any	any
+turns	packages/turns/tests/test_shipped_guards.py	{"claude": ("AskUserQuestion",), "copilot": ("AskUserQuestion",)}, "any",	keep	any	any
+turns	packages/turns/tests/test_shipped_guards.py	"grok": ("ask_user_question",)}, "any",	keep	any	any
