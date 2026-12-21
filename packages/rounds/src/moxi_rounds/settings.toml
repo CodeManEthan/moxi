@@ -10,6 +10,81 @@ read = "use"
 label = "Your own flows"
 line = "Each a list of steps, by name. One named like a built-in flow replaces it."
 
+[levels]
+type = "table"
+doc = "The urgency levels a build can stand at, [levels.<name>], each with order (a whole number from 1, unique, lower first in every line), runs (alone: through CI by itself, first; batched: taken into batches in level order; never: sits in every line and is never taken), lands_while_paused, asks (given only once the operator says yes), unanswered (on a level that asks: below, target-red, reason or wait; left out it reads below), plain (exactly one batched level, a build's level when nothing sets one) and doc. The order reads alone, batched, never, and exactly one level runs never. Your table replaces the whole default."
+read = "use"
+label = "Urgency levels"
+line = "[levels.<name>] tables: order, runs, lands_while_paused, asks, unanswered, plain, doc. Yours replaces the default."
+
+[levels.default.critical]
+order = 1
+runs = "alone"
+lands_while_paused = true
+asks = true
+unanswered = "below"
+doc = "runs through CI by itself, first; every other batch waits"
+
+[levels.default.priority]
+order = 2
+runs = "batched"
+doc = "first in the builder queue, the check line and the lander, batched as usual"
+
+[levels.default.normal]
+order = 3
+runs = "batched"
+plain = true
+doc = "the back of the line"
+
+[levels.default.low]
+order = 4
+runs = "batched"
+doc = "behind every normal build, even ones added later"
+
+[levels.default.parked]
+order = 5
+runs = "never"
+doc = "sits in every line; never builds, lands or launches until released"
+
+[kinds]
+type = "table"
+doc = "The kinds of build, [kinds.<name>], each with level (a level of [levels]), doc, rank (where a build of the kind starts in its level, -99 to 99, default 0) and the guards it runs: needs_target_red, needs_ruling and names_unblocked (true or false), and unblocks_level (a level's name; needs names_unblocked). Your table replaces the whole default."
+read = "use"
+label = "Kinds of build"
+line = "[kinds.<name>] tables: level, doc, rank and the guards it runs. Yours replaces the default."
+
+[kinds.default.red-main]
+level = "critical"
+doc = "a fix to a red target"
+needs_target_red = true
+
+[kinds.default.lander]
+level = "critical"
+doc = "a fix to the lander or the merge queue"
+
+[kinds.default.ruled]
+level = "priority"
+doc = "work in a round the operator ruled a priority round"
+needs_ruling = true
+
+[kinds.default.unblocks]
+level = "priority"
+doc = "work that unblocks urgent work"
+names_unblocked = true
+unblocks_level = "priority"
+
+[kinds.default.work]
+level = "normal"
+doc = "anything else"
+
+[kinds.default.low]
+level = "low"
+doc = "work that can wait behind every normal build"
+
+[kinds.default.backlog]
+level = "parked"
+doc = "backlog and design-only work; it never builds until released"
+
 [tiers]
 type = "list"
 items = "str"

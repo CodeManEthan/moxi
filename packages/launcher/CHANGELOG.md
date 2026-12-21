@@ -27,6 +27,24 @@
   with `running`, `waiting` and `held` count figures. A held job counts only as held. It
   shows nothing with no such job and on the phone. The `queue` block stays on the modules
   view.
+- `queue add --base FILE` names the fork base a job uses: the base built from that base
+  brief, shared by every job of its work and model that names the same file and forked
+  again for each continuation. It needs the entry's `fork_base` table for that work and
+  model; without a table for that work the job starts fresh with `no-fork-base-table`. No
+  commit puts such a base out of date. The launch log moves to schema version 13, so an
+  older launcher refuses the log once this one has opened it: update every launcher that
+  shares it.
+- Queue entries with no limit marks still ask usage's room check when usage is installed,
+  and hold only when the account's recent stored sign-in is `signed-out`. No usage
+  percentage hold is added, and launches outside the queue are not held.
+- The launcher's page server adds `GET /api/accounts`, returning each listed account with
+  its stored `signin_state` from usage when usage offers interface 15.
+- A queued build job that made no commit, and whose harness stopped its background work
+  still running at the run's end, now fails `background-stopped` instead of ending
+  `done`, so the jobs after it wait. A harness's catalog names the line it logs then
+  (`background_stop_line`); Muse's does.
+- A queued job that amends or rebases commits it made itself is no longer failed
+  `off-branch`. Only losing a commit that was there when the job began is.
 - Codex launches on the `acp` target. The new `access_mode` posture row selects read-only,
   workspace-write, agent or full-access mode through turns' shared ACP host.
 - `moxi launcher queue add` now refuses `fixer-in-queue` when a rounds fix job for the
