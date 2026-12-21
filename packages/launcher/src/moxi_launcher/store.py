@@ -71,6 +71,10 @@ Schema version 12 rebuilds `queue_bases` and `queue_base_demand` so the model wr
 a fork-base table, empty when absent, joins each table's key. Existing rows get the empty
 model and keep their ids, jobs and state.
 
+Schema version 13 adds `base_file` to the fork-base registry's key, in `queue_bases` and
+`queue_base_demand`: the SHA-256 of the base brief file a job named, empty for a table's
+own base and on every row made before version 13.
+
 Each later version adds through `migrate`; no row of an earlier one is lost.
 
 **A later step never moves a row's state back.** The states go forward in one order,
@@ -631,9 +635,34 @@ DROP TABLE queue_base_demand;
 ALTER TABLE queue_base_demand_new RENAME TO queue_base_demand;
 """
 
+SCHEMA_13 = """
+ALTER TABLE queue_bases ADD COLUMN base_file TEXT NOT NULL DEFAULT '';
+DROP INDEX queue_bases_key;
+CREATE INDEX queue_bases_key ON queue_bases(entry, work, common_dir, model, base_file, id);
+CREATE TABLE queue_base_demand_new (
+  entry TEXT NOT NULL,
+  work TEXT NOT NULL,
+  common_dir TEXT NOT NULL,
+  model TEXT NOT NULL,
+  base_file TEXT NOT NULL DEFAULT '',
+  cause TEXT NOT NULL,
+  job_id TEXT,
+  notify TEXT,
+  at TEXT NOT NULL,
+  PRIMARY KEY (entry, work, common_dir, model, base_file)
+);
+INSERT INTO queue_base_demand_new (entry, work, common_dir, model, cause, job_id, notify,
+  at)
+  SELECT entry, work, common_dir, model, cause, job_id, notify, at
+  FROM queue_base_demand;
+DROP TABLE queue_base_demand;
+ALTER TABLE queue_base_demand_new RENAME TO queue_base_demand;
+"""
+
 #: The schema's steps, one per version; `PRAGMA user_version` counts those run.
 STEPS: tuple[str, ...] = (SCHEMA_1, SCHEMA_2, SCHEMA_3, SCHEMA_4, SCHEMA_5, SCHEMA_6,
-                          SCHEMA_7, SCHEMA_8, SCHEMA_9, SCHEMA_10, SCHEMA_11, SCHEMA_12)
+                          SCHEMA_7, SCHEMA_8, SCHEMA_9, SCHEMA_10, SCHEMA_11, SCHEMA_12,
+                          SCHEMA_13)
 
 
 def _migrate(conn: sqlite3.Connection) -> None:

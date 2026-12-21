@@ -254,7 +254,10 @@ under its mark, a window with no reading in the last `limits.history_days`, or a
 with no percent. A reading at or over its mark, with the reset still ahead, is no room
 however old it is.
 
-No marks is room. The reason is `no-rule`. A harness with no reader, or a main window
+Before marks are considered, a stored signed-out read at most two hours old has no room,
+with reason `signed-out`. An older signed-out read counts as unknown, and an unknown
+sign-in changes nothing. Otherwise no marks is room, with
+reason `no-rule`. A harness with no reader, or a main window
 (`5h` or `7d`) its reader does not give, is no room. The reason is `no-reader`. A window
 such as `7d opus` or `60m` is read from the store, and with no reading the answer says
 the harness has not reported it in the history it keeps. `windows(harness)` names the
@@ -337,6 +340,23 @@ to Claude when the row omits it. Usage ignores `name`, `home`, `default`, and `h
 in that row because the core list decides them; `moxi doctor usage` names those keys as
 removable. Add and name an account in the core list, then add a usage row only when you
 want to configure its tier or window shape.
+
+For a harness that declares a sign-in status command, usage runs that command in each
+account's own environment through `moxi.proc.run`. The notice tick reads it at most
+hourly; `moxi usage accounts` and `moxi doctor usage` read it on demand. A read has a
+15-second deadline and is classed from the UTF-8 JSON it prints, not its exit code: a
+boolean false is signed out, true is signed in, and undecodable output, an absent or
+unreadable boolean, a missing binary, or a timeout is unknown. One account's failure
+never stops the others. A stored signed-out read holds room for at most two hours; older
+reads count as unknown. Usage keeps the last two results and the last confirmed tier
+change. An account with an existing configured, detected, or confirmed plan closes its
+plan epoch only after two agreeing reads on the new tier at least an hour apart; a
+changed provider plan id with the same tier closes nothing. The sign-in supplies tier
+and provider plan id and keeps the open epoch's windows; configuration supplies windows
+when present, otherwise limits readings do. A configured tier that differs is shown but
+not used and never rejects job measurements; differing windows still may. Usage's
+interface 15 exports read-only `signin_state`, `signin_states` and `SigninResult`, and
+`/api/limits` carries `signin_state` on each window row.
 
 Before the core list has a row for a harness, usage keeps reading its old account rows
 in full. Such a row gives a stable `id`, display `name`, `harness`, and `home`.
@@ -909,6 +929,7 @@ until it has.
 
 ## Commands
 
+    moxi usage accounts [--json]
     moxi usage limits [--harness claude|codex] [--no-pull] [--json]
     moxi usage points [--usage-account ID] [--harness H] [--window 5h|7d]
         [--no-pull] [--no-pass] [--json]
@@ -929,6 +950,10 @@ it resets, when it fills at the recent rate, and the age of the oldest reading o
 The age counts from the last report of that reading's figures.
 `--no-pull` never asks Codex for a new reading.
 
+`accounts` reads every declared sign-in on demand and prints the state, tier, provider
+plan id, a pending tier confirmation, and a configured-tier mismatch. Its JSON answer
+also carries the confirmed tier, the pending candidate, and the last tier-change time.
+
 `points` prints one row per account window: provider percent and pace, reading age,
 reset, conservative, typical and optimistic common-point capacity and headroom, recent
 burn, fill time and its reason, and calibration state. It never turns unknown into zero.
@@ -939,9 +964,10 @@ version and fingerprint as fields.
 
 `room HARNESS` prints whether that harness has room under the marks you give, and `wrap`
 on its own line when a wrap mark is over. It exits 0 when there is room, 1 when there is
-not, and 2 when the rule's shape is refused. No marks is room. `--json` prints the answer
-as one object and exits the same way. `--no-pull` answers from the store as it is. The
-rule's fields are under Room.
+not, and 2 when the rule's shape is refused. A recent signed-out read (at most two hours
+old) has no room even with no marks; otherwise no marks is room. `--json` prints the
+answer as one object and exits the same way. `--no-pull` answers from the store as it
+is. The rule's fields are under Room.
 
 `prices` with a model prints its facts and where each came from; without one, it prints the
 layers in effect. `prices update` is the only thing in usage that fetches from the web, and
@@ -1655,7 +1681,7 @@ api.usage_point_jobs(work="check")             # past job-cost profiles
 api.BUNDLE_VERSION, api.BUNDLE_FINGERPRINT
 ```
 
-usage offers interfaces 1 to 14. Interface 2 is interface 1 plus those four: a limits
+usage offers interfaces 1 to 15. Interface 2 is interface 1 plus those four: a limits
 row's `opened`, `report`'s `folder` filter, the `projects` report by folder, and `saving`
 on a `terms` total. Interface 3 adds the multiple marks (`<k>x`, read by `cost_multiple`)
 and the stop's stamp names. Interface 4 adds `session_restart_point`, a session's own
@@ -1683,6 +1709,7 @@ Interface 13 adds `STOP_AT_COMMIT_ENV`, the stamp of the commit switch (see The 
 Interface 14 adds the fixed usage-point bundle, converter, account planner tables and
 recent job profiles: `job_usage_points`, `usage_points`, `usage_point_jobs`, their
 result types, and the bundle version, quantities and fingerprint.
+Interface 15 adds the sign-in reads: `signin_state`, `signin_states` and `SigninResult`.
 Interface 1's `threshold(model, mark, population)` and `restart_point()`
 answered from the measure of past sessions, which is retired: `threshold` is always
 unavailable with that reason, and `restart_point()` has no measure and no rows. A module
