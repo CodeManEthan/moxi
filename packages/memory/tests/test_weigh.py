@@ -1,13 +1,9 @@
 """Prompt parts: token cuts, units, glue, candidates, counts and choosing."""
 
-import sys
-
 import pytest
+from moxi import files
 
 from moxi_memory import index, settings, state, weigh
-
-pytestmark = pytest.mark.skipif(sys.platform == "win32",
-                                reason="Windows: memory's index locks with fcntl, so memory doesn't run there")
 
 
 def make_index(rows):
@@ -193,7 +189,7 @@ def test_weigh_reads_a_replacement_glue_file_at_use(tmp_path):
     replacement.write_text("# local words\nalpha\n")
     config = settings.layout().config_file()
     config.parent.mkdir(parents=True, exist_ok=True)
-    config.write_text(f'[weigh]\nglue = "{replacement}"\n')
+    config.write_text(f"[weigh]\nglue = '{replacement}'\n")
     found = weigh.weigh("alpha")
     assert found.parts == [] and found.new == [] and found.weighed_tokens == 1
 
@@ -203,7 +199,7 @@ def test_an_unreadable_replacement_glue_file_is_an_error(tmp_path):
     replacement.write_bytes(b"\xff")
     config = settings.layout().config_file()
     config.parent.mkdir(parents=True, exist_ok=True)
-    config.write_text(f'[weigh]\nglue = "{replacement}"\n')
+    config.write_text(f"[weigh]\nglue = '{replacement}'\n")
     with pytest.raises(OSError, match="glue.txt"):
         weigh.weigh("alpha")
 
@@ -369,16 +365,9 @@ def test_running_out_mid_count_keeps_what_was_counted(monkeypatch):
 
 
 def test_an_index_lock_held_past_the_deadline_is_a_partial_weighing():
-    import fcntl
-    import os
-
     make_index([("claude", "one", "p", 1.0, "heron")])
-    fd = os.open(index.lock_path(index.current()), os.O_RDONLY)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+    with files.lock(index.lock_path(index.current()), timeout_s=0):
         found = weigh.weigh("heron", timeout_s=0.05)
-    finally:
-        os.close(fd)
     assert found.partial and found.uncounted == 1
 
 
