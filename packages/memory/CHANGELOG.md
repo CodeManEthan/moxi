@@ -12,6 +12,17 @@
   `snapshot.near_hours` before the moment, and other seat sessions that ran meanwhile.
   It exits 1 for a run with a flag. New settings `snapshot.flag_share` (0.5) and
   `snapshot.near_hours` (24). It needs moxi-sessions' interface 14, as a seat does.
+- `moxi memory snapshot list` and `show NAME` print each snapshot's moment, its runs and
+  how many still hold their lock, and how many of its transcript files no longer check
+  out (with moxi-sessions' interface 17), `show` naming each session with a file changed
+  or gone. `list` marks a snapshot cut under an index schema this memory can't read
+  `old-schema`, and a seat on one is refused with `moxi memory snapshot add NAME --like
+  NAME --replace` as its fix. `moxi memory snapshot remove NAME [--force]` removes a
+  snapshot's folder with its runs and keeps the runs ledger, refusing while a run's lock
+  is held unless forced. `snapshot add --like NAME` cuts at NAME's moment with the
+  parameters it recorded, not today's config lists, and warns of each prompt or marker
+  file whose SHA-256 differs from the one recorded; a cut records those files as absolute
+  paths. `--replace` replaces a snapshot of the name once the new one is cut whole.
 - memory's index locks with the core's shared lock, so search, status, the doctor, weigh
   and the ingest child run on Windows too, and so does `moxi memory snapshot`; export and
   import still run on Linux and macOS only.
@@ -54,6 +65,14 @@
 - Where Grok or Muse has no store on the machine and nothing in the index, setup, the
   doctor and the text of `moxi memory status` don't mention it.
 - The doctor's `start` row asks only about harnesses turns has a start for.
+- memory indexes Antigravity sessions too, as it does Grok's and Muse's, through a sessions
+  that offers interface 15: `antigravity` is a name `harnesses`, `--harness` and
+  `search_memory` take, in the default list. A config that sets `harnesses` adds it with
+  `moxi config set memory harnesses --add antigravity`. These sessions have no project, so a
+  search limited to a project doesn't find them.
+- An Antigravity tool output is searchable (with `--results`) only when the response
+  just before it made a call for it, and not when that response made a call that names a
+  secret path, since the file ties an output to its call by place alone.
 - Recall's session and start locks no longer give up a few ms before their timeout on
   Windows under Python 3.13 and later.
 

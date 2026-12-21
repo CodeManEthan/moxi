@@ -276,12 +276,12 @@ Reports (`moxi_usage.reports`):
   harness loaded from, `\\` as `/`, no trailing `/`, lower-cased after a drive letter;
   None where the record gave none), `via`, `counts` (one per day), `loads`, `last_at` and
   `in` (indexes into the main sessions). Its `total` holds `days`, `sessions` (each
-  `{harness, session}`), `loads`, `complete`, `missing` (what was not read, by code:
-  `index`, `root`, `held`, `unread`, `old`, `compressed`, `kept`, `archived`, and
-  `unsure`, the records it left out because it could not tell them, which alone leaves
-  `complete` true) and `last_pass`. `skills_answer(report)` gives it as one object,
-  `{tz, days, rows, sessions, complete, missing, last_pass}`, what `moxi usage skills
-  --json` prints.
+  `{harness, session}`), `harnesses` (those whose loads it counts), `loads`,
+  `complete`, `missing` (what was not read, by code: `index`, `root`, `held`, `unread`, `old`,
+  `compressed`, `kept`, `archived`, and `unsure`, the records it left out because it could
+  not tell them, which alone leaves `complete` true) and `last_pass`.
+  `skills_answer(report)` gives it as one object, `{tz, days, rows, sessions, harnesses,
+  complete, missing, last_pass}`, what `moxi usage skills --json` prints.
 * Under interface 5, `session_resume(session, *, harness=None, env=None)`: what a cold
   resume of a session would pay to write its context to the cache again, as `Resume`:
   the context's tokens (the whole prompt of the newest request of the session's main
