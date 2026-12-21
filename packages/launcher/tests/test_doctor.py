@@ -9,9 +9,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from moxi import config, paths, proc, terminal, units
+from moxi import config, modules, paths, proc, terminal, units
 from moxi.doctor import Row
-from moxi_cache import api as cache_api
 
 # keep-sorted start
 from moxi_launcher import catalog
@@ -607,6 +606,7 @@ def test_every_warning_says_what_a_launch_with_keep_warm_loses_and_names_no_butt
 def covering(entries, *, records=()):
     """cache's interface 2 whose watcher reads and names `entries` as uncovered; None for
     `entries` answers as a watcher that isn't reading."""
+    cache_api = modules.load("cache", interface=2).api
     return SimpleNamespace(uncovered=lambda: None if entries is None else
                            [dict(e) for e in entries],
                            clock_records=lambda: [dict(r) for r in records],
