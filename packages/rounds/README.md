@@ -111,6 +111,8 @@ lower-case letters, digits and `-`.
 | `moxi rounds mark PROJECT P<n> --reopen` | take back the mark that the operator answered a question of the project's list |
 | `moxi rounds mark ROUND\|PROJECT Q<n>\|P<n> --put --record PTR` | record that the message PTR put this question, after a send that posted and could not write the put; a later reply to that message still closes the question |
 | `moxi rounds mark ROUND B<n> --needs <project>/<slug>:B<m>[,...]` | make a stage wait for builds of other rounds too; anyone may add one |
+| `moxi rounds mark ROUND B<n> --hold\|--release --record PTR` | put one stage on hold under the ruling at `PTR`, or release it by name; a commission releases it too |
+| `moxi rounds mark PROJECT --hold\|--release --record PTR` | put every stage of a project on hold under the ruling at `PTR`, later rounds and stages included, or release the project |
 | `moxi rounds mark ROUND B<n> --start-builder NAME`, `--start-queued --brief FILE [--harness H[,H...]]`, `--start-clear` | say ahead what the self-start gives the stage: its builder, and the body of a queued builder's brief, sized now; `--start-clear` takes both back |
 | `moxi rounds mark ROUND --flow NAME` | move the round up to a heavier flow, or to its own flow's steps as the config has them now |
 | `moxi rounds mark ROUND --lead NAME` | record the agent who leads the round now; naming the lead it has already writes nothing |
@@ -605,6 +607,14 @@ API, a notice-timer pass or a page gather) reads a needed round's log once while
 unchanged, however many needs, steps or past events ask about it; a log that changed is
 read again, and nothing is kept past the call.
 
+**Putting work on hold.** `mark ROUND B<n> --hold --record PTR` records that a stage
+waits on purpose under a ruling. `--release --record PTR` takes it off hold. The project
+form, `mark PROJECT --hold --record PTR`, covers every stage in the project, including
+rounds and stages added later, until the project is released. A stage's own hold or
+release wins over the project's mark, regardless of which came first. Commissioning a
+held stage also releases that stage. A hold refuses no command; only the self-start
+stops at it.
+
 **Target systems.** A stage that fixes something on macOS or Windows says so:
 `systems = ["macos"]`, `["windows"]` or both in its `[[stage]]`, or `--system SYSTEM`,
 once for each, on `commission --repo --branch`. The words are the machines record's
@@ -711,9 +721,16 @@ commission block to `commission.txt` in the build's scratch folder; and tells th
 lead once, by comms. Where the lead gave a body with `mark --start-queued --brief FILE`,
 it also writes the builder's brief, `brief-build.md` beside the block (the block, then
 the body), and marks the build step `--queued` with it, so the queue starts the build. A
-refusal at any step is told to the lead once per step and code, and leaves what was done
-standing: a stage commissioned stays commissioned. A stage that waits is left alone and
-nothing is told, except a need that can never be met, told once. A self-start cut off
+stage `on hold` is passed over before any of this, including the rest of a self-start
+cut off after its commission. The self-start's own commission reads the hold again under
+the round's and the project's locks, and its later queued mark does the same, so a hold
+marked during the pass still stands. If the project's log can't be read, the pass starts
+nothing in that project and goes on with the others. Once the hold is released, the next
+pass starts the stage; a commission or queued mark by hand still works. A refusal at
+any step is told to the lead once per step and code, and leaves what was done standing:
+a stage commissioned stays commissioned. A
+stage that waits is left alone and nothing is told, except a need that can never be met,
+told once. A self-start cut off
 after its commission is taken up by a later pass on the machine that made the build: it
 writes the block and brief again, queues the build unless it is marked for the queue
 already, and tells the lead, who hears it once. A build given its worker by hand
