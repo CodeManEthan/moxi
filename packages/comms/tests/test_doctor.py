@@ -319,3 +319,33 @@ def test_queue_owner_doctor_accepts_a_standing_identity(tmp_path):
 def test_on_windows_the_codex_row_says_its_sandbox_reaching_the_pipe_is_unproved(tmp_path):
     _, out = doctor(env={"PATH": str(tmp_path)})
     assert (cli.CODEX_SANDBOX_UNPROVED in out) is (sys.platform == "win32")
+
+
+def test_the_codex_row_repeats_turns_host_refusal(tmp_path, monkeypatch):
+    import moxi_turns
+
+    seen = {}
+
+    def host_refusal(env=None):
+        seen["env"] = env
+        return "it doesn't run on Windows yet"
+
+    monkeypatch.setattr(moxi_turns, "codex_host_refusal", host_refusal, raising=False)
+    _, out = doctor(env={"PATH": str(tmp_path), "STAMPED_FOR_TEST": "yes"})
+    lines = out.splitlines()
+    codex_row = next(i for i, line in enumerate(lines) if line.startswith("codex"))
+    assert lines[codex_row + 1].strip() == (
+        "moxi comms codex is refused here, as turns' Codex host can't start: it doesn't "
+        "run on Windows yet")
+    assert seen["env"]["STAMPED_FOR_TEST"] == "yes"
+
+
+def test_the_codex_row_beside_an_older_turns_keeps_its_current_lines(
+        tmp_path, monkeypatch):
+    import moxi_turns
+
+    monkeypatch.delitem(moxi_turns._WHERE, "codex_host_refusal", raising=False)  # noqa: SLF001 -- turns loads its names from this table
+    monkeypatch.delattr(moxi_turns, "codex_host_refusal", raising=False)
+    assert not hasattr(moxi_turns, "codex_host_refusal")
+    _, out = doctor(env={"PATH": str(tmp_path)})
+    assert "moxi comms codex is refused here" not in out

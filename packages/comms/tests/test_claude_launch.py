@@ -16,6 +16,7 @@ import os
 import subprocess
 import sys
 import textwrap
+import threading
 import time
 
 import pytest
@@ -161,6 +162,102 @@ def test_on_windows_the_wrapper_replaces_a_killed_adapter(rig, tmp_path, turns_p
     assert proc.returncode == 4, proc.stderr.read()
     assert wait_until(lambda: binding(rig) is None,
                       timeout=PROC_WAIT_S), "the name deregisters"
+
+
+@pytest.mark.skipif(sys.platform != "win32",
+                    reason="Windows' wrapper is the prompt-paced respawner")
+def test_on_windows_a_refused_bind_starts_nothing_and_a_freed_name_binds_at_the_next_prompt(
+        rig, tmp_path, turns_plugins, monkeypatch):
+    """One refused replacement stops; each prompt asks once, and a freed name binds."""
+    from conftest import ADDITIONS_COMMS_ONLY_PATCH
+
+    from moxi_comms import listener
+
+    sid = "5e55a1d0-0000-4000-8000-0000000000f5"
+    env_out, release = tmp_path / "claude-env.json", tmp_path / "release"
+    env_tmp = tmp_path / "claude-env.tmp"
+    body = tmp_path / "claude_body.py"
+    body.write_text(textwrap.dedent(f"""\
+        import json, os, time
+        with open({str(env_tmp)!r}, "w") as fh:
+            json.dump(dict(os.environ), fh)
+        os.replace({str(env_tmp)!r}, {str(env_out)!r})
+        while not os.path.exists({str(release)!r}):
+            time.sleep(0.05)
+        """))
+    shim = tmp_path / "claude.cmd"
+    shim.write_text(f'@"{sys.executable}" "{body}" %*\r\n')
+    code = (ADDITIONS_COMMS_ONLY_PATCH +
+            "from moxi_comms.adapters import session; raise SystemExit(session.main("
+            f"['--name', {NAME!r}, '--session-id', {sid!r}, '--claude', {str(shim)!r}]))")
+    proc = subprocess.Popen([sys.executable, "-c", code], env=dict(os.environ),
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    log = session.log_dir() / f"claude-{sid}.log"
+    held = None
+    gate = threading.Event()
+    armed = threading.Event()
+    original_register = rig.daemon._register
+
+    def gated_register(conn, frame):
+        if armed.is_set() and frame.get("claim") == sid:
+            assert gate.wait(PROC_WAIT_S), "the competing name was never held"
+        return original_register(conn, frame)
+
+    monkeypatch.setattr(rig.daemon, "_register", gated_register)
+    try:
+        assert wait_until(lambda: env_out.exists() and binding(rig) is not None,
+                          timeout=PROC_WAIT_S), "bound and claude runs"
+        env = json.loads(env_out.read_text())
+        line = next(x for x in log.read_text().splitlines() if "is up (pid" in x)
+        old = int(line.rsplit("(pid ", 1)[1].rstrip(")"))
+        armed.set()
+        kill_adapter(rig, old)
+        held = rig.shim(name=NAME, global_=True)
+        assert binding(rig) is not None
+        gate.set()
+        refused = f"new comms adapter of claim {sid} was refused its bind"
+        assert wait_until(lambda: refused in log.read_text(), timeout=PROC_WAIT_S)
+        assert log.read_text().count("this wrapper starts a new one") == 1
+        assert "replaced 3 times" not in log.read_text()
+
+        said = prompt(env)
+        assert said.startswith(f"comms: mail has stopped for {NAME}. "), said
+        assert "already bound" in said and listener.respawn_line(NAME, None) in said
+        assert wait_until(lambda: log.read_text().count(refused) >= 2,
+                          timeout=PROC_WAIT_S)
+        assert log.read_text().count("the session asked for a new comms adapter") == 1
+
+        said = prompt(env)
+        assert said.startswith(f"comms: mail has stopped for {NAME}. "), said
+        assert "already bound" in said and listener.respawn_line(NAME, None) in said
+        assert wait_until(lambda: log.read_text().count(refused) >= 3,
+                          timeout=PROC_WAIT_S)
+        assert log.read_text().count("the session asked for a new comms adapter") == 2
+        assert log.read_text().count("this wrapper starts a new one") == 1
+
+        held.stop()
+        held = None
+        assert wait_until(lambda: binding(rig) is None, timeout=PROC_WAIT_S)
+        assert listener.respawn_line(NAME, None) in prompt(env)
+        assert wait_until(lambda: binding(rig) is not None,
+                          timeout=PROC_WAIT_S), "the next prompt bound the freed name"
+        assert binding(rig).session_id == sid
+        said = prompt(env)
+        assert f"A new one has bound {NAME} again" in said
+
+        up = [x for x in log.read_text().splitlines() if "is up (pid" in x]
+        newest = int(up[-1].rsplit("(pid ", 1)[1].rstrip(")"))
+        kill_adapter(rig, newest)
+        assert wait_until(lambda: binding(rig) is not None,
+                          timeout=PROC_WAIT_S), "a crash was replaced at once"
+        assert binding(rig).session_id == sid
+        assert log.read_text().count("this wrapper starts a new one") == 2
+    finally:
+        if held is not None:
+            held.stop()
+        release.touch()
+    proc.wait(timeout=PROC_WAIT_S)
+    assert proc.returncode == 0, proc.stderr.read()
 
 
 @pytest.mark.skipif(sys.platform != "win32",

@@ -25,6 +25,7 @@ FEATURE = "unified_exec_tty"
 KEY = f"{TABLE}.{FEATURE}"
 #: The flags that turn the feature off for one start of Codex.
 OFF_FLAGS = ("-c", f"{KEY}=false")
+ON_FLAGS = ("-c", f"{KEY}=true")
 #: How long Codex may take to answer, in seconds.
 ASK_S = 10.0
 #: The most characters of Codex's own error kept as a reason.
@@ -48,15 +49,18 @@ class Answer:
 
 
 def terminal_shells(program: str, *, env: Mapping[str, str] | None, cwd,
-                    flags: Sequence[str] = (), timeout_s: float = ASK_S) -> Answer:
+                    program_args: Sequence[str] = (), flags: Sequence[str] = (),
+                    timeout_s: float = ASK_S) -> Answer:
     """Ask the Codex `program` whether its agents can open a terminal shell, with `env`
-    (None: this process's), in the folder `cwd`, with `flags` (`-c KEY=VALUE` words) as
-    the run in question has them. Never raises: a Codex that doesn't start, fails, hangs
+    (None: this process's), in the folder `cwd`, with `program_args` before `features
+    list` and `flags` (`-c KEY=VALUE` words) after it, as the run in question has them.
+    Never raises: a Codex that doesn't start, fails, hangs
     past `timeout_s` or prints no feature list answers `UNKNOWN`, never `ABSENT`."""
     from .codex_appserver import native_program
 
     try:
-        ran = moxi_proc.run([native_program(program), "features", "list", *flags],
+        ran = moxi_proc.run([native_program(program), *program_args,
+                             "features", "list", *flags],
                             timeout_s=timeout_s, env=env, cwd=cwd, end_tree=True)
     except subprocess.TimeoutExpired:
         return Answer(UNKNOWN, f"codex features list gave no answer within {timeout_s:g} s")
@@ -108,5 +112,5 @@ def why_unjudged(answer: Answer) -> tuple[str, str] | None:
             "fix what Codex says")
 
 
-__all__ = ["ABSENT", "ASK_S", "Answer", "FEATURE", "KEY", "OFF", "OFF_FLAGS", "ON", "TABLE",
+__all__ = ["ABSENT", "ASK_S", "Answer", "FEATURE", "KEY", "OFF", "OFF_FLAGS", "ON", "ON_FLAGS", "TABLE",
            "UNKNOWN", "terminal_shells", "turned_on", "why_unjudged"]

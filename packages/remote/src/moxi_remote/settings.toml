@@ -17,6 +17,15 @@ read = "use"
 label = "Remove stale work after"
 unit = "hours"
 
+[sweep.enabled]
+type = "bool"
+default = false
+doc = "Run the hourly sweep timer here, reaching each recorded machine that holds a role of sweep.roles over ssh. Nothing is installed on the far machines."
+read = "use"
+label = "Sweep stale remote work hourly"
+line = "Runs one sweep here each hour and records what each far machine removed or could not reach."
+group = "Sweep"
+
 [sweep.roles]
 type = "list"
 items = "str"

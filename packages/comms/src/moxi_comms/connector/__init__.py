@@ -27,8 +27,11 @@ either. When no load works, importing this package raises `ImportError` with the
   shows the chat, or None while `ring_chat` is off. `NOTE` is the line
   `startup` shows above its sections, given under interface 3 while `[connector]
   ring_chat` is on. `status()` adds the address row and the ring's.
-* While `ring_chat` is on, `start` closes a ring attempt left open past its age and
-  starts the ringer (`ringer.Ringer`) on the connector's loop; `stop` stops it first.
+* While `ring_chat` is on, `start` closes a ring attempt left open past its age in
+  each listed name's address file and starts the ringer (`ringer.Ringer`) on the
+  connector's loop; `stop` stops it first. `status()` gives an address row per
+  listed name. The names, and which one's file is `chat-address.json`, are the ones
+  `start` read, for the process's life: a config change takes effect at the next start.
 * `gate` is comms' mint gate (`gate`).
 """
 
@@ -123,9 +126,11 @@ class Comms:
             record=self.record, env=dict(env), tells_wake=not has_reply_line(self.api))
         await asyncio.to_thread(link.start)
         if cfg.connector.ring_chat and takes_sessions(self.api):
-            await asyncio.to_thread(ring_mod.close_open, self.env)
+            for name in cfg.connector.names:
+                await asyncio.to_thread(ring_mod.close_open, name=name,
+                                        names=cfg.connector.names, env=self.env)
             self.tools.ringer = Ringer(
-                self.tools, identity=cfg.connector.identity,
+                self.tools, identity=cfg.connector.identity, names=cfg.connector.names,
                 carries_text=cfg.connector.ring_text, claude=cfg.connector.claude,
                 account=cfg.connector.account, env=self.env)
             self.tools.ringer.start()
@@ -148,7 +153,9 @@ class Comms:
                 rows.append(("mail section", "warn",
                              f"off, startup shows no mail: secrets can't be checked ({why})"))
         if takes_sessions(self.api) and self.config is not None:
-            rows.extend(address_mod.status_rows(self.config.identity, self.env))
+            for name in self.config.names:
+                rows.extend(address_mod.status_rows(name, names=self.config.names,
+                                                    env=self.env))
             ringer = self.tools.ringer if self.tools is not None else None
             if not self.config.ring_chat:
                 rows.append(("ring", "ok", "ringing is off ([connector] ring_chat = "
@@ -165,7 +172,8 @@ class Comms:
         before start."""
         if self.config is None:
             raise RuntimeError("comms' provider hasn't started")
-        word = address_mod.record_session(self.config.identity, session, env=self.env)
+        word = address_mod.record_session(self.config.identity, session,
+                                          names=self.config.names, env=self.env)
         ringer = self.tools.ringer if self.tools is not None else None
         if ringer is not None:
             ringer.wake()
@@ -182,7 +190,8 @@ class Comms:
             return None
         if identity is not None and identity != self.config.identity:
             return None
-        return address_mod.wake_line(self.config.identity, self.env,
+        return address_mod.wake_line(self.config.identity, names=self.config.names,
+                                     env=self.env,
                                      max_chars=self.api.REPLY_LINE_MAX_CHARS)
 
     def tool(self, name: str):

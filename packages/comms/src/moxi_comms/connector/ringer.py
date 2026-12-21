@@ -17,7 +17,7 @@ import asyncio
 import logging
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 from .. import chat_address as address_mod
 from ..client import DaemonError, DaemonOffline
@@ -36,13 +36,16 @@ IDLE_LOOK_S = 300
 class Ringer:
     """The ringer: one asyncio task on the connector's loop, owned by `tools` (its
     `waiting` and `_opening`), ringing `identity`'s chat for the link's
-    mail. `carries_text` is `[connector] ring_text`: a ring carries the mail in frames,
-    or, false, only the notice. `account` is `[connector] account`, the Claude account
-    the command runs as (`ring.ring_env`, read at each look). `redaction` is comms'
-    `chat_redaction.redaction`; `run` the command's runner; `clock` the wall clock;
+    mail. `names` is every name the connector acts for, as it read them at start
+    (`ConnectorConfig.names`), which picks `identity`'s address file
+    (`chat_address`). `carries_text` is `[connector] ring_text`: a ring carries the mail
+    in frames, or, false, only the notice. `account` is `[connector] account`, the Claude
+    account the command runs as (`ring.ring_env`, read at each look). `redaction` is
+    comms' `chat_redaction.redaction`; `run` the command's runner; `clock` the wall clock;
     `resolver` resolves the claude command."""
 
-    def __init__(self, tools, *, identity: str, carries_text: bool = True,
+    def __init__(self, tools, *, identity: str, names: Sequence[str],
+                 carries_text: bool = True,
                  claude: str = "", account: str = "", env=None,
                  clock: Callable[[], float] = time.time,
                  run=run_claude, redaction: Callable | None = None,
@@ -50,6 +53,7 @@ class Ringer:
         self.tools = tools
         self.link = tools.link
         self.identity = identity
+        self.names = tuple(names)
         self.carries_text = carries_text
         self.claude_setting = claude
         self.account = account
@@ -137,7 +141,8 @@ class Ringer:
         Returns the seconds until the next look is due (None: only at the next wake; 0:
         now); an alert still owed is tried again within `RING_GAP_S`."""
         delay = await self._look_and_ring()
-        if delay != 0 and await asyncio.to_thread(tell_owed, self.identity, self.env):
+        if delay != 0 and await asyncio.to_thread(
+                tell_owed, self.identity, names=self.names, env=self.env):
             return float(RING_GAP_S) if delay is None else min(delay, RING_GAP_S)
         return delay
 
@@ -220,9 +225,10 @@ class Ringer:
             text = await asyncio.to_thread(self._text, the_plan, kept, picked,
                                            chat_redact)
             result = await asyncio.shield(asyncio.to_thread(
-                attempt, identity=self.identity, session=doc["session"], text=text,
-                ids=ids, claude=claude, now=now, env=self.env, run=self.run,
-                child_env=child_env, cancelled=self.cancelled, expect=doc, settle=settle))
+                attempt, identity=self.identity, names=self.names,
+                session=doc["session"], text=text, ids=ids, claude=claude, now=now,
+                env=self.env, run=self.run, child_env=child_env,
+                cancelled=self.cancelled, expect=doc, settle=settle))
         except asyncio.CancelledError:
             raise                          # the attempt's thread runs on and settles
         except Exception:
@@ -251,10 +257,12 @@ class Ringer:
         return notice_text(identity, [by_id[m] for m in the_plan.counted], chat_redact)
 
     def look(self, now: float) -> dict:
-        """The file, read, with an attempt open past its age closed first (one write)."""
-        doc = address_mod.read(self.env)
+        """This name's file, read, with an attempt open past its age closed first (one
+        write)."""
+        doc = address_mod.read(name=self.identity, names=self.names, env=self.env)
         if doc is not None and open_wait(view(doc), now) == 0.0:
-            doc = address_mod.update(lambda old: aged_closed(old, now), self.env)
+            doc = address_mod.update(lambda old: aged_closed(old, now),
+                                     name=self.identity, names=self.names, env=self.env)
         return view(doc)
 
     def _command_seen(self, now: float) -> None:
@@ -267,8 +275,10 @@ class Ringer:
             changed = address_mod.command_seen(doc, self.identity, now, found=found)
             return doc if changed else None
 
-        if change(address_mod.read(self.env)) is not None:
-            address_mod.update(change, self.env)
+        if change(address_mod.read(name=self.identity, names=self.names,
+                                   env=self.env)) is not None:
+            address_mod.update(change, name=self.identity, names=self.names,
+                               env=self.env)
 
     def _settle(self, digest, cls: str) -> None:
         if digest is None:
@@ -294,28 +304,31 @@ class Ringer:
 
     # ---------------------------------------------------------------- status
     def status_rows(self) -> list[tuple[str, str, str]]:
-        """The `ring` row. The last attempt's seq, and the backoff, come from the address
-        file, so they hold after a restart and count `ring_chat`'s attempts from any
-        process. The file keeps no attempt's outcome: the row gives it, with its time
-        and reason, only for an attempt this ringer made; for another it says so and
-        gives the start of the last attempt that may have run `claude`."""
+        """The `ring` row for this name. The last attempt's seq, and the backoff, come
+        from this name's address file, so they hold after a restart and count
+        `ring_chat`'s attempts from any process. The file keeps no attempt's outcome:
+        the row gives it, with its time and reason, only for an attempt this ringer
+        made; for another it says so and gives the start of the last attempt that may
+        have run `claude`. The first name's row is `ring`; every other name's row
+        carries its name."""
+        label = "ring" if self.identity == self.names[0] else f"ring: {self.identity}"
         if self.missing:
-            return [("ring", "warn", "the claude command isn't on this machine's PATH; "
+            return [(label, "warn", "the claude command isn't on this machine's PATH; "
                      "set [connector] claude to its path, mail waits for check_messages")]
         if self.account_refused is not None:
             return [("ring", "warn", f"{self.account_refused}; set [connector] account to "
                      "a listed Claude account's id, or empty for the default; mail waits "
                      "for check_messages")]
         if self.held is not None and self.clock() < self.held[1]:
-            return [("ring", "warn", self.held[2])]
-        doc = view(address_mod.read(self.env))
+            return [(label, "warn", self.held[2])]
+        doc = view(address_mod.read(name=self.identity, names=self.names, env=self.env))
         seq = int(doc.get("seq") or 0)
         opened = doc.get("attempt")
         if opened:
-            return [("ring", "ok", f"attempt {opened.get('seq')} open since "
+            return [(label, "ok", f"attempt {opened.get('seq')} open since "
                      f"{opened.get('at')}")]
         if seq == 0:
-            return [("ring", "ok", "on; no ring yet")]
+            return [(label, "ok", "on; no ring yet")]
         last = self.last
         level = "ok"
         if last is not None and last.seq == seq and last.cls is not None:
@@ -332,7 +345,7 @@ class Ringer:
             level = "warn"
             text += (f"; {fails} refused in a row, the next ring waits until "
                      f"{doc.get('next_ring_at')}")
-        return [("ring", level, text)]
+        return [(label, level, text)]
 
 
 

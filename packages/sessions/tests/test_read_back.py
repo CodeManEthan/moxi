@@ -15,6 +15,7 @@ import pytest
 from conftest import assistant_line, user_line
 from reference_readers import claude_walk, codex_walk
 
+import moxi_sessions.reader as reader_module
 from moxi_sessions.api import claude, read_back
 from moxi_sessions.reader import LIMIT, START
 
@@ -49,6 +50,25 @@ def test_lines_longer_than_a_block_are_whole(tmp_path):
     path = write(tmp_path, b"\n".join([long, b'{"short": 1}', long]) + b"\n")
     with read_back(path, block=7, limit=LIMIT_BYTES) as reader:
         assert [raw for raw, _ in reader] == [long, b'{"short": 1}', long]
+
+
+def test_a_long_line_is_joined_once(tmp_path, monkeypatch):
+    block = 16
+    long = b"x" * (1000 * block)
+    body = long + b'\n{"short": 1}\n'
+    path = write(tmp_path, body)
+    joined = []
+
+    def count_join(parts):
+        joined.append(sum(map(len, parts)))
+        return b"".join(parts)
+
+    monkeypatch.setattr(reader_module, "_join_line", count_join)
+    with read_back(path, block=block, limit=len(body)) as reader:
+        assert list(reader) == [(b'{"short": 1}', False), (long, False)]
+
+    assert joined == [len(long)]
+    assert len(body) + sum(joined) <= 3 * len(body)
 
 
 def test_no_line_is_judged_or_skipped_for_what_it_holds(tmp_path):
@@ -339,6 +359,36 @@ def test_parity_with_the_walk_that_reads_line_1_first(tmp_path, seed):
             ended = reader.ended
         assert got == pairs, (seed, case, block, limit)
         assert (ended == START) == reached_start and (ended == LIMIT) == hit_limit
+
+
+@pytest.mark.parametrize("final_newline", [False, True])
+def test_generated_files_keep_reference_lines_offsets_flags_and_end(tmp_path, final_newline):
+    rng = random.Random(731 + final_newline)
+    lines = [
+        f"{number}:".encode() + bytes([97 + number]) * size
+        for number, size in enumerate((0, 1, 6, 15, 31, 120, 7000))
+    ]
+    rng.shuffle(lines)
+    body = b"\n".join(lines) + (b"\n" if final_newline else b"")
+    path = write(tmp_path, body)
+    offsets = {}
+    offset = 0
+    for raw in lines:
+        offsets[raw] = offset
+        offset += len(raw) + 1
+
+    for block in (1, 7, 4096):
+        for limit in (len(body) // 2, len(body) + block):
+            want_lines, want_end = claude_walk(path, block, limit)
+            want = [
+                (raw, not final_newline and raw == lines[-1], offsets[raw])
+                for raw in want_lines
+            ]
+            with read_back(path, block=block, limit=limit, offsets=True) as reader:
+                got = list(reader)
+                ended = reader.ended
+            assert got == want, (final_newline, block, limit)
+            assert ended == (START if want_end == "start" else LIMIT)
 
 
 def test_offsets_and_end_name_each_lines_start_and_stop_the_read(tmp_path):

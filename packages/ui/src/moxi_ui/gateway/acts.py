@@ -46,7 +46,7 @@ from typing import Any
 
 from moxi_ui.loopback.api import response_headers
 
-from ..session import Static, admitted
+from ..session import Static, admitted, person_mark
 from . import audit as _audit
 from .outcome import NOT_SENT, outcome_of
 from .shapes import BODY_LIMIT, BadBody, acts_of, canonical, check_body
@@ -244,7 +244,8 @@ class Acts:
                    (b"idempotency-key", act.id.encode("ascii"))]
         try:
             response = await self.client.request(act.module, "POST", act.path,
-                                                 headers=headers, body=act.body, act=True)
+                                                 headers=headers, body=act.body, act=True,
+                                                 person=person_mark.get())
         except UpstreamError as exc:
             return exc.status, exc.body
         except Exception:  # noqa: BLE001 - anything after the send may have acted

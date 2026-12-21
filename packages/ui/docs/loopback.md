@@ -34,6 +34,18 @@ profile:
 Gates 1 and 3 don't run on a Unix socket, which no browser can open and which lives in a
 directory only you can enter. Every listener binds loopback only.
 
+### The person mark
+
+The shell records whether the terminal that opened a browser session or paired a phone
+passed the core's person test. For a marked session it adds `X-Moxi-Person: 1` to the
+request it proxies to a page server. For every other session it adds nothing. A browser's
+own header never reaches upstream.
+
+ui interface 4 exposes `moxi_ui.api.person()`, which is true only while a handler serves
+one marked request, and the names `PERSON_HEADER` and `PERSON_ENV`. `PERSON_ENV` is
+`MOXI_UI_PERSON`, the mark Settings puts only on its own `moxi config` write child. A
+page server does not infer a person from the header itself; it reads `person()`.
+
 ### The gateway profile
 
 The UI shell's second listener, the one a tunnel forwards a phone to, runs a third

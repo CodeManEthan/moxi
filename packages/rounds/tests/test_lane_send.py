@@ -10,6 +10,7 @@ import _thread
 import hashlib
 import json
 import os
+import subprocess
 import sys
 import textwrap
 import threading
@@ -377,11 +378,13 @@ def test_an_unreachable_poll_waits_for_the_exit_reached_after_input_closes(lane)
         def __init__(self):
             self.popen = Popen()
             self.input_shut = False
+            self.stderr_waits = []
 
         def close_stdin(self):
             self.input_shut = True
 
-        def stderr_words(self):
+        def stderr_words(self, wait_s=0.0):
+            self.stderr_waits.append(wait_s)
             return "no route to host"
 
     session = Session()
@@ -389,7 +392,77 @@ def test_an_unreachable_poll_waits_for_the_exit_reached_after_input_closes(lane)
     found = sending._unreachable(session, "far", lane.table, "no answer", wait_s=0)
 
     assert session.input_shut and session.popen.waited == [sending._EXIT_WAIT_S]
+    assert session.stderr_waits == [sending._EXIT_WAIT_S]
     assert "ssh could not reach far-test" in found.reason
+
+
+#: The two places that tell how a session ended with ssh's own words.
+TELLERS = [
+    pytest.param(lambda session, lane: sending._unreachable(
+        session, "far", lane.table, "no answer", wait_s=0).reason, id="unreachable"),
+    pytest.param(lambda session, lane: sending._Exchange(
+        session, "far", lane.table, {}, None, print).ended_words(), id="ended")]
+
+
+@pytest.mark.parametrize("tell", TELLERS)
+def test_a_held_stderr_reader_is_waited_for(lane, monkeypatch, tell):
+    gate = threading.Event()
+    read_err = sending._Session._read_err
+
+    def read_once_let(session):
+        gate.wait()
+        read_err(session)
+
+    class Reader:
+        """The stderr thread, let to read only once something joins it."""
+
+        def __init__(self, thread):
+            self.thread = thread
+            self.asked = []
+
+        def join(self, timeout=None):
+            self.asked.append(timeout)
+            gate.set()
+            self.thread.join(PROC_WAIT_S)
+
+    monkeypatch.setattr(sending._Session, "_read_err", read_once_let)
+    session = sending._Session([PY, "-c", "import sys; "
+                                "sys.stderr.write('no route to host\\n'); sys.exit(255)"])
+    reader = session.threads[1] = Reader(session.threads[1])
+    try:
+        assert session.popen.wait(timeout=PROC_WAIT_S) == sending.SSH_FAILED
+        told = tell(session, lane)
+        asked = list(reader.asked)
+    finally:
+        gate.set()
+        session.end(PROC_WAIT_S)
+
+    assert "no route to host" in told
+    assert asked == [sending._EXIT_WAIT_S]
+
+
+@pytest.mark.parametrize("tell", TELLERS)
+def test_the_stderr_of_a_session_still_running_is_not_waited_for(lane, tell):
+    class Popen:
+        def wait(self, timeout):
+            raise subprocess.TimeoutExpired("ssh", timeout)
+
+    class Session:
+        def __init__(self):
+            self.popen = Popen()
+            self.stderr_waits = []
+
+        def close_stdin(self):
+            pass
+
+        def stderr_words(self, wait_s=0.0):
+            self.stderr_waits.append(wait_s)
+            return "still connecting"
+
+    session = Session()
+
+    assert "still connecting" in tell(session, lane)
+    assert session.stderr_waits == [0.0]
 
 
 @pytest.mark.parametrize("code, err, words", [

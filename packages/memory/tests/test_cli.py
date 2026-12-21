@@ -14,9 +14,6 @@ from moxi_sessions import api as sessions
 
 from moxi_memory import clock, cli, index, ingest, links, start, state, weigh as weighing
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32",
-                                reason="Windows: memory's index locks with fcntl, so memory doesn't run there")
-
 T = sessions.testing
 START = 1_700_000_000.0
 
@@ -348,9 +345,20 @@ def test_weigh_an_unreadable_glue_file_exits_1(capsys, monkeypatch):
 @pytest.fixture
 def slow_child(tmp_path, monkeypatch):
     done = tmp_path / "done"
-    script = tmp_path / "slow-child"
-    script.write_text(f"#!/bin/sh\nsleep 2\necho \"$@\" > {done}\n")
-    script.chmod(0o755)
+    child = tmp_path / "slow_child.py"
+    child.write_text("import os, sys, time\n"
+                     "time.sleep(2)\n"
+                     f"part = {str(done)!r} + '.part'\n"
+                     "with open(part, 'w') as fh:\n"
+                     "    fh.write(' '.join(sys.argv[1:]))\n"
+                     f"os.replace(part, {str(done)!r})\n")
+    if sys.platform == "win32":
+        script = tmp_path / "slow-child.cmd"
+        script.write_text(f'@"{sys.executable}" "{child}" %*\n')
+    else:
+        script = tmp_path / "slow-child"
+        script.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{child}" "$@"\n')
+        script.chmod(0o755)
     import moxi.paths
     monkeypatch.setattr(moxi.paths, "script", lambda name: script)
     return done
@@ -367,7 +375,7 @@ def test_ingest_and_reindex_return_before_their_child_finishes(capsys, slow_chil
     assert code == 0 and time.monotonic() - began < 1 and not slow_child.exists()
     assert out.splitlines()[-1] == "watch it with: moxi memory status"
     wait_for(slow_child.exists, timeout=PROC_WAIT_S)
-    assert slow_child.read_text().strip() == args
+    assert slow_child.read_text() == args
 
 
 def test_reindex_says_what_a_rebuild_drops_before_it_starts_the_child(capsys, monkeypatch):
@@ -496,9 +504,17 @@ def test_status_counts_a_harness_with_no_root_as_nothing_behind(capsys):
     t.write()
     run()                              # the Codex and OpenCode roots are not there
     code, out, _ = memory(capsys, "status", "--json")
-    assert json.loads(out)["backlog"] == {"claude": 0, "codex": 0, "opencode": 0, "pi": 0}
+    assert json.loads(out)["backlog"] == {"claude": 0, "codex": 0, "opencode": 0, "pi": 0,
+                                          "grok": 0, "muse": 0, "antigravity": 0}
     code, out, _ = memory(capsys, "status")
     assert "root not listable" not in out
+    # with no store here, `--json` alone names Grok, Muse and Antigravity
+    assert "pi 0" in out
+    assert not any(name in out.lower() for name in ("grok", "muse", "antigravity"))
+    os.makedirs(sessions.root("grok"))
+    run(config=config(harnesses=["claude", "grok"]))
+    code, out, _ = memory(capsys, "status")
+    assert code == 0 and "grok 0" in out and "muse" not in out.lower()
 
 
 def test_status_with_no_index_exits_1_and_says_what_to_run(capsys):

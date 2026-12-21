@@ -2,10 +2,12 @@
 for every Claude run and every build run from queue facts alone, the same run unmarked
 where a part of the mark path is missing, the queue stop's request and stamps, the slice
 words, settlement by the marks that fired inside the run, and the commits a job makes,
-recorded once and told once when they are not one."""
+recorded once and told once when they are not one, and the build job that made none and
+whose harness stopped its background work."""
 from __future__ import annotations
 
 import dataclasses
+import re
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,11 +15,13 @@ from types import SimpleNamespace
 import pytest
 from moxi import modules
 
-from moxi_launcher import (catalog, presets, queue, queue_store, rotation, round_step,
-                           store, tick)
+from moxi_launcher import (catalog, forkbase, presets, queue, queue_store, rotation,
+                           round_step, store, targets, tick)
 from moxi_launcher.compose import common
-from test_tick import (HARNESS_A, Comms, Launcher, Usage, add, end_row, find,
-                       write_brief_result, write_rotation)
+from test_forkbase import World, base_job, builds, finish, reads
+from test_forkbase import run as run_bases
+from test_tick import (HARNESS_A, Comms, Launcher, Usage, add, end_at_wall_clock, end_row,
+                       end_row_dead, find, write_brief_result, write_rotation)
 
 #: The marks a marked run carries, as typed and as recorded on its run.
 MARKS = {"warn_at": "1x", "stop_at": "1.5x"}
@@ -644,7 +648,9 @@ def test_the_slice_words_ask_for_the_whole_slice_or_nothing():
     assert "1.5x" not in words
     assert "Commit once means once in this run" in words
     assert "make a new commit on top of it" in words
-    assert "never amend or rebase a commit an earlier run made" in words
+    assert "or amend that commit" in words
+    assert ("Never amend, rebase or drop a commit that was on the branch before the job "
+            "began") in words
     assert "If this job's own brief is carried out, write `state: done` and return" in words
     assert "a check is done once its report is written, whatever it found" in words
     assert "with work this job's own brief still asks of it left, write `state: left`" in words
@@ -791,9 +797,10 @@ def fix_brief(tmp_path, role: str = "fix") -> Path:
     return path
 
 
-def test_a_fix_job_that_commits_hands_off_without_spending(
-        usage, tmp_path, monkeypatch):
-    brief = fix_brief(tmp_path)
+@pytest.mark.parametrize("role", ["fix", "build"])
+def test_a_fix_or_build_job_that_commits_hands_off_without_spending(
+        usage, tmp_path, monkeypatch, role):
+    brief = fix_brief(tmp_path, role)
     job = started(usage, brief, tmp_path, git_dir=True)
     for n in range(4):
         job = find("j")
@@ -842,6 +849,23 @@ def test_a_fix_job_fails_the_cap_on_no_commit_ends_across_the_job(
             assert "spent" not in job.runs[-1]["context_handoff"]
 
 
+def test_a_build_job_spends_only_for_a_run_with_no_commit(usage, tmp_path, monkeypatch):
+    started(usage, fix_brief(tmp_path, "build"), tmp_path, git_dir=True)
+    for commits, spent in ((1, 0), (0, 1)):
+        job = find("j")
+        for n in range(commits):
+            commit(Path(job.cwd), f"slice {n}")
+        write_handoff(job, "state: left")
+        fire(monkeypatch, notice=1.0)
+        end_row(job.request_id, 0)
+        run_tick(usage)
+        job = find("j")
+        assert job.state == "running"
+        assert tick._context_handoffs(job.runs) == spent
+    assert [run.get("context_handoff", {}).get("spent") for run in job.runs[:2]] == [
+        False, None]
+
+
 def test_a_fix_job_outside_git_spends_on_a_context_hand_off(usage, tmp_path, monkeypatch):
     brief = fix_brief(tmp_path)
     job = started(usage, brief, tmp_path)
@@ -860,7 +884,7 @@ def test_a_fix_job_spends_when_its_commits_cannot_be_read(
         usage, tmp_path, monkeypatch):
     brief = fix_brief(tmp_path)
     job = started(usage, brief, tmp_path, git_dir=True)
-    monkeypatch.setattr(tick, "run_commits", lambda run: {"end_head": "abc"})
+    monkeypatch.setattr(tick, "run_commits", lambda run, began=None: {"end_head": "abc"})
     write_handoff(job, "state: left")
     fire(monkeypatch, notice=1.0)
     end_row(job.request_id, 0)
@@ -895,8 +919,8 @@ def test_a_fix_context_stop_spends_only_without_commits(usage, tmp_path, monkeyp
     assert tick._context_handoffs(job.runs) == 1
 
 
-@pytest.mark.parametrize("role", [None, "build"])
-def test_a_job_that_is_not_a_fix_spends_even_when_it_committed(
+@pytest.mark.parametrize("role", [None, "merge"])
+def test_a_job_that_is_neither_a_fix_nor_a_build_spends_even_when_it_committed(
         usage, tmp_path, monkeypatch, role):
     if role is None:
         brief = tmp_path / "plain.md"
@@ -915,6 +939,121 @@ def test_a_job_that_is_not_a_fix_spends_even_when_it_committed(
     assert job.runs[0]["context_handoff"] == {"notice_at": 1.0}
     assert tick._context_handoffs(job.runs) == 1
     assert any("context_handoffs 1 used" in text for _, _, text in comms.sent)
+
+
+def on_run(usage, tmp_path, role: str, n: int) -> queue_store.Job:
+    """A job of `role` whose run `n` is running, every run before it ended with a
+    hand-off that spent nothing."""
+    job = started(usage, fix_brief(tmp_path, role), tmp_path, git_dir=True)
+    earlier = [{"n": k, "request_id": f"old-{k}", "end": {"outcome": "left"},
+                "commits": [f"c{k}"],
+                "context_handoff": {"notice_at": 1.0, "spent": False}}
+               for k in range(1, n)]
+    conn = store.connect()
+    try:
+        queue_store.update(conn, job.seq, runs=[*earlier, {**job.last_run, "n": n}])
+    finally:
+        conn.close()
+    return find("j")
+
+
+def hand_off(job: queue_store.Job) -> None:
+    """The running run commits once, writes `state: left` and ends."""
+    commit(Path(job.cwd), "one more")
+    write_handoff(job, "state: left")
+    end_row(job.request_id, 0)
+
+
+def test_a_fix_job_fails_the_session_cap_where_its_tenth_run_would_continue(
+        usage, tmp_path, monkeypatch):
+    fire(monkeypatch, notice=1.0)
+    hand_off(on_run(usage, tmp_path, "fix", 9))
+    run_tick(usage)
+    job = find("j")
+    assert (job.state, len(job.runs)) == ("running", 10)
+    add(fix_brief(tmp_path, "build"), tmp_path, "--id", "k", "--after", "j")
+    path = tick.handoff_path(job, job.last_run)
+    hand_off(job)
+    comms = Comms()
+    run_tick(usage, comms=comms)
+    job = find("j")
+    assert (job.state, job.reason, len(job.runs)) == ("failed", "session-cap", 10)
+    [told] = [text for _, _, text in comms.sent if "session-cap" in text]
+    assert ("j failed (session-cap: 10 sessions in total, the last one ended left); "
+            f"its hand-off is {path}.") in told
+    assert "Held behind it: 1 job(s), first k." in told
+    assert find("k").reason == "after-failed j"
+
+
+def test_a_fix_jobs_unasked_hand_off_with_commits_meets_the_session_cap(usage, tmp_path):
+    hand_off(on_run(usage, tmp_path, "fix", 10))
+    run_tick(usage)
+    job = find("j")
+    assert (job.state, job.reason) == ("failed", "session-cap")
+    assert "context_handoff" not in job.last_run
+
+
+def test_a_fix_jobs_tenth_run_cut_off_at_its_wall_clock_meets_the_session_cap(
+        usage, tmp_path):
+    job = on_run(usage, tmp_path, "fix", 10)
+    end_at_wall_clock(job.request_id)
+    end_row_dead(job.request_id)
+    comms = Comms()
+    run_tick(usage, comms=comms)
+    job = find("j")
+    assert (job.state, job.reason) == ("failed", "session-cap")
+    [told] = [text for _, _, text in comms.sent if "session-cap" in text]
+    assert "the last one ended cut-off (wall-clock))." in told
+    assert "its hand-off is" not in told
+
+
+def test_a_fix_jobs_tenth_run_that_is_rate_limited_meets_the_session_cap(usage, tmp_path):
+    """A rate-limited run is tried again as a new run, which would be the 11th."""
+    job = on_run(usage, tmp_path, "fix", 10)
+    write_brief_result(job.request_id, "error", "429 Too Many Requests")
+    end_row(job.request_id, 0)
+    comms = Comms()
+    run_tick(usage, comms=comms)
+    job = find("j")
+    assert (job.state, job.reason, len(job.runs)) == ("failed", "session-cap", 10)
+    assert job.last_run["end"]["outcome"] == "rate-limited"
+    [told] = [text for _, _, text in comms.sent if "session-cap" in text]
+    assert "the last one ended rate-limited)." in told
+    conn = store.connect()
+    try:
+        kinds = [event.kind for event in queue_store.events(conn, job.seq)]
+    finally:
+        conn.close()
+    assert "lane-backoff" in kinds and "retry" not in kinds
+
+
+def test_a_fix_jobs_ninth_run_that_is_rate_limited_waits_to_be_tried_again(usage, tmp_path):
+    job = on_run(usage, tmp_path, "fix", 9)
+    write_brief_result(job.request_id, "error", "429 Too Many Requests")
+    end_row(job.request_id, 0)
+    run_tick(usage)
+    job = find("j")
+    assert (job.state, len(job.runs)) == ("waiting", 9)
+    assert job.last_run["end"]["outcome"] == "rate-limited"
+
+
+def test_a_fix_jobs_tenth_run_that_says_done_is_done(usage, tmp_path, monkeypatch):
+    job = on_run(usage, tmp_path, "fix", 10)
+    fire(monkeypatch, notice=1.0)
+    write_handoff(job, "state: done")
+    end_row(job.request_id, 0)
+    run_tick(usage)
+    assert (find("j").state, find("j").reason) == ("done", None)
+
+
+@pytest.mark.parametrize("role", ["build", "merge"])
+def test_only_a_fix_job_has_a_session_cap(usage, tmp_path, monkeypatch, role):
+    job = on_run(usage, tmp_path, role, 10)
+    fire(monkeypatch, notice=1.0)
+    hand_off(job)
+    run_tick(usage)
+    job = find("j")
+    assert (job.state, len(job.runs)) == ("running", 11)
 
 
 def test_a_context_record_with_no_spent_key_counts_as_spent():
@@ -964,6 +1103,21 @@ def test_a_done_job_is_told_its_commit_count_only_when_it_is_not_one(
     assert f"  commits: {made}" + (
         f" ({', '.join(oid[:12] for oid in oids)})" if oids else "") in shown.lines
     assert shown.data["commits"] == oids
+
+
+@pytest.mark.parametrize("role", ["build", "fix"])
+@pytest.mark.parametrize(("made", "told"), [(0, 1), (1, 0), (3, 0)])
+def test_a_build_or_fix_job_is_told_its_commit_count_only_when_it_made_none(
+        usage, tmp_path, role, made, told):
+    """Their briefs ask for a commit for each slice, so several are as expected."""
+    job = started(usage, fix_brief(tmp_path, role), tmp_path, git_dir=True)
+    for n in range(made):
+        commit(Path(job.cwd), f"slice {n}")
+    end_row(job.request_id, 0)
+    comms = Comms()
+    run_tick(usage, comms=comms)
+    assert find("j").state == "done"
+    assert len(commit_notices(comms)) == told
 
 
 def test_commits_across_continuations_are_counted_once(usage, brief, tmp_path):
@@ -1024,3 +1178,83 @@ def test_a_job_outside_a_repository_counts_no_commits(usage, brief, tmp_path):
     assert job.state == "done" and "commits" not in job.runs[0]
     assert commit_notices(comms) == []
     assert not any(line.startswith("  commits:") for line in queue.show("j").lines)
+
+
+# -- a build whose harness stopped its background work ---------------------------------------------
+
+#: What Muse writes to its run log when it ends with background work still running.
+STOP_LINE = "muse: stopping 1 background process still running after the run ended"
+
+
+def write_log(request_id: str, *lines: str, end: str = "\n") -> None:
+    """A run log written as bytes, so each line ends with `end` on every system."""
+    path = targets.run_log(request_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes("".join(line + end for line in lines).encode())
+
+
+@pytest.mark.parametrize("line_end", ["\n", "\r\n"])
+def test_a_build_whose_harness_stopped_its_background_work_with_no_commit_fails(
+        usage, brief, tmp_path, line_end):
+    job = started(usage, brief, tmp_path, harness="muse", git_dir=True)
+    add(brief, tmp_path, "--id", "k", "--after", "j", "--harness", "muse")
+    (Path(job.cwd) / "half.py").write_text("half\n")
+    write_log(job.request_id, "Running the suite.", STOP_LINE, "bye", end=line_end)
+    end_row(job.request_id, 0)
+    comms = Comms()
+    run_tick(usage, comms=comms)
+    job = find("j")
+    assert (job.state, job.reason) == ("failed", "background-stopped")
+    assert job.runs[0]["end"]["outcome"] == "background-stopped"
+    [told] = [text for _, _, text in comms.sent if "failed (" in text]
+    assert f'which muse stopped ("{STOP_LINE}"), and the job made no commit' in told
+    assert f"1 uncommitted paths left in {job.cwd}" in told
+    assert "Held behind it: 1 job(s), first k" in told
+    assert commit_notices(comms) == []
+    assert find("k").reason == "after-failed j"
+
+
+def test_a_fork_base_whose_harness_stopped_its_background_work_with_no_commit_fails(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(forkbase, "reuse_unavailable", lambda: None)
+    monkeypatch.setattr(forkbase, "cache_clock", reads("warm"))
+    # Only Claude is forked, and its catalog names no stop line: give it one.
+    named = dataclasses.replace(catalog.load("claude"),
+                                background_stop_line=re.compile("^claude: stopping"))
+    load = catalog.load
+    monkeypatch.setattr(catalog, "load",
+                        lambda harness: named if harness == "claude" else load(harness))
+    world = World(tmp_path, monkeypatch)
+    world.write(table=world.table(work="build"))
+    world.add("first", work="build")
+    run_bases()
+    base = base_job()
+    assert base is not None and (base.state, base.work) == ("running", "build")
+    write_log(base.request_id, "claude: stopping 1 background process")
+    finish(base)
+    run_bases()
+    base = find(base.job_id)
+    assert (base.state, base.reason) == ("failed", "background-stopped")
+    assert builds()[0].state == "failed" and "background-stopped" in builds()[0].why
+
+
+@pytest.mark.parametrize("case", ["committed", "no-stop-line", "check", "no-catalog-line"])
+def test_a_job_the_stop_rule_does_not_reach_ends_done(usage, brief, tmp_path, case):
+    harness = HARNESS_A if case == "no-catalog-line" else "muse"
+    work = "check" if case == "check" else "build"
+    job = started(usage, brief, tmp_path, "--work", work, harness=harness, git_dir=True)
+    if case == "committed":
+        commit(Path(job.cwd), "the change")
+    write_log(job.request_id, "All done." if case == "no-stop-line" else STOP_LINE)
+    end_row(job.request_id, 0)
+    run_tick(usage)
+    assert find("j").state == "done"
+
+
+def test_a_catalog_names_its_stop_line_or_none():
+    assert catalog.load("muse").background_stop_line.search(STOP_LINE)
+    assert [h for h in catalog.HARNESSES
+            if catalog.load(h).background_stop_line is not None] == ["muse"]
+    write_log("r", STOP_LINE)
+    assert tick.background_stopped("muse", "r") == STOP_LINE
+    assert tick.background_stopped("kilo", "r") is None
