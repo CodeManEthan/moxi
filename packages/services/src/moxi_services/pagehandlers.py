@@ -53,7 +53,9 @@ status route gives its state, lines and fix.
   the reason and the fix, and a store locked past the wait (exit 75) is a 409, try again.
 - A store that can't be read, or that a newer services wrote, is a 422 with a fixed
   sentence that names no file: the gateway passes a refusal's text to the phone as it
-  is, and the store's reason carries its full path. The full text is logged once.
+  is, and the store's reason carries its full path. The full text is logged once. A
+  migration the core refuses is given with that refusal's own words: a 422 when the
+  handler answers it, and the job's line and fix when the act meets it.
 
 **The status route** reads the job's record; for a job this server holds no record of
 (after a restart, or one never sent) it answers `unknown`, "no record of this act; the
@@ -103,7 +105,7 @@ from moxi import modules, times
 
 from . import acts, jobs, rows, state, store, verdict
 from .cli import split_command
-from .errors import Busy, ServicesError, TooNew, Unreadable
+from .errors import Busy, ServicesError, TooNew, Unreadable, UpgradeRefused
 from .page import STATUS_ROUTE, TOPIC, lb
 from .rows import MODULE, ModuleRow, UserRow
 
@@ -194,13 +196,18 @@ def _log_once(err: BaseException, what: str) -> None:
 
 
 def _text(exc: ServicesError) -> str:
-    return f"{exc.reason}; fix: {exc.fix}" if exc.fix else exc.reason
+    if not exc.fix or exc.fix == exc.reason:
+        return exc.reason
+    return f"{exc.reason}; fix: {exc.fix}"
 
 
 def _answer(exc: ServicesError) -> Exception:
     """The page's answer to a refusal: 409 for a lock or store busy past the wait (exit
     75), else 422, with the reason and the fix. A store that can't be read or is too new
-    gets a fixed sentence naming no file, its full text logged once."""
+    gets a fixed sentence naming no file, its full text logged once. A migration the
+    core refuses is answered with that refusal's own words."""
+    if isinstance(exc, UpgradeRefused):
+        return lb.Refused(exc.reason)
     if isinstance(exc, Busy):
         return lb.Conflict(_text(exc))
     if isinstance(exc, Unreadable):

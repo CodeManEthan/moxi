@@ -115,6 +115,16 @@ def a_daemon(name: str = "web", **extra) -> None:
     assert out.ok, out
 
 
+def _refuse_loose(monkeypatch) -> None:
+    """This process is loose code, and the test fence does not own the store."""
+    import importlib
+
+    claim = importlib.import_module("moxi._store_claim")
+    monkeypatch.setattr(claim, "source", lambda: claim.Source("loose"))
+    monkeypatch.setattr(claim, "_test_owns", lambda path: False)
+    monkeypatch.setattr(claim, "_checkout_store_upgrade", False)
+
+
 def a_timer(name: str = "nightly", **extra) -> None:
     out = acts.add_written(name, [PY], is_timer=True, every="1h", **extra)
     assert out.ok, out
@@ -496,6 +506,43 @@ def test_an_act_on_an_id_that_names_no_row_is_refused_before_any_job():
     assert "no service is named gone" in refused(post("/api/stop", {"id": "gone"},
                                                       key=KEY))
     assert pagehandlers.JOBS.get(KEY) is None
+
+
+def test_a_refused_migration_is_answered_with_its_own_words():
+    import moxi.store
+    from moxi_services.errors import UpgradeRefused
+
+    core = moxi.store.StoreUpgradeRefused(
+        "services.db", 3, 4, SimpleNamespace(kind="loose", root=None), None)
+    exc = UpgradeRefused(core)
+    answer = pagehandlers._answer(exc)
+    assert type(answer).__name__ == "Refused"
+    assert answer.text == exc.reason == str(core)
+    assert "Nothing was changed" in answer.text
+    assert pagehandlers.STORE_TOO_NEW not in answer.text
+    assert pagehandlers.STORE_UNREADABLE not in answer.text
+
+
+def test_an_act_the_core_refuses_ends_refused_with_its_words(store_path, monkeypatch):
+    a_daemon()
+    conn = sqlite3.connect(store_path)
+    conn.execute(f"PRAGMA user_version = {store.VERSION - 1}")
+    conn.commit()
+    conn.close()
+    _refuse_loose(monkeypatch)
+    found = ended(accepted(post("/api/enable", {"id": "web"}, key=KEY)))
+    assert (found["state"], found["code"]) == ("refused", 3)
+    assert any("Nothing was changed" in line for line in found["lines"])
+    assert "Nothing was changed" in found["fix"]
+    assert "MOXI_CHECKOUT_STORE_UPGRADE=1" in found["fix"]
+    joined = " ".join(found["lines"]) + (found["fix"] or "")
+    assert "moxi install services" not in joined
+    conn = sqlite3.connect(store_path)
+    try:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == store.VERSION - 1
+    finally:
+        conn.close()
+    assert store.get("web").enabled is False
 
 
 def test_an_act_the_verb_refuses_ends_refused_with_its_reason_and_fix(fake):
