@@ -56,6 +56,10 @@
   Muse's self-update off for that call and drops `META_API_KEY`. New settings
   `limits.muse_pull_after_s` (600) and `limits.pull_muse` (true); a reply with no usage
   data reads `no-data`.
+- The `skills` report, `moxi usage skills --json` and `GET /api/skill-loads` name the
+  `harnesses` whose skill loads they count: Claude Code, Codex and OpenCode. Pi's requests
+  are in the index and its skill loads are not, so a reader can tell "not counted" from
+  "never loaded".
 - `moxi usage limits` and the Usage page read Antigravity's plan limits from `agy usage
   --json` (agy 1.5.22 or later): the Gemini group's 5-hour and weekly windows as its
   main limit, and the Claude and GPT group as `5h 3p` and `7d 3p` (on the page,

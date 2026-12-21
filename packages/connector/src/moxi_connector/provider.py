@@ -1,6 +1,6 @@
 """What a module gives the connector to serve its tools, its section of `startup` and its
 part in that tool's session hand-off, and what the connector gives each call: the
-connector's interfaces 1 to 10, the one part of it a provider reaches.
+connector's interfaces 1 to 11, the one part of it a provider reaches.
 
 A provider that has the connector only through an extra reaches this module through
 `moxi.modules.load("connector", interface=N).api`, the way any module reaches an optional
@@ -42,6 +42,17 @@ Interface 10 adds `SESSION_WORDS`: a function that takes the chat's session id m
 one of these words, what its module knows of the id. Takers built for older interfaces
 answer none and work unchanged; a provider answers one only where the interface it loaded
 has `SESSION_WORDS`.
+Interface 11 hands a chat's session id by the calling grant to a provider that declares
+`identity`. A grant that names an identity goes to `on_chat_session_as(session, identity)`
+when the provider declares one, and otherwise to `on_identified_session` or else
+`on_chat_session`. A grant that names none goes to
+`on_identified_session(identifier, session)` when the provider declares one, and otherwise
+to `on_chat_session_as(session, None)` or else `on_chat_session`. A provider that does not
+declare `identity`, and one that declares it but not `on_chat_session_as`, is handed the
+id as before: `on_identified_session`, or else `on_chat_session`. The hand-off does not
+fail for want of the missing function. `on_chat_session_as` may answer False, as
+`on_identified_session` may: the call counts that as not taken, not as failed, and logs
+nothing.
 
 **Identities (interface 8).** A grant (a sign-in or a key) may name an identity, a name
 of `IDENTITY_PATTERN`; the connector gives it no other meaning. A call gets it as
@@ -67,8 +78,9 @@ a plain function of one `str` returning a refusal text or None; the mint of a co
 key that names an identity calls it. `Section.read_as`, when declared, is called in place
 of `read` with the calling grant's identity (an unkeyed section's `read_as(identity)`, a
 keyed one's `read_as(identifier, identity)`); one read at a time runs per section,
-identifier and identity. `on_chat_session_as(session, identity)`, when declared, is called
-in place of `on_chat_session`, with the same thread, wait and logging rules.
+identifier and identity. `on_chat_session_as(session, identity)` takes the chat's session
+id with the grant's identity, under the same thread, wait and logging rules. Interface 11
+says which grant reaches it.
 
 A module offers a provider as an entry of the group `moxi.connector.providers`, named by
 the module and pointing at a `Provider` in its package:
@@ -107,18 +119,18 @@ A provider gives:
 - `on_chat_session`, optional (interface 3): a plain function of one `str` returning
   None, which takes the calling chat's own session id when `startup` is given one;
 - `on_identified_session`, optional (interface 6): a plain function of two `str`, the
-  call's checked identifier and the chat's session id, returning a bool. When a provider
-  declares it, `startup` calls it in place of `on_chat_session`, which it then never
-  calls. `False` says the provider didn't take the id for that identifier: the call
-  counts it as not taken, not as failed, and logs nothing;
+  call's checked identifier and the chat's session id, returning a bool. Where the
+  hand-off selects it, `startup` calls it and does not call `on_chat_session`. `False`
+  says the provider didn't take the id for that identifier: the call counts it as not
+  taken, not as failed, and logs nothing;
 - `note`, optional (interface 3): one line of fixed text `startup` shows above its
   sections.
 
 `startup` requires `identifier` and takes an optional `session`, the calling chat's own
 Claude Code session id. The
 connector checks its form, and hands an id that passes, never one that fails, to the
-`on_identified_session` or else the `on_chat_session` of every started provider that
-declares one, each in a thread of its own started with the call's section reads. It waits for each at most 1 second and never past
+session taker that interface 11 selects for every started provider that declares one, each in
+a thread of its own started with the call's section reads. It waits for each at most 1 second and never past
 the sections' deadline; a function that raises or runs longer is logged and counted, never
 shown to the chat, and never fails `startup`; when no other took the id, `startup` says it
 can't tell whether the id was saved. The function runs off the event loop, so it
@@ -443,7 +455,8 @@ class Provider:
     #: Interface 8: a refusal text for an identity the provider won't act as, or None.
     check_identity: Callable[[str], str | None] | None = None
     #: Interface 8: takes the calling chat's session id with the grant's identity.
-    on_chat_session_as: Callable[[str, str | None], str | None] | None = None
+    #: Interface 11: False means the provider did not take the id.
+    on_chat_session_as: Callable[[str, str | None], bool | str | None] | None = None
     #: Interface 9: the fixed structured-value key for `reply_line`.
     reply_key: str | None = None
     #: Interface 9: one line for an answer, from the grant's identity, or None.

@@ -51,8 +51,10 @@ OPTIONAL = {
                 "shows them. Without it a build records the session only and the "
                 "startup section is off.",
     "launcher": "Gives claims the name of the launcher's request-id stamp so each claim "
-                "records the launch that started its session. Without it claims record "
-                "no launch id.",
+                "records the launch that started its session, and tells the launcher's "
+                "run queue when a check in a queued command job waits for the check "
+                "lock and when it runs. Without it claims record no launch id, and a "
+                "waiting check stays in the queue's command count.",
 }
 GATED = {}
 #: The install's question: whether to turn on the watched-paths guard.
@@ -64,9 +66,14 @@ QUESTIONS = {
 }
 #: The send-only comms name the lander's messages go out under.
 RESERVED_NAMES = ["rounds"]
-#: rounds reads its root locators through `moxi.paths`; its one internal variable is
-#: the quiet gate's ticket a gated process passes to the commands it runs.
+#: rounds reads its root locators through `moxi.paths`, and one launcher stamp beside
+#: them; its own internal variable is the quiet gate's ticket a gated process passes to
+#: the commands it runs.
 INTERNAL_ENV = {
+    "MOXI_LAUNCHER_QUEUE_RUN": "launcher stamp: the request id of the queued command "
+                               "run this process belongs to, read by a waiting check "
+                               "to tell the queue when it leaves and rejoins the "
+                               "command count",
     "MOXI_ROUNDS_QUIET_TICKET": "quiet gate stamp: the live ticket file of the gated "
                                 "rounds process that started this one, so a gated "
                                 "verb it runs writes no ticket of its own",

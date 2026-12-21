@@ -16,8 +16,9 @@ one sequence in this order:
 
 Step 2 adds `remove_status`, where the page keeps what a remove came to, keyed by the
 `job` the page minted for that press, so a repeat of it gets the same answer for a day,
-also after the page's server has restarted. A store at version 1 is still read; its
-status read answers that no such request was kept.
+also after the page's server has restarted. Step 3 adds `project_dirs`, which keeps a
+project's named directories (`Project.dirs`). Stores at versions 1 and 2 are still read;
+absent tables read as empty.
 
 A store newer than this code raises `TooNew` (exit 3). A migration the core refuses
 raises `UpgradeRefused` (exit 3) carrying that refusal's own text. A write still locked
@@ -46,7 +47,8 @@ import moxi.store
 from . import api
 from .api import DEFAULT_KIND, NotFound, Project, TooNew, Unreadable
 from .errors import Refused, UpgradeRefused, Usage
-from .rules import check_agent, check_key, check_kind_name, check_root, same_root
+from .rules import (check_agent, check_dir_name, check_dir_path, check_key,
+                    check_kind_name, check_root, same_root)
 
 T = TypeVar("T")
 
@@ -77,17 +79,34 @@ STEPS: tuple[str, ...] = (
         created TEXT NOT NULL
     );
     """,
+    """
+    CREATE TABLE project_dirs (
+        project_key TEXT NOT NULL REFERENCES projects(key) ON DELETE CASCADE,
+        name        TEXT NOT NULL,
+        path        TEXT NOT NULL,
+        PRIMARY KEY (project_key, name)
+    );
+    """,
 )
 
 #: The schema version whose step made `remove_status`.
 STATUS_VERSION = 2
+
+#: The schema version whose step made `project_dirs`.
+DIRS_VERSION = 3
 
 #: How long a kept remove status answers a repeat, in seconds: a day.
 STATUS_KEPT = 24 * 60 * 60
 
 #: The fields `update` may change. The key is not one: other modules store it, so a
 #: rename would have to rewrite their rows. `created` is a birth time.
-FIELDS = ("root", "kind", "lead", "notes_root")
+FIELDS = (
+    "dirs",
+    "kind",
+    "lead",
+    "notes_root",
+    "root",
+)
 
 #: How long a write waits for another writer's lock, in seconds, before `Busy`.
 TIMEOUT = 5.0
@@ -209,7 +228,13 @@ def project(conn: sqlite3.Connection, key: str) -> Project:
     stored, root, kind, lead, notes_root, created = row
     associated = tuple(agent for (agent,) in conn.execute(
         "SELECT agent FROM project_agents WHERE project_key = ? ORDER BY agent", (stored,)))
-    return Project(stored, root, kind, lead, associated, notes_root, created)
+    dirs: dict[str, str] = {}
+    if _version(conn) >= DIRS_VERSION:
+        for name, dir_path in conn.execute(
+                "SELECT name, path FROM project_dirs WHERE project_key = ? ORDER BY name",
+                (stored,)):
+            dirs[name] = dir_path
+    return Project(stored, root, kind, lead, associated, notes_root, created, dirs)
 
 
 def _root_owner(conn: sqlite3.Connection, root: str, besides: str | None = None) -> str | None:
@@ -248,13 +273,22 @@ def _refuse_lead_in_set(key: str, name: str) -> Refused:
 # --- the row writes ---------------------------------------------------------------------
 
 def insert(conn: sqlite3.Connection, *, key: str, root: str, kind: str = DEFAULT_KIND,
-           lead: str | None = None, notes_root: str | None = None) -> Project:
+           lead: str | None = None, notes_root: str | None = None,
+           dirs: Mapping[str, str] | None = None) -> Project:
     """Add a project row and return it."""
     key = check_key(key)
     root = check_root(root)
     kind = check_kind_name(kind)
     lead = None if lead is None else check_agent(lead, "lead")
     notes_root = None if notes_root is None else check_root(notes_root, "notes_root")
+    checked_dirs: dict[str, str] = {}
+    if dirs is not None:
+        if not isinstance(dirs, Mapping):
+            raise Refused("dirs must be a mapping of name to path",
+                          "pass --dir NAME=PATH")
+        for name, dir_path in sorted(dirs.items()):
+            checked_name = check_dir_name(name)
+            checked_dirs[checked_name] = check_dir_path(dir_path, checked_name)
     taken = conn.execute("SELECT key FROM projects WHERE key = ?", (key,)).fetchone()
     if taken is not None:
         raise refuse_key(key, taken[0])
@@ -265,6 +299,9 @@ def insert(conn: sqlite3.Connection, *, key: str, root: str, kind: str = DEFAULT
         conn.execute("INSERT INTO projects (key, root, root_real, kind, lead, notes_root, "
                      "created) VALUES (?, ?, ?, ?, ?, ?, ?)",
                      (key, root, os.path.realpath(root), kind, lead, notes_root, now()))
+        for name, dir_path in checked_dirs.items():
+            conn.execute("INSERT INTO project_dirs (project_key, name, path) "
+                         "VALUES (?, ?, ?)", (key, name, dir_path))
     except sqlite3.IntegrityError as exc:
         raise Refused(f"the key {key!r} or the root {root} is taken ({exc})",
                       "`moxi projects list` shows the projects") from exc
@@ -275,18 +312,28 @@ _UNSET = object()
 
 
 def update(conn: sqlite3.Connection, key: str, *, root=_UNSET, kind=_UNSET, lead=_UNSET,
-           notes_root=_UNSET) -> Project:
+           notes_root=_UNSET, dirs=_UNSET) -> Project:
     """Change the named fields of project `key` and return it as it now stands.
 
-    `lead=None` and `notes_root=None` clear them; `root` and `kind` can't be cleared. The
-    root's resolved spelling is written again on every update."""
+    `lead=None` and `notes_root=None` clear them; `root` and `kind` can't be cleared.
+    `dirs`, when given, maps directory names to a new path or None to clear that entry.
+    The root's resolved spelling is written again on every update."""
     changes = {name: value for name, value in
                (("root", root), ("kind", kind), ("lead", lead), ("notes_root", notes_root))
                if value is not _UNSET}
-    if not changes:
+    dir_changes: dict[str, str | None] = {}
+    if dirs is not _UNSET:
+        if not isinstance(dirs, Mapping):
+            raise Refused("dirs must be a mapping of name to path or None",
+                          "pass --dir NAME=PATH or --no-dir NAME")
+        for name, value in sorted(dirs.items()):
+            checked_name = check_dir_name(name)
+            dir_changes[checked_name] = (None if value is None else
+                                         check_dir_path(value, checked_name))
+    if not changes and not dir_changes:
         raise Usage("nothing to change: name at least one field",
-                    "pass --root, --kind, --lead, --no-lead, --notes-root or "
-                    "--no-notes-root")
+                    "pass --root, --kind, --lead, --no-lead, --notes-root, "
+                    "--no-notes-root, --dir or --no-dir")
     current = project(conn, key)
     key = current.key
     if "root" in changes:
@@ -307,6 +354,13 @@ def update(conn: sqlite3.Connection, key: str, *, root=_UNSET, kind=_UNSET, lead
     try:
         conn.execute(f"UPDATE projects SET {', '.join(f'{n} = ?' for n in names)} "
                      "WHERE key = ?", (*(changes[n] for n in names), key))
+        for name, value in dir_changes.items():
+            if value is None:
+                conn.execute("DELETE FROM project_dirs WHERE project_key = ? AND name = ?",
+                             (key, name))
+            else:
+                conn.execute("INSERT OR REPLACE INTO project_dirs (project_key, name, path) "
+                             "VALUES (?, ?, ?)", (key, name, value))
     except sqlite3.IntegrityError as exc:
         raise Refused(f"the root of {key!r} is taken ({exc})",
                       "`moxi projects list` shows the projects") from exc
@@ -319,6 +373,8 @@ def delete(conn: sqlite3.Connection, key: str) -> Project:
     current = project(conn, key)
     if current.associated:
         raise refuse_held_by_agents(current)
+    if _version(conn) >= DIRS_VERSION:
+        conn.execute("DELETE FROM project_dirs WHERE project_key = ?", (current.key,))
     conn.execute("DELETE FROM projects WHERE key = ?", (current.key,))
     return current
 
@@ -398,7 +454,27 @@ def remove_agent(conn: sqlite3.Connection, key: str, name: str) -> Project:
     return project(conn, current.key)
 
 
-__all__ = ["STEPS", "STATUS_VERSION", "STATUS_KEPT", "FIELDS", "TIMEOUT", "path", "now",
-           "writing", "write", "project", "refuse_root", "refuse_key",
-           "refuse_held_by_agents", "insert", "update", "delete", "keep_remove_status",
-           "remove_status", "add_agent", "remove_agent", "setup"]
+__all__ = [
+    "DIRS_VERSION",
+    "FIELDS",
+    "STATUS_KEPT",
+    "STATUS_VERSION",
+    "STEPS",
+    "TIMEOUT",
+    "add_agent",
+    "delete",
+    "insert",
+    "keep_remove_status",
+    "now",
+    "path",
+    "project",
+    "refuse_held_by_agents",
+    "refuse_key",
+    "refuse_root",
+    "remove_agent",
+    "remove_status",
+    "setup",
+    "update",
+    "write",
+    "writing",
+]
