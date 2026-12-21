@@ -433,7 +433,12 @@ the same counts, and each session with a file changed or gone. Neither writes an
 globs and sessions it left out, the sessions it kept and cut, the notes files it kept,
 every notes folder and marker file it read, its prompt file and whether it swept the
 transcripts. Options given beside `--like` are added to those, and `--at` is not taken.
-It gives the same snapshot while the sources still exist. `--replace` lets the cut take
+The notes globs, notes folders and marker files config names today are not joined in:
+the recut takes the ones NAME recorded. A cut records its prompt file and marker files as
+absolute paths, so a recut reads the same files from any folder. A recut prints a
+`warning:` line for each of those files whose SHA-256 differs from the one NAME recorded,
+since it reads the file as it is now. It gives the same snapshot while the sources still
+exist. `--replace` lets the cut take
 the name of a snapshot that exists: the new one is cut whole first, and the old one goes
 at the end, while no run of it holds its lock.
 

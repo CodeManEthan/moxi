@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 from moxi import files, modules
+from moxi.paths import Layout
 from moxi_sessions import api as sessions
 
 from moxi_memory import cli, index, links, snapshot, snapshot_seat
@@ -291,6 +292,87 @@ def test_like_cuts_at_the_same_moment_with_the_parameters_recorded(capsys, tmp_p
     assert p6["index"] == p5["index"] and p6["cut_list"] == p5["cut_list"]
     assert (p6_dir / snapshot.CUT_LIST).read_bytes().split(b"\n")[1:] == \
         (first.path / snapshot.CUT_LIST).read_bytes().split(b"\n")[1:]
+
+
+MARKER_LINE = "a marker line of at least eight words that nobody wrote"
+PROMPT_TEXT = "describe the orbital harmonics of seven distant moons in plain words"
+
+
+def manifest_of(name):
+    path = snapshot.snapshots_dir() / snapshot.names()[name] / snapshot.MANIFEST
+    return tomllib.loads(path.read_text(encoding="utf-8"))
+
+
+def test_like_reads_the_files_the_first_cut_read_wherever_it_runs(capsys, tmp_path,
+                                                                   monkeypatch):
+    plant()
+    first_dir, other_dir = tmp_path / "first", tmp_path / "other"
+    first_dir.mkdir()
+    other_dir.mkdir()
+    (first_dir / "markers.txt").write_text(f"{MARKER_LINE}\n")
+    (first_dir / "prompt.md").write_text(f"{PROMPT_TEXT}\n")
+    monkeypatch.chdir(first_dir)
+    cut(markers=("markers.txt",), prompt_file="prompt.md", keep_sessions=(SESSION,))
+    monkeypatch.chdir(other_dir)
+
+    code, out, err = run(["snapshot", "add", "p6", "--like", "p5"], capsys)
+
+    assert code == 0, err
+    assert "warning" not in out
+    p5, p6 = manifest_of("p5"), manifest_of("p6")
+    marker_path = str(first_dir / "markers.txt")
+    assert p5["params"]["prompt_file"] == p6["params"]["prompt_file"] == \
+        str(first_dir / "prompt.md")
+    assert p5["params"]["markers"] == [marker_path]
+    assert [f["path"] for f in p6["markers"]["files"]] == [marker_path]
+    assert p6["review"]["prompt_sha256"] == p5["review"]["prompt_sha256"]
+
+
+def test_like_warns_of_each_file_that_changed_since_the_first_cut(capsys, tmp_path):
+    plant()
+    markers, prompt = tmp_path / "markers.txt", tmp_path / "prompt.md"
+    markers.write_text(f"{MARKER_LINE}\n")
+    prompt.write_text(f"{PROMPT_TEXT}\n")
+    cut(markers=(str(markers),), prompt_file=str(prompt), keep_sessions=(SESSION,))
+    code, out, err = run(["snapshot", "add", "p6", "--like", "p5"], capsys)
+    assert code == 0 and "warning" not in out, err
+    markers.write_text(f"{MARKER_LINE}\nanother marker line of at least eight words here\n")
+    prompt.write_text(f"{PROMPT_TEXT} and their rings\n")
+
+    code, out, err = run(["snapshot", "add", "p7", "--like", "p5"], capsys)
+
+    assert code == 0, err
+    assert (f"warning: the marker file {markers} has changed since p5 was cut; "
+            "this cut reads its lines as they are now\n") in out
+    assert (f"warning: the prompt file {prompt} has changed since p5 was cut; "
+            "this cut reviews it as it is now\n") in out
+
+
+def test_like_takes_the_lists_the_first_cut_recorded_not_todays_config(capsys, tmp_path):
+    plant()
+    first_markers, later_markers = tmp_path / "first.txt", tmp_path / "later.txt"
+    first_markers.write_text(f"{MARKER_LINE}\n")
+    later_markers.write_text("a later marker line of at least eight words here\n")
+    first_notes, later_notes = tmp_path / "first-notes", tmp_path / "later-notes"
+    for notes_dir in (first_notes, later_notes):
+        notes_dir.mkdir()
+        (notes_dir / "a.md").write_text("a note")
+    config = Layout("memory").config_file()
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(f'[snapshot]\nexclude_notes = ["drafts/**"]\n'
+                      f'marker_files = ["{first_markers}"]\nnotes_dirs = ["{first_notes}"]\n')
+    cut()
+    config.write_text('[snapshot]\nexclude_notes = ["drafts/**", "later/**"]\n'
+                      f'marker_files = ["{first_markers}", "{later_markers}"]\n'
+                      f'notes_dirs = ["{first_notes}", "{later_notes}"]\n')
+
+    code, out, err = run(["snapshot", "add", "p6", "--like", "p5"], capsys)
+
+    assert code == 0, err
+    p5, p6 = manifest_of("p5"), manifest_of("p6")
+    assert p6["params"]["exclude_notes"] == p5["params"]["exclude_notes"] == ["drafts/**"]
+    assert [f["path"] for f in p6["markers"]["files"]] == [str(first_markers)]
+    assert [f["live"] for f in p6["notes"]["folders"]][1:] == [str(first_notes)]
 
 
 def test_add_takes_either_at_or_like(capsys):

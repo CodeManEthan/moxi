@@ -50,9 +50,11 @@ state template; their seal; the files made read-only; and the rename.
 
 **Cutting one again (`ask_like`).** `add NEW --like NAME` cuts at NAME's moment with the
 parameters its manifest recorded: its exclusions, its notes folders, its marker files, its
-prompt file and how each record was settled. It gives the same snapshot while the sources
-still exist. `--replace` lets a cut take the name of a snapshot that exists: the new one is
-cut whole first, and the old one goes only at the rename, under the snapshots lock, while
+prompt file and how each record was settled, not the lists config names today. A cut
+records its prompt and marker files as absolute paths; a recut warns of each whose SHA-256
+is not the one recorded. It gives the same snapshot while the sources still exist.
+`--replace` lets a cut take the name of a snapshot that exists: the new one is cut whole
+first, and the old one goes only at the rename, under the snapshots lock, while
 no run of it holds its lock.
 
 **Keeping them (`listed`, `find`, `remove`).** Each snapshot is read from its manifest:
@@ -80,7 +82,7 @@ import stat
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -141,7 +143,10 @@ class Refused(Exception):
 @dataclass(frozen=True, kw_only=True)
 class Ask:
     """What a cut is asked for. `at` is the moment, in seconds since the epoch; the
-    paths are as given. `replace` lets the cut take the name of a snapshot that exists."""
+    paths are as given. `replace` lets the cut take the name of a snapshot that exists.
+    `like` names the snapshot the cut repeats (`ask_like`): the lists then hold the notes
+    globs, notes folders and marker files it recorded, config's are not joined in again,
+    and each file it read is checked against the SHA-256 it recorded."""
 
     name: str
     at: float
@@ -155,6 +160,7 @@ class Ask:
     keep_notes: tuple[str, ...] = ()
     sweep_transcripts: bool = False
     replace: bool = False
+    like: str | None = None
 
 
 @dataclass(frozen=True)
@@ -297,22 +303,28 @@ def add(ask: Ask, *, env: Mapping[str, str] | None = None,
     """Cut the snapshot `ask` names. Raises `Refused`, having written nothing that stays,
     when it can't be cut as asked."""
     check_name(ask.name)
+    ask = _absolute(ask)
     config = settings.read(env)
+    recorded = _manifest(ask.like, env)[1] if ask.like is not None else None
     old_id = names(env).get(ask.name)
     if old_id is not None:
         if not ask.replace:
             raise Refused(f"a snapshot named {ask.name} exists",
                           "choose another name, or replace it with --replace")
         _refuse_running(ask.name, snapshots_dir(env) / old_id, force=False)
+    if recorded is not None:
+        config = _Recorded(config)
     notes_dirs = _notes_dirs(ask, config)
     exclude_notes = tuple(dict.fromkeys((*config["snapshot.exclude_notes"],
                                          *ask.exclude_notes)))
     from . import snapshot_index, snapshot_review
 
     review = snapshot_review.prepare(ask, config, env=env)
+    changed = _changed_since(ask, recorded, review) if recorded is not None else []
     snapshot_index.check_caught_up(ask.at, env=env)
     with _cutting(env) as (snapshot_id, part):
         cut = _Cut(ask, snapshot_id, part, snapshots_dir(env) / snapshot_id, env)
+        cut.lines.extend(changed)
         _note(say, f"cutting {ask.name} into {part}")
         db = snapshot_index.copy_index(part, env=env)
         template = part / STATE_TEMPLATE_DIR / _state_name()
@@ -351,6 +363,61 @@ def add(ask: Ask, *, env: Mapping[str, str] | None = None,
 def _note(say, line: str) -> None:
     if say is not None:
         say(line)
+
+
+def _absolute(ask: Ask) -> Ask:
+    """`ask` with its prompt file and marker files as absolute paths, so the manifest
+    names the files read whatever folder a later `--like` runs from."""
+    def absolute(text: str) -> str:
+        return os.path.abspath(os.path.expanduser(text))
+
+    return replace(ask, prompt_file=absolute(ask.prompt_file) if ask.prompt_file else None,
+                   markers=tuple(dict.fromkeys(absolute(m) for m in ask.markers)))
+
+
+class _Recorded(Mapping):
+    """Memory's settings for a cut made `--like` another: the notes globs, notes folders
+    and marker files config names today are left out, since the cut's own lists hold the
+    ones the first cut recorded."""
+
+    _LISTS = frozenset({"snapshot.exclude_notes", "snapshot.marker_files",
+                        "snapshot.notes_dirs"})
+
+    def __init__(self, config):
+        self._config = config
+
+    def __getitem__(self, key: str) -> Any:
+        return () if key in self._LISTS else self._config[key]
+
+    def __iter__(self):
+        return iter(self._config)
+
+    def __len__(self) -> int:
+        return len(self._config)
+
+
+def _changed_since(ask: Ask, recorded: Mapping[str, Any], review) -> list[str]:
+    """A warning line for each file the first cut read, `ask.like`, that reads differently
+    now: a marker file or the prompt file whose SHA-256 is not the one it recorded."""
+    out = []
+    markers = recorded.get("markers") if isinstance(recorded.get("markers"), Mapping) else {}
+    now = {f["path"]: f["sha256"] for f in review.markers.files}
+    for item in markers.get("files") or ():
+        if not isinstance(item, Mapping) or not isinstance(item.get("path"), str):
+            continue
+        path = os.path.abspath(os.path.expanduser(item["path"]))
+        if path in now and now[path] != item.get("sha256"):
+            out.append(f"warning: the marker file {path} has changed since {ask.like} was "
+                       "cut; this cut reads its lines as they are now")
+    params = recorded.get("params") if isinstance(recorded.get("params"), Mapping) else {}
+    first = params.get("prompt_file")
+    looked = recorded.get("review") if isinstance(recorded.get("review"), Mapping) else {}
+    if (isinstance(first, str) and review.prompt is not None
+            and os.path.abspath(os.path.expanduser(first)) == ask.prompt_file
+            and review.prompt.sha256 != looked.get("prompt_sha256")):
+        out.append(f"warning: the prompt file {ask.prompt_file} has changed since "
+                   f"{ask.like} was cut; this cut reviews it as it is now")
+    return out
 
 
 def _notes_dirs(ask: Ask, config) -> tuple[Path, ...]:
@@ -820,7 +887,9 @@ def ask_like(like: str, *, name: str, more: Ask | None = None,
     out, kept and cut, the notes files it kept, every notes folder and marker file it
     read, its prompt file and whether it swept the transcripts. The lists of `more` are
     added to those, its `sweep_transcripts` and `replace` taken; its `at` is not read.
-    Raises `Refused` when `like` names no snapshot whose manifest can be read."""
+    The cut's `like` names `like`, so `add` joins in none of config's lists of today and
+    checks each file against the SHA-256 it recorded. Raises `Refused` when `like`
+    names no snapshot whose manifest can be read."""
     _like_id, found = _manifest(like, env)
     params = found.get("params")
     if not isinstance(params, Mapping):
@@ -849,7 +918,7 @@ def ask_like(like: str, *, name: str, more: Ask | None = None,
         cut_sessions=joined(params.get("cut_sessions"), more.cut_sessions),
         keep_notes=joined(params.get("keep_notes"), more.keep_notes),
         sweep_transcripts=bool(params.get("sweep_transcripts")) or more.sweep_transcripts,
-        replace=more.replace)
+        replace=more.replace, like=like)
 
 
 def _manifest(name: str, env: Mapping[str, str] | None) -> tuple[str, dict[str, Any]]:

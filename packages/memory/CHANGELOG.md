@@ -10,8 +10,9 @@
   NAME --replace` as its fix. `moxi memory snapshot remove NAME [--force]` removes a
   snapshot's folder with its runs and keeps the runs ledger, refusing while a run's lock
   is held unless forced. `snapshot add --like NAME` cuts at NAME's moment with the
-  parameters it recorded, and `--replace` replaces a snapshot of the name once the new
-  one is cut whole.
+  parameters it recorded, not today's config lists, and warns of each prompt or marker
+  file whose SHA-256 differs from the one recorded; a cut records those files as absolute
+  paths. `--replace` replaces a snapshot of the name once the new one is cut whole.
 - A seat on a snapshot (interface 5): `snapshot_plan` reads a snapshot and gives the
   variables a seat runs with, making nothing; `make_snapshot_run` makes the run folder in
   the snapshot (the session table and recall log copied in, the run's lock, and the

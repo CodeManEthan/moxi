@@ -63,7 +63,8 @@ folder, and exits 0; a cut it refuses prints why, with each record still to sett
 the fix, and exits 3, having left nothing behind. With `--prompt-file` it reviews the
 records most likely to carry the prompt or its plan (`moxi_memory.snapshot_review`).
 `--like NAME` cuts at NAME's moment with the parameters NAME recorded, the options given
-beside it added, and takes no `--at`; `--replace` lets the cut take the name of a
+beside it added, not config's lists of today, and takes no `--at`, warning of each
+prompt or marker file that changed since; `--replace` lets the cut take the name of a
 snapshot that exists, which goes once the new one is whole.
 
 `snapshot list` prints a line per snapshot: its name, moment, runs and how many of them
