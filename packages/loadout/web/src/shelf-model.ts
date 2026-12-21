@@ -1,12 +1,14 @@
-// The shelf's sections and rows, from `/api/view` and `/api/items`, and the kept lines from
-// `/api/kept`. No DOM.
+// The shelf's sections and rows, from `/api/view` and `/api/items`, with each skill's use
+// from `use-model.ts`, and the kept lines from `/api/kept`. No DOM.
 
 import type { ItemSummary, ItemsRead, KeptCopy, StraySummary, View, ViewItem } from "./feed.ts";
 import { keptLines, parseId } from "./job-model.ts";
+import { itemUseKey, strayUseKey } from "./use-model.ts";
+import type { SkillUse, Uses } from "./use-model.ts";
 import { harnessWord, homeForm, joinAnd, kindWord } from "./words.ts";
 
-export type ShelfSort = "az" | "changed";
-export type ShelfOnly = "claude" | null;
+export type ShelfSort = "az" | "changed" | "used";
+export type ShelfOnly = "claude" | "unused" | null;
 
 export interface ShelfRow {
   key: string;
@@ -23,6 +25,8 @@ export interface ShelfRow {
   dimmed: boolean;
   project: string | null;
   stray: StraySummary | null;
+  /** A skill's loads over the last 30 days; null where they aren't known. */
+  use: SkillUse | null;
 }
 
 export interface ShelfSection {
@@ -38,6 +42,9 @@ export interface Shelf {
   claude_only: number;
   /** With a lens: how many of Your skills its harness gets, of how many; else null. */
   lens: { given: number; of: number } | null;
+  /** The skills no harness loaded in the last 30 days, and the characters of their
+   * descriptions together; null while the count can't say a skill went unused. */
+  unused: { count: number; description_chars: number } | null;
 }
 
 export interface ShelfOptions {
@@ -45,9 +52,11 @@ export interface ShelfOptions {
   show?: string | null;
   only?: ShelfOnly;
   sort?: ShelfSort;
+  /** Each skill's loads; null without usage, or before they are read. */
+  uses?: Uses | null;
 }
 
-const keyOf = (scope: string, kind: string, name: string): string => JSON.stringify([scope, kind, name]);
+const keyOf = itemUseKey;
 
 /** The harnesses that list an item but can't read it: Codex while its agents switch is off,
  * as the view's `agents-off` notes say. */
@@ -96,18 +105,18 @@ function rowOf(item: ViewItem, summary: ItemSummary | undefined, view: View,
     description_chars: summary?.description_chars ?? 0,
     changed_at: summary?.changed_at ?? null, uncommitted: summary?.uncommitted ?? false,
     gets: given, note: limitNote(item, given, view),
-    dimmed: show !== null && !given.includes(show), project, stray: null,
+    dimmed: show !== null && !given.includes(show), project, stray: null, use: null,
   };
 }
 
 function strayRow(stray: StraySummary, show: string | null): ShelfRow {
   return {
-    key: JSON.stringify(["stray", stray.harness, stray.kind, stray.name]), scope: "stray",
+    key: strayUseKey(stray.harness, stray.kind, stray.name), scope: "stray",
     kind: stray.kind, name: stray.name, kind_word: stray.kind === "skill" ? null : kindWord(stray.kind),
     description: stray.description, description_chars: stray.description_chars,
     changed_at: null, uncommitted: false, gets: [stray.harness],
     note: `${harnessWord(stray.harness)} only`,
-    dimmed: show !== null && show !== stray.harness, project: null, stray,
+    dimmed: show !== null && show !== stray.harness, project: null, stray, use: null,
   };
 }
 
@@ -132,6 +141,9 @@ function ordered(rows: ShelfRow[], sort: ShelfSort): ShelfRow[] {
       const older = instantOf(a.changed_at);
       return (newer === older ? 0 : newer > older ? 1 : -1) || a.name.localeCompare(b.name);
     });
+  } else if (sort === "used") {
+    const loads = (row: ShelfRow): number => row.use?.loads ?? -1;
+    out.sort((a, b) => loads(b) - loads(a) || a.name.localeCompare(b.name));
   } else {
     out.sort((a, b) => a.name.localeCompare(b.name));
   }
@@ -143,11 +155,20 @@ export function shelf(view: View, facts: ItemsRead | null, options: ShelfOptions
   const find = (options.find ?? "").trim().toLowerCase();
   const show = options.show ?? null;
   const only = options.only ?? null;
-  const sort = options.sort ?? "az";
+  const uses = options.uses ?? null;
+  const sort = options.sort === "used" && uses === null ? "az" : options.sort ?? "az";
+  const used = (row: ShelfRow): ShelfRow => ({ ...row, use: uses?.skills.get(row.key) ?? null });
   const summaries = new Map((facts?.items ?? []).map((item) => [keyOf(item.scope, item.kind, item.name), item]));
-  let rows = view.items.map((item) => rowOf(item, summaries.get(keyOf(item.scope, item.kind, item.name)), view, show));
+  let rows = view.items.map((item) => rowOf(item, summaries.get(keyOf(item.scope, item.kind, item.name)), view, show))
+    .map(used);
+  const looseRows = (facts?.strays ?? []).map((stray) => used(strayRow(stray, show)));
+  const unusedRows = [...rows, ...looseRows].filter((row) => row.use?.unused === true);
+  const unused = uses === null || !uses.complete ? null : { count: unusedRows.length,
+    description_chars: unusedRows.reduce((sum, row) => sum + row.description_chars, 0) };
+  const onlyUnused = only === "unused" && unused !== null;
   const claudeOnly = rows.filter((row) => row.gets.length === 1 && row.gets[0] === "claude").length;
   if (only === "claude") rows = rows.filter((row) => row.gets.length === 1 && row.gets[0] === "claude");
+  if (onlyUnused) rows = rows.filter((row) => row.use?.unused === true);
   rows = rows.filter((row) => matches(row, find));
 
   const own = rows.filter((row) => row.scope === "user"
@@ -163,7 +184,8 @@ export function shelf(view: View, facts: ItemsRead | null, options: ShelfOptions
   for (const row of rows.filter((candidate) => candidate.scope !== "user")) {
     projects.set(row.scope, [...(projects.get(row.scope) ?? []), row]);
   }
-  const strays = (facts?.strays ?? []).map((stray) => strayRow(stray, show))
+  const strays = looseRows
+    .filter((row) => !onlyUnused || row.use?.unused === true)
     .filter((row) => only !== "claude" || row.gets[0] === "claude")
     .filter((row) => matches(row, find));
   const sections: ShelfSection[] = [{ key: "yours", label: "Yours", sublabel: null,
@@ -177,7 +199,7 @@ export function shelf(view: View, facts: ItemsRead | null, options: ShelfOptions
   const skills = view.items.filter((item) => item.scope === "user" && item.kind === "skill");
   const lens = show === null ? null
     : { given: skills.filter((item) => gets(item, view).includes(show)).length, of: skills.length };
-  return { sections, rows: sections.flatMap((section) => section.rows), claude_only: claudeOnly, lens };
+  return { sections, rows: sections.flatMap((section) => section.rows), claude_only: claudeOnly, lens, unused };
 }
 
 /** One kept line: `Your edit to <target> is kept at <copy>`, with the way back as a command

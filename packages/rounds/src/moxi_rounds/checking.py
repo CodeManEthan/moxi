@@ -198,6 +198,20 @@ so an edit reaches runs already waiting; while the file can't be read, it keeps 
 figures read last and says so once. A run's own
 `memory_mib` is read once, when it starts.
 
+**The queue's command count.** A check that waits and runs in a queued command job of
+the launcher (`queue_count.found`) tells the queue when it waits for the check lock and
+when it runs, so the launcher may count it outside `queue.commands_max` meanwhile. It
+first tries for a place at once and asks nothing when it gets one. Otherwise it asks to
+leave the count (`queue_count.Count.leave`) before it waits: in `_check_lock`, and in
+`_choose` before the coordinated wait. Once it holds a local place it asks to rejoin
+every `queue_count.REJOIN_POLL_S` until the queue lets it, holding the place meanwhile,
+before its command starts. A lane's placement is taken only when the queue lets it
+rejoin then (`queue_count.Count.rejoin_for_lane`); otherwise that lane's poll is closed
+and asked again after `LANE_RECONNECT_S`, the ticket kept. A run sent back to waiting
+after a granted rejoin (a lane's away record refused, or `sending.NotReady`) asks to
+leave again. However the check ends, it tells the queue its wait ended
+(`queue_count.Count.end`). A `--no-wait` run and a run sent with `--lane` ask nothing.
+
 **Lanes.** A project may send its check to lanes, machines of the machines record its
 `[projects.<key>.lanes.<name>]` tables name by the machine's name (`sending`). A lane
 whose machine can't be used (`settings.lane_absent`) is passed over by a plain check with
@@ -235,8 +249,8 @@ from typing import TYPE_CHECKING
 from moxi import proc
 
 from . import (builds, check_line, check_temp, check_wait, findings, flows, folders,
-               gitreads, log, open_builds, paths, places, proof_gate, quiet, render_step,
-               report_block, skips, write)
+               gitreads, log, open_builds, paths, places, proof_gate, queue_count, quiet,
+               render_step, report_block, skips, write)
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, Refused, RoundsError, Unmet
@@ -1376,9 +1390,10 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
     def on_held() -> None:
         checked(write.look(where, wait_s=wait_s, env=env).state)
 
+    count = queue_count.found(env, wait=wait, say=say)
     held = _Held(wait=wait, say=say, again=again, env=env, name=name, step=run_as,
                  limits=LockLimits(settings), on_poll=alert,
-                 on_held=on_held if if_due else None, quiet_gate=gate)
+                 on_held=on_held if if_due else None, quiet_gate=gate, count=count)
     ran_argv: list = []
 
     gated: list[dict] = []
@@ -1453,10 +1468,14 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
             # The slot is given back as `_check_lock` leaves; wait out the update,
             # then start again fresh (exec on POSIX, a child on Windows).
             quiet.wait_clear(env=env)
+            if count is not None:
+                count.end()
             raise quiet.Restarted(quiet.restart()) from None
     except _AlreadyChecked as exc:
         return exc.found
     finally:
+        if count is not None:
+            count.end()
         gate["stack"].close()
         if gate["ticket"] is not None:
             quiet.remove(gate["ticket"].path)
@@ -1515,6 +1534,9 @@ class _Held:
     #: The quiet gate's state for this run (a dict `check` makes), or None when the
     #: run is not gated. Announced from the moment the run holds its slot.
     quiet_gate: object = None
+    #: The run's asks of the launcher's command count (`queue_count.Count`), or None
+    #: when it is no queued run that waits.
+    count: queue_count.Count | None = None
 
 
 def _now_held(held: _Held) -> None:
@@ -1577,19 +1599,33 @@ def _check_lock(held: _Held, found: _Look, *, memory_mib: int | None = None,
             _now_held(held)
             yield taken
         return
-    try:
-        with check_line.slot(path, fields, memory_mib=memory_mib, workers=workers,
-                             alone=alone, root=found.worktree,
-                             limits=held.limits, wait=held.wait, say=held.say,
-                             on_poll=held.on_poll,
-                             available=held.available or check_line.available_mib) as taken:
-            _now_held(held)
-            yield taken
-    except check_line.NotFree as exc:
-        fix = (f"run the check again: {held.again}" if exc.timed_out else
-               f"run it again once those are done: {held.again}, or leave --no-wait out "
-               "to wait in line")
-        raise Refused([Unmet(exc.words, fix)]) from None
+    count = held.count
+    with ExitStack() as stack:
+        taken = None
+        if count is not None:
+            try:
+                taken = stack.enter_context(check_line.slot(
+                    path, fields, memory_mib=memory_mib, workers=workers, alone=alone,
+                    root=found.worktree, limits=held.limits, wait=False, say=held.say,
+                    available=held.available or check_line.available_mib))
+            except check_line.NotFree:
+                count.leave()
+        if taken is None:
+            try:
+                taken = stack.enter_context(check_line.slot(
+                    path, fields, memory_mib=memory_mib, workers=workers, alone=alone,
+                    root=found.worktree, limits=held.limits, wait=held.wait,
+                    say=held.say, on_poll=held.on_poll,
+                    available=held.available or check_line.available_mib))
+            except check_line.NotFree as exc:
+                fix = (f"run the check again: {held.again}" if exc.timed_out else
+                       f"run it again once those are done: {held.again}, or leave "
+                       "--no-wait out to wait in line")
+                raise Refused([Unmet(exc.words, fix)]) from None
+        if count is not None:
+            count.rejoin()
+        _now_held(held)
+        yield taken
 
 
 def _run(found: _Look, argv: Sequence[str], timeout_s: float | None,
@@ -1650,6 +1686,8 @@ def _choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack, settings,
                                     timeout_s=found.timeout_s, fix=fix, cap=plan,
                                     env=_run_env(found))
         return code, duration_s, output, taken, cap_fields(plan, code, output)
+    if held.count is not None:
+        held.count.leave()
     return _coordinated_choose(found, fix, held=held, keep=keep, settings=settings,
                                initial_why=why, one_cycle=not held.wait)
 
@@ -1691,6 +1729,9 @@ def _local_coordinated(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                  limits.reserve_growth, limits.by_memory, limits.workers_max,
                  limits.disk_need_mib, exc.need), exc.words)
         return None
+    if held.count is not None:
+        close()
+        held.count.rejoin()
     _now_held(held)
     close()
     on_taken(taken)
@@ -1866,10 +1907,17 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                                         on_wait=on_local_wait, on_taken=on_local_taken)
             if local is not None:
                 return local
+            if held.count is not None and not held.count.rejoin_for_lane(
+                    lane, LANE_RECONNECT_S):
+                polls.pop(lane, None).close()
+                reconnect[lane] = _monotonic() + LANE_RECONNECT_S
+                continue
             _now_held(held)
             away = check_line.place_away(lock_path, ticket, lane)
             if away is None:
                 polls.pop(lane, None).close()
+                if held.count is not None:
+                    held.count.leave()
                 continue
             polls.pop(lane, None)
             close_all()
@@ -1882,6 +1930,8 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                 except sending.NotReady as exc:
                     say(f"{exc.reason}; so another place is tried")
                     ticket = _restore_ticket(lock_path, away, lane, again=held.again)
+                    if held.count is not None:
+                        held.count.leave()
                     continue
                 except sending.Lost as exc:
                     raise Refused([Unmet(exc.reason, exc.fix or held.again)]) from None

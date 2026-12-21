@@ -2446,6 +2446,7 @@ memory	packages/memory/src/moxi_memory/cli.py	p = verbs.add_parser("reindex", he
 memory	packages/memory/src/moxi_memory/cli.py	help="also derive each session's project label again from its folder")	keep	help	help
 memory	packages/memory/src/moxi_memory/cli.py	p = verbs.add_parser("status", help="print the index's state",	keep	help	help
 memory	packages/memory/src/moxi_memory/cli.py	help="search sessions launched as forks of another session too")	keep	help	help
+memory	packages/memory/src/moxi_memory/cli.py	p.add_argument("--like", metavar="NAME",	keep	NAME	NAME
 memory	packages/memory/src/moxi_memory/cli.py	p.add_argument("name", metavar="NAME",	keep	NAME	NAME
 memory	packages/memory/src/moxi_memory/clock.py	Every time memory prints for a person goes through `show`, never formatted inline, so the	keep	show	show
 memory	packages/memory/src/moxi_memory/clock.py	__all__ = ["show"]	keep	show	show
@@ -3749,6 +3750,7 @@ projects	packages/projects/src/moxi_projects/cli.py	for action, help in (("add",
 projects	packages/projects/src/moxi_projects/cli.py	lead.add_argument("--lead", metavar="NAME", help="a new lead agent")	keep	NAME	NAME
 projects	packages/projects/src/moxi_projects/cli.py	p = pair.add_parser(action, help=help, description=help[0].upper() + help[1:] + ".")	use	help=help, description=help[0].upper() + help[1:]	help=action_help, description=action_help[0].upper() + action_help[1:]
 projects	packages/projects/src/moxi_projects/cli.py	p.add_argument("--lead", metavar="NAME", help="its lead agent")	keep	NAME	NAME
+projects	packages/projects/src/moxi_projects/cli.py	p.add_argument("--no-dir", action="append", metavar="NAME", type=_dir_name_text,	keep	NAME	NAME
 projects	packages/projects/src/moxi_projects/cli.py	p.add_argument("name", metavar="NAME")	keep	NAME	NAME
 projects	packages/projects/src/moxi_projects/contributions.py	Contributions.defaults	name	notes	notes_installed
 projects	packages/projects/src/moxi_projects/contributions.py	_notes_gate	kwonly	notes	notes

@@ -632,3 +632,95 @@ def test_the_add_rules_apply_before_anything_is_written(site, store_path):
         with pytest.raises(Refused):
             contributions.plan_add(**bad)
     assert not store_path.exists()
+
+
+# --- interface 4: dirs defaults ----------------------------------------------------------
+
+def test_interface_4_prepare_defaults_relative_and_absolute_dirs(site):
+    site.contribution("dirs", prepare_source(
+        f'{{"dirs": {{"media": "code/" + fields["key"], '
+        f'"datasets": {rooted("/srv/data")!r} + "/" + fields["key"], '
+        f'"skipped": None}}}}', interface=4))
+    planned = contributions.plan_add("alpha", root=rooted("/srv/alpha"))
+    assert planned.row["dirs"] == {
+        "media": os.path.normpath("code/alpha"),
+        "datasets": rooted("/srv/data/alpha")}
+    assert planned.supplied == {
+        "dirs.media": (os.path.normpath("code/alpha"), "dirs"),
+        "dirs.datasets": (rooted("/srv/data/alpha"), "dirs")}
+    written = store.write(planned.insert)
+    assert dict(written.dirs) == planned.row["dirs"]
+
+
+def test_user_passed_dir_wins_over_interface_4_default_per_name(site):
+    site.contribution("dirs", prepare_source(
+        '{"dirs": {"media": "code/alpha", "datasets": "code/alpha"}}', interface=4))
+    planned = contributions.plan_add("alpha", root=rooted("/srv/alpha"),
+                                     dirs={"media": rooted("/srv/custom")})
+    assert planned.row["dirs"] == {"media": rooted("/srv/custom"),
+                                   "datasets": os.path.normpath("code/alpha")}
+    assert planned.supplied == {"dirs.datasets": (os.path.normpath("code/alpha"), "dirs")}
+    assert sys.modules["fake_dirs.projects_link"].SEEN == [{
+        "key": "alpha", "kind": "project", "root": rooted("/srv/alpha"),
+        "dirs": {"media": rooted("/srv/custom")}}]
+
+
+@pytest.mark.parametrize("interface", [2, 3])
+def test_dirs_default_under_interface_2_or_3_is_exit_1(site, interface):
+    site.contribution("old", prepare_source('{"dirs": {"media": "code/k"}}',
+                                            interface=interface))
+    with pytest.raises(Broken, match="only root and notes_root") as caught:
+        contributions.plan_add("k", root=rooted("/srv/k"))
+    assert caught.value.modules == ("old",)
+
+
+@pytest.mark.parametrize("bad", [
+    '{"dirs": "not-a-dict"}',
+    '{"dirs": {"notes": "code/k"}}',
+    '{"dirs": {"BAD": "code/k"}}',
+    '{"dirs": {"media": 5}}',
+    '{"dirs": {"media": "../escape"}}',
+])
+def test_bad_dirs_default_under_interface_4_is_exit_1(site, bad):
+    site.contribution("dirs", prepare_source(bad, interface=4))
+    with pytest.raises(Broken) as caught:
+        contributions.plan_add("k", root=rooted("/srv/k"))
+    assert caught.value.exit_code == 1 and caught.value.modules == ("dirs",)
+
+
+def test_two_modules_defaulting_dirs_merge_agree_or_refuse_disagreement(site):
+    site.contribution("one", prepare_source(
+        '{"dirs": {"media": "code/k", "audio": "code/k"}}', interface=4))
+    site.contribution("two", prepare_source(
+        '{"dirs": {"media": "code/./k", "video": "code/k"}}', interface=4))
+    planned = contributions.plan_add("k", root=rooted("/srv/k"))
+    assert planned.row["dirs"] == {
+        "media": os.path.normpath("code/k"),
+        "audio": os.path.normpath("code/k"),
+        "video": os.path.normpath("code/k")}
+
+
+def test_two_modules_disagreeing_on_a_dir_default_is_exit_1_naming_both(site):
+    site.contribution("one", prepare_source('{"dirs": {"media": "a/k"}}', interface=4))
+    site.contribution("two", prepare_source('{"dirs": {"media": "b/k"}}', interface=4))
+    with pytest.raises(Broken) as caught:
+        contributions.plan_add("k", root=rooted("/srv/k"))
+    assert caught.value.exit_code == 1 and caught.value.modules == ("one", "two")
+    assert "--dir media=PATH" in caught.value.fix
+    settled = contributions.plan_add("k", root=rooted("/srv/k"),
+                                     dirs={"media": rooted("/srv/mine")})
+    assert settled.row["dirs"] == {"media": rooted("/srv/mine")}
+
+
+def test_plan_set_checks_dirs_and_passes_merged_dirs_to_kind_check(site, tmp_path):
+    site.contribution("notes", '''
+INTERFACE = 1
+SEEN = []
+def check(fields):
+    SEEN.append(dict(fields["dirs"]))
+    return None
+KINDS = {"topic": ("a notes topic", check)}
+''')
+    add("t", kind="topic", root=str(tmp_path / "t"), dirs={"media": "t"})
+    contributions.plan_set("t", dirs={"datasets": "d", "media": None})
+    assert sys.modules["fake_notes.projects_link"].SEEN[-1] == {"datasets": "d"}

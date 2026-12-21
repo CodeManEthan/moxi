@@ -59,7 +59,10 @@ holds:
   installed cache. The fix is the restart.
 * `warn`: a launched session's fresh record has `asks` without the subscription, which a
   watcher started now would ask. The fix is the restart.
-* `ok`: none of these.
+* `ok`: none of these. When a launched session it times is Codex's, the row adds
+  `CODEX_SUBAGENT_LIMIT`: on `gpt-5.6-sol` and `gpt-5.6-terra`, once such a session has
+  started a subagent, keep-warm stops nudging it for that subagent and recycle on expiry
+  stops acting on it.
 
 A record is fresh when its `seen_at` is no older than its own `stale_after`.
 
@@ -127,6 +130,12 @@ MODULE = "launcher"
 SHOWN = 8
 #: The keep-warm row's name.
 KEEP_WARM = "keep-warm.timer"
+#: What the keep-warm row adds while it times a launched Codex session.
+CODEX_SUBAGENT_LIMIT = ("on Codex's gpt-5.6-sol and gpt-5.6-terra, once a session has "
+                        "started a subagent, keep-warm no longer nudges it for its own "
+                        "subagent and recycle on expiry no longer clears or compacts it, "
+                        "because turns can't list that subagent; open holds and directed "
+                        "agents still keep it warm")
 #: The clock row's name.
 SESSION_CLOCK = "session.clock"
 #: How many launches the clock row names before it says how many more.
@@ -822,8 +831,10 @@ def keep_warm_row(cache: Any, *, now: float | None = None) -> Row:
                    "a watcher started now would ask about, so none of them is kept warm "
                    "if it was launched with keep-warm; restart the watcher", RESTART)
     if launched:
-        return Row(MODULE, KEEP_WARM, "ok",
-                   "cache's timer asks about every launched session it times")
+        detail = "cache's timer asks about every launched session it times"
+        if any(record.get("harness") == "codex" for record in launched):
+            detail += f"; {CODEX_SUBAGENT_LIMIT}"
+        return Row(MODULE, KEEP_WARM, "ok", detail)
     return Row(MODULE, KEEP_WARM, "ok",
                "cache takes the keep-warm subscription; no launched session is being timed")
 

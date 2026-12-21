@@ -158,6 +158,13 @@ reason when a transcript or the subagents' folder can't be read, or a file holds
 that will not parse and no request. A session with no subagents reads with none. It
 writes nothing.
 
+A read goes back at most 64 MB (and one 64 KB block) from a transcript's end. Where every
+request of the main conversation in that stretch is one Claude Code made up itself, as it
+does for each turn of a session a usage limit has stopped, the session reads `unknown`,
+code `limit-blocked`, with since when. Where the stretch holds no request, the code is
+`scan-limit` and the reason says how much was read. A reason also names a line that would
+not parse, by its byte offset, size and kind.
+
 Its settings are `claude.ttl_s`, `lifetime` (your own lifetime table rows),
 `watch.tick_s`, `segment.warn_before_s` and `timer.subscriber`; `moxi config cache` shows
 them.

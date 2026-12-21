@@ -2136,6 +2136,21 @@ when a row it sets can never act on that model: cache has no lifetime for it (a
 `[[lifetime]]` row in cache's config adds one), it is free, or its cache lasts 360 s or
 less, which leaves `keep_warm` and `compact` no window.
 
+On Codex, the asks, the `keep warm:` line of `moxi launcher show` and Home's Sessions row
+(its cache state, `covered` and `next_keep_alive_at`) read the session's cache with a
+read-only copy of the lifetimes comms' daemon learns, so a model on a measured row, such
+as `gpt-5.6-sol`, reads warm or cold rather than unknown. The wake guard, `exit-session`'s
+shell check, the relaunch check and the cold-lead notice still read without it, so on such
+a model Home can show a session cold while the wake guard lets a kill through and no
+cold-lead mail goes out. The expiry ask never clears or compacts a Codex launch with a
+window (a terminal or slot target): Codex doesn't show Moxi a half-typed prompt, so the ask
+ends `blocked`, `draft`. A clear never acts on a Codex read whose code is `changed`, as on
+OpenCode. The stuck count reads a Codex session's requests under its launch's sessions
+directory. On `gpt-5.6-sol` and `gpt-5.6-terra`, once a session has started a subagent,
+turns can't list that subagent for the rest of the thread: recycle on expiry then no
+longer clears or compacts the session, and keep-warm no longer nudges it for its own
+subagent. Open holds and directed agents still keep it warm.
+
 **A session cache's watcher doesn't cover.** Keep-warm and a clear or compact at expiry act
 only on a session cache keeps a clock for, and cache's watcher keeps none for a Claude
 session in a folder outside the core's accounts list. `moxi doctor`'s row `session.clock`
