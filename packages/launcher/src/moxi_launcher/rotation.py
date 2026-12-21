@@ -406,11 +406,17 @@ def steer_unreachable(harness: str, target: str, *,
     when turns can reach it: turns reaches no session of a harness whose traits say so
     (`catalog.traits`, `turns` of `none`); without turns nothing is reached; and a
     headless Codex run is reached only under turns' Codex host, which needs turns' codex
-    extra and, headless, Unix sockets (none on Windows)."""
+    extra, no reason from turns that it can't start on this system
+    (`presets.codex_host_refusal`) and, headless, Unix sockets (none on Windows)."""
     if catalog.traits(harness).turns == "none":
         return f"turns reaches no {harness} session"
     if not presets._avail(available)("turns"):
         return "turns is not installed"
+    reason = presets.codex_host_refusal() if harness == "codex" else None
+    if reason is not None:
+        return (f"turns' Codex host can't start here ({reason}), so a "
+                + ("headless Codex run is codex exec" if target == "headless"
+                   else "Codex run is not under turns"))
     if harness == "codex" and not presets._host_installed():
         return ("turns' Codex host can't start here (turns lacks its codex extra), so a "
                 + ("headless Codex run is codex exec" if target == "headless"
