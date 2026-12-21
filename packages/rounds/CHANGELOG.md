@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The lander no longer waits on a red batch's comparison head that it can't push: once
+  the target has moved past it, every push of it was refused and no run shows there, the
+  batch ends as moved and is rebuilt on the target's tip, keeping its role. The notice
+  for a head given up after a refused push quotes the refusal and names a push by hand
+  only while the target is still at that head.
 - Urgency levels and kinds of build are configuration: `[levels]` (shipped: critical,
   priority, normal, low, parked) and `[kinds]` (seven kinds, each giving a level and a
   starting rank), each replaced whole by a table of your own. `moxi config rounds check`

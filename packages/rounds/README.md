@@ -2203,8 +2203,13 @@ fails the same job without naming a test. When the target job reached a result w
 the failure, the failure is new; when the target job did not reach a result, it is not
 compared. A requested comparison remains wanted after the target moves: its head is
 still pushed, or given up after two pushes or, with no `ci.ref`, after reading absent,
-as before the move. If the target moves before an ordinary red candidate requests one,
-the batch ends and is rebuilt.
+as before the move. The one exception is a head no push of which went out: once the
+target has moved past it, every push of it was refused (a `ci/*` ref that takes only the
+target's tip refuses it for good) and the pass reads no run there, the batch ends as
+moved and is rebuilt on the target's tip, keeping its role, so its red compares with a
+run at the new base. A head any push of which went out, or whose run there is pending or
+red awaiting its rerun, stays wanted. If the target moves before an ordinary red
+candidate requests one, the batch ends and is rebuilt.
 
 A member that fails alone twice with a new failure gets one confirmation candidate on
 the target's current head. A green confirmation lands. A red confirmation gets the
@@ -2239,7 +2244,10 @@ the target's), else the head is given up quietly; after a second push with no ru
 head is given up, the director told, and `queue` says so. A repo with no `ci.ref` gives
 up a base a red batch needs once it has shown no run, or a cancelled one, for ten minutes,
 with the reason `no ref`. A head given up is still read, with no push: push it by hand and the lander reads
-that run, and a red batch waiting on it goes on.
+that run, and a red batch waiting on it goes on. A refused push counts as a push; when the
+newest push was refused, the director's notice quotes the refusal's first line, and names
+a push by hand, once what refused it is cleared, only while the target is still at that
+head.
 
 Each pass the lander also reads the full run at the target's head with no push, by the
 workflows not marked `reads_candidates` alone, so a candidate's scoped run at the same
