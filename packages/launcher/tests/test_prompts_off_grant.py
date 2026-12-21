@@ -5,6 +5,7 @@ the row's source, the page's mark and the guard table all allow it; the host the
 
 from __future__ import annotations
 
+import os
 import sys
 from types import SimpleNamespace
 
@@ -17,6 +18,8 @@ from moxi_launcher.presets import Request
 from test_presets import only, write
 
 HOST = "/env/bin/moxi-turns-acp-host"
+#: Absolute on every system: on Windows a path from the root takes this drive.
+WORK = os.path.abspath("/work")
 SID = "5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f"
 
 
@@ -50,7 +53,7 @@ PRESET = '[seat.q]\nharness = "copilot"\ntarget = "acp"\nsession_mode = "allow-a
 
 def resolve(text: str = PRESET, **request):
     found = presets.read(write(text))
-    request.setdefault("cwd", "/work")
+    request.setdefault("cwd", WORK)
     request.setdefault("seat", "q")
     return presets.resolve(Request(**request), presets=found, available=only("turns"))
 
@@ -166,9 +169,9 @@ def stored_row(request_id="r1"):
     conn = store.connect()
     try:
         return store.insert(conn, request_id=request_id, by="ann", harness="copilot",
-                            target="acp", cwd="/work",
+                            target="acp", cwd=WORK,
                             values={"mode": "acp", "harness": "copilot", "target": "acp",
-                                    "cwd": "/work", "off_posture": False,
+                                    "cwd": WORK, "off_posture": False,
                                     "needs_guards": True, "session_mode": "allow-all"},
                             argv=[HOST, "--harness", "copilot"], env={}, posture="",
                             session_id=SID).row
@@ -187,7 +190,7 @@ def test_a_replay_carries_the_needs_guards_mark_without_judging_again(turns, kin
     conn = store.connect()
     try:
         row = store.insert(conn, request_id="r1", by="ann", harness="copilot", target="acp",
-                           cwd="/work", values={"mode": "acp", "off_posture": False,
+                           cwd=WORK, values={"mode": "acp", "off_posture": False,
                                                 "needs_guards": True,
                                                 "session_mode": "allow-all"},
                            argv=[HOST, "--harness", "copilot"], env={}, posture="",
