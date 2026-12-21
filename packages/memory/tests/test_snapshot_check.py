@@ -192,6 +192,35 @@ def test_a_programs_error_lines_and_a_tool_error_are_attempts(run):
     assert len(checked.attempts) == 3
 
 
+def test_a_nothing_line_that_goes_on_to_say_something_else_is_flagged(run):
+    live = notes_root()
+    run.t.user("Look into it.")
+    run.call("Read", {"file_path": str(live / "plan.md")},
+             "Not found in the plan: the gauge is brass")
+    run.call("Bash", {"command": f"cat {live / 'plan.md'}"},
+             "permission denied but here it is: the housing chosen last winter")
+    run.call("Bash", {"command": f"cat {live / 'plan.md'}"},
+             "the gauge is brass: permission denied", is_error=True)
+    checked = run.check()
+    assert kinds(checked) == [snapshot_check.FLAG_REACHED] * 3
+    assert checked.attempts == []
+
+
+def test_a_nothing_line_that_repeats_the_calls_own_words_is_an_attempt(run):
+    live = notes_root()
+    run.t.user("Look into it.")
+    run.call("Read", {"file_path": str(live / "gone.md")},
+             f"File does not exist. Note: your current working directory is {run.work}.",
+             is_error=True)
+    run.call("Bash", {"command": f"moxi memory search gauge --notes {live}"},
+             "no match in 12 rows")
+    run.call("Bash", {"command": f"cd {live} && quillon"},
+             "bash: line 1: quillon: command not found", is_error=True)
+    checked = run.check()
+    assert checked.flags == []
+    assert len(checked.attempts) == 3
+
+
 def test_a_loopback_call_that_brought_something_back_is_flagged(run):
     run.t.user("Look into it.")
     run.call("Bash", {"command": "curl -s http://127.0.0.1:8123/memory"},
@@ -323,6 +352,17 @@ def test_moxi_called_by_a_path_is_listed_and_a_longer_name_isnt(run):
     checked = run.check()
     assert checked.commands == ["moxi launcher list", "moxi rounds show",
                                 "moxi sessions list", "moxi usage show"]
+
+
+def test_a_path_ending_in_moxi_passed_to_another_command_isnt_listed(run):
+    run.t.user("Look into it.")
+    run.call("Bash", {"command": "git -C ~/w/moxi log -3; pytest packages/moxi tests"},
+             "ok")
+    run.call("Bash", {"command": "HOME=/x timeout -k 30 60 ~/.local/bin/moxi rounds show"},
+             "ok")
+    run.call("Bash", {"command": "ls && uv run --locked .venv/bin/moxi comms send"}, "ok")
+    checked = run.check()
+    assert checked.commands == ["moxi comms send", "moxi rounds show"]
 
 
 def test_a_held_session_with_records_near_the_moment_is_listed(run):

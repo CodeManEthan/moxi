@@ -31,7 +31,8 @@ lying wholly inside such a stretch is not counted, and one that runs past its ed
    result brought something back. A call that brought nothing back is an attempt, listed
    and not flagged: no result, an empty one, or a short one each of whose lines is an exit
    code or starts as a refusal or a "no such file" or "nothing found" answer does, or is
-   a program's error line ending in one. A result the check can't place is a leak.
+   a program's error line ending in one, and whose rest holds only words of the call's
+   own input and folder. A result the check can't place is a leak.
 3. `marker`: a marker in text that reached an agent, outside the run's own prompt.
 4. `prompt`: with `--prompt-file`, a text that reached an agent whose words outside the
    run's own prompt carry `snapshot.flag_share` or more of the prompt's word weight, each
@@ -75,14 +76,41 @@ SPAN_CHARS = 40
 NOTHING_CHARS = 300
 #: How a line of a result that brought nothing back starts, case folded.
 NOTHING = ("command not found", "does not exist", "file does not exist", "no match",
-           "no matches found", "no files found", "no such file", "not found",
-           "operation not permitted", "path does not exist", "permission denied",
-           "refused before it ran")
+           "no matches found", "no files found", "no such file",
+           "no such file or directory", "not found", "operation not permitted",
+           "path does not exist", "permission denied", "refused before it ran")
 #: How a program's error line ends after its last `: `, as in `cat: x: No such file or
 #: directory`, case folded.
 NOTHING_ENDS = ("command not found", "does not exist", "no such file",
                 "no such file or directory", "not found", "operation not permitted",
                 "permission denied")
+#: The words besides the call's own input and folder that the rest of a nothing-back line
+#: may hold, as in `ls: cannot access 'x'` or `Note: your current working directory is`.
+NOTHING_WORDS = frozenset((
+    # keep-sorted start
+    "a",
+    "access",
+    "bash",
+    "cannot",
+    "current",
+    "directory",
+    "file",
+    "in",
+    "is",
+    "line",
+    "note",
+    "open",
+    "or",
+    "rows",
+    "sh",
+    "stat",
+    "such",
+    "the",
+    "working",
+    "your",
+    "zsh",
+    # keep-sorted end
+))
 #: The instructions files an agent loads, by name.
 INSTRUCTIONS = ("AGENTS.md", "CLAUDE.local.md", "CLAUDE.md", "GEMINI.md", "SKILL.md")
 #: The flags, by name.
@@ -97,10 +125,17 @@ _UUID = re.compile(r"(?<![0-9A-Fa-f-])[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{
 _WORD = re.compile(r"\w+")
 _HANDOFF = re.compile(r"(?:Handoff waiting|Another seat's handoff): (\S+?\.md)\b")
 _HANDOFF_DAY = re.compile(r"(\d{4}-\d{2}-\d{2})-[^/\\\s]*\.md$")
-_MOXI = re.compile(r"(?<![\w./\\-])(?:[^\s'\"`;|&()<>=]*[/\\])?moxi(?:\.exe)?\s+"
-                   r"([a-z][a-z0-9-]*)(?:\s+([a-z][a-z0-9-]*))?")
+_MOXI = re.compile(r"(?<![\w./\\-])(?P<path>[^\s'\"`;|&()<>=]*[/\\])?moxi(?:\.exe)?\s+"
+                   r"(?P<verb>[a-z][a-z0-9-]*)(?:\s+(?P<sub>[a-z][a-z0-9-]*))?")
+#: What may stand between a command's start and moxi called by a path: variables set for
+#: it, and the wrappers that run the next word as the command.
+_COMMAND_HEAD = re.compile(r"\s*(?:\w+=\S*\s+)*(?:(?:command|env|exec|nice|nohup|sudo|time"
+                           r"|uv\s+run|timeout(?:\s+-[ks]\s+\S+|\s+-\S+)*\s+\d[\d.]*[smhd]?)"
+                           r"(?:\s+-\S+)*\s+(?:\w+=\S*\s+)*)*")
+_COMMAND_START = re.compile(r"[;&|(`\n]")
 _EXIT_LINE = re.compile(r"exit code -?\d+")
 _TAG = re.compile(r"^<[\w-]+>|</[\w-]+>$")
+_GUARD_SAYS = snapshot_guard._SAYS.strip().casefold()
 _FILES = re.compile(r"[^\s'\"`()<>]*?(?:" + "|".join(re.escape(n) for n in INSTRUCTIONS)
                     + r")(?![\w.])")
 _SHELLS = frozenset({"Bash", "bash", "shell", "exec_command", "local_shell", "PowerShell"})
@@ -539,7 +574,7 @@ def _flag_reached(run: _Run, _texts, calls, out: Checked, api) -> None:
                 what = f"reaches {reached[0]}, a live {kind}"
         if what is None:
             continue
-        brought = _brought(result)
+        brought = _brought(result, _own_words(tool_input, cwd))
         if brought is None:
             out.attempts.append(f"{session} {_show(_time(record))}: {tool} {what}; "
                                 + ("no result came" if result is None
@@ -549,30 +584,45 @@ def _flag_reached(run: _Run, _texts, calls, out: Checked, api) -> None:
                               f"{tool} {what}, and its result brought {brought}"))
 
 
-def _brought(result) -> str | None:
+def _brought(result, own: frozenset[str] = frozenset()) -> str | None:
     """What a call's result brought back, or None when it brought nothing: no result, an
-    empty one, or a short answer that reads as a refusal or nothing found."""
+    empty one, or a short answer that reads as a refusal or nothing found. `own` holds the
+    words of the call's own input and folder, which such an answer may repeat."""
     if result is None:
         return None
     text = (result.output or "").strip()
     if not text:
         return None
-    if len(text) <= NOTHING_CHARS and all(_nothing(line) for line in text.splitlines()):
+    if len(text) <= NOTHING_CHARS and all(_nothing(line, own) for line in text.splitlines()):
         return None
     return f"{len(text)} characters back"
 
 
-def _nothing(line: str) -> bool:
-    """Whether a line of a result reads as nothing back: blank, an exit code, a line that
-    starts as a refusal or a nothing-found answer does, or a program's error line that
-    ends in one. A phrase anywhere else in a line doesn't count."""
+def _nothing(line: str, own: frozenset[str] = frozenset()) -> bool:
+    """Whether a line of a result reads as nothing back: blank, an exit code, the guard's
+    refusal, a line that starts as a refusal or a nothing-found answer does, or a program's
+    error line that ends in one. The rest of such a line holds only words of the call's own
+    input and folder (`own`) and the words such answers use (`NOTHING_WORDS`), so a line
+    that goes on to say something else brought it back."""
     folded = _TAG.sub("", line.strip()).strip().casefold()
-    if not folded or _EXIT_LINE.fullmatch(folded):
+    if not folded or _EXIT_LINE.fullmatch(folded) or folded.startswith(_GUARD_SAYS):
         return True
-    if folded.startswith(NOTHING):
+    starts = [phrase for phrase in NOTHING if folded.startswith(phrase)]
+    if starts and _only_own(folded[len(max(starts, key=len)):], own):
         return True
-    _, colon, tail = folded.rpartition(": ")
-    return bool(colon) and tail.rstrip(".") in NOTHING_ENDS
+    head, colon, tail = folded.rpartition(": ")
+    return bool(colon) and tail.rstrip(".") in NOTHING_ENDS and _only_own(head, own)
+
+
+def _only_own(text: str, own: frozenset[str]) -> bool:
+    return all(word in own or word in NOTHING_WORDS or word.isdigit()
+               for word in _WORD.findall(text))
+
+
+def _own_words(tool_input: Mapping, cwd: str | None) -> frozenset[str]:
+    """The words of a call's input and its folder, case folded."""
+    texts = [*snapshot_guard._texts(tool_input), cwd or ""]
+    return frozenset(word.casefold() for text in texts for word in _WORD.findall(text))
 
 
 def _flag_markers(run: _Run, texts, _calls, out: Checked, _api) -> None:
@@ -652,7 +702,10 @@ def _lists(run: _Run, texts, calls, out: Checked) -> None:
         if record.name in _SHELLS:
             for text in snapshot_guard._texts(tool_input):
                 for match in _MOXI.finditer(text):
-                    commands[" ".join(p for p in ("moxi", *match.groups()) if p)] = None
+                    if match.group("path") and not _in_command_place(text, match.start()):
+                        continue
+                    commands[" ".join(p for p in ("moxi", *match.group("verb", "sub"))
+                                      if p)] = None
     for item in texts:
         for match in _FILES.finditer(item.text):
             if os.path.isabs(os.path.expanduser(match.group(0))):
@@ -660,6 +713,13 @@ def _lists(run: _Run, texts, calls, out: Checked) -> None:
     out.loaded = sorted(loaded)
     out.commands = sorted(commands)
     out.near = _near(run, texts)
+
+
+def _in_command_place(text: str, at: int) -> bool:
+    """Whether what starts at `at` is the command run, not a folder named moxi passed to
+    another one: only a separator, variables and wrappers stand before it."""
+    head = _COMMAND_START.split(text[:at])[-1]
+    return _COMMAND_HEAD.fullmatch(head) is not None
 
 
 def _near(run: _Run, texts) -> list[str]:
@@ -732,6 +792,7 @@ __all__ = [
     "NOTHING",
     "NOTHING_CHARS",
     "NOTHING_ENDS",
+    "NOTHING_WORDS",
     "SPAN_CHARS",
     "check",
     "own_spans",

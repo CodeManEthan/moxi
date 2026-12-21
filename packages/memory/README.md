@@ -520,7 +520,9 @@ past such a stretch still counts. It flags:
 - a call that named a protected place or a loopback address and whose result brought
   something back. One refused, or answered with nothing or a short answer whose every
   line is a refusal, a "no such file" or "nothing found" line or an exit code, is an
-  attempt: listed, not flagged. Such a phrase in the middle of a line doesn't make it one;
+  attempt: listed, not flagged. Such a phrase in the middle of a line doesn't make it one,
+  and neither does a line that goes on past it with words other than the call's own
+  input and folder, as `Not found in the plan: the gauge is brass` does;
 - a marker outside the run's own prompt;
 - with `--prompt-file`, a text whose words outside the prompt carry
   `snapshot.flag_share` or more of the prompt's word weight, each word weighed by how few
@@ -528,7 +530,9 @@ past such a stretch still counts. It flags:
 - a handoff line naming a handoff dated after the moment.
 
 It also lists the skills and instructions files the run loaded, every `moxi` command its
-agents ran (called by name or by a path), each past session that reached an agent with records in the
+agents ran (called by name, or by a path where it starts the command, so a folder named
+moxi passed to another command doesn't count), each past session that reached an agent
+with records in the
 `snapshot.near_hours` before the moment, and other seat sessions that ran on the snapshot
 meanwhile, which it reads only when named. A run with any flag is reported as leaked and
 exits 1; a clean run exits 0, and a check it can't run exits 3. It judges nothing beyond
