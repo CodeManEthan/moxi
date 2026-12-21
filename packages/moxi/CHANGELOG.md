@@ -29,6 +29,11 @@
   background worker that neither an import nor a look waits for; a look answers `unknown`
   until it ends. A placed plugin copy can be included in the reading. A RECORD newer than
   the process on its first read now makes the process `old` without a timestamp tolerance.
+- On Linux, `moxi.code.Held` reads its process's start from `/proc` (start ticks against
+  `/proc/uptime`), floored so it is never later than the true start, instead of psutil's,
+  which can be up to a second early. A process started within about a second after an
+  install no longer reads `old` for that install and restarts once without need. Other
+  systems, and Linux when `/proc` can't be read, keep psutil's start.
 - An IPC client's send no longer gives up its write-lock wait a few milliseconds before
   its deadline on Windows under Python 3.13 and later.
 
