@@ -215,6 +215,9 @@ def test_copilot_and_muse_are_read_by_their_fields(spots):
                  cwd=str(spots["home"]))
     assert not reads(spots, "search", {"pattern": "x", "paths": [str(spots["work"])]},
                      harness="muse")
+    assert reads(spots, "search", {"pattern": "x", "path": str(kept)}, harness="muse")
+    assert reads(spots, "search", {"pattern": "x", "paths": [str(spots["work"])],
+                                   "path": str(kept)}, harness="muse")
     with pytest.raises(ValueError, match="can't be read"):
         reads(spots, "Write", {"path": str(kept)}, harness="copilot")
     with pytest.raises(ValueError, match="no path that can be read"):

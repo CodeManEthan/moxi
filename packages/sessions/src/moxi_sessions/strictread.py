@@ -467,15 +467,22 @@ class _Reading:
         self.put(at, below=True)
 
     def muse_search(self) -> None:
-        """Muse's `search`: each of its `paths`, or the working folder when it names none."""
-        paths = self.input.get("paths")
-        if paths is None or paths in ("", []):
+        """Muse's `search`: each folder its `paths` and its `path` name, or the working
+        folder when it names none. Both keys are read, as the transcript-read guard reads
+        them, so a search a guard is shown as one of the working folder names no other."""
+        named: list = []
+        for key in ("paths", "path"):
+            value = self.input.get(key)
+            if value is None or value in ("", []):
+                continue
+            if isinstance(value, str):
+                value = [value]
+            if not isinstance(value, (list, tuple)):
+                raise ValueError(f"its {key} can't be read")
+            named.extend(value)
+        if not named:
             return self.search_below(self.cwd)
-        if isinstance(paths, str):
-            paths = [paths]
-        if not isinstance(paths, (list, tuple)) or not paths:
-            raise ValueError("its paths can't be read")
-        for path in paths:
+        for path in named:
             self.exact(path, self.cwd, below=True)
 
     def search(self) -> None:
