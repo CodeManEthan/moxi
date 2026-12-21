@@ -118,18 +118,18 @@ The roots a tool call reaches (interface 12; `moxi_sessions.readguard` says how 
 is read), with `exceptions`, `strict` and the two other calls in interface 14:
 
 * `named_under(call, roots, *, reach=False, escapes=(), exceptions=None, strict=False)`:
-  the roots of
-  `roots` that turns' tool call `call` reaches, read as the transcript-read guard reads a
-  call's paths, with every file a write call touches as turns' `touched_files` reads
-  them: each root a path it names is at or under, through a form, as written or real,
-  under none of the folders `exceptions` maps that root to; with `reach`, also each root
-  at or under a path it searches below or a shell command's working folder, whatever its
+  the roots of `roots` that turns' tool call `call` reaches, read as the transcript-read
+  guard reads a call's paths as written (no glob, variable or `cd` of a shell command is
+  followed), with every file a write call touches as turns' `touched_files` reads them:
+  each root a path it names is at or under, through a form, as written or real, under
+  none of the folders `exceptions` maps that root to; with `reach`, also each root at or
+  under a path it searches below or a shell command's working folder, whatever its
   exceptions. A shell command running a `moxi` verb named in `escapes` passes. `strict`
   reads the call for a guard that fails closed: every tool by its input, every spelling
   of a path, and an escaped command's assignments and redirects. Raises ValueError for a
   Pi path Pi's reader can't place and, with `strict`, for any call it can't read or that
-  is past its bounds (`moxi_sessions.strictread`), and
-  LookupError when a call needs turns' reader and turns can't be loaded.
+  is past its bounds (`moxi_sessions.strictread`), and LookupError when a call needs
+  turns' reader and turns can't be loaded.
 * `changed_env(call, names)`: the first variable of `names` a command in `call` may set or
   unset, or None: one whose whole name a word holds other than to read it (`$NAME`).
   Raises ValueError when the command can't be read.
