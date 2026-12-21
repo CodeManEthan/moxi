@@ -1110,7 +1110,12 @@ def first_start(fenced, started, monkeypatch):
     finally:
         if run.poll() is None:
             run.kill()
-        run.communicate(timeout=PROC_WAIT_S)
+        # A test may have closed stdin to end the holder; communicate() on 3.12
+        # raises on a closed stdin, so close and wait by hand.
+        if not run.stdin.closed:
+            run.stdin.close()
+        run.wait(timeout=PROC_WAIT_S)
+        run.stdout.close()
 
 
 SPACED = check_line.Limits(at_once=3, need_mib=0, start_spacing_s=SPACING)
