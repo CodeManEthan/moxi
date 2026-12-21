@@ -2,6 +2,54 @@
 
 ## Unreleased
 
+- sessions' new `session-facts` component gives Home the name typed in the harness for each
+  of the newest sessions: it draws nothing and reports, in a `moxi-home-facts` event, a
+  fact per named session, keyed by the session's claim (`<harness>/<session id>`), with
+  its `name`. It reads the new route `/api/names` once a minute, and nothing on the phone.
+- New route `/api/names` (and `lists.named_sessions`): `{claim, name}` for each of the 100
+  Claude Code sessions in their live root that changed most recently and has a typed name,
+  newest first, the name read as a list's row reads it.
+- Uploads (interface 16): `moxi sessions upload PATH...` reads export
+  files (files, zips or folders, as one set) into sessions' private upload store, laid out
+  as each harness's own root, which every read reaches as a root of kind `uploaded` once
+  made. Built-in formats `claude-code` (transcripts and subagent files copied from a
+  projects folder),
+  `codex` (rollouts) and `opencode-export` (`opencode export` JSON, into the store's
+  database); more through the entry-point group `moxi.sessions.formats`. Each session is
+  `added`, `updated`, `unchanged`, `kept`, `here` (a live, Cowork or newer archive copy
+  holds it) or `refused`; an upload never deletes. `moxi sessions uploads list|remove`,
+  the record `uploads.json`, the lock `uploads.lock`, the settings
+  `uploads.max_file_mib` and `uploads.max_read_mib`, the `uploads` doctor row, and the
+  group `moxi.sessions.stored`, called with the sessions each upload wrote. The module
+  declares the `uploads` and `uploads-record` stores.
+- `moxi sessions list` and the sessions page count an Antigravity conversation's
+  subagents and no longer list each one as a session of its own. The link is the
+  conversation's own tracking files (`tracking_links`, no content read): a conversation
+  that another listed one names is its subagent, marked `subagent` in `sources` and
+  `corpus` with the new `Listed.parent_id`, and one whose parent isn't there stays a main
+  session. `subagents()` lists an Antigravity conversation's direct children, where it
+  answered `unsupported`; a child whose transcript isn't there, and an entry that names no
+  child, is in `unreadable_parts`. A conversation whose tracking folder can't be listed,
+  or whose entries can't be looked at, has no subagent count, and the list says a part
+  could not be read; the rest of the listing still answers.
+- `turn_end` also holds an Antigravity session's turn while its tracking folder can't be
+  listed.
+- The API offers interface 14. `named_under` takes `exceptions` and `strict` beside what
+  it took. `exceptions` names folders under a root that don't count: a path in one, as
+  written and as its real path, doesn't reach that root, while a search from above the
+  root still does. `strict` reads the call for a guard that must fail closed: any tool by
+  its input, a bare word, a link and a `..` after one by the real path, a brace list, a
+  `file:` URL and a path glued to an option, and an escaped command's assignments and
+  redirects, with ValueError for a call it can't read or one past its bounds (10,000
+  lookups, 8 Mi characters of paths, 1 Mi of command, 64 Ki of shell text inside it,
+  20,000 words, and 64 words such as `{`, `!` and `time` opening one command). Each path
+  is resolved once however many roots are asked about. A call that gives neither is read
+  as before, and the transcript-read guard is unchanged.
+- `changed_env(call, names)`, also in interface 14, gives the first of some environment
+  variables a command in a tool call may set or unset, or None: one whose whole name a word
+  holds, as written or as its brace lists make it, other than to read it (`$NAME`).
+- `find_loopback(text)`, also in interface 14, gives the first loopback origin in a text,
+  read as `cut_local` reads one, so a guard can refuse a call that names one.
 - The API offers interface 15, which adds no name: the number tells a caller that
   Antigravity's reader gives a session's text. A prompt is a user `message` holding what
   the person asked, without the blocks Antigravity adds to it; a response gives its
@@ -17,6 +65,8 @@
   `moxi sessions read --results` withholds every output of a response when any of its calls
   names a secret path, and an output the response just before it made no call for, since the
   record ties an output to its call by place alone.
+- The backward reader joins a long line's blocks once, so a line many blocks long reads
+  in time proportional to its length. It read in time growing with the square of its length.
 - The API offers interface 13, which adds no name: the number tells a caller that Grok
   Build's and Muse Code's readers have the four fixes below.
 - `records_since` on a Grok Build or Muse Code file that ends on a prompt whose turn

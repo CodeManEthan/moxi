@@ -6,7 +6,7 @@ import { noRawTimes, timesFor } from "../../../ui/web/src/times.ts";
 import { parseQueue } from "../src/feed.ts";
 import {
   entryRoomText, groupJobs, jobKindText, parseQueueAct, parseQueueDetail, parseQueueTick,
-  placeHref, positionText, runBoundText, sessionLink, shortStamp, wallClockText,
+  placeHref, positionText, queueCounts, queueReport, runBoundText, sessionLink, shortStamp, wallClockText,
 } from "../src/queue-model.ts";
 
 test("parseQueue preserves rotation entry order and waiting job order without sorting", () => {
@@ -197,4 +197,41 @@ test("parseQueueAct and parseQueueTick parse success and refusals", () => {
   assert.equal(ticked.outcome, "ticked");
   assert.equal(ticked.enabled, false);
   assert.equal(parseQueueTick({ lines: [] }), null);
+});
+
+// --- Home's Queue row ----------------------------------------------------------------------------
+
+/** A queue answer holding one job per `[group, state]`. */
+const queueOf = (jobs) => parseQueue({
+  state: "up", detail: null, presets_error: null, walked: 0, entries: [],
+  jobs: jobs.map(([group, state], seq) => ({
+    seq, job_id: `job-${seq}`, group, state, reason: null, work: "build", harness: "claude", harnesses: null,
+    summary: null, cwd: "/w", entry: null, position: null, moved_first: false, model: null, run_harness: null,
+    since: null, ends_by: null, bound_s: null, bound_from: null, request_id: null, session_id: null,
+    ended_by_hand: false, created_at: "2026-12-01T09:00:00Z", updated_at: "2026-12-01T09:00:00Z", ended_at: null,
+  })),
+});
+
+test("the Queue row counts running, waiting and held jobs, a held one only as held, and never an ended one", () => {
+  const value = queueOf([["running", "running"], ["running", "launching"], ["waiting", "waiting"],
+                         ["waiting", "continuing"], ["waiting", "held"], ["ended", "done"]]);
+  assert.deepEqual(queueCounts(value.jobs), { running: 2, waiting: 2, held: 1 });
+  assert.deepEqual(queueReport(value), {
+    parts: [{ text: "2 running · 2 waiting · 1 held" }], needs: 0,
+    figures: [{ label: "running", value: 2 }, { label: "waiting", value: 2 }, { label: "held", value: 1 }],
+  });
+});
+
+test("the Queue row's line leaves out a count of none, and its figures keep all three", () => {
+  assert.deepEqual(queueReport(queueOf([["waiting", "held"]])), {
+    parts: [{ text: "1 held" }], needs: 0,
+    figures: [{ label: "running", value: 0 }, { label: "waiting", value: 0 }, { label: "held", value: 1 }],
+  });
+});
+
+test("an empty queue, one with only ended jobs, an unread or a failed one is no Queue row", () => {
+  assert.equal(queueReport(queueOf([])), null);
+  assert.equal(queueReport(queueOf([["ended", "failed"]])), null);
+  assert.equal(queueReport(null), null);
+  assert.equal(queueReport(parseQueue({ state: "error", detail: "no", entries: [], jobs: [], walked: 0 })), null);
 });

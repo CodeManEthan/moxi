@@ -12,6 +12,10 @@ details a list shows of one.
   not read before. A rollout whose line 1 could not be read is listed: a fact that was not
   read hides no session. Compressed rollouts are not read, and are counted in
   `Gathered.unreadable`.
+* Antigravity: each conversation that no other listed conversation's tracking files name,
+  with the number of listed conversations its own name. No transcript is opened for it. A
+  child whose parent is not listed is a main session.
+* Muse Code, Grok Build and Pi: each session, with no subagents.
 
 Entries are ordered by their last change, newest first, then by harness and session id
 (`Entry.order`). One gather runs at a time, callers that arrive meanwhile take its result,
@@ -30,10 +34,11 @@ be listed, is an `Unread` with the reason; the other roots still answer.
 loses its sessions, so the counts are no longer of every session. The gather says so: that
 harness has an `Unread` with no reason and `parts`, how many such folders and files there
 were. For Codex a rollout whose head could not be opened is one of them: it is listed, but
-whether a thread spawned it is not known. A Claude Code session whose subagents folder
-could not be listed has `subagents` None, not 0. Of the folders and files, `lost` names
-those that may hold a main session, with why each could not be listed: all but the ones
-under a Claude Code session's subagents folder, which holds no main session.
+whether a thread spawned it is not known. A Claude Code or Antigravity session whose
+subagents folder could not be listed has `subagents` None, not 0. Of the folders and
+files, `lost` names those that may hold a main session, with why each could not be
+listed: all but the ones under a Claude Code or Antigravity session's subagents folder,
+which holds no main session.
 
 **Through a cut list.** While sessions' config names a cut list (`cut_list`), the roots
 a gather lists are its folders, so the entries are its entries alone, each with its byte
@@ -233,8 +238,9 @@ class Entry:
       row's `time_updated`; None where the row has none. `changed` is the same in seconds.
     * `size`: the file's size when it was listed, a cut-list entry's byte; None for an
       OpenCode session.
-    * `subagents`: how many subagent files, child rows or spawned threads it has; None
-      for a Claude Code session whose subagents folder could not be listed.
+    * `subagents`: how many subagent files, child rows, spawned threads or child
+      conversations it has; None for a Claude Code or Antigravity session whose
+      subagents folder could not be listed.
     * `listed`: the listing entry itself, which `window` and the other reads take.
     """
 
@@ -269,7 +275,7 @@ class Unread:
       harness's counts leave their sessions out; None when the root was not listed.
     * `lost`: `(path, reason)` under the root for each of those folders and files that
       may hold a main session, so a main session may be in no entry: every one but those
-      under a Claude Code session's `subagents` folder. A Codex rollout whose head could
+      under a Claude Code or Antigravity session's `subagents` folder. A Codex rollout whose head could
       not be opened is not one: it is an entry.
     """
 
@@ -1224,7 +1230,9 @@ def _lost(listing: Listing) -> tuple[tuple[str, str], ...]:
     """The folders and files under a listed root that could not be listed and may hold a
     main session (`Unread.lost`)."""
     return tuple((path, reason) for path, reason in _outermost(listing).items()
-                 if not (listing.harness == CLAUDE and _in_subagents(path)))
+                 if not (listing.harness == CLAUDE and _in_subagents(path))
+                 and not (listing.harness == ANTIGRAVITY
+                          and _antigravity_session(path) is not None))
 
 
 def _subagent_session(path: str) -> str | None:
@@ -1243,6 +1251,16 @@ def _in_subagents(path: str) -> bool:
     """Whether a path under Claude Code's root is a session's subagents folder or in it:
     `<project>/<session>/subagents/...` or Cowork's `.../.claude/projects/...`."""
     return _subagent_session(path) is not None
+
+
+def _antigravity_session(path: str) -> str | None:
+    """The conversation whose subagents folder `path` is under Antigravity's root
+    (`brain/<id>/.system_generated/subagents`), else None."""
+    parts = path.split("/")
+    if (len(parts) == 4 and parts[0] == "brain"
+            and parts[2:] == [".system_generated", "subagents"]):
+        return parts[1]
+    return None
 
 
 def _claude_entries(listing: Listing) -> list[Entry]:
@@ -1272,6 +1290,14 @@ def _opencode_entries(listing: Listing) -> list[Entry]:
                           None if updated is None else round(updated * 1000) * 1_000_000,
                           held_in=listing.held_in))
     return out
+
+
+def _antigravity_entries(listing: Listing) -> list[Entry]:
+    children = Counter(e.parent_id for e in listing if e.kind == "subagent")
+    unknown = {_antigravity_session(path) for path, _ in listing.unreadable}
+    return [_entry(e, None if e.source.session_id in unknown
+                   else children[e.source.session_id], held_in=listing.held_in)
+            for e in listing if e.kind == "main"]
 
 
 def _grok_entries(listing: Listing) -> list[Entry]:
@@ -1429,7 +1455,9 @@ class Catalog:
                     unreadable = compressed if unreadable is None else unreadable + compressed
                     root_entries, unopened = self._codex_entries(listing)
                     parts += unopened
-                elif harness in (MUSE, GROK, ANTIGRAVITY, PI):
+                elif harness == ANTIGRAVITY:
+                    root_entries = _antigravity_entries(listing)
+                elif harness in (MUSE, GROK, PI):
                     root_entries = _grok_entries(listing)
                 else:
                     raise ValueError(f"{harness!r} is not a harness sessions reads")

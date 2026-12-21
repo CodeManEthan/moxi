@@ -5,7 +5,6 @@ to read them right; and which of Antigravity's tool outputs give a tail."""
 import json
 import os
 import sqlite3
-import sys
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
@@ -17,8 +16,6 @@ from moxi_memory import api as memory_api
 from moxi_memory import index, ingest, links, rows, state, table
 
 T = api.testing
-opens_the_index = pytest.mark.skipif(
-    sys.platform == "win32", reason="Windows: memory's index locks with fcntl")
 both = pytest.mark.parametrize("harness", ["grok", "muse"])
 every = pytest.mark.parametrize("harness", ["grok", "muse", "antigravity"])
 
@@ -125,7 +122,6 @@ def lock_is_free():
 
 # -- found ---------------------------------------------------------------------------------
 
-@opens_the_index
 @both
 def test_a_session_is_found_with_its_answer_its_project_and_its_result(harness, tmp_path):
     project = tmp_path / "gadgets"
@@ -144,7 +140,6 @@ def test_a_session_is_found_with_its_answer_its_project_and_its_result(harness, 
     assert table.row(state.connect(), harness, made.session_id).cwd == str(project)
 
 
-@opens_the_index
 def test_an_antigravity_session_is_found_and_has_no_project():
     made = session("antigravity")
     made.user("zebra question")
@@ -166,7 +161,6 @@ def test_an_antigravity_session_is_found_and_has_no_project():
     assert table.row(state.connect(), "antigravity", made.session_id).cwd is None
 
 
-@opens_the_index
 def test_a_secret_in_an_antigravity_message_call_or_output_is_redacted():
     secret = "ghp_" + "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z5A"
     made = session("antigravity")
@@ -180,7 +174,6 @@ def test_a_secret_in_an_antigravity_message_call_or_output_is_redacted():
     assert "ghp_" not in repr(stored) and "REDACTED" in repr(stored["tails"])
 
 
-@opens_the_index
 def test_an_index_from_before_gains_the_sessions_on_an_ordinary_walk():
     claude = T.ClaudeTranscript(api.root("claude"))
     claude.user("zebra in claude")
@@ -258,7 +251,6 @@ TAILS = {
 }
 
 
-@opens_the_index
 @pytest.mark.parametrize("batches", ["one batch", "a batch a line"])
 @pytest.mark.parametrize("name", TAILS)
 def test_an_output_gives_a_tail_only_when_it_cant_be_a_secret_files(name, batches,
@@ -280,7 +272,6 @@ def test_an_output_gives_a_tail_only_when_it_cant_be_a_secret_files(name, batche
     assert not any("cat " in text for text in calls)
 
 
-@opens_the_index
 @both
 def test_another_harnesss_outputs_go_by_their_own_calls_id_alone(harness):
     made = session(harness)
@@ -321,7 +312,6 @@ def test_the_kinds_read_to_place_outputs_give_no_row_and_move_no_key():
 
 # -- a file written again ------------------------------------------------------------------
 
-@opens_the_index
 @every
 @pytest.mark.parametrize("grown", [False, True])
 def test_the_turns_a_cut_file_lost_are_found_in_neither_tier(harness, grown):
@@ -347,7 +337,6 @@ def test_the_turns_a_cut_file_lost_are_found_in_neither_tier(harness, grown):
     assert bool(found("walrus3", results=True)) is grown
 
 
-@opens_the_index
 def test_a_source_whose_path_differs_only_by_a_wildcard_character_loses_nothing():
     ids = [f"0190d000-0000-7000-8000-00000000a1{n:02}" for n in range(3)]
     made = [session("grok", session_id=sid, group=group)
@@ -364,7 +353,6 @@ def test_a_source_whose_path_differs_only_by_a_wildcard_character_loses_nothing(
     assert found("zebra1") == {ids[1]} and found("zebra2", results=True) == {ids[2]}
 
 
-@opens_the_index
 @every
 def test_a_line_written_again_with_another_time_takes_it(harness):
     made = session(harness)
@@ -387,7 +375,6 @@ def test_a_line_written_again_with_another_time_takes_it(harness):
 
 # -- a read that doesn't finish ------------------------------------------------------------
 
-@opens_the_index
 @every
 @pytest.mark.parametrize("how", ["fails", "is killed", "is killed as it writes", "is stuck",
                                  "is written again"])
@@ -449,7 +436,6 @@ def test_a_read_that_does_not_finish_changes_nothing_and_is_done_again(harness, 
     assert state.read_waiting(state.connect()) == []
 
 
-@opens_the_index
 @both
 def test_a_file_that_ends_on_a_prompt_with_no_turn_is_read_to_its_end(harness):
     made = session(harness)
@@ -462,7 +448,6 @@ def test_a_file_that_ends_on_a_prompt_with_no_turn_is_read_to_its_end(harness):
 
 # -- who asks ------------------------------------------------------------------------------
 
-@opens_the_index
 @every
 def test_an_unchanged_file_is_not_opened_again(harness, monkeypatch):
     made = session(harness)
@@ -481,7 +466,6 @@ def test_an_unchanged_file_is_not_opened_again(harness, monkeypatch):
     assert run().sources == 0
 
 
-@opens_the_index
 @every
 @pytest.mark.parametrize("mode", ["turn", "gone"])
 def test_a_session_read_at_its_turn_or_its_end_is_read_whole(harness, mode, monkeypatch):
@@ -512,7 +496,6 @@ def test_a_session_read_at_its_turn_or_its_end_is_read_whole(harness, mode, monk
 
 # -- rebuilds ------------------------------------------------------------------------------
 
-@opens_the_index
 def test_a_version_rebuild_brings_back_no_row_of_a_source_it_read_whole(monkeypatch):
     """One session in two places, one of them gone: the row the gone file gave is kept,
     and the last turn the file still there has lost is not."""
@@ -549,7 +532,6 @@ def older(monkeypatch, newest=12):
         else real(name, interface=interface)))
 
 
-@opens_the_index
 def test_with_an_older_sessions_none_is_read_or_recorded(monkeypatch):
     for harness in ("grok", "muse", "antigravity"):
         made = session(harness)
@@ -568,7 +550,6 @@ def test_with_an_older_sessions_none_is_read_or_recorded(monkeypatch):
     assert run().sources == 3       # the first walk with a newer one reads them
 
 
-@opens_the_index
 def test_a_sessions_right_for_the_other_two_alone_leaves_antigravity_out(monkeypatch):
     for harness in ("grok", "muse", "antigravity"):
         made = session(harness)
@@ -583,7 +564,6 @@ def test_a_sessions_right_for_the_other_two_alone_leaves_antigravity_out(monkeyp
     assert found("zebra", harness="antigravity") == {"brain-1"}
 
 
-@opens_the_index
 def test_a_rebuild_with_an_older_sessions_keeps_what_the_index_held(monkeypatch):
     made = session("grok")
     made.turn("zebra")
@@ -597,7 +577,6 @@ def test_a_rebuild_with_an_older_sessions_keeps_what_the_index_held(monkeypatch)
     assert table.row(state.connect(), "grok", made.session_id) is not None
 
 
-@opens_the_index
 def test_a_config_that_lists_four_harnesses_reads_only_those():
     for harness in ("grok", "muse", "antigravity"):
         made = session(harness)

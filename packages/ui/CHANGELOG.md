@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- For module authors: the test kit's one sign-in opens no page, so on WebKit it no
+  longer starts a module's page server while its sign-in context closes.
 - For module authors: every test shell puts a failing stand-in for every core harness
   program ahead of the machine's programs on `PATH`. A fake harness a test put first in
   its temporary files still wins. Page servers and commands they start can no longer
