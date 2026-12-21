@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- sessions' new `session-facts` component gives Home the name typed in the harness for each
+  of the newest sessions: it draws nothing and reports, in a `moxi-home-facts` event, a
+  fact per named session, keyed by the session's claim (`<harness>/<session id>`), with
+  its `name`. It reads the new route `/api/names` once a minute, and nothing on the phone.
+- New route `/api/names` (and `lists.named_sessions`): `{claim, name}` for each of the 100
+  Claude Code sessions in their live root that changed most recently and has a typed name,
+  newest first, the name read as a list's row reads it.
 - `moxi sessions list` and the sessions page count an Antigravity conversation's
   subagents and no longer list each one as a session of its own. The link is the
   conversation's own tracking files (`tracking_links`, no content read): a conversation
