@@ -425,10 +425,13 @@ under turns' Codex host, with no window, wherever the host can start (turns' `co
 extra installed), so turns reaches it and a steer can go into its turn: the host takes no
 prompt, so the launch's deliverer sends the brief as its first turn, waits for that turn
 to end, records how it ended, and ends the host. Where the host can't start it is
-`codex exec`, and the launch says so in a warning line. On Windows the host can't start
-yet, so with turns' `codex` extra installed a Codex launch in this terminal, or one with a
-comms identity, fails there; a headless one with an identity can still say it started, and
-the error is in its run log. `presets check` warns of a
+`codex exec`, and the launch says so in a warning line. On Windows the host doesn't run
+yet, and turns says so (`codex_host_refusal`). There a Codex launch with a comms
+identity, any Codex resume or fork, and, with turns' `codex` extra installed, a Codex
+launch in this terminal or a slot are refused (`not-yet`, exit 3) before anything starts,
+with turns' reason and what to do instead. A headless one without an identity is
+`codex exec`, with the reason in its warning, and one in a window without the extra opens
+plain Codex with its warning, as anywhere the host is not installed. `presets check` warns of a
 rotation entry whose `limit.wrap_marks` can't reach its runs (`wrap-unreachable`). With a
 comms identity it runs comms' wrapper instead (below). `--target slot` starts the session in a tmux slot, and needs
 the slots module (Linux and WSL2; macOS untested). `--slot` names the slot; a launch with
@@ -807,6 +810,18 @@ also warns when a launcher or queue service's own environment carries
 plist's `EnvironmentVariables`; a Task Scheduler task carries no service
 environment, so there is nothing to warn about there), since every launch it
 starts would print that line.
+
+**Picking the account on Home.** When the harness has more than one listed account,
+the `Account` row in Home's `Options` (Config › Roots) is a picker of the accounts by
+name. It shows the account the launch gets without it, by the same order: the preset's
+pin, marked `from preset` (or `from [defaults]`), else the list's default, marked
+`default`. A preset whose `profile_dir` no account holds shows that folder, marked
+`unlisted, from preset`. Picking another account launches with `--account` and its id;
+leaving the picker alone, or picking the launch's own account again, sends no account,
+so the preset and the list decide as they do anywhere else. Where the page server
+answers `GET /api/accounts` with a sign-in state, the picker shows it beside the
+account; a signed-out account can still be picked. A harness with one account shows
+the row as a plain field, as before.
 
 A relaunch, repair or resume keeps its row's recorded account and its recorded
 environment, whatever the list or the relaunching shell says now. Its recorded
@@ -2135,6 +2150,21 @@ runs on a model picked in the window, whose cache is the session's own); it ends
 when a row it sets can never act on that model: cache has no lifetime for it (a
 `[[lifetime]]` row in cache's config adds one), it is free, or its cache lasts 360 s or
 less, which leaves `keep_warm` and `compact` no window.
+
+On Codex, the asks, the `keep warm:` line of `moxi launcher show` and Home's Sessions row
+(its cache state, `covered` and `next_keep_alive_at`) read the session's cache with a
+read-only copy of the lifetimes comms' daemon learns, so a model on a measured row, such
+as `gpt-5.6-sol`, reads warm or cold rather than unknown. The wake guard, `exit-session`'s
+shell check, the relaunch check and the cold-lead notice still read without it, so on such
+a model Home can show a session cold while the wake guard lets a kill through and no
+cold-lead mail goes out. The expiry ask never clears or compacts a Codex launch with a
+window (a terminal or slot target): Codex doesn't show Moxi a half-typed prompt, so the ask
+ends `blocked`, `draft`. A clear never acts on a Codex read whose code is `changed`, as on
+OpenCode. The stuck count reads a Codex session's requests under its launch's sessions
+directory. On `gpt-5.6-sol` and `gpt-5.6-terra`, once a session has started a subagent,
+turns can't list that subagent for the rest of the thread: recycle on expiry then no
+longer clears or compacts the session, and keep-warm no longer nudges it for its own
+subagent. Open holds and directed agents still keep it warm.
 
 **What a timer ask writes.** cache's timer asks about every session it times,
 launched or not, and the launcher decides from its launch log whether the session is one
