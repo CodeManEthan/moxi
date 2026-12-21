@@ -16,7 +16,7 @@ or `reindex`), so no walk of this machine's transcripts mixes into the imported 
 replaces it. Unsetting `import.from` (`moxi config unset memory import.from`) turns
 ingest back on; the next `moxi memory reindex` then builds the index from transcripts.
 
-Like the index, it runs on Linux and macOS only.
+Export and import run on Linux and macOS only; the index runs on Windows too.
 """
 
 from __future__ import annotations
@@ -110,7 +110,7 @@ def import_export(export_dir: str | os.PathLike, *,
     from moxi.config import ConfigError
 
     if os.name == "nt":
-        return _refused("memory runs on Linux and macOS only")
+        return _refused("memory's export and import run on Linux and macOS only")
     source = os.path.realpath(os.path.expanduser(os.fspath(export_dir)))
     try:
         if not os.path.isdir(source):

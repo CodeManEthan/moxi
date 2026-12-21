@@ -616,6 +616,31 @@ in PowerShell past an assignment's `$x =`) and `shell_scripts` for the text it h
 another shell. What needs evaluating to know what runs (a variable, `eval`, `printf`'s
 escapes, a script file) is not read; each guard decides that itself.
 
+A judge that guards a folder reads the paths a shell command names with
+`shell_paths(text, dialect="sh", cwd=, home=)`. Its `written` paths are the words, option
+values and redirects that look like paths, as they stand, cut at the first wildcard or
+substitution. Its `resolved` paths follow what the same text settles: a variable it assigns
+(`X=...`, a `for` loop's words, PowerShell's `$x = ...`, cmd's `set`), the folder a literal
+`cd` goes to, and a glob, kept whole as a `pattern`. Each says in `via` what settled it,
+and a word that doesn't look like a path is marked `bare`. `unresolved` holds the words
+whose start the text doesn't settle. `path.near(root)` gives the path at or under `root`,
+or the folder above it, that a path or pattern can name. It compares text alone, so a glob
+that can match a protected folder meets it whether or not a file is there.
+`glob_links(paths, untouched=)` then looks on the disk for matches a symbolic link carries
+elsewhere, opens nothing under the folders in `untouched`, and lists at most 64 folders in
+about a tenth of a second.
+
+Resolving has limits: 64 KiB of text, 10,000 characters of path work and 16 values for one
+variable. A path is charged its length, a folder a `cd` joins stays within 4,096 characters,
+and a settled path is charged that length again for the realpath a guard takes of it. Past
+a limit the paths as written are still all there, and `truncated` is true. Nothing is run,
+so these get past it: a variable set outside the text, a command's output, `${x%y}`, arrays,
+brace expansion, `eval`, a script file, and a link made in the same command. In PowerShell a
+variable in single quotes is put in too, since the reader doesn't tell those quotes apart
+there. In `sh` a wildcard in double quotes or after a backslash is read as a glob, so
+`git add "*"` is refused where the shell expands nothing. In `sh` a wildcard matches no
+leading dot, so `~/*/x` doesn't reach `~/.config/x`; in PowerShell and cmd it does.
+
 The shell reader reads nesting only as deep as its Python process can nest readers. Text
 past that depth reads as no commands with an `unclosed` mark. A guard that allows a call
 when it cannot read the call therefore lets such a command through.
@@ -1107,6 +1132,12 @@ A `prompt` event also carries `api`, the request API of the session's model wher
 harness names it (Pi's, such as `anthropic-messages`), and a `ready` event carries
 `record_path`, the file the harness writes the session's records to as turns knows it at
 the event (Claude Code's transcript, Pi's session file).
+
+An `interaction` listener row hears of an ACP session's permission prompts and questions,
+each with its record as `interaction`. An open record comes only once the guards have
+judged the request and left it open, so it is one that waits for an answer; the closed
+record comes for every request, with `how` and `by` saying who answered. The session's
+watchers, its chat and its list of open requests show a request from the moment it opens.
 
 ## After a tool call
 

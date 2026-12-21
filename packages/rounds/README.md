@@ -112,6 +112,8 @@ lower-case letters, digits and `-`.
 | `moxi rounds mark PROJECT P<n> --reopen` | take back the mark that the operator answered a question of the project's list |
 | `moxi rounds mark ROUND\|PROJECT Q<n>\|P<n> --put --record PTR` | record that the message PTR put this question, after a send that posted and could not write the put; a later reply to that message still closes the question |
 | `moxi rounds mark ROUND B<n> --needs <project>/<slug>:B<m>[,...]` | make a stage wait for builds of other rounds too; anyone may add one |
+| `moxi rounds mark ROUND B<n> --hold\|--release --record PTR` | put one stage on hold under the ruling at `PTR`, or release it by name; a commission releases it too |
+| `moxi rounds mark PROJECT --hold\|--release --record PTR` | put every stage of a project on hold under the ruling at `PTR`, later rounds and stages included, or release the project |
 | `moxi rounds mark ROUND B<n> --start-builder NAME`, `--start-queued --brief FILE [--harness H[,H...]]`, `--start-clear` | say ahead what the self-start gives the stage: its builder, and the body of a queued builder's brief, sized now; `--start-clear` takes both back |
 | `moxi rounds mark ROUND --flow NAME` | move the round up to a heavier flow, or to its own flow's steps as the config has them now |
 | `moxi rounds mark ROUND --lead NAME` | record the agent who leads the round now; naming the lead it has already writes nothing |
@@ -606,6 +608,14 @@ API, a notice-timer pass or a page gather) reads a needed round's log once while
 unchanged, however many needs, steps or past events ask about it; a log that changed is
 read again, and nothing is kept past the call.
 
+**Putting work on hold.** `mark ROUND B<n> --hold --record PTR` records that a stage
+waits on purpose under a ruling. `--release --record PTR` takes it off hold. The project
+form, `mark PROJECT --hold --record PTR`, covers every stage in the project, including
+rounds and stages added later, until the project is released. A stage's own hold or
+release wins over the project's mark, regardless of which came first. Commissioning a
+held stage also releases that stage. A hold refuses no command; only the self-start
+stops at it.
+
 **Target systems.** A stage that fixes something on macOS or Windows says so:
 `systems = ["macos"]`, `["windows"]` or both in its `[[stage]]`, or `--system SYSTEM`,
 once for each, on `commission --repo --branch`. The words are the machines record's
@@ -712,9 +722,16 @@ commission block to `commission.txt` in the build's scratch folder; and tells th
 lead once, by comms. Where the lead gave a body with `mark --start-queued --brief FILE`,
 it also writes the builder's brief, `brief-build.md` beside the block (the block, then
 the body), and marks the build step `--queued` with it, so the queue starts the build. A
-refusal at any step is told to the lead once per step and code, and leaves what was done
-standing: a stage commissioned stays commissioned. A stage that waits is left alone and
-nothing is told, except a need that can never be met, told once. A self-start cut off
+stage `on hold` is passed over before any of this, including the rest of a self-start
+cut off after its commission. The self-start's own commission reads the hold again under
+the round's and the project's locks, and its later queued mark does the same, so a hold
+marked during the pass still stands. If the project's log can't be read, the pass starts
+nothing in that project and goes on with the others. Once the hold is released, the next
+pass starts the stage; a commission or queued mark by hand still works. A refusal at
+any step is told to the lead once per step and code, and leaves what was done standing:
+a stage commissioned stays commissioned. A
+stage that waits is left alone and nothing is told, except a need that can never be met,
+told once. A self-start cut off
 after its commission is taken up by a later pass on the machine that made the build: it
 writes the block and brief again, queues the build unless it is marked for the queue
 already, and tells the lead, who hears it once. A build given its worker by hand
@@ -3668,6 +3685,42 @@ Since 0.1.6, with one place too:
 - the lock stays taken while an orphaned run still runs, where a dead holder freed it at
   once;
 - on Windows a check ends when the rounds process that started it dies.
+
+### A check's temp folder
+
+pytest keeps every run's temp tree in one shared folder under its temp root, and one
+run's end can remove another's tree there. So each command rounds runs that runs a
+project's tests gets a temp folder of its own, in pytest's `PYTEST_DEBUG_TEMPROOT`: the
+check in every form (scoped, `--full`, `--step`, `ci.local`), a lane's run on its
+machine, the lander's candidate runs and a pre-check part. It works for any project, on
+every system; a command that doesn't run pytest just leaves the folder empty. `TMPDIR`
+and the rest of the command's environment stay as they were.
+
+The folder is named `mxc-` and six characters, with a lock file `mxc-<6>.lock` beside it
+while the command runs. It goes in the first of these places that is outside Moxi's own
+folders and whose path is short enough (at most 12 bytes, links resolved) for a test's
+Unix socket under it:
+
+1. the folder the caller's `PYTEST_DEBUG_TEMPROOT` names;
+2. the system temp folder;
+3. `/tmp`, on Linux and macOS.
+
+When none is short enough it goes in `/tmp`, and on Windows, where Python makes no Unix
+sockets, in the system temp folder. When every one is inside Moxi's own folders the
+command is refused, naming them.
+
+A command that passes has its folder removed. One that fails, or is ended at its time
+limit, keeps its folder if it holds anything, with `mxc-<6>.kept` beside it: JSON naming
+when it was kept, the command, its working folder and its output file, and the place
+passed over for its length, if one was. Each place keeps the newest three. A pre-check
+part that runs on detached keeps its folder until no process uses it. Before rounds makes
+a folder it removes those a killed command or an ended detached part left: ones whose
+lock is free and that no process of yours works in or names. It touches nothing else in
+the place.
+
+A test run that makes its own folder inside its temp root (Moxi's own tests do) makes it
+inside this one, so a kept folder holds it too. A run whose own settings put its temp
+elsewhere leaves this folder empty.
 
 ### Lanes
 

@@ -69,7 +69,8 @@ and to append:
    proof must also prove every commit from the target's head through `T`.
 2. With the round's lock released, the machine's check lock is taken (below), and the
    argv runs in the worktree, stdin closed, with the caller's environment less every
-   `GIT_` variable and `gitreads.PASSED_ENV` (`gitreads.git_env`), its stdout and
+   `GIT_` variable and `gitreads.PASSED_ENV` (`gitreads.git_env`), and
+   `PYTEST_DEBUG_TEMPROOT` at a folder of its own (`check_temp`), its stdout and
    stderr written straight to `check-<n>.log` in the scratch folder (`n` one above the
    highest there). At the time limit, `timeout_s`
    when given, else the check's or the step's own `timeout_s`, else
@@ -233,9 +234,9 @@ from typing import TYPE_CHECKING
 
 from moxi import proc
 
-from . import (builds, check_line, check_wait, findings, flows, folders, gitreads, log,
-               open_builds, paths, places, proof_gate, quiet, render_step, report_block,
-               skips, write)
+from . import (builds, check_line, check_temp, check_wait, findings, flows, folders,
+               gitreads, log, open_builds, paths, places, proof_gate, quiet, render_step,
+               report_block, skips, write)
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, Refused, RoundsError, Unmet
@@ -2152,12 +2153,14 @@ def run_held(taken: check_line.Taken, argv: Sequence[str], *, cwd: Path,
     command's first process once it starts, and holds its memory as sampled
     (`check_line.sampling`),
     whose peak is remembered for its repo and step; the command runs with the place's
-    tag, with `env`, else the caller's environment as `gitreads.git_env` gives it, and
+    tag, with `env`, else the caller's environment as `gitreads.git_env` gives it, and a
+    temp folder of its own in `PYTEST_DEBUG_TEMPROOT` (`check_temp.held`), and
     everything it started is ended before this returns, however it ends: SIGINT first,
     then SIGKILL `GRACE_S` later (read at the call). `cap`, when given, is the memory-cap
     plan made before the place was taken. `signals` are held back while the command
     starts, until the record names it (`_run_to_end`). Raises `RoundsError` with `fix`
-    when the command can't be started."""
+    when the command can't be started, and with its own fix when no temp folder has a
+    place."""
     check_line.update_holder(taken.path, cwd=str(cwd),
                              **({} if output is None else {"output": str(output)}))
     with check_line.sampling(taken.path, peak_runs=taken.limits.peak_runs):
@@ -2171,13 +2174,15 @@ def _run_to_end(argv: Sequence[str], *, cwd: Path, output: Path | None,
                 env: Mapping[str, str] | None = None, tag: str | None = None,
                 on_start: Callable[[proc.ProcId], None] | None = None,
                 signals: _Signals | None = None) -> tuple[int | None, float]:
-    """The run itself, as `run_held` describes it, with no place of its own: without a
-    `tag`, only what stayed in the command's process group is ended with it.
+    """The run itself, as `run_held` describes it, its temp folder of its own included
+    (`check_temp.held`), with no place of its own: without a `tag`, only what stayed in
+    the command's process group is ended with it.
 
     With `signals`, one that comes while the command starts is raised once `on_start` has
     returned, where `moxi.proc.run` ends the command on it, so none leaves the command
     running with its record not written or removed; a command that never started raises it
-    here."""
+    here. The temp folder is made before they are held back, and goes when a signal ends
+    the run."""
     signals = signals or _Signals()
 
     def started_now(first: proc.ProcId) -> None:
@@ -2185,23 +2190,29 @@ def _run_to_end(argv: Sequence[str], *, cwd: Path, output: Path | None,
             on_start(first)
         signals.let_go()
 
-    started = time.monotonic()
-    signals.hold_back()
     try:
-        done = proc.run(list(argv), timeout_s=timeout_s,
-                        env=gitreads.git_env() if env is None else dict(env),
-                        cwd=cwd, output=output, capture=False, first_signal="SIGINT",
-                        grace_s=GRACE_S, tag=tag, on_start=started_now,
-                        end_leftovers=True, cap=cap)
-        code: int | None = done.returncode
-    except subprocess.TimeoutExpired:
-        code = None
+        with check_temp.held(gitreads.git_env() if env is None else env,
+                             about={"argv": list(argv), "cwd": str(cwd),
+                                    "output": None if output is None else str(output)}
+                             ) as temp:
+            started = time.monotonic()
+            code: int | None = None
+            signals.hold_back()
+            try:
+                code = proc.run(list(argv), timeout_s=timeout_s, env=temp.env, cwd=cwd,
+                                output=output, capture=False, first_signal="SIGINT",
+                                grace_s=GRACE_S, tag=tag, on_start=started_now,
+                                end_leftovers=True, cap=cap).returncode
+            except subprocess.TimeoutExpired:
+                pass
+            finally:
+                signals.let_go()
+            duration_s = round(time.monotonic() - started, 3)
+            temp.ended(code)
     except OSError as exc:
         raise RoundsError(f"the command {shlex.join(argv)} could not be started in "
                           f"{cwd}: {exc}", fix) from None
-    finally:
-        signals.let_go()
-    return code, round(time.monotonic() - started, 3)
+    return code, duration_s
 
 
 class _Signalled(BaseException):

@@ -10,7 +10,7 @@ import sys
 import pytest
 
 from moxi_services import store
-from moxi_services.errors import Busy, Refused, TooNew, Unreadable, Usage
+from moxi_services.errors import Busy, Refused, TooNew, Unreadable, UpgradeRefused, Usage
 
 from services_kit import add, adopted, written
 
@@ -218,6 +218,33 @@ def test_of_project_matches_ignoring_case():
 
 # --- failures ---------------------------------------------------------------------------
 
+def _set_user_version(path, version: int) -> None:
+    conn = sqlite3.connect(path)
+    try:
+        conn.execute(f"PRAGMA user_version = {version}")
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _user_version(path) -> int:
+    conn = sqlite3.connect(path)
+    try:
+        return conn.execute("PRAGMA user_version").fetchone()[0]
+    finally:
+        conn.close()
+
+
+def _refuse_loose(monkeypatch) -> None:
+    """This process is loose code, and the test fence does not own the store."""
+    import importlib
+
+    claim = importlib.import_module("moxi._store_claim")
+    monkeypatch.setattr(claim, "source", lambda: claim.Source("loose"))
+    monkeypatch.setattr(claim, "_test_owns", lambda path: False)
+    monkeypatch.setattr(claim, "_checkout_store_upgrade", False)
+
+
 def test_a_store_too_new_is_refused_for_reads_and_writes(too_new):
     with pytest.raises(TooNew) as caught:
         store.read_rows()
@@ -309,6 +336,30 @@ def test_migrate_existing_sets_up_a_store_a_write_left_at_version_zero(store_pat
 def test_migrate_existing_refuses_a_store_too_new(too_new):
     with pytest.raises(TooNew):
         store.migrate_existing()
+
+
+def test_a_migration_the_core_refuses_keeps_its_words(store_path, monkeypatch):
+    import moxi.store
+
+    add(**written())
+    _set_user_version(store_path, store.VERSION - 1)
+    _refuse_loose(monkeypatch)
+    assert [row.name for row in store.read_rows()] == ["web"]
+    with pytest.raises(UpgradeRefused) as caught:
+        add(**written("other"))
+    exc = caught.value
+    assert exc.reason == exc.fix == str(exc)
+    assert exc.exit_code == 3
+    assert isinstance(exc, Unreadable)
+    assert isinstance(exc, moxi.store.StoreUpgradeRefused)
+    assert not isinstance(exc, TooNew)
+    assert "Nothing was changed" in str(exc)
+    assert "MOXI_CHECKOUT_STORE_UPGRADE=1" in str(exc)
+    assert "moxi install services" not in str(exc)
+    assert _user_version(store_path) == store.VERSION - 1
+    with pytest.raises(UpgradeRefused):
+        store.migrate_existing()
+    assert _user_version(store_path) == store.VERSION - 1
 
 
 def test_a_next_version_migrates_a_store_forward(monkeypatch):

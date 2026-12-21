@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- `queue.commands_max` takes up to 64.
+- A queued command job's run carries its request id in `MOXI_LAUNCHER_QUEUE_RUN`, and
+  interface 8 (`leave_count`, `rejoin_count`, `end_count_wait`) lets a process of that run
+  wait outside the command count, up to `queue.run_waits_max` jobs at once.
+- `queue add --command --watcher` marks a command that only waits and reads; it counts
+  against `queue.watchers_max` instead of `queue.commands_max` and, with no `--one-per`,
+  holds no folder place. Both new caps ship at 0, which keeps today's count.
+- `queue list`'s `running:` line gives the command count, and `queue show` gains a
+  `count:` line for a command job.
 - A Muse launch over ACP refuses `identity`, `scope`, `director` and `skills`, as Muse's other
   targets do. It took them and carried them nowhere.
 - Grok has an `acp` mode for turns' shared ACP host. It takes the launch's folder, keeps an
@@ -61,6 +70,13 @@
 - A Claude launch whose settings name an `apiKeyHelper` is refused before anything is
   written when its environment holds a credential that takes precedence over the helper.
   A relaunch checks it before it ends its session, and the previews say it.
+- Keep-warm tells a launch's directors and the operator, once per spell, when it cannot
+  read a session's cache, with cache's reason. It tells again after a read succeeds and
+  a later one fails.
+- `moxi doctor launcher` warns when Claude Code, Codex, Grok or Muse has a setting it reads
+  from saved config that lets calls run without asking (the rows `asking.<harness>`). The
+  warning names the file, the key and how to put it back, and says when your launch
+  defaults do the same.
 - The queue asks rounds for a step's tier only when a lane could take the job, right before
   it starts. It asked for every waiting step at every tick, and each answer reads the
   round's builds in git. Until then a waiting job shows the tier it was last given, and may

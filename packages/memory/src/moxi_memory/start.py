@@ -18,6 +18,8 @@ held lock delays it but doesn't lose it.
   request's child, or a walk.
 - `start_waiting()`: a child that runs the request waiting in the state store.
 - `fire(event)`: a turns `turn` or `gone` event, passed to `start_turn` or `start_gone`.
+- `stored(harness, sessions)`: sessions wrote sessions into a store of its own (an
+  upload); its `moxi.sessions.stored` entry point. Starts one catch-up walk.
 
 Each returns the child's process id, or None when it started nothing. Standard library
 at import; the core is imported at the first start.
@@ -119,6 +121,12 @@ def start_waiting() -> int:
     return spawn(["--waiting"])
 
 
+def stored(harness: str, sessions) -> int:
+    """sessions wrote `sessions` (ids) of `harness` into a store of its own: start one
+    catch-up walk, which lists that store as it lists every root."""
+    return start_walk()
+
+
 def fire(event) -> None:
     """A turns `turn` or `gone` event: start the matching child. Anything else starts
     nothing."""
@@ -132,5 +140,5 @@ def fire(event) -> None:
     return None
 
 
-__all__ = ["SCRIPT", "DEBOUNCE", "spawn", "start_turn", "start_gone", "start_walk",
+__all__ = ["SCRIPT", "DEBOUNCE", "spawn", "start_turn", "start_gone", "start_walk", "stored",
            "start_all", "start_rebuild", "start_waiting", "fire"]

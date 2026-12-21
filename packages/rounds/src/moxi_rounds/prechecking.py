@@ -28,11 +28,12 @@ read and to append:
    part asked for, `next` when none is, or `wait` (`WAIT`) to read a part started
    detached. Their environment is the caller's less every `GIT_` variable and
    `gitreads.PASSED_ENV`, with `RUN_ENV` set to the run id over any value the caller
-   held. Where the check table turns `skip_passed` on, `gitreads.PASSED_ENV` holds the
-   build's line passes under the fingerprint, as a check hands them on
-   (`checking.passing_runs`, read in step 1, and `checking.hand`); an empty list when
-   none counts. On stdin each kept part is written as one JSON line (`handed`). stdout and
-   stderr go to `precheck-<n>.log` in the scratch folder. The limit is the check table's `timeout_s`,
+   held and `PYTEST_DEBUG_TEMPROOT` at a temp folder of the run's own (`check_temp`).
+   Where the check table turns `skip_passed` on, `gitreads.PASSED_ENV` holds the build's
+   line passes under the fingerprint, as a check hands them on (`checking.passing_runs`,
+   read in step 1, and `checking.hand`); an empty list when none counts. On stdin each
+   kept part is written as one JSON line (`handed`). stdout and stderr go to
+   `precheck-<n>.log` in the scratch folder. The limit is the check table's `timeout_s`,
    else `checking.DEFAULT_TIMEOUT_S`. It takes no place of the machine's check lock: the
    caller may hold one for the part (`place`, `precheck_owed`), and the command then runs
    in it, sampled and with its tag, without ending what it leaves running.
@@ -41,7 +42,9 @@ read and to append:
    `entry` (the part's result, of which rounds reads nothing), `owed` (how many parts
    are still owed, or their list) and `detached`. It exits 0 when the part passed or
    nothing was owed, 1 when the part failed or was cut, 2 when it couldn't run, and 3
-   when the part runs on detached (under `wait`, when it still runs).
+   when the part runs on detached (under `wait`, when it still runs). On 3 the run's
+   temp folder stays for the detached part, and a later command's sweep removes it once
+   no process uses it.
 4. Under the lock again: the tip must still be `T` and the worktree still clean, else
    nothing is recorded. A part's result, on exit 0 or 1, is appended as `precheck.ran`
    only when its `run` is this call's id; on exit 3 a part started detached with this
@@ -81,7 +84,8 @@ from pathlib import Path
 
 from moxi import files, proc
 
-from . import builds, check_line, checking, folders, gitreads, paths, places, write
+from . import (builds, check_line, check_temp, checking, folders, gitreads, paths, places,
+               write)
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, Refused, RoundsError, Unmet
@@ -491,7 +495,8 @@ def _run(found: _Look, asked: str, *, env=None,
          place: check_line.Taken | None = None) -> _Result:
     """Read the settings, then run the part's command with the parts kept under their
     fingerprint on stdin, a new run id in `RUN_ENV` and, where the build's line passes
-    are handed on, their list under that fingerprint in `gitreads.PASSED_ENV`."""
+    are handed on, their list under that fingerprint in `gitreads.PASSED_ENV`. It runs
+    with a temp folder of its own, left in place when the part runs on detached."""
     read = read_settings(found.settings_words, cwd=found.worktree,
                          timeout_s=found.settings_timeout_s)
     handing = handed(one for one in found.recorded
@@ -508,14 +513,23 @@ def _run(found: _Look, asked: str, *, env=None,
     handing_env[RUN_ENV] = run
     fix = (f"fix precheck_run in the check table of [projects.{found.build.repo}], or "
            f"run {shlex.join(argv)} in the worktree to see why")
-    started_at = time.monotonic()
     try:
-        with _in_place(place, output=output, cwd=found.worktree) as held:
-            done = proc.run(argv, timeout_s=found.timeout_s, env=handing_env,
-                            cwd=found.worktree,
-                            stdin_data=stdin_of(handing).encode("utf-8"),
-                            first_signal="SIGINT",
-                            grace_s=checking.GRACE_S, **held.options)
+        with _in_place(place, output=output, cwd=found.worktree) as held, \
+                check_temp.held(handing_env, about={
+                    "argv": argv, "cwd": str(found.worktree),
+                    "output": str(output)}) as temp:
+            started_at = time.monotonic()
+            try:
+                done = proc.run(argv, timeout_s=found.timeout_s, env=temp.env,
+                                cwd=found.worktree,
+                                stdin_data=stdin_of(handing).encode("utf-8"),
+                                first_signal="SIGINT",
+                                grace_s=checking.GRACE_S, **held.options)
+            except subprocess.TimeoutExpired:
+                temp.ended(None)
+                raise
+            duration_s = round(time.monotonic() - started_at, 3)
+            temp.ended(done.returncode, detached=done.returncode == DETACHED)
             held.ended(done.returncode)
     except subprocess.TimeoutExpired as exc:
         _write_output(output, exc.output, exc.stderr)
@@ -525,7 +539,6 @@ def _run(found: _Look, asked: str, *, env=None,
     except OSError as exc:
         raise Refused([Unmet(f"the pre-check part could not be started: {exc}", fix)]
                       ) from None
-    duration_s = round(time.monotonic() - started_at, 3)
     _write_output(output, done.stdout, done.stderr)
     return _Result(argv=argv, exit_code=done.returncode, duration_s=duration_s,
                    output=output, stdout=_text(done.stdout), stderr=_text(done.stderr),

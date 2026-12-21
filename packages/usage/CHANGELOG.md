@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Home's Usage row sends a meter per plan window, for every harness with a main window
+  read, and an item per window that fills before it resets, in the shape ui's
+  `docs/home.md` sets out; a window of any harness filling early now leads the line and
+  needs you, not only one of the harness reported last. `/api/summary` gains `plans`,
+  every harness's main windows, and each window its `opened`.
 - The Usage page's tables draw a line under the header row and between rows, which a sticky
   header or column keeps while it scrolls; the Token kinds rows are divided the same way,
   and the Prices tab's unpriced line is edged.

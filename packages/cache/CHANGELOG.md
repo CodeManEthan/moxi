@@ -20,6 +20,9 @@
   longer count as sessions without a clock, so the row doesn't fail for them.
   Interface 2's `api.uncovered()` gives them to other modules, and None while the watcher
   isn't reading.
+- cache's page names each account whose live list the watcher could not read: the
+  Watcher row says `Not listing <names>`, and the clocks answer's `reading` carries
+  `unread`, those accounts' names. Why is left out, since it may hold a path.
 - Interface 2 adds `api.lifetime_s(harness, provider, model)`: the seconds the lifetime
   table counts for a model, 0 for a free one and None for one with no row.
 
