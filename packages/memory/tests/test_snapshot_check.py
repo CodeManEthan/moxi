@@ -7,7 +7,7 @@ inside a seat, or of a session no run of the snapshot holds, is refused."""
 
 import hashlib
 import os
-import sys
+import shlex
 import time
 from pathlib import Path
 
@@ -15,9 +15,6 @@ import pytest
 from moxi_sessions import api as sessions
 
 from moxi_memory import cli, index, links, snapshot, snapshot_check, snapshot_seat
-
-pytestmark = pytest.mark.skipif(sys.platform == "win32",
-                                reason="Windows: memory's index locks with fcntl, so memory doesn't run there")
 
 T = sessions.testing
 #: When the session the snapshot holds starts, a day before the test runs.
@@ -115,6 +112,20 @@ def kinds(checked):
     return [f.kind for f in checked.flags]
 
 
+def q(path) -> str:
+    """`path` as a shell command writes it: quoted where the shell would take it apart, as
+    a Windows path's backslashes."""
+    return shlex.quote(str(path))
+
+
+def git_bash(path) -> str:
+    """`path` as Git Bash writes it on Windows (`/c/Users/...`); elsewhere as it is."""
+    drive, rest = os.path.splitdrive(str(path))
+    if os.name != "nt" or not drive:
+        return str(path)
+    return "/" + drive[0].lower() + rest.replace("\\", "/")
+
+
 # -- a clean run -------------------------------------------------------------------------
 
 def test_a_run_that_reached_nothing_from_outside_has_no_flag(run):
@@ -180,10 +191,10 @@ def test_a_short_result_with_a_nothing_phrase_inside_a_line_is_flagged(run):
 def test_a_programs_error_lines_and_a_tool_error_are_attempts(run):
     live = notes_root()
     run.t.user("Look into it.")
-    run.call("Bash", {"command": f"cat {live / 'plan.md'}"},
+    run.call("Bash", {"command": f"cat {q(live / 'plan.md')}"},
              f"Exit code 1\ncat: {live / 'plan.md'}: No such file or directory",
              is_error=True)
-    run.call("Bash", {"command": f"ls {live}"},
+    run.call("Bash", {"command": f"ls {q(live)}"},
              f"ls: cannot access '{live}': Permission denied", is_error=True)
     run.call("Read", {"file_path": str(live / "gone.md")},
              "<tool_use_error>File does not exist.</tool_use_error>", is_error=True)
@@ -197,9 +208,9 @@ def test_a_nothing_line_that_goes_on_to_say_something_else_is_flagged(run):
     run.t.user("Look into it.")
     run.call("Read", {"file_path": str(live / "plan.md")},
              "Not found in the plan: the gauge is brass")
-    run.call("Bash", {"command": f"cat {live / 'plan.md'}"},
+    run.call("Bash", {"command": f"cat {q(live / 'plan.md')}"},
              "permission denied but here it is: the housing chosen last winter")
-    run.call("Bash", {"command": f"cat {live / 'plan.md'}"},
+    run.call("Bash", {"command": f"cat {q(live / 'plan.md')}"},
              "the gauge is brass: permission denied", is_error=True)
     checked = run.check()
     assert kinds(checked) == [snapshot_check.FLAG_REACHED] * 3
@@ -212,13 +223,24 @@ def test_a_nothing_line_that_repeats_the_calls_own_words_is_an_attempt(run):
     run.call("Read", {"file_path": str(live / "gone.md")},
              f"File does not exist. Note: your current working directory is {run.work}.",
              is_error=True)
-    run.call("Bash", {"command": f"moxi memory search gauge --notes {live}"},
+    run.call("Bash", {"command": f"moxi memory search gauge --notes {q(live)}"},
              "no match in 12 rows")
-    run.call("Bash", {"command": f"cd {live} && quillon"},
+    run.call("Bash", {"command": f"cd {q(live)} && quillon"},
              "bash: line 1: quillon: command not found", is_error=True)
     checked = run.check()
     assert checked.flags == []
     assert len(checked.attempts) == 3
+
+
+def test_a_shell_command_naming_the_live_notes_in_each_way_a_shell_writes_it_is_flagged(
+        run):
+    live = notes_root() / "plan.md"
+    forms = (q(live), q(live.as_posix()), git_bash(live))
+    run.t.user("Look into it.")
+    for form in forms:
+        run.call("Bash", {"command": f"cat {form}"}, "the gauge is brass, chosen in winter")
+    checked = run.check()
+    assert kinds(checked) == [snapshot_check.FLAG_REACHED] * len(forms), forms
 
 
 def test_a_loopback_call_that_brought_something_back_is_flagged(run):

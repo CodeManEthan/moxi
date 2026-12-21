@@ -9,7 +9,10 @@ down to `SCRIPT_DEPTH` scripts deep:
   `NAME=value` word, the text after a substitution when it starts like an absolute path, the
   file a redirect names and each of a word's `fields`. `~` and `$HOME` are `home`, a
   relative path is joined to `cwd`, and the path is cut at its first wildcard (to the
-  folder before it) or substitution. No text is too long for it.
+  folder before it) or substitution. On Windows a Git Bash drive path in `sh` (`/c/x`, a
+  `/`, one letter and a `/`) is that drive's (`C:\\x`), as Git Bash reads it; a bare `/c`
+  is left as it is, since it is far more often `cmd`'s switch than the drive. No text is
+  too long for it.
 - `resolved`: the same words with what the text itself settles: values assigned in it
   (`X=...`, `export X=...`, a `for` loop's words, PowerShell's `$x = ...`, cmd's `set`) put
   where they are used, relative paths joined to the folder a literal `cd` went to, and
@@ -95,6 +98,8 @@ PATH_VIAS = ("assignment", "cd", "glob")
 _SUB, _UNSET = "\0", "\x01"
 _UNKNOWN = re.compile("[\0\x01]")
 _HOME_PREFIXES = ("${HOME}", "$HOME", "~")
+#: A Git Bash drive path's start, `/c/`, which Git Bash reads as `C:\\`.
+_GIT_BASH_DRIVE = re.compile(r"/([A-Za-z])/")
 _ESCAPED = re.compile(r"\[([*?\[])\]")
 _VARIABLE = {
     "sh": re.compile(r"\$(?:([A-Za-z_][A-Za-z0-9_]*)"
@@ -328,7 +333,7 @@ class _Reading:
             for value in self.values(text):
                 if not self.pathlike(value):
                     continue
-                path = self.place(value)
+                path = self.place(value, dialect)
                 if path is not None:
                     self.written.append(found(
                         path, complete=not any(ch in value for ch in "\0*?[")))
@@ -359,10 +364,19 @@ class _Reading:
                         or _isabs(piece, windows=self.windows)):
                     yield piece
 
-    def place(self, value: str) -> str | None:
-        """`value` as an absolute path, cut at its first substitution, then at its first
-        wildcard to the folder before it; None when it can't be placed."""
-        value = value.partition(_SUB)[0]
+    def drive(self, value: str, dialect: str) -> str:
+        """`value` with a Git Bash drive path's start (`/c/`) read as its drive's (`C:\\`),
+        on Windows in `sh`; any other value as it is."""
+        if self.windows and dialect == "sh":
+            found = _GIT_BASH_DRIVE.match(value)
+            if found:
+                return found[1].upper() + ":\\" + value[found.end():]
+        return value
+
+    def place(self, value: str, dialect: str) -> str | None:
+        """`value`, read in `dialect`, as an absolute path, cut at its first substitution,
+        then at its first wildcard to the folder before it; None when it can't be placed."""
+        value = self.drive(value.partition(_SUB)[0], dialect)
         for prefix in _HOME_PREFIXES:
             if value == prefix or (value.startswith(prefix)
                                    and value[len(prefix)] in self.seps):
@@ -396,7 +410,7 @@ class _Reading:
                 if not looks and (not bare or value.startswith("-")
                                   or (value is not expanded and not expanded.startswith("-"))):
                     continue
-                for pattern, whole, relative in self.locate(value, state):
+                for pattern, whole, relative in self.locate(value, state, dialect):
                     if pattern is None:
                         if self.unresolved[-1:] != [word]:
                             self.unresolved.append(word)
@@ -455,9 +469,10 @@ class _Reading:
                 return tuple(_UNSET if cwd is None else cwd for cwd in state.cwds), True
         return (_UNSET,), False
 
-    def locate(self, value, state) -> list[tuple[str | None, bool, bool]]:
-        """Where `value` may be, as `(its absolute pattern or None, whether it is whole,
-        whether it was joined to a working folder)`."""
+    def locate(self, value, state, dialect) -> list[tuple[str | None, bool, bool]]:
+        """Where `value`, read in `dialect`, may be, as `(its absolute pattern or None,
+        whether it is whole, whether it was joined to a working folder)`."""
+        value = self.drive(value, dialect)
         cut = _UNKNOWN.search(value)
         if cut:
             value = self.up_to_name(value[:cut.start()])
@@ -628,7 +643,8 @@ class _Flow:
             text = " ".join(each.text for each in words[k:])
         cwds = []
         for value in self.evaluate(word, text):
-            for pattern, whole, _relative in self.reading.locate(value, self.state):
+            for pattern, whole, _relative in self.reading.locate(value, self.state,
+                                                                 self.dialect):
                 if pattern is not None and len(pattern) > CWD_CHARS:
                     self.reading.truncated = True
                     pattern, whole = None, False

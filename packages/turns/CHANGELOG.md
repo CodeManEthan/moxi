@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- On Windows the shell-path reader (`shell_paths`) reads a Git Bash drive path in an `sh`
+  command (`/c/Users/...`) as that drive's (`C:\Users\...`), as Git Bash does, so the
+  guards and checks built on it see a call that names a protected folder that way. A
+  bare `/c` is still read as before, since it is far more often `cmd`'s switch.
 - An endpoint that loads the registered modules' listeners refuses to start when the
   session's environment puts one of Moxi's places elsewhere than its own process's
   environment does, before any listener is imported. The listeners, their threads and
