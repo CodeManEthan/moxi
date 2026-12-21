@@ -4,6 +4,9 @@
 
 - Home's Comms row sends the count of messages waiting as its figure `waiting`, in the
   shape ui's `docs/home.md` sets out, and no items.
+- On Windows, an adapter whose bind is refused no longer runs through all three wrapper
+  replacements. A refused bind starts nothing, and the next start or prompt asks the
+  wrapper for one more; the same prompt-paced retry works past the wrapper's cap.
 - The Codex wrapper and comms doctor give turns' reason when turns says its Codex host
   cannot start here.
 - comms' `[connector]` gains `identities`, more names the connector acts for beside

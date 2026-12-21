@@ -402,6 +402,25 @@ def jobs(conn: sqlite3.Connection, states: Iterable[str] | None = None) -> list[
         _SELECT + f" WHERE state IN ({marks}) ORDER BY seq", states)]
 
 
+def stage_jobs(conn: sqlite3.Connection, ended_since: str) -> list[dict[str, Any]]:
+    """Each open job, and each job that ended after `ended_since`, in added order.
+
+    The rows hold only the fields another module needs to tie a job to a round's work.
+    A job not added for a round's step has None for `round`, `stage` and `step`.
+    """
+    fields = ("job_id", "state", "work_dir", "round", "stage", "step", "ended_at")
+    rows = conn.execute(
+        "SELECT job_id, state, cwd, "
+        "json_extract(settings_json, '$.round_step.round'), "
+        "json_extract(settings_json, '$.round_step.stage'), "
+        "json_extract(settings_json, '$.round_step.step'), ended_at "
+        "FROM queue_jobs WHERE state NOT IN ('done', 'failed', 'removed') "
+        "OR ended_at > ? ORDER BY seq",
+        (ended_since,),
+    )
+    return [dict(zip(fields, row)) for row in rows]
+
+
 def walk_key(job: Job) -> tuple[bool, bool, int, int]:
     """A job's order within its continuing or waiting group: urgent jobs first, then
     within each, ranked jobs by rank, then the rest, each by `seq`."""
@@ -1117,6 +1136,7 @@ __all__ = [
     "positions",
     "pull_refused",
     "set_told",
+    "stage_jobs",
     "sweep",
     "trying",
     "untold",

@@ -44,6 +44,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import time
 from collections.abc import Iterator
@@ -479,11 +480,15 @@ def _acp_rows(settings, records: list[tuple[object, dict, dict]]) \
                                  record.get("agent_version"))
             last_mcp[harness] = (order, record.get("mcp"))
     values = {} if settings is None else settings
+    installed = []
     for name in profiles.names():
         profile = profiles.get(name)
         try:
             argv = profile.argv(values, os.environ)
         except Exception as exc:  # noqa: BLE001 -- a doctor reports the profile fault
+            if isinstance(exc, profiles.NotInstalled):
+                yield moxi_doctor.Row(MODULE, f"ACP {name}", "off", str(exc))
+                continue
             yield Row(f"ACP {name}", ok=False,
                       detail=f"its command could not be read: {type(exc).__name__}: {exc}")
             continue
@@ -496,6 +501,7 @@ def _acp_rows(settings, records: list[tuple[object, dict, dict]]) \
             yield moxi_doctor.Row(MODULE, f"ACP {name}", "off",
                                   f"{asked} was not found; {protocol_text}")
             continue
+        installed.append(profile)
         version_cmd = profile.version_cmd
         if version_cmd:
             default_argv = profile.command(values, os.environ)
@@ -512,8 +518,14 @@ def _acp_rows(settings, records: list[tuple[object, dict, dict]]) \
             version_cmd = argv
         try:
             done = proc.run(version_cmd, timeout_s=ACP_VERSION_WAIT_S,
-                            env=os.environ, end_tree=True)
+                            env={**os.environ, **profile.spawn_env}, end_tree=True)
             output = _process_text(done.stdout) or _process_text(done.stderr)
+        except subprocess.TimeoutExpired:
+            yield moxi_doctor.Row(
+                MODULE, f"ACP {name}", "warn",
+                f"command {command}; its version command did not end within "
+                f"{ACP_VERSION_WAIT_S:g} s; tested {profile.tested}; {protocol_text}")
+            continue
         except Exception as exc:  # noqa: BLE001 -- a doctor reports a bounded probe
             yield moxi_doctor.Row(
                 MODULE, f"ACP {name}", "warn",
@@ -537,22 +549,55 @@ def _acp_rows(settings, records: list[tuple[object, dict, dict]]) \
         yield _acp_mcp_row(profiles.get(name), last_mcp.get(name, (0.0, None))[1])
     for name in profiles.names():
         profile = profiles.get(name)
-        if isinstance(profile.hooks, profiles.HookPath):
-            yield _acp_hook_guard_row(profile)
+        if profile.guard_reach is not None:
+            if profile in installed:
+                yield _acp_reach_row(profile)
+        elif isinstance(profile.hooks, profiles.HookPath):
+            yield _acp_hook_guard_row(profile, settings)
         elif profile.guard_note is not None:
             yield _acp_guard_row(profile, unguarded.get(name, {}),
                                  plugin_judged.get(name, {}), settings)
         if profile.doctor_rows is not None:
             for title, state, detail in profile.doctor_rows(os.environ):
                 yield moxi_doctor.Row(MODULE, title, state, detail)
+        if profile in installed:
+            for what, detail in profile.doctor_notes.items():
+                yield moxi_doctor.Row(MODULE, f"ACP {profile.name} {what}", "ok", detail)
 
 
-def _acp_hook_guard_row(profile) -> moxi_doctor.Row:
+def _acp_reach_row(profile) -> moxi_doctor.Row:
+    """What the guards that are on judge on a harness that asks over ACP only for some
+    calls: `fail` when one would refuse a launch in this folder."""
+    reach = profile.reach(os.getcwd(), os.environ)
+    detail = reach.note if reach.said is None else reach.said
+    if reach.refuse is not None:
+        detail = f"a launch here is refused: {reach.refuse}; {detail}"
+    return moxi_doctor.Row(MODULE, f"ACP {profile.name} guards",
+                           "ok" if reach.refuse is None else "fail", detail)
+
+
+def _acp_hook_guard_row(profile, settings=None) -> moxi_doctor.Row:
     """Whether the guards see every call of a harness that takes turns' hooks here."""
+    from .acp.profiles import NotInstalled
+    from .guards import GUARDS
+
+    if profile.guard_check is not None:
+        try:
+            launch = _guard_launch(profile, settings)
+            if (problem := profile.guard_check(launch)) is not None:
+                return moxi_doctor.Row(MODULE, f"ACP {profile.name} guards", "fail", problem)
+        except Exception as exc:  # noqa: BLE001 -- a doctor reports a failed check
+            if isinstance(exc, NotInstalled):
+                return moxi_doctor.Row(MODULE, f"ACP {profile.name} guards", "off", str(exc))
+            return moxi_doctor.Row(
+                MODULE, f"ACP {profile.name} guards", "fail",
+                f"the pre-launch guard check failed: {type(exc).__name__}: {exc}")
     here = sys.platform in profile.hooks.systems
     if here and profile.pre_tool_complete:
         systems = ", ".join({"darwin": "macOS", "linux": "Linux", "win32": "Windows"}
                             .get(system, system) for system in profile.hooks.systems)
+        question_mode = next(g for g in GUARDS if g.name == "question-mode")
+        unnamed = "" if question_mode.patterns(profile.name) else ", question mode among them,"
         typed = ("" if profile.prompt_guard is None else
                  ", but not text typed into a running shell where the terminal shells row "
                  "says case 2")
@@ -563,7 +608,7 @@ def _acp_hook_guard_row(profile) -> moxi_doctor.Row:
                   f"included{typed} ({profile.hook_proof or f'proved on {systems}'}; "
                   f"{profile.title} {profile.tested}); "
                   f"a guard that "
-                  f"names no {profile.title} tool, question mode among them, doesn't "
+                  f"names no {profile.title} tool{unnamed} doesn't "
                   f"cover it, and one that names only ACP kinds of call {kinds}"
                   f"{profile.title} asks about; the launch names each one that is on")
     else:

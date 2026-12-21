@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- A Muse launch over ACP refuses `identity`, `scope`, `director` and `skills`, as Muse's other
+  targets do. It took them and carried them nowhere.
+- Grok has an `acp` mode for turns' shared ACP host. It takes the launch's folder, keeps an
+  exported `GROK_SANDBOX`, refuses a chosen row it can't carry and shows a default one as not
+  applied. A launch, a resume or a relaunch over ACP is refused (`off-posture`) when a file the
+  harness reads, such as a `.claude/settings.json` with a `defaultMode` or Grok's own
+  `config.toml` with a `permission_mode`, would change its permission mode; `--off-posture`
+  allows it. A launch is refused (`guard-missed`) when a mode or an allow rule of yours lets
+  calls that a guard covers run without asking, and a guard that misses calls Grok never asks
+  about is named in a warning.
+- GitHub Copilot CLI launches on the `acp` target. It takes `model`, `effort` and the new
+  posture row `session_mode` (agent, plan, allow-all or autopilot). On a harness with an `acp`
+  mode in its catalog, a row that mode doesn't take is refused when you chose it.
 - Codex launches on the `acp` target. The new `access_mode` posture row selects read-only,
   workspace-write, agent or full-access mode through turns' shared ACP host.
 - `moxi launcher queue add` now refuses `fixer-in-queue` when a rounds fix job for the
@@ -15,6 +28,9 @@
   /api/cloud-start` does it (desk only, never `how="cli"`, nothing in the launch log), and
   `/api/targets` carries `cloud_offered`.
 - A queue tick's reads of rounds share one read of each round for the whole pass.
+- A Claude launch whose settings name an `apiKeyHelper` is refused before anything is
+  written when its environment holds a credential that takes precedence over the helper.
+  A relaunch checks it before it ends its session, and the previews say it.
 - The queue asks rounds for a step's tier only when a lane could take the job, right before
   it starts. It asked for every waiting step at every tick, and each answer reads the
   round's builds in git. Until then a waiting job shows the tier it was last given, and may
@@ -30,6 +46,10 @@
   no such cap.
 - A queued build or fix job that makes several commits is no longer told that one was
   expected; one that makes none still is.
+- Interface 7 adds `stage_jobs(ended_since)`: each queue job still open or ended after
+  the given time, with its state, `work_dir`, recorded round step and end time as plain
+  values. It opens the launch log read-only, changes no schema and returns an empty tuple
+  without creating a store when no queue exists.
 - The queue reads a round's folder once a tick, not several times for each job. With many
   queued jobs of long rounds a tick took minutes, and nothing started until it ended.
 - An OpenCode launch whose `model` row names a model `keep_warm` or `recycle_on_expiry`

@@ -457,7 +457,7 @@ ${f.get(N.key)??N.key} ${r.partWords(N.value)}`).join(""),C=a==="month"?ds(b,l):
   .prc .prtop .prange { margin-left: 0; }
   .prc.stale section, .prc.stale .unpriced { opacity: 0.6; }
   .prc .unpriced { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 0 0 16px; padding: 8px 12px;
-                   border-left: 3px solid var(--moxi-warn); background: var(--moxi-warn-soft); font-size: 14px;
+                   border: 1px solid var(--moxi-border); border-left: 3px solid var(--moxi-warn); background: var(--moxi-warn-soft); font-size: 14px;
                    line-height: 20px; }
   .prc .unpriced p { flex: 1 1 320px; min-width: 0; }
   .prc td.wrap { white-space: normal; }
@@ -689,9 +689,12 @@ ${f.get(N.key)??N.key} ${r.partWords(N.value)}`).join(""),C=a==="month"?ds(b,l):
   .det .foot .act.d { color: var(--moxi-text-dim); }
   .det .under { padding-top: 6px; }
   .scroll { max-width: 100%; overflow-x: auto; padding: 2px 0 6px; }
-  .tbl { width: 100%; border-collapse: collapse; font-size: var(--moxi-font-size-sm); line-height: 18px;
-         white-space: nowrap; font-variant-numeric: tabular-nums; }
+  /* A line under the header row and between body rows, none below the last. Each cell draws
+     its own line (separate borders), so a sticky header or column carries its line with it. */
+  .tbl { width: 100%; border-collapse: separate; border-spacing: 0; font-size: var(--moxi-font-size-sm);
+         line-height: 18px; white-space: nowrap; font-variant-numeric: tabular-nums; }
   .tbl th, .tbl td { padding: 5px 0 5px 16px; text-align: left; font-weight: 400; }
+  .tbl thead th, .tbl tbody tr:not(:last-child) > :is(th, td) { border-bottom: 1px solid var(--moxi-border); }
   .tbl th:first-child, .tbl td:first-child { padding-left: 0; }
   .tbl th { color: var(--moxi-text-dim); }
   .tbl .n { text-align: right; }
@@ -708,6 +711,7 @@ ${f.get(N.key)??N.key} ${r.partWords(N.value)}`).join(""),C=a==="month"?ds(b,l):
   .rows { padding: 2px 0 6px; }
   .tr2 { display: grid; grid-template-columns: minmax(0, 1fr) 150px minmax(64px, auto); padding: 5px 0;
          font-size: 14px; line-height: 20px; white-space: nowrap; }
+  .tr2 + .tr2 { border-top: 1px solid var(--moxi-border); }
   .tr2 .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .tr2 .d { color: var(--moxi-text-dim); }
   .tr2 .n { text-align: right; font-variant-numeric: tabular-nums; }

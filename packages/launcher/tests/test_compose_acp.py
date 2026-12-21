@@ -64,6 +64,14 @@ def test_a_row_the_host_takes_no_flag_for_is_refused(given, row):
     assert caught.value.row == row
 
 
+@pytest.mark.parametrize("row, given", [
+    ("identity", "someone"), ("scope", "proj"), ("director", "lead"), ("skills", ["one"])])
+def test_a_plain_harness_refuses_over_acp_what_it_refuses_elsewhere(row, given):
+    with pytest.raises(acp.NotCarried) as caught:
+        compose.compose(values(**{"harness": "muse", row: given}), ctx())
+    assert caught.value.row == row
+
+
 def test_a_fork_is_not_composed_yet():
     with pytest.raises(NotYet):
         compose.compose(values(), ctx(fork_of=SID))

@@ -7,6 +7,9 @@
   `docs/home.md` sets out; a window of any harness filling early now leads the line and
   needs you, not only one of the harness reported last. `/api/summary` gains `plans`,
   every harness's main windows, and each window its `opened`.
+- The Usage page's tables draw a line under the header row and between rows, which a sticky
+  header or column keeps while it scrolls; the Token kinds rows are divided the same way,
+  and the Prices tab's unpriced line is edged.
 - `moxi usage points` gives every account and harness the same fixed four-class work
   unit: 1,000 fresh-input, 10,000 cache-read, 800 cache-write and 200 output tokens per
   whole bundle. It passively calibrates account-window capacity from attributed token
