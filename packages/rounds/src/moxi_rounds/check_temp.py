@@ -61,7 +61,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from moxi import files, owned
-from moxi import paths as core_paths
+from moxi.paths import PYTEST_DEBUG_TEMPROOT_ENV, SOCKET_MAX, TEST_TREE_MAX_BYTES
 
 from . import check_line, paths
 from .errors import RoundsError
@@ -99,7 +99,7 @@ class Place:
 def _room_bytes() -> int:
     """The longest resolved path, in bytes, of a place that fits."""
     name_bytes = len(os.sep) + len(DIR_PREFIX) + _RANDOM_CHARS
-    return core_paths.SOCKET_MAX - 1 - core_paths.TEST_TREE_MAX_BYTES - name_bytes
+    return SOCKET_MAX - 1 - TEST_TREE_MAX_BYTES - name_bytes
 
 
 def _fits(place_dir: str | os.PathLike) -> bool:
@@ -128,7 +128,7 @@ def place(env: Mapping[str, str]) -> Place:
             where = f"outside {' and '.join(inside)}"
         raise RoundsError(
             f"the command has no place for a temp folder of its own: {why}",
-            f"set TMPDIR or {core_paths.PYTEST_DEBUG_TEMPROOT_ENV} to a folder {where}")
+            f"set TMPDIR or {PYTEST_DEBUG_TEMPROOT_ENV} to a folder {where}")
     chosen = next((one for one in outside if _fits(one)), outside[-1])
     over = outside[0]
     if chosen == over:
@@ -140,7 +140,7 @@ def place(env: Mapping[str, str]) -> Place:
 
 def _candidates(env: Mapping[str, str]) -> list[str]:
     """Each folder that is there, of the caller's, the system's and the short place."""
-    asked = [env.get(core_paths.PYTEST_DEBUG_TEMPROOT_ENV)]
+    asked = [env.get(PYTEST_DEBUG_TEMPROOT_ENV)]
     try:
         asked.append(tempfile.gettempdir())
     except OSError:
@@ -154,9 +154,7 @@ def _candidates(env: Mapping[str, str]) -> list[str]:
 def _moxi_roots() -> list[str]:
     """The core's five roots and rounds' own five directories, resolved, as this process
     places them."""
-    core = core_paths.core()
-    found = (core.data_root(), core.state_root(), core.cache_root(), core.config_root(),
-             core.runtime_root(), paths.data_dir(), paths.state_dir(), paths.cache_dir(),
+    found = (*paths.core_roots(), paths.data_dir(), paths.state_dir(), paths.cache_dir(),
              paths.config_dir(), paths.runtime_dir())
     return [os.path.normcase(os.path.realpath(one)) for one in found]
 
@@ -221,7 +219,7 @@ def held(env: Mapping[str, str], *, about: Mapping | None = None) -> Iterator[Te
     record = {**(about or {}), "place": str(where.path)}
     if where.over is not None:
         record.update(over=where.over, why=where.why)
-    made = TempDir(path, {**env, core_paths.PYTEST_DEBUG_TEMPROOT_ENV: str(path)},
+    made = TempDir(path, {**env, PYTEST_DEBUG_TEMPROOT_ENV: str(path)},
                    record, lock)
     try:
         yield made
@@ -244,13 +242,15 @@ def _make(place_dir: Path) -> tuple[Path, ExitStack]:
         if not os.path.lexists(_lock_file(path)):
             lock.close()
             continue
+        made = False
         try:
             os.mkdir(path, 0o700)
-        except BaseException as exc:
-            _drop_lock(path, lock)
-            if isinstance(exc, FileExistsError):
-                continue
-            raise
+            made = True
+        except FileExistsError:
+            continue
+        finally:
+            if not made:
+                _drop_lock(path, lock)
         return path, lock
     raise FileExistsError(f"no free name for a temp folder in {place_dir}")
 

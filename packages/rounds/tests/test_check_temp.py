@@ -37,7 +37,7 @@ WRITE = f"import os, pathlib; pathlib.Path(os.environ[{TEMPROOT!r}], 'left').wri
 @pytest.fixture
 def any_length(monkeypatch):
     """Every place is short enough: the test's own folders are longer than any that fits."""
-    monkeypatch.setattr(core_paths, "TEST_TREE_MAX_BYTES", -100_000)
+    monkeypatch.setattr(check_temp, "TEST_TREE_MAX_BYTES", -100_000)
 
 
 @pytest.fixture
@@ -52,7 +52,7 @@ def caller_root(tmp_path, monkeypatch, any_length) -> Path:
 def set_room(monkeypatch, longest_bytes: int) -> None:
     """A place whose resolved path is `longest_bytes` fits, and one byte more doesn't."""
     name_bytes = len("/mxc-xxxxxx")
-    monkeypatch.setattr(core_paths, "TEST_TREE_MAX_BYTES",
+    monkeypatch.setattr(check_temp, "TEST_TREE_MAX_BYTES",
                         core_paths.SOCKET_MAX - 1 - name_bytes - longest_bytes)
 
 
@@ -243,9 +243,8 @@ def test_a_place_that_cant_be_written_to_is_named_in_the_refusal(caller_root, tm
 #: Holds a folder as a check does, names it, and waits to be killed.
 KILLED = textwrap.dedent("""
     import pathlib, sys, time
-    from moxi import paths
     from moxi_rounds import check_temp
-    paths.TEST_TREE_MAX_BYTES = -100_000
+    check_temp.TEST_TREE_MAX_BYTES = -100_000
     with check_temp.held({"PYTEST_DEBUG_TEMPROOT": sys.argv[1]}) as temp:
         pathlib.Path(temp.path, "left").write_text("x")
         print(temp.path, flush=True)
@@ -507,7 +506,7 @@ def test_the_deepest_socket_the_bound_allows_binds_in_a_commands_dir(
 
     said = (tmp_path / "check.log").read_text(encoding="utf-8")
     assert code == 0, said
-    assert int(said) == core_paths.TEST_TREE_MAX_BYTES
+    assert int(said) == check_temp.TEST_TREE_MAX_BYTES
     assert names(short) == [] and names(deeper) == []
     if not hasattr(socket, "AF_UNIX"):
         pytest.skip("Python makes no Unix sockets on this system; the lengths were checked")
