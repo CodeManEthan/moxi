@@ -13,7 +13,10 @@
                                  [--exclude-notes GLOB]... [--exclude-session ID]...
                                  [--keep-session ID]... [--cut-session ID]...
                                  [--keep-notes PATH]... [--notes-dir DIR]...
-                                 [--sweep-transcripts]
+                                 [--sweep-transcripts] [--like NAME] [--replace]
+    moxi memory snapshot list
+    moxi memory snapshot show NAME
+    moxi memory snapshot remove NAME [--force]
 
 `search` prints each hit (harness, session id, time, project, row kind, then a snippet),
 the hits holding every word first and, where hits holding only some of the words fill the
@@ -59,6 +62,18 @@ While the index came from an export, `ingest` and `reindex` say so and exit 1.
 folder, and exits 0; a cut it refuses prints why, with each record still to settle and
 the fix, and exits 3, having left nothing behind. With `--prompt-file` it reviews the
 records most likely to carry the prompt or its plan (`moxi_memory.snapshot_review`).
+`--like NAME` cuts at NAME's moment with the parameters NAME recorded, the options given
+beside it added, and takes no `--at`; `--replace` lets the cut take the name of a
+snapshot that exists, which goes once the new one is whole.
+
+`snapshot list` prints a line per snapshot: its name, moment, runs and how many of them
+still hold their lock, how many of its transcript files no longer check out, and
+`old-schema` when installed memory can't read it, with the recut that fixes it.
+`snapshot show NAME` prints what the snapshot holds, what it left out and those counts,
+naming each session with a file changed or gone. Both read and write nothing, and exit 0;
+`show` exits 3 for a name no snapshot has. `snapshot remove NAME` takes away the
+snapshot's folder with its runs, keeping the runs ledger, and exits 0; while a run still
+holds its lock it refuses and exits 3, unless `--force`.
 
 `status` prints the index's rows, reads and backlog, whether the first full read has
 finished, whether a rebuild is running, a request waiting, the session table's counts
@@ -552,33 +567,149 @@ def _import(args, out, prog: str) -> int:
 
 
 def _snapshot(args, out, prog: str) -> int:
+    return _SNAPSHOT_VERBS[args.snapshot_verb](args, out, prog)
+
+
+def _snapshot_add(args, out, prog: str) -> int:
     from . import snapshot
 
-    try:
-        at = times.read_local(args.at)
-    except (ValueError, OverflowError, OSError) as exc:
-        print(f"{prog} snapshot add: --at {exc}", file=sys.stderr)
+    if (args.at is None) == (args.like is None):
+        print(f"{prog} snapshot add: give --at TIME, or --like NAME for its moment",
+              file=sys.stderr)
         return codes.USAGE
+    at = 0.0
+    if args.at is not None:
+        try:
+            at = times.read_local(args.at)
+        except (ValueError, OverflowError, OSError) as exc:
+            print(f"{prog} snapshot add: --at {exc}", file=sys.stderr)
+            return codes.USAGE
     ask = snapshot.Ask(name=args.name, at=at, exclude_notes=tuple(args.exclude_notes),
                        exclude_sessions=tuple(args.exclude_session),
                        notes_dirs=tuple(args.notes_dir), prompt_file=args.prompt_file,
                        markers=tuple(args.markers), keep_sessions=tuple(args.keep_session),
                        cut_sessions=tuple(args.cut_session),
                        keep_notes=tuple(args.keep_notes),
-                       sweep_transcripts=args.sweep_transcripts)
+                       sweep_transcripts=args.sweep_transcripts, replace=args.replace)
     try:
+        if args.like is not None:
+            ask = snapshot.ask_like(args.like, name=args.name, more=ask)
         added = snapshot.add(ask, say=lambda line: print(line, file=out))
     except snapshot.Refused as exc:
-        print(f"{prog} snapshot add: {exc.what}", file=sys.stderr)
-        for line in exc.lines:
-            print(f"  {line}", file=sys.stderr)
-        if exc.fix:
-            print(f"  fix: {exc.fix}", file=sys.stderr)
-        return codes.REFUSED
+        return _snapshot_refused(exc, f"{prog} snapshot add")
     for line in added.lines:
         print(line, file=out)
+    if added.replaced is not None:
+        print(f"the snapshot {added.name} cut before is removed", file=out)
     print(f"snapshot {added.name} cut at {show(added.at)}: {added.path}", file=out)
     return codes.OK
+
+
+def _snapshot_refused(exc, where: str) -> int:
+    print(f"{where}: {exc.what}", file=sys.stderr)
+    for line in exc.lines:
+        print(f"  {line}", file=sys.stderr)
+    if exc.fix:
+        print(f"  fix: {exc.fix}", file=sys.stderr)
+    return codes.REFUSED
+
+
+def _snapshot_list(args, out, prog: str) -> int:
+    from . import snapshot
+
+    kept = snapshot.listed()
+    if not kept:
+        print("no memory snapshots", file=out)
+    for item in kept:
+        line = (f"{item.name}  at {show(item.at)}  {len(item.runs)} runs, "
+                f"{len(item.running)} running  {_decay_short(item)}")
+        if item.marks:
+            line += f"  {' '.join(item.marks)}"
+        print(line, file=out)
+        if snapshot.OLD_SCHEMA in item.marks:
+            print(f"  fix: moxi memory snapshot add {item.name} --like {item.name} --replace",
+                  file=out)
+    return codes.OK
+
+
+def _decay_short(item) -> str:
+    if item.decay is None:
+        return f"transcripts not checked: {item.decay_why}"
+    d = item.decay
+    line = f"{d.changed + d.gone} of {d.entries} transcript files no longer check out"
+    if d.offline:
+        line += f", {d.offline} can't be checked now"
+    return line
+
+
+def _snapshot_show(args, out, prog: str) -> int:
+    from . import snapshot
+
+    try:
+        item = snapshot.find(args.name)
+    except snapshot.Refused as exc:
+        return _snapshot_refused(exc, f"{prog} snapshot show")
+    found = item.manifest
+    print(f"snapshot {item.name}: {item.path}", file=out)
+    print(f"  moment: {show(item.at)}"
+          + (f"; cut {show(item.cut_at)}" if item.cut_at is not None else ""), file=out)
+    readable = "can't be read here" if item.marks else "read here"
+    print(f"  index schema {item.schema}, {readable}"
+          + (f" ({' '.join(item.marks)})" if item.marks else ""), file=out)
+    if snapshot.OLD_SCHEMA in item.marks:
+        print(f"  fix: moxi memory snapshot add {item.name} --like {item.name} --replace",
+              file=out)
+    index_counts = found.get("index") or {}
+    if index_counts:
+        print(f"  index: {index_counts.get('rows', 0)} rows and {index_counts.get('tails', 0)} "
+              f"tool-result tails of {index_counts.get('sessions', 0)} sessions; "
+              f"{index_counts.get('sessions_left_out', 0)} sessions left out whole", file=out)
+    cut = found.get("cut_list") or {}
+    if cut:
+        print(f"  transcripts at the cut: {cut.get('sessions', 0)} sessions in "
+              f"{cut.get('entries', 0)} files", file=out)
+    print(f"  transcripts now: {_decay_short(item)}", file=out)
+    if item.decay is not None and item.decay.short_sessions:
+        print(f"  sessions with a file changed or gone ({len(item.decay.short_sessions)} of "
+              f"{item.decay.sessions}):", file=out)
+        for session in item.decay.short_sessions:
+            print(f"    {session}", file=out)
+    notes = found.get("notes") or {}
+    for held in notes.get("folders") or ():
+        print(f"  notes: {held.get('live')}: {held.get('files', 0)} files"
+              + (f", {len(held.get('left_out') or ())} left out"
+                 if held.get("left_out") else ""), file=out)
+    if notes and not notes.get("held"):
+        print(f"  notes: none frozen ({notes.get('why')})", file=out)
+    print(f"  left out as earlier seat runs: {found.get('runs_left_out', 0)} sessions",
+          file=out)
+    print(f"  runs: {len(item.runs)}, {len(item.running)} still holding their lock", file=out)
+    for run in item.running:
+        print(f"    {run}", file=out)
+    print(f"  cut it again: moxi memory snapshot add NEW --like {item.name}", file=out)
+    return codes.OK
+
+
+def _snapshot_remove(args, out, prog: str) -> int:
+    from . import snapshot
+
+    try:
+        removed = snapshot.remove(args.name, force=args.force)
+    except snapshot.Refused as exc:
+        return _snapshot_refused(exc, f"{prog} snapshot remove")
+    line = f"snapshot {removed.name} removed, with {len(removed.runs)} runs: {removed.path}"
+    if removed.forced:
+        line += f" ({len(removed.forced)} still held their lock)"
+    print(line, file=out)
+    return codes.OK
+
+
+_SNAPSHOT_VERBS = {
+    "add": _snapshot_add,
+    "list": _snapshot_list,
+    "remove": _snapshot_remove,
+    "show": _snapshot_show,
+}
 
 
 _VERBS = {
@@ -687,7 +818,7 @@ def _parser(prog: str) -> argparse.ArgumentParser:
                                      "while config import.from names the folder.")
     p.add_argument("export_dir", metavar="DIR", help="the export folder")
 
-    p = verbs.add_parser("snapshot", help="cut a memory snapshot",
+    p = verbs.add_parser("snapshot", help="cut, list, show and remove memory snapshots",
                          description="Memory snapshots: frozen copies of the index, the "
                                      "session table, the transcripts and the notes as they "
                                      "stood just before a moment.")
@@ -701,11 +832,11 @@ def _parser(prog: str) -> argparse.ArgumentParser:
                     "runs no ingest and writes nothing outside memory's snapshots folder.")
     p.add_argument("name", metavar="NAME",
                    help="the snapshot's name: lower-case letters, digits and -")
-    p.add_argument("--at", required=True, metavar="TIME",
+    p.add_argument("--at", metavar="TIME",
                    help="the moment: everything dated before it is kept, everything at or "
                         "after it left out. Set it at or before the first record that "
                         "planned the test, not at the prompt's own time. A time as Moxi "
-                        "shows one, ISO 8601 or epoch seconds")
+                        "shows one, ISO 8601 or epoch seconds. Needed unless --like")
     p.add_argument("--prompt-file", metavar="FILE",
                    help="the test prompt's text: lists the records before TIME most "
                         "likely to carry it or its plan, each to settle before the cut "
@@ -734,6 +865,31 @@ def _parser(prog: str) -> argparse.ArgumentParser:
     p.add_argument("--notes-dir", action="append", default=[], metavar="DIR",
                    help="also freeze this notes folder outside the notes root, beside "
                         "config snapshot.notes_dirs (repeatable)")
+    p.add_argument("--like", metavar="NAME",
+                   help="cut at the moment of the snapshot NAME with the parameters it "
+                        "recorded, the options given here added")
+    p.add_argument("--replace", action="store_true",
+                   help="replace a snapshot of this name once the new one is cut whole")
+    p = snapshot_verbs.add_parser(
+        "list", help="list the memory snapshots",
+        description="List the memory snapshots: each one's moment, runs, transcript files "
+                    "that no longer check out, and old-schema when this memory can't read "
+                    "it. Writes nothing.")
+    p = snapshot_verbs.add_parser(
+        "show", help="show one memory snapshot",
+        description="Show what the memory snapshot NAME holds and left out, and which of "
+                    "its transcript files no longer check out. Writes nothing.")
+    p.add_argument("name", metavar="NAME",
+                   help="the snapshot's name")
+    p = snapshot_verbs.add_parser(
+        "remove", help="remove a memory snapshot",
+        description="Remove the memory snapshot NAME's folder with its runs; the runs "
+                    "ledger stays, so later snapshots still leave those runs out. Refused "
+                    "while a run still holds its lock.")
+    p.add_argument("name", metavar="NAME",
+                   help="the snapshot's name")
+    p.add_argument("--force", action="store_true",
+                   help="remove it even while a run still holds its lock")
     return parser
 
 

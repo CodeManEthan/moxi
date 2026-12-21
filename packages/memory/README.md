@@ -44,7 +44,10 @@ moxi doctor memory
 | `moxi memory status [--json]` | print the index's state (below) |
 | `moxi memory export [--root DIR] [--to DIR] [--no-push]` | write one project's past sessions, redacted again, to its export folder, and commit and push it (below) |
 | `moxi memory import DIR` | build the index from a project's export instead of from transcripts (below) |
-| `moxi memory snapshot add NAME --at TIME [--prompt-file FILE] [--markers FILE]... [--sweep-transcripts] [--exclude-session ID]... [--keep-session ID]... [--cut-session ID]... [--exclude-notes GLOB]... [--keep-notes PATH]... [--notes-dir DIR]...` | cut a memory snapshot: a frozen, read-only copy of what recall reads, as it stood just before TIME (below) |
+| `moxi memory snapshot add NAME --at TIME [--prompt-file FILE] [--markers FILE]... [--sweep-transcripts] [--exclude-session ID]... [--keep-session ID]... [--cut-session ID]... [--exclude-notes GLOB]... [--keep-notes PATH]... [--notes-dir DIR]... [--like NAME] [--replace]` | cut a memory snapshot: a frozen, read-only copy of what recall reads, as it stood just before TIME (below) |
+| `moxi memory snapshot list` | list the memory snapshots, each with its runs and the transcript files that no longer check out (below) |
+| `moxi memory snapshot show NAME` | show what one memory snapshot holds and left out (below) |
+| `moxi memory snapshot remove NAME [--force]` | remove a memory snapshot's folder with its runs (below) |
 
 Exit codes: 0 a search that ran, with or without a hit, an ingest or rebuild asked for, a
 status with an index, and an export or import done; 1 no index, or one that can't be read,
@@ -410,6 +413,41 @@ file by `--exclude-notes PATH` or `--keep-notes PATH`, or move `--at` earlier. T
 is an aid, not a proof: a plan that shares few of the prompt's words can go unlisted.
 The manifest keeps how each listed record was settled and a SHA-256 of the prompt, never
 its text.
+
+#### Keeping snapshots
+
+    moxi memory snapshot list
+    moxi memory snapshot show p5
+    moxi memory snapshot add p6 --like p5
+    moxi memory snapshot remove p5
+
+`list` prints a line per snapshot: its name and moment, its runs and how many still hold
+their lock, and how many of its transcript files no longer check out. A snapshot holds
+transcripts only as a list over the live files and their archive copies, so a session the
+harness deletes, with no archive copy, drops out of it over time; the count shows that
+before a run rather than after. It needs moxi-sessions with interface 16, and says the
+files went unchecked without it. `show NAME` prints what the snapshot holds and left out,
+the same counts, and each session with a file changed or gone. Neither writes anything.
+
+`add NEW --like NAME` cuts at NAME's moment with the parameters NAME recorded: the notes
+globs and sessions it left out, the sessions it kept and cut, the notes files it kept,
+every notes folder and marker file it read, its prompt file and whether it swept the
+transcripts. Options given beside `--like` are added to those, and `--at` is not taken.
+It gives the same snapshot while the sources still exist. `--replace` lets the cut take
+the name of a snapshot that exists: the new one is cut whole first, and the old one goes
+at the end, while no run of it holds its lock.
+
+A snapshot cut under an index schema this memory can't read is marked `old-schema` by
+`list`, and a seat on it is refused; `moxi memory snapshot add NAME --like NAME --replace`
+cuts it again. One whose manifest a newer memory wrote is marked `newer-format`.
+
+`remove NAME` takes away the snapshot's folder under memory's data directory, found by the
+name its manifest holds, with its run folders, and exits 0. It keeps `snapshots/runs.jsonl`,
+so later snapshots still leave those runs out. It refuses, exit 3, while a run's lock is
+held, unless `--force`; a lock it can't read counts as held. A run's lock is held by the
+process that made the run, from the launch that made it until that process releases it or
+exits, so a free lock means no such process is left. A snapshot folder that is a link is
+refused and left, and a link inside a snapshot is taken away without following it.
 
 #### A seat on a snapshot
 

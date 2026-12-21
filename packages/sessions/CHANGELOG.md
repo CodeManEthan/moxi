@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The API offers interface 16: `check_cut_list(path)` says how the entries of a cut list
+  check out now, as a read through the list checks them (`CutListCheck`: the entries, how
+  many are changed, gone or in an archive folder that doesn't answer, the sessions, and
+  each session with an entry changed or gone). It reads and writes nothing.
 - sessions' new `session-facts` component gives Home the name typed in the harness for each
   of the newest sessions: it draws nothing and reports, in a `moxi-home-facts` event, a
   fact per named session, keyed by the session's claim (`<harness>/<session id>`), with

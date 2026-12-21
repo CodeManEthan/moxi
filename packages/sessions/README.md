@@ -729,6 +729,12 @@ unreadable parts, `find` probes it as `unreadable`, and `moxi sessions read` exi
 naming the list. A list that can't be read, or isn't a cut list, refuses every read
 rather than fall back to the live roots. `moxi sessions root` prints the list's folders.
 
+`check_cut_list(path)` says how the entries of the cut list at `path` check out now,
+checked as a read checks them, and writes nothing: how many it holds, how many are
+changed, gone, or in an archive folder that doesn't answer, how many sessions it holds,
+and each session with an entry changed or gone. A session the harness deleted, with no
+archive copy, shows there.
+
 The transcript-read guard keeps covering every live root and adds each of the list's
 folders that is none of them, so a folder the list names is guarded however the seat's
 own roots are set. A folder listed from an archive folder is compared as an archive folder
@@ -1547,7 +1553,7 @@ needs the `secrets` extra beside it.
 
 ## Interfaces
 
-`moxi_sessions.api` offers interfaces 2 to 15. Interface 3 is interface 2 plus
+`moxi_sessions.api` offers interfaces 2 to 16. Interface 3 is interface 2 plus
 `retention()` and `Retention`; a module that calls them loads sessions with
 `interface=3`. Interface 4 is interface 3 plus the list's reads: `sessions_list`,
 `sessions_more`, `sessions_newest`, `session_dirs` and `session_opened`; a module
@@ -1603,6 +1609,10 @@ tool calls and tool outputs come as `message`, `tool_call` and `tool_result` rec
 where they came as `unmapped` or not at all, so a module that keeps what Antigravity's
 sessions say loads sessions with `interface=15`. Antigravity's requests are what they
 were. Every call of interface 7 behaves as it did for the other harnesses.
+
+Interface 16 is interface 15 plus `check_cut_list` and `CutListCheck` (see [Reading
+through the list](#reading-through-the-list)); a module that calls them loads sessions
+with `interface=16`.
 
 `writer(record)` names who a message or tool call's harness says wrote it, from the
 record's role, `injected`, `origin_kind` and flags, never its text: `person` (typed at

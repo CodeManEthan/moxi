@@ -272,11 +272,13 @@ def _read_manifest(snapshot_dir: Path, *, missing: bool = True) -> dict[str, Any
     if not isinstance(fmt, int) or fmt > snapshot.FORMAT:
         raise Refused(f"the memory snapshot in {snapshot_dir} was cut by a newer memory "
                       f"(format {fmt})", "upgrade moxi-memory, or cut the snapshot again")
-    if not isinstance(schema, int) or not 1 <= schema <= len(index.SCHEMA):
-        raise Refused(f"the memory snapshot {found.get('name')} was cut under index schema "
-                      f"{schema}, which this memory can't read (it reads 1 to "
-                      f"{len(index.SCHEMA)})",
-                      "cut the snapshot again with moxi memory snapshot add")
+    if not snapshot.schema_readable(schema):
+        name = found.get("name")
+        raise Refused(f"the memory snapshot {name} was cut under index schema {schema}, "
+                      f"which this memory can't read (it reads 1 to {len(index.SCHEMA)}; "
+                      f"moxi memory snapshot list marks it {snapshot.OLD_SCHEMA})",
+                      f"cut it again: moxi memory snapshot add {name} --like {name} "
+                      "--replace")
     if not isinstance(found.get("name"), str) or not isinstance(found.get("at"), int | float):
         raise Refused(f"the memory snapshot's manifest {path} names no snapshot or moment",
                       "cut the snapshot again")

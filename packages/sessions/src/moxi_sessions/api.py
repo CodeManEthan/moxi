@@ -1,4 +1,4 @@
-"""sessions' interfaces 2 to 15, the module other Moxi modules import
+"""sessions' interfaces 2 to 16, the module other Moxi modules import
 (`moxi_sessions.api`).
 
 Interface 3 is interface 2 plus `retention()` and `Retention`; interface 4 is interface 3
@@ -39,6 +39,8 @@ Interface 15 is interface 14 with no new name: an Antigravity prompt, answer, th
 tool call and tool output, which interface 13 gave as `unmapped` or not at all, come as
 `message`, `tool_call` and `tool_result` records, and a caller whose `kinds` names
 `unmapped` no longer gets them. Its requests are what they were.
+Interface 16 is interface 15 plus how a cut list's entries check out now
+(`check_cut_list`, `CutListCheck`).
 Every call of interface 7 behaves as it did for the other harnesses.
 A caller loads sessions with the newest interface whose names it uses, or whose readers
 it relies on.
@@ -110,6 +112,10 @@ The cut list (interface 12; `moxi_sessions.cutlist` says what it holds):
   before `at` whose text holds one of the `markers` lines, read from every file such a
   list would hold (`MarkerHits`, `MarkerHit`: the time, the marker, the file, and the
   record's kind and writer).
+* `check_cut_list(path)` (interface 16): how the entries of the cut list at `path`
+  check out now, as a read through it checks them (`CutListCheck`: the entries, those
+  changed, gone or in an archive folder that doesn't answer, and the sessions with an
+  entry changed or gone).
 
 The roots a tool call reaches (interface 12; `moxi_sessions.readguard` says how a call
 is read), with `exceptions`, `strict` and the two other calls in interface 14:
@@ -249,7 +255,7 @@ _HOMES: dict[str, str] = {
     **dict.fromkeys(("named_under",), "readguard"),
     **dict.fromkeys(("changed_env",), "strictread"),
     **dict.fromkeys(("make_cut_list", "CutListMade", "find_markers", "MarkerHits",
-                     "MarkerHit"), "cutlist"),
+                     "MarkerHit", "check_cut_list", "CutListCheck"), "cutlist"),
     **dict.fromkeys(("Unreadable",), "errors"),
     **dict.fromkeys(("Source", "Header", "root", "root_origin", "roots", "HarnessRoot",
                      "LIVE", "COWORK", "CLOUD", "UPLOADED", "ARCHIVE", "HELD_IN"),

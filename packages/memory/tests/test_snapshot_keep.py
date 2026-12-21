@@ -1,0 +1,363 @@
+"""Keeping memory snapshots: `list` and `show` with the count of transcript files that no
+longer check out, `old-schema`, `remove` with the run lock and `--force`, and a cut made
+again with `--like` and `--replace`."""
+
+import hashlib
+import json
+import os
+import shutil
+import sys
+import time
+import tomllib
+from pathlib import Path
+
+import pytest
+from moxi import files, modules
+from moxi_sessions import api as sessions
+
+from moxi_memory import cli, index, links, snapshot, snapshot_seat
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32",
+                                reason="Windows: memory's index locks with fcntl, so memory doesn't run there")
+
+T = sessions.testing
+#: When the made-up transcripts start, a day before the test runs.
+START = float(int(time.time()) - 86_400)
+#: The moment the snapshots are cut at.
+AT = START + 100
+SESSION = "0190b000-0000-7000-8000-00000000c001"
+OTHER = "0190b000-0000-7000-8000-00000000c002"
+
+
+@pytest.fixture(autouse=True)
+def live_index():
+    """A live index whose first full read is done, and the notes root there."""
+    with index.writer() as w:
+        conn = w.connect()
+        index.meta_set(conn, "first_read", 1)
+        conn.close()
+    links.load(links.NOTES, snapshot.NOTES_INTERFACE).api.root().mkdir(parents=True,
+                                                                        exist_ok=True)
+
+
+def plant(session=SESSION, word="quillabrent"):
+    """A Claude Code session dated before the moment, read into the live index. Returns
+    its transcript file."""
+    from moxi_memory import ingest
+
+    t = T.ClaudeTranscript(sessions.root("claude"), session_id=session, start=START)
+    t.user(f"{word} is a word from before the moment")
+    path = t.write()
+    config = {"harnesses": ["claude"], "index.include_subagents": True,
+              "index.tail_chars": 1000, "redact.sets": ["credentials", "broad"]}
+    ingest.run("walk", None, None, config=config, launcher=links.Link(links.NONE),
+               then=lambda args: None)
+    return path
+
+
+def cut(name="p5", **kw):
+    return snapshot.add(snapshot.Ask(name=name, at=AT, **kw))
+
+
+def run(argv, capsys):
+    code = cli.main(argv)
+    out = capsys.readouterr()
+    return code, out.out, out.err
+
+
+def tree(top):
+    """Every file and folder under `top`, each file with the SHA-256 of its bytes and
+    every entry with its time of last change."""
+    out = {}
+    for here, dirs, names in os.walk(top):
+        for name in dirs:
+            path = os.path.join(here, name)
+            out[os.path.relpath(path, top)] = os.lstat(path).st_mtime_ns
+        for name in names:
+            path = os.path.join(here, name)
+            with open(path, "rb") as fh:
+                out[os.path.relpath(path, top)] = (hashlib.sha256(fh.read()).hexdigest(),
+                                                   os.lstat(path).st_mtime_ns)
+    return out
+
+
+def unfreeze(path):
+    os.chmod(path.parent, 0o700)
+    os.chmod(path, 0o600)
+
+
+def set_schema(added, schema):
+    manifest = added.path / snapshot.MANIFEST
+    unfreeze(manifest)
+    text = manifest.read_text(encoding="utf-8")
+    found = tomllib.loads(text)
+    manifest.write_text(text.replace(f"schema = {found['schema']}", f"schema = {schema}"),
+                        encoding="utf-8")
+
+
+def hold_run(added, launch_id="launch-1"):
+    """A run folder in the snapshot whose lock this process holds."""
+    run_dir = added.path / snapshot.RUNS_DIR / launch_id
+    run_dir.mkdir(mode=0o700)
+    return files.lock(run_dir / snapshot_seat.RUN_LOCK, timeout_s=0)
+
+
+# -- list and show ----------------------------------------------------------------------
+
+def test_list_and_show_count_the_transcript_files_that_no_longer_check_out(capsys):
+    gone = plant()
+    plant(OTHER, "brindlecove")
+    cut()
+
+    code, out, _ = run(["snapshot", "list"], capsys)
+    assert code == 0
+    assert out.startswith("p5  at ")
+    assert "0 runs, 0 running  0 of 2 transcript files no longer check out" in out
+    assert snapshot.OLD_SCHEMA not in out
+
+    gone.unlink()
+    code, out, _ = run(["snapshot", "list"], capsys)
+    assert "1 of 2 transcript files no longer check out" in out
+    code, out, _ = run(["snapshot", "show", "p5"], capsys)
+    assert code == 0
+    assert "transcripts at the cut: 2 sessions in 2 files" in out
+    assert "transcripts now: 1 of 2 transcript files no longer check out" in out
+    assert f"sessions with a file changed or gone (1 of 2):\n    {SESSION}\n" in out
+    assert "cut it again: moxi memory snapshot add NEW --like p5" in out
+
+
+def test_list_and_show_write_nothing(capsys):
+    plant()
+    added = cut()
+    with hold_run(added):
+        before = tree(snapshot.snapshots_dir())
+        transcripts = tree(sessions.root("claude"))
+        for argv in (["snapshot", "list"], ["snapshot", "show", "p5"]):
+            assert run(argv, capsys)[0] == 0
+        assert tree(snapshot.snapshots_dir()) == before
+        assert tree(sessions.root("claude")) == transcripts
+
+
+def test_show_refuses_a_name_no_snapshot_has(capsys):
+    code, _, err = run(["snapshot", "show", "p9"], capsys)
+    assert code == 3 and "there is no memory snapshot named p9" in err
+    assert run(["snapshot", "list"], capsys)[1] == "no memory snapshots\n"
+
+
+def test_without_sessions_interface_16_the_files_go_unchecked(capsys, monkeypatch):
+    plant()
+    cut()
+    announcement = sys.modules["moxi_sessions.module"]
+    monkeypatch.setattr(announcement, "INTERFACES", frozenset(range(2, 16)))
+    modules.reset()
+    try:
+        code, out, _ = run(["snapshot", "list"], capsys)
+    finally:
+        monkeypatch.undo()
+        modules.reset()
+    assert code == 0
+    assert "transcripts not checked: needs moxi-sessions with interface 16" in out
+
+
+def test_a_snapshot_this_memory_cant_read_is_old_schema_and_the_seat_names_the_recut(
+        capsys, tmp_path):
+    plant()
+    added = cut()
+    set_schema(added, len(index.SCHEMA) + 1)
+
+    code, out, _ = run(["snapshot", "list"], capsys)
+    assert code == 0 and "  old-schema\n" in out
+    assert "  fix: moxi memory snapshot add p5 --like p5 --replace\n" in out
+    assert snapshot.find("p5").marks == (snapshot.OLD_SCHEMA,)
+    with pytest.raises(snapshot.Refused) as refused:
+        snapshot_seat.snapshot_plan("p5", launch_id="launch-1", work_dir=tmp_path)
+    assert "old-schema" in refused.value.what
+    assert refused.value.fix == "cut it again: moxi memory snapshot add p5 --like p5 --replace"
+
+
+# -- remove -----------------------------------------------------------------------------
+
+def test_remove_takes_the_snapshots_dir_with_its_runs_and_keeps_the_ledger(capsys):
+    plant()
+    added = cut()
+    other = cut("p6")
+    ledger = snapshot.ledger_path()
+    ledger.write_text(json.dumps({"session": "s-1"}) + "\n", encoding="utf-8")
+    with hold_run(added):
+        pass
+
+    code, out, _ = run(["snapshot", "remove", "p5"], capsys)
+
+    assert code == 0 and out.startswith("snapshot p5 removed, with 1 runs: ")
+    assert not os.path.lexists(added.path)
+    assert other.path.is_dir() and snapshot.names() == {"p6": other.snapshot_id}
+    assert ledger.read_text(encoding="utf-8") == '{"session": "s-1"}\n'
+    assert sorted(os.listdir(snapshot.snapshots_dir())) == sorted(
+        [other.snapshot_id, snapshot.RUNS_LEDGER, snapshot.SNAPSHOTS_LOCK])
+
+
+def test_remove_refuses_while_a_run_holds_its_lock_unless_forced(capsys, tmp_path):
+    plant()
+    added = cut()
+    with snapshot_seat.make_snapshot_run("p5", launch_id="launch-1", work_dir=tmp_path):
+        code, _, err = run(["snapshot", "remove", "p5"], capsys)
+        assert code == 3
+        assert "1 runs of the memory snapshot p5 still hold their lock: launch-1" in err
+        assert "fix: wait for them to end, or remove the snapshot anyway with --force" in err
+        assert added.path.is_dir() and snapshot.names() == {"p5": added.snapshot_id}
+        assert snapshot.find("p5").running == ("launch-1",)
+
+        code, out, _ = run(["snapshot", "remove", "p5", "--force"], capsys)
+        assert code == 0 and "(1 still held their lock)" in out
+    assert not os.path.lexists(added.path)
+    assert not any(n.startswith(".") for n in os.listdir(snapshot.snapshots_dir()))
+
+
+def test_a_run_lock_that_cant_be_read_counts_as_held(capsys):
+    plant()
+    added = cut()
+    run_dir = added.path / snapshot.RUNS_DIR / "launch-1"
+    run_dir.mkdir(mode=0o700)
+    lock = run_dir / snapshot_seat.RUN_LOCK
+    lock.write_text("")
+    os.chmod(lock, 0)
+    try:
+        if os.access(lock, os.R_OK):
+            pytest.skip("this account reads a file whatever its mode")
+        assert snapshot.find("p5").running == ("launch-1",)
+        assert run(["snapshot", "remove", "p5"], capsys)[0] == 3
+        assert added.path.is_dir()
+    finally:
+        os.chmod(lock, 0o600)
+
+
+def test_remove_refuses_a_snapshot_dir_that_is_a_link_and_leaves_its_target(
+        capsys, tmp_path):
+    plant()
+    added = cut()
+    outside = tmp_path / "outside"
+    shutil.copytree(added.path, outside, symlinks=True)
+    snapshot.remove_tree(added.path)
+    os.symlink(outside, added.path)
+
+    code, _, err = run(["snapshot", "remove", "p5"], capsys)
+
+    assert code == 3 and "is not a folder of its own" in err
+    assert os.path.islink(added.path) and (outside / snapshot.MANIFEST).is_file()
+    snapshot.remove_tree(outside)
+
+
+def test_remove_takes_a_link_in_the_runs_dir_away_and_not_what_it_points_at(
+        capsys, tmp_path):
+    plant()
+    added = cut()
+    outside = tmp_path / "outside-run"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("kept")
+    with files.lock(outside / snapshot_seat.RUN_LOCK, timeout_s=0):
+        os.symlink(outside, added.path / snapshot.RUNS_DIR / "linked")
+        assert snapshot.find("p5").runs == ()
+        assert run(["snapshot", "remove", "p5"], capsys)[0] == 0
+    assert not os.path.lexists(added.path)
+    assert (outside / "keep.txt").read_text() == "kept"
+
+
+# -- cutting one again ------------------------------------------------------------------
+
+def test_like_cuts_at_the_same_moment_with_the_parameters_recorded(capsys, tmp_path):
+    plant()
+    plant(OTHER, "brindlecove")
+    marker_file = tmp_path / "markers.txt"
+    marker_file.write_text("a marker line of at least eight words that nobody wrote\n")
+    extra = tmp_path / "extra-notes"
+    extra.mkdir()
+    (extra / "a.md").write_text("a note")
+    first = cut(exclude_sessions=(OTHER,), exclude_notes=("drafts/**",),
+                markers=(str(marker_file),), notes_dirs=(str(extra),),
+                keep_sessions=("0190b000-0000-7000-8000-00000000c009",))
+
+    code, out, err = run(["snapshot", "add", "p6", "--like", "p5"], capsys)
+
+    assert code == 0, err
+    p5 = tomllib.loads((first.path / snapshot.MANIFEST).read_text(encoding="utf-8"))
+    p6_dir = snapshot.snapshots_dir() / snapshot.names()["p6"]
+    p6 = tomllib.loads((p6_dir / snapshot.MANIFEST).read_text(encoding="utf-8"))
+    assert p6["at"] == p5["at"] == AT
+    for key in ("exclude_notes", "exclude_sessions", "keep_sessions", "cut_sessions",
+                "keep_notes", "sweep_transcripts", "prompt_file"):
+        assert p6["params"].get(key) == p5["params"].get(key), key
+    assert [f["path"] for f in p6["markers"]["files"]] == [str(marker_file)]
+    assert [f["live"] for f in p6["notes"]["folders"]][1:] == [str(extra)]
+    assert p6["index"] == p5["index"] and p6["cut_list"] == p5["cut_list"]
+    assert (p6_dir / snapshot.CUT_LIST).read_bytes().split(b"\n")[1:] == \
+        (first.path / snapshot.CUT_LIST).read_bytes().split(b"\n")[1:]
+
+
+def test_add_takes_either_at_or_like(capsys):
+    assert run(["snapshot", "add", "p6"], capsys)[0] == 2
+    assert run(["snapshot", "add", "p6", "--at", "1", "--like", "p5"], capsys)[0] == 2
+    code, _, err = run(["snapshot", "add", "p6", "--like", "p5"], capsys)
+    assert code == 3 and "there is no memory snapshot named p5" in err
+
+
+def test_replace_cuts_the_new_one_whole_before_the_old_one_goes(capsys, monkeypatch):
+    plant()
+    old = cut()
+    code, _, err = run(["snapshot", "add", "p5", "--like", "p5"], capsys)
+    assert code == 3 and "a snapshot named p5 exists" in err and "--replace" in err
+
+    seen = {}
+    real = os.rename
+
+    def rename(src, dst):
+        if Path(dst) == old.path.with_name(f".{old.snapshot_id}.part"):
+            seen["new_whole"] = sorted(
+                n for n in os.listdir(snapshot.snapshots_dir()) if n.endswith(".part"))
+        real(src, dst)
+
+    monkeypatch.setattr(os, "rename", rename)
+    code, out, err = run(["snapshot", "add", "p5", "--like", "p5", "--replace"], capsys)
+    monkeypatch.undo()
+
+    assert code == 0, err
+    assert "the snapshot p5 cut before is removed" in out
+    new_id = snapshot.names()["p5"]
+    assert new_id != old.snapshot_id and not os.path.lexists(old.path)
+    assert len(seen["new_whole"]) == 1
+    new_part = snapshot.snapshots_dir() / seen["new_whole"][0]
+    assert new_part.name == f".{new_id}.part"
+    assert not any(n.startswith(".") for n in os.listdir(snapshot.snapshots_dir()))
+
+
+def test_replace_refuses_while_a_run_of_the_old_one_holds_its_lock(capsys):
+    plant()
+    old = cut()
+    with hold_run(old):
+        code, _, err = run(["snapshot", "add", "p5", "--like", "p5", "--replace"], capsys)
+    assert code == 3 and "still hold their lock" in err
+    assert snapshot.names() == {"p5": old.snapshot_id}
+    assert not any(n.startswith(".") for n in os.listdir(snapshot.snapshots_dir()))
+
+
+def test_replace_refuses_when_a_run_takes_the_old_ones_lock_during_the_cut(monkeypatch):
+    plant()
+    old = cut()
+    held = []
+    real = snapshot.write_config_copies
+
+    def copies(*args, **kw):
+        held.append(hold_run(old))
+        held[0].__enter__()
+        return real(*args, **kw)
+
+    monkeypatch.setattr(snapshot, "write_config_copies", copies)
+    try:
+        with pytest.raises(snapshot.Refused, match="still hold their lock"):
+            snapshot.add(snapshot.ask_like("p5", name="p5",
+                                           more=snapshot.Ask(name="p5", at=0.0,
+                                                             replace=True)))
+    finally:
+        held[0].__exit__(None, None, None)
+    assert snapshot.names() == {"p5": old.snapshot_id}
+    assert not any(n.startswith(".") for n in os.listdir(snapshot.snapshots_dir()))
+

@@ -48,6 +48,23 @@ read the cut list; the state template, from the trimmed index; the index's recor
 config copies; the manifest and `excluded.jsonl`; the purge of the index copy and the
 state template; their seal; the files made read-only; and the rename.
 
+**Cutting one again (`ask_like`).** `add NEW --like NAME` cuts at NAME's moment with the
+parameters its manifest recorded: its exclusions, its notes folders, its marker files, its
+prompt file and how each record was settled. It gives the same snapshot while the sources
+still exist. `--replace` lets a cut take the name of a snapshot that exists: the new one is
+cut whole first, and the old one goes only at the rename, under the snapshots lock, while
+no run of it holds its lock.
+
+**Keeping them (`listed`, `find`, `remove`).** Each snapshot is read from its manifest:
+whether installed memory can read it (`OLD_SCHEMA` when it was cut under an index schema
+it can't), its runs and how many of them still hold their run lock, and how many of its
+cut list's entries no longer check out (sessions' `check_cut_list`), so a snapshot losing
+sessions to the harness's cleanup shows before a run. `remove` takes away the snapshot's
+own folder, its runs included, and keeps the runs ledger. It refuses while a run's lock is
+held, unless forced; a lock it can't read counts as held. A run's lock is held by the
+process that made the run, from `make_snapshot_run` until it releases the run or exits;
+a free lock means no such process is left.
+
 Memory takes `fcntl` locks and runs only on Linux and macOS, so snapshots exist there;
 this module's own locks go through `moxi.files`.
 """
@@ -98,6 +115,12 @@ NOTES_INTERFACE = 3
 EMPTIED_TABLES = ("prompt_notes", "rebuild", "request", "unfinished", "waiting")
 #: The packages whose versions the manifest records.
 PACKAGES = ("moxi", "moxi-memory", "moxi-notes", "moxi-sessions")
+#: How `listed` marks a snapshot cut under an index schema installed memory can't read.
+OLD_SCHEMA = "old-schema"
+#: How `listed` marks a snapshot whose manifest a newer memory wrote.
+NEWER_FORMAT = "newer-format"
+#: The sessions interface the decay count speaks: how a cut list's entries check out.
+DECAY_SESSIONS_INTERFACE = 16
 
 _NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
 _ID = re.compile(r"[0-9a-f]{12}")
@@ -118,7 +141,7 @@ class Refused(Exception):
 @dataclass(frozen=True, kw_only=True)
 class Ask:
     """What a cut is asked for. `at` is the moment, in seconds since the epoch; the
-    paths are as given."""
+    paths are as given. `replace` lets the cut take the name of a snapshot that exists."""
 
     name: str
     at: float
@@ -131,18 +154,57 @@ class Ask:
     cut_sessions: tuple[str, ...] = ()
     keep_notes: tuple[str, ...] = ()
     sweep_transcripts: bool = False
+    replace: bool = False
 
 
 @dataclass(frozen=True)
 class Added:
-    """A snapshot `add` cut: its name, id, folder and moment, and the lines that say what
-    it holds."""
+    """A snapshot `add` cut: its name, id, folder and moment, the lines that say what
+    it holds, and the id of the snapshot it replaced, if any."""
 
     name: str
     snapshot_id: str
     path: Path
     at: float
     lines: tuple[str, ...] = ()
+    replaced: str | None = None
+
+
+@dataclass(frozen=True)
+class Kept:
+    """One snapshot as `listed` and `find` read it.
+
+    * `name`, `snapshot_id`, `path`, `at`, `cut_at`, `schema`: from its manifest.
+    * `marks`: `OLD_SCHEMA` or `NEWER_FORMAT` when installed memory can't read it.
+    * `runs`: its run folders; `running`: those whose lock is held, or can't be read.
+    * `decay`: sessions' `CutListCheck` of its cut list, or None with `decay_why`.
+    * `manifest`: the manifest as read.
+    """
+
+    name: str
+    snapshot_id: str
+    path: Path
+    at: float
+    cut_at: float | None
+    schema: Any
+    marks: tuple[str, ...]
+    runs: tuple[str, ...]
+    running: tuple[str, ...]
+    decay: Any = None
+    decay_why: str | None = None
+    manifest: Mapping[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Removed:
+    """A snapshot `remove` took away: its name, id and folder, its runs, and those whose
+    lock was held when forced."""
+
+    name: str
+    snapshot_id: str
+    path: Path
+    runs: tuple[str, ...]
+    forced: tuple[str, ...] = ()
 
 
 @dataclass
@@ -236,10 +298,15 @@ def add(ask: Ask, *, env: Mapping[str, str] | None = None,
     when it can't be cut as asked."""
     check_name(ask.name)
     config = settings.read(env)
-    if ask.name in names(env):
-        raise Refused(f"a snapshot named {ask.name} exists", "choose another name")
+    old_id = names(env).get(ask.name)
+    if old_id is not None:
+        if not ask.replace:
+            raise Refused(f"a snapshot named {ask.name} exists",
+                          "choose another name, or replace it with --replace")
+        _refuse_running(ask.name, snapshots_dir(env) / old_id, force=False)
     notes_dirs = _notes_dirs(ask, config)
-    exclude_notes = (*config["snapshot.exclude_notes"], *ask.exclude_notes)
+    exclude_notes = tuple(dict.fromkeys((*config["snapshot.exclude_notes"],
+                                         *ask.exclude_notes)))
     from . import snapshot_index, snapshot_review
 
     review = snapshot_review.prepare(ask, config, env=env)
@@ -277,8 +344,8 @@ def add(ask: Ask, *, env: Mapping[str, str] | None = None,
         snapshot_index.seal(db)
         snapshot_index.seal(template)
         freeze(part, writable=(part / RUNS_DIR,))
-        _rename(cut)
-    return Added(ask.name, snapshot_id, cut.final, ask.at, tuple(cut.lines))
+        replaced = _rename(cut)
+    return Added(ask.name, snapshot_id, cut.final, ask.at, tuple(cut.lines), replaced)
 
 
 def _note(say, line: str) -> None:
@@ -708,17 +775,244 @@ def freeze(top: Path, *, writable: Sequence[Path] = ()) -> None:
         os.chmod(here, stat.S_IRUSR | stat.S_IXUSR)
 
 
-def _rename(cut: _Cut) -> None:
+def _rename(cut: _Cut) -> str | None:
     """The rename that ends the cut: under the snapshots lock, with the name still free,
-    the part folder becomes the snapshot."""
+    the part folder becomes the snapshot. With `replace`, a snapshot of the name that no
+    run holds is first moved aside, and removed once the new one is in place. Returns the
+    id of the snapshot replaced, if any."""
     from moxi import files
 
     snaps = cut.part.parent
     with files.lock(snaps / SNAPSHOTS_LOCK, timeout_s=30):
-        if cut.ask.name in names(cut.env):
+        old_id = names(cut.env).get(cut.ask.name)
+        if old_id is None:
+            os.rename(cut.part, cut.final)
+            return None
+        if not cut.ask.replace:
             raise Refused(f"a snapshot named {cut.ask.name} was cut while this one ran",
                           "choose another name")
-        os.rename(cut.part, cut.final)
+        old = snaps / old_id
+        _check_own_dir(cut.ask.name, old)
+        _refuse_running(cut.ask.name, old, force=False)
+        aside, aside_lock = snaps / f".{old_id}.part", snaps / f".{old_id}.part.lock"
+        with files.lock(aside_lock, timeout_s=0):
+            os.rename(old, aside)
+            try:
+                _refuse_running(cut.ask.name, aside, force=False)
+            except Refused:
+                os.rename(aside, old)
+                raise
+            os.rename(cut.part, cut.final)
+            try:
+                remove_tree(aside)
+            except OSError:
+                return old_id               # a later cut removes the part folder left
+            aside_lock.unlink(missing_ok=True)
+    return old_id
+
+
+# -- cutting one again -------------------------------------------------------------------
+
+def ask_like(like: str, *, name: str, more: Ask | None = None,
+             env: Mapping[str, str] | None = None) -> Ask:
+    """The cut of a snapshot named `name` at the moment of the snapshot `like`, with the
+    parameters its manifest recorded: the notes globs it left out, the sessions it left
+    out, kept and cut, the notes files it kept, every notes folder and marker file it
+    read, its prompt file and whether it swept the transcripts. The lists of `more` are
+    added to those, its `sweep_transcripts` and `replace` taken; its `at` is not read.
+    Raises `Refused` when `like` names no snapshot whose manifest can be read."""
+    _like_id, found = _manifest(like, env)
+    params = found.get("params")
+    if not isinstance(params, Mapping):
+        raise Refused(f"the memory snapshot {like} records no parameters",
+                      f"cut {name} with --at and its options instead of --like")
+    notes = found.get("notes") if isinstance(found.get("notes"), Mapping) else {}
+    held_dirs = [f.get("live") for f in notes.get("folders") or ()
+               if isinstance(f, Mapping) and f.get("copy") != f"{NOTES_DIR}/{NOTES_ROOT_DIR}"]
+    markers = found.get("markers") if isinstance(found.get("markers"), Mapping) else {}
+    marker_files = [f.get("path") for f in markers.get("files") or () if isinstance(f, Mapping)]
+    more = more or Ask(name=name, at=0.0)
+
+    def joined(recorded: Any, added: Sequence[str]) -> tuple[str, ...]:
+        kept = [v for v in (recorded or ()) if isinstance(v, str)]
+        return tuple(dict.fromkeys((*kept, *added)))
+
+    prompt = params.get("prompt_file")
+    return Ask(
+        name=name, at=float(found["at"]),
+        exclude_notes=joined(params.get("exclude_notes"), more.exclude_notes),
+        exclude_sessions=joined(params.get("exclude_sessions"), more.exclude_sessions),
+        notes_dirs=joined([*(params.get("notes_dirs") or ()), *held_dirs], more.notes_dirs),
+        prompt_file=more.prompt_file or (prompt if isinstance(prompt, str) else None),
+        markers=joined([*(params.get("markers") or ()), *marker_files], more.markers),
+        keep_sessions=joined(params.get("keep_sessions"), more.keep_sessions),
+        cut_sessions=joined(params.get("cut_sessions"), more.cut_sessions),
+        keep_notes=joined(params.get("keep_notes"), more.keep_notes),
+        sweep_transcripts=bool(params.get("sweep_transcripts")) or more.sweep_transcripts,
+        replace=more.replace)
+
+
+def _manifest(name: str, env: Mapping[str, str] | None) -> tuple[str, dict[str, Any]]:
+    """The id of the snapshot `name` and its manifest, as written. Raises `Refused` when
+    there is none, or it can't be read."""
+    import tomllib
+
+    check_name(name)
+    snapshot_id = names(env).get(name)
+    if snapshot_id is None:
+        raise Refused(f"there is no memory snapshot named {name}",
+                      "name one moxi memory snapshot list shows")
+    path = snapshots_dir(env) / snapshot_id / MANIFEST
+    try:
+        with open(path, "rb") as fh:
+            found = tomllib.load(fh)
+    except (OSError, ValueError) as exc:
+        raise Refused(f"the memory snapshot's manifest {path} can't be read ({exc})") from None
+    if not isinstance(found.get("at"), int | float) or isinstance(found.get("at"), bool):
+        raise Refused(f"the memory snapshot's manifest {path} names no moment")
+    return snapshot_id, found
+
+
+# -- keeping them ------------------------------------------------------------------------
+
+def schema_readable(schema: Any) -> bool:
+    """Whether installed memory reads a snapshot cut under the index schema `schema`."""
+    from . import index
+
+    return (isinstance(schema, int) and not isinstance(schema, bool)
+            and 1 <= schema <= len(index.SCHEMA))
+
+
+def listed(env: Mapping[str, str] | None = None, *, decay: bool = True) -> list[Kept]:
+    """Every snapshot, by name. With `decay`, each one's cut list is checked as a read
+    through it checks it. Reads, and writes nothing."""
+    out = []
+    for name in sorted(names(env)):
+        try:
+            out.append(find(name, env, decay=decay))
+        except Refused:
+            continue
+    return out
+
+
+def find(name: str, env: Mapping[str, str] | None = None, *, decay: bool = True) -> Kept:
+    """The snapshot `name`, as `listed` reads it. Raises `Refused` when there is none."""
+    snapshot_id, found = _manifest(name, env)
+    path = snapshots_dir(env) / snapshot_id
+    marks = []
+    fmt = found.get("format")
+    if not isinstance(fmt, int) or fmt > FORMAT:
+        marks.append(NEWER_FORMAT)
+    if not schema_readable(found.get("schema")):
+        marks.append(OLD_SCHEMA)
+    runs, running = _runs(path)
+    check, why = _decay(path) if decay else (None, None)
+    cut_at = found.get("cut_at")
+    return Kept(name=name, snapshot_id=path.name, path=path, at=float(found["at"]),
+                cut_at=float(cut_at) if isinstance(cut_at, int | float) else None,
+                schema=found.get("schema"), marks=tuple(marks), runs=runs,
+                running=running, decay=check, decay_why=why, manifest=found)
+
+
+def _runs(snapshot_dir: Path) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """The snapshot's run folders, and those whose lock is held or can't be read. A run
+    folder that can't be listed counts as one held; an entry that is a link is no run."""
+    from moxi import files
+
+    from .snapshot_seat import RUN_LOCK
+
+    runs_dir = snapshot_dir / RUNS_DIR
+    try:
+        found = sorted(os.listdir(runs_dir))
+    except (FileNotFoundError, NotADirectoryError):
+        return (), ()
+    except OSError:
+        return (RUNS_DIR,), (RUNS_DIR,)
+    runs, running = [], []
+    for name in found:
+        run = runs_dir / name
+        if os.path.islink(run) or not run.is_dir():
+            continue
+        runs.append(name)
+        lock = run / RUN_LOCK
+        try:
+            held = os.path.islink(lock) or files.lock_held(lock)
+        except OSError:
+            held = True
+        if held:
+            running.append(name)
+    return tuple(runs), tuple(running)
+
+
+def _decay(snapshot_dir: Path) -> tuple[Any, str | None]:
+    """sessions' check of the snapshot's cut list, or None and why it couldn't run."""
+    from moxi import modules
+    from moxi.config import ConfigError
+
+    loaded = modules.load("sessions", interface=DECAY_SESSIONS_INTERFACE)
+    if loaded.api is None:
+        return None, (f"needs moxi-sessions with interface {DECAY_SESSIONS_INTERFACE}: "
+                      f"{loaded.reason or loaded.state}")
+    try:
+        return loaded.api.check_cut_list(snapshot_dir / CUT_LIST), None
+    except (OSError, ValueError, ConfigError) as exc:
+        return None, f"the cut list can't be checked ({exc})"
+
+
+def _check_own_dir(name: str, path: Path) -> None:
+    """Refuse a snapshot folder that is a link, or no folder: it is not removed."""
+    if os.path.islink(path) or not path.is_dir():
+        raise Refused(f"the memory snapshot {name} at {path} is not a folder of its own "
+                      "(a link, or no folder), so it is not removed",
+                      f"take {path} away by hand")
+
+
+def _refuse_running(name: str, snapshot_dir: Path, *, force: bool) -> tuple[str, ...]:
+    """The runs of the snapshot whose lock is held; unless `force`, `Refused` when
+    there is one."""
+    _all, running = _runs(snapshot_dir)
+    if running and not force:
+        raise Refused(f"{len(running)} runs of the memory snapshot {name} still hold their "
+                      f"lock: {', '.join(running)}",
+                      "wait for them to end, or remove the snapshot anyway with --force")
+    return running
+
+
+def remove(name: str, *, force: bool = False,
+           env: Mapping[str, str] | None = None) -> Removed:
+    """Take away the snapshot `name`: its own folder under the snapshots folder, found
+    by the name its manifest holds, with its runs; the runs ledger stays. Refuses while a
+    run's lock is held, unless `force`, and refuses a snapshot folder that is a link. The
+    folder is first renamed to a part folder under its lock, so a remove that is killed
+    is finished by the next cut."""
+    from moxi import files
+
+    check_name(name)
+    snaps = snapshots_dir(env)
+    snapshot_id = names(env).get(name)
+    if snapshot_id is None:
+        raise Refused(f"there is no memory snapshot named {name}",
+                      "name one moxi memory snapshot list shows")
+    path = snaps / snapshot_id
+    _check_own_dir(name, path)
+    with files.lock(snaps / SNAPSHOTS_LOCK, timeout_s=30):
+        if names(env).get(name) != snapshot_id:
+            raise Refused(f"the memory snapshot {name} changed while it was being removed",
+                          "list the snapshots and try again")
+        runs, _running = _runs(path)
+        forced = _refuse_running(name, path, force=force)
+        aside, aside_lock = snaps / f".{snapshot_id}.part", snaps / f".{snapshot_id}.part.lock"
+        with files.lock(aside_lock, timeout_s=0):
+            os.rename(path, aside)
+            try:
+                late = _refuse_running(name, aside, force=force)
+            except Refused:
+                os.rename(aside, path)
+                raise
+            remove_tree(aside)
+            aside_lock.unlink(missing_ok=True)
+    return Removed(name, snapshot_id, path, runs,
+                   tuple(dict.fromkeys((*forced, *late))))
 
 
 __all__ = [
@@ -729,32 +1023,42 @@ __all__ = [
     "CONFIG_DIR",
     "CONFIG_KEYS",
     "CUT_LIST",
+    "DECAY_SESSIONS_INTERFACE",
     "EMPTIED_TABLES",
     "EXCLUDED",
     "FORMAT",
+    "Kept",
     "MANIFEST",
     "NAME_MAX_CHARS",
+    "NEWER_FORMAT",
     "NOTES_DIR",
     "NOTES_INTERFACE",
     "NOTES_ROOT_DIR",
+    "OLD_SCHEMA",
     "PACKAGES",
     "RUNS_DIR",
     "RUNS_LEDGER",
     "Refused",
+    "Removed",
     "SESSIONS_INTERFACE",
     "SNAPSHOTS_DIR",
     "SNAPSHOTS_LOCK",
     "STATE_TEMPLATE_DIR",
     "add",
+    "ask_like",
     "check_name",
     "copy_state",
+    "find",
     "freeze",
     "ledger_path",
     "ledger_sessions",
+    "listed",
     "make_state_template",
     "names",
+    "remove",
     "remove_stale_parts",
     "remove_tree",
+    "schema_readable",
     "sessions_api",
     "sessions_in_ledger",
     "snapshots_dir",

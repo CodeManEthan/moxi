@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- `moxi memory snapshot list` and `show NAME` print each snapshot's moment, its runs and
+  how many still hold their lock, and how many of its transcript files no longer check
+  out (with moxi-sessions' interface 16), `show` naming each session with a file changed
+  or gone. `list` marks a snapshot cut under an index schema this memory can't read
+  `old-schema`, and a seat on one is refused with `moxi memory snapshot add NAME --like
+  NAME --replace` as its fix. `moxi memory snapshot remove NAME [--force]` removes a
+  snapshot's folder with its runs and keeps the runs ledger, refusing while a run's lock
+  is held unless forced. `snapshot add --like NAME` cuts at NAME's moment with the
+  parameters it recorded, and `--replace` replaces a snapshot of the name once the new
+  one is cut whole.
 - A seat on a snapshot (interface 5): `snapshot_plan` reads a snapshot and gives the
   variables a seat runs with, making nothing; `make_snapshot_run` makes the run folder in
   the snapshot (the session table and recall log copied in, the run's lock, and the
