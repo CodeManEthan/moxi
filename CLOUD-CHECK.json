@@ -1,0 +1,24 @@
+{
+  "tip": "ca211a4278f83c15e007792da5bd828ace0e8699",
+  "base": "fff683d1ece274d77249c932921305d0c58024bc",
+  "command": "MOXI_TEST_WORKERS=4 timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base fff683d1ece274d77249c932921305d0c58024bc",
+  "exit": 1,
+  "packages": {
+    "sessions": "passed",
+    "moxi-dev": "passed",
+    "connector": "passed",
+    "memory": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "sessions/tests/test_browser_questions.py::test_a_session_is_picked_up_by_its_copied_resume_command_or_read_in_full_with_no_resume_act[12-hour]",
+    "sessions/tests/test_browser_questions.py::test_a_session_is_picked_up_by_its_copied_resume_command_or_read_in_full_with_no_resume_act[24-hour]"
+  ],
+  "environment_failures": [],
+  "duration_s": 949,
+  "notes": "All static steps passed; sessions had 2 browser-test failures (small vs full install steps differ) that both passed rerun alone -> flaky. git 2.43.0 (PPA blocked by proxy; no failure tied to old git). npm ci ok; Playwright chromium-1248 symlinked to preinstalled 1243.",
+  "failure_text": {
+    "sessions/tests/test_browser_questions.py::test_a_session_is_picked_up_by_its_copied_resume_command_or_read_in_full_with_no_resume_act[12-hour]": "        for step in full:\n            step[:] = [line for line in step\n                       if line not in (\"<moxi-sessions-waiting>\", \"<moxi-sessions-chat>\")]\n        scanned = {found.name for found in modules.scan()}\n        if \"turns\" in scanned:\n            full = [without_turns_link(step) if \"<moxi-sessions-list>\" in step else step for step in full]\n        if set(QUESTIONS_READ) <= scanned:\n            full = [without_questions(step) if \"<moxi-sessions-thread>\" in step else step for step in full]\n>       assert seen[\"small\"] == full\nE       AssertionError: assert [['<moxi-sess..., 'all', ...]] == [['<moxi-sess..., 'all', ...]]\nE         \nE         At index 1 diff: ['<moxi-sessions-page>', '<moxi-sessions-thread>', '<moxi-ui-frame>', '[a]', 'Sessions', '\u203a', 'fix-tooltips', 'proj-a', '[button]', 'Refresh', 'Session', 'claude \u00b7 claude-model-x \u00b7 started today 11:28 AM \u00b7 1 prompt', '[button]', 'Details', '[button]', 'Copy id', 'Resume', 'claude --resume 0190b000-0000-7000-8000-000000000001', 'run it in', '~/code/proj-a', '[button]', 'Copy', 'Activity', '[button]', 'Hooks', '0', 'minimal', '[button]', 'Background', '2', 'minimal', '[button]', 'Hide levels', '[button]', 'Just the chat', 'Hooks', '0', '<moxi-ui-switch>',...\nE         \nE         ...Full output truncated (2 lines hidden), use '-vv' to show\ntests/test_browser_questions.py:320: AssertionError",
+    "sessions/tests/test_browser_questions.py::test_a_session_is_picked_up_by_its_copied_resume_command_or_read_in_full_with_no_resume_act[24-hour]": "        for step in full:\n            step[:] = [line for line in step\n                       if line not in (\"<moxi-sessions-waiting>\", \"<moxi-sessions-chat>\")]\n        scanned = {found.name for found in modules.scan()}\n        if \"turns\" in scanned:\n            full = [without_turns_link(step) if \"<moxi-sessions-list>\" in step else step for step in full]\n        if set(QUESTIONS_READ) <= scanned:\n            full = [without_questions(step) if \"<moxi-sessions-thread>\" in step else step for step in full]\n>       assert seen[\"small\"] == full\nE       AssertionError: assert [['<moxi-sess..., 'all', ...]] == [['<moxi-sess..., 'all', ...]]\nE         \nE         At index 1 diff: ['<moxi-sessions-page>', '<moxi-sessions-thread>', '<moxi-ui-frame>', '[a]', 'Sessions', '\u203a', 'fix-tooltips', 'proj-a', '[button]', 'Refresh', 'Session', 'claude \u00b7 claude-model-x \u00b7 started today 11:28 \u00b7 1 prompt', '[button]', 'Details', '[button]', 'Copy id', 'Resume', 'claude --resume 0190b000-0000-7000-8000-000000000001', 'run it in', '~/code/proj-a', '[button]', 'Copy', 'Activity', '[button]', 'Hooks', '0', 'minimal', '[button]', 'Background', '2', 'minimal', '[button]', 'Hide levels', '[button]', 'Just the chat', 'Hooks', '0', '<moxi-ui-switch>', '<...\nE         \nE         ...Full output truncated (2 lines hidden), use '-vv' to show\ntests/test_browser_questions.py:320: AssertionError"
+  }
+}
