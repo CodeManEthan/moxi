@@ -802,16 +802,19 @@ def test_a_refused_host_leaves_an_unnamed_headless_launch_codex_exec_with_the_re
         "codex exec without turns, so no steer reaches its turn",)
 
 
-def test_a_refused_host_refuses_a_headless_resume_or_fork_with_the_reason(monkeypatch):
+@pytest.mark.parametrize("rows", [{}, {"keep_warm": True}])
+def test_a_refused_host_refuses_a_headless_resume_or_fork_with_the_reason(monkeypatch, rows):
+    """A cache row typed beside it doesn't come first: leaving the row out wouldn't help."""
     fields = refusing(monkeypatch)
+    monkeypatch.setattr(presets, "unix_sockets", lambda: False)
     with pytest.raises(common.NotYet) as caught:
-        codex.compose(codex_values(target="headless"),
+        codex.compose(codex_values(target="headless", **rows),
                       ctx(**{**fields, "session_id": THREAD}, resume=True, brief="b"))
     assert (caught.value.problem, caught.value.hint) == (
         "only turns' Codex host resumes a Codex thread, and it can't start here: it "
         "doesn't run on Windows yet", "use codex resume")
     with pytest.raises(common.NotYet) as caught:
-        codex.compose(codex_values(target="headless"),
+        codex.compose(codex_values(target="headless", **rows),
                       ctx(**fields, fork_of=THREAD, brief="b"))
     assert (caught.value.problem, caught.value.hint) == (
         "only turns' Codex host forks a Codex thread, and it can't start here: it "

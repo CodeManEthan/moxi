@@ -296,7 +296,6 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     headless = bool(identity) and values.get("target") == "headless"
     windowless = host and not identity and values.get("target") == "headless"
 
-    refuse_cache_rows(values, mode_, str(values.get("target") or "terminal"))
     posture = ctx.posture_of(values) or None
     if ctx.resume:
         _resumable(mode_, identity, ctx)
@@ -307,6 +306,8 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
                          f"can't start here: {reason}", "use codex fork")
         raise NotYet("fork", "only turns' Codex host forks a Codex thread, and this launch "
                      f"runs in {mode_} mode", "install moxi-turns with its codex extra")
+    # After the refusals of a launch that can't start at all: their reason comes first.
+    refuse_cache_rows(values, mode_, str(values.get("target") or "terminal"))
     text = common.first_turn(ctx.actor, brief=ctx.brief,
                              handoff=values.get("handoff") or None,
                              handoff_text=ctx.handoff_text,
