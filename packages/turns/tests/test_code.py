@@ -55,6 +55,9 @@ def test_with_no_plugin_file_named_the_placed_copy_is_part_of_the_reading(
         tmp_path, monkeypatch):
     monkeypatch.setattr(core_code, "SETTLE_S", 0.0)
     monkeypatch.setattr(turns_code, "LOOK_EVERY_S", 0.0)
+    # Only the placed copy is read. The installed packages stay out: a RECORD the test
+    # run's own sync wrote moments before this process started reads as an update.
+    monkeypatch.setattr(core_code, "_all_distributions", lambda: [])
     config = tmp_path / "config home"
     env = {"XDG_CONFIG_HOME": str(config)}
     plugin = turns_code._plugin_file("opencode", env)
@@ -63,13 +66,16 @@ def test_with_no_plugin_file_named_the_placed_copy_is_part_of_the_reading(
     plugin.write_text("first\n")
     held = turns_code.Held("opencode", env)
     try:
+        assert held.look()["state"] == "current"
         plugin.write_text("second\n")
         held.look()
         comparison = held.core._comparison
         if comparison is not None:
             comparison.join(10)
+            assert not comparison.is_alive()
         answer = held.look()
-        assert answer["state"] == "old" and answer["packages"] == ["turns"]
+        assert (answer["state"], answer["packages"], answer["why"]) == (
+            "old", ["turns"], None)
     finally:
         held.close()
 
