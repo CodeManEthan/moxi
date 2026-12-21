@@ -425,10 +425,13 @@ under turns' Codex host, with no window, wherever the host can start (turns' `co
 extra installed), so turns reaches it and a steer can go into its turn: the host takes no
 prompt, so the launch's deliverer sends the brief as its first turn, waits for that turn
 to end, records how it ended, and ends the host. Where the host can't start it is
-`codex exec`, and the launch says so in a warning line. On Windows the host can't start
-yet, so with turns' `codex` extra installed a Codex launch in this terminal, or one with a
-comms identity, fails there; a headless one with an identity can still say it started, and
-the error is in its run log. `presets check` warns of a
+`codex exec`, and the launch says so in a warning line. On Windows the host doesn't run
+yet, and turns says so (`codex_host_refusal`). There a Codex launch with a comms
+identity, any Codex resume or fork, and, with turns' `codex` extra installed, a Codex
+launch in this terminal or a slot are refused (`not-yet`, exit 3) before anything starts,
+with turns' reason and what to do instead. A headless one without an identity is
+`codex exec`, with the reason in its warning, and one in a window without the extra opens
+plain Codex with its warning, as anywhere the host is not installed. `presets check` warns of a
 rotation entry whose `limit.wrap_marks` can't reach its runs (`wrap-unreachable`). With a
 comms identity it runs comms' wrapper instead (below). `--target slot` starts the session in a tmux slot, and needs
 the slots module (Linux and WSL2; macOS untested). `--slot` names the slot; a launch with
@@ -807,6 +810,18 @@ also warns when a launcher or queue service's own environment carries
 plist's `EnvironmentVariables`; a Task Scheduler task carries no service
 environment, so there is nothing to warn about there), since every launch it
 starts would print that line.
+
+**Picking the account on Home.** When the harness has more than one listed account,
+the `Account` row in Home's `Options` (Config › Roots) is a picker of the accounts by
+name. It shows the account the launch gets without it, by the same order: the preset's
+pin, marked `from preset` (or `from [defaults]`), else the list's default, marked
+`default`. A preset whose `profile_dir` no account holds shows that folder, marked
+`unlisted, from preset`. Picking another account launches with `--account` and its id;
+leaving the picker alone, or picking the launch's own account again, sends no account,
+so the preset and the list decide as they do anywhere else. Where the page server
+answers `GET /api/accounts` with a sign-in state, the picker shows it beside the
+account; a signed-out account can still be picked. A harness with one account shows
+the row as a plain field, as before.
 
 A relaunch, repair or resume keeps its row's recorded account and its recorded
 environment, whatever the list or the relaunching shell says now. Its recorded

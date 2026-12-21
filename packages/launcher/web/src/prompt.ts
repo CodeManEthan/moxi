@@ -321,6 +321,7 @@ import type {
 
 import {
   // keep-sorted start
+  ACCOUNT_ROW,
   ALLOWED,
   CHANGED,
   DEFAULTS,
@@ -334,6 +335,7 @@ import {
   PANEL_WIDTH_PX,
   RESET,
   SIDE_EVENT,
+  accountChoices,
   afterLaunch,
   asksFirst,
   changedValue,
@@ -352,6 +354,8 @@ import {
   otherRules,
   panelFields,
   panelGroups,
+  parseSignins,
+  pickAccount,
   pressTool,
   rowLabel,
   rulesWord,
@@ -366,6 +370,7 @@ import {
 } from "./options-model.ts";
 import type {
   // keep-sorted start
+  AccountChoice,
   Change,
   Mode,
   PanelField,
@@ -441,6 +446,7 @@ import {
   parsePresets,
   parsePreview,
   same,
+  shownValue,
   // keep-sorted end
 } from "./panel.ts";
 import type {
@@ -1039,6 +1045,9 @@ const STYLES = css`
          font-variant-numeric: tabular-nums; white-space: nowrap; }
   .opt.on { color: var(--moxi-text); }
   .lab { margin: 4px 0; color: var(--moxi-text-dim); font-size: 13px; line-height: 18px; }
+  .pick { width: 100%; margin-bottom: 6px; padding: 6px 8px; border: 1px solid var(--moxi-border); border-radius: 7px;
+    background: none; color: var(--moxi-text); font: inherit; font-size: 13px; }
+  .pick:focus { border-color: var(--moxi-border-strong); outline: 0; }
   .nfield { display: flex; align-items: center; margin-bottom: 6px; border: 1px solid var(--moxi-border); border-radius: 7px; }
   .nfield.on, .nfield:focus-within { border-color: var(--moxi-border-strong); }
   .nfield input { flex: 1 1 auto; min-width: 0; padding: 6px 0 6px 10px; border: 0; outline: 0; background: none;
@@ -1320,6 +1329,7 @@ export class LauncherPrompt extends LitElement {
     pointed: { state: true },
     card: { state: true },
     named: { state: true },
+    signins: { state: true },
     draft: { state: true },
     nameSaid: { state: true },
     saving: { state: true },
@@ -1410,6 +1420,9 @@ export class LauncherPrompt extends LitElement {
   card: Card | null = null;
   /** The session name as `/api/name` last answered, for the template being edited while one is. */
   named: Named | null = null;
+  /** Each account's sign-in state, by id, as `/api/accounts` last answered for the form's
+   * harness; empty where the page server sends none. */
+  signins: Record<string, string> = {};
   /** The template being edited in the name's editor; null while it is closed. */
   draft: Draft | null = null;
   /** Why the last save of a template did not write, in the shell's words; "" for none. */
@@ -1932,6 +1945,7 @@ export class LauncherPrompt extends LitElement {
     this.#formChoice = choice;
     this.#base = base;
     this.#refill();
+    void this.#readSignins();
     // A row the other harness has no place for in the panel is no longer set.
     if (other && this.fields.length > 0) {
       this.options = keptOptions(this.options, this.fields);
@@ -3245,6 +3259,7 @@ export class LauncherPrompt extends LitElement {
    * one is. A row whose value can do harm has its name and control in the warning colour. */
   #optionRow(row: PanelRow, where = "") {
     if (row.name === NAME_ROW) return this.#nameRow(row, where);
+    if (row.name === ACCOUNT_ROW && (this.#form?.accounts.length ?? 0) > 0) return this.#accountRow(row, where);
     const field = row.field;
     const fixed = this.#fixed.find((item) => item.name === row.name);
     const shown = fixed !== undefined ? fixedField(field, this.#form, fixed, this.#target) : field;
@@ -3319,7 +3334,7 @@ export class LauncherPrompt extends LitElement {
       if (!this.#sheetStill(asked, kind, named) || this.sheet === null) return;
       const baseRead = baseAnswer.status === 200 ? parseForm(baseAnswer.data) : null;
       base = baseRead !== null && baseRead.state !== "error" ? baseRead
-        : { state: "up" as const, detail: null, harness: form.harness, rows: [], refused: null, modes: [] };
+        : { state: "up" as const, detail: null, harness: form.harness, rows: [], refused: null, modes: [], accounts: [] };
     }
     if (!this.#sheetStill(asked, kind, named) || this.sheet === null) return;
     const filledFor: Choice = creating ? { kind, name: "" } : choice;
@@ -4082,6 +4097,40 @@ export class LauncherPrompt extends LitElement {
       return html`<p class="tnote" data-note="refused">${named.refused.problem}. ${named.refused.hint}</p>`;
     }
     return html`<p class="tnote" data-note="template">${nameNote(named, this.#nameContext.project)}</p>`;
+  }
+
+  /** The account row as a picker of the form's accounts by name, its choice the account the
+   * launch gets unless another is picked. */
+  #accountRow(row: PanelRow, where: string) {
+    const field = row.field;
+    const choices = accountChoices(this.#form?.accounts ?? [], valueNow(field, this.#values), shownValue(field),
+                                   this.signins);
+    return html`<div class="prow" data-row=${row.name}>
+      ${where === "" ? nothing : html`<div class="at"><span>${where}</span></div>`}
+      <div class="lab" aria-hidden="true">${row.label}</div>
+      <select class="pick" data-control=${row.name} aria-label=${row.label}
+        @change=${(event: Event) => this.#pickAccount(field, choices, (event.target as HTMLSelectElement).value)}>
+        ${choices.map((choice) => html`<option value=${choice.id} ?selected=${choice.picked}>${choice.label}</option>`)}
+      </select>
+    </div>`;
+  }
+
+  #pickAccount(field: PanelField, choices: AccountChoice[], id: string): void {
+    this.#edited(field.name);
+    this.options = pickAccount(this.options, field, choices, id, this.fields as PanelField[]);
+  }
+
+  /** Reads each account's sign-in state for the form's harness from `/api/accounts`. A page
+   * server that doesn't answer it, or a harness with no accounts to pick, leaves none. */
+  async #readSignins(): Promise<void> {
+    const form = this.#form;
+    if (form === null || form.accounts.length === 0) {
+      this.signins = {};
+      return;
+    }
+    const answer = await api("launcher", `api/accounts?harness=${encodeURIComponent(form.harness)}`);
+    if (this.#form !== form) return;
+    this.signins = answer.status === 200 ? parseSignins(answer.data) : {};
   }
 
   get #nameField(): PanelField {

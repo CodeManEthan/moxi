@@ -1946,6 +1946,15 @@ fresh after the update. Commands started by a holder inherit its ticket through
 `MOXI_ROUNDS_QUIET_TICKET`, so nested rounds commands use the same hold rather than
 waiting on their parent.
 
+Only an update that is running holds that work back. With no live pending, a record left
+`updating` is read as `failed` once its `since` is 10 minutes old (the limit the doctor's
+install source row uses), or when its `since` doesn't read or is more than 10 minutes
+ahead of the clock: a sync killed mid-install no longer stops every check, finish,
+verdict and lander pass until someone writes `failed` by hand. A process that works on
+past such a record says so once on stderr, naming the record's file, its `since` and its
+age. An update run through `moxi rounds quiet` holds by its pending however long it
+runs, so run the whole update, restarts and rollback included, inside it.
+
 `moxi rounds quiet -- COMMAND ...` serializes update commands with `quiet.lock`. It
 waits while holder tickets stand, checking every five seconds. For the first 30 minutes
 by default it holds no new work back. Once that patience ends, or as soon as no holder
