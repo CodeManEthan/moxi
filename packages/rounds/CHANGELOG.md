@@ -14,6 +14,11 @@
   refuses a table that breaks a rule, naming the rule, and notes each open build whose
   recorded level the config has since changed. The read API's interface 11 adds
   `levels()` and `build_levels(stages)`. No command sets a level yet, so no build moves.
+- Each command a check runs (the check, `ci.local`, a lane's run, the lander's candidate
+  runs, a pre-check part) gets a `PYTEST_DEBUG_TEMPROOT` folder of its own (`mxc-*`, in
+  the caller's root, the system temp folder or `/tmp`, whichever first is short enough for
+  a test's Unix socket), removed when it passes and kept when it fails (the newest 3), so
+  concurrent checks can't remove each other's temp trees.
 - `moxi rounds quiet -- COMMAND ...` now keeps install updates apart from checks,
   finishes, verdicts, merge-queue lander passes and their background carry checks with
   live process tickets. Both sides
@@ -34,6 +39,14 @@
   including ones added later. A stage's own mark wins over the project's, and a
   commission releases the stage. The new `hold.marked` log event is ignored by
   older rounds versions, which keep reading the rest of the log and show no hold.
+- Open install steps belong to the project's director, or the round lead when no
+  director is set, and no longer appear as work waiting on the operator. A Landed line
+  leads with its not-installed clause; an installed run sends one `Installed:` summary,
+  naming each closed stage with the source commit that carries it, and no redundant
+  `On:` line. The stall timer sends one notice for each install that
+  is behind to each director (or round lead) who owns a step there, listing every
+  missing stage and, across projects, whose each is. It does not send again for an
+  owner's later landings until an installed run brings the install current.
 - A round whose stage needs another round's stage no longer folds that round's log again
   for every need, step and past event in one call: `moxi rounds next` on such a round at
   its retro took minutes and now takes seconds. A fold no longer copies each frozen

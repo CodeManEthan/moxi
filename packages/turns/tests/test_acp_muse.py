@@ -32,10 +32,13 @@ DENY = Guard(name="writes", calls={"muse": ("write_file",)}, deny="no writes",
 
 @pytest.fixture
 def start(turns_env, tmp_path, monkeypatch):
-    """Start the host on the fake Muse; `guard` is the one guard that is on."""
+    """Start the host on the fake Muse; `guard` is the one guard that is on. The host's
+    config folder is the test process's too: an endpoint refuses a session whose Moxi
+    places are not its own process's."""
     made = []
     home = tmp_path / "muse-home"
     home.mkdir()
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home))
 
     def go(*, guard=None, env=None, systems=(sys.platform,), **kw):
         on = () if guard is None else (On(Found("t.writes", guard, "py", path="/g.py"),

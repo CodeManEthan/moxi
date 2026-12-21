@@ -160,6 +160,7 @@ import sys
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
+import moxi
 from moxi import exit as codes
 from moxi import store as core_store
 from moxi import times
@@ -184,6 +185,9 @@ PRESET_WRITES = ("set", "remove")
 #: carries its own.
 _OTHER_ERRORS = {
     "StoreTooNew": ("store-too-new", "install a newer moxi-launcher"),
+    "StoreUpgradeRefused": ("store-upgrade-refused",
+                            "use or upgrade the installed Moxi, or set "
+                            f"{moxi.CHECKOUT_STORE_UPGRADE_ENV}=1 for this command"),
     "Busy": ("busy", "try again in a moment"),
     "TooLarge": ("too-large", "shorten it"),
     "SessionTaken": ("session-taken", "launch without a session id, and one is minted"),
@@ -1944,13 +1948,16 @@ def _act_parsers(verbs) -> None:
     listed.add_argument("--json", action="store_true", help="print one JSON object")
 
     watch = verbs.add_parser(
-        "watch", help="read whether the queue has stopped or a lead went cold, and tell "
-                      "each once", allow_abbrev=False,
+        "watch", help="read whether the queue has stopped, a lead went cold or a "
+                      "keep-warm cache can't be read, and tell each once",
+        allow_abbrev=False,
         description="Run one pass of the launcher's watch, as its timer does every 5 "
                     "minutes: tell the queue owner and watch.queue_stop_to when the queue "
                     "has stopped, and once more when it runs again; tell a round's lead "
-                    "whose launched session went cold with work out. It does nothing while "
-                    "watch.enabled is off.")
+                    "whose launched session went cold with work out. While watch.enabled is "
+                    "off it makes neither check. Either way it tells a launch's directors "
+                    "and the operator, once per spell, when keep-warm can't read its "
+                    "session's cache.")
     watch.add_argument("--dry-run", action="store_true",
                        help="read and print what would be told; write and send nothing")
     watch.add_argument("--json", action="store_true", help="print one JSON object")

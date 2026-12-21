@@ -240,6 +240,35 @@ that sets one to something other than your default (your `[defaults]` value, els
 shipped one) is refused unless you add `--off-posture`. Put the posture you work with in
 `[defaults]`.
 
+**What a harness has saved.** A harness can also save in its own settings that it doesn't
+ask, and no launch flag shows that. `moxi doctor launcher` reads one key of each and warns
+when its value was tried and let a shell command or a file write run that the harness
+would otherwise ask about (the row `asking.<harness>`):
+
+| Harness | File and key | Values that warn |
+|---|---|---|
+| Claude Code | `settings.json` in `CLAUDE_CONFIG_DIR`, else `~/.claude`: `permissions.defaultMode` | `acceptEdits`, `auto`, `bypassPermissions` |
+| Codex | `config.toml` in `CODEX_HOME`, else `~/.codex`: `default_permissions`, then `sandbox_mode`; independently, `approvals_reviewer` | `:danger-full-access`, `:workspace`; `danger-full-access`, and `workspace-write` except on Windows; `auto_review` |
+| Grok | `config.toml` in `GROK_HOME`, else `~/.grok`: under `[ui]`, `permission_mode`, then `yolo`, then `approval_mode`; Claude Code's `permissions.defaultMode` too | `always-approve`, `auto`, `bypassPermissions`; `true`; `always-approve`; Claude Code's `bypassPermissions` |
+| Muse | `muse/settings.json` in `XDG_CONFIG_HOME`, else `~/.config`: `permissions.default_profile` | `:unrestricted` |
+
+The warning names the file, the key and the value, says how to put it back, and says when
+your `[defaults]` do the same. Some of these values turn off only part of the asking:
+`acceptEdits` covers work inside the project, and Codex's `workspace-write` covers edits
+in a folder you haven't trusted (in a trusted one it is Codex's own default). Codex's
+`default_permissions` takes precedence over `sandbox_mode`. Its
+`approvals_reviewer = "auto_review"` lets a model answer an approval in your place.
+`approval_policy = "never"` gets no warning: it refuses what Codex would have asked about.
+Grok's `permission_mode` takes precedence over its older `yolo` and `approval_mode` keys,
+and Grok also reads Claude Code's saved default mode. Which of the two older keys wins
+isn't confirmed, so `approval_mode = "always-approve"` warns beside `yolo = false` too. Grok's `auto` is already its default
+in a terminal window; it lets calls run unasked in `grok -p` and `grok agent`.
+A file that doesn't read warns too, and a value nobody has tried says so. The doctor reads
+only the folder its own environment names, writes nothing, and opens no sign-in file. It
+doesn't read a project's settings, the single calls you have allowed (Claude Code's
+`permissions.allow`). Where Muse keeps its file on macOS isn't confirmed, so there its row
+says it wasn't looked at. OpenCode and Copilot have no row in this check.
+
 **Grok, and other plain harnesses.** Grok is a plain harness: its catalog file says
 everything a launch needs (the command, its modes, the targets each mode runs in, where
 the first turn goes, the Moxi modules its launches use, whether unknown flags pass on, and
@@ -2123,6 +2152,13 @@ watcher's log, only when there is something to read:
   and unable to answer for a session the log does not hold (`turns-failed`), cache's
   `unknown`, or a list not read whole (`unreadable`).
 
+When keep-warm cannot read a session's cache (`unknown`, whatever cache's code, or
+`cache-unloadable`), it also tells the launch's directors and the operator once for that
+unread spell, with cache's code and reason. A successful read closes the spell, so a
+later unread spell is told again. It does not nudge without a clock. The watch reads each
+live keep-warm launch too, so the spell is found even when cache's timer cannot schedule
+an ask.
+
 An ask with nothing to do (no launch holds the session, the act is off, the cache outside
 the window, the session busy or idle) writes nothing and exits 0; an act other than
 `nudged`, `cleared` or `compacted`, a block and a fault exit 1. To see every verdict,
@@ -2741,10 +2777,16 @@ duration on the 1.5.x card, or a clock time such as `Resets 10:47 PM.` on agy 1.
 card, read as that time's next occurrence in the machine's local zone — records that
 the run's harness and account have no room until then, sends one notice quoting the
 card's own first sentence and ends the run, pressing nothing in 1.6.0's picker below
-the input box. A reset it cannot parse holds room for 24 hours and says so in the
-notice. The tick applies that hold to every rotation entry for the same harness and
-account before it asks usage, and `queue list` prints when room is expected. No agy
-usage command runs.
+the input box. Before it records, the waiter asks usage once for that account's
+Antigravity limits; usage runs `agy usage` for it when a read is due by its own settings,
+and answers from its stored readings otherwise. A used-up window whose reset is within
+5 minutes of the card's gives the hold its exact time. When the card's reset cannot be
+parsed, the used-up window that resets first gives it. Without an answer from usage the
+card's own reset holds, and a reset nobody can read holds room for 24 hours. The notice
+and the event's `reset_from` (`agy-usage`, `card` or `fallback`) say which it was. Usage
+is never asked twice for one run's card, nor on a schedule. The tick applies that hold to
+every rotation entry for the same harness and account before it asks usage, and `queue
+list` prints when room is expected.
 
 Every queued run gets its own hand-off destination under the launcher's state directory,
 `queue/<job>/<run>.md`, and reads only what that run wrote there: the tick clears the
@@ -3283,7 +3325,9 @@ queue's events, newest first.
 The launcher's second timer, `watch`, runs `moxi-launcher-watch` every 5 minutes. It tells
 the queue owner (comms' `policy.queue_owner`) when the queue stops, and a round's lead
 when its launched session goes cold with work out. Those two checks act only while
-`watch.enabled` is on (`moxi config set launcher watch.enabled true`). With
+`watch.enabled` is on (`moxi config set launcher watch.enabled true`). Every pass also
+reads each live launch keep-warm is on for and tells an unread-cache spell as described
+under "What a timer ask writes," even while `watch.enabled` is off. With
 `relaunch.stuck = "restart"`, every pass also ends and tells stale or overdue outside
 relaunch jobs and retries eligible holds, even while `watch.enabled` is off. `moxi
 launcher watch` runs one pass by hand, `--dry-run` reads and prints what it would tell and
@@ -3296,9 +3340,10 @@ config file through the core's gate, and a file that won't parse stops every tim
 on it. So `watch` is declared at run time with no switch, and each pass reads its settings
 itself and copies them into its record, `watch.json` beside the launch log. While the
 config can't be read (it won't parse, or holds a value of the wrong type), the watch acts
-on the settings it copied last, and does nothing if it never read them or both the watch
-and stuck-session restart were off. So a broken config is told too, once the watch was on
-before it broke, and copied restart settings can still tend outside jobs.
+on the settings it copied last. If it never read them, or both the watch and stuck-session
+restart were off, it still checks unread keep-warm caches and does none of the
+settings-driven work. So a broken config is told too, once the watch was on before it
+broke, and copied restart settings can still tend outside jobs.
 
 **A queue stop.** The watch never takes the queue's lock. It reads the queue timer's run
 lines (`STATE/launcher/runs.jsonl`, which the core's gate writes when a run ends) and
@@ -3848,7 +3893,7 @@ and the `launcher section` row says so.
 | `moxi launcher clear-expired [--session ID] [--dry-run] [--json]` | the expiry ask of every live launch that recycles on expiry, or of the one whose current session is ID, now |
 | `moxi launcher keep-warm --session ID [--dry-run] [--json]`, `keep-warm --dry-run [--json]` | the keep-warm ask of one session now; with `--dry-run` alone, of every live launch keep-warm is on for |
 | `moxi launcher keep-warm hold NAME`, `release NAME`, `holds [--json]` | this session's named holds |
-| `moxi launcher watch [--dry-run] [--json]` | one pass of the watch now: tell a queue stop, its end, or a lead gone cold with work out (see "The watch") |
+| `moxi launcher watch [--dry-run] [--json]` | one pass of the watch now: tell a queue stop, its end, a lead gone cold with work out, or a keep-warm cache that can't be read (see "The watch") |
 | `moxi launcher show [SESSION_ID\|REQUEST_ID] [--json]` | a launched session's state, and whether it needs a look |
 | `moxi launcher queue add --brief-file FILE [settings] [--json]` | queue a launch: the brief copied in, its settings checked and kept beside it (see "The run queue") |
 | `moxi launcher queue tick [--json]` | one tick now: settle ended runs, tell what they owe, and with the switch on launch what has room |

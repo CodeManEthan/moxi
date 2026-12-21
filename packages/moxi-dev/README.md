@@ -526,11 +526,9 @@ publishing needs on every package, whatever the change touched:
   where a build writes its lines; the first version heading after it is dated
   (`## 0.1.4 (2026-11-08)`), and the headings below that are history. The package's
   version is the newest dated version, or an undated one above it, which the next
-  release takes. A version heading between `## Unreleased` and the newest dated one, a
-  second `## Unreleased`, one below a version heading, and a version below the newest
-  dated one each fail, with the fix. A `CHANGELOG.md` with no `## Unreleased` is still
-  read the old way for now: its first version heading must be the package's version, and
-  a build adds no version heading to match;
+  release takes. No `## Unreleased`, a second one, one below a version heading, a version
+  heading between it and the newest dated one, and a version below the newest dated one
+  each fail, with the fix;
 - where the check reads changed paths (a scoped check, `--base REV` or the default
   `main`), a change may not alter a package's version or raise its floor on another
   package, in its dependencies or any extra. The fork point (`git merge-base`) is

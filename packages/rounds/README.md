@@ -1212,7 +1212,10 @@ state is `done`, it marks done each open install step of every open round whose 
 and host are this environment's and whose landing the record carries. It prints each
 step it closed (`closed alpha/search N3 B1: the install at /opt/app on build-host is
 at abcdef123456`) and `nothing closed` when it closed none. A missing, unreadable or
-not-done record closes nothing. The notices timer runs the same close on each pass.
+not-done record closes nothing. A run that closes steps sends one `Installed:` line to
+their projects' `landed_to` names, listing every round, stage and switch it closed and
+the source commit each was closed at. It sends no separate `On:` line for a stage whose only open
+switch was that install step. The notices timer runs the same close on each pass.
 `mark ROUND N1 --done` on an install step does that read and refuses while this
 environment does not carry the landing, naming the record's commit. `--record PTR`
 marks a landing that was installed elsewhere and does not read the record.
@@ -1236,8 +1239,9 @@ step that turns a switch off again, and for a `needs = "lead"` key the core read
 answered `off` (the step is done, and the lead marks it). A `needs = "lead"` switch with
 no answer stays off at landing: the operator is asked on or off, and the step is the
 operator's until an answer stands. A key the core reads answered as an install question
-counts as answered. `moxi rounds next` names each due step the lead owes, with its `how`
-and the mark command.
+counts as answered. An install step is the director's third kind of obligation, never
+the operator's. `moxi rounds next` names each due step the lead or director owes, with
+its `how`; an install step names `moxi rounds installed` as what follows.
 
 **What the operator hears.** A finish that lands a stage with switches says so in its
 Landed line (see The merge queue), sent to every `landed_to` name whenever it says
@@ -1254,13 +1258,22 @@ stage once they are due, sends `On: alpha/search B1, N1 N2 done.`. An `off` ruli
 closes the last step sends no On line. With `landed_to` empty, as shipped, none of these
 lines goes anywhere: the switches still show wherever the operator looks.
 
+An open install step comes first instead: `Landed, not installed yet: <round> <stage>
+is on <target> (<commit>, batch <id>). The install at <prefix> doesn't carry it yet
+(N<n>); <how>.` Other open switches follow in the groups above. The closing run sends
+`Installed: <round> <stage> (N<n>); the install at <prefix> is at <commit>.`. When the
+steps it closed are carried by different source commits, it groups them by commit and
+names each group's own: `Installed: <round> <stage> (N<n>) at <commit>; <round> <stage>
+(N<n>) at <commit>; the install at <prefix> carries each at that commit.`.
+
 **Where the operator sees them.** Every open switch with no answer, due or not, and
 every due step that is the operator's, each once, is listed with what waits on the
 operator: `list --waiting` (under `Waiting on you`, each with its `how` and the `rule`
 or `mark` command that answers it), its `--summary` count, the read API's `waiting()`
 and `operator_items()`, the page's `waiting` and its `yours` group and close cell, and
 in the Claude apps the `startup` section and `open_questions`. A step the lead owes and
-a closed switch are not listed. When the log has no answer for a key, these lists read
+a closed switch and an install step owed by the director are not listed. When the log
+has no answer for a key, these lists read
 the key from the core, one `moxi config <module> show --json` per module in a listing;
 if its install question is answered, they list nothing for it.
 For an unanswered due key, they also read the core's timer fence to decide who owes the
@@ -2270,7 +2283,8 @@ unseen.
 `Landed: <round> <stage> is on <target> (<commit>, batch <id>).`, to the comms names
 `defaults.landed_to` lists (a project's own `landed_to` replaces it). Where the stage has
 switches the line names them, and starts `Landed, still off:` while a step is open (see
-Switches). A plain `moxi
+Switches). An open install step instead makes its first clause `Landed, not installed
+yet:` and names the install prefix, switch and update line. A plain `moxi
 rounds finish` sends it once `finish.done` is recorded and a merge action is `ok` or
 `found`, to every name, with no batch, and prints `Landed line:` with the names comms
 reached; a finish with no merge on its target sends none. The lander sends it after a
@@ -2337,6 +2351,18 @@ operator's answer among it. Open stalls appear in `moxi rounds list`, `moxi roun
 next --json` and the Rounds page even when comms is unavailable. The timer is off until
 `notices.timer = true` is set in rounds' config. While it is off, a failed notice waits
 for a later lander to retry it, and no stall is found or told.
+
+An install step is not operator work. The timer keeps one clock for each install prefix
+and host that is behind, from its oldest open install step. Its one notice names every
+round and stage that install does not carry and both the recorded update line and `moxi
+rounds installed`. A later landing adds another step to `next` and `show` but sends no
+second notice. Once an installed run closes all of that install's steps, its next
+landing starts a new clock. Each step is owed by its project's director, or by its
+round's lead when no director is set, and every owner of a step there gets the notice
+once, as its named copy, with the queue owner. When the steps have more than one owner,
+the notice names each step's (`owed by <name>`). An owner whose first step there lands
+while the install is still behind starts its own clock and is told once; a later step
+for an owner already told sends nothing.
 
 `notices.tell_stalls` (true by default) is the switch of the stall part alone. Set it to
 false and the timer still closes install steps, retries lander notices, Landed lines and
@@ -3557,6 +3583,42 @@ Since 0.1.6, with one place too:
 - the lock stays taken while an orphaned run still runs, where a dead holder freed it at
   once;
 - on Windows a check ends when the rounds process that started it dies.
+
+### A check's temp folder
+
+pytest keeps every run's temp tree in one shared folder under its temp root, and one
+run's end can remove another's tree there. So each command rounds runs that runs a
+project's tests gets a temp folder of its own, in pytest's `PYTEST_DEBUG_TEMPROOT`: the
+check in every form (scoped, `--full`, `--step`, `ci.local`), a lane's run on its
+machine, the lander's candidate runs and a pre-check part. It works for any project, on
+every system; a command that doesn't run pytest just leaves the folder empty. `TMPDIR`
+and the rest of the command's environment stay as they were.
+
+The folder is named `mxc-` and six characters, with a lock file `mxc-<6>.lock` beside it
+while the command runs. It goes in the first of these places that is outside Moxi's own
+folders and whose path is short enough (at most 12 bytes, links resolved) for a test's
+Unix socket under it:
+
+1. the folder the caller's `PYTEST_DEBUG_TEMPROOT` names;
+2. the system temp folder;
+3. `/tmp`, on Linux and macOS.
+
+When none is short enough it goes in `/tmp`, and on Windows, where Python makes no Unix
+sockets, in the system temp folder. When every one is inside Moxi's own folders the
+command is refused, naming them.
+
+A command that passes has its folder removed. One that fails, or is ended at its time
+limit, keeps its folder if it holds anything, with `mxc-<6>.kept` beside it: JSON naming
+when it was kept, the command, its working folder and its output file, and the place
+passed over for its length, if one was. Each place keeps the newest three. A pre-check
+part that runs on detached keeps its folder until no process uses it. Before rounds makes
+a folder it removes those a killed command or an ended detached part left: ones whose
+lock is free and that no process of yours works in or names. It touches nothing else in
+the place.
+
+A test run that makes its own folder inside its temp root (Moxi's own tests do) makes it
+inside this one, so a kept folder holds it too. A run whose own settings put its temp
+elsewhere leaves this folder empty.
 
 ### Lanes
 

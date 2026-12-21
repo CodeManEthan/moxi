@@ -40,7 +40,7 @@ from .. import config
 from .. import document as _document
 from ..proxy import Client, Proxy, UpstreamError, downstream
 from ..router import Router, forwarded
-from ..session import PUSH_PATH, WORKER_PATH, Static, admitted
+from ..session import PUSH_PATH, WORKER_PATH, Static, admitted, person_mark
 from . import access as _access
 from .acts import PATHS as ACT_PATHS
 from .acts import Acts
@@ -399,7 +399,8 @@ class GatewayRouter:
             target += "?" + query.decode("ascii")
         try:
             response = await self.client.request(module, "GET", target,
-                                                 headers=scope.get("headers") or ())
+                                                 headers=scope.get("headers") or (),
+                                                 person=person_mark.get())
         except UpstreamError as exc:
             body = redact(exc.body, ERROR_SHAPE, self.key())
             return _json(exc.status, body)
