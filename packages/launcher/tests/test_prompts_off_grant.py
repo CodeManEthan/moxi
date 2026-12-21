@@ -160,10 +160,30 @@ def test_a_granted_launch_passes_the_host_needs_guards_and_records_it(turns):
     assert "--needs-guards" not in plain.argv
 
 
-@pytest.mark.parametrize("kind", ["resume_of", "relaunch_of"])
-def test_a_replay_carries_the_needs_guards_mark_without_judging_again(turns, kind):
+def stored_row(request_id="r1"):
     from moxi_launcher import store
 
+    conn = store.connect()
+    try:
+        return store.insert(conn, request_id=request_id, by="ann", harness="copilot",
+                            target="acp", cwd="/work",
+                            values={"mode": "acp", "harness": "copilot", "target": "acp",
+                                    "cwd": "/work", "off_posture": False,
+                                    "needs_guards": True, "session_mode": "allow-all"},
+                            argv=[HOST, "--harness", "copilot"], env={}, posture="",
+                            session_id=SID).row
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("kind", ["resume_of", "relaunch_of"])
+def test_a_replay_carries_the_needs_guards_mark_without_judging_again(turns, kind,
+                                                                      monkeypatch):
+    from moxi_launcher import store
+
+    # The replay works its mode out again for the modules installed now; turns is one,
+    # whatever the test's own environment has installed.
+    monkeypatch.setattr(presets, "_avail", lambda available: available or only("turns"))
     conn = store.connect()
     try:
         row = store.insert(conn, request_id="r1", by="ann", harness="copilot", target="acp",
@@ -201,3 +221,34 @@ def test_the_queue_checks_read_the_grant_only_for_an_acp_launch(turns):
     assert rotation.ungranted_rows(held, {}, "copilot", "headless") == ["session_mode"]
     turns.profile = profile(prompts_off_proved=False)
     assert rotation.ungranted_rows(held, {}, "copilot", "acp") == ["session_mode"]
+
+
+@pytest.fixture
+def built(turns, monkeypatch):
+    """`turns`, with turns' command for the ACP host and its availability stood in, so a
+    launch builds whole whether or not turns is installed beside the launcher."""
+    monkeypatch.setattr(presets, "acp_command", lambda _harness, _env=None: ("copilot",))
+    monkeypatch.setattr(presets, "_avail", lambda available: available or only("turns"))
+    return turns
+
+
+def test_a_granted_launch_built_whole_gives_the_host_needs_guards(built):
+    got = resolve()
+    composed = compose.build(SimpleNamespace(request_id="r1", actor="ann"), got,
+                             modules=frozenset({"turns"}))
+    assert composed.argv[0] == HOST and "--needs-guards" in composed.argv
+    assert composed.values["needs_guards"] is True
+    refused = resolve(off_posture=True)
+    plain = compose.build(SimpleNamespace(request_id="r2", actor="ann"), refused,
+                          modules=frozenset({"turns"}))
+    assert "--needs-guards" not in plain.argv
+
+
+@pytest.mark.parametrize("kind", ["resume_of", "relaunch_of"])
+def test_a_replay_built_whole_gives_the_host_needs_guards_again(built, kind):
+    request = api.ReplayRequest(stored_row(), request_id="r2", session_id=SID, actor="ann",
+                                **{kind: "r1"})
+    composed = compose.build(request, api._replayed(request),  # noqa: SLF001
+                             modules=frozenset({"turns"}))
+    assert "--needs-guards" in composed.argv
+    assert composed.values["needs_guards"] is True
