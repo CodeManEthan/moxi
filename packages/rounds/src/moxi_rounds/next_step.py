@@ -704,7 +704,7 @@ def groups(found: showing.Shown, every: Sequence[steps.Step], models, seen=None,
 
 
 def switch_group(name: str, one: switches.Switch,
-                 owed: switches.Obligation | None = None) -> dict:
+                 owed: switches.Obligation | None = None, *, by: str | None = None) -> dict:
     """The group of `one`'s due obligation (`owed`; the lead's step, read from the log
     alone, when not given). An answered-off install question says to mark it and
     carries no `how`; a step carries the `how` of the way it turns, or none."""
@@ -714,9 +714,15 @@ def switch_group(name: str, one: switches.Switch,
     detail = ({"id": one.id, "line": one.line(), "mark": switches.OFF}
               if owed.what == switches.MARK_OWED else
               {"id": one.id, "line": one.line(), "how": owed.how, "turns": one.step})
+    if one.kind == switches.INSTALL:
+        detail.update(kind=one.kind, prefix=one.prefix, host=one.host,
+                      stage=one.stage, recorded_at=one.at, recorded_n=one.raised)
+    then = ("moxi rounds installed" if one.kind == switches.INSTALL
+            else switches.mark_line(name, one.id))
     return {"step": f"switch {one.id}", "stage": one.stage, "state": steps.READY,
-            "built": True, "by": owed.by, "tier": None, "model": None,
-            "reads": [], "write": None, "then": [switches.mark_line(name, one.id)],
+            "built": True, "by": owed.by if by is None else by,
+            "tier": None, "model": None,
+            "reads": [], "write": None, "then": [then],
             "questions": [], "waits": [], "causes": [],
             "switch": detail}
 
@@ -734,7 +740,7 @@ def switch_steps(state: states.State, *,
             if switches.operator_owned(one, core):
                 continue
             owed = switches.obligation(one, core)
-            if owed is not None and owed.by == switches.LEAD:
+            if owed is not None and owed.by in (switches.LEAD, switches.DIRECTOR):
                 found.append((one, owed))
     return tuple(found)
 
@@ -742,15 +748,27 @@ def switch_steps(state: states.State, *,
 def lead_steps(state: states.State, *,
                core: switches.Core | None = None) -> tuple[switches.Switch, ...]:
     """The switches of `switch_steps`: the due steps the lead owes."""
-    return tuple(one for one, _owed in switch_steps(state, core=core))
+    return tuple(one for one, owed in switch_steps(state, core=core)
+                 if owed.by == switches.LEAD)
 
 
-def _groups(found: showing.Shown, models, seen) -> list[dict]:
+def _switch_by(found: showing.Shown, owed: switches.Obligation, settings) -> str:
+    """The agent name `next` gives a director-owned install step."""
+    if owed.by != switches.DIRECTOR:
+        return owed.by
+    director = own.build_setting(settings, found.project, "director")
+    lead = leads.of(found.state, found.project_lead)
+    return director or (lead or {}).get("name") or switches.DIRECTOR
+
+
+def _groups(found: showing.Shown, models, seen, settings=None) -> list[dict]:
+    settings = own.load() if settings is None else settings
     every = steps.of(found.state, name=found.name, on_closed=found.on_closed,
                      register=found.register, seen=seen)
     found_groups = groups(found, every, models, seen)
     if found.state.status == states.OPEN:
-        found_groups += [switch_group(found.name, one, owed)
+        found_groups += [switch_group(found.name, one, owed,
+                                      by=_switch_by(found, owed, settings))
                          for one, owed in switch_steps(found.state)]
     return found_groups
 
@@ -872,7 +890,7 @@ def read(name: str, *, settings=None, run_trial: bool = True) -> dict:
     seen = checking.seen_of(found.state, found.name, settings=settings,
                           run_trial=run_trial)
     return {**said, "status": found.state.status, "flow": found.state.flow,
-            "groups": _groups(found, settings["models"], seen),
+            "groups": _groups(found, settings["models"], seen, settings),
             "close": (None if found.state.status != states.OPEN
                       else {"waits": list(closing.waits(
                           found.state, on_closed=found.on_closed,
