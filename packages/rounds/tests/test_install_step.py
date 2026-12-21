@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from pathlib import Path
 
 import pytest
 from moxi import source
 from test_finish import ROUND, build_of, configure, of_type, ready, repo  # noqa: F401
+from test_landed import FakeComms
 
-from moxi_rounds import (builds, finishing, folders, install_steps, log, opening, places,
-                        state, switches, write)
+from moxi_rounds import (builds, finishing, folders, index, install_steps, listing, log,
+                         opening, paths, places, state, switches, write)
 from moxi_rounds import settings as own
 from moxi_rounds.cli import main
 from moxi_rounds.errors import BadArgument, Refused
@@ -480,8 +482,9 @@ def test_installed_writes_nothing_without_a_done_record(tmp_path):
     assert unreadable.marked == () and "not JSON" in unreadable.pending
 
 
-def test_installed_closes_a_carried_landing_and_a_second_run_writes_nothing(
-        git_repo, tmp_path):
+def test_installed_closes_a_carried_landing_and_tells_it_once(
+        git_repo, tmp_path, write_config, monkeypatch):
+    switch_id = "N" + "1"
     head = git_repo.rev()
     landing = git_repo.commit("work.txt", "the work")
     prefix = tmp_path / "py"
@@ -489,9 +492,14 @@ def test_installed_closes_a_carried_landing_and_a_second_run_writes_nothing(
                  commit=landing)
     add_project("proj-a", git_repo.root, tmp_path / "notes")
     path = put_switch("proj-a/a-round", landing=head, prefix=prefix)
+    write_config('[defaults]\nlanded_to = ["fleet-lead"]\n')
+    comms = FakeComms()
+    monkeypatch.setattr(
+        install_steps.landed, "tell_on",
+        lambda *_args, **_kwargs: pytest.fail("an install close sent an On line"))
 
-    closed = install_steps.installed(by="lead", prefix=str(prefix))
-    again = install_steps.installed(by="lead", prefix=str(prefix))
+    closed = install_steps.installed(by="lead", prefix=str(prefix), comms=comms)
+    again = install_steps.installed(by="lead", prefix=str(prefix), comms=comms)
 
     assert [(one.name, one.switch_id, one.commit) for one in closed.marked] == [
         ("proj-a/a-round", "N1", landing)]
@@ -500,6 +508,9 @@ def test_installed_closes_a_carried_landing_and_a_second_run_writes_nothing(
     assert event["read"] is True and event["value"] == landing
     assert event["host"] == places.host() and event["turn"] == "on"
     assert "record" not in event
+    assert comms.to("fleet-lead") == [
+        f"Installed: proj-a/a-round B1 ({switch_id}); the install at {prefix} is at "
+        f"{landing[:12]}."]
 
 
 def test_installed_leaves_a_step_the_record_does_not_carry_and_one_for_another_install(
@@ -545,6 +556,42 @@ def test_installed_closes_an_open_round_of_any_project(git_repo, tmp_path):
     assert marked_of(ours) and marked_of(theirs) and marked_of(missed) == []
 
 
+def test_installed_names_each_closed_step_with_its_own_source_commit(
+        git_repo, tmp_path, write_config, monkeypatch):
+    landing = git_repo.rev()
+    other_root = tmp_path / "other-root"
+    other_root.mkdir()
+    prefix = tmp_path / "py"
+    write_record(prefix, repo=str(git_repo.root), branch="main", paths=["README"],
+                 commit="a" * 40,
+                 extra=[{"root": str(other_root), "repo": str(other_root),
+                         "branch": "main", "commit": "b" * 40, "dirty": False,
+                         "paths": ["."]}])
+    monkeypatch.setattr(install_steps.source, "carries",
+                        lambda _repo, _landing, prefix=None: True)
+    add_project("proj-a", git_repo.root, tmp_path / "notes-a")
+    add_project("proj-b", other_root, tmp_path / "notes-b")
+    put_switch("proj-a/one", landing=landing, prefix=prefix)
+    put_switch("proj-b/two", landing=landing, prefix=prefix, repo="proj-b")
+    put_switch("proj-a/three", landing=landing, prefix=prefix, stage="B2")
+    write_config('[defaults]\nlanded_to = ["fleet-lead"]\n')
+    comms = FakeComms()
+
+    closed = install_steps.installed(by="lead", prefix=str(prefix), comms=comms)
+
+    assert sorted((one.name, one.commit[0]) for one in closed.marked) == [
+        ("proj-a/one", "a"), ("proj-a/three", "a"), ("proj-b/two", "b")]
+    (line,) = comms.to("fleet-lead")
+    switch_id = "N" + "1"
+    groups = {
+        "a": (f"proj-a/one B1 ({switch_id}), proj-a/three B2 ({switch_id}) at "
+              "aaaaaaaaaaaa"),
+        "b": f"proj-b/two B1 ({switch_id}) at bbbbbbbbbbbb"}
+    order = list(dict.fromkeys(one.commit[0] for one in closed.marked))
+    assert line == (f"Installed: {'; '.join(groups[one] for one in order)}; the install "
+                    f"at {prefix} carries each at that commit.")
+
+
 def test_a_local_origin_is_closed_through_the_sources_repo(git_repo, tmp_path):
     landing = git_repo.rev()
     checkout = tmp_path / "checkout"
@@ -559,6 +606,39 @@ def test_a_local_origin_is_closed_through_the_sources_repo(git_repo, tmp_path):
 
     assert marked.commit == landing
     assert marked_of(path)[0]["value"] == landing
+
+
+#: The count main's index rows were made under before install rows carried their kind.
+MAIN_DERIVED = 37
+
+
+def test_an_install_row_indexed_by_main_is_made_again_as_the_directors(
+        git_repo, tmp_path):
+    landing = git_repo.rev()
+    add_project("proj-a", git_repo.root, tmp_path / "notes")
+    put_switch("proj-a/a-round", landing=landing, prefix=tmp_path / "py")
+    rounds_dir = folders.home("proj-a").rounds_dir
+    index.refresh("proj-a", rounds_dir, "a-round")
+    # As main's code left the row, under its count: needs director, none of the install
+    # fields.
+    conn = sqlite3.connect(paths.index_file())
+    with conn:
+        (body,) = conn.execute("SELECT body FROM items WHERE kind = ?",
+                               (index.SWITCH,)).fetchone()
+        old = {key: value for key, value in json.loads(body).items()
+               if key not in {"kind", "landing", "repo", "prefix", "host"}}
+        conn.execute("UPDATE items SET body = ? WHERE kind = ?",
+                     (json.dumps(old), index.SWITCH))
+        conn.execute("UPDATE logs SET derived = ?", (MAIN_DERIVED,))
+    conn.close()
+    assert old["needs"] == "director"
+
+    (item,) = index.read("proj-a", rounds_dir, "a-round").of(index.SWITCH)
+
+    read = switches.from_body(item.id, item.body)
+    assert (read.kind, read.needs, read.landing) == ("install", "director", landing)
+    assert switches.owner(read, fenced=False) == switches.DIRECTOR
+    assert listing.operator_owes({**item.body, "due": True}) is None
 
 
 def _read_as(monkeypatch, body: dict) -> dict:

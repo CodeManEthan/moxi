@@ -12,6 +12,12 @@
   `snapshot.near_hours` before the moment, and other seat sessions that ran meanwhile.
   It exits 1 for a run with a flag. New settings `snapshot.flag_share` (0.5) and
   `snapshot.near_hours` (24). It needs moxi-sessions' interface 14, as a seat does.
+- memory's index locks with the core's shared lock, so search, status, the doctor, weigh
+  and the ingest child run on Windows too, and so does `moxi memory snapshot`; export and
+  import still run on Linux and macOS only.
+- memory registers `moxi_memory.start:stored` in sessions' `moxi.sessions.stored` group:
+  when sessions stores uploaded sessions, memory starts one catch-up walk, which reads
+  the upload store as it reads every root, its rows marked `uploaded`.
 - A seat on a snapshot (interface 5): `snapshot_plan` reads a snapshot and gives the
   variables a seat runs with, making nothing; `make_snapshot_run` makes the run folder in
   the snapshot (the session table and recall log copied in, the run's lock, and the

@@ -65,7 +65,7 @@ from moxi_ui.loopback.api import Entry, RequestView, Table, response_headers
 
 from .. import session as _session
 from ..router import NAVIGATION
-from ..session import SessionStore, Static, admitted, cookie_ids, key_of
+from ..session import SessionStore, Static, admitted, cookie_ids, key_of, person_mark
 from . import pairing, passkeys
 from .address import Kept
 from .devices import Device, Devices, Full
@@ -352,6 +352,7 @@ class Access:
         """Gate 4 on the gateway's profile: True to admit, by the class of the one entry
         `check` found. A request a session admits has its id hash in `admitted`."""
         admitted.set(None)
+        person_mark.set(False)
         headers = view.headers
         if entry is not None and entry.raw_path == _session.WORKER_PATH:
             return entry.method == "GET" and _session.is_worker_request(headers)
@@ -363,11 +364,11 @@ class Access:
             return self._admit(self.signed_in(headers))
         return self._admit(self.signed_in(headers, need_key=True))
 
-    @staticmethod
-    def _admit(id_hash: str | None) -> bool:
+    def _admit(self, id_hash: str | None) -> bool:
         if id_hash is None:
             return False
         admitted.set(id_hash)
+        person_mark.set(self.store.person_of(id_hash))
         return True
 
     def signed_in(self, headers: Iterable[tuple[bytes, bytes]], *,
@@ -462,7 +463,7 @@ class Access:
         return kept
 
     def _sign_in(self, device: Device) -> Static:
-        session_id, key = self.store.mint(owner=device.id)
+        session_id, key = self.store.mint(owner=device.id, person=device.person)
         id_hash = hashlib.sha256(session_id.encode("ascii")).hexdigest()
         self.audit("signin", {"device": device.id, "session": session_hash(id_hash)})
         return signed_in_answer(session_id, key, device.id)
@@ -474,9 +475,10 @@ class Access:
 
     def _begin_pairing(self, code: object, name: str) -> Static:
         kept = self._where()
-        if not self.tickets.redeem(code):
+        person = self.tickets.redeem_with_person(code)
+        if person is None:
             return self._refuse("pairing", PAIR_BEGIN)
-        state = self.pairings.begin(name)
+        state = self.pairings.begin(name, person=person)
         options = passkeys.creation_options(rp_id=kept.host, user_id=state.user_id,
                                             name=name, challenge=state.challenge)
         return _json(200, {"pairing": state.id, "options": options})
@@ -509,7 +511,7 @@ class Access:
                 public_key=made.public_key if made else None,
                 sign_count=made.sign_count if made else 0, host=kept.host,
                 provider=kept.provider, change=kept.change,
-                replaces=replaces.id if replaces else None)
+                replaces=replaces.id if replaces else None, person=state.person)
         except Full as full_exc:
             return _json(409, {"error": str(full_exc)})
         self._known[device.id] = device
