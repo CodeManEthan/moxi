@@ -106,6 +106,11 @@ module's changes, and only those, in schema order. Each runs as one `moxi config
 back. The Save line then says what was saved and when each change applies, or `<k> of <n>
 saved`, with each change that was not saved saying why beside its row.
 
+For a session opened from the operator's own terminal, every write child carries
+`MOXI_UI_PERSON=1`. An unmarked session's child carries no value, even if the shell
+inherited one. Settings adds the hand-off only to `set`, `unset` and `answer` children;
+the schema reads that precede them keep the shell's ordinary child environment.
+
 A change is not written when the key's value moved since the page read it (another tab, a
 hand edit, an item added to a list elsewhere): the row says so, keeps what was typed, and a
 second Save writes it. A list is sent whole and never merged.

@@ -12,7 +12,7 @@ import moxi.store
 import pytest
 
 from moxi_projects import api, store
-from moxi_projects.errors import Refused, Usage
+from moxi_projects.errors import Refused, UpgradeRefused, Usage
 
 
 def rooted(path: str) -> str:
@@ -40,6 +40,16 @@ def _set_user_version(path, version: int) -> None:
         conn.commit()
     finally:
         conn.close()
+
+
+def _refuse_loose(monkeypatch) -> None:
+    """This process is loose code, and the test fence does not own the store."""
+    import importlib
+
+    claim = importlib.import_module("moxi._store_claim")
+    monkeypatch.setattr(claim, "source", lambda: claim.Source("loose"))
+    monkeypatch.setattr(claim, "_test_owns", lambda path: False)
+    monkeypatch.setattr(claim, "_checkout_store_upgrade", False)
 
 
 # --- where it lives, and the first write -------------------------------------------------
@@ -193,6 +203,24 @@ def test_a_newer_store_refuses_a_write_with_exit_3(golden_copy, store_path):
     assert isinstance(caught.value, api.TooNew)
     assert caught.value.exit_code == 3
     assert _bytes(store_path) == before
+
+
+def test_a_migration_the_core_refuses_keeps_its_words(golden_copy, store_path, monkeypatch):
+    _set_user_version(store_path, api._VERSION - 1)
+    _refuse_loose(monkeypatch)
+    assert api.get("alpha").key == "alpha"
+    with pytest.raises(UpgradeRefused) as caught:
+        store.write(lambda conn: store.add_agent(conn, "gamma", "x"))
+    exc = caught.value
+    assert exc.reason == exc.fix == str(exc)
+    assert exc.exit_code == 3
+    assert isinstance(exc, api.Unreadable)
+    assert isinstance(exc, moxi.store.StoreUpgradeRefused)
+    assert not isinstance(exc, api.TooNew)
+    assert "Nothing was changed" in str(exc)
+    assert "MOXI_CHECKOUT_STORE_UPGRADE=1" in str(exc)
+    assert "moxi install projects" not in str(exc)
+    assert _user_version(store_path) == api._VERSION - 1
 
 
 def test_a_write_stops_when_another_release_migrated_past_it_under_the_lock(

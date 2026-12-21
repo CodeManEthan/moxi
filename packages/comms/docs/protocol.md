@@ -18,7 +18,10 @@ live. Numbers named here are in `src/moxi_comms/constants.py`.
   and what each name is owed stays in the store.
 - **Delivery adapters** connect to the daemon, bind a name, and put mail in front of a
   model at a turn boundary: `claude-shim` (a Claude Code session), `codex` (turns'
-  Codex host) and `opencode` (turns' OpenCode host). The kind `connector` is comms'
+  Codex host), `opencode` (turns' OpenCode host), `pi` (a Pi session, through turns' Pi
+  extension), and `copilot`, `muse`, `antigravity` and `grok` (turns' ACP host). An ACP
+  session of Claude Code, Codex or OpenCode binds as `claude-shim`, `codex` or
+  `opencode`. The kind `connector` is comms'
   provider in the connector, which serves the Claude apps, and `speech` is a person
   speaking through voice, which binds the operator's name as it. Both are person kinds,
   so their mail is never held and their cache is never read.
@@ -390,8 +393,11 @@ began, and whose row would be queued after it, reads once more and that read dec
 so a read made in the same lag never leaves its row behind the release. A `[held]` send
 takes no read and always waits for the next turn end.
 
-A row handed to a binding is handed to it again only after its adapter reports it
-unhandled or the binding ends, at the next release point. A send that passes its read
+A row becomes handed only in the same locked step that retains its payload for the
+name's current binding. If the payload cannot be built or the row cannot be booked, it
+stays waiting for another release point. A row handed to a binding is handed to it again
+only after its adapter reports it unhandled or the binding ends, at the next release
+point. A send that passes its read
 is pushed whatever rows wait for the name, rows a turn left unhandled included, so it can
 reach the session before an older message; each carries its id. When a binding ends,
 every row it was handed and had not had acked waits again. An `agent-N` name has no rows while
@@ -496,7 +502,8 @@ line that isn't JSON-RPC 2.0 gets the JSON-RPC error and the connection closes.
 ->  {"jsonrpc": "2.0", "id": 2, "method": "unread",
      "params": {"order": "newest", "limit": 5, "front": "only"}}
 <-  {"jsonrpc": "2.0", "id": 2, "result": {"messages": [...], "total": 12,
-     "front_total": 2, "oldest_at": "...", "newest_at": "...", "backlog_upto": "..."}}
+     "front_total": 2, "oldest_at": "...", "newest_at": "...", "backlog_upto": "...",
+     "unlisted": ["<id>"]}}
 ->  {"jsonrpc": "2.0", "id": 3, "method": "open_digest", "params": {"ids": ["<id>", ...]}}
 <-  {"jsonrpc": "2.0", "id": 3, "result": {"digest": 17, "ids": ["<id>", ...], "dropped": []}}
 ->  {"jsonrpc": "2.0", "method": "injected", "params": {"digest": 17, "text": "...", "seq": 7}}
@@ -560,12 +567,17 @@ above its bound. `brief: true` reduces each message to `message_id`, `author`,
 
 `reply_to` and `author`, given together, select one reply and add `reply_state`:
 `handed`, `waiting`, `held`, `shown` when an answered digest listed it, or `absent`.
-The daemon searches answered digests only after the record's sent index finds the
-reply. A handed reply may be in the overflow. `total` counts every distinct live unread
-row for the name, including held rows; `front_total` counts the front subset;
+The unread snapshot itself supplies the state when it contains the reply; only then does
+the daemon fall back to the record's sent index and answered digests. A handed reply may
+be in the overflow. Every handed row counted by `unread` is in `messages` when no filter
+or limit leaves it out. `total` counts every distinct live unread row for the name,
+including held rows; `front_total` counts the front subset;
 `oldest_at` and `newest_at` are their record timestamps; and `backlog_upto` is the
-highest id among the non-front rows. List filters do not change these counts. The read
-changes no row, digest, cursor, window or overflow.
+highest id among the non-front rows. `unlisted` holds ordinary ids at or below that
+bound which no page could list yet because they are waiting or in an open digest. A
+message counted but not listed is therefore one that cannot be read yet, rather than a
+handed row missing its payload. List filters do not change these counts. The read changes
+no row, digest, cursor, window or overflow.
 
 `open_digest` takes every accepted id out of the pushed window or overflow before it
 tops the window up, so an overflow message already taken into a digest is not pushed

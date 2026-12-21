@@ -165,6 +165,16 @@ def _set_user_version(path, version: int) -> None:
         conn.close()
 
 
+def _refuse_loose(monkeypatch) -> None:
+    """This process is loose code, and the test fence does not own the store."""
+    import importlib
+
+    claim = importlib.import_module("moxi._store_claim")
+    monkeypatch.setattr(claim, "source", lambda: claim.Source("loose"))
+    monkeypatch.setattr(claim, "_test_owns", lambda path: False)
+    monkeypatch.setattr(claim, "_checkout_store_upgrade", False)
+
+
 def _status_rows(path) -> list[str]:
     conn = sqlite3.connect(path)
     try:
@@ -767,6 +777,16 @@ def test_a_newer_store_is_refused_with_the_upgrade(golden_copy, store_path):
                                               {"key": "gamma", "name": "scout"})):
         said = refused(answer)
         assert "newer than" in said and "fix: upgrade it with `moxi install projects`" in said
+
+
+def test_a_refused_migration_is_shown_once(golden_copy, store_path, monkeypatch):
+    _set_user_version(store_path, api._VERSION - 1)
+    _refuse_loose(monkeypatch)
+    said = refused(post("/api/agents-add", {"key": "gamma", "name": "scout"}))
+    assert said.count("Nothing was changed") == 1
+    assert "MOXI_CHECKOUT_STORE_UPGRADE=1" in said
+    assert "moxi install projects" not in said
+    assert "; fix:" not in said
 
 
 def test_an_unreadable_store_is_refused(store_path):

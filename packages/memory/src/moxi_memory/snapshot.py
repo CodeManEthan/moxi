@@ -48,8 +48,8 @@ read the cut list; the state template, from the trimmed index; the index's recor
 config copies; the manifest and `excluded.jsonl`; the purge of the index copy and the
 state template; their seal; the files made read-only; and the rename.
 
-Memory takes `fcntl` locks and runs only on Linux and macOS, so snapshots exist there;
-this module's own locks go through `moxi.files`.
+A cut's locks go through `moxi.files`, and its lock file goes after its lock is let go,
+since Windows removes no file a process has open.
 """
 
 from __future__ import annotations
@@ -208,8 +208,13 @@ def names(env: Mapping[str, str] | None = None) -> dict[str, str]:
 def ledger_sessions(env: Mapping[str, str] | None = None) -> tuple[str, ...]:
     """Every session the runs ledger names: each line's `session`. A line that doesn't
     read as one is skipped."""
+    return sessions_in_ledger(ledger_path(env))
+
+
+def sessions_in_ledger(ledger: Path) -> tuple[str, ...]:
+    """Every session the runs ledger at `ledger` names, as `ledger_sessions` reads them."""
     try:
-        text = ledger_path(env).read_text(encoding="utf-8")
+        text = ledger.read_text(encoding="utf-8")
     except (FileNotFoundError, NotADirectoryError):
         return ()
     out: dict[str, None] = {}
@@ -306,16 +311,28 @@ def _cutting(env):
     remove_stale_parts(env)
     snapshot_id = secrets.token_hex(6)
     lock = snaps / f".{snapshot_id}.part.lock"
-    with files.lock(lock, timeout_s=0):
-        part = snaps / f".{snapshot_id}.part"
-        part.mkdir(mode=0o700)
-        try:
-            yield snapshot_id, part
-        except BaseException:
-            remove_tree(part)
+    try:
+        with files.lock(lock, timeout_s=0):
+            part = snaps / f".{snapshot_id}.part"
+            part.mkdir(mode=0o700)
+            try:
+                yield snapshot_id, part
+            except BaseException:
+                remove_tree(part)
+                raise
+    finally:
+        _remove_lock(lock)
+
+
+def _remove_lock(lock: Path) -> None:
+    """Remove a part's lock file, its lock already let go: Windows removes no file a
+    process has open. One another process has open there at that moment is left for a
+    later cut's `remove_stale_parts`."""
+    try:
+        lock.unlink(missing_ok=True)
+    except PermissionError:
+        if os.name != "nt":
             raise
-        finally:
-            lock.unlink(missing_ok=True)
 
 
 def remove_stale_parts(env: Mapping[str, str] | None = None) -> list[str]:
@@ -336,9 +353,9 @@ def remove_stale_parts(env: Mapping[str, str] | None = None) -> list[str]:
         try:
             with files.lock(lock, timeout_s=0):
                 remove_tree(snaps / f".{snapshot_id}.part")
-                lock.unlink(missing_ok=True)
         except (files.LockTimeout, RuntimeError):
             continue
+        _remove_lock(lock)
         removed.append(snapshot_id)
     return removed
 
@@ -576,7 +593,7 @@ def _tree(cut: _Cut, api, source_dir: Path, copy: str, exclude: Sequence[str]) -
 
 #: The keys each config copy sets, by module, over the operator's own.
 CONFIG_KEYS = {
-    "memory": {"ingest.timer.enabled": False},
+    "memory": {"guard.snapshot_read": True, "ingest.timer.enabled": False},
     "notes": {"export.after_snapshot": False, "snapshot.session_end": False,
               "snapshot.timer": False},
     "sessions": {"claude.account_dirs": [], "claude.archives": [], "codex.archives": [],
@@ -751,6 +768,7 @@ __all__ = [
     "remove_stale_parts",
     "remove_tree",
     "sessions_api",
+    "sessions_in_ledger",
     "snapshots_dir",
     "write_config_copies",
     "write_toml",

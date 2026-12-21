@@ -221,6 +221,64 @@ def test_the_verb_is_listed_in_help(capsys):
     assert "codex" in capsys.readouterr().out
 
 
+def test_a_turns_host_refusal_stops_before_the_extra_question(
+        tmp_path, monkeypatch):
+    import moxi_turns
+
+    seen = {}
+
+    def host_refusal(env=None):
+        seen["env"] = env
+        return "it doesn't run on Windows yet"
+
+    monkeypatch.setattr(moxi_turns, "codex_host_refusal", host_refusal, raising=False)
+    monkeypatch.setattr(
+        moxi_turns, "codex_host_available",
+        lambda: pytest.fail("the extra is a separate question after the host refusal"))
+    launch = plan(args("--name", NAME, "--no-window"), cwd=str(tmp_path))
+    refused = codex_wrapper._cannot_start("host", launch)
+    assert refused is not None
+    assert str(refused) == ("turns' Codex host can't start here: it doesn't run on "
+                            "Windows yet")
+    assert refused.code == moxi_exit.ERROR
+    assert seen["env"]["MOXI_COMMS_NAME"] == NAME
+
+
+def test_the_wrapper_prints_turns_host_refusal_and_exits_error(
+        tmp_path, monkeypatch, capsys):
+    import moxi_turns
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(codex_wrapper, "tools_endpoint", lambda: (None, "not asked"))
+    monkeypatch.setattr(
+        moxi_turns, "codex_host_refusal",
+        lambda env=None: "it doesn't run on Windows yet", raising=False)
+    code = codex_wrapper.main(["--name", NAME, "--no-window"], prog="moxi comms codex")
+    assert code == moxi_exit.ERROR
+    assert ("moxi comms codex: turns' Codex host can't start here: it doesn't run on "
+            "Windows yet") in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("has_answer", [False, True])
+def test_an_older_turns_or_one_with_no_refusal_keeps_the_extra_question(
+        tmp_path, monkeypatch, has_answer):
+    import moxi_turns
+
+    if has_answer:
+        monkeypatch.setattr(moxi_turns, "codex_host_refusal", lambda env=None: None,
+                            raising=False)
+    else:
+        monkeypatch.delitem(moxi_turns._WHERE, "codex_host_refusal", raising=False)  # noqa: SLF001 -- turns loads its names from this table
+        monkeypatch.delattr(moxi_turns, "codex_host_refusal", raising=False)
+        assert not hasattr(moxi_turns, "codex_host_refusal")
+    monkeypatch.setattr(moxi_turns, "codex_host_available", lambda: False)
+    launch = plan(args("--name", NAME, "--no-window"), cwd=str(tmp_path))
+    refused = codex_wrapper._cannot_start("host", launch)
+    assert refused is not None
+    assert str(refused) == "turns' Codex host can't start: moxi-turns needs its codex extra"
+    assert refused.code == moxi_exit.ERROR
+
+
 # --------------------------------------------------------------------------- the env
 
 def test_the_hosts_env_carries_this_identity_alone_and_no_lifeline(
@@ -286,6 +344,7 @@ def run_wrapper(fake_host, *argv, env=None):
             f"moxi.paths.script = lambda name: __import__('pathlib').Path("
             f"{str(fake_host.script)!r})\n"
             "moxi_turns.codex_host_available = lambda: True\n"
+            "moxi_turns.codex_host_refusal = lambda env=None: None\n"
             "from moxi_comms.adapters import codex_wrapper\n"
             f"raise SystemExit(codex_wrapper.main({list(argv)!r}))\n")
     wrapper_env = dict(os.environ if env is None else env)
