@@ -2577,8 +2577,8 @@ with reason `handed-off`, jobs waiting `--after JOB` wait after the replacement 
 and the replacement keeps JOB's chain and hand-off path. Its first run starts from that
 file when it remains; if the file has gone, the run starts without it and its launch
 event records `handoff_missing`. A later run starts from it the same way while every run
-before it ended rate-limited. `queue show --json` exposes the replacement's
-`handoff_of` setting. A failed add changes none of these jobs.
+before it ended rate-limited or with only a synthetic error. `queue show --json` exposes
+the replacement's `handoff_of` setting. A failed add changes none of these jobs.
 
 The guard reads only rounds' fixed line. A hand-written brief with no such line, a fix
 started outside the queue, and command jobs are outside it. It keys a build by round and
