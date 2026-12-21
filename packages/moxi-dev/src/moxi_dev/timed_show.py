@@ -51,6 +51,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -156,8 +157,10 @@ def machine_report(name: str, machine_dir: Path, walk_shas: Sequence[str],
             continue
         index, sha, (factor, result) = newest
         row.update(outcome=result.get("outcome"), reading=result.get("reading"),
-                   budget=result.get("budget"), unit=result.get("unit"), commit=sha,
+                   budget=result.get("budget"), unit=result.get("unit"),
+                   failure=result.get("failure"), reason=result.get("reason"), commit=sha,
                    run=result.get("run"), slack=factor)
+        row["cause"] = _cause(row)
         if result.get("outcome") == "failed":
             verdict_failed = True
             first_fail, last_pass = sha, None
@@ -247,9 +250,27 @@ def _tick_lines(name: str, tick: dict[str, Any] | None) -> list[str]:
     return [text]
 
 
+def _cause(row: dict[str, Any]) -> str | None:
+    failure = row.get("failure")
+    if failure:
+        lines = [line.strip() for line in str(failure).splitlines() if line.strip()]
+        error = next((match.group(1) for line in lines
+                      if (match := re.match(r"^E\s+(.*)$", line))), None)
+        if error is not None:
+            location = next((match.group(1) for line in reversed(lines)
+                             if (match := re.match(r"^(.+\.py:\d+)(?:: .*)?$", line))),
+                            None)
+            return ", ".join(part for part in (error, location) if part)
+        if lines:
+            return lines[-1]
+    reason = row.get("reason")
+    return str(reason) if reason is not None else None
+
+
 def _reading(row: dict[str, Any]) -> str:
     if row.get("reading") is None:
-        return "no reading"
+        cause = row.get("cause")
+        return f"no reading ({cause})" if cause else "no reading"
     return f"{row['reading']:g} of {row['budget']:g} {row.get('unit') or ''}".rstrip()
 
 

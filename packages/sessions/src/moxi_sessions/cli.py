@@ -7,6 +7,10 @@ the newest sessions, and one session's turns.
                        [--json]
     moxi sessions read SESSION [--harness H] [--around TIME] [--turns N] [--all]
                        [--results] [--json]
+    moxi sessions upload PATH... [--format NAME] [--json]
+    moxi sessions uploads list|remove ...
+
+`upload` and `uploads` are `moxi_sessions.uploadcli`'s.
 
 `find` prints where the session's records are (a Claude Code transcript, every rollout
 file of a Codex thread, the OpenCode database that holds the session, or a Pi session file
@@ -53,9 +57,10 @@ each tool result row of `--json` its `output`, `output_cut_chars` and `withheld_
 as `moxi_sessions.view` says): redacted the same way, then cut to its first and last
 4,000 characters with a line naming how many were cut between them. A result whose call's
 input names a secret path, or whose call is not among the records read, prints why its
-output is withheld instead. `--results` needs the redaction: without the secrets module
-(or with one that offers no `secret_path`) it refuses, exit 3, naming why and
-`moxi install secrets`. Without `--harness`, `read` asks each
+output is withheld instead, and so does every output of an Antigravity response that made
+such a call, and one the response just before it made no call for. `--results` needs the
+redaction: without the secrets module (or with one that offers no `secret_path`) it
+refuses, exit 3, naming why and `moxi install secrets`. Without `--harness`, `read` asks each
 harness's non-archive roots for the session, the way `find` does, and reads the one that
 holds it; only when none holds it does it test every harness's archive folders together
 (one wait) and ask them. With `--harness`, it asks that harness's non-archive roots, then its archive
@@ -84,14 +89,14 @@ from datetime import UTC, datetime, timedelta
 from moxi import times
 from moxi.config import ConfigError
 
-from . import claude, cowork, view
+from . import claude, cowork, uploadcli, view
 from .archives import archive_dirs
 from .errors import Unreadable
 from .find import Found, find
 from .locate import locate
 from .shape import CLAUDE, CODEX, GROK, HARNESSES, document
-from .source import (ARCHIVE, COWORK, CUT, LIVE, configured_cut, root, root_origin,
-                     roots as harness_roots)
+from .source import (ARCHIVE, COWORK, CUT, LIVE, UPLOADED, configured_cut, root,
+                     root_origin, roots as harness_roots)
 
 #: Epoch second 0. `parse_time` checks a TIME's year by `datetime`, not the system's
 #: `gmtime`, which stops at year 3000 on Windows.
@@ -176,8 +181,12 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi sessions") -> i
                              "module)")
     reader.add_argument("--json", action="store_true", help="print one JSON object")
 
+    uploadcli.add_verbs(verbs)
+
     args = parser.parse_args(argv)
     try:
+        if args.verb in ("upload", "uploads"):
+            return uploadcli.run(args, prog)
         if args.verb == "find":
             return _find(args, prog)
         if args.verb == "read":
@@ -259,6 +268,9 @@ def _root_entries(harness: str, origin) -> list[dict]:
         elif hr.held_in == ARCHIVE:
             entries.append({"root": str(hr.path), "held_in": ARCHIVE,
                             "from": f"{harness}.archives"})
+        elif hr.held_in == UPLOADED:
+            entries.append({"root": str(hr.path), "held_in": UPLOADED,
+                            "from": "sessions' upload store (moxi sessions upload)"})
         elif hr.held_in == CUT:
             entries.append({"root": str(hr.path), "held_in": CUT, "from": "cut_list",
                             "cut_from": hr.cut_from})

@@ -151,6 +151,15 @@ Every limits reading usage sees is kept for `limits.history_days` (8) in
   started if the deadline passes or the wait is interrupted. A failed read
   keeps the stored readings and says why; `--no-pull` runs no harness's usage
   command.
+- **Muse** readings come from `muse usage --json`, run when the newest Muse reading is
+  older than `limits.muse_pull_after_s` seconds (600). It needs Muse 1.5.0 or later.
+  The weekly window is `7d`; the shorter window has the length Muse gives (`5h`,
+  `180m`) or, when Muse gives none, is labelled `window`, and it shows as one row once
+  Muse reports it. It is not a room key: a limit rule on Muse names `7d`. Moxi's usage
+  read turns Muse's self-update off for that one call (`MUSE_NO_AUTO_UPDATE=1`) and
+  takes `META_API_KEY` out of its environment, so it reads the subscription; every other
+  Muse run still updates as before. Set `limits.pull_muse = false` to start no `muse`
+  process for limits.
 - **Antigravity** readings come from `agy usage --json`, run when the newest Antigravity
   reading is older than `limits.antigravity_pull_after_s` seconds (600). It needs agy
   1.5.22 or later. agy gives two groups, each with a weekly and a 5-hour window: the
@@ -162,6 +171,24 @@ Every limits reading usage sees is kept for `limits.history_days` (8) in
   read, as every other agy run does. The read starts agy in usage's own empty
   `commands/` folder, which agy may list among the folders it has run in. Set
   `limits.pull_antigravity = false` to start no `agy` process for limits.
+- **Grok** shows its weekly percent and reset only on the `/usage` screen of its own
+  dashboard, so its reader is not a quiet usage command. Once every
+  `limits.grok_pull_after_s` seconds (3600, at least 900), usage starts Grok's whole
+  interactive dashboard (`grok dashboard`) in the background, off-screen, on a private
+  terminal, with Grok's self-update turned off. It types `/usage`, reads the weekly
+  percent and reset, closes the window and quits Grok. It sends no prompt and starts no
+  session. A Grok that was never signed in opens a sign-in page when it starts, so usage
+  starts no Grok process until it finds a sign-in: Grok's sign-in file (`auth.json` in
+  `GROK_HOME`, else `~/.grok`), or `XAI_API_KEY` or `GROK_CODE_XAI_API_KEY` set. It looks
+  only at whether the file is there and never opens it, so a sign-in that has run out
+  still counts as one. With none, the row keeps its stored figures and says Grok isn't
+  signed in. Usage then runs `grok leader list` and skips the read while any Grok
+  background service runs. The read needs Grok 1.0.92 or later, and a pseudo-terminal (on
+  Windows, Windows 10 1809 or later). Only the percent and reset are kept; nothing else on
+  the screen is stored or logged. A Grok update that redraws the screen can stop the read
+  until Moxi is changed, and the row then says why instead of showing a number. To turn it
+  off, switch off "Read Grok's limits" on the Settings page, or set
+  `limits.pull_grok = false`. Grok's log reader stays on either way.
 
 A window is known by its duration, whatever slot the harness puts it in: `5h`, `7d`, or
 its minutes. A per-model weekly cap is its own row (`7d opus`). Each row is `fresh`,
@@ -227,12 +254,15 @@ under its mark, a window with no reading in the last `limits.history_days`, or a
 with no percent. A reading at or over its mark, with the reset still ahead, is no room
 however old it is.
 
-No marks is room. The reason is `no-rule`. A harness with no reader, or a main window
+Before marks are considered, a stored signed-out read at most two hours old has no room,
+with reason `signed-out`. An older signed-out read counts as unknown, and an unknown
+sign-in changes nothing. Otherwise no marks is room, with
+reason `no-rule`. A harness with no reader, or a main window
 (`5h` or `7d`) its reader does not give, is no room. The reason is `no-reader`. A window
 such as `7d opus` or `60m` is read from the store, and with no reading the answer says
 the harness has not reported it in the history it keeps. `windows(harness)` names the
-main windows a reader gives. Claude, Codex and Antigravity each give `5h` and `7d`; Grok
-gives `7d`.
+main windows a reader gives. Claude, Codex and Antigravity each give `5h` and `7d`; Muse
+and Grok each give `7d`.
 
 The first match decides. A mark that is over means no room, and `room_at` is when that
 mark stops being over if only the clock moves. Two marks over take the later `room_at`,
@@ -311,6 +341,23 @@ in that row because the core list decides them; `moxi doctor usage` names those 
 removable. Add and name an account in the core list, then add a usage row only when you
 want to configure its tier or window shape.
 
+For a harness that declares a sign-in status command, usage runs that command in each
+account's own environment through `moxi.proc.run`. The notice tick reads it at most
+hourly; `moxi usage accounts` and `moxi doctor usage` read it on demand. A read has a
+15-second deadline and is classed from the UTF-8 JSON it prints, not its exit code: a
+boolean false is signed out, true is signed in, and undecodable output, an absent or
+unreadable boolean, a missing binary, or a timeout is unknown. One account's failure
+never stops the others. A stored signed-out read holds room for at most two hours; older
+reads count as unknown. Usage keeps the last two results and the last confirmed tier
+change. An account with an existing configured, detected, or confirmed plan closes its
+plan epoch only after two agreeing reads on the new tier at least an hour apart; a
+changed provider plan id with the same tier closes nothing. The sign-in supplies tier
+and provider plan id and keeps the open epoch's windows; configuration supplies windows
+when present, otherwise limits readings do. A configured tier that differs is shown but
+not used and never rejects job measurements; differing windows still may. Usage's
+interface 15 exports read-only `signin_state`, `signin_states` and `SigninResult`, and
+`/api/limits` carries `signin_state` on each window row.
+
 Before the core list has a row for a harness, usage keeps reading its old account rows
 in full. Such a row gives a stable `id`, display `name`, `harness`, and `home`.
 `home = "default"` means the harness's normal home; another absolute or home-relative
@@ -328,10 +375,57 @@ responses, credentials, environment values, or configured home paths. Repeating 
 call is safe. `moxi doctor usage` prints the canonical usage store and warns if the
 launcher last observed another one.
 
+### Comparable usage points
+
+`moxi usage points` measures work in one fixed unit across every harness and account.
+Bundle v1 is 1,000 fresh-input tokens, 10,000 cache-read tokens, 800 cache-write tokens,
+and 200 output tokens. Each class is one quarter of a point at that quantity, so one
+whole four-class bundle is one usage point. The bundle is shipped code, not a setting;
+models and accounts never change it. Its version and SHA-256 fingerprint accompany
+every conversion.
+
+A source class it did not report stays absent. The converter adds only reported classes
+and labels the result `estimate`; a complete four-class row is `measured`. Account-wide
+intervals, burn, capacity and work profiles are `local-only` because the index can miss
+work done on another machine or app. Calibrated values also carry `estimate`, and values
+that predict future work carry `model-blind`.
+
+For each account, usage pairs a provider window's climbs with all attributed indexed
+requests in the same half-open intervals. A rate starts after five class-consistent
+intervals and at least three percentage points of movement. It fits token classes
+separately when their mix identifies them, and otherwise publishes a `single-rate`
+fallback. A class fit publishes each class's percent-per-token and tokens-per-percent
+rate. Plan changes never share a rate. Each window publishes conservative, typical and
+optimistic capacity and remaining-point values. A climb with no local requests counts in
+the conservative value through the rate over all climbs, so work on another machine
+lowers it without making it zero. When no climb has a local request, the window stays
+collecting, because nothing says what a point costs. The account shorthand takes the least
+conservative remaining value across every window, even when `--window` narrows the rows
+shown. Capacity and remaining points stay unknown while evidence is collecting, the plan
+is incomplete, or configured and detected plan facts disagree.
+Muse chooses its shorter window's length and can leave it out. Such a window can't be
+valued: the shorthand is unknown then, and a note says so. A limit that isn't a usage
+window, such as Claude's spend limit, doesn't count here.
+
+An account without a percentage window still has numeric local burn. Its plan may set a
+window allowance in `usage_point`; then usage can also show capacity and remaining
+points once the plan gives a reset anchor. Without that anchor, capacity is known but
+used flow and remaining points stay unknown. Provider-native allowances stay unknown;
+no current harness exposes a qualifying documented counter. Unsupported provider fields
+remain absent.
+
+`moxi usage points jobs` profiles completed queued jobs with numeric points by work
+label. A profile is past work, not a prediction; it shows the median, low and high job
+cost and keeps the union of every contributing row's absent classes. JSON also keeps
+every matching job and source observation, including its exact model audit fields.
+
 Every request every harness wrote is kept in one SQLite file, `STATE/usage/index.db`, so a
 report never reads the harnesses' files itself. A pass brings it up to date: it lists each
 lane's sources through sessions and reads only what changed since the last pass, from the
-cursor it stored for each source.
+cursor it stored for each source. A file it does not read again still takes its kind,
+agent id and, where the listing names a parent (or, for Antigravity, names none), its
+parent from the listing, so a row indexed under an older kind follows the listing
+without a rebuild and its requests still count the same.
 
 The lanes, in the order a copy of the same request is claimed when two files hold it:
 
@@ -340,7 +434,11 @@ The lanes, in the order a copy of the same request is claimed when two files hol
 - `opencode`: OpenCode's database, one source, its requests filed under one row per
   session;
 - `muse`, `grok`, `antigravity` and `pi`: those harnesses' session files. A Pi fork's file
-  copies its parent's requests: each is counted once, and kept apart from the fork's own;
+  copies its parent's requests: each is counted once, and kept apart from the fork's own.
+  An Antigravity request is one request of one conversation: two conversations at the
+  same step and line both count, and two copies of one conversation's record count once.
+  An Antigravity conversation another one names is filed as that one's subagent, under
+  its parent, from the listing's parent where its own header names none;
 - `archive:<id>`: each archive root in the config, in config order: a directory holding a
   `projects/` tree, such as a backup of an older machine's Claude Code files.
 
@@ -392,7 +490,8 @@ is removed. A directory that no longer exists is never looked up.
 
 Each report runs the token index's pass first, so it counts what the harnesses have
 written up to now; `--no-pass` reads the index as it is. A request that sits in several
-files (an archive copy, a resumed session) is counted once. `daily` and `monthly` group by
+files (an archive copy, a resumed session, two copies of one Antigravity conversation)
+is counted once. Two Antigravity conversations never share a count. `daily` and `monthly` group by
 day or month and model, cut in the shown zone (the time settings' `time.zone`), or UTC
 with `--utc`; `sessions` puts a session and its subagents together; `models` shows where
 each price came from; `projects` groups by the project each session was recorded under,
@@ -833,7 +932,11 @@ until it has.
 
 ## Commands
 
+    moxi usage accounts [--json]
     moxi usage limits [--harness claude|codex] [--no-pull] [--json]
+    moxi usage points [--usage-account ID] [--harness H] [--window 5h|7d]
+        [--no-pull] [--no-pass] [--json]
+    moxi usage points jobs [--work LABEL] [--since WHEN] [--json]
     moxi usage room HARNESS [--mark WINDOW=PERCENT]... [--pace WINDOW=PACE]...
         [--wrap WINDOW=PERCENT]... [--when-unknown wait|go] [--no-pull] [--json]
     moxi usage context SESSION [--harness H] [--agent ID] [--json]
@@ -850,11 +953,24 @@ it resets, when it fills at the recent rate, and the age of the oldest reading o
 The age counts from the last report of that reading's figures.
 `--no-pull` never asks Codex for a new reading.
 
+`accounts` reads every declared sign-in on demand and prints the state, tier, provider
+plan id, a pending tier confirmation, and a configured-tier mismatch. Its JSON answer
+also carries the confirmed tier, the pending candidate, and the last tier-change time.
+
+`points` prints one row per account window: provider percent and pace, reading age,
+reset, conservative, typical and optimistic common-point capacity and headroom, recent
+burn, fill time and its reason, and calibration state. It never turns unknown into zero.
+`jobs` prints recent work-label profiles. `--no-pass` reads the index as it is;
+`--no-pull` does not run a provider usage command. JSON keeps provenance labels,
+uncertainty, absent classes, source observations, exact model audit fields, bundle
+version and fingerprint as fields.
+
 `room HARNESS` prints whether that harness has room under the marks you give, and `wrap`
 on its own line when a wrap mark is over. It exits 0 when there is room, 1 when there is
-not, and 2 when the rule's shape is refused. No marks is room. `--json` prints the answer
-as one object and exits the same way. `--no-pull` answers from the store as it is. The
-rule's fields are under Room.
+not, and 2 when the rule's shape is refused. A recent signed-out read (at most two hours
+old) has no room even with no marks; otherwise no marks is room. `--json` prints the
+answer as one object and exits the same way. `--no-pull` answers from the store as it
+is. The rule's fields are under Room.
 
 `prices` with a model prints its facts and where each came from; without one, it prints the
 layers in effect. `prices update` is the only thing in usage that fetches from the web, and
@@ -1256,6 +1372,18 @@ the weekday (`Wed 23:58`), in the browser's zone and its way of writing a time. 
 19:08` is when those figures were last reported. Without turns there are no Claude
 readings, so the row shows Codex's, or the cost alone.
 
+Its report to Home (ui's `docs/home.md`, "Items and figures") also carries:
+
+- **A meter per plan window**, for every harness with a main window read, in the order
+  the limits list harnesses, the 5-hour window before the weekly one: `label` the window
+  (`Claude 5-hour`, `Codex weekly`), `value` the percent used rounded down, `unit` `%`,
+  `max` 100, `tick` how much of the window's time is gone (left out when its start is not
+  known) and `harness` the harness's name.
+- **An item per window that fills before it resets**, of any harness, the earliest fill
+  first, while the row needs you (40): `key` `<harness>/<window>` (`codex/7d`), `title`
+  the window, `words` `limit fills tomorrow 17:51`, `detail` `resets Wed 23:58` and
+  `harness`. A window of a harness not reported last that fills early leads the line too.
+
 The row shows on the phone as at the desk: `summary` is the one route of usage the
 gateway serves.
 
@@ -1281,7 +1409,7 @@ The page server's reads and acts, each a route under `/api`:
 | `status` | none | the index: its lanes, held rows and last pass |
 | `skill-loads` | `tz` | `{tz, days, rows, sessions, complete, missing, last_pass, running}`: each skill's loads in the last 30 days, cut in `tz` (the shown zone when none is given; a zone this system doesn't know is a 400), as `moxi usage skills --json` gives them, with `running`, whether a pass this server started runs now. `dir` carries the mark `path`; names, counts, times, session ids and the `missing` codes carry none |
 | `cost` | none | today and the six days before it, by day and model |
-| `summary` | none | Home's row: `{now, limits, cost}`, the main windows of the harness reported last (`harness`, `observed_at` the first read, `seen_at` the last report, `windows` of `window`, `used_percent`, `resets_at`, `full_at`) and today's cost (`day`, `dollars`, `complete`), each null when there is none |
+| `summary` | none | Home's row: `{now, limits, plans, cost}`: `limits` the main windows of the harness reported last (`harness`, `observed_at` the first read, `seen_at` the last report, `windows` of `window`, `used_percent`, `resets_at`, `full_at`, `opened`), `plans` every harness's in the same shape, in the order the limits list harnesses, and today's cost (`day`, `dollars`, `complete`); `limits` and `cost` are null and `plans` empty when there is none |
 
 The filters are `since`, `until`, `harness`, `project`, `folder`, `model` and `utc`.
 `since` and `until` each take a date (`YYYY-MM-DD`, the whole day included) or a time
@@ -1367,7 +1495,7 @@ With its `connector` extra (`moxi install usage --with connector`), usage gives 
 connector, Moxi's MCP door for the Claude apps, one tool: `refresh_usage`. Ask Claude how your usage stands, in text chat or voice mode, and it
 answers from usage's own records on this machine:
 
-- each plan window of Claude, Codex, Grok and Antigravity, as
+- each plan window of Claude, Codex, Muse, Grok and Antigravity, as
   `moxi usage limits --no-pull` shows it: the percent used, when it resets, when it fills
   at the recent rate if that comes first, and when those figures were last reported. A
   reading over 10 minutes old is marked stale, and a window that has reset since its
@@ -1465,6 +1593,9 @@ firings `STATE/usage/notices.json` (kept 8 days).
   yet, since a harness you don't run or a window your account never reports is no
   fault. A warning only when the config or the store cannot be read. It does not create
   the store.
+- `points`: bundle v1's fingerprint, complete account plans, and the attributed token
+  and window evidence available for passive calibration. Collecting evidence is not a
+  fault.
 
 ## From Python
 
@@ -1555,9 +1686,17 @@ api.room("claude", rule, usage_account=account.usage_account_id)
 
 # interface 13: modules.load("usage", interface=13)
 api.STOP_AT_COMMIT_ENV                         # "MOXI_USAGE_STOP_AT_COMMIT"
+
+# interface 14: modules.load("usage", interface=14)
+vector = api.NormalizedTokenVector(fresh_input=1000, cache_read=10000,
+                                   cache_write=800, output=200)
+api.job_usage_points(tokens=vector)            # one point, with bundle provenance
+api.usage_points(fresh=False, pull=False)       # account capacities and headroom
+api.usage_point_jobs(work="check")             # past job-cost profiles
+api.BUNDLE_VERSION, api.BUNDLE_FINGERPRINT
 ```
 
-usage offers interfaces 1 to 13. Interface 2 is interface 1 plus those four: a limits
+usage offers interfaces 1 to 15. Interface 2 is interface 1 plus those four: a limits
 row's `opened`, `report`'s `folder` filter, the `projects` report by folder, and `saving`
 on a `terms` total. Interface 3 adds the multiple marks (`<k>x`, read by `cost_multiple`)
 and the stop's stamp names. Interface 4 adds `session_restart_point`, a session's own
@@ -1582,6 +1721,10 @@ Interface 12 adds the passive job-observation protocol and the launcher account 
 `begin_job`, `finish_job`, `JobStart`, `JobResult`, `account_home`, `state_home`,
 `AccountHome`, `ACCOUNT_ENV`, and `usage_account` on `limits` and `room`.
 Interface 13 adds `STOP_AT_COMMIT_ENV`, the stamp of the commit switch (see The stop).
+Interface 14 adds the fixed usage-point bundle, converter, account planner tables and
+recent job profiles: `job_usage_points`, `usage_points`, `usage_point_jobs`, their
+result types, and the bundle version, quantities and fingerprint.
+Interface 15 adds the sign-in reads: `signin_state`, `signin_states` and `SigninResult`.
 Interface 1's `threshold(model, mark, population)` and `restart_point()`
 answered from the measure of past sessions, which is retired: `threshold` is always
 unavailable with that reason, and `restart_point()` has no measure and no rows. A module

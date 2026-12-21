@@ -74,8 +74,13 @@ def session_lock(key: str, *, timeout_s: float | None = None) -> Iterator[None]:
     with _thread_locks_guard:
         gate = _thread_locks.setdefault(str(path), threading.Lock())
     deadline = None if timeout_s is None else time.monotonic() + max(timeout_s, 0.0)
-    if not gate.acquire(timeout=-1 if timeout_s is None else max(timeout_s, 0.0)):
-        raise files.LockTimeout(path, os.getpid())  # another thread of this process
+    if deadline is None:
+        gate.acquire()
+    else:
+        # a timed acquire can return a little before its timeout on Windows
+        while not gate.acquire(timeout=max(0.0, deadline - time.monotonic())):
+            if time.monotonic() >= deadline:
+                raise files.LockTimeout(path, os.getpid())  # another thread of this process
     try:
         left = None if deadline is None else max(deadline - time.monotonic(), 0.0)
         with files.lock(path, timeout_s=left):

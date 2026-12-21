@@ -39,7 +39,7 @@ def author(name="planner@proj-a", tier="chosen", attribution="verified") -> dict
 
 def payload(*, message_id="101", room="#names", text="body", backlog=False,
             timestamp=None, **extra):
-    """The shape the daemon delivers -- `daemon._deliver` builds exactly these keys,
+    """The shape the daemon delivers -- `daemon._payload` builds exactly these keys,
     and `test_the_synthetic_payload_really_is_the_delivered_shape` proves it."""
     return {"message_id": message_id, "channel_id": "c1", "room": room,
             "author": author(),
@@ -51,7 +51,7 @@ def payload(*, message_id="101", room="#names", text="body", backlog=False,
 
 
 def test_the_synthetic_payload_really_is_the_delivered_shape(rig):
-    """The fixture above CLAIMS to mirror `daemon._deliver`; nothing pinned it, so a key
+    """The fixture above CLAIMS to mirror `daemon._payload`; nothing pinned it, so a key
     added or renamed there would leave every rendering test in this file exercising a
     shape the daemon no longer sends. One real delivery, key sets compared -- the author
     sub-dict included, because that is where the marks are read from."""
@@ -61,7 +61,7 @@ def test_the_synthetic_payload_really_is_the_delivered_shape(rig):
     assert code == 0
     wait_for_queue(reviewer, 1)
     real = reviewer.queue[0]
-    assert set(real) == set(payload()), "daemon._deliver and the fixture must agree"
+    assert set(real) == set(payload()), "daemon._payload and the fixture must agree"
     assert set(real["author"]) == set(payload()["author"])
 
 

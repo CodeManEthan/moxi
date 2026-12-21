@@ -90,8 +90,10 @@ _JOB = re.compile(f"[0-9a-f]{{{JOB_CHARS}}}")
 
 def _answer(exc: ProjectsError) -> Exception:
     """The page's answer to a refusal: 409 for a store locked past the wait (exit 75),
-    else 422, with the reason and the fix."""
-    text = f"{exc.reason}; fix: {exc.fix}" if exc.fix else exc.reason
+    else 422, with the reason and the fix. A refusal whose fix repeats its reason is
+    the core's, and the page gives that text once."""
+    text = (f"{exc.reason}; fix: {exc.fix}" if exc.fix and exc.fix != exc.reason
+            else exc.reason)
     if isinstance(exc, Busy):
         return lb.Conflict(text)
     return lb.Refused(text)

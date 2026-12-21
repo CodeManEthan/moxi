@@ -39,9 +39,13 @@ export interface PreviewEntry {
   able: boolean;
 }
 
-/** The entry for `run`, the place the button names. Every place a launch runs in now has a
- * preview. */
-export function previewEntry(_run: Run): PreviewEntry {
+/** The entry's dim words while the button is set to Cloud. */
+export const CLOUD_NO_PREVIEW = "a cloud start has no preview";
+
+/** The entry for `run`, the place the button names. Every place a launch runs in has a
+ * preview; Cloud, which starts no launch, has none, so the entry is dim. */
+export function previewEntry(run: Run): PreviewEntry {
+  if (run.target === "cloud") return { lead: PREVIEW, words: CLOUD_NO_PREVIEW, able: false };
   return { lead: PREVIEW, words: PREVIEW_SAYS, able: true };
 }
 
