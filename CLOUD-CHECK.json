@@ -1,0 +1,13 @@
+{"tip": "f2cab5b4f00c5a576215896379fb0d6ed03e3aed",
+ "base": "2c7af1fe2d726e522c03b4cb5e2c558415111c86",
+ "command": "MOXI_TEST_WORKERS=4 timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base 2c7af1fe2d726e522c03b4cb5e2c558415111c86",
+ "exit": 1,
+ "packages": {"moxi": "failed", "loadout": "passed"},
+ "failed_ids": [],
+ "flaky": [],
+ "environment_failures": [
+  {"id": "packages/moxi/tests/test_units_systemd.py::test_systemd_analyze_verifies_every_generated_file", "kind": "no-ipv6", "why": "systemd-analyze: 'Binding to IPv6 address not available since kernel does not support IPv6' drops the socket's Listen line, so the .socket unit is refused (also no system bus)", "rerun": "failed"},
+  {"id": "packages/moxi/tests/test_units_systemd.py::test_systemd_analyze_reads_the_path_line", "kind": "no-system-bus", "why": "systemd-analyze stderr 'Failed to connect to system bus: No such file or directory'; returncode 0", "rerun": "failed"}
+ ],
+ "duration_s": 636,
+ "notes": "All static steps and web passed; moxi 6176 passed/2 failed/180 skipped, loadout (browser tests incl., Chromium 1243 symlinked as 1248) 752 passed/3 skipped. git 2.43.0 (git-core PPA blocked); no old-git failures in scoped packages. A first run was killed by the harness mid-way and rerun from scratch; npm ci ok."}
