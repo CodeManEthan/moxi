@@ -34,6 +34,11 @@
   commit puts such a base out of date. The launch log moves to schema version 13, so an
   older launcher refuses the log once this one has opened it: update every launcher that
   shares it.
+- Queue entries with no limit marks still ask usage's room check when usage is installed,
+  and hold only when the account's recent stored sign-in is `signed-out`. No usage
+  percentage hold is added, and launches outside the queue are not held.
+- The launcher's page server adds `GET /api/accounts`, returning each listed account with
+  its stored `signin_state` from usage when usage offers interface 15.
 - Codex launches on the `acp` target. The new `access_mode` posture row selects read-only,
   workspace-write, agent or full-access mode through turns' shared ACP host.
 - `moxi launcher queue add` now refuses `fixer-in-queue` when a rounds fix job for the

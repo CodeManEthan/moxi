@@ -957,6 +957,7 @@ def _window(row: Mapping[str, Any]) -> dict[str, Any]:
         "harness": str(row.get("harness")),
         "usage_account_id": _str(row.get("usage_account_id")),
         "usage_account_name": _str(row.get("usage_account_name")),
+        "signin_state": _str(row.get("signin_state")),
         "limit_id": str(row.get("limit_id")), "window_minutes": _int(row.get("window_minutes")), "label": str(row.get("label")),
         "state": str(row.get("state")), "reason": _str(row.get("reason")),
         "slot": _str(row.get("slot")), "used_percent": _num(row.get("used_percent")),

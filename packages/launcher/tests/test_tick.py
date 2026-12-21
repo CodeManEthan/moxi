@@ -4530,3 +4530,90 @@ def test_a_ticks_event_and_job_reads_do_not_grow_with_the_ended_jobs_it_keeps(
     # Events: none more. Jobs: one read of the table at most (the round pull's, which
     # keeps ended jobs' steps), never one per walked job or entry.
     assert many[0] == few[0] and many[1] - few[1] <= 40
+
+
+def test_signed_out_holds_a_queue_entry_with_no_limit_marks_through_tick(
+        brief, tmp_path):
+    """A queue entry with no limit marks asks usage and holds only on signed-out."""
+    main = tmp_path / "accounts" / "main"
+    config.set_value("moxi", "accounts", [
+        {"id": "main", "harness": "claude", "name": "Main", "home": str(main),
+         "default": True},
+    ], by="test")
+    file = presets.path()
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text('[rotation.a1]\nharness = "claude"\n')
+    add(brief, tmp_path, "--id", "j", "--harness", "claude")
+
+    class SigninUsage(Usage):
+        def __init__(self, reason: str, *, has_room: bool) -> None:
+            super().__init__()
+            self._reason = reason
+            self._has_room = has_room
+
+        def room(self, harness, rule, *, usage_account=None):
+            self.asked_accounts.append(usage_account)
+            self.asked.append(harness)
+            return {"has_room": self._has_room, "wrap": False, "reason": self._reason,
+                    "why": "Main (main) is signed out, so there is no room."}
+
+    launcher = Launcher()
+    signed_out = SigninUsage("signed-out", has_room=False)
+    run_tick(signed_out, launcher)
+    job = find("j")
+    assert job.state == "waiting" and launcher.requests == []
+    assert signed_out.asked_accounts == ["main"]
+    assert "signed-out" in (job.reason or "") or "signed out" in (job.reason or "")
+
+    # A usage-percentage answer never holds a no-marks entry.
+    pct_only = SigninUsage("at-mark", has_room=False)
+    run_tick(pct_only, launcher)
+    assert find("j").state == "running" and len(launcher.requests) == 1
+
+
+def test_signed_out_in_real_usage_store_holds_no_marks_queue_entry_until_aged_out(
+        brief, tmp_path, monkeypatch):
+    """End-to-end: a recent signed-out in usage's store holds a no-marks queue entry."""
+    import subprocess
+    import sys
+    import time
+
+    from moxi_dev.testing import console_script
+
+    pytest.importorskip("moxi_usage.api", reason="usage is not installed")
+    usage_api = modules.load("usage", interface=15).api
+
+    main = tmp_path / "accounts" / "main"
+    config.set_value("moxi", "accounts", [
+        {"id": "main", "harness": "claude", "name": "Main", "home": str(main),
+         "default": True},
+    ], by="test")
+    file = presets.path()
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text('[rotation.a1]\nharness = "claude"\n')
+    add(brief, tmp_path, "--id", "j", "--harness", "claude")
+
+    # The person's own command reads the sign-in, from a claude that is signed out.
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    console_script(bin_dir, "claude",
+                   "import sys\nprint('{\"loggedIn\": false}')\nsys.exit(1)\n")
+    monkeypatch.setenv("PATH", os.pathsep.join((str(bin_dir), os.environ["PATH"])))
+    subprocess.run([sys.executable, "-m", "moxi", "usage", "accounts"], check=True,
+                   capture_output=True, timeout=60)
+    assert usage_api.signin_states()["main"].state == "signed-out"
+
+    launcher = Launcher()
+    run_tick(usage_api, launcher)
+    assert find("j").state == "waiting" and launcher.requests == []
+
+    # Once the stored signed-out read is over two hours old, the entry launches.
+    class LaterUsage:
+        def __getattr__(self, name):
+            return getattr(usage_api, name)
+
+        def room(self, *args, **kwargs):
+            return usage_api.room(*args, now=time.time() + 2 * 3600 + 60, **kwargs)
+
+    run_tick(LaterUsage(), launcher)
+    assert find("j").state == "running" and len(launcher.requests) == 1
