@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The transcript-read guard covers Copilot and Muse. On Copilot it judges `Read` by its
+  `path`, `Grep`, `Glob` and `Bash` as on Claude Code, and on Windows reads `Bash` as
+  PowerShell too. On Muse it judges `read_file` by its `path`, `search` by its `paths`
+  (or the working directory), and `bash`, `bash_input`, `monitor`, `powershell` and
+  `powershell_input` by their command, in the folder `workdir` names. `named_under` reads
+  these calls the same way.
 - `moxi sessions list` and the sessions page count an Antigravity conversation's
   subagents and no longer list each one as a session of its own. The link is the
   conversation's own tracking files (`tracking_links`, no content read): a conversation

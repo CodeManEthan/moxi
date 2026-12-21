@@ -762,7 +762,11 @@ you turn it on, with `guard.transcript_read` (the install asks) or by adding
 
 When it is on, turns refuses, before it runs, an agent's call that names a path under a
 transcript root: Claude Code's Read, Grep and Glob, and a shell command on Claude Code or
-Codex. Pi's tools are judged too, once turns runs Pi's calls through its guards: `read`,
+Codex. Copilot's Read (by its `path`), Grep, Glob and Bash are judged as Claude Code's,
+Bash read as PowerShell too on Windows. Muse's `read_file` is judged by its `path`, its
+`search` by each of its `paths` (the working directory when it names none), and its
+`bash`, `monitor` and `bash_input` (read as sh) and `powershell` and `powershell_input`
+(read as PowerShell) by their command, in the folder `workdir` names. Pi's tools are judged too, once turns runs Pi's calls through its guards: `read`,
 `grep`, `find` and `ls` by their `path` (`grep`, `find` and `ls` by the working directory
 when they name none), each path read as Pi reads it by the core's Pi path reader (a
 leading `@` dropped, a `file://` URL taken as its path and, on Windows, `/c/...` or

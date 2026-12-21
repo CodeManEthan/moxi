@@ -21,8 +21,15 @@ the call run) or turns' `Deny(reason)`, whose reason names `moxi sessions read <
   under Claude Code, is not judged.
   A call a script of Pi's codemode tool makes is judged as a call of its own; the
   codemode call itself is not judged.
+- Copilot's, whose hooks give Claude Code's tool names with Copilot's own inputs: `Read`
+  by its `path`, and `Grep` and `Glob` as Claude Code's.
+- Muse's `read_file` by its `path`, and `search` by each of its `paths` (or a `path`), or
+  the call's working directory when it names none.
 - A shell command (Claude Code's `Bash`, Codex's shell tool, which Codex's hooks also
-  name `Bash`, and Pi's `bash`, read as `sh`, and `powershell`, read in turns'
+  name `Bash`, Copilot's `Bash`, also read as PowerShell on Windows, Muse's `bash`,
+  `monitor` and the text `bash_input` types, in the folder its `workdir` names, and Pi's
+  `bash`, read as `sh`, and Pi's and Muse's `powershell` and the text Muse's
+  `powershell_input` types, read in turns'
   PowerShell dialect): each simple command, as turns' shell reader (`read_shell`) reads it, is
   judged on its own, and so are the commands of each substitution in it, a `$(...)` in
   double quotes included; one is refused when one of its words, or the file one of its
@@ -125,7 +132,15 @@ GUARD_ID = f"sessions.{NAME}"
 SWITCH = "guard.transcript_read"
 #: The tools it covers, per harness.
 CALLS = {"claude": ("Read", "Grep", "Glob", "Bash"), "codex": ("Bash",),
+         "copilot": ("Bash", "Glob", "Grep", "Read"),
+         "muse": ("bash", "bash_input", "monitor", "powershell", "powershell_input",
+                  "read_file", "search"),
          "pi": ("read", "grep", "find", "ls", "bash", "powershell")}
+#: The tools of `CALLS` that run a shell command, per harness: their `command` is read as
+#: shell text.
+SHELLS = {"claude": ("Bash",), "codex": ("Bash",), "copilot": ("Bash",),
+          "muse": ("bash", "bash_input", "monitor", "powershell", "powershell_input"),
+          "pi": ("bash", "powershell")}
 #: The logger a problem goes to.
 LOGGER = "moxi.sessions"
 #: The key naming the verbs of this environment's `moxi` that pass whatever paths they
@@ -337,7 +352,7 @@ def named_under(call, roots: Iterable[str | os.PathLike], *, reach: bool = False
         except _Unplaced as exc:
             raise ValueError(f"{exc.what} {exc.value!r}, a path Pi's reader can't place "
                              f"({exc.reason})") from None
-        if reach and cwd is not None and tool in ("Bash", "bash", "powershell"):
+        if reach and cwd is not None and tool in SHELLS.get(harness, ()):
             named.append((cwd, True))
     else:
         for touched in _turns().touched_files(call):
@@ -447,8 +462,11 @@ def _named(harness: str, tool: str, tool_input: Mapping, cwd: str | None,
     if harness == "pi":
         yield from _pi_named(tool, tool_input, cwd, home, os.environ if env is None else env,
                              verbs=verbs)
+    elif harness == "muse":
+        yield from _muse_named(tool, tool_input, cwd, home, verbs=verbs)
     elif tool == "Read":
-        path = _path(tool_input.get("file_path"), cwd, home)
+        path = _path(tool_input.get("path" if harness == "copilot" else "file_path"), cwd,
+                     home)
         if path is not None:
             yield "this Read names", path, False
     elif tool == "Grep":
@@ -467,7 +485,35 @@ def _named(harness: str, tool: str, tool_input: Mapping, cwd: str | None,
         if path is not None:
             yield "this Glob searches", path, True
     elif tool == "Bash":
-        yield from _shell_named(tool_input.get("command"), "sh", cwd, home, verbs=verbs)
+        text = tool_input.get("command")
+        yield from _shell_named(text, "sh", cwd, home, verbs=verbs)
+        if harness == "copilot" and _WINDOWS:
+            yield from _shell_named(text, "powershell", cwd, home, verbs=verbs)
+
+
+def _muse_named(tool: str, tool_input: Mapping, cwd: str | None, home: str | None, *,
+                verbs: frozenset[str] | None = None) -> Iterator[tuple[str, str, bool]]:
+    """What a Muse call names: `read_file` its `path`; `search` each of its `paths` (a
+    `path` too), or the working directory when it names none; a shell tool's `command`,
+    read in the folder its `workdir` names, else the working directory, as PowerShell for
+    `powershell` and `powershell_input` and as `sh` for the rest (`bash_input` and
+    `powershell_input` text reaches the guard as `command`)."""
+    if tool == "read_file":
+        path = _path(tool_input.get("path"), cwd, home)
+        if path is not None:
+            yield "this read_file names", path, False
+    elif tool == "search":
+        given = tool_input.get("paths")
+        values = [given] if isinstance(given, str) else (
+            list(given) if isinstance(given, (list, tuple)) else [])
+        values.append(tool_input.get("path"))
+        paths = [p for p in (_path(v, cwd, home) for v in values) if p is not None]
+        for path in paths or ([cwd] if cwd is not None else []):
+            yield "this search searches", path, True
+    else:
+        base = _path(tool_input.get("workdir"), cwd, home) or cwd
+        dialect = "powershell" if tool.startswith("powershell") else "sh"
+        yield from _shell_named(tool_input.get("command"), dialect, base, home, verbs=verbs)
 
 
 #: What a refusal calls each of Pi's path tools' call.
