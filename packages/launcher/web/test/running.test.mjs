@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  allLabel, allPlace, caseOf, clock, factOf, hrefOf, leadOf, modelAndWhere, onHome, openPlace, ordered, parseRunning,
-  rowAttrs, rowReport, sessionName, sessionTitle, shownSessions, SHOWN, WAITING, whereText, withoutStamp,
+  allLabel, allPlace, caseOf, claimOf, clock, countText, factFor, factOf, hrefOf, leadOf, markOf, modelAndWhere, onHome,
+  openPlace, ordered, parseRunning, readHanded, rowAttrs, rowReport, sessionName, sessionTitle, shownSessions, SHOWN,
+  WAITING, whereText, withoutStamp, workingCount,
 } from "../src/running-model.ts";
 
 const SID = "5f6e7d8c-9b0a-4c1d-8e2f-3a4b5c6d7e8f";
@@ -109,6 +110,12 @@ test("a session at its cap with only holds open is the loud case", () => {
 // --- the row's report --------------------------------------------------------------------------
 
 const DESK = { desk: true, open: false };
+/** A report's line, without its items and figures. */
+const line = (report) => {
+  const { items, figures, ...rest } = report;
+  assert.ok(Array.isArray(items) && Array.isArray(figures));
+  return rest;
+};
 
 test("nothing running, a read that failed or no answer yet is no row", () => {
   assert.equal(rowReport(null, TIMES, DESK), null);
@@ -118,7 +125,7 @@ test("nothing running, a read that failed or no answer yet is no row", () => {
 
 test("at the desk with no uncovered session the row says the count and needs nothing", () => {
   const value = answer([entry("r1"), entry("r2", { waits: agents(1), cache: warm(UNTIL), covered: true })]);
-  assert.deepEqual(rowReport(value, TIMES, DESK), { parts: [{ text: "2 running" }], needs: 0, opens: true });
+  assert.deepEqual(line(rowReport(value, TIMES, DESK)), { parts: [{ text: "2 running" }], needs: 0, opens: true });
 });
 
 test("closed at the desk, the soonest cold uncovered session leads the row, heavy, with the count at the end", () => {
@@ -127,7 +134,7 @@ test("closed at the desk, the soonest cold uncovered session leads the row, heav
     uncovered("late", "2026-03-01T19:40:00Z", { identity: "captain" }),
     uncovered("soon", "2026-03-01T19:22:00Z", { identity: "mate" }),
   ]);
-  assert.deepEqual(rowReport(value, TIMES, DESK), {
+  assert.deepEqual(line(rowReport(value, TIMES, DESK)), {
     parts: [{ text: `mate goes cold at 19:22`, heavy: true }],
     time: "3 running", needs: WAITING, opens: true,
   });
@@ -140,22 +147,170 @@ test("the uncovered session's who is its comms name, else its name", () => {
 
 test("opened at the desk the row says the count alone and keeps its need", () => {
   const value = answer([entry("r1"), uncovered("r2")]);
-  assert.deepEqual(rowReport(value, TIMES, { desk: true, open: true }), {
+  assert.deepEqual(line(rowReport(value, TIMES, { desk: true, open: true })), {
     parts: [{ text: "2 running" }], needs: WAITING, opens: true,
   });
 });
 
 test("on the phone the row is open, the count on the label's line and the fact empty", () => {
-  assert.deepEqual(rowReport(answer([entry("r1")]), TIMES, { desk: false, open: false }), {
+  assert.deepEqual(line(rowReport(answer([entry("r1")]), TIMES, { desk: false, open: false })), {
     parts: [], time: "1 running", needs: 0, opens: true, open: true,
   });
-  assert.deepEqual(rowReport(answer([uncovered("r1")]), TIMES, { desk: false, open: true }), {
+  assert.deepEqual(line(rowReport(answer([uncovered("r1")]), TIMES, { desk: false, open: true })), {
     parts: [], time: "1 running", needs: WAITING, opens: true, open: true,
   });
 });
 
 test("the count is the answer's, not the entries it carries", () => {
   assert.equal(rowReport(answer([entry("r1")], 7), TIMES, DESK).parts[0].text, "7 running");
+});
+
+// --- the report's items and figures -------------------------------------------------------------
+
+test("each uncovered session is an item, soonest cold first, keyed by its launch id", () => {
+  const value = answer([
+    entry("r1"),
+    uncovered("late", "2026-03-01T19:40:00Z", { identity: "captain", model: "opus", harness_name: "Claude Code",
+                                                where: { target: "slot", slot: "4", project_key: "p", folder: "p" } }),
+    uncovered("soon", "2026-03-01T19:22:00Z", { name: "20261201-1614-hd-draft", harness: "codex",
+                                                session_id: null, where: { target: "terminal", folder: "p" } }),
+    entry("kept", { waits: agents(1), cache: warm(UNTIL), covered: true }),
+  ]);
+  assert.deepEqual(rowReport(value, TIMES, { ...DESK, sessions: true }).items, [
+    { key: "soon", title: "hd-draft", words: "goes cold at 19:22", harness: "codex", harness_label: "codex",
+      detail: "terminal", href: "/m/ui/#launch-soon" },
+    { key: "late", title: "captain", words: "goes cold at 19:40", harness: "claude", harness_label: "Claude Code",
+      model: "opus", detail: "slot 4", href: `/m/sessions/claude/${SID}` },
+  ]);
+});
+
+test("an item's words say an estimated cold time, and with no time only that it goes cold", () => {
+  const value = answer([uncovered("a", UNTIL, { cache: warm(UNTIL, true) }), uncovered("b", "not a time")]);
+  assert.deepEqual(rowReport(value, TIMES, DESK).items.map((item) => item.words),
+                   ["goes cold at 19:22, est.", "goes cold"]);
+});
+
+test("an item links where its Open goes at the desk, and nowhere on the phone", () => {
+  const value = answer([uncovered("r1")]);
+  assert.equal(rowReport(value, TIMES, DESK).items[0].href, "/m/ui/#launch-r1");
+  assert.equal(rowReport(value, TIMES, { ...DESK, sessions: true }).items[0].href, `/m/sessions/claude/${SID}`);
+  const phone = rowReport(value, TIMES, { desk: false, open: true }).items[0];
+  assert.equal("href" in phone, false);
+  assert.equal(phone.title, "r1-name");
+});
+
+test("with no uncovered session the report has no item and needs nothing", () => {
+  const report = rowReport(answer([entry("r1"), entry("r2", { cache: { state: "cold", until: null } })]), TIMES, DESK);
+  assert.deepEqual(report.items, []);
+  assert.equal(report.needs, 0);
+});
+
+test("the figures count the sessions of each harness, the most first, by its display name", () => {
+  const value = answer([
+    entry("a", { harness: "codex", harness_name: "Codex" }),
+    entry("b", { harness_name: "Claude Code" }),
+    uncovered("c", UNTIL, { harness_name: "Claude Code" }),
+    entry("d", { harness: "grok" }),
+  ]);
+  const figures = [
+    { label: "Claude Code", value: 2, harness: "claude", harness_label: "Claude Code" },
+    { label: "Codex", value: 1, harness: "codex", harness_label: "Codex" },
+    { label: "grok", value: 1, harness: "grok", harness_label: "grok" },
+  ];
+  assert.deepEqual(rowReport(value, TIMES, DESK).figures, figures);
+  assert.deepEqual(rowReport(value, TIMES, { desk: false, open: true }).figures, figures);
+});
+
+// --- facts Home hands the row --------------------------------------------------------------------
+
+const claim = (request) => `claude/${SID.slice(0, -2)}${request.slice(-2)}`;
+/** An entry whose session id is its own, so its claim differs from every other's. */
+const own = (request, more = {}) => entry(request, { session_id: `${SID.slice(0, -2)}${request.slice(-2)}`, ...more });
+
+test("the handed facts are read field by field, and anything else is no fact", () => {
+  assert.deepEqual({ ...readHanded(null) }, {});
+  assert.deepEqual({ ...readHanded([1]) }, {});
+  const facts = readHanded({
+    "claude/a": { name: "typed", mark: "working", words: "in a turn" },
+    "claude/b": { name: "two\nlines", mark: "busy", words: 3 },
+    "claude/c": "not a fact",
+  });
+  assert.deepEqual({ ...facts["claude/a"] }, { name: "typed", mark: "working", words: "in a turn" });
+  assert.deepEqual({ ...facts["claude/b"] }, {});
+  assert.equal(facts["claude/c"], undefined);
+  assert.equal(Object.getPrototypeOf(facts), null);
+});
+
+test("a session's fact is found by its claim, never by its launch id, and none without a session id", () => {
+  const facts = readHanded({ [claim("r1")]: { name: "by claim" }, r2: { name: "by launch id" } });
+  assert.equal(claimOf(own("r1")), claim("r1"));
+  assert.deepEqual({ ...factFor(own("r1"), facts) }, { name: "by claim" });
+  assert.equal(factFor(own("r2"), facts), undefined);
+  const unknown = own("r1", { session_id: null });
+  assert.equal(claimOf(unknown), "request/r1");
+  assert.equal(factFor(unknown, readHanded({ "request/r1": { name: "x" } })), undefined);
+});
+
+test("a typed name takes the place of the launcher's on the row, the line and the item", () => {
+  const facts = readHanded({ [claim("r1")]: { name: "typed planner" } });
+  const loud = uncovered("r1", UNTIL, { session_id: own("r1").session_id, identity: "mate" });
+  assert.equal(sessionName(loud, TIMES, factFor(loud, facts)), "typed planner");
+  assert.equal(sessionName(loud, TIMES), "mate");
+  const value = answer([loud]);
+  const report = rowReport(value, TIMES, { ...DESK, facts });
+  assert.equal(report.parts[0].text, "typed planner goes cold at 19:22");
+  assert.equal(report.items[0].title, "typed planner");
+  assert.equal(report.items[0].key, "r1");
+  assert.equal(rowAttrs(loud, TIMES, true, factFor(loud, facts)).name, "typed planner");
+});
+
+test("a mark shows only on a session with no state of the launcher's own", () => {
+  const working = { mark: "working", words: "in a turn" };
+  assert.deepEqual(markOf(own("r1"), working), { mark: "working", words: "in a turn" });
+  assert.deepEqual(markOf(own("r1", { cache: warm(UNTIL) }), { mark: "idle" }), { mark: "idle", words: "idle" });
+  assert.equal(markOf(own("r1")), null);
+  assert.equal(markOf(own("r1"), { name: "x" }), null);
+  // Needs you, kept warm and cold are the launcher's own and win.
+  assert.equal(markOf(uncovered("r1"), working), null);
+  assert.equal(markOf(own("r1", { waits: agents(1), cache: warm(UNTIL), covered: true }), working), null);
+  assert.equal(markOf(own("r1", { cache: { state: "cold", until: null } }), working), null);
+});
+
+test("a marked session's row leads its second line with the mark's words, dim", () => {
+  const fact = { mark: "working", words: "in a turn" };
+  const row = rowAttrs(own("r1"), TIMES, true, fact);
+  assert.equal(row.lead, "in a turn");
+  assert.equal(row.leadHeavy, false);
+  assert.equal(rowAttrs(uncovered("r1"), TIMES, true, fact).lead, "waiting on 2 agents");
+  assert.equal(rowAttrs(own("r1"), TIMES, true).lead, null);
+});
+
+test("the line counts the sessions a fact says are working, and says nothing of none", () => {
+  const value = answer([own("r1"), own("r2"), own("r3")]);
+  const facts = readHanded({ [claim("r1")]: { mark: "working" }, [claim("r2")]: { mark: "idle" },
+                             [claim("r3")]: { mark: "working" } });
+  assert.equal(workingCount(value, facts), 2);
+  assert.deepEqual(line(rowReport(value, TIMES, { ...DESK, facts })), {
+    parts: [{ text: "3 running · 2 working" }], needs: 0, opens: true });
+  assert.equal(rowReport(value, TIMES, { desk: false, open: true, facts }).time, "3 running · 2 working");
+  assert.equal(countText(value, readHanded({ [claim("r2")]: { mark: "idle" } }), false), "3 running");
+});
+
+test("with needs-drawn the line leaves out the uncovered session and says how many Home draws", () => {
+  const value = answer([own("r1"), uncovered("r2"), uncovered("r3", "2026-03-01T19:40:00Z")]);
+  const drawn = rowReport(value, TIMES, { ...DESK, drawn: true });
+  assert.deepEqual(line(drawn), { parts: [{ text: "3 running · 2 in Needs you above" }], needs: WAITING, opens: true });
+  assert.deepEqual(drawn.items.map((item) => item.key), ["r2", "r3"]);
+  assert.equal(rowReport(value, TIMES, { desk: false, open: true, drawn: true }).time,
+               "3 running · 2 in Needs you above");
+  // With nothing uncovered there is nothing to say.
+  assert.equal(countText(answer([own("r1")]), {}, true), "1 running");
+});
+
+test("with needs-drawn the opened list leaves out the uncovered sessions", () => {
+  const value = answer([own("r1"), uncovered("r2"), own("r3"), own("r4"), own("r5"), uncovered("r6")]);
+  assert.deepEqual(shownSessions(value, { drawn: true }).map((one) => one.request_id), ["r1", "r3", "r4", "r5"]);
+  assert.deepEqual(shownSessions(value).map((one) => one.request_id).slice(0, 2), ["r2", "r6"]);
 });
 
 // --- the list ------------------------------------------------------------------------------------

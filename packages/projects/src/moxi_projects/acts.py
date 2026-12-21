@@ -93,7 +93,8 @@ def root_note(root: str) -> str | None:
 # --- add ----------------------------------------------------------------------------------
 
 def add(key: str, *, root: str | None = None, kind: str = DEFAULT_KIND,
-        lead: str | None = None, notes_root: str | None = None, create: bool = False,
+        lead: str | None = None, notes_root: str | None = None,
+        dirs: Mapping[str, str] | None = None, create: bool = False,
         contributions: Contributions | None = None, notes_installed: bool | None = None,
         git_timeout: float = GIT_TIMEOUT,
         answers: Mapping[tuple[str, str], str] | None = None,
@@ -101,12 +102,13 @@ def add(key: str, *, root: str | None = None, kind: str = DEFAULT_KIND,
     """Add project `key`; with `create`, mint its root first; then put the contributions'
     questions.
 
-    Paths must already be absolute (`rules.absolutize` makes a command line's so). A root
-    left out comes from a contribution's default, or the add stops with `Usage`. A
-    contribution that won't load is skipped unless the kind may be its own, and
-    `Added.warnings` names it. `contributions` and `notes_installed` stand in for the
-    installed contributions and for whether notes is installed. `git_timeout` bounds a
-    `git` mint's `git init`, in seconds.
+    Paths must already be absolute (`rules.absolutize` makes a command line's so); `dirs`
+    entries are absolute or relative with no `..` part (`rules.expand_dir_path` makes a
+    command line's `--dir` absolute). A root left out comes from a contribution's
+    default, or the add stops with `Usage`. A contribution that won't load is skipped
+    unless the kind may be its own, and `Added.warnings` names it. `contributions` and
+    `notes_installed` stand in for the installed contributions and for whether notes is
+    installed. `git_timeout` bounds a `git` mint's `git init`, in seconds.
 
     `answers` holds answers to the questions, keyed by `(module, key)`; `ask` is called
     with each question that has no preset and no answer there, and returns the answer or
@@ -114,14 +116,14 @@ def add(key: str, *, root: str | None = None, kind: str = DEFAULT_KIND,
     """
     contributions = contributions if contributions is not None else _contributions.load()
     planned = _contributions.plan_add(key, kind=kind, root=root, lead=lead,
-                                      notes_root=notes_root,
+                                      notes_root=notes_root, dirs=dirs,
                                       contributions=contributions, notes_installed=notes_installed)
     if not create:
         project = store.write(planned.insert)
         note = root_note(project.root)
         return _put_questions(Added(project, [note] if note else [], planned.warnings),
                               contributions, mint=None, answers=answers, ask=ask)
-    command = _add_command(planned, notes_root)
+    command = _add_command(planned, notes_root, dirs)
     git = _check_mint(planned)
     _check_free(planned)
     made = _mint(planned, git, command, timeout=git_timeout)
@@ -268,7 +270,8 @@ def _made_words(planned: Planned, made: str | None) -> str:
     return f"made {made}" + (f" and ran git init in {root}" if git else "")  # noqa: MX7 -- made is a path
 
 
-def _add_command(planned: Planned, typed_notes_root: str | None) -> str:
+def _add_command(planned: Planned, typed_notes_root: str | None,
+                 typed_dirs: Mapping[str, str] | None = None) -> str:
     """The `moxi projects add` that adds `planned`'s row for a root made by hand."""
     row = planned.row
     parts = ["moxi projects add", _quote(row["key"]), "--root", _quote(row["root"])]
@@ -278,6 +281,9 @@ def _add_command(planned: Planned, typed_notes_root: str | None) -> str:
         parts += ["--lead", _quote(row["lead"])]
     if typed_notes_root is not None:
         parts += ["--notes-root", _quote(row["notes_root"])]
+    if typed_dirs:
+        for name in sorted(typed_dirs):
+            parts += ["--dir", _quote(f"{name}={row['dirs'][name]}")]
     return " ".join(parts)
 
 
@@ -498,19 +504,21 @@ def _promote_command(slug: str, planned: Planned) -> str:
 
 # --- set, remove and the agents ------------------------------------------------------------
 
-_FIELDS = ("root", "kind", "lead", "notes_root")
+_FIELDS = ("root", "kind", "lead", "notes_root", "dirs")
 
 
 def set_fields(key: str, *, contributions: Contributions | None = None,
                notes_installed: bool | None = None, **changes) -> Project:
     """Change the named fields of project `key` and return it as it now stands.
 
-    `changes` holds any of `root`, `kind`, `lead` and `notes_root`; None clears `lead` or
-    `notes_root`. Naming none is `Usage`. A set takes no defaults."""
-    if not changes:
+    `changes` holds any of `root`, `kind`, `lead`, `notes_root` and `dirs`; None clears
+    `lead` or `notes_root`, and `dirs` maps directory names to a path or None to clear
+    that entry. Naming none is `Usage`. A set takes no defaults."""
+    if not changes or (set(changes) == {"dirs"} and isinstance(changes["dirs"], Mapping)
+                       and not changes["dirs"]):
         raise Usage("nothing to change: name at least one field",
-                    "pass --root, --kind, --lead, --no-lead, --notes-root or "
-                    "--no-notes-root")
+                    "pass --root, --kind, --lead, --no-lead, --notes-root, "
+                    "--no-notes-root, --dir or --no-dir")
     _contributions.plan_set(key, contributions=contributions, notes_installed=notes_installed, **changes)
     return store.write(lambda conn: store.update(conn, key, **changes))
 

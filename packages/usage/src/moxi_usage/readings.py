@@ -7,18 +7,21 @@ listener's write never waits on a pass.
 
 A reading is one window of one harness's report, one row:
 
-* `harness`: `claude`, `codex`, `grok` or `antigravity`.
+* `harness`: `claude`, `codex`, `muse`, `grok` or `antigravity`.
 * `limit_id`: Codex's limit id (`codex` when the reading names none); for Claude `plan`,
-  or the scope of a per-model weekly cap; for Antigravity `gemini` or `3p`.
-* `window_minutes`: the window's duration. NULL only for a Claude limit of a kind whose
-  duration is not known; a Codex window with no duration is not stored.
+  or the scope of a per-model weekly cap; for Muse `allowance`; for Grok `credits`; for
+  Antigravity `gemini` or `3p`.
+* `window_minutes`: the window's duration. NULL for a Claude limit of a kind whose
+  duration is not known, or a Muse shorter window whose length Muse did not give; a Codex
+  window with no duration is not stored.
 * `slot`: the harness's own name for the slot (`primary`, `five_hour`, ...), kept for
   display only.
 * `used_percent` (0-100), `resets_at` and `observed_at` (epoch seconds, when the figures
   were first read).
 * `seen_at` (epoch seconds): when those figures were last reported. NULL means the same
   as `observed_at`.
-* `source`: `rollout`, `app-server`, `session-usage`, `grok-log` or `agy-usage`.
+* `source`: `rollout`, `app-server`, `session-usage`, `muse-usage`, `grok-log` or
+  `agy-usage`.
 * `session_id`, `plan_type`, and `extra` (JSON text of whatever else the reading said).
 * `source_root` and `usage_account_id`: the normalized root actually read and the exact
   configured-root match, or NULL for legacy or unresolved evidence. `plan_epoch_id`
@@ -232,6 +235,33 @@ STEPS: Sequence[str] = (
       version TEXT,
       version_ok INTEGER,
       PRIMARY KEY (usage_account_id, harness));
+    """,
+    """
+    CREATE TABLE signin_reads (
+      usage_account_id TEXT NOT NULL,
+      harness TEXT NOT NULL,
+      observed_at REAL NOT NULL,
+      state TEXT NOT NULL,
+      tier TEXT,
+      provider_plan_id TEXT,
+      reason TEXT,
+      exit_code INTEGER,
+      PRIMARY KEY (usage_account_id, harness, observed_at));
+    CREATE TABLE account_signins (
+      usage_account_id TEXT PRIMARY KEY,
+      harness TEXT NOT NULL,
+      state TEXT NOT NULL,
+      observed_at REAL NOT NULL,
+      tier TEXT,
+      provider_plan_id TEXT,
+      reason TEXT,
+      exit_code INTEGER,
+      confirmed_tier TEXT,
+      confirmed_provider_plan_id TEXT,
+      pending_tier TEXT,
+      pending_provider_plan_id TEXT,
+      pending_at REAL,
+      last_tier_change REAL);
     """,
 )
 
@@ -513,34 +543,100 @@ def last_prune(conn: sqlite3.Connection) -> float | None:
     return None if row is None else row[0]
 
 
+def _window_keys(windows: Iterable[Any]) -> frozenset[tuple[Any, ...]]:
+    return frozenset((window.id, window.name, window.minutes, window.allowance, window.unit)
+                     for window in windows)
+
+
+def _decode_windows(raw: str | None) -> tuple[Any, ...]:
+    from .accounts import PlanWindow
+
+    if not raw:
+        return ()
+    try:
+        items = json.loads(raw)
+    except ValueError:
+        return ()
+    if not isinstance(items, list):
+        return ()
+    return tuple(
+        PlanWindow(str(item["id"]), str(item["name"]), int(item["minutes"]),
+                   item.get("allowance"), item.get("unit"))
+        for item in items if isinstance(item, dict))
+
+
+def _decode_plan(raw: str | None) -> Any:
+    from .accounts import Plan, PlanWindow
+
+    if not raw:
+        return None
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    windows = tuple(
+        PlanWindow(str(item["id"]), str(item["name"]), int(item["minutes"]),
+                   item.get("allowance"), item.get("unit"))
+        for item in data.get("windows") or () if isinstance(item, dict))
+    return Plan(
+        tier=data.get("tier"),
+        windows=windows,
+        provider_plan_id=data.get("provider_plan_id"),
+        source=str(data.get("source") or "detected"),
+        observed_at=data.get("observed_at"),
+    )
+
+
 def sync_plan_epoch(conn: sqlite3.Connection, account: Any, detected: Any = None, *,
                     observed_at: float) -> tuple[int | None, bool]:
     """Record ``account``'s effective plan and return its epoch id and mismatch state.
 
-    Re-observing the same effective facts updates evidence on the open epoch. A changed
-    fingerprint closes it and starts another. An incomplete account with no detected
-    plan has no epoch.
+    Re-observing the same effective facts updates evidence on the open epoch. A sign-in
+    read changes only tier and keeps the open epoch's windows; a changed provider plan
+    id with the same tier updates the open epoch in place. When an epoch opened from a
+    sign-in has no windows yet, the first reading's windows fill it in without closing
+    it. A changed tier or changed non-empty windows closes the open epoch and starts
+    another. An incomplete account with no detected plan has no epoch.
     """
+    from . import signin
     from .accounts import effective_plan
 
-    effective, mismatch = effective_plan(getattr(account, "plan", None), detected)
+    active = conn.execute(
+        "SELECT id, fingerprint, tier, provider_plan_id, windows, source, detected "
+        "FROM account_plan_epochs "
+        "WHERE usage_account_id = ? AND ended_at IS NULL", (account.id,)).fetchone()
+    active_windows = _decode_windows(active[4]) if active is not None else ()
+    stored_detected = _decode_plan(active[6]) if active is not None else None
+    effective_detected = detected if detected is not None else stored_detected
+    effective, mismatch = effective_plan(
+        getattr(account, "plan", None), effective_detected,
+        signin.confirmed_plan(conn, account.id),
+        open_windows=active_windows)
     if effective is None:
         return None, mismatch
-    active = conn.execute(
-        "SELECT id, fingerprint FROM account_plan_epochs "
-        "WHERE usage_account_id = ? AND ended_at IS NULL", (account.id,)).fetchone()
     configured = getattr(account, "plan", None)
     configured_json = None if configured is None else json.dumps(configured.as_dict(),
                                                                   sort_keys=True)
-    detected_json = None if detected is None else json.dumps(detected.as_dict(),
-                                                              sort_keys=True)
+    detected_json = (None if effective_detected is None
+                     else json.dumps(effective_detected.as_dict(), sort_keys=True))
     windows = json.dumps([window.effective() for window in effective.windows],
                          sort_keys=True, separators=(",", ":"))
-    if active is not None and active[1] == effective.fingerprint:
+    same_epoch = False
+    if active is not None:
+        if active[1] == effective.fingerprint:
+            same_epoch = True
+        elif effective.source == "signin" and active[2] == effective.tier:
+            same_epoch = (not active_windows
+                          or _window_keys(active_windows) == _window_keys(effective.windows))
+    if same_epoch:
         conn.execute(
-            "UPDATE account_plan_epochs SET observed_at = ?, source = ?, configured = ?, "
+            "UPDATE account_plan_epochs SET fingerprint = ?, provider_plan_id = ?, "
+            "windows = ?, observed_at = ?, source = ?, configured = ?, "
             "detected = ?, mismatch = ? WHERE id = ?",
-            (observed_at, effective.source, configured_json, detected_json,
+            (effective.fingerprint, effective.provider_plan_id, windows,
+             observed_at, effective.source, configured_json, detected_json,
              int(mismatch), active[0]))
         return int(active[0]), mismatch
     if active is not None:

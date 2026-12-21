@@ -1,6 +1,7 @@
-// What turns' `project-facts` component reports to the Projects page, as plain data, so the
-// Node tests check it directly. projects' README, "Facts on the Projects page", is the
-// contract it fills.
+// What turns' facts components report, as plain data, so the Node tests check it directly:
+// `project-facts` to the Projects page (`factsReport`; projects' README, "Facts on the
+// Projects page", is the contract it fills) and `session-facts` to Home (`homeFacts`; ui's
+// `docs/home.md`, "Facts about another module's things", is the contract it fills).
 //
 // turns knows each session's folder, not its project, so it names no project: its report
 // carries `live`, which says, by session claim, whether each session it can read is in a
@@ -12,7 +13,8 @@
 // turns can say: it has a harness and a session id, its facts were read under that same
 // id, they are one moment (not `stale`), and no run of unread readings is going on. Two
 // sessions with one claim are both left out. `in_turn` is the facts' `turn_open`, and
-// `state` the panel's word for it (`stateOf`).
+// `state` the panel's word for it (`stateOf`). Home gets the same sessions, each as a fact
+// keyed by its claim with `mark` and `words` both that word, `working` or `idle`.
 
 import type { Feed, Session, SessionList } from "./feed.ts";
 import { stateOf } from "./rows-model.ts";
@@ -96,4 +98,32 @@ export function liveOf(list: SessionList): Record<string, Live> {
 export function factsReport(list: SessionList | null): Report | null {
   if (list === null || !list.listed) return null;
   return { version: VERSION, order: ORDER, projects: {}, live: liveOf(list) };
+}
+
+// -- Home ------------------------------------------------------------------------------------
+
+/** The event the `session-facts` component reports to Home with. */
+export const HOME_FACTS_EVENT = "moxi-home-facts";
+
+/** One fact Home reads: by claim, the session's mark and its word for it. */
+export interface HomeFact {
+  key: string;
+  mark: "working" | "idle";
+  words: string;
+}
+
+export interface HomeReport {
+  facts: HomeFact[];
+}
+
+/** What the `session-facts` component reports to Home for the list: null when there is
+ * none or its first scan hasn't finished, else a fact for each session in `liveOf`, in
+ * its order. */
+export function homeFacts(list: SessionList | null): HomeReport | null {
+  if (list === null || !list.listed) return null;
+  const facts = Object.entries(liveOf(list)).map(([key, live]): HomeFact => {
+    const mark = live.in_turn ? "working" : "idle";
+    return { key, mark, words: live.state };
+  });
+  return { facts };
 }

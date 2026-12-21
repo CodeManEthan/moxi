@@ -488,6 +488,23 @@ def test_a_forced_ask_is_allowed_once_by_policy(hosted):
     assert record["unguarded"] == {"read": "why"}
 
 
+def test_a_forced_ask_is_told_to_listeners_only_as_it_closes(hosted):
+    # It is asked so that the guards see the call; no person is waited for.
+    _host, endpoint, _ = hosted()
+    told = []
+    ask = endpoint._ask  # noqa: SLF001 -- seam test
+
+    def record(event, **kw):
+        if event.event == "interaction":
+            told.append(event.interaction["by"])
+        return ask(event, **kw)
+
+    endpoint._ask = record  # noqa: SLF001 -- seam test
+    assert endpoint.wait(endpoint.deliver("ask-permission", by="test").id, "ended", 5).outcome \
+        == "answer"
+    assert told == ["policy"]
+
+
 @pytest.mark.parametrize("contact", ["missing", "wrong"])
 def test_a_plugin_that_does_not_make_the_right_first_contact_refuses(hosted, contact):
     with pytest.raises(ValueError) as caught:
