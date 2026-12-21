@@ -113,9 +113,11 @@ command line with `--leave-out`. A row typed in a group of rows that exclude eac
 (the place rows, a text's two spellings) makes the group's other values typed too, so two
 of them are refused. A launch writes nothing to the presets file. `/api/preview` answers
 `api.preview`'s composition and the rows left out beside every
-refusal `api.check` finds, and, for a launch not in a terminal, whether the command is on
-the PATH the launch job would start it with, which is this server's (a refusal
-`not-found` naming that PATH). A launch that names no directory, project or scratch is
+refusal `api.check` finds, and, for a launch not in a terminal, whether this server's
+environment, which the launch job would start it with, holds a credential that takes
+precedence over the settings' `apiKeyHelper` (a refusal on the row `settings`), and
+whether the command is on that environment's PATH (a refusal `not-found` naming that
+PATH). A launch that names no directory, project or scratch is
 refused `no-cwd`: the server's own directory means nothing to the user. When nothing
 refuses it and its target isn't `terminal`, the preview issues a ticket: `<request
 id>.<expiry>.<hmac>`, an HMAC-SHA256 over the request as sent, its request id and its
@@ -195,6 +197,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from moxi import accounts as core_accounts
 from moxi import aio, files, modules, paths, proc
 from moxi import store as core_store
 from moxi.config import ConfigError
@@ -209,6 +212,7 @@ from . import first
 from . import identity
 from . import job
 from . import joiner
+from . import key_helper
 from . import listing
 from . import names
 from . import parks
@@ -419,6 +423,47 @@ def fields(harness: str, available: Callable[[str], bool]) -> list[dict[str, Any
     in catalog order, with those this install doesn't offer marked so."""
     rows = [*catalog.launcher(), *catalog.load(harness)]
     return [field(row, available, harness) for row in rows if row.settable]
+
+
+def _usage_signins(harness: str | None) -> Mapping[str, Any]:
+    """Stored sign-in states from usage's interface 15, or empty when unavailable."""
+    if not _available()("usage"):
+        return {}
+    found = modules.load("usage", interface=15)
+    if not found.ok or found.api is None:
+        return {}
+    try:
+        return found.api.signin_states(harness=harness)
+    except Exception as exc:  # noqa: BLE001 -- unread sign-in leaves the field null
+        _log_once(exc, "reading account sign-in states from usage failed")
+        return {}
+
+
+def read_accounts(call: Any) -> dict[str, Any]:
+    """`GET /api/accounts`: each listed account (configured or implicit), with its
+    stored sign-in state from usage when usage offers interface 15 and a read exists."""
+    harness = call.query.get("harness")
+    with call.busy("read"):
+        try:
+            listed = [row for row in core_accounts.listed(harness)
+                      if row.harness in catalog.HARNESSES]
+            signins = _usage_signins(harness)
+            rows = []
+            for row in listed:
+                status = signins.get(row.id)
+                rows.append({
+                    "id": row.id,
+                    "harness": row.harness,
+                    "name": row.name,
+                    "default": bool(row.default),
+                    "configured": bool(row.configured),
+                    "signin_state": None if status is None else str(status.state),
+                    "signin_reason": (None if status is None or status.reason is None
+                                      else str(status.reason)),
+                })
+        except Exception as exc:  # noqa: BLE001 -- page route never raises on unexpected errors
+            return _failed(exc, "reading accounts failed", accounts=[])
+        return _up(accounts=rows)
 
 
 def read_catalog(call: Any) -> dict[str, Any]:
@@ -2651,6 +2696,15 @@ def on_path(composition: Any) -> dict[str, Any] | None:
     return None
 
 
+def key_overridden(composition: Any) -> dict[str, Any] | None:
+    """The refusal of a launch whose settings name an `apiKeyHelper` while the environment
+    the launch job would start it with, the page server's, holds a credential that takes
+    precedence over it; None otherwise. The check is the one `launch` makes."""
+    env = common.child_env(os.environ, composition, modules.session_env())
+    found = key_helper.refusal(composition, env)
+    return None if found is None else _refusal(found)
+
+
 def _previewing(body: Mapping[str, Any], request_id: str):
     """The page's `body` as a launch under `request_id`: the request and its command's
     words, its resolved values, its composition, the refusals `api.check` finds, and
@@ -2690,11 +2744,13 @@ def _preview_child(child: children.Child) -> dict[str, Any]:
 
 
 def _refusals(checked: list[dict[str, Any]], composition: Any) -> list[dict[str, Any]]:
-    """`checked`, then the PATH's refusal of a launch that is not in a terminal, each
-    once."""
-    terminal = composition.target == "terminal"
+    """`checked`, then, for a launch that is not in a terminal, the refusals the page
+    server's environment gives it (`key_overridden`, `on_path`), each once. A terminal
+    launch runs in the terminal's environment, which this server can't read."""
+    here = ([] if composition.target == "terminal"
+            else [key_overridden(composition), on_path(composition)])
     refused: list[dict[str, Any]] = []
-    for found in [*checked, None if terminal else on_path(composition)]:
+    for found in [*checked, *here]:
         if found is not None and found not in refused:
             refused.append(found)
     return refused
@@ -3243,6 +3299,7 @@ __all__ = [
     "preview",
     "previewed",
     "queue_job_detail",
+    "read_accounts",
     "read_catalog",
     "read_form",
     "read_last",

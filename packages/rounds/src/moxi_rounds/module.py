@@ -1,16 +1,17 @@
 """The announcement of Moxi's rounds module, which moxi.modules reads.
 
-It offers interfaces 1 to 9, the read API in `moxi_rounds.api` (interface 2 adds
+It offers interfaces 1 to 9 and 11, the read API in `moxi_rounds.api` (interface 2 adds
 `queue_work` and `step_launch`, interface 3 `check_runs`, interface 4 `check_due`,
 interface 5 `stage_build`, interface 6 `check_requests`, interface 7 adds an open
 build's `worktree` and `scratch` to `stage_build`, interface 8 adds
-`make_step_scratch`, interface 9 adds `reading`), the verb `moxi rounds`, with
+`make_step_scratch`, interface 9 adds `reading`, interface 11 `levels` and
+`build_levels`), the verb `moxi rounds`, with
 ui its page in the browser UI shell, and with the connector the questions section of the
 connector's startup tool.
 """
 
 ANNOUNCES = 3
-INTERFACES = frozenset({1, 2, 3, 4, 5, 6, 7, 8, 9})
+INTERFACES = frozenset({1, 2, 3, 4, 5, 6, 7, 8, 9, 11})
 API = "moxi_rounds.api"
 #: What `moxi rounds` runs, in process, as `main(argv, prog="moxi rounds")`.
 CLI = "moxi_rounds.cli:main"
@@ -63,8 +64,13 @@ QUESTIONS = {
 }
 #: The send-only comms name the lander's messages go out under.
 RESERVED_NAMES = ["rounds"]
-#: rounds reads its root locators through `moxi.paths` and no other variable.
-INTERNAL_ENV = {}
+#: rounds reads its root locators through `moxi.paths`; its one internal variable is
+#: the quiet gate's ticket a gated process passes to the commands it runs.
+INTERNAL_ENV = {
+    "MOXI_ROUNDS_QUIET_TICKET": "quiet gate stamp: the live ticket file of the gated "
+                                "rounds process that started this one, so a gated "
+                                "verb it runs writes no ticket of its own",
+}
 #: rounds stamps no variable on a session.
 SESSION_ENV = {}
 #: The config schema; every key is read at its use.

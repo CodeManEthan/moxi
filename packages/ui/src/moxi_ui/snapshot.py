@@ -99,7 +99,7 @@ _GROUPS = ("daily", "setup")
 #: another one draws, its one main piece, or a row.
 _HOME_AS = ("facts", "main", "row")
 #: The kinds of key a facts component reports about and a row component takes facts
-#: about: a harness name, or a session's launch id.
+#: about: a harness name, or a session's claim (`<harness>/<session id>`).
 _ABOUT = ("harness", "session")
 #: The `order` a page or a home piece has when it gives none from 0 to `_ORDER_MAX`.
 _ORDER = 500

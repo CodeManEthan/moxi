@@ -597,7 +597,7 @@ def test_handles_in_a_windows_sample_are_never_compared_with_the_fds_budget():
 def test_the_announcement_declares_the_shell_its_page_and_components():
     found = modules.load("ui")
     assert found.state == modules.PRESENT, found.reason
-    assert found.interfaces == frozenset({1, 2, 3}) and found.page == "moxi_ui.page:PAGE"
+    assert found.interfaces == frozenset({1, 2, 3, 4}) and found.page == "moxi_ui.page:PAGE"
     shell = found.daemons["shell"]
     assert "win32" in shell["platforms"] and shell["socket"]["setting"] == "port"
     assert found.health == {"shell": "moxi_ui.health:check"} and not found.budgets

@@ -4,6 +4,7 @@ taken in, and what a verb does when one is held past its wait."""
 from __future__ import annotations
 
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -75,6 +76,27 @@ def test_the_cores_lock_is_free_again_once_its_holder_is_gone(tmp_path, holder):
 
     with files.lock(path, timeout_s=0):
         assert path.read_text().split() != [str(proc.own_pid)]
+
+
+def test_a_render_lock_waits_again_when_a_timed_acquire_returns_early(
+        tmp_path, monkeypatch):
+    """The render lock retries on a test-owned clock when a timed acquire ends early."""
+    now_s = [100.0]
+    timeouts = []
+
+    class EarlyGate:
+        def acquire(self, *, timeout):
+            timeouts.append(timeout)
+            now_s[0] += timeout / 2 if len(timeouts) == 1 else timeout
+            return False
+
+    path = tmp_path / "render.lock"
+    monkeypatch.setattr(write, "time", SimpleNamespace(monotonic=lambda: now_s[0]))
+    monkeypatch.setitem(write._RENDER_GATES, path, EarlyGate())
+    with pytest.raises(write._RenderLocked), write._render_lock(path, 0.2):
+        pass
+    assert timeouts == pytest.approx([0.2, 0.1])
+    assert now_s[0] == pytest.approx(100.2)
 
 
 # -- where the lock files are ------------------------------------------------------------

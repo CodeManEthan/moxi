@@ -11,10 +11,15 @@ from pathlib import Path
 
 import pytest
 from moxi_dev.testing import time_settings
+from test_switch_shown import finished as switch_stage_finished
+from test_switch_shown import folded as switch_state
+from test_switch_shown import install as install_switch
+from test_switch_shown import shown as switch_shown
 
 from moxi_rounds import (answer_block, asking, closing, dropping, freezing, log,
                          next_step, opening, report_block, ruling, showing, steps,
                          verdicts)
+from moxi_rounds import settings as own
 from moxi_rounds.cli import main
 
 ROUND = "proj-a/a-round"
@@ -316,6 +321,17 @@ def test_what_a_step_s_entry_says_to_read_is_printed(opened, capsys):
     fold(round_dir)
     assert said(lines(capsys), "reads:") == [
         f"{round_dir / 'versions' / 'design-v1.md'}; the rulings"]
+
+
+def test_next_names_an_install_step_for_the_projects_director(opened):
+    opened(config='[projects.proj-a]\ndirector = "fleet-director"')
+    view = switch_state(install_switch(), switch_stage_finished("B1"))
+    groups = next_step._groups(switch_shown(view), {}, {}, own.load())
+    group = next(one for one in groups if one["step"] == "switch N1")
+
+    assert group["by"] == "fleet-director"
+    assert group["switch"]["how"] == "update this environment from /opt/app"
+    assert group["then"] == ["moxi rounds installed"]
 
 
 def test_after_two_verdicts_that_sent_the_design_back_no_pass_is_asked_for(

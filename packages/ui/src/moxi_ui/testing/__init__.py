@@ -48,10 +48,9 @@ A module whose `ui` is an optional extra uses these fixtures by name and never i
     first page on the shell's document at `LANDING_PATH` (`/m/ui/blank`). That page places
     no module's component, so no module's page server starts until a test opens something
     of that module; a test that reads Home opens `/m/ui/` itself. A shell is signed in
-    once, through its sign-in page, with every request for another module's `/m/<module>/`
-    refused, so the sign-in starts no page server either; each context after that starts
-    from the cookie and key that sign-in stored, and a fresh sign-in replaces them once the
-    shell refuses them. A trace is kept
+    once without opening a page, so the sign-in starts no page server; each context after
+    that starts from the cookie and key that sign-in stored, and a fresh sign-in replaces
+    them once the shell refuses them. A trace is kept
     for a failed test, in `--ui-traces` (`<pytest's temp root>/ui-traces` by default). A
     relative `--ui-traces` is taken from the directory pytest started in, and the plugin
     makes that directory when the run starts, before any test is fenced in, so it may lie
@@ -781,7 +780,7 @@ def ui_contexts(ui_browser: Any, request: pytest.FixtureRequest,
     def open_context(shell: Any = None, *, sign_in: bool = True, **context_args: Any) -> Any:
         shell = shell if shell is not None else request.getfixturevalue("ui_shell")
         if sign_in:
-            context_args.setdefault("storage_state", _stored_sign_in(ui_browser, shell, driver))
+            context_args.setdefault("storage_state", _stored_sign_in(shell))
         context = driver.call("opening a context", ui_browser.new_context, base_url=shell.url,
                               **context_args)
         context.set_default_timeout(WAIT_MS)
@@ -921,14 +920,12 @@ def _open_settled(page: Any, path: str) -> None:
     _first_load(page, opening, opening)
 
 
-def _stored_sign_in(browser: Any, shell: Any, driver: _Driver) -> dict[str, Any]:
-    """The browser state `shell`'s one sign-in stored: signed in through the sign-in page
-    the first time, and again whenever the shell no longer takes the stored cookie and
-    key (a test signed out, or the session expired).
+def _stored_sign_in(shell: Any) -> dict[str, Any]:
+    """The browser state `shell`'s one sign-in stored: signed in without a page the first
+    time, and again whenever the shell no longer takes the stored cookie and key (a test
+    signed out, or the session expired)."""
+    from moxi_ui.session import MAX_AGE
 
-    The sign-in page goes on to Home, so it signs in from a context of its own, with
-    service workers blocked and every request for another module's `/m/<module>/`
-    aborted: Home's rows can't reach the shell, and the sign-in starts no page server."""
     from .shell import Session
 
     state = _SIGNED_IN.get(shell)
@@ -939,16 +936,27 @@ def _stored_sign_in(browser: Any, shell: Any, driver: _Driver) -> dict[str, Any]
         status, _ = Session(shell.port, cookie, key).get("/m/ui/api/modules")
         if status == 200:
             return state
-    context = driver.call("opening a context", browser.new_context, base_url=shell.url,
-                          service_workers="block")
-    try:
-        context.set_default_timeout(WAIT_MS)
-        driver.call("routing the sign-in's requests", context.route, _another_modules,
-                    lambda route: route.abort())
-        shell.sign_in(driver.call("opening a page", context.new_page))
-        state = driver.call("reading the signed-in state", context.storage_state)
-    finally:
-        driver.call("closing a context", context.close)
+    session = Session.sign_in(shell.port, shell.ticket())
+    name, _, value = session.cookie.partition("=")
+    host = urlsplit(shell.url).hostname
+    if host is None:
+        raise ValueError(f"the test shell has no host: {shell.url}")
+    state = {
+        "cookies": [{
+            "name": name,
+            "value": value,
+            "domain": host,
+            "path": "/",
+            "expires": time.time() + MAX_AGE,
+            "httpOnly": True,
+            "secure": False,
+            "sameSite": "Strict",
+        }],
+        "origins": [{
+            "origin": shell.url,
+            "localStorage": [{"name": KEY_ITEM, "value": session.key}],
+        }],
+    }
     _SIGNED_IN[shell] = state
     return state
 

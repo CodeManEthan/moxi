@@ -47,10 +47,10 @@ each module's page server on the first request for its page.
 `gateway.enabled` (off) and `gateway.port` (8461).
 A change to `port` takes effect once `moxi install ui` rewrites the unit.
 
-**Environment.** ui reads one variable of its own, `MOXI_UI_LOCKED_SETTINGS`, from the
-shell's environment: the settings its pages may not change for that run. Its value is a
-list of full keys, `<module>.<key>` (`ui.gateway.port`, `moxi.<key>` for the core's),
-separated by commas or spaces. An entry locks the key it names and every key under it, so
+**Environment.** ui owns two variables. `MOXI_UI_LOCKED_SETTINGS`, read from the shell's
+environment, names the settings its pages may not change for that run. Its value is a list
+of full keys, `<module>.<key>` (`ui.gateway.port`, `moxi.<key>` for the core's), separated
+by commas or spaces. An entry locks the key it names and every key under it, so
 `ui.gateway` locks both gateway keys and a module's name alone locks all of its settings.
 A key above a locked one is refused too, since writing a table would replace the entry it
 holds; the other entries of that table can still be changed.
@@ -58,6 +58,11 @@ The Settings page shows a locked field read-only with `Locked for this run of th
 and the shell answers a write to one with a 422 before any command runs. Unset or empty,
 it locks nothing. It guards the shell's pages only: `moxi config set` in a terminal and an
 edit of the file still change the key, and the variable holds no value for it.
+
+`MOXI_UI_PERSON` is an internal hand-off, not a setting. Settings removes any inherited
+value from an unmarked write child and sets it to `1` only on its own `moxi config set`,
+`unset` or `answer` child for a request from a person-marked session. Read children never
+receive a value added by Settings.
 
 ## The Settings page
 
@@ -697,6 +702,12 @@ they agree; otherwise the line names each difference and the variables to set, w
 `where()`'s place and step for the browser shell. A page act that writes calls it first
 and refuses with the line. A page part that can't load ui at interface 2 refuses its write
 too, and names the step: install or update moxi-ui.
+
+Interface 4 adds the person mark. `found.api.person()` is true only during a request the
+shell proxied from a browser or phone session opened from the operator's own terminal.
+`PERSON_HEADER` is the shell's `X-Moxi-Person` header, and `PERSON_ENV` is Settings'
+`MOXI_UI_PERSON` child hand-off. A browser-supplied copy of the header is stripped before
+the shell adds its own.
 
 ## Page servers
 

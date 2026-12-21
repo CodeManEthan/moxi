@@ -33,7 +33,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from moxi.paths import HOME_ENV as MOXI_HOME_ENV
-from moxi.paths import Layout, running_under_pytest
+from moxi.paths import Layout, core, running_under_pytest
 
 from .errors import UnfencedTest
 
@@ -176,8 +176,17 @@ def default_worktree_dir(env=None) -> Path:
     return data_dir(env) / WORKTREES_DIR
 
 
+def core_roots() -> tuple[Path, ...]:
+    """The core's five roots, data, state, cache, config and runtime, as this process
+    places them."""
+    found = core()
+    return (found.data_root(), found.state_root(), found.cache_root(), found.config_root(),
+            found.runtime_root())
+
+
 __all__ = ["MODULE", "HOME_ENV", "DATA_HOME_ENV", "STATE_HOME_ENV", "CACHE_HOME_ENV",
            "CONFIG_HOME_ENV", "RUNTIME_DIR_ENV", "LOCATOR_ENVS", "LAYOUT", "PROJECTS_LAYOUT",
            "running_under_pytest", "refused_root", "INDEX_FILE",
            "LOCKS_DIR", "WORKTREES_DIR", "data_dir", "state_dir", "cache_dir",
-           "config_dir", "runtime_dir", "index_file", "locks_dir", "default_worktree_dir"]
+           "config_dir", "runtime_dir", "index_file", "locks_dir", "default_worktree_dir",
+           "core_roots"]

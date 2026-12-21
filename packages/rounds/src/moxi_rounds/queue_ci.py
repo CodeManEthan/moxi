@@ -14,7 +14,8 @@ takes any object with the same methods, so a test gives it a stand-in.
   check lock for the run, as a check's run does (`check_line.slot`), its ticket first in
   line (`first`), admitted beside running checks by `ci.local`'s own `memory_mib`; the
   waiting lines go to `say`, and a wait calls the alert `new_alert` makes for it
-  (`check_wait.Alert`) at each poll. The command runs with the place's tag, its first
+  (`check_wait.Alert`) at each poll. The command runs with the place's tag, a temp
+  folder of its own in `PYTEST_DEBUG_TEMPROOT` (`check_temp.held`), its first
   process named in the holder record, its memory sampled into it (`check_line.sampling`),
   and everything it started is ended before the place is let go. With
   `memory_cap.checks`, it runs in a check cap at `memory_mib`, planned before the place
@@ -95,7 +96,7 @@ from pathlib import Path
 
 from moxi import config, files, proc
 
-from . import check_line, checking, ci, gitreads, rebuilding, retesting
+from . import check_line, check_temp, checking, ci, gitreads, rebuilding, retesting
 from . import failures as failing
 from .errors import RoundsError, UnfencedTest
 
@@ -178,11 +179,13 @@ class Background:
     first process."""
 
     def __init__(self, place: Path, argv: Sequence[str],
-                 call: Callable[[Background], object], *, tag: str | None = None):
+                 call: Callable[[Background], object], *, tag: str | None = None,
+                 on_done: Callable[[], None] | None = None):
         self.place = place
         self.argv = tuple(str(word) for word in argv)
         self.tag = tag or check_line.new_tag()
         self._call = call
+        self._on_done = on_done
         self._stop = threading.Event()
         self._done = threading.Event()
         self._result: object = None
@@ -209,6 +212,8 @@ class Background:
                     self._tag_file.unlink(missing_ok=True)
             except OSError:
                 pass
+            if self._on_done is not None:
+                self._on_done()
             self._done.set()
 
     @property
@@ -413,7 +418,8 @@ class QueueCi:
                   memory_mib: int | None, step: str, output: Path,
                   values: Mapping[str, object], workers: int | None = None,
                   alone: bool = False, limit_s: float | None = None,
-                  background: Background | None = None) -> HeldRun:
+                  background: Background | None = None,
+                  command_env: Mapping[str, str] | None = None) -> HeldRun:
         try:
             cap = checking.check_cap(memory_mib, env=self.env)
         except (OSError, config.ConfigError) as exc:
@@ -454,20 +460,34 @@ class QueueCi:
             except OSError:
                 output_start = 0
             try:
-                with check_line.sampling(taken.path,
-                                         peak_runs=taken.limits.peak_runs):
-                    done = proc.run(list(argv), timeout_s=timeout_s,
-                                    env=gitreads.git_env(), cwd=place, output=output,
-                                    tag=taken.tag,
-                                    on_start=partial(on_start, taken.path),
-                                    end_leftovers=True, cap=cap)
-                code: int | None = done.returncode
-                ended = "signal" if code < 0 else "exit"
-            except subprocess.TimeoutExpired:
-                code, ended = None, "time"
-            except OSError:
+                run_env = gitreads.git_env()
+                if command_env is not None:
+                    run_env.update(command_env)
+                with check_temp.held(run_env,
+                                     about={"argv": list(argv), "cwd": str(place),
+                                            "output": str(output)}) as temp:
+                    began = time.monotonic()
+                    code: int | None = None
+                    ended = "time"
+                    try:
+                        with check_line.sampling(taken.path,
+                                                 peak_runs=taken.limits.peak_runs):
+                            code = proc.run(list(argv), timeout_s=timeout_s,
+                                            env=temp.env, cwd=place, output=output,
+                                            tag=taken.tag,
+                                            on_start=partial(on_start, taken.path),
+                                            end_leftovers=True, cap=cap).returncode
+                        ended = "signal" if code < 0 else "exit"
+                    except subprocess.TimeoutExpired:
+                        pass
+                    duration_s = round(time.monotonic() - began, 1)
+                    temp.ended(code)
+            except (OSError, RoundsError) as exc:
                 code, ended = 127, "could not start"
-            duration_s = round(time.monotonic() - began, 1)
+                duration_s = round(time.monotonic() - began, 1)
+                if isinstance(exc, RoundsError):
+                    files.atomic_write(output, f"the command could not be started: {exc}\n",
+                                       mode=0o600)
         capped = checking.cap_fields(cap, code, output)
         if ended in ("exit", "signal") and (capped.get("cap_end") == "memory"
                                             or _memory_end(output, output_start)):
@@ -513,16 +533,21 @@ class QueueCi:
     def start_check(self, place: Path, argv: Sequence[str], values: Mapping[str, object],
                     *, timeout_s: float, memory_mib: int | None = None,
                     workers: int | None = None, alone: bool = False,
-                    wait_s: float | None = None) -> Background:
+                    wait_s: float | None = None,
+                    command_env: Mapping[str, str] | None = None,
+                    on_done: Callable[[], None] | None = None) -> Background:
         """`check`'s run in a thread of this process, its handle given at once."""
         words = tuple(str(word) for word in argv)
         return Background(place, words, lambda running: self._held_run(
             place, words, timeout_s=timeout_s, memory_mib=memory_mib, workers=workers,
             alone=alone, step=CARRY_STEP, output=self.local_log.with_name("carry.log"),
-            values=values, limit_s=wait_s, background=running))
+            values=values, limit_s=wait_s, background=running,
+            command_env=command_env), on_done=on_done)
 
     def start_local(self, place: Path, values: Mapping[str, str], *,
-                    wait_s: float | None = None) -> Background:
+                    wait_s: float | None = None,
+                    command_env: Mapping[str, str] | None = None,
+                    on_done: Callable[[], None] | None = None) -> Background:
         """`local`'s run in a thread of this process, its handle given at once; its
         result is the `Local`. The setting must declare `local`."""
         if self.found.local is None:
@@ -536,11 +561,11 @@ class QueueCi:
                                  workers=self.found.local_workers,
                                  alone=self.found.local_alone, step=ci.LOCAL,
                                  output=self.local_log, values=values, limit_s=wait_s,
-                                 background=running)
+                                 background=running, command_env=command_env)
             return Local(ran.argv, ran.exit_code, ran.duration_s, ran.output, ran.held,
                          ran.ended)
 
-        return Background(place, argv, call)
+        return Background(place, argv, call, on_done=on_done)
 
     def retest(self, place: Path, values: Mapping[str, object], report: Path, *,
                wait_s: float | None = None) -> RetestRun:

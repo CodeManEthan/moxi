@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A migration the core refuses is shown with that refusal's own words, and exit 3, by
+  `moxi projects`, by `moxi install projects` and by the page. A store a newer projects
+  wrote still says to upgrade it with `moxi install projects`.
+
 ## 0.1.5 (2026-12-18)
 
 - The `connector` extra gives the chat apps three read-only tools, `list_files`,

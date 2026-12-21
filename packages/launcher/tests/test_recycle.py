@@ -1535,6 +1535,25 @@ def test_a_stamped_crossing_on_a_log_newer_than_the_code_is_told_and_writes_noth
     assert str(newer.known + 2) in said and str(newer.known) in said   # both, once
 
 
+def test_a_crossing_on_a_log_this_code_may_not_upgrade_logs_its_words_and_no_newer_line(
+        stamped, monkeypatch, caplog):
+    from moxi import store as core_store
+
+    refused = core_store.StoreUpgradeRefused("launcher.db", 11, 12,
+                                             SimpleNamespace(kind="loose"), None)
+
+    def refusing(*args, **kwargs):
+        raise refused
+    monkeypatch.setattr(recycle, "_newer_said", False, raising=False)
+    monkeypatch.setattr(store, "connect", refusing)
+    with caplog.at_level("INFO", logger="moxi.launcher.recycle"):
+        assert recycle.on_crossing(crossing(session_id=NEW)) is None
+    said = [r.getMessage() for r in caplog.records]
+    assert any(str(refused) in line for line in said)
+    assert not any("this endpoint's launcher knows" in line for line in said)
+    assert told_events(stamped) == []
+
+
 def test_a_newer_log_is_read_while_another_process_writes_it(newer):
     writer_conn = sqlite3.connect(newer.db, isolation_level=None)
     writer_conn.execute("BEGIN IMMEDIATE")

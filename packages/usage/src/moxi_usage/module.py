@@ -21,7 +21,9 @@
 #: `ACCOUNT_ENV`, and `usage_account` on `limits` and `room`. Interface 13 is 12 plus
 #: `STOP_AT_COMMIT_ENV`, the commit switch's stamp. Interface 14 is 13 plus the fixed
 #: bundle converter and account planner: `usage_points`, `job_usage_points`,
-#: `usage_point_jobs`, their result types, and the bundle constants. A caller that needs a name
+#: `usage_point_jobs`, their result types, and the bundle constants. Interface 15 is 14
+#: plus the read-only stored sign-in reads: `signin_state`, `signin_states` and
+#: `SigninResult`. A caller that needs a name
 #: asks for the interface that adds it or a later one; one written against 1 still loads.
 INTERFACES = frozenset({
     1,
@@ -38,6 +40,7 @@ INTERFACES = frozenset({
     12,
     13,
     14,
+    15,
 })
 API = "moxi_usage.api"
 CLI = "moxi_usage.cli:main"

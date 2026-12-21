@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- `moxi.paths.PYTEST_DEBUG_TEMPROOT_ENV` names pytest's temp-root variable, and
+  `moxi.paths.TEST_TREE_MAX_BYTES` the room a test run's tree takes below its temp root,
+  sockets included.
+- New `moxi.units.hold(ref)` and `release(ref)` keep a foreign daemon's changed
+  definition from its next start without stopping its current process. systemd uses a
+  marked failing condition; launchd and Task Scheduler use disabled overrides.
+  `status(ref).held` reports only a hold Moxi placed, and `release` leaves a daemon that
+  was disabled before its hold disabled. `hold` refuses a timer. The hold leaves
+  `definition(ref).digest` unchanged. launchd may restart the old loaded definition until
+  the next login; the other two keep the daemon off after its current process exits.
 - `moxi.proc.run` takes `leader_grace_s`: on a timeout it signals the first child alone and
   gives it and the rest of its group up to that long to end by themselves before it signals
   the group (Linux and macOS; on Windows it changes nothing). It is refused with
@@ -19,6 +29,8 @@
   background worker that neither an import nor a look waits for; a look answers `unknown`
   until it ends. A placed plugin copy can be included in the reading. A RECORD newer than
   the process on its first read now makes the process `old` without a timestamp tolerance.
+- An IPC client's send no longer gives up its write-lock wait a few milliseconds before
+  its deadline on Windows under Python 3.13 and later.
 
 ## 0.1.15 (2026-12-19)
 

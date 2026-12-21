@@ -55,6 +55,7 @@ from moxi_ui.loopback.check import (
     prove_nonce,
 )
 from moxi_ui.loopback.headers import NO_CACHE, NO_STORE, response_headers
+from moxi_ui.loopback.person import PERSON_HEADER, request_mark
 from moxi_ui.loopback.routes import (
     CONTENT_TYPES,
     HEALTH_PATH,
@@ -852,7 +853,13 @@ class PageApp:
             where = entry.raw_path
         try:
             if response is None:
-                response = await self._dispatch(entry, scope, receive)
+                name = PERSON_HEADER.lower().encode("ascii")
+                values = _header_values(scope, name)
+                person_token = request_mark.set(values == [b"1"])
+                try:
+                    response = await self._dispatch(entry, scope, receive)
+                finally:
+                    request_mark.reset(person_token)
             if response is not None:
                 await response(scope, receive, sending)
         except asyncio.CancelledError:
