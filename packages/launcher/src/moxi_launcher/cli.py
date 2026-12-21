@@ -49,7 +49,7 @@ launched.
     moxi launcher show SESSION_ID|REQUEST_ID --machine NAME [--json]
     moxi launcher signins [--harness H]... [--machine NAME] [--json]
     moxi launcher serve
-    moxi launcher queue add [--brief-file FILE | --command -- ARGV...] [--id ID]
+    moxi launcher queue add [--brief-file FILE | --command [--watcher] -- ARGV...] [--id ID]
                       [--harness H[,H...]|any]
                       [--model M] [--effort E] [--cwd DIR] [--add-dir DIR ...] [--target T]
                       [--work W] [--after ID ...] [--one-per repo|folder] [--chain C]
@@ -1331,7 +1331,7 @@ def _queue(args: argparse.Namespace, prog: str) -> int:
             keep_open=True if args.keep_open else None,
             wall_clock_s=args.wall_clock_s, again=args.again,
             handoff_of=args.handoff_of, declaration=args.declaration,
-            command=args.command, argv=command_argv,
+            command=args.command, watcher=args.watcher, argv=command_argv,
             reuse=False if args.no_reuse else None, base_brief_file=args.base,
             caller_cwd=os.getcwd(),
             urgent=args.urgent, round=args.round, step=args.step, stage=args.stage)
@@ -2063,6 +2063,12 @@ def _queue_parsers(verbs) -> None:
     add.add_argument("--no-reuse", action="store_true",
                      help="launch every run fresh: never fork a fork base, hold for one or "
                           "count toward building one")
+    add.add_argument("--watcher", action="store_true",
+                     help="with --command: the command only waits and reads (a file, a "
+                          "round's state, a CI run) and then ends, with any further work "
+                          "in a job queued --after it; it counts against "
+                          "queue.watchers_max while that is above 0, and holds no folder "
+                          "place without --one-per")
     add.add_argument("--base", metavar="FILE",
                      help="fork the base built from this base brief, shared with every job "
                           "of its work naming the same file; a run starts fresh while "

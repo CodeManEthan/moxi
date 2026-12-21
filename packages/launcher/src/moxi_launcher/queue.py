@@ -121,7 +121,7 @@ from typing import Any
 from moxi import exit as codes
 from moxi import proc, times
 
-from . import accounts, catalog, queue_store, quota, rotation, round_step, run_limit, store
+from . import accounts, catalog, counting, queue_store, quota, rotation, round_step, run_limit, store
 
 #: The settings key holding the round step key `(round, stage, step, brief_sha256)` of a
 #: job the tick's pull made (`moxi_launcher.round_pull`); a copy by `--again` drops it.
@@ -154,7 +154,8 @@ NOT_COPIED = ("after", "declaration", "declared_name", "again_of", "first_rank",
               "held_from", "no_entry_since", "waits_since",
               "base",
               "check_owed",
-              "pulled")
+              "pulled",
+              "count_apart", "count_wait")
 #: Stored wait clocks that `queue show` and the queue page show as settings.
 SHOWN_TIME_SETTINGS = frozenset({"no_entry_since", "waits_since"})
 _ID = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -224,6 +225,8 @@ class Asked:
     #: `--base`: the base brief file whose base the job forks.
     base_brief_file: str | None = None
     command: bool = False
+    #: `--watcher`: a command job that only waits and reads, then ends (`counting`).
+    watcher: bool = False
     argv: Sequence[str] = ()
     caller_cwd: str | None = None
     by: str | None = None
@@ -250,6 +253,11 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
     try:
         base = _again(conn, asked.again) if asked.again else None
         command = asked.command or bool(base and base.is_command)
+        if asked.watcher and not command:
+            raise QueueRefused("watcher-needs-command",
+                               "--watcher marks a command job, and this job is no command",
+                               "give --command --watcher -- ARGV", row="watcher",
+                               exit_code=codes.USAGE)
         if asked.argv and not command:
             raise QueueRefused("argv-without-command", "an argv was given without --command",
                                "give --command before -- ARGV", exit_code=codes.USAGE)
@@ -574,12 +582,18 @@ def _add_command(conn, asked: Asked, base: queue_store.Job | None, here: str, *,
     settings.update(command=True, argv=argv, harness=["command"], target="headless")
     if asked.wall_clock_s is not None:
         settings["wall_clock_s"] = _wall_clock(asked.wall_clock_s)
-    one_per = asked.one_per or settings.get("one_per") or ONE_PER[0]
-    if one_per not in ONE_PER:
+    if asked.watcher:
+        # A watcher holds a folder place only with its own --one-per.
+        settings[counting.WATCHER] = True
+        settings.pop("one_per", None)
+    one_per = asked.one_per or settings.get("one_per") or (
+        None if settings.get(counting.WATCHER) is True else ONE_PER[0])
+    if one_per is not None and one_per not in ONE_PER:
         raise QueueRefused("bad-value", f"--one-per is {one_per!r}",
                            f"give {' or '.join(ONE_PER)}", row="one_per",
                            exit_code=codes.USAGE)
-    settings["one_per"] = one_per
+    if one_per is not None:
+        settings["one_per"] = one_per
     cwd = (_cwd_dir(asked.cwd, here) if asked.cwd is not None
            else _cwd_dir(str(settings["cwd"]), here) if settings.get("cwd") else here)
     settings.update(cwd=cwd, caller_cwd=here)
@@ -1226,12 +1240,17 @@ def show(job_id: str | None = None, *, seq: int | None = None,
         lines.append(order)
     if job.is_command:
         lines.append("  argv: " + command_line(job.command))
+    count_words = counting.words(job)
+    if count_words:
+        lines.append(f"  count: {count_words}")
     shown = {k: v for k, v in job.settings.items()
              if v not in (None, [], "") and k not in ("caller_cwd", "harness",
                                                       "first_rank", "wall_clock_s",
                                                       queue_store.URGENT,
                                                       "command", "argv",
-                                                      "target", "cwd")}
+                                                      "target", "cwd",
+                                                      *queue_store.COUNT_KEYS,
+                                                      counting.WATCHER)}
     shown_settings = [(k, _shown_setting(k, v)) for k, v in sorted(shown.items())]
     if shown_settings:
         lines.append("  settings: " + ", ".join(f"{k} {v}" for k, v in shown_settings))
