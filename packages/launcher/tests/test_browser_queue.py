@@ -400,9 +400,9 @@ def test_home_has_a_queue_row_that_counts_running_waiting_and_held_jobs(
     assert rows.index("launcher.queue-row") < rows.index("ui.health")
     if "usage.row" in rows:
         assert rows.index("usage.row") < rows.index("launcher.queue-row")
-    # The queue keeps its block on the Modules page.
-    page.goto("/m/ui/modules")
-    expect(page.locator('section[data-block="launcher.queue"] moxi-launcher-queue')).to_be_visible()
+    # The queue keeps its block under the launcher's Components on the Modules page.
+    page.goto("/m/ui/modules/launcher/components")
+    expect(_module_block(page, "launcher", "queue").locator("moxi-launcher-queue")).to_be_visible()
     expect(page.locator('section[data-block="launcher.queue-row"]')).to_have_count(0)
 
 
