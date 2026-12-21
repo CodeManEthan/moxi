@@ -532,9 +532,9 @@ def test_an_act_the_core_refuses_ends_refused_with_its_words(store_path, monkeyp
     _refuse_loose(monkeypatch)
     found = ended(accepted(post("/api/enable", {"id": "web"}, key=KEY)))
     assert (found["state"], found["code"]) == ("refused", 3)
-    assert any("Nothing was changed" in line for line in found["lines"])
-    assert "Nothing was changed" in found["fix"]
-    assert "MOXI_CHECKOUT_STORE_UPGRADE=1" in found["fix"]
+    said = [line for line in found["lines"] if "Nothing was changed" in line]
+    assert len(said) == 1 and "MOXI_CHECKOUT_STORE_UPGRADE=1" in said[0]
+    assert found["fix"] is None
     joined = " ".join(found["lines"]) + (found["fix"] or "")
     assert "moxi install services" not in joined
     conn = sqlite3.connect(store_path)

@@ -664,13 +664,18 @@ def projects(call: Any) -> dict[str, Any]:
 
 
 def status(call: Any) -> dict[str, Any]:
-    """`GET /api/status?job=ID`: the job's record, or `unknown` when there is none."""
+    """`GET /api/status?job=ID`: the job's record, or `unknown` when there is none. A
+    fix that repeats one of the record's lines is left out, since the page prints the
+    fix after the lines and would show that paragraph twice."""
     job = call.query["job"]
     found = JOBS.get(job)
     if found is None:
         return {"job": job, "act": None, "id": None, "state": "unknown", "code": None,
                 "lines": [UNKNOWN], "fix": None}
-    return found.as_dict()
+    record = found.as_dict()
+    if record["fix"] is not None and record["fix"] in record["lines"]:
+        record["fix"] = None
+    return record
 
 
 # -- the acts --------------------------------------------------------------------------
