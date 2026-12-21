@@ -38,9 +38,11 @@ Claude Code, Codex, OpenCode and Pi sessions take part through adapters. A Claud
 session `moxi comms claude` launches gets an adapter process of its own, which binds the
 session's name and delivers mail into the session through Moxi turns, the one way into a
 harness session: `moxi comms claude` loads turns' Claude plugins into the session it
-starts. Codex and OpenCode work through experimental adapters. Each digest comms hands
-turns names comms as the module that asked and the senders of its messages, so a
-session's `prompt` listeners can tell a comms delivery from a prompt the user typed.
+starts. Codex and OpenCode work through experimental adapters. `moxi comms acp` gives a
+name to a session turns runs over ACP, which you sit in from the Sessions page. Each
+digest comms hands turns names comms as the module that asked and the senders of its
+messages, so a session's `prompt` listeners can tell a comms delivery from a prompt the
+user typed.
 
 Two words come up throughout. The **operator** is the human running this system: you,
 sending from your own terminal as the `operator` identity; the operator's messages are
@@ -391,7 +393,9 @@ price. A send to an agent whose cache has expired,
 on any adapter, is posted and held: it exits 0, prints a `held:` line for that
 recipient, and the agent reads the message at its next session start, `/clear`,
 compaction or turn (when you type into it, say). Nothing wakes it for that message
-alone. A `--held` send to a cold agent prints its `held:` line too. A send to an agent
+alone. A `--held` send to a cold agent prints its `held:` line too. A send to a session a
+usage limit has stopped (cache reads it `limit-blocked`) is held the same way, until the
+session makes a real request. Any other send to an agent
 whose cache comms cannot read is refused with exit 75, and the output says "Nothing was
 sent." first and last; send it again in a moment. An agent comms has no cache clock for
 (the cache module missing, an agent kind or a harness with no clock, a model with no
@@ -725,6 +729,10 @@ weekday when it came on an earlier day this week, its date before that. The row 
 shows a message's text. `/api/mail` is the one route of comms the phone's gateway serves,
 so the row shows on the phone too, and nothing else of the page does.
 
+Its report to Home (ui's `docs/home.md`, "Items and figures") also carries one count
+figure while mail waits: `label` `waiting`, `value` the number of messages. It sends no
+items: the line itself is what needs you.
+
 ## In the Claude apps
 
 With its `connector` extra, comms serves four tools to the Claude apps
@@ -750,8 +758,9 @@ whether it may repeat because an earlier answer was cut before the connector wro
 range, the total still waiting and an exact `clear_upto` message id. Set `clear_upto`
 only when you ask the app to clear older mail, and only to the bound from its last
 written `check_messages` answer. A clear marks ordinary mail at or below that id read
-after the clear answer is written. It keeps urgent mail and replies to the name's asks,
-and every cleared message remains in `moxi comms history`.
+after the clear answer is written. It keeps urgent mail, replies to the name's asks and
+ordinary mail that the check counted but could not list yet. Every cleared message
+remains in `moxi comms history`.
 
 comms also gives the connector's `startup` tool, which a new chat calls first, its
 `mail` section, titled `Mail for you`: one line naming that name, how many messages wait

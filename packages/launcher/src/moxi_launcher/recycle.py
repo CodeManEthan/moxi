@@ -896,13 +896,18 @@ def sweep_log(conn: sqlite3.Connection | None) -> Iterator[sqlite3.Connection | 
 def on_crossing(crossing: Any) -> str | None:
     """usage's crossing of a session's `warn_at` mark: the line for the session, or None
     when it gets none. Writes at most its claim, the session's id and one row, all or
-    none, and never waits on the session. Raises what stopped it, a busy store
-    (`store.Busy`) among them, with nothing recorded, so the same crossing can be asked
-    again."""
+    none, and never waits on the session. A launch log this code may not upgrade
+    (`moxi.store.StoreUpgradeRefused`) gives no line, and its words are logged. Raises
+    what stopped it, a busy store (`store.Busy`) among them, with nothing recorded, so the
+    same crossing can be asked again."""
     try:
         conn = store.connect(create=False, timeout=CROSSING_BUSY_S)
     except store.NoLaunchLog as exc:
         log.info("a crossing was not taken: %s", _words(exc))
+        return None
+    except core_store.StoreUpgradeRefused as exc:
+        # The log isn't a newer launcher's: this code may not upgrade it.
+        log.warning("a crossing was not taken: %s", _words(exc))
         return None
     except core_store.StoreTooNew as exc:
         return _newer_line(crossing, exc)

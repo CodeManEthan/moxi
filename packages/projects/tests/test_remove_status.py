@@ -293,7 +293,7 @@ def test_a_version_1_store_answers_no_such_request_and_is_left_as_it_was(v1_copy
 def test_a_kept_remove_migrates_a_version_1_store_first(v1_copy, store_path):
     with pytest.raises(Refused):
         remove("alpha", job("a"))
-    assert _user_version(store_path) == 2
+    assert _user_version(store_path) == api._VERSION
     assert acts.remove_status(job("a"))["state"] == "refused"
 
 

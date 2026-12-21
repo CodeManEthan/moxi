@@ -52,7 +52,7 @@ session's transcript under its account's projects folder first. Each clock recor
 its account (`account`). With no rows, the one account is the folder the watcher's own
 `CLAUDE_CONFIG_DIR` (or `~/.claude`) names. One account whose list can't be read never
 blinds the others: its sessions' records are kept as they stood, so they show dim, and
-`moxi cache doctor` and `moxi doctor` name the account and why.
+the page, `moxi cache doctor` and `moxi doctor` name the account and why.
 
 With turns installed, the watcher also names each live Claude session that has no clock
 and runs in a folder no watched account has, so nothing keeps it warm and nothing clears
@@ -114,9 +114,10 @@ since, the lifetime in words, a line saying when an old record was last rewritte
 harness, model, start and folder, a link to the session on the Sessions page when
 sessions holds it, and `Copy id`. The foot says when the records were last read and
 links to cache's settings. When the watcher is not reading, a row above the groups says
-so and, when it has stopped or never ran, gives the command that starts it. The page
-says nothing it did not read: a fact that is missing is not drawn. The chip, one
-session's cache age, stays offered to other pages.
+so and, when it has stopped or never ran, gives the command that starts it; when it can't
+list one account's sessions, the row names that account. The page says nothing it did
+not read: a fact that is missing is not drawn. The chip, one session's cache age, stays
+offered to other pages.
 
 Where the launcher module is installed, the page also reads launcher's `/api/running` and
 `/api/state` when it opens and when its tab is shown again, and at the desk follows
@@ -154,6 +155,13 @@ time of the main conversation's newest request and of each subagent's, or `unkno
 reason when a transcript or the subagents' folder can't be read, or a file holds lines
 that will not parse and no request. A session with no subagents reads with none. It
 writes nothing.
+
+A read goes back at most 64 MB (and one 64 KB block) from a transcript's end. Where every
+request of the main conversation in that stretch is one Claude Code made up itself, as it
+does for each turn of a session a usage limit has stopped, the session reads `unknown`,
+code `limit-blocked`, with since when. Where the stretch holds no request, the code is
+`scan-limit` and the reason says how much was read. A reason also names a line that would
+not parse, by its byte offset, size and kind.
 
 Its settings are `claude.ttl_s`, `lifetime` (your own lifetime table rows),
 `watch.tick_s`, `segment.warn_before_s` and `timer.subscriber`; `moxi config cache` shows

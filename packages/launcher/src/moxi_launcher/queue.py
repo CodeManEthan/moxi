@@ -71,6 +71,13 @@ not a launch row, so the job resolves the same rows as without it. Its runs laun
 it never forks a fork base (`moxi_launcher.forkbase`), never holds for one and never
 counts toward building one. `--again` copies it.
 
+`--base FILE` stores the path of a base brief (`forkbase.BASE_BRIEF_FILE`), a queue
+setting too: the job forks the base built from that file, shared with every job of its
+work naming the same one, or starts fresh naming why. A file that can't be used is refused
+at add (`no-base-brief`), and so is `--base` beside `--no-reuse` (`base-without-reuse`).
+`--again` copies it; a `--no-reuse` given over the copy drops it, and a `--base` given
+over a copied `--no-reuse` drops that.
+
 A command job takes `--command -- ARGV`, a non-empty list of non-empty words. It takes
 none of an agent launch's brief, harness, model, effort, add-dir, target, preset, budget
 or declaration rows. Its work defaults to `command`, its folder defaults to where `add`
@@ -114,7 +121,7 @@ from typing import Any
 from moxi import exit as codes
 from moxi import proc, times
 
-from . import accounts, catalog, queue_store, quota, rotation, round_step, run_limit, store
+from . import accounts, catalog, counting, queue_store, quota, rotation, round_step, run_limit, store
 
 #: The settings key holding the round step key `(round, stage, step, brief_sha256)` of a
 #: job the tick's pull made (`moxi_launcher.round_pull`); a copy by `--again` drops it.
@@ -131,6 +138,7 @@ TYPED_ROWS = ("model", "effort", "add_dir", "max_budget_usd", "run_limit_s",
               "run_limit_calls")
 #: Agent-only settings refused when explicitly given to a command job, by field and flag.
 COMMAND_TAKES_NO = {
+    "base_brief_file": "--base",
     "brief_file": "--brief-file", "harness": "--harness", "model": "--model",
     "effort": "--effort", "add_dir": "--add-dir", "target": "--target",
     "pre_merge": "--pre-merge", "preset": "--preset", "run_limit_s": "--run-limit-s",
@@ -146,7 +154,8 @@ NOT_COPIED = ("after", "declaration", "declared_name", "again_of", "first_rank",
               "held_from", "no_entry_since", "waits_since",
               "base",
               "check_owed",
-              "pulled")
+              "pulled",
+              "count_apart", "count_wait")
 #: Stored wait clocks that `queue show` and the queue page show as settings.
 SHOWN_TIME_SETTINGS = frozenset({"no_entry_since", "waits_since"})
 _ID = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -213,7 +222,11 @@ class Asked:
     #: False for `--no-reuse`: the job never forks a fork base, holds for one or counts
     #: toward building one. None leaves it on (or as `--again` copies it).
     reuse: bool | None = None
+    #: `--base`: the base brief file whose base the job forks.
+    base_brief_file: str | None = None
     command: bool = False
+    #: `--watcher`: a command job that only waits and reads, then ends (`counting`).
+    watcher: bool = False
     argv: Sequence[str] = ()
     caller_cwd: str | None = None
     by: str | None = None
@@ -240,6 +253,11 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
     try:
         base = _again(conn, asked.again) if asked.again else None
         command = asked.command or bool(base and base.is_command)
+        if asked.watcher and not command:
+            raise QueueRefused("watcher-needs-command",
+                               "--watcher marks a command job, and this job is no command",
+                               "give --command --watcher -- ARGV", row="watcher",
+                               exit_code=codes.USAGE)
         if asked.argv and not command:
             raise QueueRefused("argv-without-command", "an argv was given without --command",
                                "give --command before -- ARGV", exit_code=codes.USAGE)
@@ -350,8 +368,7 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
                                "config set launcher queue.notify_default NAME, or set "
                                "comms policy.queue_owner")
         _notify_on(settings, asked.notify_on)
-        if asked.reuse is False:
-            settings["reuse"] = False
+        _base_of(settings, asked, here)
         if base is not None:
             settings["again_of"] = base.job_id
         if asked.urgent:
@@ -565,12 +582,18 @@ def _add_command(conn, asked: Asked, base: queue_store.Job | None, here: str, *,
     settings.update(command=True, argv=argv, harness=["command"], target="headless")
     if asked.wall_clock_s is not None:
         settings["wall_clock_s"] = _wall_clock(asked.wall_clock_s)
-    one_per = asked.one_per or settings.get("one_per") or ONE_PER[0]
-    if one_per not in ONE_PER:
+    if asked.watcher:
+        # A watcher holds a folder place only with its own --one-per.
+        settings[counting.WATCHER] = True
+        settings.pop("one_per", None)
+    one_per = asked.one_per or settings.get("one_per") or (
+        None if settings.get(counting.WATCHER) is True else ONE_PER[0])
+    if one_per is not None and one_per not in ONE_PER:
         raise QueueRefused("bad-value", f"--one-per is {one_per!r}",
                            f"give {' or '.join(ONE_PER)}", row="one_per",
                            exit_code=codes.USAGE)
-    settings["one_per"] = one_per
+    if one_per is not None:
+        settings["one_per"] = one_per
     cwd = (_cwd_dir(asked.cwd, here) if asked.cwd is not None
            else _cwd_dir(str(settings["cwd"]), here) if settings.get("cwd") else here)
     settings.update(cwd=cwd, caller_cwd=here)
@@ -612,6 +635,31 @@ def _notify_on(settings: dict[str, Any], value: str | None) -> None:
                            f"give {' or '.join(NOTIFY_ON_VALUES)}", row=NOTIFY_ON,
                            exit_code=codes.USAGE)
     settings[NOTIFY_ON] = value
+
+
+def _base_of(settings: dict[str, Any], asked: Asked, here: str) -> None:
+    """Lay `--no-reuse` or `--base` over `settings`, each dropping the other an `--again`
+    copy brought."""
+    from . import forkbase
+
+    if asked.base_brief_file is None:
+        if asked.reuse is False:
+            settings["reuse"] = False
+            settings.pop(forkbase.BASE_BRIEF_FILE, None)
+        return
+    if asked.reuse is False:
+        raise QueueRefused("base-without-reuse", "--base names a base to fork, and "
+                           "--no-reuse starts every run fresh", "give one of the two",
+                           exit_code=codes.USAGE)
+    path = _absolute(asked.base_brief_file, here)
+    try:
+        forkbase.read_named(path)
+    except (OSError, ValueError, store.TooLarge) as exc:
+        raise QueueRefused("no-base-brief", f"the base brief {asked.base_brief_file} "
+                           f"can't be used: {exc}", "give --base a UTF-8 file that says "
+                           "what every job forking the base reads first") from None
+    settings[forkbase.BASE_BRIEF_FILE] = path
+    settings.pop("reuse", None)
 
 
 def _ahead(conn, job: queue_store.Job) -> int:
@@ -1195,12 +1243,17 @@ def show(job_id: str | None = None, *, seq: int | None = None,
         lines.append(order)
     if job.is_command:
         lines.append("  argv: " + command_line(job.command))
+    count_words = counting.words(job)
+    if count_words:
+        lines.append(f"  count: {count_words}")
     shown = {k: v for k, v in job.settings.items()
              if v not in (None, [], "") and k not in ("caller_cwd", "harness",
                                                       "first_rank", "wall_clock_s",
                                                       queue_store.URGENT,
                                                       "command", "argv",
-                                                      "target", "cwd")}
+                                                      "target", "cwd",
+                                                      *queue_store.COUNT_KEYS,
+                                                      counting.WATCHER)}
     shown_settings = [(k, _shown_setting(k, v)) for k, v in sorted(shown.items())]
     if shown_settings:
         lines.append("  settings: " + ", ".join(f"{k} {v}" for k, v in shown_settings))

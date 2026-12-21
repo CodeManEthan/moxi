@@ -618,6 +618,27 @@ def test_unreadable_projects_refuse_with_reason_and_fix(projects):
     assert "corrupt" in caught.value.problem and caught.value.hint == "moxi projects doctor"
 
 
+def test_projects_refusal_of_an_upgrade_keeps_its_whole_text(projects):
+    # A stand-in for projects' own error for the core's refusal: a kind of its `TooNew`
+    # whose reason carries the refusal's words whole.
+    words = ("/s/projects.db is at schema version 3; this loose copy of Moxi knows "
+             "version 4, but the store has no store owner claim. Nothing was changed.")
+
+    class UpgradeRefused(TooNew):
+        def __init__(self):
+            super().__init__()
+            self.reason = words
+            self.fix = "set MOXI_CHECKOUT_STORE_UPGRADE=1 for this command"
+
+    projects.fail = UpgradeRefused()
+    with pytest.raises(presets.ProjectsUnreadable) as caught:
+        resolve('[project.p]\nproject = "moxi"\n', available=WITH_PROJECTS,
+                project_preset="p")
+    assert caught.value.exit_code == codes.REFUSED
+    assert words in caught.value.problem and "newer" not in caught.value.problem
+    assert caught.value.hint == "set MOXI_CHECKOUT_STORE_UPGRADE=1 for this command"
+
+
 def test_a_projects_store_too_new_to_read_refuses_like_an_unreadable_one(projects):
     projects.fail = TooNew()
     with pytest.raises(presets.ProjectsUnreadable) as caught:

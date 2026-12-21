@@ -185,6 +185,17 @@ out of the harness. This package is turns' whole public API, the announcement's
                               # shell to run, from its argument, a heredoc, a here-string
                               # or a pipe (SCRIPT_SOURCES), and the command's words it was
                               # made from
+    turns.shell_paths(text, *, dialect="sh", cwd=None, home=None, windows=None)
+                              # ShellPaths(written, resolved, unresolved, truncated,
+                              # charged): the paths a shell call's text names, as written,
+                              # and as the text's own assignments, literal cd and globs
+                              # settle them. `charged` is the characters that resolving
+                              # handled
+    p.near(root, *, fold=False)   # for a ShellPath: the path at or under root, or the
+                              # folder above it, that it can name, by text alone; or None
+    turns.glob_links(paths, *, untouched=())   # ShellPaths: where the patterns of paths
+                              # lead through a symbolic link there now, within fixed limits;
+                              # nothing under a folder of untouched is opened or stated
 
 A request the endpoint never got reads as refused (`Refused("gone")`); one it got and
 did not answer in time has an unknown outcome, never a refusal (the `Delivery` above,
@@ -268,6 +279,8 @@ _WHERE = {
                      "shell_scripts", "command_word_index", "ShellText", "ShellCommand",
                      "ShellWord", "ShellRedirect", "ShellScript", "ShellMark"),
                     "guards.shell"),
+    **dict.fromkeys(("shell_paths", "glob_links", "ShellPath", "ShellPaths"),
+                    "guards.paths"),
     **dict.fromkeys(("tool_map", "Column", "TOOLS_ENV", "REFUSE_ENV",
                      "refuse_entry_problem", "refuse_stamp", "refused_command"),
                     "tool_list"),
@@ -303,7 +316,8 @@ __all__ = [
     "Duty", "COMMANDS_ENV", "STALE_AFTER_S", "Guard", "ToolCall", "Prompt", "Allow",
     "Deny", "TouchedFile", "touched_files", "DIALECTS", "MARK_KINDS", "SCRIPT_SOURCES",
     "read_shell", "shell_scripts", "command_word_index", "ShellText", "ShellCommand",
-    "ShellWord", "ShellRedirect", "ShellScript", "ShellMark", "tool_map", "Column",
+    "ShellWord", "ShellRedirect", "ShellScript", "ShellMark",
+    "shell_paths", "glob_links", "ShellPath", "ShellPaths", "tool_map", "Column",
     "TOOLS_ENV", "REFUSE_ENV", "refuse_entry_problem", "refuse_stamp", "refused_command",
     "RUN_LIMIT_ENV", "run_limit_stamp", "run_limit_reached",
     "run_limit_covers", "report_flight_s",
