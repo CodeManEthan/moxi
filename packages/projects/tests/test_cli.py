@@ -74,8 +74,9 @@ def test_add_expands_the_home_dir(capsys, tmp_path, monkeypatch):
 def test_add_json_prints_the_read_api_fields(capsys, tmp_path):
     got = run_json(capsys, "add", "web", "--root", str(tmp_path), "--kind", "agent")
     assert set(got) == {"key", "root", "kind", "lead", "associated", "notes_root",
-                        "created", "agents"}
+                        "created", "agents", "dirs"}
     assert got["kind"] == "agent" and got["associated"] == [] and got["agents"] == []
+    assert got["dirs"] == {}
 
 
 def test_add_without_a_root_and_no_default_is_exit_2(capsys):
@@ -477,3 +478,62 @@ def test_a_store_locked_past_the_wait_is_exit_75(capsys, golden_copy, store_path
 
 def test_the_parser_is_built_once():
     assert cli._parser("moxi projects") is cli._parser("moxi projects")
+
+
+# --- --dir and --no-dir ------------------------------------------------------------------
+
+def test_add_and_set_store_and_clear_named_dirs(capsys, tmp_path, monkeypatch, site):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    data_dir = str(tmp_path / "data" / "web")
+    code, out, err = run(capsys, "add", "web", "--root", str(tmp_path / "code" / "web"),
+                         "--dir", "media=~/other/web", "--dir", f"datasets={data_dir}")
+    assert code == 0, err
+    assert f"dir media" in out and str(tmp_path / "other" / "web") in out
+    assert f"dir datasets" in out and data_dir in out
+    got = run_json(capsys, "show", "web")
+    assert got["dirs"] == {"datasets": data_dir, "media": str(tmp_path / "other" / "web")}
+    moved = str(tmp_path / "moved" / "web")
+    updated = run_json(capsys, "set", "web", "--dir", f"media={moved}", "--no-dir",
+                       "datasets")
+    assert updated["dirs"] == {"media": moved}
+    cleared = run_json(capsys, "set", "web", "--no-dir", "media", "--no-dir", "absent")
+    assert cleared["dirs"] == {}
+
+
+@pytest.mark.parametrize("argv, code", [
+    (("add", "web", "--root", rooted("/srv/web"), "--dir", "notes=/srv/n"), 3),
+    (("add", "web", "--root", rooted("/srv/web"), "--dir", "BAD=/srv/x"), 3),
+    (("add", "web", "--root", rooted("/srv/web"), "--dir", "media=relative/path"), 3),
+    (("add", "web", "--root", rooted("/srv/web"), "--dir", "noequals"), 2),
+    (("add", "web", "--root", rooted("/srv/web"), "--dir", "=/srv/x"), 2),
+    (("add", "web", "--root", rooted("/srv/web"), "--dir", "media="), 2),
+    (("add", "web", "--root", rooted("/srv/web"), "--dir", f"media={rooted('/srv/a')}",
+      "--dir", f"media={rooted('/srv/b')}"), 2),
+])
+def test_add_dir_refusals_and_usage_errors(capsys, site, argv, code):
+    got, out, err = run(capsys, *argv)
+    assert got == code and out == "" and err
+    assert api.list_projects() == []
+
+
+@pytest.mark.skipif(os.name != "nt", reason="drives are Windows'")
+@pytest.mark.parametrize("path", ["\\srv\\web", "/srv/web"])
+def test_a_rooted_dir_with_no_drive_is_refused(capsys, site, path):
+    got, out, err = run(capsys, "add", "web", "--root", rooted("/srv/web"),
+                        "--dir", f"media={path}")
+    assert got == 3 and out == "" and "not an absolute path" in err
+    assert api.list_projects() == []
+
+
+@pytest.mark.parametrize("argv, code", [
+    (("set", "gamma", "--dir", "notes=/srv/n"), 3),
+    (("set", "gamma", "--no-dir", "notes"), 3),
+    (("set", "gamma", "--no-dir", "BAD"), 3),
+    (("set", "gamma", "--dir", "media=relative/path"), 3),
+    (("set", "gamma", "--dir", f"media={rooted('/srv/a')}", "--no-dir", "media"), 2),
+    (("set", "gamma", "--no-dir", ""), 2),
+])
+def test_set_dir_refusals_and_usage_errors(capsys, golden_copy, site, argv, code):
+    got, out, err = run(capsys, *argv)
+    assert got == code and out == "" and err

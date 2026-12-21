@@ -25,8 +25,15 @@ ANNOUNCES = 5
 #: identity (`Ctx.grant_identity`, `Provider.identity`, `Provider.on_identities`,
 #: `Provider.check_identity`, `Provider.on_chat_session_as`, `Section.read_as`).
 #: Interface 9 adds `Provider.reply_key` and `Provider.reply_line`.
-#: Interface 10 adds `SESSION_WORDS`, what a provider may answer of a session id it took. A
-#: provider that has the connector only through an extra reaches it through
+#: Interface 10 adds `SESSION_WORDS`, what a provider may answer of a session id it took.
+#: Interface 11 hands a chat's session id by the calling grant to a provider that declares
+#: `identity`: `on_chat_session_as(session, identity)` when the grant names an identity and
+#: the provider declares one, otherwise `on_identified_session` or else `on_chat_session`;
+#: and, when the grant names none, `on_identified_session` when declared, otherwise
+#: `on_chat_session_as(session, None)` or else `on_chat_session`. `on_chat_session_as` may
+#: answer False, read as not taken. A provider that does not declare `identity` is handed
+#: the id as before. A provider that has the connector only through an extra reaches it
+#: through
 #: `moxi.modules.load("connector", interface=N).api`, and never imports it at its own
 #: import time.
 INTERFACES = frozenset({
@@ -40,6 +47,7 @@ INTERFACES = frozenset({
     8,
     9,
     10,
+    11,
 })
 API = "moxi_connector.provider"
 #: `moxi connector`: on, off, status, check, log, code, key, grants and revoke.

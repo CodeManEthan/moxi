@@ -20,6 +20,11 @@ question.
 
 A kind name follows the key's alphabet: letters, digits, `.`, `_` and `-`, starting with a
 letter or digit.
+
+A directory entry's name (the keys of `Project.dirs`) is a lower-case letter, then
+lower-case letters, digits, `-` and `_`, at most 32 characters; `notes` is reserved while
+`notes_root` is its own field. A stored directory path is absolute, or relative with no
+`..` part; `--dir NAME=PATH` on the command line takes an absolute path (`~` expanded).
 """
 
 from __future__ import annotations
@@ -35,11 +40,21 @@ from .errors import Refused
 #: A kind name's alphabet, which is a key's.
 _KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
+#: A directory entry's name: a lower-case letter, then lower-case letters, digits, `-`
+#: and `_`, at most 32 characters.
+DIR_NAME = re.compile(r"[a-z][a-z0-9_-]{0,31}")
+
+#: Directory entry names kept for a field of their own.
+RESERVED_DIR_NAMES = frozenset({"notes"})
+
 #: The names Windows keeps for devices, with or without an extension: the core's.
 DEVICE_NAMES = names.DEVICE_NAMES
 
 _KEY_RULE = ("a key holds only letters, digits, '.', '_' and '-', starts with a letter or "
              "a digit and doesn't end with '.'")
+
+_DIR_NAME_RULE = ("a directory name is a lower-case letter, then lower-case letters, "
+                  "digits, '-' and '_', at most 32 characters")
 
 
 def check_key(key: object) -> str:
@@ -107,5 +122,62 @@ def check_kind_name(name: object) -> str:
     return name
 
 
-__all__ = ["DEVICE_NAMES", "check_key", "absolutize", "check_root", "same_root",
-           "check_agent", "check_kind_name"]
+def check_dir_name(name: object) -> str:
+    """`name` when it is a valid directory entry name and not reserved; else `Refused`."""
+    if not isinstance(name, str) or not name:
+        raise Refused("a directory entry needs a name", _DIR_NAME_RULE)
+    if name in RESERVED_DIR_NAMES:
+        raise Refused(f"the directory name {name!r} is reserved while notes_root is "
+                      "its own field", "use --notes-root and --no-notes-root for notes")
+    if not DIR_NAME.fullmatch(name):
+        raise Refused(f"{name!r} is not a valid directory name", _DIR_NAME_RULE)
+    return name
+
+
+def check_dir_path(path: object, name: str = "", *, relative_ok: bool = True) -> str:
+    """`path` normalized, when it is an absolute path or (with `relative_ok`) a relative
+    path with no `..` part; else `Refused`."""
+    label = f"directory {name!r}" if name else "a directory"
+    if not isinstance(path, str) or not path or "\0" in path:
+        raise Refused(f"{label} needs a path", "give a path")
+    drive, rest = os.path.splitdrive(path)
+    # Windows reads a path that starts with one slash from whichever drive is current, and
+    # Python 3.12 still calls it absolute there.
+    rooted = os.name == "nt" and not drive and rest.startswith(("/", "\\"))
+    if os.path.isabs(path) and not rooted:
+        return os.path.normpath(path)
+    if not relative_ok:
+        raise Refused(f"the path {path!r} for {label} is not an absolute path",
+                      "give an absolute path, or one starting with ~")
+    if drive or rooted:
+        raise Refused(f"the path {path!r} for {label} is not an absolute or relative path",
+                      "give an absolute path, or a relative path with no '..' part")
+    parts = (rest.replace("\\", "/") if os.name == "nt" else rest).split("/")
+    if ".." in parts:
+        raise Refused(f"the path {path!r} for {label} holds a '..' part",
+                      "give an absolute path, or a relative path with no '..' part")
+    return os.path.normpath(path)
+
+
+def expand_dir_path(path: str, name: str = "") -> str:
+    """`path` as `--dir NAME=PATH` means it: `~` expanded, must be absolute, normalized
+    with symlinks left as written."""
+    if not isinstance(path, str) or not path or "\0" in path:
+        return check_dir_path(path, name, relative_ok=False)
+    return check_dir_path(os.path.expanduser(path), name, relative_ok=False)
+
+
+__all__ = [
+    "DEVICE_NAMES",
+    "DIR_NAME",
+    "RESERVED_DIR_NAMES",
+    "absolutize",
+    "check_agent",
+    "check_dir_name",
+    "check_dir_path",
+    "check_key",
+    "check_kind_name",
+    "check_root",
+    "expand_dir_path",
+    "same_root",
+]

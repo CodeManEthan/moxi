@@ -113,6 +113,9 @@ FREE = "free"
 #: cache's codes for a measured lifetime it cannot read from the drift record.
 DRIFT_HELD = "drift-held"
 NO_DRIFT_RECORD = "no-drift-record"
+#: cache's code for an `unknown` read of a session whose newest requests are all ones its
+#: harness made up, as a usage limit leaves it: a send to it is held, not refused.
+LIMIT_BLOCKED = "limit-blocked"
 
 #: The `no-cache` codes that mean "no clock to count by", which `spoken_line` says so.
 NO_CLOCK_CODES = (MODULE_ABSENT, NO_CLOCK, NO_ROW, UNKNOWN_HARNESS)
@@ -560,15 +563,27 @@ def _harness_agent(state: CacheState) -> bool:
     return state.adapter in ("codex", "opencode")
 
 
+def waits(state: CacheState) -> bool:
+    """Whether a send to this recipient is posted and held for its next release point
+    whose read passes: a cold cache, or a session read `limit-blocked`. Any other
+    `unknown` refuses the send."""
+    return (state.kind == COLD
+            or (state.kind == UNKNOWN and state.code == LIMIT_BLOCKED))
+
+
 def hold_line(state: CacheState) -> str:
-    """One held (cold) recipient's line: why it is held. It ends after its cold
-    sentence.
+    """One held recipient's line (`waits`): why it is held.
 
     A cold read with both an age and a lifetime says how long ago it went cold: the age
     less the lifetime. A cold read with no lifetime (a changed model, a compressed
     rollout) says why it is counted cold and, where the age is known, when its last
-    request was; it never prints a cold duration. Only a cold read is held: a read comms
-    could not make refuses the send."""
+    request was; it never prints a cold duration. A `limit-blocked` read gives cache's
+    reason, which says since when, what lets the message go, and that sending it again
+    is not needed."""
+    if state.kind == UNKNOWN:
+        return (f"held: {state.target}'s session is taking no requests "
+                f"({state.reason or LIMIT_BLOCKED}). The message goes once the session makes "
+                "a real request, so there is no need to send it again.")
     age, ttl = state.age_s, state.ttl_s
     if state.kind == COLD and age is not None and ttl is not None:
         if _harness_agent(state) and state.key:
@@ -647,5 +662,5 @@ __all__ = ["WARM", "COLD", "FRESH", "NO_CACHE", "UNKNOWN", "KINDS", "PASSING", "
            "target_for_session_id", "hold_line", "spoken_line", "span", "spoken_span",
            "no_clock", "MISSING", "MODULE_ABSENT", "NO_CLOCK", "PERSON",
            "EVIDENCE_UNREADABLE", "EVIDENCE_FAILED", "READ_FAILED", "NO_ROW", "FREE",
-           "UNKNOWN_HARNESS", "DRIFT_HELD", "NO_DRIFT_RECORD", "NO_CLOCK_CODES",
-           "SESSION_ID_RE", "NOT_BOUND", "INSTALL"]
+           "UNKNOWN_HARNESS", "DRIFT_HELD", "LIMIT_BLOCKED", "NO_DRIFT_RECORD",
+           "NO_CLOCK_CODES", "SESSION_ID_RE", "NOT_BOUND", "INSTALL", "waits"]

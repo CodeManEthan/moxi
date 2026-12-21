@@ -188,7 +188,7 @@ def load_markers(files: Iterable[str], *, prompt: str | None, min_words: int) ->
     out = Markers()
     seen: set[str] = set()
     for name in files:
-        path = os.path.expanduser(name)
+        path = os.path.abspath(os.path.expanduser(name))
         if path in seen:
             continue
         seen.add(path)
