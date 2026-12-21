@@ -1604,6 +1604,7 @@ launcher	packages/launcher/src/moxi_launcher/resume.py	resume	name	environ	calle
 launcher	packages/launcher/src/moxi_launcher/resume.py	resume	name	met	exc
 launcher	packages/launcher/src/moxi_launcher/seed.py	return done(REFUSED.format(why="changed"))	keep	changed	changed
 launcher	packages/launcher/src/moxi_launcher/seed.py	return {"folder": self.root_dir, "file": self.file, "outcome": self.outcome}	keep	folder	folder
+launcher	packages/launcher/src/moxi_launcher/seed.py	return {"folder": self.root_dir, "file": self.file, "verdict": self.verdict,	keep	folder	folder
 launcher	packages/launcher/src/moxi_launcher/slots.py	-	name	SEAM	SLOTS_ENV
 launcher	packages/launcher/src/moxi_launcher/startup.py	"claude": (("startup.trust_dialog", "CLAUDE_TRUST_FOLDER"),	use	CLAUDE_TRUST_FOLDER	CLAUDE_TRUST_DIR
 launcher	packages/launcher/src/moxi_launcher/startup.py	answer = api.answer_screen(slot, screen, wait=wait)	use	wait=	wait_s=
@@ -1958,6 +1959,10 @@ launcher	packages/launcher/tests/test_seed.py	assert seed.settings_file(env) == 
 launcher	packages/launcher/tests/test_seed.py	got = seed.seed(env["HOME"], env)	keep	HOME	HOME
 launcher	packages/launcher/tests/test_seed.py	path = write_config(Path(env["HOME"]) / ".claude.json")	keep	HOME	HOME
 launcher	packages/launcher/tests/test_seed.py	return {"HOME": str(home), "USERPROFILE": str(home),	keep	HOME	HOME
+launcher	packages/launcher/tests/test_seed.py	home = git_repo(Path(env["HOME"]))	keep	HOME	HOME
+launcher	packages/launcher/tests/test_seed.py	found = read_unwritten(env["HOME"], env)	keep	HOME	HOME
+launcher	packages/launcher/tests/test_seed.py	write_config(Path(env["HOME"]) / ".claude.json", trusting(repo))	keep	HOME	HOME
+launcher	packages/launcher/tests/test_seed.py	str(Path(env["HOME"]) / ".claude.json"))	keep	HOME	HOME
 launcher	packages/launcher/tests/test_skill.py	-	name	test_the_skill_ships_in_the_skills_folder_with_its_name_and_description	test_the_skill_ships_in_the_skills_dir_with_its_name_and_description
 launcher	packages/launcher/tests/test_skill.py	-	name	test_the_skill_states_the_folder_and_the_file_name_rule	test_the_skill_states_the_dir_and_the_file_name_rule
 launcher	packages/launcher/tests/test_skill.py	skill_text	name	folder	skill_dir
@@ -8297,6 +8302,7 @@ comms	packages/comms/tests/test_reply_enforcement.py	late = rig.shim(**REVIEWER,
 launcher	packages/launcher/src/moxi_launcher/pagehandlers.py	made = any(e.kind == targets.SLOT_MADE for e in events)	keep	any	any
 launcher	packages/launcher/tests/test_page.py	"refused": None, "why": None,	keep	refused	refused
 launcher	packages/launcher/tests/test_slot.py	rig.plan(start="refused", refused={"reason": "no-free-slot", "words": words})	keep	refused	refused
+launcher	packages/launcher/tests/test_slot.py	assert check.detail == {"folder": str(work), "file": str(path), "verdict": "untrusted",	keep	folder	folder
 publishing	packages/publishing/src/moxi_publishing/push.py	return not records or any(value != fingerprint for value in records)	keep	any	any
 slots	packages/slots/tests/test_doctor.py	@pytest.mark.parametrize(("written", "used"), [(0, 1), (-4, 1), (1200, 999)])	keep	used	used
 slots	packages/slots/tests/test_wezterm.py	loop.call_soon_threadsafe(ev.set)	keep	set	set
