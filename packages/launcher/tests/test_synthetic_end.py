@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
+from moxi import times
 
 from moxi_launcher import brief as brief_result
 from moxi_launcher import joiner, queue, queue_store, store, tick
@@ -279,6 +280,8 @@ def test_a_slot_run_with_only_a_credit_error_is_requeued_once(
     handoff = tick.handoff_path(settled, settled.runs[0]).read_text()
     assert handoff.startswith("state: blocked: synthetic-error:")
     assert ERROR in handoff and "no reset stated" in handoff and "requeued once" in handoff
+    shown = times.moment(store.stamp(now + timedelta(seconds=60)))
+    assert f"the lane waits until {shown};" in handoff
     conn = store.connect()
     try:
         events = queue_store.events(conn, settled.seq)
@@ -293,6 +296,7 @@ def test_a_slot_run_with_only_a_credit_error_is_requeued_once(
             if event.kind == "lane-backoff"] == [60]
     notices = [event.detail["text"] for event in events if event.kind == "notice"]
     assert len(notices) == 1 and "not counted as done" in notices[0]
+    assert f"not before {shown} (no reset stated)" in notices[0]
     assert launcher.requests[0].typed.get("handoff") is None
 
 
@@ -492,8 +496,9 @@ def test_a_pinned_account_reset_holds_the_lane_until_that_time(
     assert (event.detail["from"], event.detail["until"]) == (
         "usage", store.stamp(reset))
     assert usage.asked_accounts == ["account-1"]
-    assert "usage states room at" in tick.handoff_path(
-        settled, settled.last_run).read_text()
+    handoff = tick.handoff_path(settled, settled.last_run).read_text()
+    assert f"usage states room at {times.moment(store.stamp(reset))};" in handoff
+    assert store.stamp(reset) not in handoff
 
 
 def test_an_unpinned_account_never_asks_usage_for_a_synthetic_end(

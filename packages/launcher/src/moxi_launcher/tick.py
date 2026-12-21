@@ -2771,13 +2771,13 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
         if reset_at is not None:
             synthetic_from = "usage"
             synthetic_until = reset_at
-            reset_words = f"usage states room at {store.stamp(synthetic_until)}"
+            reset_words = f"usage states room at {times.moment(store.stamp(synthetic_until))}"
         else:
             synthetic_from = "backoff"
             delay = min(BRIEF_BACKOFF_S * (2 ** streak), BRIEF_BACKOFF_MAX_S)
             synthetic_until = moment + timedelta(seconds=delay)
             reset_words = ("no reset stated; the lane waits until "
-                           f"{store.stamp(synthetic_until)}")
+                           f"{times.moment(store.stamp(synthetic_until))}")
         again = bool(runs[:-1] and
                      (runs[-2].get("end") or {}).get("outcome") == "synthetic-error")
         state = "failed" if again else "waiting"
@@ -2806,7 +2806,8 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
             tell = (f'run {run.get("n") or len(runs)} got no model turn: '
                     f'{synthetic_harness}\'s only reply was a synthetic error '
                     f'("{synthetic.words}"). It is not counted as done and runs again '
-                    f'once its lane has room, not before {store.stamp(synthetic_until)} '
+                    f'once its lane has room, not before '
+                    f'{times.moment(store.stamp(synthetic_until))} '
                     f'({source_words}). Hand-off: {own_handoff}.')
         synthetic_event = {
             "request_id": request_id, "entry": entry, "harness": synthetic_harness,
