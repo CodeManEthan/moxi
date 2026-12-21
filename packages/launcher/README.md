@@ -811,6 +811,18 @@ plist's `EnvironmentVariables`; a Task Scheduler task carries no service
 environment, so there is nothing to warn about there), since every launch it
 starts would print that line.
 
+**Picking the account on Home.** When the harness has more than one listed account,
+the `Account` row in Home's `Options` (Config › Roots) is a picker of the accounts by
+name. It shows the account the launch gets without it, by the same order: the preset's
+pin, marked `from preset` (or `from [defaults]`), else the list's default, marked
+`default`. A preset whose `profile_dir` no account holds shows that folder, marked
+`unlisted, from preset`. Picking another account launches with `--account` and its id;
+leaving the picker alone, or picking the launch's own account again, sends no account,
+so the preset and the list decide as they do anywhere else. Where the page server
+answers `GET /api/accounts` with a sign-in state, the picker shows it beside the
+account; a signed-out account can still be picked. A harness with one account shows
+the row as a plain field, as before.
+
 A relaunch, repair or resume keeps its row's recorded account and its recorded
 environment, whatever the list or the relaunching shell says now. Its recorded
 account's environment is applied after `relaunch.pass_env` and

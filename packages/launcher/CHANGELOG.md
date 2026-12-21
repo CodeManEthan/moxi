@@ -26,6 +26,9 @@
   launcher opens it, without waiting for its lock. A log this code may not upgrade is refused
   with the core's own words, `[store-upgrade-refused]`, a hint and exit 3, and a crossing that
   meets it logs those words and gives no line, where it said a newer launcher wrote the log.
+- Home's `Options` panel shows the `Account` row as a picker of the harness's accounts by
+  name when it has more than one, preselecting the account the launch gets without it and
+  sending `--account` only when another is picked. `/api/form` gains `accounts` for it.
 - A Muse launch over ACP refuses `identity`, `scope`, `director` and `skills`, as Muse's other
   targets do. It took them and carried them nowhere.
 - Grok has an `acp` mode for turns' shared ACP host. It takes the launch's folder, keeps an

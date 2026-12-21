@@ -762,6 +762,79 @@ def test_the_forms_modes_carry_target_fixed_values():
         assert all(entry["fixed"] == [] for entry in form(f"harness={harness}")["modes"])
 
 
+def accounts_listed(tmp_path) -> None:
+    import moxi.config
+
+    moxi.config.set_value("moxi", "accounts", [
+        {"id": "main", "harness": "claude", "name": "Main", "home": "default"},
+        {"id": "backup", "harness": "claude", "name": "Backup",
+         "home": str(tmp_path / "backup"), "default": True},
+    ], by="test")
+
+
+def account_entries(said: dict) -> list[tuple]:
+    return [(a["id"], a["name"], a["marks"], a["chosen"], a["folder"])
+            for a in said["accounts"]]
+
+
+def test_the_form_offers_no_account_while_the_harness_has_one():
+    write_presets(FORM_FILE)
+    assert form("seat=planner")["accounts"] == []
+    assert form("harness=codex")["accounts"] == []
+
+
+def test_the_form_offers_each_listed_account_with_the_default_chosen(tmp_path):
+    accounts_listed(tmp_path)
+    write_presets(FORM_FILE)
+    assert account_entries(form("seat=planner")) == [
+        ("main", "Main", [], False, None),
+        ("backup", "Backup", ["default"], True, None)]
+    # Another harness has its own accounts: one, so none to pick.
+    assert form("harness=codex")["accounts"] == []
+
+
+def test_the_form_chooses_the_account_a_preset_pins(tmp_path):
+    accounts_listed(tmp_path)
+    write_presets(f"""{FORM_FILE}
+[seat.pinned]
+harness = "claude"
+account = "main"
+
+[seat.folder]
+harness = "claude"
+profile_dir = {toml_string(str(tmp_path / "backup"))}
+
+[seat.elsewhere]
+harness = "claude"
+profile_dir = {toml_string(str(tmp_path / "other"))}
+""")
+    assert account_entries(form("seat=pinned")) == [
+        ("main", "Main", ["from preset"], True, None),
+        ("backup", "Backup", ["default"], False, None)]
+    # A folder pin chooses the account whose home it is.
+    assert account_entries(form("seat=folder")) == [
+        ("main", "Main", [], False, None),
+        ("backup", "Backup", ["default", "from preset"], True, None)]
+    # A folder no account holds is what the launch gets: offered first, unlisted.
+    said = form("seat=elsewhere")
+    assert account_entries(said)[0] == (
+        "", "", ["unlisted, from preset"], True, str(tmp_path / "other"))
+    assert [a["chosen"] for a in said["accounts"][1:]] == [False, False]
+
+
+def test_an_unreadable_accounts_list_costs_the_form_only_its_picker(tmp_path):
+    import moxi.config
+
+    moxi.config.set_value("moxi", "accounts", [
+        {"id": "main", "harness": "claude", "name": "Main", "home": "default"},
+        {"id": "main", "harness": "claude", "name": "Again", "home": str(tmp_path / "again")},
+    ], by="test")
+    write_presets(FORM_FILE)
+    said = form("seat=planner")
+    assert said["state"] == "up" and said["refused"] is None
+    assert said["rows"] and said["accounts"] == []
+
+
 def test_a_failed_form_read_says_only_the_class(monkeypatch):
     def broken(*args, **kwargs):
         raise RuntimeError("/home/someone/private/presets.toml")
