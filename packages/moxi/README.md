@@ -44,6 +44,15 @@ the one command again with `MOXI_CHECKOUT_STORE_UPGRADE=1` to let this code upgr
 A copy of Moxi without its `.git`, such as an unpacked archive, can make new stores but
 owns none, so it is refused at every later upgrade, also of a store it made, until you
 give that answer again.
+
+A refusal that nobody saw, such as a timer's, shows in `moxi doctor` as a failed row of the
+module that asked, with the refused command and the variable as its fix. The row goes
+once the store no longer needs it: the store is gone, has reached the version that was
+wanted or is claimed by the refused checkout, the refused code's folder is gone, or seven
+days pass without another refusal. Each store keeps only its last refusal, so when two
+checkouts are refused on one store the row names the later. A refusal less often than
+weekly, or from a drive that isn't mounted when the doctor runs, may show no row until
+its next refusal.
 That answer applies only to the command; Moxi removes it before starting agents, hosts or
 other children. A module's setup child during `moxi install` is part of the same command
 and receives the answer.

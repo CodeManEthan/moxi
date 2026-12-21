@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The index's repair of its carried columns asks the core's store gate first, as a
+  schema step does: a checkout that may not upgrade the index is refused before the
+  repair writes anything.
 - The Usage page's tables draw a line under the header row and between rows, which a sticky
   header or column keeps while it scrolls; the Token kinds rows are divided the same way,
   and the Prices tab's unpriced line is edged.

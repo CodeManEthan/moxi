@@ -21,6 +21,16 @@ another process, or the next run after one that stopped halfway, carries the sto
 The mark goes with the step that reaches the version, or when other code opens the store
 at that code's own version, which puts it in use; from then on the gate holds. A Moxi
 older than this rule can't take the mark off.
+
+Every refusal leaves a note for `moxi doctor`, one file per store in the core's state
+directory (``REFUSALS_DIR``), named by a hash of the store's path and replaced whole by
+the next refusal of that store. It is written after the refused transaction has ended,
+waits for no lock, and a write that fails is dropped: it never delays or hides the
+refusal. The doctor shows each note and removes one it no longer needs (``kept_notes``).
+A store's note is the last refusal's: when two checkouts are refused on one store, the
+doctor names the one refused last. A refusal less often than every ``REFUSAL_DAYS``, or
+from code on a drive that is not mounted when the doctor runs, may show no row until its
+next refusal writes the note again.
 """
 
 from __future__ import annotations
@@ -32,6 +42,10 @@ from dataclasses import dataclass
 from . import _checkout_store_upgrade
 
 OWNER_TABLE = "_moxi_store_owner"
+#: In the core's state directory: one note per store whose upgrade was refused.
+REFUSALS_DIR = "store-refusals"
+#: Days after its last refusal that a note is dropped.
+REFUSAL_DAYS = 7
 _INSTALLED = "installed"
 _CHECKOUT = "checkout"
 _LOOSE = "loose"
@@ -355,6 +369,180 @@ def _within(path: str, root: str) -> bool:
     from ._guard_impl import _within
 
     return _within(path, root)
+
+
+def note_refusal(refused) -> None:
+    """Leave the note of ``refused``, a `moxi.store.StoreUpgradeRefused`, for the doctor.
+
+    The caller has ended the refused transaction. Nothing here waits or raises: a note
+    that can't be written (a read-only home, a file another process holds) is dropped.
+    """
+    try:
+        _write_note(refused)
+    except Exception:  # noqa: BLE001 -- a note never hides or delays the refusal
+        pass
+
+
+def _write_note(refused) -> None:
+    import json
+    import time
+
+    path = getattr(refused, "path", "")
+    if not path:
+        return
+    entry = {
+        "path": path,
+        "version": refused.version,
+        "known": refused.known,
+        "owner": refused.owner,
+        "owner_root": refused.owner_root,
+        "source": refused.source,
+        "code": refused.checkout or _loose_dir(),
+        "module": _caller_module(),
+        "command": [str(word) for word in sys.orig_argv],
+        "cwd": os.getcwd(),
+        "text": str(refused),
+        "at": time.time(),
+    }
+    notes_dir = _notes_dir()
+    from .files import _make_dirs
+
+    _make_dirs(notes_dir, private=True)
+    target = os.path.join(notes_dir, _note_name(path))
+    tmp = os.path.join(notes_dir, f".{os.path.basename(target)}.{os.urandom(4).hex()}.tmp")
+    data = (json.dumps(entry, indent=2, sort_keys=True, ensure_ascii=False) + "\n").encode()
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0),
+                 0o600)
+    try:
+        try:
+            view = memoryview(data)
+            while view:
+                view = view[os.write(fd, view):]
+        finally:
+            os.close(fd)
+        # Once, with no retry: a held file drops the note rather than delay the refusal.
+        os.replace(tmp, target)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def kept_notes(now: float | None = None) -> list[dict]:
+    """The refusal notes the doctor shows, oldest store path first; each removes the ones
+    it no longer needs.
+
+    A note is removed, and not given, when its store is gone, has reached the version the
+    refused code wanted or is claimed by the refused checkout (looked at read-only), when
+    the refused code's folder is gone, when its last refusal is more than
+    ``REFUSAL_DAYS`` old, or when it can't be read as a note. A store that can't be opened
+    keeps its note.
+    """
+    import json
+    import time
+
+    now = time.time() if now is None else now
+    notes_dir = _notes_dir()
+    try:
+        names = sorted(os.listdir(notes_dir))
+    except OSError:
+        return []
+    kept = []
+    for name in names:
+        if name.startswith(".") or not name.endswith(".json"):
+            continue  # a temp file of a note being written
+        note = os.path.join(notes_dir, name)
+        try:
+            with open(note, "rb") as fh:
+                entry = json.loads(fh.read())
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError):
+            entry = None
+        if not _is_note(entry) or not _still_needed(entry, now):
+            try:
+                os.unlink(note)
+            except OSError:
+                pass
+            continue
+        kept.append(entry)
+    return sorted(kept, key=lambda entry: entry["path"])
+
+
+def _is_note(entry) -> bool:
+    return (isinstance(entry, dict) and isinstance(entry.get("path"), str)
+            and isinstance(entry.get("known"), int)
+            and isinstance(entry.get("at"), (int, float))
+            and isinstance(entry.get("text"), str)
+            and (entry.get("code") is None or isinstance(entry.get("code"), str)))
+
+
+def _still_needed(entry: dict, now: float) -> bool:
+    if now - entry["at"] > REFUSAL_DAYS * 86400:
+        return False
+    code = entry.get("code")
+    if code is not None and not os.path.lexists(code):
+        return False
+    path = entry["path"]
+    if not os.path.exists(path):
+        return False
+    from .store import StoreError, connect_read_only
+
+    try:
+        conn = connect_read_only(path, timeout_s=1.0)
+    except (StoreError, OSError, ValueError):
+        return True
+    try:
+        if _version(conn) >= entry["known"]:
+            return False
+        current = owner(conn)
+    except Exception:  # noqa: BLE001 -- a store that can't be read keeps its note
+        return True
+    finally:
+        conn.close()
+    return not (entry.get("source") == _CHECKOUT and _own(current, Source(_CHECKOUT, code)))
+
+
+def _notes_dir() -> str:
+    from . import paths
+
+    return os.fspath(paths.core().state_dir() / REFUSALS_DIR)
+
+
+def _note_name(path: str) -> str:
+    import hashlib
+
+    digest = hashlib.sha256(_key(path).encode("utf-8", "surrogatepass")).hexdigest()
+    return f"{digest[:32]}.json"
+
+
+def _loose_dir() -> str | None:
+    """The folder a loose process's first loose package was imported from, or None."""
+    for package, found in sorted(_packages.items()):
+        if found.kind == _INSTALLED:
+            continue
+        path = getattr(sys.modules.get(package), "__file__", None)
+        if isinstance(path, str):
+            return os.path.dirname(os.path.dirname(os.path.abspath(path)))
+    return None
+
+
+def _caller_module() -> str:
+    """The Moxi module whose code asked for the refused step: the innermost frame of a
+    ``moxi_<name>`` package, else the core, ``moxi``."""
+    from . import names
+
+    frame = sys._getframe(1)
+    while frame is not None:
+        top = str(frame.f_globals.get("__name__", "")).partition(".")[0]
+        name = top.removeprefix(f"{names.HARNESS}_")
+        # moxi-dev, the tools that test Moxi, is no module of its own.
+        if name != top and names.is_module_name(name) and name != "dev":
+            return name
+        frame = frame.f_back
+    return names.HARNESS
 
 
 def _version(conn) -> int:
