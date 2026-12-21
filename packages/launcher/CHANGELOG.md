@@ -2,10 +2,11 @@
 
 ## Unreleased
 
-- On Codex, the expiry and keep-warm asks, `moxi launcher show` and Home's Sessions row read
-  a session's cache with a read-only drift store, so `gpt-5.6-sol` and other models on a
-  measured row read warm or cold instead of unknown. The reads that guard a kill or a
-  relaunch, and the cold-lead notice, are unchanged.
+- On Codex, the expiry and keep-warm asks, the watch's unread keep-warm cache check,
+  `moxi launcher show` and Home's Sessions row read a session's cache with a read-only drift
+  store, so `gpt-5.6-sol` and other models on a measured row read warm or cold instead of
+  unknown. The reads that guard a kill or a relaunch, and the cold-lead notice, are
+  unchanged.
 - The expiry ask ends `blocked`, `draft`, for a Codex launch with a window, and a Codex clear
   no longer acts on a cold read whose code is `changed`. The stuck count reads a Codex
   session's requests under its launch's sessions directory.
