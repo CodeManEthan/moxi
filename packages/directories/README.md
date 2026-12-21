@@ -146,6 +146,13 @@ with your own tools.
 moxi config set directories kinds.media.archives '["/mnt/media-archive"]'
 ```
 
+On Windows an archive is a drive path or a UNC share. In PowerShell, TOML's single-quoted
+strings keep each backslash as written:
+
+```powershell
+moxi config set directories kinds.media.archives '[''E:\media-archive'', ''\\nas\media'']'
+```
+
 An archive has to be an absolute path. It is refused when it is your home folder or
 holds it, or when it nests with a root, an exclude folder, another archive or notes'
 root. A folder below home, including a cloud folder, is accepted. A hand-edited clash
@@ -153,11 +160,16 @@ holds the kind: `list` prints it, and `show`, `backup` and `find` refuse it unti
 clash is fixed.
 
 The lookup still names one place, the folder names below the root. In an archive that
-place is the same names. `moxi directories find KIND ITEM` looks in the root first, then
-each archive, and does not open the file. A missing folder under an archive that
-answered is not there. An archive that does not answer, or a root that used to hold
-files and is now missing, is "may be there" (exit 75). An empty root that is still there
-is simply empty: moving every item into an archive leaves it that way on purpose.
+place is the same names. `moxi directories find KIND ITEM` looks in the root first and
+tests the archives only when the root doesn't hold the item. It does not open the file.
+A missing folder under an archive that answered is not there, and so is a project's
+folder that was never made under a root that is there. These are "may be there" (exit
+75): an archive that does not answer; a project's folder that held files and is now
+missing; and, when the project's folder is missing, a root that lacks the marker of its
+last backup or that used to hold files and is now missing. An empty root that is still
+there is simply empty: moving every item into an archive leaves it that way on purpose.
+A project whose row names a folder outside the root has no place in the archives, so
+`find` looks only in that folder.
 
 Backup and the size cap cover the root only. Doctor's `<kind>: archives` row says the
 archives are not backed up, and the size row says they are not counted. A backup command

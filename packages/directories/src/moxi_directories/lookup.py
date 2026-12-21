@@ -549,15 +549,29 @@ class Find:
     reason: str | None = None
 
 
-def _live_offline(kind, live: str) -> bool:
-    """Whether a missing live folder should be treated as offline, not as empty."""
-    if os.path.lexists(live):
-        return False
+def _live_offline(kind, live: str, *, in_root: bool) -> bool:
+    """Whether the missing live folder `live` counts as offline; rule 2 of `find_item`."""
     from . import backup, state
 
-    if state.was_seen(kind.name, live) or state.was_seen(kind.name, str(kind.root)):
+    if state.was_seen(kind.name, live):
         return True
-    return backup.marker_gone(state.read(kind.name), kind)
+    if not in_root:
+        return False
+    if backup.marker_gone(state.read(kind.name), kind):
+        return True
+    root = str(kind.root)
+    return not os.path.exists(root) and state.was_seen(kind.name, root)
+
+
+def _look(target: str):
+    """`(held, value)` for one `lstat` of `target`; nothing is opened."""
+    try:
+        os.lstat(target)
+    except FileNotFoundError:
+        return False, None
+    except OSError as exc:
+        return False, ("error", str(exc))
+    return True, target
 
 
 def _probe_error(value) -> bool:
@@ -567,9 +581,28 @@ def _probe_error(value) -> bool:
 def find_item(name: str, path, item: str, *, wait_s: float | None = None) -> Find:
     """Where `item` is among kind `name`'s root and its archives, for a session in `path`.
 
-    `item` is a non-empty relative path. The root is asked with no archive test. Each
-    archive is tested, and the place below it is read only after it answers. Raises
-    `ValueError` for a bad item, a relative session path or an unknown kind."""
+    `item` is a non-empty relative path. The lookup gives the live folder: the session's
+    place under the root, or a project row's own folder. The rule, which every branch
+    below follows, for kinds with archives and kinds without alike:
+
+    1. The live folder is asked first, with one `lstat` of the item and no archive test.
+       When it holds the item the answer is `found`, and no archive test starts.
+    2. A live folder that exists is live, even when empty. A missing one is offline only
+       when state records that folder itself holding entries, or, for a live folder under
+       the root, when the root lacks the marker of the last taken backup or is itself
+       missing after state recorded it holding entries. Any other missing live folder,
+       such as a project's place under a root that is there, is a plain miss.
+    3. A session whose live folder has a place under the root then has its archives
+       tested together, and each one that answered is asked for that place and item. An
+       archive that answers empty after state recorded it holding entries is offline. A
+       missing place under an answering archive is a miss.
+    4. A live folder outside the root has no place, so no archive is one of its
+       locations: no archive is tested or read for it.
+    5. The outcome is `found`; else `may-be-there` when a location could not be read, an
+       archive or the live folder is offline, or projects could not be read; else
+       `not-there`.
+
+    Raises `ValueError` for a bad item, a relative session path or an unknown kind."""
     from moxi.archives import first_holding
 
     from . import guard, kinds, state
@@ -588,41 +621,51 @@ def find_item(name: str, path, item: str, *, wait_s: float | None = None) -> Fin
         return Find("no-folder", None, "held")
     parts = guard.item_parts(item)
     place = res.place
-    live_key = os.path.normpath(live)
+    in_root = bool(place) or below(live, kind.root) is not None
 
-    def probe(location_dir: str):
-        base = place if os.path.normpath(location_dir) != live_key else ()
-        target = os.path.join(location_dir, *base, *parts) if base or parts else location_dir
-        try:
-            os.lstat(target)
-        except FileNotFoundError:
-            return False, None
-        except OSError as exc:
-            return False, ("error", str(exc))
-        return True, target
+    # Rules 1 and 2: the live folder, before any archive test.
+    unreadable = offline = False
+    if os.path.lexists(live):
+        held, value = _look(os.path.join(live, *parts))
+        if held:
+            if not state.was_seen(kind.name, live):
+                state.note_seen(kind.name, live)
+            return Find("found", str(value), None)
+        unreadable = _probe_error(value)
+    else:
+        offline = _live_offline(kind, live, in_root=in_root)
 
-    offline = _live_offline(kind, live)
-    live_dirs = [] if offline or not os.path.lexists(live) else [live]
-    archive_roots = [os.fspath(archive) for archive in kind.archives]
-    wait = _wait(wait_s, needed=bool(archive_roots))
-    judged = guard.judge([(kind.name, archive) for archive in archive_roots],
-                         wait_s=wait) if archive_roots else {}
-    online = [archive for archive in archive_roots if judged[archive].ok]
-    holding = first_holding(live_dirs, online, probe, wait_s=wait)
-    held = holding.held
-    if held is not None:
-        if not state.was_seen(kind.name, held.location_dir):
-            state.note_seen(kind.name, held.location_dir)
-        return Find("found", str(held.value), None)
-    if any(_probe_error(look.value) for look in holding.looks):
+    # Rules 3 and 4: the archives, only for a session with a place under the root.
+    archive_roots = [os.fspath(archive) for archive in kind.archives] if in_root else []
+    judged: dict = {}
+    unknown = False
+    if archive_roots:
+        wait = _wait(wait_s, needed=True)
+        judged = guard.judge([(kind.name, archive) for archive in archive_roots],
+                             wait_s=wait)
+        online = [archive for archive in archive_roots if judged[archive].ok]
+        holding = first_holding(
+            [], online, lambda archive: _look(os.path.join(archive, *place, *parts)),
+            wait_s=wait)
+        if holding.held is not None:
+            held = holding.held
+            if not state.was_seen(kind.name, held.location_dir):
+                state.note_seen(kind.name, held.location_dir)
+            return Find("found", str(held.value), None)
+        unreadable = unreadable or any(_probe_error(look.value) for look in holding.looks)
+        unknown = holding.unknown
+
+    # Rule 5.
+    if unreadable:
         return Find("may-be-there", None, "a location could not be read")
     for archive, answer in judged.items():
         if not answer.ok:
             return Find("may-be-there", None,
                         f"the archive {archive} is offline ({answer.reason})")
-    if offline or holding.unknown:
-        reason = "the live folder is offline" if offline else "an archive is offline"
-        return Find("may-be-there", None, reason)
+    if offline:
+        return Find("may-be-there", None, "the live folder is offline")
+    if unknown:
+        return Find("may-be-there", None, "an archive is offline")
     if res.warning and PROJECTS_UNREADABLE in res.warning:
         return Find("may-be-there", None, PROJECTS_UNREADABLE)
     return Find("not-there", None, None)

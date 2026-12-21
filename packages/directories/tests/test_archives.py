@@ -59,7 +59,12 @@ def listener_event(path):
 
 @contextmanager
 def no_archive_touch(*archive_dirs: str):
-    """Raise if a path at or below an archive is stated, listed or opened."""
+    """Raise if a path at or below an archive is stated, listed, opened, tested as a
+    folder or resolved.
+
+    `isdir` and `realpath` are watched as well as `stat` and `lstat`. On Linux and macOS
+    they reach those, but on Windows `os.path.isdir` is `nt._path_isdir` and `realpath`
+    asks `_getfinalpathname`, so neither goes through `os.stat` or `os.lstat`."""
     import builtins
 
     targets = [os.path.normpath(os.fspath(archive)) for archive in archive_dirs]
@@ -73,42 +78,55 @@ def no_archive_touch(*archive_dirs: str):
             return False
         return any(archive_below(text, archive) is not None for archive in targets)
 
-    def guard_path(path):
-        if hits(path):
-            raise AssertionError(f"touched {os.fspath(path)} before the archive answered")
+    def watch(call: str, real):
+        def watched(path, *args, **kwargs):
+            if hits(path):
+                raise AssertionError(
+                    f"{call} touched {os.fspath(path)} before the archive answered")
+            return real(path, *args, **kwargs)
 
-    saved = (os.stat, os.lstat, os.scandir, os.listdir, os.open, builtins.open)
+        return watched
 
-    def stat(path, *args, **kwargs):
-        guard_path(path)
-        return saved[0](path, *args, **kwargs)
-
-    def lstat(path, *args, **kwargs):
-        guard_path(path)
-        return saved[1](path, *args, **kwargs)
-
-    def scandir(path, *args, **kwargs):
-        guard_path(path)
-        return saved[2](path, *args, **kwargs)
-
-    def listdir(path, *args, **kwargs):
-        guard_path(path)
-        return saved[3](path, *args, **kwargs)
-
-    def os_open(path, *args, **kwargs):
-        guard_path(path)
-        return saved[4](path, *args, **kwargs)
-
-    def open_file(path, *args, **kwargs):
-        guard_path(path)
-        return saved[5](path, *args, **kwargs)
-
-    os.stat, os.lstat, os.scandir, os.listdir, os.open = stat, lstat, scandir, listdir, os_open
-    builtins.open = open_file
+    saved_os = {name: getattr(os, name)
+                for name in ("listdir", "lstat", "open", "scandir", "stat")}
+    saved_path = {name: getattr(os.path, name) for name in ("isdir", "realpath")}
+    saved_open = builtins.open
+    for name, real in saved_os.items():
+        setattr(os, name, watch(name, real))
+    for name, real in saved_path.items():
+        setattr(os.path, name, watch(name, real))
+    builtins.open = watch("open", saved_open)
     try:
         yield
     finally:
-        os.stat, os.lstat, os.scandir, os.listdir, os.open, builtins.open = saved
+        for name, real in saved_os.items():
+            setattr(os, name, real)
+        for name, real in saved_path.items():
+            setattr(os.path, name, real)
+        builtins.open = saved_open
+
+
+def test_the_stand_in_watches_each_call_by_name(tmp_path):
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    inside = str(vault / "x")
+    real_isdir, real_realpath = os.path.isdir, os.path.realpath
+    # Each call is looked up when it runs, so the watched one is reached.
+    calls = {
+        "isdir": lambda path: os.path.isdir(path),
+        "listdir": lambda path: os.listdir(path),
+        "lstat": lambda path: os.lstat(path),
+        "open": lambda path: open(path, encoding="utf-8"),
+        "realpath": lambda path: os.path.realpath(path),
+        "scandir": lambda path: os.scandir(path),
+        "stat": lambda path: os.stat(path),
+    }
+    with no_archive_touch(vault):
+        for name, call in calls.items():
+            with pytest.raises(AssertionError, match=f"^{name} touched"):
+                call(inside)
+        assert os.path.isdir(str(tmp_path))
+    assert os.path.isdir is real_isdir and os.path.realpath is real_realpath
 
 
 # --- the setting ----------------------------------------------------------------------
@@ -324,6 +342,116 @@ def test_an_empty_root_is_a_miss_and_a_seen_missing_dir_may_be_there():
     again = lookup.find_item("media", project, "a.png")
     assert found.outcome == "not-there"
     assert again.outcome == "may-be-there" and "offline" in (again.reason or "")
+
+
+#: The exit `moxi directories find` gives for each outcome.
+FIND_EXITS = {"found": 0, "not-there": 1, "may-be-there": 75, "no-folder": 3}
+
+
+def recording(asked: list, *, ok: bool = True):
+    """A stand-in answer that notes each archive a call asks about."""
+
+    def stand_in(archive_dir, *, fresh=False):
+        asked.append(archive_dir)
+        return ArchiveAnswer(archive_dir, ok=ok, reason=None if ok else "does not exist")
+
+    return stand_in
+
+
+@pytest.mark.parametrize("archived", [False, True], ids=["no-archives", "archives"])
+def test_find_walks_its_outcomes_once_the_root_is_recorded_holding_files(
+        tmp_path, monkeypatch, archived):
+    project, live = alpha()
+    root = home() / "media"
+    root.mkdir()
+    (root / "x.png").write_bytes(b"x")
+    state.note_seen("media", root)
+    vault = tmp_path / "vault"
+    if archived:
+        (vault / "code" / "alpha").mkdir(parents=True)
+        (vault / "code" / "alpha" / "cold.png").write_bytes(b"cold")
+        set_row("media.archives", listed(str(vault)))
+
+    def find(item, session=project, *, ok=True):
+        with held_tests(stand_in=answers(ok=ok, reason=None if ok else "does not exist")):
+            code, out, err = moxi_cmd("directories", "find", "media", item,
+                                      "--path", str(session), "--json")
+        doc = json.loads(out)
+        assert code == FIND_EXITS[doc["outcome"]], out + err
+        return doc
+
+    # A place folder never made under a root that is there is a miss.
+    assert not live.exists()
+    assert find("a.png")["outcome"] == "not-there"
+    if archived:
+        assert find("cold.png")["outcome"] == "found"
+        offline = find("a.png", ok=False)
+        assert offline["outcome"] == "may-be-there" and "offline" in offline["reason"]
+    live.mkdir(parents=True)
+    (live / "a.png").write_bytes(b"a")
+    assert find("a.png")["path"] == str(live / "a.png")
+    assert find("b.png")["outcome"] == "not-there"
+    # A place folder gone after its own record may be on a drive that is offline.
+    (live / "a.png").unlink()
+    live.rmdir()
+    gone = find("a.png")
+    assert gone["outcome"] == "may-be-there" and gone["reason"] == "the live folder is offline"
+    # Another place, never recorded: offline only once the root lacks its marker or is gone.
+    beta = repo(home() / "code" / "beta")
+    assert find("a.png", beta)["outcome"] == "not-there"
+    state.change("media", lambda held: {
+        **held, "taken": {"root": str(root), "marker": "from-the-last-backup"}})
+    assert find("a.png", beta)["outcome"] == "may-be-there"
+    state.change("media", lambda held: {k: v for k, v in held.items() if k != "taken"})
+    assert find("a.png", beta)["outcome"] == "not-there"
+    root.rename(home() / "media-unplugged")
+    assert find("a.png", beta)["outcome"] == "may-be-there"
+    # Projects unreadable, an excluded session and a refused ITEM.
+    (home() / "media-unplugged").rename(root)
+    with monkeypatch.context() as patch:
+        patch.setattr(lookup, "project_for", lambda path: (None, PROJECTS_UNREADABLE))
+        assert find("a.png", beta)["reason"] == PROJECTS_UNREADABLE
+    set_row("media.exclude", listed(str(home() / "code")))
+    assert find("a.png", beta)["outcome"] == "no-folder"
+    code, _out, err = moxi_cmd("directories", "find", "media", "..", "--path", str(beta))
+    assert code == 2 and ".." in err
+
+
+def test_find_starts_no_archive_test_when_the_live_dir_holds_the_item(tmp_path):
+    project, live = alpha()
+    live.mkdir(parents=True)
+    (live / "a.png").write_bytes(b"a")
+    vault = tmp_path / "vault"
+    set_row("media.archives", listed(str(vault)))
+    asked: list = []
+    with held_tests(stand_in=recording(asked, ok=False)):
+        with no_archive_touch(vault):
+            found = lookup.find_item("media", project, "a.png")
+            assert asked == []
+            missed = lookup.find_item("media", project, "b.png")
+    assert found.outcome == "found" and found.path == str(live / "a.png")
+    assert missed.outcome == "may-be-there" and asked == [str(vault)]
+
+
+def test_find_for_a_row_dir_outside_the_root_reads_no_archive(tmp_path, monkeypatch):
+    project, _live = alpha()
+    outside = tmp_path / "alpha-media"
+    outside.mkdir()
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    (vault / "a.png").write_bytes(b"another project's")
+    set_row("media.archives", listed(str(vault)))
+    row = SimpleNamespace(key="alpha", root=str(project), dirs={"media": str(outside)})
+    monkeypatch.setattr(lookup, "project_for", lambda path: (row, None))
+    asked: list = []
+    with held_tests(stand_in=recording(asked)):
+        with no_archive_touch(vault):
+            res = lookup.kind_dir("media", project)
+            found = lookup.find_item("media", project, "a.png")
+    assert res.dir == outside and res.place == ()
+    assert found.outcome == "not-there" and asked == []
+    (outside / "a.png").write_bytes(b"this project's")
+    assert lookup.find_item("media", project, "a.png").path == str(outside / "a.png")
 
 
 def test_an_archive_that_answers_empty_after_it_held_entries_may_be_there(tmp_path):
