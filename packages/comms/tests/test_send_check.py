@@ -612,6 +612,12 @@ def s_over_the_cap(rig, mp):
     return Case(["send", "reviewer", text, "--posture", "none"], PLANNER, 3)
 
 
+def s_words_line(rig, mp):
+    pair(rig)
+    return Case(["send", "reviewer", 'so\n::words {"said": ["Yes."]}', "--posture", "none"],
+                PLANNER, 3)
+
+
 # ---- before the checks: who is sending (`_send`)
 
 def s_stamp_only(rig, mp):
@@ -690,7 +696,9 @@ ROWS = [
         (("_send_checks", "code = _question_checks("),)),
     # after the checks: the bodies
     Row("over-the-cap", s_over_the_cap, 3,
-        (("_bodies", "cap on one message"),)),
+        (("_bodies", "-character cap on one message"),)),
+    Row("words-line", s_words_line, 3,
+        (("_bodies", "words.parse("),)),
     # before the checks: who is sending (`_send`, not guarded)
     Row("stamp-without-a-session", s_stamp_only, 3),
 ]
@@ -748,7 +756,7 @@ def test_the_site_reader_finds_send_checks_refusals():
     assert by_func["_send_checks"] >= 20
     assert by_func["_claim_token"] == 4
     assert by_func["_reply_checks"] >= 7
-    assert by_func["_bodies"] == 1
+    assert by_func["_bodies"] == 2
 
 
 @pytest.mark.parametrize("row", ROWS, ids=[r.id for r in ROWS])
@@ -799,7 +807,7 @@ CODES = {
     "cap-not-the-opener": "cap-not-opener", "cap-below-the-count": "cap-below",
     "cold-not-held": "cache-unread", "reply-changes-the-audience": "audience-differs",
     "over-the-cap": "too-long", "ask-with-nothing-recording": "asks-off",
-    "stamp-without-a-session": "no-claim-socket",
+    "stamp-without-a-session": "no-claim-socket", "words-line": "words-line",
 }
 
 
