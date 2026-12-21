@@ -1,0 +1,26 @@
+{
+ "tip": "86f695c67ad7874a92d0a97964cc7aeeba472f09",
+ "base": "aa9e2a3e7a1b89456f134c2f94ceb03e9c247532",
+ "command": "MOXI_TEST_WORKERS=4 timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base aa9e2a3e7a1b89456f134c2f94ceb03e9c247532",
+ "exit": 75,
+ "packages": {
+  "launcher": "failed"
+ },
+ "failed_ids": [
+  "launcher: test suite ran past its 900 s bound"
+ ],
+ "flaky": [],
+ "environment_failures": [
+  {
+   "id": "tests/test_folder_trust.py::test_a_relative_paths_worktree_opened_through_a_symlink_gets_rules",
+   "kind": "old-git",
+   "why": "git 2.43.0 is older than 2.54 (git worktree add --relative-paths exits 129: unknown option)",
+   "rerun": "failed"
+  }
+ ],
+ "duration_s": 1267,
+ "failure_text": {
+  "launcher: test suite ran past its 900 s bound": "moxi-dev check: launcher: its tests ran past their 900 s bound, so the check ended the run and every process under it and fails the package; the 5 processes still running then wrote their stacks to /home/user/moxi/.moxi-dev/run/launcher.stacks\nmoxi-dev check: commit bb3829e072b5 | packages: launcher | lock pass | tags pass | refs pass | names pass | ruff pass | renames pass | release pass | pronouns pass | machine pass | times pass | reads pass | stamps pass | web pass | sync pass | lint pass | launcher fail 901.7s ended at its bound | timed none | durations none | temp disk | memory not capped (no systemd user manager) | total 1266.4s | exit 75"
+ },
+ "notes": "git 2.43.0 (git-core PPA blocked by proxy); all static steps and web passed, browser tests ran (Chromium 1243 symlinked as 1248). Launcher was cut at its 900 s bound at ~99% (10547 tests done, only 1 failure); the 3 browser tests in flight at the cut (test_browser_home_plus ...handoff[12-hour], test_browser_home_running ...turns[390], test_browser_home_preset_names ...next_free_name) each passed alone; the remaining ~1% never ran. Bound overrun likely sandbox slowness, but not a listed environment kind."
+}
