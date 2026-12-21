@@ -444,9 +444,9 @@ the same counts, and each session with a file changed or gone. Neither writes an
 
 `add NEW --like NAME` cuts at NAME's moment with the parameters NAME recorded: the notes
 globs and sessions it left out, the sessions it kept and cut, the notes files it kept,
-every notes folder and marker file it read, its prompt file and whether it swept the
-transcripts. Options given beside `--like` are added to those, and `--at` is not taken.
-The notes globs, notes folders and marker files config names today are not joined in:
+every notes folder and marker file it read, every repo it cloned, its prompt file and
+whether it swept the transcripts. Options given beside `--like` are added to those, and `--at` is not taken.
+The notes globs, notes folders, repos and marker files config names today are not joined in:
 the recut takes the ones NAME recorded. A cut records its prompt file and marker files as
 absolute paths, so a recut reads the same files from any folder. A recut prints a
 `warning:` line for each of those files whose SHA-256 differs from the one NAME recorded,

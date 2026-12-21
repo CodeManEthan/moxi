@@ -684,6 +684,8 @@ def _snapshot_show(args, out, prog: str) -> int:
                  if held.get("left_out") else ""), file=out)
     if notes and not notes.get("held"):
         print(f"  notes: none frozen ({notes.get('why')})", file=out)
+    for held in (found.get("repos") or {}).get("folders") or ():
+        print(f"  repo: {held.get('live')}: commit {str(held.get('commit'))[:12]}", file=out)
     print(f"  left out as earlier seat runs: {found.get('runs_left_out', 0)} sessions",
           file=out)
     print(f"  runs: {len(item.runs)}, {len(item.running)} still holding their lock", file=out)

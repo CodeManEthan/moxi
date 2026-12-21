@@ -53,8 +53,8 @@ config copies; the manifest and `excluded.jsonl`; the purge of the index copy an
 state template; their seal; the files made read-only; and the rename.
 
 **Cutting one again (`ask_like`).** `add NEW --like NAME` cuts at NAME's moment with the
-parameters its manifest recorded: its exclusions, its notes folders, its marker files, its
-prompt file and how each record was settled, not the lists config names today. A cut
+parameters its manifest recorded: its exclusions, its notes folders, its repos, its marker
+files, its prompt file and how each record was settled, not the lists config names today. A cut
 records its prompt and marker files as absolute paths; a recut warns of each whose SHA-256
 is not the one recorded. It gives the same snapshot while the sources still exist.
 `--replace` lets a cut take the name of a snapshot that exists: the new one is cut whole
@@ -149,7 +149,7 @@ class Ask:
     """What a cut is asked for. `at` is the moment, in seconds since the epoch; the
     paths are as given. `replace` lets the cut take the name of a snapshot that exists.
     `like` names the snapshot the cut repeats (`ask_like`): the lists then hold the notes
-    globs, notes folders and marker files it recorded, config's are not joined in again,
+    globs, notes folders, repos and marker files it recorded, config's are not joined in again,
     and each file it read is checked against the SHA-256 it recorded."""
 
     name: str
@@ -384,12 +384,12 @@ def _absolute(ask: Ask) -> Ask:
 
 
 class _Recorded(Mapping):
-    """Memory's settings for a cut made `--like` another: the notes globs, notes folders
-    and marker files config names today are left out, since the cut's own lists hold the
-    ones the first cut recorded."""
+    """Memory's settings for a cut made `--like` another: the notes globs, notes folders,
+    repos and marker files config names today are left out, since the cut's own lists hold
+    the ones the first cut recorded."""
 
     _LISTS = frozenset({"snapshot.exclude_notes", "snapshot.marker_files",
-                        "snapshot.notes_dirs"})
+                        "snapshot.notes_dirs", "snapshot.repo_dirs"})
 
     def __init__(self, config):
         self._config = config
@@ -906,7 +906,7 @@ def ask_like(like: str, *, name: str, more: Ask | None = None,
     """The cut of a snapshot named `name` at the moment of the snapshot `like`, with the
     parameters its manifest recorded: the notes globs it left out, the sessions it left
     out, kept and cut, the notes files it kept, every notes folder and marker file it
-    read, its prompt file and whether it swept the transcripts. The lists of `more` are
+    read, every repo it cloned, its prompt file and whether it swept the transcripts. The lists of `more` are
     added to those, its `sweep_transcripts` and `replace` taken; its `at` is not read.
     The cut's `like` names `like`, so `add` joins in none of config's lists of today and
     checks each file against the SHA-256 it recorded. Raises `Refused` when `like`
@@ -919,6 +919,8 @@ def ask_like(like: str, *, name: str, more: Ask | None = None,
     notes = found.get("notes") if isinstance(found.get("notes"), Mapping) else {}
     held_dirs = [f.get("live") for f in notes.get("folders") or ()
                if isinstance(f, Mapping) and f.get("copy") != f"{NOTES_DIR}/{NOTES_ROOT_DIR}"]
+    repos = found.get("repos") if isinstance(found.get("repos"), Mapping) else {}
+    held_repos = [f.get("live") for f in repos.get("folders") or () if isinstance(f, Mapping)]
     markers = found.get("markers") if isinstance(found.get("markers"), Mapping) else {}
     marker_files = [f.get("path") for f in markers.get("files") or () if isinstance(f, Mapping)]
     more = more or Ask(name=name, at=0.0)
@@ -933,6 +935,7 @@ def ask_like(like: str, *, name: str, more: Ask | None = None,
         exclude_notes=joined(params.get("exclude_notes"), more.exclude_notes),
         exclude_sessions=joined(params.get("exclude_sessions"), more.exclude_sessions),
         notes_dirs=joined([*(params.get("notes_dirs") or ()), *held_dirs], more.notes_dirs),
+        repo_dirs=joined(held_repos, more.repo_dirs),
         prompt_file=more.prompt_file or (prompt if isinstance(prompt, str) else None),
         markers=joined([*(params.get("markers") or ()), *marker_files], more.markers),
         keep_sessions=joined(params.get("keep_sessions"), more.keep_sessions),
