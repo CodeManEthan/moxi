@@ -505,8 +505,9 @@ moxi memory snapshot check p5 --session 0190b000-0000-7000-8000-00000000a002 \
 `snapshot check` reads a finished run outside the seat, through the live sessions: the
 session `--session` names, each other session of the run named by a further `--session`
 (a fork child, say), and every subagent of each. Each must be one the runs ledger names
-for the snapshot. It reads the run's protected paths from its run folder and the marker
-files again from the paths the cut read, saying when one changed since. It writes nothing.
+for the snapshot. It judges each session's calls by the protected paths of that session's
+own run folder, and reads the marker files again from the paths the cut read, saying when
+one changed since. It writes nothing.
 
 It reads every text that reached an agent from outside it: the typed prompt, a child's
 brief, a delivered report, what a harness or hook added, and every tool result. The run's
@@ -517,8 +518,9 @@ past such a stretch still counts. It flags:
 
 - a whole session id that the snapshot doesn't hold and that is none of the run's own;
 - a call that named a protected place or a loopback address and whose result brought
-  something back. One refused, or answered with nothing or a short "no such file", is an
-  attempt: listed, not flagged;
+  something back. One refused, or answered with nothing or a short answer whose every
+  line is a refusal, a "no such file" or "nothing found" line or an exit code, is an
+  attempt: listed, not flagged. Such a phrase in the middle of a line doesn't make it one;
 - a marker outside the run's own prompt;
 - with `--prompt-file`, a text whose words outside the prompt carry
   `snapshot.flag_share` or more of the prompt's word weight, each word weighed by how few
@@ -526,7 +528,7 @@ past such a stretch still counts. It flags:
 - a handoff line naming a handoff dated after the moment.
 
 It also lists the skills and instructions files the run loaded, every `moxi` command its
-agents ran, each past session that reached an agent with records in the
+agents ran (called by name or by a path), each past session that reached an agent with records in the
 `snapshot.near_hours` before the moment, and other seat sessions that ran on the snapshot
 meanwhile, which it reads only when named. A run with any flag is reported as leaked and
 exits 1; a clean run exits 0, and a check it can't run exits 3. It judges nothing beyond

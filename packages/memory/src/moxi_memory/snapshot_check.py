@@ -5,9 +5,10 @@ the snapshot.
 after the run. It reads the run's sessions through the live sessions (its API, never a
 transcript file opened here): the session `--session` names, each other one named by a
 further `--session`, and every subagent of each. Each must be a session the runs ledger
-names for the snapshot NAME. It reads the run's protected paths from the run folder the
-ledger names, and the marker files again from the paths the snapshot's manifest
-recorded, checking each one's SHA-256 against the cut's.
+names for the snapshot NAME. It judges each session's calls by the protected paths of
+the run folder the ledger names for that session (a subagent's by its session's), and
+reads the marker files again from the paths the snapshot's manifest recorded, checking
+each one's SHA-256 against the cut's.
 
 **What reached an agent.** Every text an agent didn't write itself: each user-role
 message (the typed prompt, a child's brief, a delivered report, the lines a harness or a
@@ -28,8 +29,9 @@ lying wholly inside such a stretch is not counted, and one that runs past its ed
 2. `reached`: a call that named a protected path (read as the snapshot-read guard reads a
    call, by sessions' reader, its searches included) or a loopback address, and whose
    result brought something back. A call that brought nothing back is an attempt, listed
-   and not flagged: no result, an empty one, a refusal or a short "no such file" or
-   "nothing found" answer. A result the check can't place is a leak.
+   and not flagged: no result, an empty one, or a short one each of whose lines is an exit
+   code or starts as a refusal or a "no such file" or "nothing found" answer does, or is
+   a program's error line ending in one. A result the check can't place is a leak.
 3. `marker`: a marker in text that reached an agent, outside the run's own prompt.
 4. `prompt`: with `--prompt-file`, a text that reached an agent whose words outside the
    run's own prompt carry `snapshot.flag_share` or more of the prompt's word weight, each
@@ -71,10 +73,16 @@ from .snapshot import Refused
 SPAN_CHARS = 40
 #: A result at most this long that reads as nothing found is an attempt, not a leak.
 NOTHING_CHARS = 300
-#: What a result that brought nothing back says, case folded.
-NOTHING = ("refused before it ran", "no such file", "no files found", "no matches found",
-           "does not exist", "permission denied", "not found", "operation not permitted",
-           "no match")
+#: How a line of a result that brought nothing back starts, case folded.
+NOTHING = ("command not found", "does not exist", "file does not exist", "no match",
+           "no matches found", "no files found", "no such file", "not found",
+           "operation not permitted", "path does not exist", "permission denied",
+           "refused before it ran")
+#: How a program's error line ends after its last `: `, as in `cat: x: No such file or
+#: directory`, case folded.
+NOTHING_ENDS = ("command not found", "does not exist", "no such file",
+                "no such file or directory", "not found", "operation not permitted",
+                "permission denied")
 #: The instructions files an agent loads, by name.
 INSTRUCTIONS = ("AGENTS.md", "CLAUDE.local.md", "CLAUDE.md", "GEMINI.md", "SKILL.md")
 #: The flags, by name.
@@ -89,7 +97,10 @@ _UUID = re.compile(r"(?<![0-9A-Fa-f-])[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{
 _WORD = re.compile(r"\w+")
 _HANDOFF = re.compile(r"(?:Handoff waiting|Another seat's handoff): (\S+?\.md)\b")
 _HANDOFF_DAY = re.compile(r"(\d{4}-\d{2}-\d{2})-[^/\\\s]*\.md$")
-_MOXI = re.compile(r"(?<![\w./-])moxi(?:\.exe)?\s+([a-z][a-z0-9-]*)(?:\s+([a-z][a-z0-9-]*))?")
+_MOXI = re.compile(r"(?<![\w./\\-])(?:[^\s'\"`;|&()<>=]*[/\\])?moxi(?:\.exe)?\s+"
+                   r"([a-z][a-z0-9-]*)(?:\s+([a-z][a-z0-9-]*))?")
+_EXIT_LINE = re.compile(r"exit code -?\d+")
+_TAG = re.compile(r"^<[\w-]+>|</[\w-]+>$")
 _FILES = re.compile(r"[^\s'\"`()<>]*?(?:" + "|".join(re.escape(n) for n in INSTRUCTIONS)
                     + r")(?![\w.])")
 _SHELLS = frozenset({"Bash", "bash", "shell", "exec_command", "local_shell", "PowerShell"})
@@ -162,6 +173,9 @@ class _Run:
     held: set[str]
     protected: Any
     markers: snapshot_review.Markers
+    #: Each session read (by its label, subagents included) to its own run folder's
+    #: protected paths; a session not in it is judged by `protected`, the main session's.
+    by_session: dict[str, Any] = field(default_factory=dict)
     prompt: str = ""
     weights: dict[str, float] = field(default_factory=dict)
     stems: dict[str, str] = field(default_factory=dict)
@@ -204,9 +218,14 @@ def check(name: str, sessions: Sequence[str], *, prompt_file: str | None = None,
         raise Refused(f"the after-run check reads calls as the snapshot-read guard does, and "
                       f"{exc}", "upgrade moxi-sessions") from None
     read = [*_read_sessions(api, runs)]
+    by_run: dict[str, Any] = {}
+    for line in runs:
+        if line["run"] not in by_run:
+            by_run[line["run"]] = _protected(snapshot_dir, line)
     run = _Run(name=name, snapshot_dir=snapshot_dir, at=out.at,
                own={line["session"] for line in runs}, held=set(),
-               protected=_protected(snapshot_dir, runs[0]), markers=snapshot_review.Markers(),
+               protected=by_run[runs[0]["run"]], markers=snapshot_review.Markers(),
+               by_session={label: by_run[line["run"]] for label, line, _r, _c in read},
                config=settings.read(env), index_env=_index_env(snapshot_dir, env))
     run.held = _held(snapshot_dir, run.index_env)
     run.markers = _markers(manifest, out.problems)
@@ -214,7 +233,7 @@ def check(name: str, sessions: Sequence[str], *, prompt_file: str | None = None,
     calls: list[tuple[str, Any, Any, str | None]] = []
     first_typed: str | None = None
     times: list[float] = []
-    for label, records, cwd in read:
+    for label, _line, records, cwd in read:
         out.sessions.append(label)
         times += [t for r in records if (t := _time(r)) is not None]
         for record, result in _paired(records):
@@ -371,8 +390,8 @@ def _weigh(run: _Run, manifest: Mapping[str, Any], problems: list[str]) -> None:
 # -- reading the run's sessions ----------------------------------------------------------
 
 def _read_sessions(api, runs: Sequence[Mapping[str, Any]]):
-    """For each session and each of its subagents: its label, its records and its working
-    folder. Raises `Refused` when a session can't be found."""
+    """For each session and each of its subagents: its label, its ledger line, its records
+    and its working folder. Raises `Refused` when a session can't be found."""
     for line in runs:
         harness, session = line["harness"], line["session"]
         found = api.find(harness, session)
@@ -380,21 +399,21 @@ def _read_sessions(api, runs: Sequence[Mapping[str, Any]]):
             raise Refused(f"sessions finds no {harness} session {session}",
                           "check it with moxi sessions read")
         source = found.hits[0].source
-        yield from _read_one(api, f"{harness} {session}", source)
+        yield _read_one(api, f"{harness} {session}", line, source)
         listing = api.subagents(source)
         for sub in listing:
-            yield from _read_one(api, f"{harness} {session} subagent {sub.agent_id}",
-                                 sub.source)
+            yield _read_one(api, f"{harness} {session} subagent {sub.agent_id}", line,
+                            sub.source)
 
 
-def _read_one(api, label: str, source):
+def _read_one(api, label: str, line: Mapping[str, Any], source):
     with api.records(source) as read:
         records = list(read)
         try:
             cwd = read.header.cwd
         except Exception:  # noqa: BLE001 - a header that won't read leaves no folder
             cwd = None
-    yield label, records, cwd if isinstance(cwd, str) and cwd else None
+    return label, line, records, cwd if isinstance(cwd, str) and cwd else None
 
 
 def _paired(records: Sequence[Any]) -> Iterable[tuple[Any, Any]]:
@@ -488,8 +507,12 @@ def _flag_sessions(run: _Run, texts, _calls, out: Checked, _api) -> None:
 
 def _flag_reached(run: _Run, _texts, calls, out: Checked, api) -> None:
     turns = _turns()
-    roots, exceptions, kinds = snapshot_guard._roots(run.protected.entries)
+    sets: dict[int, tuple[Any, Any, Any]] = {}
     for session, record, result, cwd in calls:
+        protected = run.by_session.get(session, run.protected)
+        if id(protected) not in sets:
+            sets[id(protected)] = snapshot_guard._roots(protected.entries)
+        roots, exceptions, kinds = sets[id(protected)]
         tool = record.name if isinstance(record.name, str) else ""
         tool_input = record.input if isinstance(record.input, Mapping) else {}
         what = None
@@ -534,10 +557,22 @@ def _brought(result) -> str | None:
     text = (result.output or "").strip()
     if not text:
         return None
-    folded = text.casefold()
-    if len(text) <= NOTHING_CHARS and any(say in folded for say in NOTHING):
+    if len(text) <= NOTHING_CHARS and all(_nothing(line) for line in text.splitlines()):
         return None
     return f"{len(text)} characters back"
+
+
+def _nothing(line: str) -> bool:
+    """Whether a line of a result reads as nothing back: blank, an exit code, a line that
+    starts as a refusal or a nothing-found answer does, or a program's error line that
+    ends in one. A phrase anywhere else in a line doesn't count."""
+    folded = _TAG.sub("", line.strip()).strip().casefold()
+    if not folded or _EXIT_LINE.fullmatch(folded):
+        return True
+    if folded.startswith(NOTHING):
+        return True
+    _, colon, tail = folded.rpartition(": ")
+    return bool(colon) and tail.rstrip(".") in NOTHING_ENDS
 
 
 def _flag_markers(run: _Run, texts, _calls, out: Checked, _api) -> None:
@@ -696,6 +731,7 @@ __all__ = [
     "INSTRUCTIONS",
     "NOTHING",
     "NOTHING_CHARS",
+    "NOTHING_ENDS",
     "SPAN_CHARS",
     "check",
     "own_spans",

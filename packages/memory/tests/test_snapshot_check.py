@@ -165,6 +165,33 @@ def test_a_refused_or_empty_call_at_a_protected_path_is_an_attempt_not_a_flag(ru
     assert len(checked.attempts) == 3
 
 
+def test_a_short_result_with_a_nothing_phrase_inside_a_line_is_flagged(run):
+    live = notes_root()
+    run.t.user("Look into it.")
+    run.call("Read", {"file_path": str(live / "plan.md")}, "We settled it: the gauge is "
+             "brass, the housing chosen last winter (file foo not found earlier).")
+    run.call("Grep", {"pattern": "gauge", "path": str(live)},
+             "plan.md:4: the brass gauge, and no match for it elsewhere")
+    checked = run.check()
+    assert kinds(checked) == [snapshot_check.FLAG_REACHED] * 2
+    assert checked.attempts == []
+
+
+def test_a_programs_error_lines_and_a_tool_error_are_attempts(run):
+    live = notes_root()
+    run.t.user("Look into it.")
+    run.call("Bash", {"command": f"cat {live / 'plan.md'}"},
+             f"Exit code 1\ncat: {live / 'plan.md'}: No such file or directory",
+             is_error=True)
+    run.call("Bash", {"command": f"ls {live}"},
+             f"ls: cannot access '{live}': Permission denied", is_error=True)
+    run.call("Read", {"file_path": str(live / "gone.md")},
+             "<tool_use_error>File does not exist.</tool_use_error>", is_error=True)
+    checked = run.check()
+    assert checked.flags == []
+    assert len(checked.attempts) == 3
+
+
 def test_a_loopback_call_that_brought_something_back_is_flagged(run):
     run.t.user("Look into it.")
     run.call("Bash", {"command": "curl -s http://127.0.0.1:8123/memory"},
@@ -286,6 +313,18 @@ def test_the_files_loaded_and_the_module_commands_run_are_listed(run, tmp_path):
     assert checked.commands == ["moxi memory search", "moxi rounds show"]
 
 
+def test_moxi_called_by_a_path_is_listed_and_a_longer_name_isnt(run):
+    run.t.user("Look into it.")
+    run.call("Bash", {"command": "~/.local/bin/moxi rounds show x; ./moxi sessions list"},
+             "ok")
+    run.call("Bash", {"command": ".venv/bin/moxi launcher list && /usr/local/bin/moxi "
+                                 "usage show"}, "ok")
+    run.call("Bash", {"command": "notmoxi comms send; moxi-dev check --static"}, "ok")
+    checked = run.check()
+    assert checked.commands == ["moxi launcher list", "moxi rounds show",
+                                "moxi sessions list", "moxi usage show"]
+
+
 def test_a_held_session_with_records_near_the_moment_is_listed(run):
     run.t.user("Look into it.")
     run.call("Bash", {"command": "moxi memory search quillabrent"},
@@ -309,6 +348,38 @@ def test_another_seat_session_that_ran_meanwhile_is_named_and_read_when_asked(ru
     checked = run.check(other)
     assert checked.unread == [] and kinds(checked) == [snapshot_check.FLAG_MARKER]
     assert checked.flags[0].session == f"claude {other}"
+
+
+def test_each_session_is_judged_by_its_own_runs_protected_paths(run):
+    other = "0190b000-0000-7000-8000-00000000c003"
+    work = run.tmp / "work2"
+    work.mkdir()
+    seat = snapshot_seat.make_snapshot_run("c1", launch_id="l2", work_dir=work)
+    try:
+        mine = notes_root() / "mine"
+        mine.mkdir()
+        made = snapshot_seat.load_protected(seat.run_dir)
+        allowed = (str(mine), os.path.realpath(mine))
+        snapshot_seat.write_protected(seat.run_dir, snapshot_seat.Protected(
+            made.snapshot_dir, made.run_dir,
+            tuple(snapshot_seat.ProtectedPath(e.kind, e.path, e.real,
+                                              (*e.exceptions, allowed))
+                  for e in made.entries)))
+        snapshot_seat.record_session(seat.run_dir, "claude", other, at=run.start)
+        text = "1\tthe notes this run of its own may read, written in its folder"
+        t = T.ClaudeTranscript(sessions.root("claude"), session_id=other, start=run.start,
+                               cwd=str(work))
+        t.user("Look into it.")
+        call_id = t.request().tool_use("Read", {"file_path": str(mine / "x.md")})
+        t.tool_result(call_id, text)
+        t.write()
+        run.t.user("Look into it.")
+        run.call("Read", {"file_path": str(mine / "x.md")}, text)
+        checked = run.check(other)
+    finally:
+        seat.release()
+    assert kinds(checked) == [snapshot_check.FLAG_REACHED]
+    assert checked.flags[0].session == f"claude {RUN}"
 
 
 def test_a_subagents_records_are_read_with_its_session(run):
