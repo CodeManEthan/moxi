@@ -1843,14 +1843,19 @@ class _Tick:
 # -- the pieces a tick and a waiter share ------------------------------------------------
 
 
+#: The outcomes of a run that carried no work on: the next run starts from what that run
+#: was given, never from its own hand-off.
+_NO_WORK_OUTCOMES = ("rate-limited", "synthetic-error")
+
+
 def _inherited_handoff(job: queue_store.Job, run_n: int) -> str | None:
     """The hand-off path a replacement fix job's run `run_n` inherits from the job it
     replaced: its first run's, and a later run's while every run before it ended
-    rate-limited, as none of those carried the work on."""
+    rate-limited or with only a synthetic error, as none of those carried the work on."""
     found = job.settings.get(queue.HANDOFF_OF)
     if not isinstance(found, Mapping):
         return None
-    if any((run.get("end") or {}).get("outcome") != "rate-limited"
+    if any((run.get("end") or {}).get("outcome") not in _NO_WORK_OUTCOMES
            for run in job.runs[:run_n - 1]):
         return None
     path = found.get("handoff")
@@ -1901,8 +1906,7 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
         # runs already hold this run, so it is not the last of them.
         prior = (job.runs[int(run["n"]) - 2]
                  if len(job.runs) >= int(run["n"]) - 1 else {})
-        if (prior.get("end") or {}).get("outcome") not in (
-                "rate-limited", "synthetic-error"):
+        if (prior.get("end") or {}).get("outcome") not in _NO_WORK_OUTCOMES:
             last_handoff = handoff_path(job, {"n": run["n"] - 1})
             if last_handoff.is_file():
                 typed["handoff"] = str(last_handoff)
