@@ -120,8 +120,10 @@ chat with a verified agent's mail (one `claude -p --cloud` run that starts a tur
   It shares the address, `[connector] ring_chat`, the gap of one ring a minute and the
   backoff with the link's rings, and changes no message's state. It runs `claude` in
   the caller's process and waits for it (about a second, at most 30 s), so a caller runs
-  it off its hot path. `identity` is the connector identity whose chat to ring, by
-  default `[connector] identity`. It never imports the connector, and raises only for
+  it off its hot path. `identity` is the connector name whose chat to ring, by
+  default `[connector] identity`; each name in `[connector] identities` rings from its
+  own address file, and a name comms' connector doesn't act for answers `off`, saying
+  so, with no file opened. It never imports the connector, and raises only for
   a bad `by` or `what`.
 * `Ringing`, what it answers: `state` (one of `RINGING_STATES`) is `rung`; `too-soon`,
   with `wait_s`, the seconds until the gap or the backoff allows a ring or an open ring

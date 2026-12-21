@@ -46,6 +46,7 @@ ROUTES = [
     "/api/child-attachment",
     "/api/child-preset",
     "/api/child-preset-remove",
+    "/api/cloud-start",
     "/api/events",
     "/api/form",
     "/api/last",
@@ -206,6 +207,7 @@ def test_the_page_declares_every_route_and_only_the_running_launches_for_the_gat
         "/api/child-attachment",
         "/api/child-preset",
         "/api/child-preset-remove",
+        "/api/cloud-start",
         "/api/launch",
         "/api/preset",
         "/api/preset-remove",
@@ -266,7 +268,8 @@ def test_paths_are_marked_path_and_what_may_hold_the_brief_redact():
 
 def test_a_launch_request_takes_every_settable_catalog_key_and_no_other():
     settable = {row.name: row for rows in (catalog.launcher(), catalog.load("claude"),
-                                           catalog.load("codex"), catalog.load("grok"),
+                                           catalog.load("codex"), catalog.load("copilot"),
+                                           catalog.load("grok"),
                                            catalog.load("muse"), catalog.load("antigravity"),
                                            catalog.load("opencode"), catalog.load("pi"))
                 for row in rows if row.settable}
@@ -1196,7 +1199,7 @@ def test_notes_that_does_not_load_lists_no_inbox_and_says_why(modules_there):
 # --- /api/targets -------------------------------------------------------------------------
 
 TERMINAL = {"state": "up", "detail": None, "slots": [], "new_slot": False, "unread": False,
-            "default": {"target": "terminal", "slot": None}}
+            "default": {"target": "terminal", "slot": None}, "cloud_offered": False}
 
 
 @pytest.fixture
@@ -1260,7 +1263,8 @@ def test_the_default_is_a_new_slot_when_none_is_launchable_or_there_is_none(fake
     fake_slots()
     assert targets_answer() == {"state": "up", "detail": None, "slots": [], "new_slot": True,
                                 "unread": False,
-                                "default": {"target": "slot", "slot": None}}
+                                "default": {"target": "slot", "slot": None},
+                                "cloud_offered": False}
 
 
 def test_a_session_with_no_registry_row_is_not_listed(fake_slots):

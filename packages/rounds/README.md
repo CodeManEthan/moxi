@@ -75,6 +75,7 @@ lower-case letters, digits and `-`.
 | `moxi rounds queue [--repo KEY] [--resume \| --drop-undelivered]` | show each queue project's queue, its lander, a pause, the running batch, members and unresolved notice sources; start a lander where a member waits and none runs; with `--resume`, lift a pause; with `--drop-undelivered`, explicitly resolve every listed notice by appending dropped records without deleting the log |
 | `moxi rounds line --first ROUND STAGE [--as NAME]` | raise a waiting check ticket's priority above its peers and record who set it |
 | `moxi rounds land --repo KEY` | run a queue project's lander; `finish`, `next` and `queue` start it, and it exits at once when another holds the repo's lock |
+| `moxi rounds quiet [--patience-minutes N] [--give-up-minutes N] -- COMMAND ...` | run an install update only while no check, finish, verdict or lander pass is at work; wait politely for 30 minutes by default, then hold new gated work back until the current work ends, and give up after 180 minutes by default without running the command |
 | `moxi rounds throughput [--repo KEY] [--days N] [--round ROUND \| --since WHEN] [--json]` | a queue project's build throughput per UTC day and over 7 days, the last 24 hours against the 7 days before, and the expected effects of recent rounds; `--round` gives one round's expected effects, `--since` every figure before and after a time or a standing ruling (see Throughput) |
 | `moxi rounds next --schema design\|build\|step\|majors\|retro\|answer` | the empty data block of a report of that kind, or with `answer` of a prepared answer, a comment on each key |
 | `moxi rounds fold ROUND [--records-only --record PTR]` | freeze `design.md` as the next version and record what its data block declares |
@@ -599,7 +600,10 @@ may do. A need is met once that round records the stage finished. Until then the
 `commission` waits and `next` names the build; `commission` refuses with
 `needs-unfinished`. A later design only adds needs; only the operator takes one off, with
 `unafter:B<n>=<project>/<slug>:B<m>`. A need whose stage left its round's plan, or whose
-round ended without finishing it, never is met.
+round ended without finishing it, never is met. One call (a command, a call of the read
+API, a notice-timer pass or a page gather) reads a needed round's log once while it is
+unchanged, however many needs, steps or past events ask about it; a log that changed is
+read again, and nothing is kept past the call.
 
 **Target systems.** A stage that fixes something on macOS or Windows says so:
 `systems = ["macos"]`, `["windows"]` or both in its `[[stage]]`, or `--system SYSTEM`,
@@ -1873,6 +1877,30 @@ member is not recorded complete until its finish is in the round log. A finish r
 for any other cause is said once in the lander's log, and the member is recorded
 landed without its Landed notice.
 
+**The quiet gate.** A check, from the moment it holds its check place, a finish, a
+verdict, each lander pass and a carry's background check write a holder ticket under
+`STATE/rounds/quiet/holders/` before they work. They then read `pending.json` and the
+install's source record. A live pending update, an `updating` record or a record that
+changed since the process started makes the process remove its ticket and start again
+fresh after the update. Commands started by a holder inherit its ticket through
+`MOXI_ROUNDS_QUIET_TICKET`, so nested rounds commands use the same hold rather than
+waiting on their parent.
+
+`moxi rounds quiet -- COMMAND ...` serializes update commands with `quiet.lock`. It
+waits while holder tickets stand, checking every five seconds. For the first 30 minutes
+by default it holds no new work back. Once that patience ends, or as soon as no holder
+stands, it writes `pending.json` and reads the holders again; only that read can admit
+the command. New gated work then waits until the command ends. `--patience-minutes`
+changes the polite wait and `--give-up-minutes` changes the total wait (180 minutes by
+default). At give-up it removes the pending file, names the live holders and exits 75
+without running the command.
+
+Once an install has this gate, a hand update uses `moxi rounds quiet --` around the
+whole update run. An update run without it does not wait for work already in progress.
+Writing the source record as `updating` still makes gated processes that announce after
+that write start fresh, but it cannot protect a process whose ticket was already
+accepted.
+
 **The lander** is `moxi rounds land --repo KEY`, one per repo: it holds a lock on
 `lander.lock` in the repo's queue folder, so a second one exits at once, and the system
 frees the lock when a lander dies. `finish` starts one each time a build joins; `moxi
@@ -1884,9 +1912,18 @@ taking the lock. A lander is started in a transient user unit (`systemd-run --us
 --collect`), else in a session of its own, so it outlives the session that started it.
 Either way it runs the interpreter of its starter in the repo's root, with its starter's
 `PATH`, `HOME`, `SSH_AUTH_SOCK`, `GH_TOKEN`, `GITHUB_TOKEN`, `GH_CONFIG_DIR`, the XDG
-roots, `TMPDIR`, `TEMP`, `TMP` and every `MOXI_` variable, and appends its output to
-`lander.log` beside the lock. It exits once nothing keeps it (no member waits, no batch runs, no message is
-still being tried, no head it pushed for a full run still owed a read): it releases the
+roots, `TMPDIR`, `TEMP`, `TMP` and every `MOXI_` variable except
+`MOXI_ROUNDS_QUIET_TICKET`, and appends its output to `lander.log` beside the lock. Each
+pass has its own quiet ticket, and a carry's background check holds a separate one until
+a pass has read its end. If a pass finds an update or a changed install record, the lander
+releases its lock, waits for the update to clear, starts its successor through the same
+`ensure` path used by `next` and `queue`, and exits. A lander an update holds back while
+such a check is unread first waits for the check and records its result, landing nothing,
+so the update runs once that is written and the successor lands the carried merge with no
+second check; where the install's record changed, the check is given up and run again. It
+otherwise exits once nothing keeps it (no member
+waits, no batch runs, no message is still being tried, no head it pushed for a full run
+still owed a read): it releases the
 lock, reads the queue again, and goes on if a member joined meanwhile and no other lander
 took the lock. A full run it did not push keeps it for nothing. A red batch waiting on a
 given-up base is a running batch, so the lander stays until a run there is read or the
@@ -4209,6 +4246,11 @@ with a `.rounds-step` marker naming the round, step, host and time, where it is
 missing, and gives `{"round", "step", "state", "why", "round_dir", "scratch"}`, its
 state `open`, `stage step`, `no such step`, `round ended`, `foreign` or `unmade`. It
 writes only that folder and its marker, and no log and no index.
+
+Interface 9 adds `reading()`, a context manager: the calls made inside one
+`with api.reading():` block share their reads of other rounds, each round's log read
+once while it is unchanged and again once it changes. Each call opens a block of its
+own, which joins the caller's. The launcher's queue tick runs its whole pass in one.
 
 A call never writes, the index included, `make_step_scratch` apart. A round whose log can't be read is returned as
 unreadable, with the file and the line, and is never left out. What a command refuses,
