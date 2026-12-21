@@ -504,3 +504,9 @@ test("a fresh reading that names accounts it could not list draws the Watcher ro
   assert.equal(drawn.watcher.what, "Not listing Spare");
   assert.equal(drawn.groups[0].label, "1 warm");
 });
+
+test("no empty-state sentence while the reading names an account it could not list", () => {
+  const blank = page(clocks([], { reading: { ...reading(NOW - 2, NOW - 2), unread: ["Spare"] } }));
+  assert.deepEqual([blank.sentences, blank.watcher.what, blank.foot],
+                   [[], "Not listing Spare", { reading: "Last reading 19:08" }]);
+});

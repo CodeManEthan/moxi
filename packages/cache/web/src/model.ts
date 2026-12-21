@@ -686,7 +686,8 @@ export function pageModel(input: PageInput): PageModel {
   const timedCount = sorted.warm.length + sorted.cold.length;
   switch (found.outcome) {
     case "fresh":
-      if (timedCount === 0 && sorted.untimed.every((row) => row.kind === "fresh" || row.kind === "no-cache")) {
+      if (timedCount === 0 && !reading?.unread?.length
+          && sorted.untimed.every((row) => row.kind === "fresh" || row.kind === "no-cache")) {
         return { ...page, sentences: [EMPTY_LINE, CACHE_LINE] };
       }
       return { ...page, foot: { reading: `Last reading ${whenWord(found.at as number, today, times)}` } };
