@@ -338,14 +338,14 @@ CHAT_SESSION = "session_1234567890abcdef"
 
 
 def _record_chat(wake="untried"):
-    chat_address.record_session(CHAT, CHAT_SESSION)
+    chat_address.record_session(CHAT, CHAT_SESSION, names=(CHAT,))
     if wake != "untried":
         def change(doc):
             doc["wake"] = wake
             if wake == "stale":
                 doc["stale"] = {"at": "2026-01-01T00:00:00Z", "reason": "archived"}
             return doc
-        chat_address.update(change)
+        chat_address.update(change, name=CHAT, names=(CHAT,))
 
 
 @pytest.mark.parametrize(("wake", "linked"), [
@@ -383,7 +383,7 @@ def test_chat_link_is_not_linked_while_the_daemon_is_down(env):
 
 def test_chat_link_counts_an_unreadable_address_as_missing(rig, bind):
     bind(name=CHAT, global_=True, adapter="connector")
-    chat_address.address_path().mkdir(parents=True)
+    chat_address.address_path(name=CHAT, names=(CHAT,)).mkdir(parents=True)
     assert api.chat_link() == api.ChatLink(
         CHAT, held=True, recorded=False, wake="missing", linked=False)
 
@@ -400,11 +400,29 @@ def test_chat_link_takes_an_identity_and_defaults_to_the_configured_one(rig, bin
     identity = "work-app"
     write_config(None, f'[connector]\nidentity = "{identity}"\n')
     bind(name=identity, global_=True, adapter="connector")
-    chat_address.record_session(identity, CHAT_SESSION)
+    chat_address.record_session(identity, CHAT_SESSION, names=(identity,))
     expected = api.ChatLink(identity, held=True, recorded=True, wake="untried",
                             linked=True)
     assert api.chat_link() == expected
     assert api.chat_link(identity) == expected
+
+
+def test_chat_link_reads_each_connector_names_own_address(rig, bind):
+    second, names = "work-app", (CHAT, "work-app")
+    write_config(None, f'[connector]\nidentities = ["{second}"]\n')
+    for name in names:
+        bind(name=name, global_=True, adapter="connector")
+    chat_address.record_session(second, CHAT_SESSION, names=names)
+    assert api.chat_link(second) == api.ChatLink(
+        second, held=True, recorded=True, wake="untried", linked=True)
+    assert api.chat_link() == api.ChatLink(
+        CHAT, held=True, recorded=False, wake="missing", linked=False)
+
+
+def test_chat_link_reads_a_name_the_connector_doesnt_act_for_as_missing(rig, bind):
+    _record_chat()
+    assert api.chat_link("elsewhere") == api.ChatLink(
+        "elsewhere", held=False, recorded=False, wake="missing", linked=False)
 
 
 def test_ring_chat_and_ringing_are_pinned():

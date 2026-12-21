@@ -319,8 +319,9 @@ Comms API interface 8 adds `moxi_comms.api.chat_link(identity=None)`. It reads w
 the connector can reach that identity's chat now, defaulting to `[connector] identity`.
 Its `ChatLink` result says whether the connector holds the identity, whether an address
 is recorded, the address's wake state and whether the chat is linked. `works`, `untried`
-and `fell-back` can be linked; `failing`, `missing`, `no-command` and `stale` cannot. The
-read contains no session id, rings nothing and writes nothing.
+and `fell-back` can be linked; `failing`, `missing`, `no-command` and `stale` cannot.
+Each name the connector acts for has its own address, and any other name reads as
+`missing`. The read contains no session id, rings nothing and writes nothing.
 
 Comms API interface 5 adds a generic queue-notice owner. `[policy] queue_owner` is a
 qualified standing comms identity; its shipped default is empty, so Moxi builds in no
