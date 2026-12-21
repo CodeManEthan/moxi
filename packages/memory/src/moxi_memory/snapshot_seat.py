@@ -51,8 +51,7 @@ A path lies in a protected entry when it is at or under the entry and at or unde
 its exceptions. Each entry and exception is kept as written and as its real path at
 launch.
 
-Memory takes `fcntl` locks and runs only on Linux and macOS, so seats exist there; this
-module's locks go through `moxi.files`.
+This module's locks go through `moxi.files`, so seats run on Linux, macOS and Windows.
 """
 
 from __future__ import annotations

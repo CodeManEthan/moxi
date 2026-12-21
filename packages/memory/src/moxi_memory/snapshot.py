@@ -67,8 +67,8 @@ held, unless forced; a lock it can't read counts as held. A run's lock is held b
 process that made the run, from `make_snapshot_run` until it releases the run or exits;
 a free lock means no such process is left.
 
-Memory takes `fcntl` locks and runs only on Linux and macOS, so snapshots exist there;
-this module's own locks go through `moxi.files`.
+A cut's locks go through `moxi.files`, and its lock file goes after its lock is let go,
+since Windows removes no file a process has open.
 """
 
 from __future__ import annotations
@@ -122,7 +122,7 @@ OLD_SCHEMA = "old-schema"
 #: How `listed` marks a snapshot whose manifest a newer memory wrote.
 NEWER_FORMAT = "newer-format"
 #: The sessions interface the decay count speaks: how a cut list's entries check out.
-DECAY_SESSIONS_INTERFACE = 16
+DECAY_SESSIONS_INTERFACE = 17
 
 _NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
 _ID = re.compile(r"[0-9a-f]{12}")
@@ -445,16 +445,28 @@ def _cutting(env):
     remove_stale_parts(env)
     snapshot_id = secrets.token_hex(6)
     lock = snaps / f".{snapshot_id}.part.lock"
-    with files.lock(lock, timeout_s=0):
-        part = snaps / f".{snapshot_id}.part"
-        part.mkdir(mode=0o700)
-        try:
-            yield snapshot_id, part
-        except BaseException:
-            remove_tree(part)
+    try:
+        with files.lock(lock, timeout_s=0):
+            part = snaps / f".{snapshot_id}.part"
+            part.mkdir(mode=0o700)
+            try:
+                yield snapshot_id, part
+            except BaseException:
+                remove_tree(part)
+                raise
+    finally:
+        _remove_lock(lock)
+
+
+def _remove_lock(lock: Path) -> None:
+    """Remove a part's lock file, its lock already let go: Windows removes no file a
+    process has open. One another process has open there at that moment is left for a
+    later cut's `remove_stale_parts`."""
+    try:
+        lock.unlink(missing_ok=True)
+    except PermissionError:
+        if os.name != "nt":
             raise
-        finally:
-            lock.unlink(missing_ok=True)
 
 
 def remove_stale_parts(env: Mapping[str, str] | None = None) -> list[str]:
@@ -475,9 +487,9 @@ def remove_stale_parts(env: Mapping[str, str] | None = None) -> list[str]:
         try:
             with files.lock(lock, timeout_s=0):
                 remove_tree(snaps / f".{snapshot_id}.part")
-                lock.unlink(missing_ok=True)
         except (files.LockTimeout, RuntimeError):
             continue
+        _remove_lock(lock)
         removed.append(snapshot_id)
     return removed
 
@@ -874,7 +886,7 @@ def _rename(cut: _Cut) -> str | None:
                 remove_tree(aside)
             except OSError:
                 return old_id               # a later cut removes the part folder left
-            aside_lock.unlink(missing_ok=True)
+        _remove_lock(aside_lock)
     return old_id
 
 
@@ -1079,7 +1091,7 @@ def remove(name: str, *, force: bool = False,
                 os.rename(aside, path)
                 raise
             remove_tree(aside)
-            aside_lock.unlink(missing_ok=True)
+        _remove_lock(aside_lock)
     return Removed(name, snapshot_id, path, runs,
                    tuple(dict.fromkeys((*forced, *late))))
 

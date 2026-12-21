@@ -4,7 +4,7 @@
 
 - `moxi memory snapshot list` and `show NAME` print each snapshot's moment, its runs and
   how many still hold their lock, and how many of its transcript files no longer check
-  out (with moxi-sessions' interface 16), `show` naming each session with a file changed
+  out (with moxi-sessions' interface 17), `show` naming each session with a file changed
   or gone. `list` marks a snapshot cut under an index schema this memory can't read
   `old-schema`, and a seat on one is refused with `moxi memory snapshot add NAME --like
   NAME --replace` as its fix. `moxi memory snapshot remove NAME [--force]` removes a
@@ -13,6 +13,12 @@
   parameters it recorded, not today's config lists, and warns of each prompt or marker
   file whose SHA-256 differs from the one recorded; a cut records those files as absolute
   paths. `--replace` replaces a snapshot of the name once the new one is cut whole.
+- memory's index locks with the core's shared lock, so search, status, the doctor, weigh
+  and the ingest child run on Windows too, and so does `moxi memory snapshot`; export and
+  import still run on Linux and macOS only.
+- memory registers `moxi_memory.start:stored` in sessions' `moxi.sessions.stored` group:
+  when sessions stores uploaded sessions, memory starts one catch-up walk, which reads
+  the upload store as it reads every root, its rows marked `uploaded`.
 - A seat on a snapshot (interface 5): `snapshot_plan` reads a snapshot and gives the
   variables a seat runs with, making nothing; `make_snapshot_run` makes the run folder in
   the snapshot (the session table and recall log copied in, the run's lock, and the

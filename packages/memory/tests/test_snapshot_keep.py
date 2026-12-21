@@ -149,7 +149,7 @@ def test_without_sessions_interface_16_the_files_go_unchecked(capsys, monkeypatc
     plant()
     cut()
     announcement = sys.modules["moxi_sessions.module"]
-    monkeypatch.setattr(announcement, "INTERFACES", frozenset(range(2, 16)))
+    monkeypatch.setattr(announcement, "INTERFACES", frozenset(range(2, 17)))
     modules.reset()
     try:
         code, out, _ = run(["snapshot", "list"], capsys)
@@ -157,7 +157,7 @@ def test_without_sessions_interface_16_the_files_go_unchecked(capsys, monkeypatc
         monkeypatch.undo()
         modules.reset()
     assert code == 0
-    assert "transcripts not checked: needs moxi-sessions with interface 16" in out
+    assert "transcripts not checked: needs moxi-sessions with interface 17" in out
 
 
 def test_a_snapshot_this_memory_cant_read_is_old_schema_and_the_seat_names_the_recut(
