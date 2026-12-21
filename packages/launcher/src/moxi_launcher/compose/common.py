@@ -347,6 +347,10 @@ class Context:
     host: str | None = None
     #: turns' shared ACP host, for a launch on the `acp` target; None elsewhere.
     acp_host: str | None = None
+    #: Whether that host is told the launch allows a permission posture off the default.
+    acp_off_posture: bool = False
+    #: What the launch says of the guards that miss some of the harness's calls over ACP.
+    acp_warnings: tuple[str, ...] = ()
     comms_wrapper: bool = False
     comms_codex: bool = False
     comms_codex_resume: bool = False

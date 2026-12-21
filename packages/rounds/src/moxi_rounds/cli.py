@@ -61,6 +61,7 @@
     moxi rounds queue [--repo KEY] [--resume | --drop-undelivered] [--as NAME]
     moxi rounds line --first ROUND STAGE [--as NAME]
     moxi rounds land --repo KEY
+    moxi rounds quiet [--patience-minutes N] [--give-up-minutes N] -- COMMAND ...
     moxi rounds throughput [--repo KEY] [--days N] [--round ROUND | --since WHEN] [--json]
     moxi rounds serve [--probe]
     moxi rounds next --schema design|build|step|majors|retro|answer
@@ -215,15 +216,15 @@ tells the lead which standing rulings name the repo in their scope and are cited
 row. `next` prints, with a stage whose
 build is open, each ruling recorded since its block that reaches the stage.
 `brief` writes, for a stage's open build, the briefs its workers are handed
-(`briefing`): one per slice of a build, in the order of the `--slices` file, after the
-stage's base brief; one for a fix, holding every open finding of the `--report` in
-order, or one per group when `--slices` splits them; one for a merge or a check. Each
-holds the data block, a fixed line naming the round, stage, role, lead and round
-folder, the commission block and the rulings changed since, the role's paragraph, the
-slice list with the brief's own marked, or for a fix with no `--slices` the findings
-in order (for a check, what `next` prints for the verification step), the stop line
-(not for a check), the repo's `role_brief` lines and the `--note`. Each worker's brief
-is sized as `mark --brief` sizes one, and no file is written over.
+(`briefing`): one for a build, holding every slice of the `--slices` file in order,
+after the stage's base brief; one for a fix, holding every open finding of the
+`--report` in order, or one per group when `--slices` splits them; one for a merge or a
+check. Each holds the data block, a fixed line naming the round, stage, role, lead and
+round folder, the commission block and the rulings changed since, the role's paragraph,
+the slice list (a split fix's or a merge's own slice marked), or for a fix with no
+`--slices` the findings in order (for a check, what `next` prints for the verification
+step), the stop line (not for a check), the repo's `role_brief` lines and the `--note`.
+Each worker's brief is sized as `mark --brief` sizes one, and no file is written over.
 `check` runs the repo's declared check for a build at its tip and records the run: in
 the build's worktree, which must be clean with the build's branch checked out, on a
 build that has work, with no shell, stdin closed, no `GIT_` variable, its output in
@@ -1980,10 +1981,10 @@ def _commission(args, out) -> int:
 def _declare_brief(verbs) -> None:
     from .settings import BRIEF_ROLES
 
-    said = ("Write the briefs a worker of an open build is handed: one per slice of a "
-            "build, in order; one for a fix, holding every open finding in order, or "
-            "one per group when --slices splits them; one for a merge or a check; for "
-            "a build, the stage's base brief first. Each worker's brief is sized as "
+    said = ("Write the briefs a worker of an open build is handed: one for a build, "
+            "holding every slice in order, after the stage's base brief; one for a fix, "
+            "holding every open finding in order, or one per group when --slices splits "
+            "them; one for a merge or a check. Each worker's brief is sized as "
             "mark --brief sizes one. Prints the paths one a line, in order, the base "
             "brief first, after 'base: '.")
     parser = verbs.add_parser("brief", help=said, description=said)
@@ -1993,19 +1994,19 @@ def _declare_brief(verbs) -> None:
     parser.add_argument("--role", required=True, choices=list(BRIEF_ROLES),
                         help="whom the brief is for")
     parser.add_argument("--slices", metavar="FILE",
-                        help="a build's slices, one a line, in the order they run; for a "
-                             "fix, the groups of the report's open findings a lead splits "
-                             "on purpose, each line starting with their ids, then what "
-                             "they share; without it a fix is one brief holding every "
-                             "open finding, in order")
+                        help="a build's slices, one a line, in the order they run, all "
+                             "held by its one brief; for a fix, the groups of the "
+                             "report's open findings a lead splits on purpose, each line "
+                             "starting with their ids, then what they share; without it "
+                             "a fix is one brief holding every open finding, in order")
     parser.add_argument("--report", metavar="FILE",
                         help="for a fix, the check or verification report whose open "
                              "findings it fixes; for a check, the earlier report a "
                              "re-check restates")
     parser.add_argument("--base-read", metavar="PATH", action="append", default=[],
                         dest="base_reads",
-                        help="for a build, what its stage base brief gives every slice: a "
-                             "file of the round folder, whose text it holds, or a path in "
+                        help="for a build, what its stage base brief gives the builder: "
+                             "a file of the round folder, whose text it holds, or a path in "
                              "the repo, read as it was at the build's base commit; repeat "
                              "for more")
     parser.add_argument("--note", metavar="TEXT", help="a lead note, last in the brief")
@@ -3202,6 +3203,38 @@ def _land(args, out) -> int:
     return codes.OK
 
 
+def _declare_quiet(verbs) -> None:
+    from . import quiet
+
+    said = ("Run a command only while no gated rounds process (check holding its slot, "
+            "finish, verdict or lander pass) is at work. Waits up to --patience-minutes "
+            "without holding new work back, then writes pending.json, confirms no live "
+            "ticket stands, and runs the command; exits 75 at --give-up-minutes.")
+    parser = verbs.add_parser("quiet", help=said, description=said)
+    parser.add_argument("--patience-minutes", type=float,
+                        default=quiet.DEFAULT_PATIENCE_MINUTES, metavar="N",
+                        help="minutes to wait for live tickets before writing pending.json "
+                             f"to hold new gated work back (default "
+                             f"{quiet.DEFAULT_PATIENCE_MINUTES:g})")
+    parser.add_argument("--give-up-minutes", type=float,
+                        default=quiet.DEFAULT_GIVE_UP_MINUTES, metavar="N",
+                        help="minutes to wait before removing pending.json and exiting 75 "
+                             f"without running the command (default "
+                             f"{quiet.DEFAULT_GIVE_UP_MINUTES:g})")
+    parser.add_argument("command", nargs=argparse.REMAINDER, metavar="COMMAND",
+                        help="the command and its arguments, after --")
+
+
+def _quiet(args, out) -> int:
+    from . import quiet
+
+    command = list(args.command or ())
+    if command[:1] == ["--"]:
+        command = command[1:]
+    return quiet.run(command, patience_minutes=args.patience_minutes,
+                     give_up_minutes=args.give_up_minutes)
+
+
 # -- throughput --------------------------------------------------------------------------
 
 def _declare_throughput(verbs) -> None:
@@ -3570,6 +3603,7 @@ _DECLARE: tuple[Callable, ...] = (
     _declare_queue,
     _declare_line,
     _declare_land,
+    _declare_quiet,
     _declare_throughput,
     _declare_serve,
     _declare_show,
@@ -3598,6 +3632,7 @@ _VERBS: dict[str, Callable] = {
     "open": _open,
     "precheck": _precheck,
     "queue": _queue,
+    "quiet": _quiet,
     "render": _render,
     "rule": _rule,
     "search": _search,
@@ -3631,13 +3666,16 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi rounds") -> int
         parser.print_usage(sys.stderr)
         print(f"{prog}: name a verb", file=sys.stderr)
         return codes.USAGE
-    from . import write
+    from . import needs, quiet, write
 
     try:
-        with write.watching() as writes:
+        with write.watching() as writes, needs.reading():
             code = _VERBS[args.verb](args, sys.stdout)
         _say_closed(writes, sys.stdout)
         return code
+    except quiet.Restarted as exc:
+        # A gated verb started again on Windows as a child; exit with its code.
+        return exc.code
     except Refused as exc:
         print(f"{prog} {args.verb}: {exc}", file=sys.stderr)
         return exc.exit_code

@@ -1,4 +1,4 @@
-"""The rounds read API, interfaces 1 to 8 and 11: what the rounds on this machine say, read in
+"""The rounds read API, interfaces 1 to 9 and 11: what the rounds on this machine say, read in
 process.
 
 A module that takes rounds as optional reaches this through the core, `available()`
@@ -71,8 +71,15 @@ Interface 8 adds one call, the one call of this API that writes:
   where it is missing (`step_scratch.make`). It writes only that folder and its
   marker, and no log and no index.
 
+Interface 9 adds one call that lets several calls share their reads:
+
+- `reading()`: a context manager. Each call reads another round's log once while the
+  log is unchanged, however many of its stages' needs ask about it; calls made inside
+  one `with reading():` block share those reads, and the launcher's tick runs its whole
+  pass in one. A log that changes is read again, and nothing is kept past the block.
+
 Interface 11 adds two calls for whoever orders work by urgency level, such as the
-launcher's queue (9 and 10 are left for other work):
+launcher's queue (10 is left for other work):
 
 - `levels()`: the configured urgency levels in order, each with its `name`, `order`,
   `runs` (`alone`, `batched` or `never`), `plain`, `asks` and `doc`.
@@ -97,9 +104,29 @@ command exits with.
 
 from __future__ import annotations
 
-from . import export, listing, open_builds, showing, step_scratch, waits
+import functools
+from collections.abc import Callable
+from contextlib import AbstractContextManager
+
+from . import export, listing, needs, open_builds, showing, step_scratch, waits
 from . import step_launch as launch_reads
 from .errors import BadArgument
+
+
+def _one_read[**P, R](call: Callable[P, R]) -> Callable[P, R]:
+    """`call`, run inside one `needs.reading()` block of its own, or the caller's."""
+    @functools.wraps(call)
+    def within(*args: P.args, **kwargs: P.kwargs) -> R:
+        with needs.reading():
+            return call(*args, **kwargs)
+    return within
+
+
+def reading() -> AbstractContextManager[None]:
+    """A block whose calls share their reads of other rounds (interface 9): inside it,
+    each round's log a need asks about is read once while it is unchanged, and read
+    again once it changes. Nothing is kept past the block."""
+    return needs.reading()
 
 #: The two listings of rounds, as `status` names them: the rounds that are open, and
 #: the ones that are open no longer, however each ended.
@@ -107,6 +134,7 @@ _OPEN = "open"
 _CLOSED = "closed"
 
 
+@_one_read
 def rounds(project: str | None = None, status: str = _OPEN) -> dict:
     """The rounds of every project, or of `project`: with `status` `"open"` the open
     ones, with `"closed"` the ones that have ended.
@@ -131,6 +159,7 @@ def rounds(project: str | None = None, status: str = _OPEN) -> dict:
     return listing.rounds(project, ended=status == _CLOSED, refresh=False).data()
 
 
+@_one_read
 def round_data(name: str) -> dict:
     """The round `name`, `<project>/<slug>`: its head (`name`, `project`, `slug`,
     `folder`, `notice`, `status`, `ended`, `description`, `lead`, `parent`,
@@ -153,6 +182,7 @@ def round_data(name: str) -> dict:
     return showing.data(showing.show(name, refresh=False))
 
 
+@_one_read
 def waiting() -> dict:
     """What waits on the operator, across every project: `{"computed", "project",
     "open", "answered", "parked", "waits", "misfiled", "decisions", "builds",
@@ -177,6 +207,7 @@ def waiting() -> dict:
     return listing.waiting(refresh=False).data()
 
 
+@_one_read
 def questions(name: str, view: str | None = None) -> dict:
     """The questions of the round or the project `name`, written out: `{"of",
     "project", "round", "view", "computed", "entries", "ratify", "covers", "later",
@@ -200,6 +231,7 @@ def questions(name: str, view: str | None = None) -> dict:
     return export.questions_of(name, view=view).data()
 
 
+@_one_read
 def builds(repo: str | None = None) -> dict:
     """The open builds of every project, or with `repo` (a project's key) those that
     build in that repo, each with its state read from git now: `{"computed", "repo",
@@ -231,6 +263,7 @@ def builds(repo: str | None = None) -> dict:
     return open_builds.read(repo).data()
 
 
+@_one_read
 def operator_items() -> dict:
     """What waits on the operator's answer across every project, read with git off: no
     git and no build listed. `{"open", "decisions", "waits",
@@ -326,6 +359,7 @@ def _switch_item(entry: dict) -> dict:
             "at": entry.get("at"), **{key: entry.get(key) for key in _SWITCH_FIELDS}}
 
 
+@_one_read
 def queue_work() -> list[dict]:
     """Every step across every open round whose active worker record has `queued` set
     and that `moxi rounds next` reports as ready with no waits (interface 2).
@@ -337,6 +371,7 @@ def queue_work() -> list[dict]:
     return launch_reads.queue_work()
 
 
+@_one_read
 def step_launch(name: str, step: str, stage: str | None = None) -> dict:
     """What a launch for `step` (on `stage` for a stage step, None for a round's own
     step) of the round `name` needs (interface 2).
@@ -357,6 +392,7 @@ def step_launch(name: str, step: str, stage: str | None = None) -> dict:
     return launch_reads.step_launch(name, step, stage)
 
 
+@_one_read
 def check_due(name: str, stage: str) -> dict:
     """Whether the check of `stage` in the round `name` is due to be run now (interface
     4), as `moxi rounds next` and the check's own records read it.
@@ -408,6 +444,7 @@ def build_levels(stages) -> list[dict | None]:
     return level_reads.build_levels([(name, stage) for name, stage in stages])
 
 
+@_one_read
 def stage_build(name: str, stage: str) -> dict:
     """One stage of the round `name`, read for that stage alone (interface 5).
 
@@ -431,6 +468,7 @@ def stage_build(name: str, stage: str) -> dict:
     return launch_reads.stage_build(name, stage)
 
 
+@_one_read
 def make_step_scratch(name: str, step: str) -> dict:
     """The scratch folder of the round's own step `step` of the round `name`, made
     where it is missing (interface 8).
@@ -449,6 +487,7 @@ def make_step_scratch(name: str, step: str) -> dict:
     return step_scratch.make(name, step)
 
 
+@_one_read
 def check_requests(project: str | None = None) -> dict:
     """Each open request for a check in a cloud session (interface 6), across every
     open round or those of `project`: `{"requests", "unreadable"}`. Each request is
@@ -465,6 +504,7 @@ def check_requests(project: str | None = None) -> dict:
     return cloud_check.every_open_request(project)
 
 
+@_one_read
 def check_runs() -> list[dict]:
     """Each run that holds a place of this machine's check lock and still lives (interface
     3): a place whose holder record names a live rounds process (`check_line.holder`), or
@@ -517,6 +557,7 @@ __all__ = [
     "operator_items",
     "questions",
     "queue_work",
+    "reading",
     "round_data",
     "rounds",
     "stage_build",

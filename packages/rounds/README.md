@@ -75,6 +75,7 @@ lower-case letters, digits and `-`.
 | `moxi rounds queue [--repo KEY] [--resume \| --drop-undelivered]` | show each queue project's queue, its lander, a pause, the running batch, members and unresolved notice sources; start a lander where a member waits and none runs; with `--resume`, lift a pause; with `--drop-undelivered`, explicitly resolve every listed notice by appending dropped records without deleting the log |
 | `moxi rounds line --first ROUND STAGE [--as NAME]` | raise a waiting check ticket's priority above its peers and record who set it |
 | `moxi rounds land --repo KEY` | run a queue project's lander; `finish`, `next` and `queue` start it, and it exits at once when another holds the repo's lock |
+| `moxi rounds quiet [--patience-minutes N] [--give-up-minutes N] -- COMMAND ...` | run an install update only while no check, finish, verdict or lander pass is at work; wait politely for 30 minutes by default, then hold new gated work back until the current work ends, and give up after 180 minutes by default without running the command |
 | `moxi rounds throughput [--repo KEY] [--days N] [--round ROUND \| --since WHEN] [--json]` | a queue project's build throughput per UTC day and over 7 days, the last 24 hours against the 7 days before, and the expected effects of recent rounds; `--round` gives one round's expected effects, `--since` every figure before and after a time or a standing ruling (see Throughput) |
 | `moxi rounds next --schema design\|build\|step\|majors\|retro\|answer` | the empty data block of a report of that kind, or with `answer` of a prepared answer, a comment on each key |
 | `moxi rounds fold ROUND [--records-only --record PTR]` | freeze `design.md` as the next version and record what its data block declares |
@@ -599,7 +600,10 @@ may do. A need is met once that round records the stage finished. Until then the
 `commission` waits and `next` names the build; `commission` refuses with
 `needs-unfinished`. A later design only adds needs; only the operator takes one off, with
 `unafter:B<n>=<project>/<slug>:B<m>`. A need whose stage left its round's plan, or whose
-round ended without finishing it, never is met.
+round ended without finishing it, never is met. One call (a command, a call of the read
+API, a notice-timer pass or a page gather) reads a needed round's log once while it is
+unchanged, however many needs, steps or past events ask about it; a log that changed is
+read again, and nothing is kept past the call.
 
 **Target systems.** A stage that fixes something on macOS or Windows says so:
 `systems = ["macos"]`, `["windows"]` or both in its `[[stage]]`, or `--system SYSTEM`,
@@ -746,9 +750,10 @@ its commits) and commission without `--existing`, which cuts a new one.
 `next` warns once a round plans five or more stages that are builds, and refuses
 nothing for it: a part of the work that stands on its own can be a child round.
 
-A worker gets one slice: one mechanism or one file group, well under an hour. `fold`,
-and `commission` where it declares the stage's slices, warn of a slice given more
-minutes than the project's `slice_minutes` (45 unless set), and refuse nothing for it. Before a brief goes to a worker, the lead sizes it:
+A slice is one mechanism or one file group, well under an hour. `fold`, and `commission`
+where it declares the stage's slices, warn of a slice given more minutes than the
+project's `slice_minutes` (45 unless set), and refuse nothing for it. Before a brief
+goes to a worker, the lead sizes it:
 
 ```text
 $ moxi rounds mark alpha/search B1 --brief briefs/1a.md
@@ -781,19 +786,19 @@ what each waits for, the questions that hold the stage among them.
 
 `brief` writes the briefs a worker of a stage's open build is handed, so every worker
 of every build reads the same process, whether a queue job or a lead's subagent starts
-it. A build or merge worker gets one slice, in a session of its own, and commits it
-once. A fix worker gets every open finding in order, and a split into groups is the
-lead's choice.
+it. A build worker gets every slice of the build in order, commits each one once, and
+hands the rest to a fresh builder when its session says its context passed its mark or
+the next slice works in another area. A fix worker gets every open finding in order, and
+a split into groups is the lead's choice. A merge is one slice.
 
 ```text
 $ moxi rounds brief alpha/search B1 --role build --slices slices.txt --base-read extract-b1.md
 base: /home/you/notes/rounds/search/base-b1-1.md
-/home/you/notes/rounds/search/brief-b1-build-1-s1.md
-/home/you/notes/rounds/search/brief-b1-build-1-s2.md
+/home/you/notes/rounds/search/brief-b1-build-1.md
 ```
 
-- `--role build` writes one brief per line of `--slices FILE`, the slices in the order
-  they run, after the stage's base brief.
+- `--role build` writes one brief, `brief-<b>-build-<n>.md`, holding every line of
+  `--slices FILE`, the slices in the order they run, after the stage's base brief.
 - `--role fix --report FILE` writes one brief, `brief-<b>-fix-<n>.md`, holding every
   open finding of the report in the report's order. `--slices FILE` is a split the
   lead asks for: one brief per line, each line starting with the ids of the findings
@@ -806,22 +811,22 @@ base: /home/you/notes/rounds/search/base-b1-1.md
 Each worker's brief holds, in order: the data block `stage = "B<n>"` (a check's adds
 `verify = "build"`); the line `Brief for round <round>, stage B<n>, role <role>; lead
 <lead>; round folder <path>.`; the commission block, then each ruling recorded since
-that reaches the stage; the role's paragraph; the numbered slice list with its own
-slice marked, and past the first slice the base commit the slices before it are
-committed on; for a fix with no `--slices`, a Findings list of every open finding in
-order, with no slice marked, and a stop line that hands off between findings once the
-session says the context passed its mark; for a check, in place of the list, what
-`next` prints for the stage's verification step; the stop line, for every role but
-check; the foreground line, with
-the ask to commit before the report for every role but check; the repo's `role_brief`
-lines for the role; and the `--note`. The stop line names no figure: a run's mark lives
-in its own settings, and its session says when it is passed. The foreground line tells
-the worker to run every command in the foreground and wait for it, since its session
-ends when its turn ends and every shell still running dies with it; it names no
-harness, tool or model. A build's base brief,
+that reaches the stage; the role's paragraph; the numbered slice list, for a build with
+the base commit its committed slices are read from, for a split fix or a merge with the
+brief's own slice marked, and past a split's first slice the base commit the slices
+before it are committed on; for a fix with no `--slices`, a Findings list of every open
+finding in order, with no slice marked, and a stop line that hands off between findings
+once the session says the context passed its mark; for a check, in place of the list,
+what `next` prints for the stage's verification step; the stop line, for every role but
+check; the foreground line, with the ask to commit before the report for every role but
+check; the repo's `role_brief` lines for the role; and the `--note`. The stop line names
+no figure: a run's mark lives in its own settings, and its session says when it is
+passed. The foreground line tells the worker to run every command in the foreground and
+wait for it, since its session ends when its turn ends and every shell still running
+dies with it; it names no harness, tool or model. A build's base brief,
 `base-<b>-<n>.md`, holds the commission block, the text of each `--base-read` file of
-the round folder and, for each `--base-read` path in the repo, the ask to read it at
-the build's base commit; it hands out no task and is not sized.
+the round folder and, for each `--base-read` path in the repo, the ask to read it at the
+build's base commit; it hands out no task and is not sized.
 
 A stage that declared its slices at its commission takes check briefs only: each of
 its slices' briefs names its slice and is sized with `mark --brief`. Nothing is written
@@ -1872,6 +1877,30 @@ member is not recorded complete until its finish is in the round log. A finish r
 for any other cause is said once in the lander's log, and the member is recorded
 landed without its Landed notice.
 
+**The quiet gate.** A check, from the moment it holds its check place, a finish, a
+verdict, each lander pass and a carry's background check write a holder ticket under
+`STATE/rounds/quiet/holders/` before they work. They then read `pending.json` and the
+install's source record. A live pending update, an `updating` record or a record that
+changed since the process started makes the process remove its ticket and start again
+fresh after the update. Commands started by a holder inherit its ticket through
+`MOXI_ROUNDS_QUIET_TICKET`, so nested rounds commands use the same hold rather than
+waiting on their parent.
+
+`moxi rounds quiet -- COMMAND ...` serializes update commands with `quiet.lock`. It
+waits while holder tickets stand, checking every five seconds. For the first 30 minutes
+by default it holds no new work back. Once that patience ends, or as soon as no holder
+stands, it writes `pending.json` and reads the holders again; only that read can admit
+the command. New gated work then waits until the command ends. `--patience-minutes`
+changes the polite wait and `--give-up-minutes` changes the total wait (180 minutes by
+default). At give-up it removes the pending file, names the live holders and exits 75
+without running the command.
+
+Once an install has this gate, a hand update uses `moxi rounds quiet --` around the
+whole update run. An update run without it does not wait for work already in progress.
+Writing the source record as `updating` still makes gated processes that announce after
+that write start fresh, but it cannot protect a process whose ticket was already
+accepted.
+
 **The lander** is `moxi rounds land --repo KEY`, one per repo: it holds a lock on
 `lander.lock` in the repo's queue folder, so a second one exits at once, and the system
 frees the lock when a lander dies. `finish` starts one each time a build joins; `moxi
@@ -1883,9 +1912,18 @@ taking the lock. A lander is started in a transient user unit (`systemd-run --us
 --collect`), else in a session of its own, so it outlives the session that started it.
 Either way it runs the interpreter of its starter in the repo's root, with its starter's
 `PATH`, `HOME`, `SSH_AUTH_SOCK`, `GH_TOKEN`, `GITHUB_TOKEN`, `GH_CONFIG_DIR`, the XDG
-roots, `TMPDIR`, `TEMP`, `TMP` and every `MOXI_` variable, and appends its output to
-`lander.log` beside the lock. It exits once nothing keeps it (no member waits, no batch runs, no message is
-still being tried, no head it pushed for a full run still owed a read): it releases the
+roots, `TMPDIR`, `TEMP`, `TMP` and every `MOXI_` variable except
+`MOXI_ROUNDS_QUIET_TICKET`, and appends its output to `lander.log` beside the lock. Each
+pass has its own quiet ticket, and a carry's background check holds a separate one until
+a pass has read its end. If a pass finds an update or a changed install record, the lander
+releases its lock, waits for the update to clear, starts its successor through the same
+`ensure` path used by `next` and `queue`, and exits. A lander an update holds back while
+such a check is unread first waits for the check and records its result, landing nothing,
+so the update runs once that is written and the successor lands the carried merge with no
+second check; where the install's record changed, the check is given up and run again. It
+otherwise exits once nothing keeps it (no member
+waits, no batch runs, no message is still being tried, no head it pushed for a full run
+still owed a read): it releases the
 lock, reads the queue again, and goes on if a member joined meanwhile and no other lander
 took the lock. A full run it did not push keeps it for nothing. A red batch waiting on a
 given-up base is a running batch, so the lander stays until a run there is read or the
@@ -4250,8 +4288,13 @@ missing, and gives `{"round", "step", "state", "why", "round_dir", "scratch"}`, 
 state `open`, `stage step`, `no such step`, `round ended`, `foreign` or `unmade`. It
 writes only that folder and its marker, and no log and no index.
 
-Interface 11 adds two reads for whoever orders work by urgency level (9 and 10 are
-not offered). `levels()` gives the configured levels in order, each `{"name", "order",
+Interface 9 adds `reading()`, a context manager: the calls made inside one
+`with api.reading():` block share their reads of other rounds, each round's log read
+once while it is unchanged and again once it changes. Each call opens a block of its
+own, which joins the caller's. The launcher's queue tick runs its whole pass in one.
+
+Interface 11 adds two reads for whoever orders work by urgency level (10 is not
+offered). `levels()` gives the configured levels in order, each `{"name", "order",
 "runs", "plain", "asks", "doc"}`. `build_levels(stages)` takes a list of `(round,
 stage)` and gives one answer for each, in order: for an open build with a level on
 record, `{"level", "as_set", "order", "rank", "configured", "old_urgent": false}`,
