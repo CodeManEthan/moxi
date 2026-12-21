@@ -862,6 +862,21 @@ def test_an_unlisted_account_is_no_attempt_and_the_ring_row_says_so(r, tmp_path)
     assert r.run.child_envs[0]["CLAUDE_CONFIG_DIR"] == str(tmp_path / "main")
 
 
+def test_an_unlisted_account_shows_on_a_second_names_own_row(tmp_path):
+    set_accounts(account_row("main", tmp_path / "main"))
+    record(B, name=OTHER)
+    tools = SimpleNamespace(link=FakeLink(), waiting=0, _opening=asyncio.Lock(),
+                            awaited=set())
+    other = Ringer(tools, identity=OTHER, names=NAMES, account="gone", clock=Clock(),
+                   run=Runner(), redaction=lambda: (redactor, None),
+                   resolver=lambda s: CLAUDE)
+    tools.link.push(msg(1))
+    assert asyncio.run(other.once()) is None
+    [(label, level, text)] = other.status_rows()
+    assert (label, level) == (f"ring: {OTHER}", "warn")
+    assert "names no listed Claude account" in text
+
+
 def test_a_missing_claude_is_no_attempt_and_says_so(r):
     r.ringer.resolver = lambda s: None
     r.link.push(msg(1))

@@ -316,7 +316,7 @@ class Ringer:
             return [(label, "warn", "the claude command isn't on this machine's PATH; "
                      "set [connector] claude to its path, mail waits for check_messages")]
         if self.account_refused is not None:
-            return [("ring", "warn", f"{self.account_refused}; set [connector] account to "
+            return [(label, "warn", f"{self.account_refused}; set [connector] account to "
                      "a listed Claude account's id, or empty for the default; mail waits "
                      "for check_messages")]
         if self.held is not None and self.clock() < self.held[1]:
