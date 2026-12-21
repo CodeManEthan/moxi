@@ -731,6 +731,13 @@ def test_a_repair_refused_by_may_change_leaves_a_note(tmp_path, monkeypatch):
     assert not conn.in_transaction
     conn.close()
     assert [(note["version"], note["known"]) for note in notes()] == [(2, 2)]
+    # The store is already at the version the repair's code knows: the note stays for the
+    # doctor until the store moves past it.
+    assert [entry["path"] for entry in _store_claim.kept_notes()] == [str(tmp_path / "store.db")]
+    conn = store.connect(tmp_path / "store.db")
+    conn.execute("PRAGMA user_version = 3")
+    conn.close()
+    assert _store_claim.kept_notes() == []
 
 
 def note_file(refused: store.StoreUpgradeRefused) -> Path:

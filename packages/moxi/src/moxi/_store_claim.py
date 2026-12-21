@@ -495,7 +495,12 @@ def _still_needed(entry: dict, now: float) -> bool:
     except (StoreError, OSError, ValueError):
         return True
     try:
-        if _version(conn) >= entry["known"]:
+        version = _version(conn)
+        refused_at = entry.get("version")
+        # A repair refused by `may_change` was refused at the version its code knows, so
+        # reaching that version says nothing: the store must have moved past the refusal.
+        moved = version > refused_at if isinstance(refused_at, int) else True
+        if version >= entry["known"] and moved:
             return False
         current = owner(conn)
     except Exception:  # noqa: BLE001 -- a store that can't be read keeps its note
