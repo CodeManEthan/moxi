@@ -3,7 +3,6 @@ nothing, and a run clone that shares no object inode with the snapshot or the li
 
 import os
 import subprocess
-import sys
 import tomllib
 from pathlib import Path
 
@@ -11,9 +10,6 @@ import pytest
 from moxi.paths import Layout
 
 from moxi_memory import cli, index, links, settings, snapshot, snapshot_repo, snapshot_seat
-
-pytestmark = pytest.mark.skipif(sys.platform == "win32",
-                                reason="Windows: memory's index locks with fcntl, so memory doesn't run there")
 
 #: A committer date before the moment, the moment, and one after it.
 OLD = 1_700_000_000
@@ -86,6 +82,12 @@ def _copy(added, n=1):
 
 def _same(path, other) -> bool:
     return os.path.realpath(path) == os.path.realpath(other)
+
+
+def _repo_dir_named(fix):
+    """The folder a refusal's fix names after `--repo-dir`, as git printed it."""
+    assert "--repo-dir " in fix
+    return fix.split("--repo-dir ", 1)[1]
 
 
 def _inodes(top):
@@ -267,7 +269,7 @@ def test_a_tree_holding_a_marker_line_is_refused_and_names_the_file(tmp_path):
     sha = _commit_file(repo, "plan.md", MARKER + "\n", "plan", OLD)
     markers = tmp_path / "markers.txt"
     markers.write_text(MARKER + "\n")
-    write_config("memory", f'[snapshot]\nmarker_files = ["{markers}"]\n')
+    write_config("memory", f"[snapshot]\nmarker_files = ['{markers}']\n")
     with pytest.raises(snapshot.Refused, match="plan.md") as caught:
         snapshot.add(_ask(repo))
     assert sha in caught.value.what and "holds a marker line" in caught.value.what
@@ -308,7 +310,7 @@ def test_a_repo_that_holds_the_notes_root_is_refused(tmp_path):
     _commit_file(repo, "a.txt", "a\n", "a", OLD)
     notes = repo / "notes"
     notes.mkdir()
-    write_config("notes", f'root = "{notes}"\n')
+    write_config("notes", f"root = '{notes}'\n")
     with pytest.raises(snapshot.Refused, match="holds") as caught:
         snapshot.add(_ask(repo))
     assert str(notes) in caught.value.what and "notes folder" in caught.value.what
@@ -391,7 +393,7 @@ def test_two_repos_with_the_same_dir_name_land_as_name_and_name_2(tmp_path):
 def test_a_repo_named_in_config_is_frozen_and_the_ask_records_only_its_own(tmp_path):
     repo = _init(tmp_path / "proj")
     _commit_file(repo, "a.txt", "a\n", "a", OLD)
-    write_config("memory", f'[snapshot]\nrepo_dirs = ["{repo}"]\n')
+    write_config("memory", f"[snapshot]\nrepo_dirs = ['{repo}']\n")
     added = snapshot.add(_ask(None))
     entry, got = _one(added)
     assert _same(entry["live"], repo) and got["params"]["repo_dirs"] == []
@@ -424,11 +426,11 @@ def test_a_launch_in_a_work_tree_not_cloned_is_refused_naming_repo_dir_and_the_h
     snapshot.add(_ask(main))
     with pytest.raises(snapshot.Refused) as caught:
         snapshot_seat.snapshot_plan("p5", launch_id="l", work_dir=worktree)
-    assert f"--repo-dir {worktree}" in caught.value.fix
-    assert str(main) in caught.value.what and "another worktree" in caught.value.what
+    assert _same(_repo_dir_named(caught.value.fix), worktree)
+    assert main.as_posix() in caught.value.what and "another worktree" in caught.value.what
     with pytest.raises(snapshot.Refused) as caught:
         snapshot_seat.make_snapshot_run("p5", launch_id="l", work_dir=loose)
-    assert f"--repo-dir {loose}" in caught.value.fix
+    assert _same(_repo_dir_named(caught.value.fix), loose)
     assert "another worktree" not in caught.value.what
 
 

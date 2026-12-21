@@ -22,8 +22,8 @@ the matching place in that clone. A working folder in no git repository is refus
 limit of this version, and so is one in a work tree the snapshot did not clone.
 
 Git runs through the repo module. Without it, a named repo is refused and an empty list
-freezes nothing. Memory takes `fcntl` locks and stays off Windows, so this runs where
-memory does.
+freezes nothing. The cut runs on Linux, macOS and Windows. On Windows without long paths
+turned on, a file in a clone whose path passes 260 characters fails the cut.
 """
 
 from __future__ import annotations
