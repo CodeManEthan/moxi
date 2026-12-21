@@ -4,6 +4,7 @@ serialisation."""
 
 from __future__ import annotations
 
+import calendar
 import json
 import os
 import subprocess
@@ -13,7 +14,7 @@ import time
 from pathlib import Path
 
 import pytest
-from moxi import source
+from moxi import source, times
 
 from moxi_rounds import quiet
 from moxi_rounds.cli import main
@@ -72,6 +73,18 @@ def _write_source_record(prefix: Path, *, state: str = source.DONE,
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(record), encoding="utf-8")
     return path
+
+
+def _epoch(stamp: str) -> float:
+    return float(calendar.timegm(time.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ")))
+
+
+def _clock_at(monkeypatch, stamp: str, *, plus_s: float = 0.0) -> list[float]:
+    """Set the wall clock the gate reads a record's `since` against to `stamp` plus
+    `plus_s` seconds; the list holds it, so a test can move it on."""
+    now = [_epoch(stamp) + plus_s]
+    monkeypatch.setattr(quiet, "_now", lambda: now[0])
+    return now
 
 
 def _child_env() -> dict[str, str]:
@@ -206,7 +219,8 @@ def test_announce_backs_off_and_removes_ticket_when_live_pending_stands(tmp_path
         quiet.remove(pending.path)
 
 
-def test_announce_backs_off_when_record_changed_or_updating(tmp_path):
+def test_announce_backs_off_when_record_changed_or_updating(tmp_path, monkeypatch):
+    _clock_at(monkeypatch, "2026-12-12T10:06:00Z")
     _write_source_record(tmp_path, state=source.DONE, at="2026-12-12T10:00:00Z",
                          commit="1" * 40)
     start_stamp = quiet.record_stamp(prefix=tmp_path)
@@ -234,6 +248,7 @@ def test_announce_backs_off_when_record_changed_or_updating(tmp_path):
 
 
 def test_wait_clear_waits_out_live_pending_and_updating_record(tmp_path, monkeypatch):
+    _clock_at(monkeypatch, "2026-12-12T10:06:00Z")
     _write_source_record(tmp_path, state=source.UPDATING)
     pending = quiet.write_pending(["sync"])
     sleeps: list[float] = []
@@ -249,6 +264,154 @@ def test_wait_clear_waits_out_live_pending_and_updating_record(tmp_path, monkeyp
     monkeypatch.setattr(quiet, "_sleep", fake_sleep)
     quiet.wait_clear(prefix=tmp_path)
     assert sleeps == [quiet.POLL_S, quiet.POLL_S]
+
+
+# -- a stalled update: an updating record no running update writes ---------------------
+
+SINCE = "2026-12-12T10:05:00Z"
+
+
+def _updating_stamp(since: str | None = SINCE) -> quiet.RecordStamp:
+    return quiet.RecordStamp(source.UPDATING, "2026-12-12T10:00:00Z", ("a" * 40,),
+                             since=since)
+
+
+def test_stalled_update_reads_updating_as_failed_from_the_doctors_limit(tmp_path):
+    limit = source.UPDATE_STALE_S
+    started = _epoch(SINCE)
+    stamp = _updating_stamp()
+    assert quiet.stalled_update(stamp, prefix=tmp_path, now=started) is None
+    assert quiet.stalled_update(stamp, prefix=tmp_path, now=started + limit - 1) is None
+    stalled = quiet.stalled_update(stamp, prefix=tmp_path, now=started + limit)
+    assert stalled == quiet.Stalled(path=source.record_path(tmp_path), since=SINCE,
+                                    age_s=limit)
+    # Ahead of the clock by the limit or less counts as age 0; by more, it is stalled.
+    assert quiet.stalled_update(stamp, prefix=tmp_path, now=started - limit) is None
+    ahead = quiet.stalled_update(stamp, prefix=tmp_path, now=started - limit - 1)
+    assert ahead is not None and ahead.age_s == -(limit + 1)
+    # A since that doesn't read, or none at all, is stalled.
+    for since in ("yesterday", None):
+        found = quiet.stalled_update(_updating_stamp(since), prefix=tmp_path, now=started)
+        assert found is not None and found.age_s is None and found.since == since
+    # Only an updating record can be stalled.
+    for state in (source.DONE, source.FAILED, "unreadable"):
+        other = quiet.RecordStamp(state, "2026-12-12T10:00:00Z", ("a" * 40,), since=SINCE)
+        assert quiet.stalled_update(other, prefix=tmp_path, now=started + 2 * limit) is None
+    assert quiet.stalled_update(None, prefix=tmp_path, now=started + 2 * limit) is None
+
+
+def test_record_stamp_keeps_since_but_never_compares_it(tmp_path):
+    _write_source_record(tmp_path, state=source.UPDATING, since=SINCE)
+    stamp = quiet.record_stamp(prefix=tmp_path)
+    assert stamp is not None and stamp.since == SINCE
+    assert stamp == _updating_stamp("2026-12-12T11:00:00Z")
+    _write_source_record(tmp_path)
+    assert quiet.record_stamp(prefix=tmp_path).since is None
+
+
+def test_announce_works_on_a_stalled_record_and_says_so_once(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(quiet, "_told", set())
+    _clock_at(monkeypatch, SINCE, plus_s=11 * 60)
+    path = _write_source_record(tmp_path, state=source.UPDATING, since=SINCE)
+    start_stamp = quiet.record_stamp(prefix=tmp_path)
+
+    first = quiet.announce("check", start_stamp, round_name="proj-a/r", stage="B1",
+                           prefix=tmp_path)
+    assert first is not None and first.path.is_file()
+    quiet.remove(first.path)
+    second = quiet.announce("land", start_stamp, repo="proj-a", prefix=tmp_path)
+    assert second is not None
+    quiet.remove(second.path)
+
+    lines = capsys.readouterr().err.splitlines()
+    assert len(lines) == 1, lines
+    assert str(path) in lines[0] and times.moment(SINCE) in lines[0] and "11m ago" in lines[0]
+    assert "failed" in lines[0]
+
+
+def test_announce_says_a_since_ahead_or_unreadable(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(quiet, "_told", set())
+    _clock_at(monkeypatch, SINCE, plus_s=-(source.UPDATE_STALE_S + 60))
+    _write_source_record(tmp_path, state=source.UPDATING, since=SINCE)
+    ticket = quiet.announce("finish", quiet.record_stamp(prefix=tmp_path),
+                            prefix=tmp_path)
+    assert ticket is not None
+    quiet.remove(ticket.path)
+    assert "11m ahead of this machine's clock" in capsys.readouterr().err
+
+    _write_source_record(tmp_path, state=source.UPDATING, since="soon")
+    ticket = quiet.announce("finish", quiet.record_stamp(prefix=tmp_path),
+                            prefix=tmp_path)
+    assert ticket is not None
+    quiet.remove(ticket.path)
+    assert "a since that doesn't read ('soon')" in capsys.readouterr().err
+
+
+def test_a_young_updating_record_still_holds_announce(tmp_path, monkeypatch):
+    _clock_at(monkeypatch, SINCE, plus_s=source.UPDATE_STALE_S - 1)
+    _write_source_record(tmp_path, state=source.UPDATING, since=SINCE)
+    start_stamp = quiet.record_stamp(prefix=tmp_path)
+    assert quiet.announce("check", start_stamp, prefix=tmp_path) is None
+    assert quiet.live_tickets() == []
+
+
+def test_a_live_pending_holds_announce_whatever_the_records_age(tmp_path, monkeypatch):
+    _clock_at(monkeypatch, SINCE, plus_s=3 * source.UPDATE_STALE_S)
+    _write_source_record(tmp_path, state=source.UPDATING, since=SINCE)
+    start_stamp = quiet.record_stamp(prefix=tmp_path)
+    pending = quiet.write_pending(["sync"])
+    try:
+        assert quiet.announce("verdict", start_stamp, prefix=tmp_path) is None
+        assert quiet.live_tickets() == []
+    finally:
+        quiet.remove(pending.path)
+
+
+def test_a_record_that_stalled_after_the_start_still_starts_the_process_again(
+        tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(quiet, "_told", set())
+    _clock_at(monkeypatch, SINCE, plus_s=11 * 60)
+    _write_source_record(tmp_path)
+    start_stamp = quiet.record_stamp(prefix=tmp_path)
+    _write_source_record(tmp_path, state=source.UPDATING, since=SINCE)
+    assert quiet.announce("check", start_stamp, prefix=tmp_path) is None
+    # It doesn't wait for the stalled record, and the fresh process works on.
+    quiet.wait_clear(prefix=tmp_path, poll_s=0.01)
+    fresh = quiet.announce("check", quiet.record_stamp(prefix=tmp_path), prefix=tmp_path)
+    assert fresh is not None
+    quiet.remove(fresh.path)
+    assert len(capsys.readouterr().err.splitlines()) == 1
+
+
+def test_wait_clear_stops_waiting_once_the_record_stalls(tmp_path, monkeypatch):
+    now = _clock_at(monkeypatch, SINCE, plus_s=8 * 60)
+    _write_source_record(tmp_path, state=source.UPDATING, since=SINCE)
+    sleeps: list[float] = []
+
+    def fake_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        now[0] += seconds
+
+    monkeypatch.setattr(quiet, "_sleep", fake_sleep)
+    quiet.wait_clear(prefix=tmp_path, poll_s=30.0)
+    assert sleeps == [30.0] * 4
+    assert now[0] == _epoch(SINCE) + source.UPDATE_STALE_S
+
+
+def test_wait_clear_waits_out_a_live_pending_over_a_stalled_record(tmp_path, monkeypatch):
+    _clock_at(monkeypatch, SINCE, plus_s=3 * source.UPDATE_STALE_S)
+    _write_source_record(tmp_path, state=source.UPDATING, since=SINCE)
+    pending = quiet.write_pending(["sync"])
+    sleeps: list[float] = []
+
+    def fake_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        if len(sleeps) == 3:
+            quiet.remove(pending.path)
+
+    monkeypatch.setattr(quiet, "_sleep", fake_sleep)
+    quiet.wait_clear(prefix=tmp_path)
+    assert sleeps == [quiet.POLL_S] * 3
 
 
 # -- moxi rounds quiet: patience, pending, give-up, exit code and lock -------------------
