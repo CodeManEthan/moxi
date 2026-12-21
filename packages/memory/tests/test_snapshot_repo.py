@@ -274,6 +274,35 @@ def test_a_tree_holding_a_marker_line_is_refused_and_names_the_file(tmp_path):
     _nothing_written()
 
 
+#: A prompt whose first twelve words hold punctuation, a line break and a doubled space.
+PROMPT = "Hi, can you look at the build?\nIt  failed twice today, and I want to know why.\n"
+
+
+def test_a_tree_holding_the_prompts_opening_is_refused_whatever_stands_between_its_words(
+        tmp_path):
+    repo = _init(tmp_path / "proj")
+    _commit_file(repo, "notes/ask.md", "# ask\n\n" + PROMPT, "ask", OLD)
+    sha = _commit_file(repo, "other.md", "hi can you look at the build it failed twice today\n",
+                 "other", OLD + 1)
+    prompt = tmp_path / "prompt.md"
+    prompt.write_text(PROMPT)
+    with pytest.raises(snapshot.Refused, match="notes/ask.md") as caught:
+        snapshot.add(_ask(repo, prompt_file=str(prompt)))
+    assert sha in caught.value.what and "holds the prompt's opening" in caught.value.what
+    assert "other.md" not in caught.value.what
+    _nothing_written()
+
+
+def test_a_tree_holding_the_openings_words_out_of_order_is_frozen(tmp_path):
+    repo = _init(tmp_path / "proj")
+    sha = _commit_file(repo, "words.md", "why know to want I and today twice failed It "
+                       "build the at look you can Hi\n", "words", OLD)
+    prompt = tmp_path / "prompt.md"
+    prompt.write_text(PROMPT)
+    folder, _got = _one(snapshot.add(_ask(repo, prompt_file=str(prompt))))
+    assert folder["commit"] == sha
+
+
 def test_a_repo_that_holds_the_notes_root_is_refused(tmp_path):
     repo = _init(tmp_path / "proj")
     _commit_file(repo, "a.txt", "a\n", "a", OLD)

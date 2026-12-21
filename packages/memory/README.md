@@ -389,7 +389,9 @@ refuses until the live index has read everything before the moment: each folder 
 by a walk that started after it, nothing to read again and nothing waiting. A named repo
 is refused, and nothing is written, when the folder is not in a git repository, has no
 commit before the moment, is or holds or lies under a notes folder or another protected
-folder, or holds an excluded file or a marker line at the commit it would cut to. Run
+folder, or holds an excluded file, a marker line or the prompt file's opening at the
+commit it would cut to; the opening is found by its words in order, whatever punctuation,
+spaces or line breaks stand between them. Run
 `moxi memory ingest`, wait, and cut again. A cut that fails or is stopped leaves only a
 part folder, which a later cut removes. Every session that ran in a snapshot seat is left
 out of every later snapshot.

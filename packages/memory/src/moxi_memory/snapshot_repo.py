@@ -191,7 +191,8 @@ def _branch(top: str) -> str | None:
 
 def _hand_test(top: str, commit: str, exclude: Sequence[str], markers
                ) -> list[tuple[str, str]]:
-    """Files at `commit` an exclude glob matches, or that hold a marker line as fixed text.
+    """Files at `commit` an exclude glob matches, that hold a marker line as fixed text,
+    or that hold the prompt's opening, its words in order whatever stands between them.
     The check reads that tree, not history and not the live work tree."""
     found: list[tuple[str, str]] = []
     patterns = [_glob(pattern) for pattern in exclude]
@@ -202,12 +203,16 @@ def _hand_test(top: str, commit: str, exclude: Sequence[str], markers
     seen = {name for name, _why in found}
     for marker in getattr(markers, "markers", ()):
         text = getattr(marker, "text", "")
-        if not text:
+        if text:
+            names, why = _grep(top, commit, text), "holds a marker line"
+        elif getattr(marker, "opening", ()):
+            names, why = _grep_opening(top, commit, marker), "holds the prompt's opening"
+        else:
             continue
-        for name in _grep(top, commit, text):
+        for name in names:
             if name not in seen:
                 seen.add(name)
-                found.append((name, "holds a marker line"))
+                found.append((name, why))
     return found
 
 
@@ -224,13 +229,39 @@ def _grep(top: str, commit: str, text: str) -> list[str]:
         return []
     if done.returncode != 0:
         _failed(top, done, "search the tree")
+    return _grep_names(commit, done.stdout)
+
+
+def _grep_names(commit: str, stdout: bytes) -> list[str]:
     prefix = commit.encode() + b":"
     out = []
-    for item in done.stdout.split(b"\0"):
+    for item in stdout.split(b"\0"):
         if item.startswith(prefix):
             item = item[len(prefix):]
         if item:
             out.append(os.fsdecode(item))
+    return out
+
+
+def _grep_opening(top: str, commit: str, marker) -> list[str]:
+    """Files at `commit` holding the prompt's opening. `git grep` matches within a line, so
+    it only finds the files holding every word of it, and each of those is read whole."""
+    words: list[str] = []
+    for word in marker.opening:
+        words += ["-e", word]
+    done = _git(top, "grep", "-a", "-F", "-z", "--name-only", "--all-match", *words, commit,
+                binary=True)
+    if done.returncode == 1:
+        return []
+    if done.returncode != 0:
+        _failed(top, done, "search the tree")
+    out = []
+    for name in _grep_names(commit, done.stdout):
+        blob = _git(top, "cat-file", "blob", f"{commit}:{name}", binary=True)
+        if blob.returncode != 0:
+            _failed(top, blob, "read the tree")
+        if marker.opening_in(blob.stdout.decode("utf-8", errors="replace")):
+            out.append(name)
     return out
 
 

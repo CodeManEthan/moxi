@@ -7,7 +7,8 @@
   parent and committer date, with no remote, reflog or later commit. The cut refuses a
   folder in no git repository, one with no commit before the moment, one that is, holds
   or lies under a notes folder or another protected folder, and one whose tree at that
-  commit holds an excluded file or a marker line, naming each file. Each run clones that
+  commit holds an excluded file, a marker line or the prompt file's opening (its words in
+  order, whatever stands between them), naming each file. Each run clones that
   into its `work/` folder with `--no-hardlinks`, and `SnapshotPlan.seat_dir` names the
   seat's working folder, the matching place in that clone. A seat whose working folder
   is in no git repository is refused, a limit of this version, and so is one in a work
