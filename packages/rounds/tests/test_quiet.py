@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 
 import pytest
-from moxi import source
+from moxi import source, times
 
 from moxi_rounds import quiet
 from moxi_rounds.cli import main
@@ -325,7 +325,7 @@ def test_announce_works_on_a_stalled_record_and_says_so_once(tmp_path, monkeypat
 
     lines = capsys.readouterr().err.splitlines()
     assert len(lines) == 1, lines
-    assert str(path) in lines[0] and SINCE in lines[0] and "11m ago" in lines[0]
+    assert str(path) in lines[0] and times.moment(SINCE) in lines[0] and "11m ago" in lines[0]
     assert "failed" in lines[0]
 
 

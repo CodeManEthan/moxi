@@ -296,13 +296,13 @@ class Stalled:
     def describe(self) -> str:
         """The one line a gated process says when it works on past this record."""
         if self.age_s is None:
-            when = f"with a since that doesn't read ({self.since!r})"
+            age = f"with a since that doesn't read ({self.since!r})"  # noqa: MX7 -- shows text that is no time, as written
         elif self.age_s < 0:
-            when = (f"since {self.since}, {times.duration(-self.age_s)} ahead of this "
-                    "machine's clock")
+            age = (f"since {times.moment(self.since)}, {times.duration(-self.age_s)} "
+                   "ahead of this machine's clock")
         else:
-            when = f"since {self.since}, {times.duration(self.age_s)} ago"
-        return (f"moxi rounds: {self.path} has said updating {when}, and no update "
+            age = f"since {times.moment(self.since)}, {times.duration(self.age_s)} ago"
+        return (f"moxi rounds: {self.path} has said updating {age}, and no update "
                 "runs: reading it as failed and going on")
 
 
