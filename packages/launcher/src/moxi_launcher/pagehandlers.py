@@ -832,8 +832,13 @@ def form_accounts(laid: presets.Layered) -> list[dict[str, Any]]:
     marked `default` and with where a pin came from. The one `chosen` is the account the
     launch resolves to when the form sends none (`accounts.pin_id` of the layers, else the
     list's default): an unlisted folder a pin names is offered first, under an empty id,
-    and an id it names that the list doesn't hold, marked `not listed`."""
-    listed = core_accounts.listed(laid.harness)
+    and an id it names that the list doesn't hold, marked `not listed`. A list that can't
+    be read offers none, so the form keeps its rows; a launch is still refused by the
+    list's own check."""
+    try:
+        listed = core_accounts.listed(laid.harness)
+    except ConfigError:
+        return []
     if len(listed) < 2:
         return []
     pinned = accounts.pin_id(laid.values, laid.harness)
@@ -846,9 +851,9 @@ def form_accounts(laid: presets.Layered) -> list[dict[str, Any]]:
                     "chosen": row.id == pinned if pinned is not None else row.default,
                     "folder": None})
     if pinned == accounts.UNLISTED:
-        folder = str(laid.values.get("profile_dir") or "")
+        profile_dir = str(laid.values.get("profile_dir") or "")
         out.insert(0, {"id": "", "name": "", "marks": [f"unlisted, {pin_mark}"],
-                       "chosen": True, "folder": folder})
+                       "chosen": True, "folder": profile_dir})
     elif pinned is not None and all(row.id != pinned for row in listed):
         out.insert(0, {"id": pinned, "name": pinned, "marks": [f"not listed, {pin_mark}"],
                        "chosen": True, "folder": None})

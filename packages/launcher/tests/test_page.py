@@ -777,6 +777,19 @@ profile_dir = {toml_string(str(tmp_path / "other"))}
     assert [a["chosen"] for a in said["accounts"][1:]] == [False, False]
 
 
+def test_an_unreadable_accounts_list_costs_the_form_only_its_picker(tmp_path):
+    import moxi.config
+
+    moxi.config.set_value("moxi", "accounts", [
+        {"id": "main", "harness": "claude", "name": "Main", "home": "default"},
+        {"id": "main", "harness": "claude", "name": "Again", "home": str(tmp_path / "again")},
+    ], by="test")
+    write_presets(FORM_FILE)
+    said = form("seat=planner")
+    assert said["state"] == "up" and said["refused"] is None
+    assert said["rows"] and said["accounts"] == []
+
+
 def test_a_failed_form_read_says_only_the_class(monkeypatch):
     def broken(*args, **kwargs):
         raise RuntimeError("/home/someone/private/presets.toml")
