@@ -72,8 +72,9 @@ def test_one_row_per_harness_and_ok_when_the_help_matches():
     assert all(row.state == "ok" for name, row in rows.items()
                if name not in ("queue", "queue.path", "usage.store"))
     assert rows["queue"].state == rows["queue.path"].state == "off"
-    assert rows["catalog.codex"].detail == ("the catalog matches codex --help and codex "
-                                            "exec --help (codex 2.1.314)")
+    assert rows["catalog.codex"].detail == (
+        "the catalog matches codex --help and codex exec --help and "
+        "moxi-turns-acp-host --help (codex 2.1.314)")
     assert rows["catalog.muse"].detail == ("the catalog matches muse --help and muse exec "
                                            "--help and muse acp --help (muse 2.1.314)")
 

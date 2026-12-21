@@ -14,6 +14,8 @@ from moxi_services.errors import Busy, Refused, TooNew, Unreadable, Usage
 
 from services_kit import add, adopted, written
 
+OWNER_TABLE = "_moxi_store_owner"
+
 
 def test_a_read_never_creates_the_store(store_path):
     assert store.read_rows() == []
@@ -419,9 +421,9 @@ def test_a_step_two_store_migrates_to_step_three_keeping_every_row(store_path):
     assert store.migrate_existing() is True
     conn = sqlite3.connect(store_path)
     assert conn.execute("PRAGMA user_version").fetchone()[0] == store.VERSION
-    assert [r[0] for r in conn.execute(
-        "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")] == [
-        "module_stops", "services"]
+    tables = {r[0] for r in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table'")}
+    assert tables - {OWNER_TABLE} == {"module_stops", "services"}
     conn.close()
     assert store.read_rows() == before
     # The new check: an adopted timer may hold a schedule, a written timer must, and a

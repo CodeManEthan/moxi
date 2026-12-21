@@ -54,6 +54,16 @@ refusal here; and a warning for each project that still sets the legacy `drift_i
 config` (check, set and unset), not for the doctor, which runs the same check for its
 settings row and gives rows, not notes (`_under_doctor`).
 
+**Levels and kinds.** `[levels]` and `[kinds]` are the urgency levels a build stands at
+and the kinds of build that give them, each a table of named tables; a table set in the
+file replaces the whole shipped default. `check` holds them to the rules every reader
+leans on (`_check_levels`, `_check_kinds`): the order reads alone, then batched, then
+never; exactly one level is plain, batched and not asking; exactly one runs never; a
+kind names configured levels and a rank from `RANK_MIN` to `RANK_MAX`. What each level
+declares is read through `levels`. Under `moxi config rounds check` alone
+(`_under_file_check`), `check_text` also names each open build whose recorded level is
+gone or now declares other values (`levels.changed_notes`); that is never a refusal.
+
 A project's table is `[projects.<key>]`, and its name finds the project the way the
 projects list finds one: ignoring case. So `project_table` gives the same table for
 `proj-a` however the table's name or the key is written, and two tables whose names
@@ -115,6 +125,27 @@ def check_text(text: str) -> None:
     for line in (*lane_notes(checked), *machine_notes(checked),
                  *bookkeeping.legacy_notes(checked), *render_notes(checked)):
         print(line, file=sys.stderr)
+    if _under_file_check():
+        from . import levels
+
+        for line in levels.changed_notes(checked):
+            print(line, file=sys.stderr)
+
+
+def _under_file_check() -> bool:
+    """Whether this call came through the core's check of the config file as it is
+    (`moxi.config._check_config`, which `moxi config <module> check` runs), not through
+    `moxi config set` or `unset`, which check a draft. The doctor runs the same check,
+    and `check_text` returns before this under it."""
+    import inspect
+
+    frame = inspect.currentframe()
+    while frame is not None:
+        if (frame.f_globals.get("__name__") == "moxi.config"
+                and frame.f_code.co_name == "_check_config"):
+            return True
+        frame = frame.f_back
+    return False
 
 
 def _under_doctor() -> bool:
@@ -146,6 +177,8 @@ def check(settings):
     _check_at_once(settings.file, "check_lock.at_once", settings["check_lock.at_once"])
     _check_batches_at_once(settings.file, "defaults.batches_at_once",
                            settings["defaults.batches_at_once"])
+    _check_levels(settings.file, "levels", settings["levels"])
+    _check_kinds(settings.file, "kinds", settings["kinds"], settings["levels"])
     _check_server_error_minutes(settings.file, "defaults.ci_server_error_minutes",
                                 settings["defaults.ci_server_error_minutes"])
     _check_stall_minutes(settings.file, "defaults.stall_notice_minutes",
@@ -986,6 +1019,154 @@ def _check_batches_at_once(file, where, value) -> None:
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         raise ConfigError(file, where, f"is {value!r}, not a whole number of at least 1",
                           "give how many merge-queue batches may run at once: 1 or more")
+
+
+#: What a level's `runs` may say, in the order the levels read: a level that runs alone
+#: stands before every batched one, and a level that never runs after them.
+LEVEL_RUNS = ("alone", "batched", "never")
+#: What a level that asks does while the operator's answer is not on record.
+LEVEL_UNANSWERED = ("below", "target-red", "reason", "wait")
+#: The keys of a `[levels.<name>]` table.
+LEVEL_KEYS = ("order", "runs", "lands_while_paused", "asks", "unanswered", "plain", "doc")
+#: The keys of a `[kinds.<name>]` table.
+KIND_KEYS = ("level", "doc", "rank", "needs_target_red", "needs_ruling", "names_unblocked",
+             "unblocks_level")
+#: The range of a build's rank within its level, higher first.
+RANK_MIN, RANK_MAX = -99, 99
+#: A level's or a kind's name: lower-case letters, digits and dashes.
+_TABLE_NAME = re.compile(r"[a-z0-9-]+")
+
+
+def _check_names(file, where, value, what: str) -> None:
+    """`value` is a table of `[<where>.<name>]` tables, at least one, each named in
+    lower-case letters, digits and dashes."""
+    if not isinstance(value, dict):
+        raise ConfigError(file, where, f"is {flows.kind_of(value)}, not a table",
+                          f"write each {what} as a [{where}.<name>] table")
+    if not value:
+        raise ConfigError(file, where, f"is empty, so it names no {what}",
+                          f"give at least one [{where}.<name>] table, or remove [{where}] "
+                          "to read the shipped default")
+    for name in value:
+        if not _TABLE_NAME.fullmatch(name):
+            raise ConfigError(file, f"{where}.{name}", f"is not a {what}'s name",
+                              "name it in lower-case letters, digits and dashes")
+
+
+def _check_levels(file, where, value) -> None:
+    _check_names(file, where, value, "level")
+    seen: dict[int, str] = {}
+    for name, level in value.items():
+        here = f"{where}.{name}"
+        _check_table_keys(file, here, level, LEVEL_KEYS, "level")
+        order = level.get("order")
+        if isinstance(order, bool) or not isinstance(order, int) or order < 1:
+            raise ConfigError(file, f"{here}.order",
+                              "is missing" if order is None
+                              else f"is {order!r}, not a whole number of at least 1",
+                              "give the level's place in every line: 1 stands first")
+        if order in seen:
+            raise ConfigError(file, f"{here}.order",
+                              f"is {order}, the order of [{where}.{seen[order]}] too",
+                              "give each level an order of its own")
+        seen[order] = name
+        runs = level.get("runs")
+        if runs not in LEVEL_RUNS:
+            raise ConfigError(file, f"{here}.runs",
+                              "is missing" if runs is None
+                              else f"is {runs!r}, not one of {', '.join(LEVEL_RUNS)}",
+                              "say how its builds run: alone (through CI by itself), "
+                              "batched, or never (until released)")
+        for flag in ("lands_while_paused", "asks", "plain"):
+            if flag in level:
+                _check_bool(file, f"{here}.{flag}", level[flag])
+        if "doc" in level:
+            _check_line(file, f"{here}.doc", level["doc"], "what the level is for")
+        if runs == "never":
+            for flag in ("asks", "lands_while_paused"):
+                if level.get(flag):
+                    raise ConfigError(
+                        file, f"{here}.{flag}",
+                        "is on a level that never runs, which nothing would read",
+                        f"remove {flag} from [{here}]")
+        if "unanswered" in level:
+            if not level.get("asks"):
+                raise ConfigError(file, f"{here}.unanswered",
+                                  "is on a level that doesn't ask, so no answer is waited on",
+                                  f"remove it, or give [{here}] asks = true")
+            if level["unanswered"] not in LEVEL_UNANSWERED:
+                raise ConfigError(file, f"{here}.unanswered",
+                                  f"is {level['unanswered']!r}, not one of "
+                                  + ", ".join(LEVEL_UNANSWERED),
+                                  "say what a build does while the answer is not on "
+                                  "record; left out it reads below")
+    plain = [name for name, level in value.items() if level.get("plain")]
+    if len(plain) != 1:
+        raise ConfigError(file, where,
+                          f"has {len(plain)} plain levels ({', '.join(plain) or 'none'}): "
+                          "exactly one level is plain, the level of a build nothing sets "
+                          "one for",
+                          "give plain = true to exactly one batched level")
+    if value[plain[0]]["runs"] != "batched":
+        raise ConfigError(file, f"{where}.{plain[0]}.plain",
+                          "is on a level that doesn't run batched: the plain level is "
+                          "batched", f"give [{where}.{plain[0]}] runs = \"batched\", or "
+                          "make a batched level plain")
+    if value[plain[0]].get("asks"):
+        raise ConfigError(file, f"{where}.{plain[0]}.asks",
+                          "is on the plain level: the plain level never asks, so a build "
+                          "whose level waits on an answer always has a level to stand at",
+                          f"remove asks from [{where}.{plain[0]}]")
+    never = [name for name, level in value.items() if level["runs"] == "never"]
+    if len(never) != 1:
+        raise ConfigError(file, where,
+                          f"has {len(never)} levels that run never "
+                          f"({', '.join(never) or 'none'}): exactly one level runs never, "
+                          "the level a parked stage reads as",
+                          "give runs = \"never\" to exactly one level")
+    ordered = sorted(value, key=lambda name: value[name]["order"])
+    for before, after in zip(ordered, ordered[1:]):
+        if (LEVEL_RUNS.index(value[before]["runs"])
+                > LEVEL_RUNS.index(value[after]["runs"])):
+            raise ConfigError(file, f"{where}.{after}.order",
+                              f"puts {after} ({value[after]['runs']}) after {before} "
+                              f"({value[before]['runs']}): the levels read alone, then "
+                              "batched, then never, by order",
+                              "order the levels that run alone first and the one that "
+                              "runs never last")
+
+
+def _check_kinds(file, where, value, levels) -> None:
+    _check_names(file, where, value, "kind")
+    known = ", ".join(sorted(levels, key=lambda name: levels[name]["order"]))
+    for name, kind in value.items():
+        here = f"{where}.{name}"
+        _check_table_keys(file, here, kind, KIND_KEYS, "kind")
+        for key in ("level", "unblocks_level"):
+            if key == "level" or key in kind:
+                level = kind.get(key)
+                if level not in levels:
+                    raise ConfigError(file, f"{here}.{key}",
+                                      "is missing" if level is None
+                                      else f"is {level!r}, which names no configured level",
+                                      f"name one of the levels: {known}")
+        for flag in ("needs_target_red", "needs_ruling", "names_unblocked"):
+            if flag in kind:
+                _check_bool(file, f"{here}.{flag}", kind[flag])
+        if "unblocks_level" in kind and not kind.get("names_unblocked"):
+            raise ConfigError(file, f"{here}.unblocks_level",
+                              "is on a kind that doesn't name what it unblocks",
+                              f"give [{here}] names_unblocked = true, or remove it")
+        rank = kind.get("rank", 0)
+        if isinstance(rank, bool) or not isinstance(rank, int) or not (
+                RANK_MIN <= rank <= RANK_MAX):
+            raise ConfigError(file, f"{here}.rank",
+                              f"is {rank!r}, not a whole number from {RANK_MIN} to "
+                              f"{RANK_MAX}",
+                              "give where a build of the kind starts in its level, higher "
+                              "first; left out it is 0")
+        if "doc" in kind:
+            _check_line(file, f"{here}.doc", kind["doc"], "what the kind is for")
 
 
 def _check_server_error_minutes(file, where, value) -> None:

@@ -503,11 +503,14 @@ STATUS = {
 #: again. `opened` is when the window started, null when the readings cannot say.
 #: `usage_account_id` and `usage_account_name` name the usage account the reading
 #: belongs to, null when the reading names none; two accounts of one harness give
-#: rows of the same harness and limit, told apart by the account id.
+#: rows of the same harness and limit, told apart by the account id. `signin_state`
+#: is the account's latest stored sign-in state (`signed-in`, `signed-out`, `unknown`),
+#: null when none is stored.
 WINDOW = lb.Out("table", items={
     "harness": _TEXT,
     "usage_account_id": _MAYBE,
     "usage_account_name": _MAYBE_SAYS,
+    "signin_state": _MAYBE,
     "limit_id": _TEXT,
     "window_minutes": _MAYBE_INT,
     "label": _TEXT,

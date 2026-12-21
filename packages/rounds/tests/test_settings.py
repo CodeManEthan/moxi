@@ -11,9 +11,40 @@ from moxi import cli, config
 
 from moxi_rounds import settings
 
+#: The shipped urgency levels and kinds of build.
+SHIPPED_LEVELS = {
+    "critical": {"order": 1, "runs": "alone", "lands_while_paused": True, "asks": True,
+                 "unanswered": "below",
+                 "doc": "runs through CI by itself, first; every other batch waits"},
+    "priority": {"order": 2, "runs": "batched",
+                 "doc": "first in the builder queue, the check line and the lander, "
+                        "batched as usual"},
+    "normal": {"order": 3, "runs": "batched", "plain": True, "doc": "the back of the line"},
+    "low": {"order": 4, "runs": "batched",
+            "doc": "behind every normal build, even ones added later"},
+    "parked": {"order": 5, "runs": "never",
+               "doc": "sits in every line; never builds, lands or launches until released"},
+}
+SHIPPED_KINDS = {
+    "red-main": {"level": "critical", "doc": "a fix to a red target",
+                 "needs_target_red": True},
+    "lander": {"level": "critical", "doc": "a fix to the lander or the merge queue"},
+    "ruled": {"level": "priority",
+              "doc": "work in a round the operator ruled a priority round",
+              "needs_ruling": True},
+    "unblocks": {"level": "priority", "doc": "work that unblocks urgent work",
+                 "names_unblocked": True, "unblocks_level": "priority"},
+    "work": {"level": "normal", "doc": "anything else"},
+    "low": {"level": "low", "doc": "work that can wait behind every normal build"},
+    "backlog": {"level": "parked",
+                "doc": "backlog and design-only work; it never builds until released"},
+}
+
 #: Every key with the value it reads when the config file sets none.
 DEFAULTS = {
     "flows": {},
+    "levels": SHIPPED_LEVELS,
+    "kinds": SHIPPED_KINDS,
     "tiers": ["fix", "small", "full"],
     "models": {},
     "worktree_dir": None,
@@ -74,7 +105,7 @@ DEFAULTS = {
 }
 
 TYPES = {
-    "flows": "table", "tiers": "list", "models": "table", "worktree_dir": "path",
+    "flows": "table", "levels": "table", "kinds": "table", "tiers": "list", "models": "table", "worktree_dir": "path",
     "defaults.flow": "string", "defaults.dir": "string", "defaults.ratify": "enum",
     "defaults.render.enabled": "bool", "defaults.render.paths": "list",
     "defaults.render.widths": "list", "defaults.render.dark_widths": "list",
@@ -555,3 +586,183 @@ def test_a_page_is_a_module_and_an_optional_route(page):
                                   "-rounds", "rounds:a\tb", 3, None])
 def test_a_page_of_another_form_is_refused(page):
     assert settings.page_problem(page)
+
+
+# -- the urgency levels and the kinds of build -------------------------------------------
+
+def _tables(**tables) -> str:
+    """`tables`, each a table of named tables, as TOML text."""
+    lines = []
+    for top, entries in tables.items():
+        for name, entry in entries.items():
+            bare = name.replace("-", "").replace("_", "").isalnum()
+            lines.append(f"[{top}.{name if bare else json.dumps(name)}]")
+            lines += [f"{key} = {json.dumps(value)}" for key, value in entry.items()]
+    return "\n".join(lines) + "\n"
+
+
+def _levels(**changes) -> dict:
+    """The shipped levels with `changes`: a level's name to its new table, or None to
+    drop it."""
+    levels = {name: dict(entry) for name, entry in SHIPPED_LEVELS.items()}
+    for name, entry in changes.items():
+        if entry is None:
+            levels.pop(name)
+        else:
+            levels[name] = entry
+    return levels
+
+
+def _refused(text: str) -> config.ConfigError:
+    with pytest.raises(config.ConfigError) as caught:
+        settings.check_text(text)
+    return caught.value
+
+
+def test_the_shipped_levels_and_kinds_pass_the_check():
+    assert settings.check_text("") is None
+    assert settings.check_text(_tables(levels=SHIPPED_LEVELS, kinds=SHIPPED_KINDS)) is None
+    assert SHIPPED_LEVELS["critical"]["unanswered"] == "below"
+
+
+def test_a_levels_or_kinds_table_in_the_file_replaces_the_whole_default(write_config):
+    write_config(_tables(
+        levels={"urgent": {"order": 1, "runs": "batched"},
+                "plain": {"order": 2, "runs": "batched", "plain": True},
+                "shelf": {"order": 3, "runs": "never"}},
+        kinds={"any": {"level": "plain"}}))
+    read = settings.load()
+    assert list(read["levels"]) == ["urgent", "plain", "shelf"]
+    assert read["kinds"] == {"any": {"level": "plain"}}
+
+
+def test_config_rounds_init_writes_both_tables(config_file, capsys):
+    assert cli.main(["config", "rounds", "init"]) == 0
+    text = config_file.read_text(encoding="utf-8")
+    assert "levels = " in text and "kinds = " in text
+    assert "critical" in text and "red-main" in text
+
+
+@pytest.mark.parametrize(("levels", "key", "says"), [
+    ({}, "levels", "is empty"),
+    (_levels(Bad_Name=dict(SHIPPED_LEVELS["low"], order=6)), "levels.Bad_Name",
+     "not a level's name"),
+    (_levels(low=dict(SHIPPED_LEVELS["low"], weight=1)), "levels.low.weight",
+     "not a key of a level"),
+    (_levels(low=dict(SHIPPED_LEVELS["low"], order=0)), "levels.low.order",
+     "not a whole number of at least 1"),
+    (_levels(low=dict(SHIPPED_LEVELS["low"], order=2.5)), "levels.low.order",
+     "not a whole number of at least 1"),
+    (_levels(low={"runs": "batched"}), "levels.low.order", "is missing"),
+    (_levels(low=dict(SHIPPED_LEVELS["low"], order=3)), "levels.low.order",
+     "the order of [levels.normal] too"),
+    (_levels(low=dict(SHIPPED_LEVELS["low"], runs="sometimes")), "levels.low.runs",
+     "not one of alone, batched, never"),
+    (_levels(low={"order": 4}), "levels.low.runs", "is missing"),
+    (_levels(low=dict(SHIPPED_LEVELS["low"], asks="yes")), "levels.low.asks",
+     "not a boolean"),
+    (_levels(low=dict(SHIPPED_LEVELS["low"], doc="two\nlines")), "levels.low.doc",
+     "not one line"),
+    (_levels(normal=dict(SHIPPED_LEVELS["normal"], plain=False)), "levels",
+     "exactly one level is plain"),
+    (_levels(low=dict(SHIPPED_LEVELS["low"], plain=True)), "levels",
+     "exactly one level is plain"),
+    (_levels(normal=dict(SHIPPED_LEVELS["normal"], plain=False),
+             critical=dict(SHIPPED_LEVELS["critical"], plain=True)),
+     "levels.critical.plain", "the plain level is batched"),
+    (_levels(normal=dict(SHIPPED_LEVELS["normal"], asks=True)), "levels.normal.asks",
+     "the plain level never asks"),
+    (_levels(parked=dict(SHIPPED_LEVELS["parked"], asks=True)), "levels.parked.asks",
+     "a level that never runs"),
+    (_levels(parked=dict(SHIPPED_LEVELS["parked"], lands_while_paused=True)),
+     "levels.parked.lands_while_paused", "a level that never runs"),
+    (_levels(low=dict(SHIPPED_LEVELS["low"], unanswered="below")),
+     "levels.low.unanswered", "a level that doesn't ask"),
+    (_levels(critical=dict(SHIPPED_LEVELS["critical"], unanswered="later")),
+     "levels.critical.unanswered", "not one of below, target-red, reason, wait"),
+    (_levels(parked=None), "levels", "exactly one level runs never"),
+    (_levels(shelf={"order": 6, "runs": "never"}), "levels",
+     "exactly one level runs never"),
+    (_levels(parked=dict(SHIPPED_LEVELS["parked"], order=2),
+             priority=dict(SHIPPED_LEVELS["priority"], order=5)),
+     "levels.normal.order", "the levels read alone, then batched, then never, by order"),
+    (_levels(critical=dict(SHIPPED_LEVELS["critical"], order=6)),
+     "levels.critical.order", "the levels read alone, then batched, then never, by order"),
+])
+def test_the_check_refuses_a_levels_table_that_breaks_a_rule(levels, key, says):
+    refused = _refused(_tables(levels=levels) if levels else "levels = {}\n")
+    assert refused.key == key
+    assert says in refused.problem
+
+
+def test_a_level_may_be_named_and_ordered_freely_within_the_rule():
+    assert settings.check_text(_tables(levels={
+        "-now--first-of-every-level-in-each-line-of-the-queue": {"order": 10,
+                                                                 "runs": "alone"},
+        "soon": {"order": 20, "runs": "batched", "asks": True},
+        "usual": {"order": 30, "runs": "batched", "plain": True},
+        "shelf": {"order": 40, "runs": "never"}}, kinds={"any": {"level": "soon"}})) is None
+
+
+def _kinds(**changes) -> dict:
+    kinds = {name: dict(entry) for name, entry in SHIPPED_KINDS.items()}
+    kinds.update(changes)
+    return kinds
+
+
+@pytest.mark.parametrize(("kinds", "key", "says"), [
+    ({}, "kinds", "is empty"),
+    (_kinds(**{"Red Main": {"level": "critical"}}), "kinds.Red Main", "not a kind's name"),
+    (_kinds(work={"level": "normal", "urgent": True}), "kinds.work.urgent",
+     "not a key of a kind"),
+    (_kinds(work={"doc": "anything else"}), "kinds.work.level", "is missing"),
+    (_kinds(work={"level": "hotfix"}), "kinds.work.level", "names no configured level"),
+    (_kinds(unblocks={"level": "priority", "names_unblocked": True,
+                      "unblocks_level": "hotfix"}),
+     "kinds.unblocks.unblocks_level", "names no configured level"),
+    (_kinds(unblocks={"level": "priority", "unblocks_level": "priority"}),
+     "kinds.unblocks.unblocks_level", "doesn't name what it unblocks"),
+    (_kinds(work={"level": "normal", "rank": 100}), "kinds.work.rank",
+     "not a whole number from -99 to 99"),
+    (_kinds(work={"level": "normal", "rank": -100}), "kinds.work.rank",
+     "not a whole number from -99 to 99"),
+    (_kinds(work={"level": "normal", "rank": True}), "kinds.work.rank",
+     "not a whole number from -99 to 99"),
+    (_kinds(work={"level": "normal", "needs_ruling": 1}), "kinds.work.needs_ruling",
+     "not a boolean"),
+])
+def test_the_check_refuses_a_kinds_table_that_breaks_a_rule(kinds, key, says):
+    refused = _refused(_tables(kinds=kinds) if kinds else "kinds = {}\n")
+    assert refused.key == key
+    assert says in refused.problem
+
+
+def test_a_kinds_rank_is_0_when_left_out_and_takes_the_ends_of_its_range():
+    assert all("rank" not in kind for kind in SHIPPED_KINDS.values())
+    assert settings.check_text(_tables(kinds=_kinds(
+        work={"level": "normal", "rank": 99}, low={"level": "low", "rank": -99}))) is None
+
+
+def test_a_kind_is_checked_against_the_levels_the_file_sets():
+    levels = {"plain": {"order": 1, "runs": "batched", "plain": True},
+              "shelf": {"order": 2, "runs": "never"}}
+    refused = _refused(_tables(levels=levels))
+    assert refused.key == "kinds.red-main.level"
+    assert "plain, shelf" in refused.fix
+    assert settings.check_text(_tables(levels=levels,
+                                       kinds={"any": {"level": "plain"}})) is None
+
+
+@pytest.mark.parametrize(("change", "rule"), [
+    ({"parked": dict(SHIPPED_LEVELS["parked"], order=2),
+      "priority": dict(SHIPPED_LEVELS["priority"], order=5)},
+     "the levels read alone, then batched, then never, by order"),
+    ({"parked": None}, "exactly one level runs never"),
+])
+def test_moxi_config_rounds_check_names_the_rule_a_levels_table_breaks(
+        write_config, capsys, change, rule):
+    write_config(_tables(levels=_levels(**change), kinds={"any": {"level": "normal"}}))
+    assert cli.main(["config", "rounds", "check"]) != 0
+    assert rule in capsys.readouterr().err
+    write_config(_tables(levels=SHIPPED_LEVELS, kinds=SHIPPED_KINDS))
+    assert cli.main(["config", "rounds", "check"]) == 0

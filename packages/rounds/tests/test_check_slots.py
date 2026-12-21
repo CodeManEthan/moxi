@@ -20,7 +20,7 @@ import pytest
 from moxi import proc
 from moxi_dev.testing import PROC_WAIT_S, wait_for
 
-from moxi_rounds import check_line, checking, write
+from moxi_rounds import check_line, checking, paths, write
 from moxi_rounds.cli import main
 
 POSIX = pytest.mark.skipif(sys.platform == "win32", reason="POSIX sessions and environments")
@@ -95,6 +95,12 @@ def refused(**options) -> str:
     with pytest.raises(check_line.NotFree) as caught:
         take_now(**options)
     return caught.value.words
+
+
+def after_lock(words: str) -> str:
+    head = f"{lock()}: "
+    assert head in words
+    return words.split(head, 1)[1]
 
 
 # -- deciding ----------------------------------------------------------------------------
@@ -312,10 +318,13 @@ def test_the_lowest_free_place_is_taken(fenced, holder):
     assert take_now(memory_mib=100, at_once=2, available=plenty).k == 1
 
 
-def test_a_place_freed_beside_a_held_one_starts_a_second_check_not_a_first(fenced, holder):
+def test_a_place_freed_beside_a_held_one_starts_a_second_check_not_a_first(
+        fenced, holder, monkeypatch):
+    monkeypatch.setenv(paths.STATE_HOME_ENV, str(fenced.short / "x150"))
     hold(holder, 2, memory_mib=100)
-    words = refused(memory_mib=100, at_once=2, available=lambda: 150)
-    assert "150" not in words and "0.1G available, 0.2G needed" in words
+    said = after_lock(refused(memory_mib=100, at_once=2, available=lambda: 150))
+    assert "150" not in said
+    assert said.endswith("; 0 waiting; 0.1G available, 0.2G needed")
 
 
 def test_lowering_at_once_while_a_higher_place_is_held_starts_nothing(fenced, holder):

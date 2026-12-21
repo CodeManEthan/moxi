@@ -33,7 +33,8 @@ _FIELDS = frozenset({"id", "name", "harness", "home", "default", "plan"})
 _CORE_FIELDS = frozenset({"default", "harness", "home", "name"})
 _PLAN_FIELDS = frozenset({"tier", "windows", "provider_plan_id", "source",
                           "observed_at"})
-_WINDOW_FIELDS = frozenset({"id", "name", "minutes", "allowance", "unit"})
+_WINDOW_FIELDS = frozenset({"id", "name", "minutes", "allowance", "period",
+                            "reset_anchor", "unit"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,6 +46,8 @@ class PlanWindow:
     minutes: int
     allowance: float | None = None
     unit: str | None = None
+    period: str | None = None
+    reset_anchor: float | None = None
 
     def effective(self) -> dict[str, Any]:
         out: dict[str, Any] = {"id": self.id, "name": self.name,
@@ -52,6 +55,10 @@ class PlanWindow:
         if self.allowance is not None:
             out["allowance"] = self.allowance
             out["unit"] = self.unit
+            if self.period is not None:
+                out["period"] = self.period
+            if self.reset_anchor is not None:
+                out["reset_anchor"] = self.reset_anchor
         return out
 
 
@@ -272,12 +279,33 @@ def resolve(name: str, source_root: str | Path | None,
 
 
 def effective_plan(configured_plan: Plan | None, detected: Plan | None,
+                   signin_plan: Plan | None = None, *,
+                   open_windows: tuple[PlanWindow, ...] = (),
                    ) -> tuple[Plan | None, bool]:
-    """Return the effective plan and whether authoritative detected facts mismatch it.
+    """Return the effective plan and whether authoritative window facts mismatch config.
 
-    Configured facts win.  A detected tier is evidence only when no tier was configured;
-    a provider plan id is compared only with a configured provider plan id.
+    A confirmed sign-in supplies the tier and provider plan id. Configuration supplies
+    windows when it has them, otherwise a limits reading (or the open epoch's windows)
+    does. A configured tier that differs from the sign-in's is shown by callers and
+    never sets ``mismatch``; differing configured and detected windows still do.
+    Without a sign-in, the pre-sign-in rule remains: configured facts win and readings
+    fill missing facts.
     """
+    if signin_plan is not None:
+        configured_windows = () if configured_plan is None else configured_plan.windows
+        detected_windows = () if detected is None else detected.windows
+        windows = configured_windows or detected_windows or open_windows
+        configured_facts = {_window_fact(_window) for _window in configured_windows}
+        detected_facts = {_window_fact(_window) for _window in detected_windows}
+        mismatch = bool(configured_facts and detected_facts
+                        and configured_facts != detected_facts)
+        return Plan(
+            tier=signin_plan.tier,
+            windows=windows,
+            provider_plan_id=signin_plan.provider_plan_id,
+            source="signin",
+            observed_at=signin_plan.observed_at,
+        ), mismatch
     if configured_plan is None:
         return detected, False
     if detected is None:
@@ -333,8 +361,9 @@ def detected_plan(readings: Iterable[Any], *, observed_at: float | None = None) 
                 source="detected", observed_at=observed_at)
 
 
-def _window_fact(window: PlanWindow) -> tuple[str, str, int, float | None, str | None]:
-    return (window.id, window.name, window.minutes, window.allowance, window.unit)
+def _window_fact(window: PlanWindow) -> tuple[Any, ...]:
+    return (window.id, window.name, window.minutes, window.allowance, window.unit,
+            window.period, window.reset_anchor)
 
 
 def _detected_name(minutes: int) -> str:
@@ -441,6 +470,8 @@ def _window(value: Any, number: int, position: int, where: Any) -> PlanWindow:
                       "set minutes to a positive whole number")
     allowance = value.get("allowance")
     unit = value.get("unit")
+    period = value.get("period")
+    reset_anchor = value.get("reset_anchor")
     if (allowance is None) != (unit is None):
         raise _refuse(where, number,
                       f"has plan window {position} with only allowance or unit",
@@ -453,8 +484,40 @@ def _window(value: Any, number: int, position: int, where: Any) -> PlanWindow:
     if unit is not None and (not isinstance(unit, str) or not unit.strip()):
         raise _refuse(where, number, f"has plan window {position} unit {unit!r}",
                       "give unit as non-empty text")
+    if period is not None and (not isinstance(period, str) or not period.strip()):
+        raise _refuse(where, number, f"has plan window {position} period {period!r}",
+                      "give period as non-empty text")
+    if unit is not None and unit.strip() != "usage_point" and period is None:
+        raise _refuse(where, number,
+                      f"has plan window {position} provider unit without a period",
+                      "give the documented provider counter period")
+    if (unit is not None and unit.strip() == "usage_point" and period is not None
+            and _period_minutes(period) != minutes):
+        raise _refuse(where, number,
+                      f"has plan window {position} period {period!r}, which does not "
+                      f"match its {minutes} minutes",
+                      "give the allowance the same period as its plan window")
+    anchor = _number(reset_anchor)
+    if reset_anchor is not None and anchor is None:
+        raise _refuse(where, number,
+                      f"has plan window {position} reset_anchor {reset_anchor!r}",
+                      "set reset_anchor to a finite epoch number")
+    if allowance is None and (period is not None or reset_anchor is not None):
+        raise _refuse(where, number,
+                      f"has plan window {position} with a period but no allowance",
+                      "give allowance and unit with period, or remove period and reset_anchor")
     return PlanWindow(ident, name, minutes, amount,
-                      unit.strip() if isinstance(unit, str) else None)
+                      unit.strip() if isinstance(unit, str) else None,
+                      period.strip() if isinstance(period, str) else None, anchor)
+
+
+def _period_minutes(value: str) -> int | None:
+    matched = re.fullmatch(r"([1-9][0-9]*)([mhdw])", value.strip().lower())
+    if matched is None:
+        return None
+    amount = int(matched.group(1))
+    factor = {"m": 1, "h": 60, "d": 1_440, "w": 10_080}[matched.group(2)]
+    return amount * factor
 
 
 def _source_root(name: str, home: str,

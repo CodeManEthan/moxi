@@ -199,6 +199,20 @@ class OffPosture(Refused):
                          "launch with --off-posture to allow it, or set it in [defaults]")
 
 
+class OffPostureFile(Refused):
+    """An ACP launch whose harness would take another permission posture from a file it
+    reads, without `--off-posture`."""
+
+    code = "off-posture"
+
+
+class GuardMissed(Refused):
+    """An ACP launch where a setting of the person's lets calls that a guard covers run
+    without asking, so the guard would not judge them. `--off-posture` does not lift it."""
+
+    code = "guard-missed"
+
+
 class OffSettings(OffPosture):
     """A `settings` row holding a key the launcher cannot judge, or that could not be
     read, without `--off-posture`."""
@@ -3695,6 +3709,41 @@ def _check_posture_rows(harness, values, sources, defaults, off_posture, *,
         raise OffSettings(in_row, sources["settings"])
 
 
+def check_posture_files(harness: str, cwd: str, env: Mapping[str, str]) -> None:
+    """Refuse an ACP launch in `cwd`, with the launch's environment, whose profile's
+    `off_posture` names a file that gives the harness another permission posture than its
+    default."""
+    check = getattr(acp_profile(harness), "off_posture", None)
+    if not callable(check):
+        return
+    reason = check(cwd, env)
+    if reason:
+        raise OffPostureFile("target", f"{harness} over ACP can't be shown to run in its "
+                             f"default permission posture: {reason}",
+                             "launch with --off-posture to allow it, or change that file")
+
+
+def check_acp_guards(harness: str, cwd: str, env: Mapping[str, str]) -> tuple[str, ...]:
+    """The lines an ACP launch in `cwd` shows for the guards that miss some of the harness's
+    calls, as its profile's `reach` says them. Refuses the launch where a setting of the
+    person's keeps calls from a guard that is on."""
+    read = getattr(acp_profile(harness), "reach", None)
+    reach = read(cwd, env) if callable(read) else None
+    if reach is None:
+        return ()
+    if reach.refuse:
+        raise GuardMissed("target", reach.refuse,
+                          "change the setting it names, turn the guard off, or launch with "
+                          "another target")
+    return (reach.said,) if reach.said else ()
+
+
+def acp_takes_off_posture(harness: str) -> bool:
+    """Whether the ACP host checks this harness's files before each session it opens, so a
+    launch that allows another posture has to tell it."""
+    return callable(getattr(acp_profile(harness), "off_posture", None))
+
+
 def _check_launch_rule(harness: str, values: Mapping[str, object]) -> None:
     """Refuse an ACP launch its profile's `launch_rule` refuses. `--off-posture` does not
     lift it; the host checks the same rule again at start, with the sign-in it reads."""
@@ -3743,6 +3792,7 @@ __all__ = [
     "ChildTable",
     "ERROR",
     "FILLED",
+    "GuardMissed",
     "HEADLESS_EXIT",
     "INBOX",
     "INLINE_TEXT",
@@ -3754,6 +3804,7 @@ __all__ = [
     "NotYet",
     "NotesUnreadable",
     "OffPosture",
+    "OffPostureFile",
     "PER_SEAT",
     "PLACE",
     "PLACE_ROWS",
@@ -3775,7 +3826,10 @@ __all__ = [
     "UnknownProject",
     "Unsaved",
     "WARNING",
+    "acp_takes_off_posture",
     "check",
+    "check_acp_guards",
+    "check_posture_files",
     "check_preset",
     "check_resume_brief",
     "comms_api",

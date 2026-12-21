@@ -374,15 +374,18 @@ def test_the_announcement_offers_the_page_its_blocks_its_row_and_the_ui_extra():
     assert set(found.components) == {"page", "limits", "cost", "row", "project-facts"}
 
 
-def test_usage_offers_interfaces_1_to_13_and_no_other():
+def test_usage_offers_interfaces_1_to_15_and_no_other():
     from moxi_usage import api, module
 
-    assert module.INTERFACES == {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13}
-    for interface in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13):
+    assert module.INTERFACES == {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}
+    for interface in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15):
         found = modules.load("usage", interface=interface)
         assert found.ok, found.reason
         assert found.api is api
-    assert not modules.load("usage", interface=14).ok
+    assert not modules.load("usage", interface=16).ok
+    # what interface 15 adds is the read-only stored sign-in reads
+    assert callable(api.signin_state) and callable(api.signin_states)
+    assert "state" in api.SigninResult.__slots__
     # what interface 13 adds is the commit switch's stamp
     assert api.STOP_AT_COMMIT_ENV == "MOXI_USAGE_STOP_AT_COMMIT"
     # what interface 11 adds is the stop's hand-in: the round folder's stamp and two reads
@@ -1490,6 +1493,28 @@ def test_limits_name_the_account_of_each_row(tmp_path):
             for r in body["rows"] if (r["harness"], r["label"]) == ("codex", "5h")}
     assert five == {("one", "One"): 10.0, ("two", "Two"): 80.0}
     assert all(set(row) == set(page.WINDOW.items) for row in body["rows"])
+
+
+def test_limits_carries_stored_signin_state_on_window_rows(tmp_path, monkeypatch):
+    import subprocess
+    import moxi.config
+    from moxi_usage import signin
+
+    moxi.config.set_value("moxi", "accounts", [
+        {"id": "main", "harness": "claude", "name": "Main", "home": "default", "default": True},
+    ], by="test")
+    before = [row for row in get("/api/limits")["rows"] if row["usage_account_id"] == "main"]
+    assert before and all(row["signin_state"] is None for row in before)
+
+    monkeypatch.setattr("moxi.harnesses.binary", lambda *args, **kwargs: "/bin/claude")
+    monkeypatch.setattr(
+        signin.proc, "run",
+        lambda command, **kwargs: subprocess.CompletedProcess(
+            command, 1, stdout=b'{"loggedIn": false}', stderr=b""))
+    signin.refresh_all(now=time.time(), force=True)
+
+    after = [row for row in get("/api/limits")["rows"] if row["usage_account_id"] == "main"]
+    assert after and all(row["signin_state"] == "signed-out" for row in after)
 
 
 def test_limits_carry_when_each_window_opened():
