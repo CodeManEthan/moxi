@@ -56,7 +56,8 @@ launched.
                       [--notify NAME] [--notify-on failed] [--preset P]
                       [--max-budget-usd N] [--keep-open]
                       [--wall-clock-s N] [--round R --step S [--stage B<n>]]
-                      [--again JOB] [--handoff-of JOB] [--declaration ID] [--no-reuse]
+                      [--again JOB] [--handoff-of JOB] [--declaration ID]
+                      [--no-reuse | --base FILE]
                       [--urgent] [--json]
     moxi launcher queue tick [--json]
     moxi launcher queue list [--json]
@@ -1331,7 +1332,8 @@ def _queue(args: argparse.Namespace, prog: str) -> int:
             wall_clock_s=args.wall_clock_s, again=args.again,
             handoff_of=args.handoff_of, declaration=args.declaration,
             command=args.command, watcher=args.watcher, argv=command_argv,
-            reuse=False if args.no_reuse else None, caller_cwd=os.getcwd(),
+            reuse=False if args.no_reuse else None, base_brief_file=args.base,
+            caller_cwd=os.getcwd(),
             urgent=args.urgent, round=args.round, step=args.step, stage=args.stage)
         return _said(queue.add(asked), args)
     if args.action == "tick":
@@ -2067,6 +2069,10 @@ def _queue_parsers(verbs) -> None:
                           "in a job queued --after it; it counts against "
                           "queue.watchers_max while that is above 0, and holds no folder "
                           "place without --one-per")
+    add.add_argument("--base", metavar="FILE",
+                     help="fork the base built from this base brief, shared with every job "
+                          "of its work naming the same file; a run starts fresh while "
+                          "there is none to fork")
     add.add_argument("--urgent", action="store_true",
                      help="mark the job urgent: it is taken ahead of every waiting job "
                           "that is not urgent; an --again copy of it is urgent too")
