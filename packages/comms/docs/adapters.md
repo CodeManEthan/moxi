@@ -16,6 +16,8 @@ one name. It registers with the daemon as one of the daemon's adapter **kinds**:
 | `claude-shim` | `moxi-comms-claude` | a Claude Code session |
 | `codex` | `moxi-comms-codex` | a Codex thread, through `codex app-server` |
 | `opencode` | `moxi comms opencode` (also `moxi-comms-opencode`) | an OpenCode session, through Moxi turns' OpenCode host (see [OpenCode](#opencode)) |
+| `pi` | `moxi comms pi` (also `moxi-comms-pi`) | a Pi session, through Moxi turns |
+| `copilot`, `muse`, `antigravity`, `grok` | `moxi comms acp --harness <name>` (also `moxi-comms-acp`) | an ACP session, through Moxi turns' ACP host; the person sits in the Sessions page chat (see [ACP sessions](#acp-sessions)) |
 | `connector` | none: comms' provider runs in the connector | the Claude apps, through the connector; a person kind |
 | `speech` | none: voice binds it | a person speaking and listening through voice, which binds the operator's name as it; a person kind |
 
@@ -34,7 +36,7 @@ recipient's prompt cache, or that the kind has none, and then its mail goes at o
 send reports it `unchecked`. Every
 kind takes held mail, `--held` included. A new kind brings its own clock, or none.
 
-The four above are comms' own. Another package adds a kind by an entry point in the
+The kinds above are comms' own. Another package adds a kind by an entry point in the
 group `moxi.comms.kinds`, named by the kind, whose target is a plain table: `{"cache":
 "person"}` for a person at the other end (its cache reads `no-cache` and its mail is never
 held), or `{"cache": "harness", "harness": "claude", "evidence":
@@ -42,7 +44,7 @@ held), or `{"cache": "harness", "harness": "claude", "evidence":
 with the function that says which session to read. The daemon calls it at each read as
 `evidence(qualified, session_id)`; it answers `(session_id, new_session)` or
 `"unreadable"`, and comms hands that to the cache module's read, so the kind decides no
-verdict itself (`moxi_comms/kinds.py` states the contract). comms declares its own four
+verdict itself (`moxi_comms/kinds.py` states the contract). comms declares its own
 the same way. The daemon reads the group when it starts and refuses a register of any other
 kind; a declaration that does not hold is left out and logged
 (`moxi_comms/kinds.py`). An adapter built outside comms uses `moxi_comms.adapter`: the
@@ -823,3 +825,34 @@ session was handed with `api.delivered_messages(text)`: one `api.DeliveredMessag
 (`message_id`, and `start` and `end`, where it runs in the text, frame line to closing
 line) per message comms framed there, in order. It reads the text alone, and only lines
 at column zero count, so a body's text, every line of it indented, names no message.
+
+## ACP sessions
+
+`moxi comms acp --harness <harness> --name <name>` (also `moxi-comms-acp`) starts an ACP
+session with a comms name, through Moxi turns' ACP host (`moxi-turns-acp-host`), for any
+harness turns has an ACP profile for. The person in the Sessions page's chat counts as the
+person sitting in the session. The wrapper is `adapters/acp_wrapper.py` and the adapter,
+on the hosted body, `adapters/acp.py`.
+
+- **Delivery and stops.** Plain mail goes through turns' `deliver` at turn boundaries.
+  Interrupt mail goes through `steer` where the session offers it, and otherwise waits for
+  the turn's end. The adapter is the stop handler where the session offers `stop-handler`.
+- **Kinds and cache.** `claude`, `codex` and `opencode` bind as the kinds they have
+  (`claude-shim`, `codex`, `opencode`), and every other harness as a kind of its own name.
+  cache has no clock for `copilot`, `muse`, `antigravity` and `grok`, so they read
+  `no-cache` and their mail goes at once. turns' ACP host reports no cache evidence for
+  OpenCode, so the adapter asks OpenCode itself (`opencode db path` and `opencode debug
+  config`) before it first reports the session. When either read fails, the cache reads
+  `unknown` and a send to the session is refused, as for any OpenCode session.
+- **Interaction notices.** When a permission prompt or a question in a session with a
+  comms name and a director still waits once turns' policy has judged it, comms' turns
+  listener (`moxi_comms.listener:on_interaction`) sends each director one `[no reply]`
+  notice: who is waiting, the kind and title of the request, and the Sessions page's
+  address, `http://127.0.0.1:<port>/m/sessions/<harness>/<session>`. A request policy
+  answers sends none. The title is the agent's own words, up to 200 characters, and may be
+  the command itself; comms reads nothing else of the tool's input. For a harness
+  that page has no session view for, the address is the page's own, whose list shows every
+  request that waits. A notice that can't be sent is logged and not tried again.
+- **No answer through comms.** A request is answered on the Sessions page, or by turns' own
+  policy. comms has no verb, tool or API call that answers one, and a reply to a notice is
+  refused.

@@ -55,6 +55,12 @@ written stands as asked.
   read with no match writes `held-screen-cleared`. It presses nothing. While a showing
   stays unanswered past `queue.held_screen_end_s` (0: no bound) and before its wall
   clock, it ends the run and the job fails `held-screen`, naming the screen.
+- a slot run's quota card, Antigravity's, found by the same read: it asks usage once for
+  the harness's limits, outside the queue's lock and only after a `quota-usage-asked`
+  event for the run is written under it, so no later read and no restarted waiter asks
+  again. It holds the lane to the reset usage gives (`quota.usage_reset`), else to the
+  card's own, else for 24 hours, then writes a `quota-card` event, tells it once and ends
+  the run.
 
 A watch never raises into its waiter: whatever fails is left, and the waiter goes on
 following its run. Each thing it does or fails to do is a line in the waiter's output, the
@@ -76,7 +82,7 @@ from typing import Any, TextIO
 
 from moxi import files, modules, times
 
-from . import catalog, first, queue_store, quota, startup, store
+from . import catalog, first, queue_store, quota, startup, store, usage_client
 
 #: How often the waiter reads the queue's switch, in seconds.
 SWITCH_POLL_S = 30.0
@@ -380,6 +386,8 @@ class Watch:
         self.held_read_errors: set[str] = set()
         #: Whether this watch already ended its held run.
         self.held_exit_done = False
+        #: The reset usage gave for this run's quota card, kept for later reads of it.
+        self.quota_reset: quota.UsageReset | None = None
         #: A plain run's record session, once one is found, and the last record and
         #: tracking links of its previous ended read.
         self.plain_session: str | None = None
@@ -875,9 +883,42 @@ class Watch:
             except files.LockTimeout:
                 return
 
+    def _mark_usage_asked(self, row: store.LaunchRow) -> bool:
+        """Write this run's `quota-usage-asked` event; False, writing nothing, when the
+        run already has one or its quota card is recorded. Raises LockTimeout while the
+        queue's lock is busy."""
+
+        def write() -> bool:
+            fresh = _running_job(self.conn, self.request_id)
+            if (fresh is None
+                    or quota.usage_asked(self.conn, self.request_id) is not None
+                    or quota.for_request(self.conn, self.request_id) is not None):
+                return False
+            return queue_store.add_event(
+                self.conn, fresh, quota.USAGE_ASKED_EVENT,
+                {"request_id": self.request_id, "slot": row.slot, "at": store.now()},
+                once_key=f"{quota.USAGE_ASKED_EVENT}:{self.request_id}")
+
+        return _locked(self.lock, LOCK_WAIT_S, write)
+
+    def _ask_usage(self, row: store.LaunchRow, usage_account: str | None,
+                   read: quota.Card, seen_at: datetime) -> None:
+        """Ask usage once for this run's quota card, and keep the reset it gives. The
+        marker goes to disk first, so no waiter asks again for a run that has one."""
+        if quota.usage_asked(self.conn, self.request_id) is not None \
+                or not self._mark_usage_asked(row):
+            return
+        try:
+            rows = usage_client.limit_rows(row.harness, usage_account)
+            self.quota_reset = quota.usage_reset(rows, read, seen_at=seen_at)
+        except Exception as exc:  # noqa: BLE001 -- the card's own reset still holds
+            self._say(f"quota card: agy's usage unread: {_why(exc)}")
+
     def _quota_card(self, row: store.LaunchRow, seen: Any,
                     job: queue_store.Job) -> None:
         """Record an agy quota card once, tell it and end its run."""
+        if quota.for_request(self.conn, self.request_id) is not None:
+            return
         seen_at = store.now()
         read = quota.card(tuple(getattr(seen, "rows", ()) or ()),
                           seen_at=store.parse_time(seen_at))
@@ -885,15 +926,24 @@ class Watch:
         usage_account = run.get("usage_account")
         usage_account = str(usage_account) if usage_account is not None else None
         entry = str(run.get("entry") or job.entry or "")
+        try:
+            self._ask_usage(row, usage_account, read, store.parse_time(seen_at))
+        except files.LockTimeout:
+            return                            # the card still shows: the next read asks
+        found = self.quota_reset
+        room_at = read.room_at if found is None else found.room_at
         detail = quota.detail(
             harness=row.harness, usage_account=usage_account, entry=entry,
-            room_at=read.room_at, seen_at=seen_at, slot=row.slot,
-            request_id=self.request_id, card_text=read.text)
+            room_at=room_at, seen_at=seen_at, slot=row.slot,
+            request_id=self.request_id, card_text=read.text,
+            reset_from=(quota.FROM_USAGE if found is not None
+                        else quota.FROM_CARD if read.parsed else quota.FROM_FALLBACK),
+            window=found)
         from . import room, tick
 
-        expected = room.expected(read.room_at)
-        reset_words = "agy's own reset" if read.parsed else "the 24 h fallback"
-        parse_words = ("" if read.parsed else
+        expected = room.expected(room_at)
+        reset_words = quota.reset_words(read, found)
+        parse_words = ("" if read.parsed or found is not None else
                        " Its reset did not parse, so the lane holds 24 h.")
         text = (f'{job.job_id} stopped at agy\'s quota card in slot {row.slot}: '
                 f'"{read.text}". {entry} has no room until {expected} '

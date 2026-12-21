@@ -31,11 +31,12 @@ def home(tmp_path, monkeypatch):
 
 def by_name() -> dict[str, doctor.Row]:
     """The root rows by name, without the `cowork` row, the `archives` row (see
-    `test_archives.py`), the `retention` row (see `test_retention.py`), the shell tails
-    the `guard` row (see `test_guard.py`) and the `cut list` row."""
+    `test_archives.py`), the `retention` row (see `test_retention.py`), the shell tails,
+    the `uploads` row (see `test_upload_formats.py`), the `guard` row (see
+    `test_guard.py`) and the `cut list` row."""
     return {row.name: row for row in doctor.rows()
-            if row.name not in ("cowork", "archives", "retention", "shell tails", "guard",
-                                "cut list")}
+            if row.name not in ("cowork", "archives", "retention", "shell tails", "uploads",
+                                "guard", "cut list")}
 
 
 def test_the_rows_are_the_cores_doctor_rows():
@@ -55,6 +56,7 @@ def test_one_row_per_harness_off_when_no_root_is_there(home):
         ("sessions", "cowork", "off"), ("sessions", "archives", "off"),
         ("sessions", "retention", "ok"),
         ("sessions", "shell tails", "off"),
+        ("sessions", "uploads", "off"),
         ("sessions", "guard", "off"), ("sessions", "cut list", "off")]
     assert str(home / ".claude" / "projects") in rows[0].detail
 

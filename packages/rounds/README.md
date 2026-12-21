@@ -111,6 +111,8 @@ lower-case letters, digits and `-`.
 | `moxi rounds mark PROJECT P<n> --reopen` | take back the mark that the operator answered a question of the project's list |
 | `moxi rounds mark ROUND\|PROJECT Q<n>\|P<n> --put --record PTR` | record that the message PTR put this question, after a send that posted and could not write the put; a later reply to that message still closes the question |
 | `moxi rounds mark ROUND B<n> --needs <project>/<slug>:B<m>[,...]` | make a stage wait for builds of other rounds too; anyone may add one |
+| `moxi rounds mark ROUND B<n> --hold\|--release --record PTR` | put one stage on hold under the ruling at `PTR`, or release it by name; a commission releases it too |
+| `moxi rounds mark PROJECT --hold\|--release --record PTR` | put every stage of a project on hold under the ruling at `PTR`, later rounds and stages included, or release the project |
 | `moxi rounds mark ROUND B<n> --start-builder NAME`, `--start-queued --brief FILE [--harness H[,H...]]`, `--start-clear` | say ahead what the self-start gives the stage: its builder, and the body of a queued builder's brief, sized now; `--start-clear` takes both back |
 | `moxi rounds mark ROUND --flow NAME` | move the round up to a heavier flow, or to its own flow's steps as the config has them now |
 | `moxi rounds mark ROUND --lead NAME` | record the agent who leads the round now; naming the lead it has already writes nothing |
@@ -605,6 +607,14 @@ API, a notice-timer pass or a page gather) reads a needed round's log once while
 unchanged, however many needs, steps or past events ask about it; a log that changed is
 read again, and nothing is kept past the call.
 
+**Putting work on hold.** `mark ROUND B<n> --hold --record PTR` records that a stage
+waits on purpose under a ruling. `--release --record PTR` takes it off hold. The project
+form, `mark PROJECT --hold --record PTR`, covers every stage in the project, including
+rounds and stages added later, until the project is released. A stage's own hold or
+release wins over the project's mark, regardless of which came first. Commissioning a
+held stage also releases that stage. A hold refuses no command; only the self-start
+stops at it.
+
 **Target systems.** A stage that fixes something on macOS or Windows says so:
 `systems = ["macos"]`, `["windows"]` or both in its `[[stage]]`, or `--system SYSTEM`,
 once for each, on `commission --repo --branch`. The words are the machines record's
@@ -711,9 +721,16 @@ commission block to `commission.txt` in the build's scratch folder; and tells th
 lead once, by comms. Where the lead gave a body with `mark --start-queued --brief FILE`,
 it also writes the builder's brief, `brief-build.md` beside the block (the block, then
 the body), and marks the build step `--queued` with it, so the queue starts the build. A
-refusal at any step is told to the lead once per step and code, and leaves what was done
-standing: a stage commissioned stays commissioned. A stage that waits is left alone and
-nothing is told, except a need that can never be met, told once. A self-start cut off
+stage `on hold` is passed over before any of this, including the rest of a self-start
+cut off after its commission. The self-start's own commission reads the hold again under
+the round's and the project's locks, and its later queued mark does the same, so a hold
+marked during the pass still stands. If the project's log can't be read, the pass starts
+nothing in that project and goes on with the others. Once the hold is released, the next
+pass starts the stage; a commission or queued mark by hand still works. A refusal at
+any step is told to the lead once per step and code, and leaves what was done standing:
+a stage commissioned stays commissioned. A
+stage that waits is left alone and nothing is told, except a need that can never be met,
+told once. A self-start cut off
 after its commission is taken up by a later pass on the machine that made the build: it
 writes the block and brief again, queues the build unless it is marked for the queue
 already, and tells the lead, who hears it once. A build given its worker by hand
@@ -1195,7 +1212,10 @@ state is `done`, it marks done each open install step of every open round whose 
 and host are this environment's and whose landing the record carries. It prints each
 step it closed (`closed alpha/search N3 B1: the install at /opt/app on build-host is
 at abcdef123456`) and `nothing closed` when it closed none. A missing, unreadable or
-not-done record closes nothing. The notices timer runs the same close on each pass.
+not-done record closes nothing. A run that closes steps sends one `Installed:` line to
+their projects' `landed_to` names, listing every round, stage and switch it closed and
+the source commit each was closed at. It sends no separate `On:` line for a stage whose only open
+switch was that install step. The notices timer runs the same close on each pass.
 `mark ROUND N1 --done` on an install step does that read and refuses while this
 environment does not carry the landing, naming the record's commit. `--record PTR`
 marks a landing that was installed elsewhere and does not read the record.
@@ -1219,8 +1239,9 @@ step that turns a switch off again, and for a `needs = "lead"` key the core read
 answered `off` (the step is done, and the lead marks it). A `needs = "lead"` switch with
 no answer stays off at landing: the operator is asked on or off, and the step is the
 operator's until an answer stands. A key the core reads answered as an install question
-counts as answered. `moxi rounds next` names each due step the lead owes, with its `how`
-and the mark command.
+counts as answered. An install step is the director's third kind of obligation, never
+the operator's. `moxi rounds next` names each due step the lead or director owes, with
+its `how`; an install step names `moxi rounds installed` as what follows.
 
 **What the operator hears.** A finish that lands a stage with switches says so in its
 Landed line (see The merge queue), sent to every `landed_to` name whenever it says
@@ -1237,13 +1258,22 @@ stage once they are due, sends `On: alpha/search B1, N1 N2 done.`. An `off` ruli
 closes the last step sends no On line. With `landed_to` empty, as shipped, none of these
 lines goes anywhere: the switches still show wherever the operator looks.
 
+An open install step comes first instead: `Landed, not installed yet: <round> <stage>
+is on <target> (<commit>, batch <id>). The install at <prefix> doesn't carry it yet
+(N<n>); <how>.` Other open switches follow in the groups above. The closing run sends
+`Installed: <round> <stage> (N<n>); the install at <prefix> is at <commit>.`. When the
+steps it closed are carried by different source commits, it groups them by commit and
+names each group's own: `Installed: <round> <stage> (N<n>) at <commit>; <round> <stage>
+(N<n>) at <commit>; the install at <prefix> carries each at that commit.`.
+
 **Where the operator sees them.** Every open switch with no answer, due or not, and
 every due step that is the operator's, each once, is listed with what waits on the
 operator: `list --waiting` (under `Waiting on you`, each with its `how` and the `rule`
 or `mark` command that answers it), its `--summary` count, the read API's `waiting()`
 and `operator_items()`, the page's `waiting` and its `yours` group and close cell, and
 in the Claude apps the `startup` section and `open_questions`. A step the lead owes and
-a closed switch are not listed. When the log has no answer for a key, these lists read
+a closed switch and an install step owed by the director are not listed. When the log
+has no answer for a key, these lists read
 the key from the core, one `moxi config <module> show --json` per module in a listing;
 if its install question is answered, they list nothing for it.
 For an unanswered due key, they also read the core's timer fence to decide who owes the
@@ -2253,7 +2283,8 @@ unseen.
 `Landed: <round> <stage> is on <target> (<commit>, batch <id>).`, to the comms names
 `defaults.landed_to` lists (a project's own `landed_to` replaces it). Where the stage has
 switches the line names them, and starts `Landed, still off:` while a step is open (see
-Switches). A plain `moxi
+Switches). An open install step instead makes its first clause `Landed, not installed
+yet:` and names the install prefix, switch and update line. A plain `moxi
 rounds finish` sends it once `finish.done` is recorded and a merge action is `ok` or
 `found`, to every name, with no batch, and prints `Landed line:` with the names comms
 reached; a finish with no merge on its target sends none. The lander sends it after a
@@ -2320,6 +2351,18 @@ operator's answer among it. Open stalls appear in `moxi rounds list`, `moxi roun
 next --json` and the Rounds page even when comms is unavailable. The timer is off until
 `notices.timer = true` is set in rounds' config. While it is off, a failed notice waits
 for a later lander to retry it, and no stall is found or told.
+
+An install step is not operator work. The timer keeps one clock for each install prefix
+and host that is behind, from its oldest open install step. Its one notice names every
+round and stage that install does not carry and both the recorded update line and `moxi
+rounds installed`. A later landing adds another step to `next` and `show` but sends no
+second notice. Once an installed run closes all of that install's steps, its next
+landing starts a new clock. Each step is owed by its project's director, or by its
+round's lead when no director is set, and every owner of a step there gets the notice
+once, as its named copy, with the queue owner. When the steps have more than one owner,
+the notice names each step's (`owed by <name>`). An owner whose first step there lands
+while the install is still behind starts its own clock and is told once; a later step
+for an owner already told sends nothing.
 
 `notices.tell_stalls` (true by default) is the switch of the stall part alone. Set it to
 false and the timer still closes install steps, retries lander notices, Landed lines and
@@ -2755,6 +2798,8 @@ fails before it writes: put a test in `packages/rounds/tests` and run pytest fro
 | `flows` | `{}` | your own flows by name, each a list of steps; one named like a built-in flow replaces it |
 | `tiers` | `["fix", "small", "full"]` | the flows from lightest to heaviest; each must be a flow |
 | `models` | `{}` | the model each tier names, per harness or one for all; see below |
+| `levels` | five levels | the urgency levels a build can stand at, `[levels.<name>]`; see "Urgency levels and kinds" below |
+| `kinds` | seven kinds | the kinds of build and the level each gives, `[kinds.<name>]`; see below |
 | `defaults.trace` | `false` | run the trace check when a design is frozen |
 | `defaults.start_when_ready` | `false` | commission every stage by itself once what it waits for has finished, and tell the round's lead (see the self-start, under Stages) |
 | `defaults.idle_days` | `14` | days a build's head may go without a commit before the read API's `builds` gives the build as idle |
@@ -3539,6 +3584,42 @@ Since 0.1.6, with one place too:
   once;
 - on Windows a check ends when the rounds process that started it dies.
 
+### A check's temp folder
+
+pytest keeps every run's temp tree in one shared folder under its temp root, and one
+run's end can remove another's tree there. So each command rounds runs that runs a
+project's tests gets a temp folder of its own, in pytest's `PYTEST_DEBUG_TEMPROOT`: the
+check in every form (scoped, `--full`, `--step`, `ci.local`), a lane's run on its
+machine, the lander's candidate runs and a pre-check part. It works for any project, on
+every system; a command that doesn't run pytest just leaves the folder empty. `TMPDIR`
+and the rest of the command's environment stay as they were.
+
+The folder is named `mxc-` and six characters, with a lock file `mxc-<6>.lock` beside it
+while the command runs. It goes in the first of these places that is outside Moxi's own
+folders and whose path is short enough (at most 12 bytes, links resolved) for a test's
+Unix socket under it:
+
+1. the folder the caller's `PYTEST_DEBUG_TEMPROOT` names;
+2. the system temp folder;
+3. `/tmp`, on Linux and macOS.
+
+When none is short enough it goes in `/tmp`, and on Windows, where Python makes no Unix
+sockets, in the system temp folder. When every one is inside Moxi's own folders the
+command is refused, naming them.
+
+A command that passes has its folder removed. One that fails, or is ended at its time
+limit, keeps its folder if it holds anything, with `mxc-<6>.kept` beside it: JSON naming
+when it was kept, the command, its working folder and its output file, and the place
+passed over for its length, if one was. Each place keeps the newest three. A pre-check
+part that runs on detached keeps its folder until no process uses it. Before rounds makes
+a folder it removes those a killed command or an ended detached part left: ones whose
+lock is free and that no process of yours works in or names. It touches nothing else in
+the place.
+
+A test run that makes its own folder inside its temp root (Moxi's own tests do) makes it
+inside this one, so a kept folder holds it too. A run whose own settings put its temp
+elsewhere leaves this folder empty.
+
 ### Lanes
 
 A lane is another machine a check can run on, reached over ssh: a machine of the
@@ -3874,6 +3955,45 @@ place in it.
 
 rounds reads no environment variable but the ones that place its directories,
 `MOXI_ROUNDS_HOME` and the rest, and `MOXI_HOME`.
+
+## Urgency levels and kinds
+
+`[levels]` names the urgency levels a build can stand at, and `[kinds]` the kinds of
+build, each giving a level. Both are configuration: a table you set replaces the whole
+shipped default, and nothing in rounds reads a level's or a kind's name to decide what
+to do, only what the table declares. `moxi config rounds init` writes both defaults.
+This version ships the tables, their check and two reads in the read API (interface
+11); no command sets a build's level yet, so every build stands where it stood before.
+
+The shipped levels, in order: `critical` (runs alone through CI, first; lands while the
+queue is paused; asks the operator first), `priority`, `normal` (the plain level),
+`low` and `parked` (never runs until released). Each `[levels.<name>]` takes:
+
+| Key | What it says |
+|---|---|
+| `order` | required; a whole number from 1, unique; lower stands first in every line |
+| `runs` | required; `alone`, `batched` or `never` |
+| `lands_while_paused` | true or false, default false |
+| `asks` | true or false, default false: the level is given only once the operator says yes |
+| `unanswered` | on a level that asks: `below`, `target-red`, `reason` or `wait`; left out it reads `below` (the highest batched level that doesn't ask) |
+| `plain` | true on exactly one batched level that doesn't ask: the level of a build nothing sets one for |
+| `doc` | one line on what the level is for |
+
+The shipped kinds: `red-main` and `lander` (critical), `ruled` and `unblocks`
+(priority), `work` (normal), `low` (low) and `backlog` (parked). Each `[kinds.<name>]`
+takes `level` (required, a configured level), `doc`, `rank` (where a build of the kind
+starts within its level, -99 to 99, higher first, default 0) and the guards it runs:
+`needs_target_red`, `needs_ruling` and `names_unblocked` (true or false), and
+`unblocks_level` (a level's name, only with `names_unblocked`).
+
+`moxi config rounds check` refuses a table that breaks a rule, naming it: the order
+must read the levels that run alone, then the batched ones, then the one that never
+runs; exactly one level runs never; exactly one is plain; a never level neither asks nor
+lands while paused; a name is lower-case letters, digits and dashes. It also names each open
+build whose recorded level is no longer configured, or now declares other values, and
+still passes: a build keeps what its level declared when it was set, so a config edit
+never moves an open build. Only that command prints the note, not `moxi config set` or
+the doctor, and a round whose log can't be read is left out of it.
 
 ## The page
 
@@ -4251,6 +4371,19 @@ Interface 9 adds `reading()`, a context manager: the calls made inside one
 `with api.reading():` block share their reads of other rounds, each round's log read
 once while it is unchanged and again once it changes. Each call opens a block of its
 own, which joins the caller's. The launcher's queue tick runs its whole pass in one.
+
+Interface 11 adds two reads for whoever orders work by urgency level (10 is not
+offered). `levels()` gives the configured levels in order, each `{"name", "order",
+"runs", "plain", "asks", "doc"}`. `build_levels(stages)` takes a list of `(round,
+stage)` and gives one answer for each, in order: for an open build with a level on
+record, `{"level", "as_set", "order", "rank", "configured", "old_urgent": false}`,
+`as_set` being what the level declared when it was set; for an open build marked urgent
+(`finish --urgent`) and with no level on record, the plain level at rank 0 with
+`old_urgent: true`; else None, for a stage with no open build or whose build has
+neither. A build is open from its commission until it lands or ends, in a round that
+is open; a level and an urgent mark are read from the same open build. Once a build has
+a level on record, the level is all that is read, whatever urgent mark it also carries.
+A round that can't be read raises.
 
 A call never writes, the index included, `make_step_scratch` apart. A round whose log can't be read is returned as
 unreadable, with the file and the line, and is never left out. What a command refuses,

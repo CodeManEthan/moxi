@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- For module authors: the test kit's one sign-in opens no page, so on WebKit it no
+  longer starts a module's page server while its sign-in context closes.
+- A browser session opened from the operator's own terminal, and a phone paired from one,
+  now carries that person mark. Module page servers can read it through ui interface 4's
+  `person()`; the shell adds `X-Moxi-Person: 1` only to marked proxied requests and strips
+  a browser-supplied copy. Settings passes a marked request to each of its own `moxi config`
+  write children as `MOXI_UI_PERSON=1`; unmarked children carry no value.
 - For module authors: every test shell puts a failing stand-in for every core harness
   program ahead of the machine's programs on `PATH`. A fake harness a test put first in
   its temporary files still wins. Page servers and commands they start can no longer
