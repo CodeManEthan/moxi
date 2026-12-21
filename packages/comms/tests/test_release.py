@@ -29,6 +29,7 @@ SCRIPTS = {
     "moxi-comms-codex": "moxi_comms.adapters.codex:main",
     "moxi-comms-opencode": "moxi_comms.adapters.opencode_wrapper:main",
     "moxi-comms-pi": "moxi_comms.adapters.pi_wrapper:main",
+    "moxi-comms-acp": "moxi_comms.adapters.acp_wrapper:main",
     "moxi-comms-provision": "moxi_comms.provision:main",
 }
 

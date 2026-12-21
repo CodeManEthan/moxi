@@ -1108,6 +1108,12 @@ harness names it (Pi's, such as `anthropic-messages`), and a `ready` event carri
 `record_path`, the file the harness writes the session's records to as turns knows it at
 the event (Claude Code's transcript, Pi's session file).
 
+An `interaction` listener row hears of an ACP session's permission prompts and questions,
+each with its record as `interaction`. An open record comes only once the guards have
+judged the request and left it open, so it is one that waits for an answer; the closed
+record comes for every request, with `how` and `by` saying who answered. The session's
+watchers, its chat and its list of open requests show a request from the moment it opens.
+
 ## After a tool call
 
 A registered module's `after-tool` listener row hears each tool call once it ran, and the
