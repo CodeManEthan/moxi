@@ -75,6 +75,10 @@ CLAUDE_SHIM = {"cache": CACHE_HARNESS, "harness": "claude"}
 CODEX = {"cache": CACHE_HARNESS, "harness": "codex"}
 OPENCODE = {"cache": CACHE_HARNESS, "harness": "opencode"}
 PI = {"cache": CACHE_HARNESS, "harness": "pi"}
+COPILOT = {"cache": CACHE_HARNESS, "harness": "copilot"}
+MUSE = {"cache": CACHE_HARNESS, "harness": "muse"}
+ANTIGRAVITY = {"cache": CACHE_HARNESS, "harness": "antigravity"}
+GROK = {"cache": CACHE_HARNESS, "harness": "grok"}
 #: comms' tools in the Claude apps, through the connector: a person at the other end, who
 #: reads mail when a tool call asks for it, so it is never held for a cold cache.
 CONNECTOR = {"cache": CACHE_PERSON}
@@ -87,7 +91,8 @@ SPEECH = {"cache": CACHE_PERSON}
 
 #: The built-in kinds, by name, in the order the daemon has always listed them.
 BUILT_IN = {"claude-shim": CLAUDE_SHIM, "codex": CODEX, "opencode": OPENCODE,
-            "pi": PI, CONNECTOR_KIND: CONNECTOR, "speech": SPEECH}
+            "pi": PI, "copilot": COPILOT, "muse": MUSE, "antigravity": ANTIGRAVITY,
+            "grok": GROK, CONNECTOR_KIND: CONNECTOR, "speech": SPEECH}
 
 #: What an evidence function answers when its record exists but cannot be read.
 UNREADABLE = "unreadable"

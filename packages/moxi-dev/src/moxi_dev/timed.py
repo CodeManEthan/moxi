@@ -492,7 +492,7 @@ class _Run:
                     result.busy = max(result.busy or 0.0, float(timed["other"]))
                 results[nodeid] = {"package": package, **{key: timed.get(key) for key in (
                     "outcome", "clock", "gauge", "other", "line", "reading", "budget",
-                    "unit", "failure")}}
+                    "unit", "failure", "reason")}}
         result.gauge = gates[0].get("gauge") if gates else None
         result.waited_s = sum(float(gate.get("waited_s") or 0) for gate in gates)
         result.code = 1 if broke or result.counts["failed"] else (

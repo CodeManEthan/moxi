@@ -539,6 +539,41 @@ def test_commands_max_holds_the_next_command(tmp_path, monkeypatch):
         queue.remove("second")
 
 
+def test_a_watcher_counts_apart_holds_no_place_and_waits_watchers_full(tmp_path,
+                                                                       monkeypatch):
+    monkeypatch.setattr(tick, "_settings", lambda: {
+        "queue.enabled": True, "queue.commands_max": 1, "queue.watchers_max": 1,
+        "queue.command_wall_clock_s": 14400,
+    })
+    work = tmp_path / "shared"
+    work.mkdir()
+    sleeper = script(tmp_path, "import time\ntime.sleep(60)\n")
+    stamp = script(tmp_path, "import os, sys, time\n"
+                   "open(sys.argv[1], 'w').write(os.environ.get('MOXI_LAUNCHER_QUEUE_RUN', ''))\n"
+                   "time.sleep(60)\n")
+    for job_id in ("watch-1", "watch-2"):
+        queue.add(queue.Asked(command=True, watcher=True, argv=(sys.executable, str(sleeper)),
+                              job_id=job_id, cwd=str(work), caller_cwd=str(tmp_path),
+                              notify="lead"))
+    seen = tmp_path / "stamp.txt"
+    add_command(tmp_path, "plain", stamp, str(seen), cwd=work)
+    run_tick()
+    try:
+        assert find("watch-1").state == "running"
+        assert find("watch-1").settings["count_apart"] is True
+        assert find("watch-1").place is None
+        assert find("watch-2").reason == "watchers-full"
+        assert find("plain").state == "running"
+        wait_for(seen.exists, timeout=30)
+        wait_for(lambda: seen.read_text(encoding="utf-8") == find("plain").request_id,
+                 timeout=30)
+    finally:
+        for job_id in ("watch-1", "plain"):
+            queue.remove(job_id, end=True)
+            wait_ended(job_id)
+        queue.remove("watch-2")
+
+
 def test_the_wall_clock_ends_a_command_process_tree(tmp_path, monkeypatch):
     # The bound is 3 s: on Linux a harness's start time reads up to 1 s early (the boot
     # time is kept in whole seconds), and the tree writes its child's pid well inside

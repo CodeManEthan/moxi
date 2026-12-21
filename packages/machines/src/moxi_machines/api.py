@@ -1,14 +1,17 @@
-"""machines' library, interface 1: the record of the user's machines, read.
+"""machines' library, interfaces 1 and 2: the record of the user's machines, read.
 
 Other modules reach it through `moxi.modules.load("machines", interface=1).api` while
-machines is optional for them. Every function here reads; none writes. The writes are
-`moxi_machines.acts`, which is not part of interface 1.
+machines is optional for them. Interface 2 is interface 1 plus `SSH_END_GRACE_S`; a caller
+that reads it loads machines with `interface=2`. Every function here reads; none writes.
+The writes are `moxi_machines.acts`, which is part of neither interface.
 
 - `Machine`: one machine, each default filled in, with `is_test` and `by_ssh`.
 - `machines(env=None)`: every machine, in the record's order.
 - `machine(name, env=None)`: one machine by name, ignoring case, or None.
 - `ssh_argv(machine, command, options=())`: the words of one ssh session to a machine;
   `ValueError` for a machine with `reach = "none"`.
+- `SSH_END_GRACE_S` (interface 2): how long, in seconds, Moxi lets an ssh it must stop
+  end by itself before anything stronger.
 - `unreached(machine, stderr=, error=)`: why a session failed, as an `Unreached` holding
   `reason` and `fix`.
 - `client_found(machine)`: whether the machine's ssh client is here.
@@ -24,7 +27,15 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from .probe import Checked, Unreached, check, client_found, ssh_argv, unreached
+from .probe import (
+    SSH_END_GRACE_S,
+    Checked,
+    Unreached,
+    check,
+    client_found,
+    ssh_argv,
+    unreached,
+)
 from .record import Machine, RecordError
 
 
@@ -50,4 +61,5 @@ def start_line(env: Mapping[str, str] | None = None) -> str | None:
 
 
 __all__ = ["Machine", "RecordError", "Checked", "Unreached", "machines", "machine",
-           "ssh_argv", "unreached", "client_found", "check", "start_line"]
+           "ssh_argv", "SSH_END_GRACE_S", "unreached", "client_found", "check",
+           "start_line"]

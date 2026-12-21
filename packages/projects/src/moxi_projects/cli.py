@@ -186,7 +186,7 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi projects") -> i
     except ProjectsError as exc:
         name = f"{prog} {args.verb}" + (f" {args.action}" if args.verb == "agents" else "")
         print(f"{name}: {exc.reason}", file=sys.stderr)
-        if exc.fix:
+        if exc.fix and exc.fix != exc.reason:
             print(f"  fix: {exc.fix}", file=sys.stderr)
         return exc.exit_code
 

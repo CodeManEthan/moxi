@@ -10,7 +10,7 @@ return. turns and comms are its optional links. Its doctor rows (`DOCTOR`) read 
 record and turns' start plan, and reach no machine.
 """
 
-INTERFACES = frozenset({1})
+INTERFACES = frozenset({1, 2})
 API = "moxi_machines.api"
 #: What `moxi machines` runs, in process, as `main(argv, prog="moxi machines")`.
 CLI = "moxi_machines.cli:main"

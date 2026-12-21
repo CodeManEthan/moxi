@@ -16,7 +16,9 @@
   until `moxi memory reindex`.
 - ingest: each harness's last catch-up walk, the sources changed since it (behind, the
   same count as `moxi memory status`'s backlog), the compressed Codex rollouts memory
-  can't read, and a request waiting for the writer lock. A request queued behind a
+  can't read, and a request waiting for the writer lock. `warn` for a harness whose
+  sessions are here and that memory leaves out because the sessions installed is too old
+  to read it right (`ingest.reader_is_right`), with the fix that updates sessions. A request queued behind a
   running rebuild, or one younger than `WAITING_WARN`, is said and needs nothing; an
   older one is a `warn` whose fix is `moxi memory ingest`, since any child that takes
   and frees the lock starts it. A failed child's message is the core's record row
@@ -35,8 +37,8 @@
   the user commits and pushes them). While the index came from an export (config
   `import.from`), the row says so: ingest is off. `off` with no project set and no
   import.
-- start: memory is on turns' start list for each harness it reads, and its listener rows
-  import. `warn` when it is off the list (no start line, no lists); `fail` when a row
+- start: memory is on turns' start list for each harness it reads that turns has a start
+  for (the others are passed by), and its listener rows import. `warn` when it is off the list (no start line, no lists); `fail` when a row
   doesn't import.
 - sessions: rows in the session table, with an identity, settled, and with each launch
   kind. `warn` when memory's state store can't be opened or read.
@@ -48,6 +50,9 @@
   warns.
 - recall: the chat recall, off, or on with the reason none can start (`warn`). It is
   left out while memory's config can't be read.
+
+No row names a Grok or Muse that has no root on this machine and nothing in the index
+(`status.left_out`).
 
 No row writes anything: the index is opened to read, and the state store only when it
 is there.
@@ -62,6 +67,10 @@ from moxi.doctor import Row
 MODULE = "memory"
 CONFIG = "moxi config memory"
 REINDEX = "moxi memory reindex"
+#: The fix for a sessions too old to read a harness right.
+UPDATE_SESSIONS = "moxi install sessions"
+#: What a row says when every harness of config `harnesses` is left out of it.
+NONE_HERE = "no session store of a configured harness on this machine"
 #: A request waiting this many seconds for the writer lock, with no rebuild running, is
 #: a `warn`: the child that held the lock didn't start it on its way out.
 WAITING_WARN = 600.0
@@ -71,7 +80,7 @@ def rows() -> Iterator[Row]:
     """Every check's row."""
     from moxi.config import ConfigError
 
-    from . import settings
+    from . import settings, status
 
     try:
         config = settings.read()
@@ -79,6 +88,8 @@ def rows() -> Iterator[Row]:
         yield Row(MODULE, "config", "fail", f"memory's config can't be read: {exc}", CONFIG)
         config = None
     harnesses = tuple(config["harnesses"]) if config else settings.HARNESSES
+    absent = status.left_out(harnesses)
+    harnesses = tuple(h for h in harnesses if h not in absent)
     checks = (("index", _index, ()), ("ingest", _ingest, (harnesses,)),
               ("folders", _roots_row, (harnesses,)), ("sets", _sets, (config,)),
               ("export", _export, (config,)),
@@ -208,11 +219,15 @@ def _ingest(harnesses) -> Row:
     from .clock import show
 
     waiting, waiting_warn = _waiting()
+    old = [h for h in harnesses if not ingest.reader_is_right(h) and status.has_root(h)]
+    too_old = [f"{h}: not read, since the sessions installed doesn't offer interface "
+               f"{ingest.WHOLE_READ[h]}; update sessions" for h in old]
     try:
         reader = index.open_read()
     except (index.IndexMissing, index.IndexUnreadable):
         return Row(MODULE, "ingest", "warn", "; ".join(
-            ["no index yet, so nothing is ingested", *waiting]), REINDEX)
+            ["no index yet, so nothing is ingested", *too_old, *waiting]),
+            f"{UPDATE_SESSIONS}; {REINDEX}" if old else REINDEX)
     with reader as r:
         walks = {h: index.meta_get(r.conn, f"last_walk.{h}") for h in harnesses}
         compressed = ingest.not_read(r.conn)
@@ -221,6 +236,8 @@ def _ingest(harnesses) -> Row:
     parts = []
     state = "ok"
     for harness, last in walks.items():
+        if harness in old:
+            continue
         root = api.root(harness)
         if not os.path.lexists(root):
             # a walk counts such a harness as read: it has nothing to read
@@ -241,8 +258,10 @@ def _ingest(harnesses) -> Row:
     parts += waiting
     if waiting_warn:
         state = "warn"
-    return Row(MODULE, "ingest", state, "; ".join(parts) or "no harness configured",
-               "moxi memory ingest" if state == "warn" else None)
+    fix = "moxi memory ingest" if state == "warn" else None
+    if old:
+        state, fix = "warn", "; ".join([UPDATE_SESSIONS, *([fix] if fix else [])])
+    return Row(MODULE, "ingest", state, "; ".join([*too_old, *parts]) or NONE_HERE, fix)
 
 
 #: The fix for an archive folder that didn't answer, or was never listed whole.
@@ -425,7 +444,10 @@ def _start(harnesses) -> Row:
                    + "; ".join(broken), "reinstall memory: moxi install memory")
     off = []
     for harness in harnesses:
-        plan = moxi_turns.start_plan(harness)
+        try:
+            plan = moxi_turns.start_plan(harness)
+        except ValueError:      # turns has no start for this harness
+            continue
         if not any(e.name == MODULE for e in plan.entries):
             why = dict(plan.skipped).get(MODULE, "not on start.order")
             off.append(f"{harness} ({why})")
@@ -508,7 +530,7 @@ def _retention(harnesses) -> Row:
     items = [item for item in api.retention() if item.harness in harnesses]
     warn = any(item.warn for item in items)
     return Row(MODULE, "retention", "warn" if warn else "ok",
-               "; ".join(item.brief for item in items) or "no harness configured",
+               "; ".join(item.brief for item in items) or NONE_HERE,
                "moxi doctor sessions" if warn else None)
 
 

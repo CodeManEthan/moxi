@@ -333,3 +333,24 @@ def test_load_hooks_ask_listeners_but_leave_ready_to_the_accepted_load(
         server.stop()
         end_endpoint(endpoint)
         watcher.join(2)
+
+
+@needs_unix_sockets
+def test_a_clear_the_host_ran_raises_no_second_ready_at_its_start(monkeypatch, turns_env):
+    harness = HookHarness()
+    harness.start_source = lambda source: "clear"
+    harness.start_raised = lambda source: source == "clear"
+    settled = []
+    harness.mcp_ready = lambda: settled.append("mcp")
+    endpoint = Endpoint(harness, registry=_registry(),
+                        session_id=harness.session_id).open()
+    server = codex_hooks.HookServer(harness, endpoint.dir / "hooks.sock").start()
+    try:
+        output = _ping(monkeypatch, server.socket_path, "SessionStart",
+                       {"session_id": "thread-1", "source": "startup"})
+        assert json.loads(output)["hookSpecificOutput"]["additionalContext"] == \
+            "context at start"
+        assert endpoint.facts().ready is None and settled == []
+    finally:
+        server.stop()
+        end_endpoint(endpoint)

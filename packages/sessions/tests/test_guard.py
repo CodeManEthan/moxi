@@ -391,11 +391,12 @@ def test_every_script_handed_to_a_shell_is_judged_in_its_own_dialect(home):
 def test_a_script_past_the_depth_is_judged_by_its_words(home):
     t = word(transcript(home))
     deep = f"cat {t}"
-    for _ in range(readguard.DEPTH):
+    depth = importlib.import_module("moxi_turns.guards.paths").SCRIPT_DEPTH
+    for _ in range(depth):
         deep = f"bash -c {shlex.quote(deep)}"
     assert refused("Bash", {"command": deep}, home)
     past = t
-    for _ in range(readguard.DEPTH + 1):
+    for _ in range(depth + 1):
         past = f"bash -c {shlex.quote(past)}"
     assert refused("Bash", {"command": past}, home)
 
@@ -763,6 +764,25 @@ def test_the_doctor_row_is_ok_when_turns_list_alone_turns_it_on(home, own_config
     assert "turns' guards.run" in row.detail
 
 
+def test_the_doctor_row_warns_when_turns_offers_no_shell_interface(home, own_config,
+                                                                  monkeypatch):
+    write_config(own_config, "[guard]\ntranscript_read = true\n")
+    real = modules.load
+
+    def older(name, *, interface=None):
+        found = real(name, interface=interface)
+        if name == "turns" and interface is None:
+            found = found._replace(interfaces=frozenset(
+                n for n in found.interfaces if n != readguard.SHELL_INTERFACE))
+        return found
+
+    monkeypatch.setattr(modules, "load", older)
+    row = doctor.guard_row()
+    assert row.state == "warn", row.detail
+    assert "shell commands aren't judged until turns is updated" in row.detail
+    assert row.fix == "moxi install turns"
+
+
 def test_the_doctor_row_warns_when_on_and_turns_is_absent(home, own_config, monkeypatch):
     write_config(own_config, "[guard]\ntranscript_read = true\n")
     real = modules.available
@@ -822,11 +842,16 @@ def test_named_under_is_the_apis_and_takes_reach_by_keyword():
 
     assert api.named_under is readguard.named_under
     parameters = inspect.signature(api.named_under).parameters
-    assert list(parameters) == ["call", "roots", "reach", "escapes"]
+    assert list(parameters) == ["call", "roots", "reach", "escapes", "exceptions",
+                                "strict"]
     assert parameters["reach"].kind is inspect.Parameter.KEYWORD_ONLY
     assert parameters["reach"].default is False
     assert parameters["escapes"].kind is inspect.Parameter.KEYWORD_ONLY
     assert tuple(parameters["escapes"].default) == ()
+    assert parameters["exceptions"].kind is inspect.Parameter.KEYWORD_ONLY
+    assert parameters["exceptions"].default is None
+    assert parameters["strict"].kind is inspect.Parameter.KEYWORD_ONLY
+    assert parameters["strict"].default is False
 
 
 def test_a_path_at_or_under_a_root_names_it_with_reach_or_without(spots):
@@ -963,6 +988,102 @@ def test_named_under_reads_no_call_it_does_not_know_and_lets_a_named_escape_thro
                          cwd=spots["beside"])
     assert readguard.named_under(chained, roots, escapes=["sessions"]) == (
         str(spots["kept"]),)
+
+
+def test_a_path_under_one_of_its_roots_exceptions_does_not_reach_that_root(spots):
+    open_dir = spots["kept"] / "open"
+    open_dir.mkdir()
+    kept = str(spots["kept"])
+    roots, exceptions = [kept], {kept: [str(open_dir)]}
+
+    def under(tool, tool_input, *, reach=False, cwd=spots["beside"]):
+        return readguard.named_under(reach_call(tool, tool_input, cwd=cwd), roots,
+                                     reach=reach, exceptions=exceptions)
+
+    excepted, other = word(open_dir / "a.md"), word(spots["kept"] / "b.md")
+    assert under("Read", {"file_path": str(open_dir / "a.md")}) == ()
+    assert under("Read", {"file_path": str(spots["kept"] / "b.md")}) == (kept,)
+    assert under("Write", {"file_path": str(open_dir / "x.md"), "content": "x"}) == ()
+    assert under("Edit", {"file_path": str(spots["kept"] / "x.md"), "old_string": "a",
+                          "new_string": "b"}) == (kept,)
+    assert under("Grep", {"pattern": "x", "path": str(open_dir)}, reach=True) == ()
+    # A search below a folder holding the root reaches the rest of it too.
+    for at in (spots["kept"], spots["parent"]):
+        assert under("Grep", {"pattern": "x", "path": str(at)}, reach=True) == (kept,), at
+    assert under("Bash", {"command": f"cat {excepted} {other}"}, reach=True) == (kept,)
+    assert under("Bash", {"command": f"cat {excepted}"}, reach=True) == ()
+    assert under("Bash", {"command": "ls"}, reach=True, cwd=open_dir) == ()
+    # Without the mapping, or for another root, an exception means nothing.
+    read = reach_call("Read", {"file_path": str(open_dir / "a.md")}, cwd=spots["beside"])
+    assert readguard.named_under(read, roots) == (kept,)
+    assert readguard.named_under(read, roots, exceptions={str(spots["beside"]): [
+        str(open_dir)]}) == (kept,)
+
+
+def test_a_path_reaches_its_root_through_a_real_form_under_no_exception(spots, tmp_path):
+    open_dir = spots["kept"] / "open"
+    open_dir.mkdir()
+    (spots["kept"] / "b.md").write_text("x", encoding="utf-8")
+    link_in = open_dir / "to-b.md"
+    link_open = tmp_path / "link-to-open"
+    try:
+        link_in.symlink_to(spots["kept"] / "b.md")
+        link_open.symlink_to(open_dir, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"this account can't make a symbolic link here: {exc}")
+    kept = str(spots["kept"])
+
+    def read(path, exception):
+        return readguard.named_under(
+            reach_call("Read", {"file_path": str(path)}, cwd=spots["beside"]), [kept],
+            exceptions={kept: [str(exception)]})
+
+    # Written under the exception, real outside it: the real form reaches the root.
+    assert read(link_in, open_dir) == (kept,)
+    # An exception named through a link excepts its real folder too.
+    assert read(open_dir / "a.md", link_open) == ()
+
+
+def test_on_windows_an_exception_holds_in_either_spelling_and_any_case(windows_rules):
+    data = "C:\\Users\\Some One\\data"
+    roots, exceptions = [data], {data: [data + "\\snap\\notes"]}
+    shell_open, shell_other = ('"C:/Users/Some One/data/snap/notes/a.md"',
+                               '"C:/Users/Some One/data/index.db"')
+
+    def under(tool, tool_input, *, reach=False):
+        got = turns.ToolCall(harness="claude", session_id=SESSION, agent_id=None, tool=tool,
+                             tool_use_id="toolu_1", input=tool_input,
+                             cwd="C:\\work\\project", env={"USERPROFILE": WIN_HOME})
+        return readguard.named_under(got, roots, reach=reach, exceptions=exceptions)
+
+    for path in ("C:\\Users\\Some One\\data\\snap\\notes\\a.md",
+                 "c:/users/SOME ONE/Data/Snap/Notes/a.md", "~/data/snap/notes/a.md"):
+        assert under("Read", {"file_path": path}) == (), path
+    for path in ("C:\\Users\\Some One\\data\\index.db", "c:/users/some one/DATA/x",
+                 "C:\\Users\\Some One\\data\\snap\\notes-old\\a.md"):
+        assert under("Read", {"file_path": path}) == (data,), path
+    assert under("Write", {"file_path": "C:/Users/Some One/data/snap/notes/x.md",
+                           "content": "x"}) == ()
+    assert under("Bash", {"command": f"cat {shell_open} {shell_other}"}) == (data,)
+    assert under("Bash", {"command": f"cat {shell_open}"}, reach=True) == ()
+    assert under("Grep", {"pattern": "x", "path": "C:/Users/Some One/data/snap"},
+                 reach=True) == (data,)
+
+
+def test_on_macos_an_exception_holds_in_any_case(spots, monkeypatch):
+    monkeypatch.setattr(readguard, "_MACOS", True, raising=False)
+    (spots["kept"] / "open").mkdir()
+    kept = str(spots["kept"])
+
+    def under(command, *, reach=False):
+        return readguard.named_under(
+            reach_call("Bash", {"command": command}, cwd=spots["beside"]), [kept],
+            reach=reach, exceptions={kept: [str(spots["kept"] / "open")]})
+
+    excepted = word(spots["parent"] / "KEPT" / "Open" / "a.md")
+    other = word(spots["parent"] / "Kept" / "b.md")
+    assert under(f"cat {excepted}", reach=True) == ()
+    assert under(f"cat {excepted} {other}") == (kept,)
 
 
 def test_a_pi_path_its_reader_cant_place_raises(spots):

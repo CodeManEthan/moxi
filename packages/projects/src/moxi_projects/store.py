@@ -20,9 +20,10 @@ also after the page's server has restarted. Step 3 adds `project_dirs`, which ke
 project's named directories (`Project.dirs`). Stores at versions 1 and 2 are still read;
 absent tables read as empty.
 
-A store newer than this code raises `TooNew` (exit 3); a write still locked out when the
-busy timeout ends raises `Busy` (exit 75); a store that can't be opened or read raises
-`Unreadable` (exit 1).
+A store newer than this code raises `TooNew` (exit 3). A migration the core refuses
+raises `UpgradeRefused` (exit 3) carrying that refusal's own text. A write still locked
+out when the busy timeout ends raises `Busy` (exit 75); a store that can't be opened or
+read raises `Unreadable` (exit 1).
 
 The row writes below run inside that transaction, given its connection. Each enforces the
 rules of `moxi_projects.rules` and the store's own: keys unique ignoring case, roots unique
@@ -45,7 +46,7 @@ import moxi.store
 
 from . import api
 from .api import DEFAULT_KIND, NotFound, Project, TooNew, Unreadable
-from .errors import Refused, Usage
+from .errors import Refused, UpgradeRefused, Usage
 from .rules import (check_agent, check_dir_name, check_dir_path, check_key,
                     check_kind_name, check_root, same_root)
 
@@ -147,6 +148,8 @@ def writing(where: str | None = None) -> Iterator[sqlite3.Connection]:
     try:
         try:
             moxi.store.migrate(conn, STEPS)
+        except moxi.store.StoreUpgradeRefused as exc:
+            raise UpgradeRefused(exc) from None
         except moxi.store.StoreTooNew as exc:
             raise TooNew(where, exc.version, exc.known) from None
         with moxi.store.transaction(conn):
@@ -194,6 +197,8 @@ def setup() -> int:
         return _say(api._unreadable(where, exc), sys.stderr)
     try:
         moxi.store.migrate(conn, STEPS)
+    except moxi.store.StoreUpgradeRefused as exc:
+        return _say(UpgradeRefused(exc), sys.stderr)
     except moxi.store.StoreTooNew as exc:
         return _say(TooNew(where, exc.version, exc.known), sys.stderr)
     except (sqlite3.Error, OSError) as exc:
@@ -205,7 +210,7 @@ def setup() -> int:
 
 def _say(exc: api.ProjectsError, stream) -> int:
     print(f"moxi-projects: {exc.reason}", file=stream)
-    if exc.fix:
+    if exc.fix and exc.fix != exc.reason:
         print(f"  fix: {exc.fix}", file=stream)
     return exc.exit_code
 
