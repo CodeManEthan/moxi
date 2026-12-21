@@ -762,8 +762,9 @@ the record along REV's first-parent line (`main`) back N days (7) from REV's tim
 machine on its own, the machine it runs on first. It prints each machine's set factor, its
 newest measured commit and how many commits behind REV it is, its newest tick, and each
 test's newest counted outcome with its reading and budget, a failure's range of commits,
-and the tests with no counted outcome. A line before the machines says how many tests this
-machine's own strict reading covers; `--machine` naming another machine leaves it out.
+and the tests with no counted outcome. A result with no reading shows its failure, skip
+or xfail cause when the record has one. A line before the machines says how many tests
+this machine's own strict reading covers; `--machine` naming another machine leaves it out.
 Exit 1 when a test's newest counted outcome failed on any machine; 3 when some test of a
 machine's set has no counted outcome, or no machine has a complete run in the window; 0
 otherwise. A machine with no complete run and no counted failure is listed and stays out

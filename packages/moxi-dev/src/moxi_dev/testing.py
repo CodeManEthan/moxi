@@ -401,8 +401,9 @@ every timed test the gate meets is "not measured: no gauge on this system".
 
 A timed test reports what it measured through the `timed_reading` fixture, called once:
 `timed_reading(value, budget, unit)`, with `clock="child"` when a child process measured
-itself and the test read what it printed. A test that doesn't call it still records its
-outcome.
+itself and the test read what it printed. Under the gate, a timed test that passes
+without calling it fails and says what call is missing. A test that fails or skips
+without a reading records its cause.
 
 Selection. Five variables, read from the environment pytest starts with, change what
 runs; `moxi-dev check` sets them for each suite, and a contributor may set them by hand:
@@ -438,9 +439,9 @@ under `MOXI_TEST_TIMED=hold`, the `held` tests' ids. Under the idle gate each ti
 has a `timed` entry: `outcome`, `clock` (`wall` or `child`), `gauge` (`stat`, `systimes`,
 `loadavg` or `none`), `other` (other work over its window, or at the gate's last sample when it
 never ran), `line`, `reading`, `budget` and `unit` (from `timed_reading`, else null),
-`failure` (a failure's text, kept when the gate voided it) and `waited_s`; and the file
-has a `gate` entry: the gauge, the line, the deadline, the gate's first sample and the
-seconds it waited in all. It goes to the path in
+`failure` (a failure's text, kept when the gate voided it), `reason` (a skip's or
+xfail's reason) and `waited_s`; and the file has a `gate` entry: the gauge, the line,
+the deadline, the gate's first sample and the seconds it waited in all. It goes to the path in
 `MOXI_TEST_DURATIONS`, else to
 `moxi-dev/durations.json` in pytest's cache directory; with neither (the cache plugin
 off) nothing is written. While the run is live, its controller flushes each phase's
@@ -2804,7 +2805,7 @@ class _Gate:
             "outcome": report.outcome, "clock": "wall", "gauge": self.gauge.kind,
             "other": None, "line": self.line, "reading": None, "budget": None,
             "unit": None, "failure": report.longreprtext if report.failed else None,
-            "waited_s": 0.0}
+            "reason": None, "waited_s": 0.0}
         entry.update(item.stash.get(_READING, {}))
         kept_out = item.stash.get(_KEPT_OUT, None) if call.when == "call" else None
         if kept_out is not None:
@@ -2826,6 +2827,21 @@ class _Gate:
                 report.outcome = "skipped"
                 # The shape pytest gives a skip: where, and the reason after `Skipped: `.
                 report.longrepr = (os.fspath(where), (line or 0) + 1, f"Skipped: {reason}")
+        if call.when == "call" and report.passed and not hasattr(report, "wasxfail") \
+                and _READING not in item.stash:
+            failure = (f"{item.nodeid} passed with no reading: a timed test reports what "
+                       "it measured with timed_reading(value, budget, unit), or fails or "
+                       "skips with its cause")
+            report.outcome = "failed"
+            report.longrepr = failure
+            entry.update(outcome="failed", failure=failure)
+        wasxfail = getattr(report, "wasxfail", None)
+        if wasxfail is not None:
+            entry["reason"] = str(wasxfail)
+        elif report.skipped:
+            text = (str(report.longrepr[2]) if isinstance(report.longrepr, tuple)
+                    else report.longreprtext)
+            entry["reason"] = (text.rpartition("Skipped: ")[2] or text).strip()
         setattr(report, _TIMED_REPORT, entry)
         return report
 
