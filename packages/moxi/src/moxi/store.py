@@ -363,10 +363,10 @@ def _gate(conn: sqlite3.Connection, found, version: int, known: int, *,
     try:
         _store_claim.before_step(conn, found, version, known,
                                  StoreUpgradeRefused, test_owned=test_owned)
-    except StoreUpgradeRefused as refused:
+    except StoreUpgradeRefused as exc:
         if conn.in_transaction:
             conn.execute("ROLLBACK")
-        _store_claim.note_refusal(refused)
+        _store_claim.note_refusal(exc)
         raise
 
 

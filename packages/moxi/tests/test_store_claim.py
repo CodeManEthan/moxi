@@ -899,7 +899,7 @@ def test_a_note_that_cannot_be_written_changes_neither_the_refusal_nor_its_time(
 
 
 @pytest.mark.skipif(os.name != "posix", reason="a folder's mode bits are POSIX")
-def test_a_note_in_a_read_only_state_folder_is_dropped(tmp_path, monkeypatch):
+def test_a_note_in_a_read_only_state_dir_is_dropped(tmp_path, monkeypatch):
     checkout = tmp_path / "checkout"
     checkout.mkdir()
     state_dir = Path(_store_claim._notes_dir()).parent
