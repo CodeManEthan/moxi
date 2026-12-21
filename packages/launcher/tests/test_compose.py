@@ -820,8 +820,10 @@ def test_a_refused_host_refuses_a_headless_resume_or_fork_with_the_reason(monkey
 
 def test_without_a_reason_every_codex_branch_is_as_before(monkeypatch):
     """No reason, as from a turns older than the call: the host where it is, today's
-    words where it isn't."""
+    words where it isn't. The host's headless branch needs Unix sockets, which Windows
+    lacks, so they are pinned here as other host tests pin them."""
     monkeypatch.setattr(presets, "_codex_extra_installed", lambda: True)
+    monkeypatch.setattr(presets, "unix_sockets", lambda: True)
     assert codex.compose(codex_values(target="headless"),
                          ctx(**HEADLESS_CODEX, brief="b")).mode == "host"
     got = codex.compose(codex_values(target="headless"),
