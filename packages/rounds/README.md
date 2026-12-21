@@ -3864,8 +3864,9 @@ path, the entry's note and the skills to load. It never refuses a call. It is of
 asks about it, and `moxi config set rounds watched_paths_guard.enabled true` turns it
 on. A change reaches a running session only at its start or at a `ready` (a resume, a
 clear, a compaction). Each path and entry is named once per agent in a session's
-endpoint process. It sees only the file-writing tools of Claude Code (`Write`, `Edit`),
-Codex (`apply_patch`) and Pi (`write`, `edit`, a `codemode` script's calls among them,
+endpoint process. It sees the file-writing tools of Claude Code (`Write`, `Edit`),
+Codex (`apply_patch`), Copilot (`Write`, `Edit`), Muse (`write_file`, `edit_file`) and
+Pi (`write`, `edit`, a `codemode` script's calls among them,
 each path read as Pi reads it, `moxi.paths.pi_path`; one that can't be placed is in no
 project): a shell command that writes a file is not seen, and neither
 is any OpenCode write, since turns has no point before an OpenCode tool call. In a

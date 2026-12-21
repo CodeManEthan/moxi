@@ -22,25 +22,29 @@ count (memory's live data folder holds the snapshots, and the seat's snapshot's 
   clears it (`changed_env`);
 - a path it names, or a file it writes, is at or under a protected entry and under none
   of its exceptions, compared as written and by its real path;
-- it searches below a path (a `Grep` or `Glob`, Pi's `grep`, `find` and `ls`, every
-  shell word, a path in the input of a tool the reader doesn't know, and a shell
-  command's or a pathless `Grep`'s or `Glob`'s working folder) and a protected entry lies
-  at or under it, whatever its exceptions: `~`, `/`, a drive's root or any folder holding
+- it searches below a path (a `Grep` or `Glob`, Pi's `grep`, `find` and `ls`, Muse's
+  `search`, every shell word, a path in the input of a tool the reader doesn't know, and
+  a shell command's or a pathless `Grep`'s, `Glob`'s or `search`'s working folder) and a
+  protected entry lies at or under it, whatever its exceptions: `~`, `/`, a drive's root
+  or any folder holding
   one;
 - it writes (Claude Code's `Write`, `Edit`, `MultiEdit` and `NotebookEdit`, a Codex
-  patch, OpenCode's and Pi's `write` and `edit`) anywhere under the snapshot, whose
+  patch, OpenCode's and Pi's `write` and `edit`, Copilot's `Write` and `Edit`, Muse's
+  `write_file` and `edit_file`) anywhere under the snapshot, whose
   frozen notes are open to reads, not writes.
 
 The paths a call names are read by sessions' reader, the one its transcript-read guard
-uses, in its strict reading (`named_under` with `strict`, interface 14), which reads any
-tool by its input: a `command` as shell text, and any string that is a path. A shell
+uses, in its strict reading (`named_under` with `strict`, interface 14), which reads a
+known file tool by its fields and any other tool by its input: a `command` as shell text,
+and any string that is a path. A shell
 command running `moxi sessions` passes whatever paths its own arguments name (`ESCAPES`):
 in a seat sessions reads past sessions only through the snapshot's cut list. Its leading
 assignments and its redirects are judged like any command's.
 
 **What it covers** (`CALLS`). Every call of Claude Code and Pi, Codex's shell and patches,
-and OpenCode's shell and writes. Codex's other tools and OpenCode's `read`, `grep`,
-`glob` and other tools are not read, and no call of any other harness is.
+OpenCode's shell and writes, Copilot's shell, reads, searches and writes, and Muse's
+shells, `read_file`, `search` and writes. Other tools of those harnesses, and every call
+of any other harness, are not read.
 
 **Fail closed.** It acts only in a test seat, so a call it can't judge is refused: a run
 folder whose protected paths don't read, a sessions without the reader, and what the
@@ -74,20 +78,28 @@ SNAPSHOT_ENV = "MOXI_MEMORY_SNAPSHOT"
 GUARD_NAME = "snapshot-read"
 GUARD_ID = f"memory.{GUARD_NAME}"
 SETTING = "guard.snapshot_read"
-#: The tools it covers, per harness: every call of Claude Code and Pi, and Codex's and
-#: OpenCode's shell and write calls.
+#: The tools it covers, per harness: every call of Claude Code and Pi, Codex's and
+#: OpenCode's shell and write calls, Copilot's shell, reads, searches and writes, and
+#: Muse's shells, reads, searches and writes.
 CALLS = {"claude": ("*",), "codex": ("Bash", "apply_patch"),
+         "copilot": ("Bash", "Edit", "Glob", "Grep", "Read", "Write"),
+         "muse": ("bash", "bash_input", "edit_file", "monitor", "powershell",
+                  "powershell_input", "read_file", "search", "write_file"),
          "opencode": ("bash", "edit", "shell", "write"), "pi": ("*",)}
 #: The file tools, per harness, whose text names files and not addresses, so no loopback
 #: address is looked for in it.
 NO_ADDRESS = {"claude": frozenset({"Edit", "Glob", "Grep", "MultiEdit", "NotebookEdit",
                                    "Read", "Write"}),
               "codex": frozenset({"apply_patch"}),
+              "copilot": frozenset({"Edit", "Glob", "Grep", "Read", "Write"}),
+              "muse": frozenset({"edit_file", "read_file", "search", "write_file"}),
               "opencode": frozenset({"edit", "write"}),
               "pi": frozenset({"edit", "find", "grep", "ls", "read", "write"})}
 #: The tools that write a file, per harness.
 WRITES = {"claude": frozenset({"Edit", "MultiEdit", "NotebookEdit", "Write"}),
           "codex": frozenset({"apply_patch"}),
+          "copilot": frozenset({"Edit", "Write"}),
+          "muse": frozenset({"edit_file", "write_file"}),
           "opencode": frozenset({"edit", "write"}),
           "pi": frozenset({"edit", "write"})}
 #: The `moxi` verbs whose shell commands pass whatever paths their arguments name.

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The strict reading of a call reads Copilot's `Read`, `Grep` and `Glob` and Muse's
+  `read_file` and `search` by their own fields, and both harnesses' writes through
+  `touched_files`. Copilot's `Read` takes `path`. Muse's `search` takes each of its
+  `paths`, or the working folder when it names none. A Copilot `Bash` on Windows is read
+  as `sh` and as PowerShell. The transcript-read guard is unchanged.
 - `moxi sessions list` and the sessions page count an Antigravity conversation's
   subagents and no longer list each one as a session of its own. The link is the
   conversation's own tracking files (`tracking_links`, no content read): a conversation

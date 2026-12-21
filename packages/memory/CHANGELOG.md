@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The snapshot-read guard covers Copilot and Muse. It reads Copilot's `Bash`, `Read`,
+  `Grep`, `Glob`, `Write` and `Edit` by Copilot's fields, and Muse's `bash`,
+  `bash_input`, `monitor`, `powershell`, `powershell_input`, `read_file`, `search`,
+  `write_file` and `edit_file`. Other tools of either harness are still not read.
 - A seat on a snapshot (interface 5): `snapshot_plan` reads a snapshot and gives the
   variables a seat runs with, making nothing; `make_snapshot_run` makes the run folder in
   the snapshot (the session table and recall log copied in, the run's lock, and the

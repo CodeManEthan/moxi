@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `touched_files` reads a Copilot `Write` and `Edit` from `path` and `file_text` or
+  `new_str`, and a Muse `write_file` and `edit_file` from `path` and `content` or
+  `replace`.
 - Grok Build's private ACP extensions now carry questions, mid-turn steering, session
   notifications, subagents and background tasks. Client hooks registered on every session
   give Grok pre- and after-tool points, including in always-approve mode and in subagents;

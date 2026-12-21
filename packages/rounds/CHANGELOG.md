@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The watched-paths guard covers Copilot's `Write` and `Edit` and Muse's `write_file`
+  and `edit_file`. It reads the file from `path`, with `file_text`, `new_str`, `content`
+  or `replace`.
 - `moxi rounds quiet -- COMMAND ...` now keeps install updates apart from checks,
   finishes, verdicts, merge-queue lander passes and their background carry checks with
   live process tickets. Both sides

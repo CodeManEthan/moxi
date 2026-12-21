@@ -164,7 +164,25 @@ def test_every_tool_kind_is_refused_on_a_live_place_and_passes_in_the_work_dir(s
             ("pi", "bash", lambda p: {"command": f"cat {word(p)}"}),
             ("pi", "write", lambda p: {"path": str(p), "content": "x"}),
             ("pi", "edit", lambda p: {"path": str(p), "edits": [{"oldText": "a",
-                                                                 "newText": "b"}]})):
+                                                                 "newText": "b"}]}),
+            ("copilot", "Read", lambda p: {"path": str(p)}),
+            ("copilot", "Grep", lambda p: {"pattern": "x", "path": str(p)}),
+            ("copilot", "Glob", lambda p: {"pattern": "*.md", "path": str(p.parent)}),
+            ("copilot", "Bash", lambda p: {"command": f"cat {word(p)}"}),
+            ("copilot", "Write", lambda p: {"path": str(p), "file_text": "x"}),
+            ("copilot", "Edit", lambda p: {"path": str(p), "old_str": "a", "new_str": "b"}),
+            ("muse", "read_file", lambda p: {"path": str(p)}),
+            ("muse", "search", lambda p: {"pattern": "x", "paths": [str(p)]}),
+            ("muse", "bash", lambda p: {"command": f"cat {word(p)}"}),
+            ("muse", "bash_input", lambda p: {"command": f"cat {word(p)}",
+                                              "chars": f"cat {word(p)}"}),
+            ("muse", "monitor", lambda p: {"command": f"tail -f {word(p)}"}),
+            ("muse", "powershell", lambda p: {"command": f"Get-Content '{p}'"}),
+            ("muse", "powershell_input", lambda p: {"command": f"Get-Content '{p}'",
+                                                    "chars": f"Get-Content '{p}'"}),
+            ("muse", "write_file", lambda p: {"path": str(p), "content": "x"}),
+            ("muse", "edit_file", lambda p: {"path": str(p), "find": "a",
+                                             "replace": "b"})):
         assert seat.refused(tool, form(live), harness=harness), (harness, tool)
         assert seat.judge(tool, form(mine), harness=harness) is None, (harness, tool)
 
@@ -190,6 +208,28 @@ def test_a_search_from_above_a_protected_place_is_refused(seat):
     assert seat.refused("Bash", {"command": "ls"}, cwd=home)
     assert seat.refused("Grep", {"pattern": "x"}, cwd=home)
     assert seat.judge("Bash", {"command": "ls"}) is None
+    assert seat.refused("Grep", {"pattern": "x"}, harness="copilot", cwd=home)
+    assert seat.refused("Glob", {"pattern": "**/*.jsonl"}, harness="copilot", cwd=home)
+    assert seat.refused("search", {"pattern": "x"}, harness="muse", cwd=home)
+    assert seat.refused("bash", {"command": "ls", "workdir": str(home)}, harness="muse")
+    assert seat.judge("search", {"pattern": "x", "paths": [str(seat.work)]},
+                      harness="muse") is None
+
+
+def test_a_copilot_or_muse_write_in_the_snapshots_notes_is_refused(seat):
+    frozen = seat.frozen
+    for harness, tool, tool_input in (
+            ("copilot", "Write", {"path": str(seat.notes / "n.md"), "file_text": "x"}),
+            ("copilot", "Edit", {"path": str(frozen), "old_str": "the", "new_str": "a"}),
+            ("muse", "write_file", {"path": str(seat.notes / "n.md"), "content": "x"}),
+            ("muse", "edit_file", {"path": str(frozen), "find": "the", "replace": "a"})):
+        reason = seat.judge(tool, tool_input, harness=harness)
+        assert reason is not None and "no agent changes" in reason, (harness, tool)
+
+
+def test_a_copilot_write_with_no_new_text_cant_be_judged(seat):
+    reason = seat.judge("Write", {"path": str(seat.work / "a.md")}, harness="copilot")
+    assert reason is not None and "can't judge" in reason
 
 
 def test_history_files_are_refused(seat):
