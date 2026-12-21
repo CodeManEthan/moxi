@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- An endpoint that loads the registered modules' listeners refuses to start when the
+  session's environment puts one of Moxi's places elsewhere than its own process's
+  environment does, before any listener is imported. The listeners, their threads and
+  their children read the process's environment, so they would have used another home
+  than the session's. An endpoint given a registry of its own isn't compared.
 - Grok Build's private ACP extensions now carry questions, mid-turn steering, session
   notifications, subagents and background tasks. Client hooks registered on every session
   give Grok pre- and after-tool points, including in always-approve mode and in subagents;

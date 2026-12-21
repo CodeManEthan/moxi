@@ -328,7 +328,7 @@ def start_ceiling(harness: str) -> int:
 def load(entries: Iterable | None = None, *, order: Iterable[str] | None = None,
          limit: int | None = None, env=None) -> Registry:
     """Read the group from this environment (or from `entries`, each with `.name` and
-    `.load()`, for tests), with the start list from turns' config unless `order` and
+    `.load()`: the group as a caller read it, or a test's), with the start list from turns' config unless `order` and
     `limit` are given. Never raises."""
     if entries is None:
         from moxi import modules

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A launch log at the launcher's own version gets the core's store claim when an installed
+  launcher opens it, without waiting for its lock. A log this code may not upgrade is refused
+  with the core's own words, `[store-upgrade-refused]`, a hint and exit 3, and a crossing that
+  meets it logs those words and gives no line, where it said a newer launcher wrote the log.
 - A Muse launch over ACP refuses `identity`, `scope`, `director` and `skills`, as Muse's other
   targets do. It took them and carried them nowhere.
 - Grok has an `acp` mode for turns' shared ACP host. It takes the launch's folder, keeps an

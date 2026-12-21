@@ -639,8 +639,11 @@ STEPS: tuple[str, ...] = (SCHEMA_1, SCHEMA_2, SCHEMA_3, SCHEMA_4, SCHEMA_5, SCHE
 def _migrate(conn: sqlite3.Connection) -> None:
     """Run `STEPS` with foreign keys off, as table rebuilds need, then restore them and
     check that no reference broke on the way. A reference an older launcher left broken
-    stays as it was. A store already at the last step is left alone."""
+    stays as it was. A store already at the last step gets only the core's claim
+    (`moxi.store.migrate` at the current version): an installed launcher takes the store
+    as its own, without waiting for the lock or failing the open."""
     if conn.execute("PRAGMA user_version").fetchone()[0] == len(STEPS):
+        store.migrate(conn, STEPS)
         return
     foreign_keys = bool(conn.execute("PRAGMA foreign_keys").fetchone()[0])
     if foreign_keys:
@@ -879,10 +882,11 @@ def connect(db: str | Path | None = None, *, env: Mapping[str, str] | None = Non
     `db` defaults to `path(env)`. With `create=False` nothing is created: a missing store
     raises `NoLaunchLog`, and so does a file that holds no schema yet (an empty file, or
     one another process has only just created), which is left as it is; both say nothing
-    was launched. A store at an older schema version is still moved forward. A store
-    written by a newer launcher raises `moxi.store.StoreTooNew`, and any other failure to
-    open one (a lock held past `timeout`, a corrupt file, a permission error) its own
-    error.
+    was launched. A store at an older schema version is still moved forward, unless this
+    code may not upgrade it (`moxi.store.StoreUpgradeRefused`, a `StoreTooNew` with its
+    own words). A store written by a newer launcher raises `moxi.store.StoreTooNew`, and
+    any other failure to open one (a lock held past `timeout`, a corrupt file, a
+    permission error) its own error.
     """
     where = path(env) if db is None else db
     try:
