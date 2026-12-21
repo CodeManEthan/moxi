@@ -416,6 +416,7 @@ def check_due(name: str, stage: str) -> dict:
     return launch_reads.check_due(name, stage)
 
 
+@_one_read
 def levels() -> list[dict]:
     """The urgency levels `[levels]` configures, in order (interface 11): each
     `{"name", "order", "runs", "plain", "asks", "doc"}`. Takes no lock and writes
@@ -425,6 +426,7 @@ def levels() -> list[dict]:
     return [one.row() for one in level_reads.configured()]
 
 
+@_one_read
 def build_levels(stages) -> list[dict | None]:
     """For each `(round, stage)` of `stages`, the level its open build is at, in the
     order asked (interface 11). A build is open from its commission until it lands or
