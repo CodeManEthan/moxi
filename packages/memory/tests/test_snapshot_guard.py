@@ -8,7 +8,6 @@ import importlib
 import json
 import os
 import subprocess
-import sys
 import time
 from pathlib import Path
 
@@ -594,11 +593,8 @@ def test_on_macos_a_protected_path_in_another_case_is_judged(monkeypatch, tmp_pa
     upper = str(tmp_path / "NOTES" / "a.md")
     assert refused("Read", {"file_path": upper})
     assert refused("Write", {"file_path": upper, "content": "x"})
-    assert refused("Bash", {"command": f"cat {upper}"})
+    assert refused("Bash", {"command": f'cat "{upper}"'})
     assert not refused("Read", {"file_path": str(tmp_path / "DATA/Snapshots/0190/NOTES/a.md")})
     assert refused("Read", {"file_path": str(tmp_path / "DATA/Snapshots/0190/cache/x")})
 
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32",
-                                reason="Windows: memory's index locks with fcntl, so memory "
-                                       "doesn't run there")

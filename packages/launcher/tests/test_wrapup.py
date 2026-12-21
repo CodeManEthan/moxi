@@ -14,8 +14,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from moxi import files
 
 from moxi_launcher import (
+    accounts,
     presets,
     queue,
     queue_store,
@@ -23,6 +25,7 @@ from moxi_launcher import (
     store,
     targets,
     tick,
+    usage_client,
     waiter,
     wrapup,
 )
@@ -41,6 +44,8 @@ def quiet(monkeypatch):
     monkeypatch.setattr(queue, "_comms_installed", lambda comms: False)
     monkeypatch.setattr(tick, "_settings", lambda: {"queue.enabled": True})
     monkeypatch.setattr(tick, "claude_stable_prefix_supported", lambda: True)
+    # A quota card asks usage, which can run a harness's own command: no test reaches it.
+    monkeypatch.setattr(usage_client, "api", lambda: None)
 
 
 class Usage:
@@ -1087,6 +1092,7 @@ def test_an_agy_quota_card_records_tells_and_exits_once(tmp_path, monkeypatch):
         "entry": "a1",
         "harness": "antigravity",
         "request_id": job.request_id,
+        "reset_from": "card",
         "room_at": datetime(2026, 12, 15, 13, 51, 2, tzinfo=timezone.utc).timestamp(),
         "seen_at": seen_at,
         "slot": "3",
@@ -1184,6 +1190,287 @@ def test_an_unread_agy_quota_reset_names_the_card_and_24_hour_fallback(
                 if "stopped at agy's quota card" in event.detail.get("text", "")]
     assert '"Individual quota reached for this account"' in notice.detail["text"]
     assert "Its reset did not parse, so the lane holds 24 h." in notice.detail["text"]
+
+
+# -- a quota card's one read of usage ------------------------------------------------------
+
+CARD_SEEN = datetime(2026, 12, 13, 20, 25, tzinfo=timezone.utc)
+#: The 1.5.32 capture's own reset, read at `CARD_SEEN`.
+CARD_RESET = datetime(2026, 12, 15, 13, 51, 2, tzinfo=timezone.utc).timestamp()
+
+
+class LimitsApi:
+    """usage's `limits`: counts its calls, and answers `rows` or raises `error`."""
+
+    def __init__(self, rows=(), *, error: Exception | None = None, during=None) -> None:
+        self.rows, self.error, self.during = tuple(rows), error, during
+        self.calls: list[dict] = []
+
+    def limits(self, **asked):
+        self.calls.append(asked)
+        if self.during is not None:
+            self.during()
+        if self.error is not None:
+            raise self.error
+        return SimpleNamespace(rows=self.rows)
+
+
+def spent(resets_at: float, *, limit_id="gemini", minutes=10080):
+    return SimpleNamespace(limit_id=limit_id, window_minutes=minutes, state="fresh",
+                           used_percent=100.0, resets_at=resets_at)
+
+
+class CardRun:
+    """One queued run at agy's quota card, its watches and what they did."""
+
+    def __init__(self, tmp_path, monkeypatch, usage, *, account="antigravity",
+                 rows=None) -> None:
+        self.job = running(tmp_path, rule="")
+        monkeypatch.setattr(store, "now", lambda: store.stamp(CARD_SEEN))
+        monkeypatch.setattr(usage_client, "api", lambda: usage)
+        self.api = HeldApi(name="AGY_QUOTA", rows=rows if rows is not None else
+                           QUOTA_CAPTURE.read_text(encoding="utf-8").splitlines())
+        self.clock, self.exits = Clock(), []
+        self.conn = store.connect()
+        fresh = queue_store.find(self.conn, self.job.job_id)
+        assert fresh is not None
+        queue_store.update(self.conn, fresh.seq,
+                           runs=[{**fresh.last_run, "usage_account": account}])
+        self.row = held_row(self.conn, self.job)
+        self.watch = self.fresh_watch()
+
+    def fresh_watch(self):
+        return held_watch(
+            self.conn, self.job, self.api, self.clock,
+            exit_session=lambda request_id: self.exits.append(request_id)
+            or SimpleNamespace(exit_code=0, data={"outcome": "exited"}))
+
+    def read(self, watch=None) -> None:
+        (watch or self.watch)(self.row)
+        self.clock.now += wrapup.SWITCH_POLL_S
+
+    def mark(self) -> None:
+        job = queue_store.find(self.conn, self.job.job_id)
+        queue_store.add_event(
+            self.conn, job, "quota-usage-asked",
+            {"request_id": job.request_id, "slot": "3", "at": store.now()},
+            once_key=f"quota-usage-asked:{job.request_id}")
+
+    def kinds(self, kind: str) -> list:
+        return events(self.job, kind)
+
+    @property
+    def card(self) -> dict:
+        [event] = self.kinds("quota-card")
+        return event.detail
+
+    @property
+    def notice(self) -> str:
+        [text] = [e.detail["text"] for e in self.kinds("notice")
+                  if "stopped at agy's quota card" in e.detail.get("text", "")]
+        return text
+
+    @property
+    def unread(self) -> list[str]:
+        return [line for line in self.watch.lines if "usage unread" in line]
+
+
+@pytest.fixture
+def card_run(tmp_path, monkeypatch):
+    made: list[CardRun] = []
+
+    def make(usage, **given) -> CardRun:
+        made.append(CardRun(tmp_path, monkeypatch, usage, **given))
+        return made[-1]
+
+    yield make
+    for run in made:
+        run.conn.close()
+
+
+def busy_locks(monkeypatch, *busy: int) -> list[int]:
+    """Make the queue lock's takings of these numbers, from 1, meet a busy lock."""
+    real, taken = wrapup._locked, [0]
+
+    def locked(lock, wait_s, call):
+        taken[0] += 1
+        if taken[0] in busy:
+            raise files.LockTimeout(Path("queue.lock"), 4242)
+        return real(lock, wait_s, call)
+
+    monkeypatch.setattr(wrapup, "_locked", locked)
+    return taken
+
+
+def test_quota_card_takes_usage_reset(card_run):
+    reset = CARD_RESET - 45
+    usage = LimitsApi([spent(reset), spent(CARD_RESET + 9000, limit_id="3p")])
+    run = card_run(usage)
+    run.read()
+    assert usage.calls == [{"harness": "antigravity", "usage_account": "antigravity",
+                            "pull": True, "env": None}]
+    assert run.card["room_at"] == reset
+    assert (run.card["reset_from"], run.card["limit_id"],
+            run.card["window_minutes"]) == ("agy-usage", "gemini", 10080)
+    assert "(agy usage's reset for its 7-day gemini window)" in run.notice
+    assert run.exits == [run.job.request_id] and run.unread == []
+
+
+def test_quota_card_asks_usage_once(card_run, monkeypatch):
+    usage = LimitsApi([spent(CARD_RESET - 45)])
+    run = card_run(usage)
+    busy_locks(monkeypatch, 2)            # the marker's write goes in, the card's doesn't
+    run.read()
+    assert len(usage.calls) == 1 and run.kinds("quota-card") == []
+    run.read()
+    run.read()
+    assert len(usage.calls) == 1
+    [marker] = run.kinds("quota-usage-asked")
+    assert marker.detail == {"request_id": run.job.request_id, "slot": "3",
+                             "at": store.stamp(CARD_SEEN)}
+    assert run.card["room_at"] == CARD_RESET - 45     # the answer it kept
+    assert run.exits == [run.job.request_id]
+
+
+def test_quota_card_asks_usage_after_its_marker_and_outside_the_lock(card_run):
+    seen = []
+
+    def during():
+        with files.lock(tick.lock_path(), timeout_s=0):
+            seen.append(len(run.kinds("quota-usage-asked")))
+
+    usage = LimitsApi([spent(CARD_RESET)], during=during)
+    run = card_run(usage)
+    run.read()
+    assert seen == [1] and run.unread == []
+
+
+@pytest.mark.parametrize("error", [None, RuntimeError("usage broke")])
+def test_quota_card_restart_asks_nothing_again(card_run, monkeypatch, error):
+    usage = LimitsApi([spent(CARD_RESET - 45)], error=error)
+    run = card_run(usage)
+    busy_locks(monkeypatch, 2)
+    run.read()
+    assert len(usage.calls) == 1 and run.kinds("quota-card") == []
+    run.read(run.fresh_watch())
+    assert len(usage.calls) == 1
+    assert (run.card["room_at"], run.card["reset_from"]) == (CARD_RESET, "card")
+
+
+def test_quota_card_busy_marker_asks_nothing(card_run, monkeypatch):
+    usage = LimitsApi([spent(CARD_RESET - 45)])
+    run = card_run(usage)
+    busy_locks(monkeypatch, 1)
+    run.read()
+    assert usage.calls == [] and run.exits == []
+    assert run.kinds("quota-usage-asked") == [] and run.kinds("quota-card") == []
+    run.read()
+    assert len(usage.calls) == 1 and run.card["reset_from"] == "agy-usage"
+
+
+def test_quota_card_marker_written_meanwhile_asks_nothing(card_run, monkeypatch):
+    usage = LimitsApi([spent(CARD_RESET - 45)])
+    run = card_run(usage)
+    real, marked = wrapup._locked, []
+
+    def locked(lock, wait_s, call):
+        if not marked:
+            marked.append(True)
+            run.mark()
+        return real(lock, wait_s, call)
+
+    monkeypatch.setattr(wrapup, "_locked", locked)
+    run.read()
+    assert marked and usage.calls == []
+    assert len(run.kinds("quota-usage-asked")) == 1
+    assert run.card["reset_from"] == "card"
+
+
+def test_quota_card_already_recorded_asks_nothing(card_run):
+    usage = LimitsApi([spent(CARD_RESET - 45)])
+    run = card_run(usage)
+    job = queue_store.find(run.conn, run.job.job_id)
+    queue_store.add_event(run.conn, job, "quota-card", {"request_id": job.request_id},
+                          once_key=f"quota-card:event:{job.request_id}")
+    run.read()
+    assert usage.calls == [] and run.kinds("quota-usage-asked") == []
+    assert len(run.kinds("quota-card")) == 1 and run.exits == []
+
+
+def test_quota_card_usage_missing_keeps_card_reset(card_run):
+    run = card_run(None)
+    run.read()
+    run.read()
+    assert (run.card["room_at"], run.card["reset_from"]) == (CARD_RESET, "card")
+    assert "limit_id" not in run.card
+    assert "(the card's reset)" in run.notice
+    assert run.unread == ["quota card: agy's usage unread: UsageMissing: usage is not "
+                          "installed or offers no limits interface"]
+
+
+def test_quota_card_usage_raises_said_once(card_run, monkeypatch):
+    usage = LimitsApi(error=ValueError("'antigravity' is not a harness with limits"))
+    run = card_run(usage)
+    busy_locks(monkeypatch, 2)
+    run.read()
+    run.read()
+    assert len(usage.calls) == 1
+    assert run.unread == ["quota card: agy's usage unread: ValueError: 'antigravity' is "
+                          "not a harness with limits"]
+    assert run.card["reset_from"] == "card" and run.exits == [run.job.request_id]
+
+
+UNPARSED = ("Individual quota reached for this account", "Resets in tomorrow")
+
+
+def test_quota_card_unparsed_and_no_usage_holds_24h(card_run):
+    run = card_run(None, rows=UNPARSED)
+    run.read()
+    assert run.card["room_at"] == CARD_SEEN.timestamp() + 86400
+    assert run.card["reset_from"] == "fallback"
+    assert "(the 24 h fallback)" in run.notice and f'"{UNPARSED[0]}"' in run.notice
+    assert "Its reset did not parse, so the lane holds 24 h." in run.notice
+
+
+def test_quota_card_unparsed_takes_usage_reset(card_run):
+    reset = CARD_SEEN.timestamp() + 7200
+    run = card_run(LimitsApi([spent(reset, minutes=300)]), rows=UNPARSED)
+    run.read()
+    assert (run.card["room_at"], run.card["reset_from"]) == (reset, "agy-usage")
+    assert "its 5-hour gemini window" in run.notice
+    assert "did not parse" not in run.notice
+
+
+def test_quota_card_unlisted_run_asks_with_no_account(card_run):
+    usage = LimitsApi([spent(CARD_RESET - 45)])
+    run = card_run(usage, account="unlisted")
+    run.read()
+    assert [asked["usage_account"] for asked in usage.calls] == [None]
+    assert (run.card["room_at"], run.card["usage_account"]) == (
+        CARD_RESET - 45, "unlisted")
+
+
+def test_quota_card_unlisted_run_with_listed_accounts_asks_nothing(card_run, monkeypatch):
+    usage = LimitsApi([spent(CARD_RESET - 45)])
+    run = card_run(usage, account="unlisted")
+    monkeypatch.setattr(accounts, "configured", lambda harness, env=None: ["one"])
+    run.read()
+    assert usage.calls == [] and run.card["reset_from"] == "card"
+    [line] = run.unread
+    assert "the run's account is unlisted" in line
+
+
+def test_an_antigravity_run_that_names_no_account_has_one_usage_knows():
+    """The core's implicit account is what such a run records, and usage takes its id."""
+    from moxi import accounts as core_accounts
+
+    usage_accounts = pytest.importorskip("moxi_usage.accounts")
+    chosen = accounts.choose(SimpleNamespace(values={}, sources={},
+                                             harness="antigravity"))
+    assert chosen.id == "antigravity" != accounts.UNLISTED
+    assert core_accounts.default("antigravity").id == chosen.id
+    assert accounts.configured("antigravity") == []
+    assert usage_accounts.by_id(chosen.id).harness == "antigravity"
 
 
 def test_a_held_screen_is_told_once_per_showing_and_cleared(tmp_path):

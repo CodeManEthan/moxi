@@ -52,8 +52,8 @@ read the cut list; the state template, from the trimmed index; the index's recor
 config copies; the manifest and `excluded.jsonl`; the purge of the index copy and the
 state template; their seal; the files made read-only; and the rename.
 
-Memory takes `fcntl` locks and runs only on Linux and macOS, so snapshots exist there;
-this module's own locks go through `moxi.files`.
+A cut's locks go through `moxi.files`, and its lock file goes after its lock is let go,
+since Windows removes no file a process has open.
 """
 
 from __future__ import annotations
@@ -319,16 +319,28 @@ def _cutting(env):
     remove_stale_parts(env)
     snapshot_id = secrets.token_hex(6)
     lock = snaps / f".{snapshot_id}.part.lock"
-    with files.lock(lock, timeout_s=0):
-        part = snaps / f".{snapshot_id}.part"
-        part.mkdir(mode=0o700)
-        try:
-            yield snapshot_id, part
-        except BaseException:
-            remove_tree(part)
+    try:
+        with files.lock(lock, timeout_s=0):
+            part = snaps / f".{snapshot_id}.part"
+            part.mkdir(mode=0o700)
+            try:
+                yield snapshot_id, part
+            except BaseException:
+                remove_tree(part)
+                raise
+    finally:
+        _remove_lock(lock)
+
+
+def _remove_lock(lock: Path) -> None:
+    """Remove a part's lock file, its lock already let go: Windows removes no file a
+    process has open. One another process has open there at that moment is left for a
+    later cut's `remove_stale_parts`."""
+    try:
+        lock.unlink(missing_ok=True)
+    except PermissionError:
+        if os.name != "nt":
             raise
-        finally:
-            lock.unlink(missing_ok=True)
 
 
 def remove_stale_parts(env: Mapping[str, str] | None = None) -> list[str]:
@@ -349,9 +361,9 @@ def remove_stale_parts(env: Mapping[str, str] | None = None) -> list[str]:
         try:
             with files.lock(lock, timeout_s=0):
                 remove_tree(snaps / f".{snapshot_id}.part")
-                lock.unlink(missing_ok=True)
         except (files.LockTimeout, RuntimeError):
             continue
+        _remove_lock(lock)
         removed.append(snapshot_id)
     return removed
 

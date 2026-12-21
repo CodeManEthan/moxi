@@ -593,7 +593,13 @@ def drop_marked_notes(copies: Sequence[NotesCopy], markers: Markers) -> list[str
             if not markers.holds(data.decode("utf-8", errors="replace")):
                 continue
             os.chmod(path.parent, 0o700)
-            path.unlink()
+            try:
+                path.unlink()
+            except PermissionError:
+                if os.name != "nt":
+                    raise
+                os.chmod(path, 0o600)   # Windows removes no read-only file
+                path.unlink()
             out.append(f"{each.live}/{rel}")
     return out
 

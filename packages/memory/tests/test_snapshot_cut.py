@@ -5,6 +5,7 @@ with no word made at or after the moment left in any byte of the snapshot."""
 
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -18,8 +19,6 @@ from moxi_sessions import api
 from moxi_memory import (cli, index, ingest, links, module, recalls, roots, settings, snapshot,
                          snapshot_index, state)
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32",
-                                reason="Windows: memory's index locks with fcntl, so memory doesn't run there")
 
 
 @pytest.fixture(autouse=True)
@@ -549,7 +548,7 @@ def test_a_root_not_caught_up_refuses_the_cut_and_names_it(change):
                     record.retry = (f"{root_path}/-work-project/s.jsonl",)
             roots.write(conn, "claude", records)
             conn.close()
-    with pytest.raises(snapshot.Refused, match=root_path) as refused:
+    with pytest.raises(snapshot.Refused, match=re.escape(root_path)) as refused:
         snapshot.add(ask("p5", at=AT))
     assert "moxi memory ingest" in refused.value.fix
     assert not snapshot.snapshots_dir().exists()

@@ -34,7 +34,7 @@ def setup() -> int:
         store.migrate_existing()
     except ServicesError as exc:
         print(f"services: {exc.reason}", file=sys.stderr)
-        if exc.fix:
+        if exc.fix and exc.fix != exc.reason:
             print(f"  fix: {exc.fix}", file=sys.stderr)
         return exc.exit_code
     return 0

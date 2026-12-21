@@ -42,6 +42,16 @@ def _sql(path, *statements) -> None:
         conn.close()
 
 
+def _refuse_loose(monkeypatch) -> None:
+    """This process is loose code, and the test fence does not own the store."""
+    import importlib
+
+    claim = importlib.import_module("moxi._store_claim")
+    monkeypatch.setattr(claim, "source", lambda: claim.Source("loose"))
+    monkeypatch.setattr(claim, "_test_owns", lambda path: False)
+    monkeypatch.setattr(claim, "_checkout_store_upgrade", False)
+
+
 def _make_roots(store_path, base) -> None:
     """Point every golden row at a directory of its own under `base`, made. The golden
     roots' own base is shared by every test, so nothing is made there."""
@@ -256,6 +266,23 @@ def test_setup_of_a_newer_store_is_exit_3(golden_copy, store_path, capsys):
     _sql(store_path, f"PRAGMA user_version = {api._VERSION + 1}")
     assert store.setup() == 3
     assert "moxi install projects" in capsys.readouterr().err
+
+
+def test_setup_of_a_refused_migration_exits_3_with_the_words_once(golden_copy, store_path,
+                                                                 capsys, monkeypatch):
+    _sql(store_path, f"PRAGMA user_version = {api._VERSION - 1}")
+    _refuse_loose(monkeypatch)
+    assert store.setup() == 3
+    err = capsys.readouterr().err
+    assert err.count("Nothing was changed") == 1
+    assert "MOXI_CHECKOUT_STORE_UPGRADE=1" in err
+    assert "moxi install projects" not in err
+    assert "  fix:" not in err
+    conn = sqlite3.connect(store_path)
+    try:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == api._VERSION - 1
+    finally:
+        conn.close()
 
 
 # --- the announcement --------------------------------------------------------------------

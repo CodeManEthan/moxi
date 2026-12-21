@@ -854,8 +854,28 @@ def _norm_path(path: str | os.PathLike) -> str:
     return os.path.normpath(os.fspath(path))
 
 
+#: The upload store's folder under sessions' data dir, and where each harness's sessions
+#: sit in it: a Claude Code projects root, a Codex sessions root, an OpenCode database.
+UPLOADS_DIR = "uploads"
+UPLOAD_PARTS = {CLAUDE: ("claude",), CODEX: ("codex",), OPENCODE: ("opencode", "opencode.db")}
+
+
+def uploads_dir(env: Mapping[str, str] | None = None) -> Path:
+    """The upload store: `<sessions data dir>/uploads`, over `env` (this process's
+    environment when None)."""
+    from moxi.paths import Layout
+
+    return Layout("sessions").data_dir(env) / UPLOADS_DIR
+
+
+def upload_root(harness: str, env: Mapping[str, str] | None = None) -> Path:
+    """The upload store's root for `harness`: its `claude` folder (laid out as a projects
+    root), its `codex` folder (laid out as a sessions root) or its OpenCode database."""
+    return uploads_dir(env).joinpath(*UPLOAD_PARTS[harness])
+
+
 def _roots_of(harness: str, env: Mapping[str, str] | None = None, *,
-              existing_cowork_only: bool = True,
+              existing_only: bool = True,
               with_cut: bool = True) -> tuple[HarnessRoot, ...]:
     """The harness's own roots, in shadowing order; with `with_cut`, then each folder of
     the configured cut list (`configured_cut`) that is none of them, of kind `cut`, so a
@@ -866,29 +886,30 @@ def _roots_of(harness: str, env: Mapping[str, str] | None = None, *,
         raise ValueError(f"{harness!r} is not a harness sessions reads")
     ordered: list[HarnessRoot] = [HarnessRoot(root(harness, env), LIVE)]
     seen: set[str] = {_norm_path(ordered[0].path)}
+
+    def add(path: Path, held_in: str) -> None:
+        key = _norm_path(path)
+        if key not in seen:
+            seen.add(key)
+            ordered.append(HarnessRoot(path, held_in))
+
     if harness == CLAUDE:
         from .settings import claude_account_dirs
 
         roots_env = os.environ if env is None else env
         home = _home(roots_env)
         for account_dir in claude_account_dirs():
-            account_root = _expand(account_dir, home) / "projects"
-            key = _norm_path(account_root)
-            if key not in seen:
-                seen.add(key)
-                ordered.append(HarnessRoot(account_root, LIVE))
-        cowork_roots = (cowork.cowork_dirs(env) if existing_cowork_only
+            add(_expand(account_dir, home) / "projects", LIVE)
+        cowork_roots = (cowork.cowork_dirs(env) if existing_only
                         else cowork.cowork_candidate_dirs(env))
         for cowork_root in cowork_roots:
-            key = _norm_path(cowork_root)
-            if key not in seen:
-                seen.add(key)
-                ordered.append(HarnessRoot(cowork_root, COWORK))
+            add(cowork_root, COWORK)
+    if harness in UPLOAD_PARTS:
+        store = upload_root(harness, env)
+        if not existing_only or os.path.exists(store):
+            add(store, UPLOADED)
     for archive_dir in archives.archive_dirs(harness):
-        key = _norm_path(archive_dir)
-        if key not in seen:
-            seen.add(key)
-            ordered.append(HarnessRoot(Path(archive_dir), ARCHIVE))
+        add(Path(archive_dir), ARCHIVE)
     if with_cut:
         try:
             cut = configured_cut()
@@ -906,9 +927,13 @@ def roots(harness: str, env: Mapping[str, str] | None = None) -> tuple[HarnessRo
     """Every root sessions reads `harness` from, in shadowing order, testing nothing:
 
     * `claude`: the reading process's live root; each other configured account's live
-      root; each existing Cowork root when `cowork.enabled` is true; each archive folder.
-    * `codex`: live root; each archive folder.
-    * `opencode`: live database.
+      root; each existing Cowork root when `cowork.enabled` is true; the upload store's
+      `claude` folder once an upload made it; each archive folder.
+    * `codex`: live root; the upload store's `codex` folder once made; each archive
+      folder.
+    * `opencode`: live database; the upload store's database once made.
+    * every other harness: live root; each archive folder. The upload store holds only
+      the three above (`UPLOAD_PARTS`).
 
     While sessions' config names a cut list, the folders its entries for `harness` were
     listed under instead, each of kind `cut`, in the list's order; none for a harness the
@@ -922,7 +947,7 @@ def roots(harness: str, env: Mapping[str, str] | None = None) -> tuple[HarnessRo
     cut = configured_cut()
     if cut is not None:
         return cut.roots(harness)
-    return _roots_of(harness, env, existing_cowork_only=True, with_cut=False)
+    return _roots_of(harness, env, existing_only=True, with_cut=False)
 
 
 def root_kind(harness: str, path: str | os.PathLike,
@@ -1192,6 +1217,7 @@ __all__ = [
     "RootOrigin",
     "Source",
     "UPLOADED",
+    "UPLOADS_DIR",
     "antigravity_root",
     "check_cut",
     "claude_head_name",
@@ -1219,4 +1245,6 @@ __all__ = [
     "sidecar_labels",
     "simple_header",
     "unpack",
+    "upload_root",
+    "uploads_dir",
 ]
