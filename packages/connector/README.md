@@ -88,7 +88,7 @@ call log (`moxi connector log`) shows what an app actually sent.
 forbids agent-to-agent relay for apps registered with Google, and comms' tools are such a
 relay, so Moxi is not a registered Gemini app. A custom app you add to your own Gemini is
 your own use of your own server. A Gemini sign-in's refresh token doesn't rotate, as
-Google asks; [`docs/security.md`](https://github.com/CodeManEthan/moxi/blob/moxi-connector-v0.1.3/packages/connector/docs/security.md)
+Google asks; [`docs/security.md`](https://github.com/CodeManEthan/moxi/blob/moxi-connector-v0.1.2/packages/connector/docs/security.md)
 says what that costs.
 
 ## Signing in
@@ -108,7 +108,7 @@ sign-in again from the app. Use a code only for a sign-in you started yourself.
 A code is minted only when an installed module can tell an agent session's processes from
 your terminal and says yes. comms provides that check: a shell or process inside a live
 comms session is refused. Without such a module, `moxi connector code` refuses and says
-so. [`docs/security.md`](https://github.com/CodeManEthan/moxi/blob/moxi-connector-v0.1.3/packages/connector/docs/security.md) says what the check stops and what it doesn't.
+so. [`docs/security.md`](https://github.com/CodeManEthan/moxi/blob/moxi-connector-v0.1.2/packages/connector/docs/security.md) says what the check stops and what it doesn't.
 
 A sign-in lasts `refresh_days` (30) after the app last refreshed it. The app refreshes on
 its own; when a grant expires or is revoked, the app asks you to sign in again, with a new
@@ -161,7 +161,7 @@ code, needs the public address set up first (a key is bound to it), and requires
 A key reaches what a sign-in reaches, as its identity. It lasts `refresh_days` past its
 last use, and `revoke <id>`, `revoke --all` and `disable` end it as they end sign-ins.
 `moxi connector grants` lists it with kind `key`. What a leaked key costs is in
-[`docs/security.md`](https://github.com/CodeManEthan/moxi/blob/moxi-connector-v0.1.3/packages/connector/docs/security.md).
+[`docs/security.md`](https://github.com/CodeManEthan/moxi/blob/moxi-connector-v0.1.2/packages/connector/docs/security.md).
 
 ## Callbacks
 
@@ -371,7 +371,7 @@ find out; the first real message shows it. The call log row
 says `recorded`, `refused`, `not-taken`, `no-answer` or `absent` (a call with none), with
 the module's word in `session_word`, and never holds the id. `startup` stays marked
 read-only: the one thing it writes is the calling chat's own address, through the module that keeps it
-([`docs/security.md`](https://github.com/CodeManEthan/moxi/blob/moxi-connector-v0.1.3/packages/connector/docs/security.md)).
+([`docs/security.md`](https://github.com/CodeManEthan/moxi/blob/moxi-connector-v0.1.2/packages/connector/docs/security.md)).
 
 **Handoffs.** notes' `handoff` tool, with notes' `connector` extra, files a handoff of
 the chat into your notes when you ask for one: what you decided, what was done, what is
@@ -392,7 +392,7 @@ when it was filed, its title, its path, which
 where the note lands and what it holds; `tools.withheld` turns `handoff` off like any
 tool. What this lets a chat write and carry into later chats without you asking, and what
 bounds it, is in
-[`docs/security.md`](https://github.com/CodeManEthan/moxi/blob/moxi-connector-v0.1.3/packages/connector/docs/security.md).
+[`docs/security.md`](https://github.com/CodeManEthan/moxi/blob/moxi-connector-v0.1.2/packages/connector/docs/security.md).
 
 **Chat handoffs and seat handoffs.** Moxi's agent sessions keep handoffs too, and the two
 are the same thing for two kinds of session: what one session leaves for the next. A seat
@@ -602,8 +602,8 @@ The first line installs `moxi`, the core, whose README covers the `moxi` command
 repository, [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi), lists the other
 modules.
 
-Read [`docs/security.md`](https://github.com/CodeManEthan/moxi/blob/moxi-connector-v0.1.3/packages/connector/docs/security.md) before you turn it on.
+Read [`docs/security.md`](https://github.com/CodeManEthan/moxi/blob/moxi-connector-v0.1.2/packages/connector/docs/security.md) before you turn it on.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-connector-v0.1.3/packages/connector/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-connector-v0.1.2/packages/connector/LICENSE).

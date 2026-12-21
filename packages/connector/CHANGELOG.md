@@ -9,8 +9,7 @@
   `on_identified_session(identifier, session)` when declared, and otherwise to
   `on_chat_session_as(session, None)` or else `on_chat_session`. A provider that does not
   declare `identity`, and one that declares it but not `on_chat_session_as`, is handed the
-  id as before. `on_chat_session_as` may answer False, which counts as not taken. The
-  connector is 0.1.3.
+  id as before. `on_chat_session_as` may answer False, which counts as not taken.
 - `startup` says what Moxi knows of the session id it was given: that the chat can be woken,
   that the id was refused before, that the `claude` command that would wake it can't be
   found or started, or that the id is saved and not tested yet. It sends nothing to the

@@ -998,7 +998,7 @@ dev = [
 
 [[package]]
 name = "moxi-connector"
-version = "0.1.3"
+version = "0.1.2"
 source = { editable = "packages/connector" }
 dependencies = [
     { name = "jsonschema" },

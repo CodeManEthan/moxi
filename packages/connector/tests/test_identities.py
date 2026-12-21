@@ -378,6 +378,45 @@ def test_a_broken_on_identified_session_blocks_only_a_grant_that_names_none():
     assert plain.fields["session"] == "not-taken" and plain.fields["session_failed"] == 0
 
 
+def test_a_broken_on_chat_session_leaves_the_id_to_on_chat_session_as():
+    took_as = []
+
+    def take(session, who):
+        took_as.append((session, who))
+
+    mail = caller(on_chat_session_as=take, on_chat_session="not a function")
+    reg = Registry.of({"comms": mail})
+    run(reg.start({}))
+    rows = {row.name: row for row in reg.status_rows()}
+    assert rows["comms session"].level == "warn"
+    assert rows["comms session"].text == (
+        "its on_chat_session can't be called, so the id is handed through "
+        "on_chat_session_as")
+    reg.startup.wait_s = reg.startup.session_wait_s = 2
+    session = "session_" + "a1B2" * 6
+    named, plain = Ctx("grok-app", bound=True), Ctx(None, bound=False)
+    run(reg.startup.call({"identifier": "alpha", "session": session}, named))
+    run(reg.startup.call({"identifier": "alpha", "session": session}, plain))
+    assert took_as == [(session, "grok-app"), (session, None)]
+    assert named.fields["session"] == "recorded" and plain.fields["session"] == "recorded"
+
+
+@pytest.mark.parametrize("answer", [True, 1, {"word": "works"}])
+@pytest.mark.parametrize(("identity", "bound"), [("grok-app", True), (None, False)])
+def test_on_chat_session_as_answering_neither_false_nor_text_counts_as_taken(
+        identity, bound, answer, caplog):
+    mail = caller(on_chat_session_as=lambda session, who: answer)
+    reg = Registry.of({"comms": mail})
+    run(reg.start({}))
+    [(module, take)] = reg.takers(bound=bound, identity=identity)
+    assert module == "comms" and take("alpha", "session_" + "a1B2" * 6) is None
+    with caplog.at_level("DEBUG", logger="moxi.connector.startup"):
+        _session, ctx, _result = _ask(mail, identity, bound=bound)
+    assert ctx.fields["session"] == "recorded" and ctx.fields["session_failed"] == 0
+    assert "session_word" not in ctx.fields
+    assert caplog.records == []
+
+
 # -- a key from its mint to its revoke -----------------------------------------------------------
 
 def test_a_key_works_until_it_lapses_and_each_use_moves_its_lapse_on(door, clock):
