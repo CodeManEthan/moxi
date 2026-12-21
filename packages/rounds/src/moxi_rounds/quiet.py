@@ -25,6 +25,12 @@ other:
   source's `commit`) matches what it read at start. Otherwise it removes its ticket,
   gives back what it holds, waits until no live pending stands and the record is not
   `updating` (`wait_clear`), and starts again fresh.
+- Only an update that is running holds a gated process. With no live pending, a record
+  left `updating` by an update that is gone is read as `failed` (`stalled_update`): once
+  its `since` is `moxi.source.UPDATE_STALE_S` old, or when its `since` doesn't read or is
+  more than that far ahead of now. Neither `announce` nor `wait_clear` waits for such a
+  record; a process that works on with one says so once, in one line on stderr naming
+  the record's file, its `since` and its age.
 - `moxi rounds quiet` takes `quiet.lock`, waits up to `--patience-minutes` (default 30)
   while any live ticket stands without writing `pending.json` (holding nobody back),
   checking every `POLL_S` (5 seconds). Once patience passes or no live ticket stands, it
@@ -40,6 +46,7 @@ process or a pid reused by another process is never treated as live.
 
 from __future__ import annotations
 
+import calendar
 import json
 import math
 import os
@@ -48,11 +55,11 @@ import sys
 import time
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from moxi import exit as exits
-from moxi import files, proc, source
+from moxi import files, proc, source, times
 
 from . import log, paths
 from .errors import BadArgument, RoundsError
@@ -88,6 +95,8 @@ READ_STEP_S = 0.005
 #: Clock and sleep hooks; tests patch these rather than `time`.
 _monotonic = time.monotonic
 _sleep = time.sleep
+#: The wall clock a record's `since` is read against; tests patch it too.
+_now = time.time
 
 
 class Blocked(Exception):
@@ -264,11 +273,37 @@ class Pending:
 
 @dataclass(frozen=True)
 class RecordStamp:
-    """The fields of `moxi-source.json` compared from a gated process's start."""
+    """The fields of `moxi-source.json` compared from a gated process's start, and the
+    `since` of a record that isn't `done`, kept to judge a stalled update but never
+    compared."""
 
     state: str
     at: str
     commits: tuple[str, ...]
+    since: str | None = field(default=None, compare=False)
+
+
+@dataclass(frozen=True)
+class Stalled:
+    """A record left `updating` by an update that is gone: its file, its `since` as
+    written, and its age in seconds (None when `since` doesn't read; 0 when it is ahead
+    of now by less than the limit, negative when by more)."""
+
+    path: Path
+    since: str | None
+    age_s: float | None
+
+    def describe(self) -> str:
+        """The one line a gated process says when it works on past this record."""
+        if self.age_s is None:
+            when = f"with a since that doesn't read ({self.since!r})"
+        elif self.age_s < 0:
+            when = (f"since {self.since}, {times.duration(-self.age_s)} ahead of this "
+                    "machine's clock")
+        else:
+            when = f"since {self.since}, {times.duration(self.age_s)} ago"
+        return (f"moxi rounds: {self.path} has said updating {when}, and no update "
+                "runs: reading it as failed and going on")
 
 
 # -- locations ---------------------------------------------------------------------------
@@ -508,12 +543,67 @@ def record_stamp(*, prefix: str | os.PathLike | None = None) -> RecordStamp | No
     if record is None:
         return None
     commits = tuple(one["commit"] for one in record["sources"])
-    return RecordStamp(state=record["state"], at=record["at"], commits=commits)
+    return RecordStamp(state=record["state"], at=record["at"], commits=commits,
+                       since=record.get("since"))
+
+
+def _epoch(text) -> float | None:
+    """A record's `since` (`2026-12-12T10:05:00Z`) as seconds since the epoch, or None."""
+    if not isinstance(text, str):
+        return None
+    try:
+        return float(calendar.timegm(time.strptime(text, "%Y-%m-%dT%H:%M:%SZ")))
+    except ValueError:
+        return None
+
+
+def stalled_update(stamp: RecordStamp | None, *,
+                   prefix: str | os.PathLike | None = None,
+                   now: float | None = None) -> Stalled | None:
+    """`stamp` as a stalled update, or None when it is no `updating` record or one an
+    update may still be writing.
+
+    An `updating` record is stalled once its `since` is `moxi.source.UPDATE_STALE_S` old,
+    or when its `since` doesn't read or is more than that far ahead of `now`; one ahead by
+    less counts as age 0. The caller has seen no live pending: a running update holds by
+    its pending, whatever its record's age."""
+    if not _updating(stamp):
+        return None
+    path = source.record_path(prefix)
+    started = _epoch(stamp.since)
+    if started is None:
+        return Stalled(path=path, since=stamp.since, age_s=None)
+    age = (_now() if now is None else now) - started
+    if age < 0:
+        if -age > source.UPDATE_STALE_S:
+            return Stalled(path=path, since=stamp.since, age_s=age)
+        return None
+    if age >= source.UPDATE_STALE_S:
+        return Stalled(path=path, since=stamp.since, age_s=age)
+    return None
+
+
+def _updating(stamp: RecordStamp | None) -> bool:
+    return stamp is not None and stamp.state == source.UPDATING
+
+
+#: The stalled records this process has already said it works on past, by file and
+#: `since`, so it says each once however many passes it makes.
+_told: set[tuple[str, str | None]] = set()
+
+
+def _tell_stalled(stalled: Stalled) -> None:
+    key = (str(stalled.path), stalled.since)
+    if key in _told:
+        return
+    _told.add(key)
+    print(stalled.describe(), file=sys.stderr, flush=True)
 
 
 def _record_updating(*, prefix: str | os.PathLike | None = None) -> bool:
+    """Whether the record says `updating` and an update may still be writing it."""
     stamp = record_stamp(prefix=prefix)
-    return stamp is not None and stamp.state == source.UPDATING
+    return _updating(stamp) and stalled_update(stamp, prefix=prefix) is None
 
 
 def announce(verb: str, start_stamp: RecordStamp | None, *,
@@ -524,16 +614,20 @@ def announce(verb: str, start_stamp: RecordStamp | None, *,
 
     Writes this process's ticket first, then reads `pending.json` and the install's
     source record. Returns the live `Ticket` when no live pending stands, the record is
-    not `updating`, and the record matches `start_stamp`. Otherwise removes the ticket
-    and returns None so the caller gives back what it holds, waits, and starts fresh."""
+    not `updating` (or is a stalled update, `stalled_update`, which it says once), and
+    the record matches `start_stamp`. Otherwise removes the ticket and returns None so
+    the caller gives back what it holds, waits, and starts fresh."""
     ticket = write_ticket(verb, round_name=round_name, stage=stage, repo=repo, env=env)
     kept = False
     try:
         if live_pending(env=env) is not None:
             return None
         current = record_stamp(prefix=prefix)
-        if (current is not None and current.state == source.UPDATING) or current != start_stamp:
+        stalled = stalled_update(current, prefix=prefix)
+        if (_updating(current) and stalled is None) or current != start_stamp:
             return None
+        if stalled is not None:
+            _tell_stalled(stalled)
         kept = True
         return ticket
     finally:
@@ -544,7 +638,8 @@ def announce(verb: str, start_stamp: RecordStamp | None, *,
 def wait_clear(*, env: Mapping[str, str] | None = None,
                prefix: str | os.PathLike | None = None,
                poll_s: float = POLL_S) -> None:
-    """Wait until no live `pending.json` stands and the source record is not `updating`."""
+    """Wait until no live `pending.json` stands and the source record is not `updating`,
+    or is a stalled update (`stalled_update`) with no live pending."""
     while live_pending(env=env) is not None or _record_updating(prefix=prefix):
         _sleep(poll_s)
 

@@ -262,6 +262,32 @@ def test_check_gives_back_its_slot_and_restarts_on_a_changed_record(
     assert quiet.live_tickets() == []
 
 
+def test_check_runs_past_a_record_left_updating_by_a_gone_update(
+        build, declare, monkeypatch, tmp_path, capsys):
+    from moxi import source
+
+    record = tmp_path / "env" / source.FILE_NAME
+    record.parent.mkdir()
+    since = log.stamp(quiet._now() - 11 * 60)
+    record.write_text(json.dumps({
+        "format": source.FORMAT, "state": source.UPDATING, "at": "2026-12-12T10:00:00Z",
+        "since": since, "host": "test-host", "update": "update it by hand",
+        "sources": [{"root": str(tmp_path), "repo": str(tmp_path), "branch": "main",
+                     "commit": "a" * 40, "dirty": False, "paths": ["packages"]}],
+    }), encoding="utf-8")
+    monkeypatch.setattr(source, "record_path", lambda prefix=None: record)
+    monkeypatch.setattr(quiet, "_told", set())
+    marker = tmp_path / "ran.txt"
+    declare(f"from pathlib import Path; Path({str(marker)!r}).write_text('ran')")
+    calls = _blocked_restart(monkeypatch)
+
+    assert checking.check(ROUND, "B1", by="coder").passed
+    assert marker.exists() and not calls
+    told = [line for line in capsys.readouterr().err.splitlines() if "updating" in line]
+    assert len(told) == 1 and str(record) in told[0] and since in told[0], told
+    assert quiet.live_tickets() == []
+
+
 def test_check_nested_under_a_live_ticket_writes_none(build, declare, monkeypatch, tmp_path):
     outer = quiet.write_ticket("finish", round_name=ROUND, stage="B1")
     monkeypatch.setenv(quiet.TICKET_ENV, str(outer.path))

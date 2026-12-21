@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The quiet gate no longer waits without end on an install record left `updating`. With
+  no live `moxi rounds quiet` pending, a record whose `since` is 10 minutes old, doesn't
+  read, or is more than 10 minutes ahead of the clock is read as `failed`: checks,
+  finishes, verdicts and lander passes work on past it and say so once on stderr, naming
+  the record's file, its `since` and its age.
 - `moxi rounds quiet -- COMMAND ...` now keeps install updates apart from checks,
   finishes, verdicts, merge-queue lander passes and their background carry checks with
   live process tickets. Both sides
