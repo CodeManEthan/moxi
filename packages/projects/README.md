@@ -18,8 +18,8 @@ moxi projects find ~/code/alpha/src     # alpha
 
 | Command | Does |
 |---|---|
-| `moxi projects add KEY [--root DIR] [--create] [--kind KIND] [--lead NAME] [--notes-root DIR]` | add a project; `--create` makes the root first (for most kinds a directory and `git init`) |
-| `moxi projects set KEY [--root DIR] [--kind KIND] [--lead NAME \| --no-lead] [--notes-root DIR \| --no-notes-root]` | change a project's fields |
+| `moxi projects add KEY [--root DIR] [--create] [--kind KIND] [--lead NAME] [--notes-root DIR] [--dir NAME=PATH]...` | add a project; `--create` makes the root first (for most kinds a directory and `git init`) |
+| `moxi projects set KEY [--root DIR] [--kind KIND] [--lead NAME \| --no-lead] [--notes-root DIR \| --no-notes-root] [--dir NAME=PATH]... [--no-dir NAME]...` | change a project's fields |
 | `moxi projects remove KEY` | remove a project; its files stay |
 | `moxi projects list [--kind KIND]` | every project, by key |
 | `moxi projects show KEY` | one project with its lead, associated agents and when it was added |
@@ -29,8 +29,12 @@ moxi projects find ~/code/alpha/src     # alpha
 | `moxi projects promote SLUG KEY [...]` | make one of notes' inbox one-offs a project (below) |
 
 Every verb takes `--json`. A write prints the project as it now stands, and `remove`
-prints it as it was. Paths are made absolute: `~` expanded, a relative one against the
-working directory. `--notes-root` needs the notes module installed.
+prints it as it was. `--root` and `--notes-root` paths are made absolute: `~` expanded,
+a relative one against the working directory. `--dir NAME=PATH` takes an absolute path
+(`~` expanded), stored as given, and `--no-dir NAME` clears that entry; a name is a
+lower-case letter followed by lower-case letters, digits, `-` and `_` (at most 32
+characters), and `notes` is reserved while `notes_root` is its own field. `--notes-root`
+needs the notes module installed.
 
 Exit codes: 0 done; 1 an error, such as a store that can't be read or a module's part of
 projects that won't load; 2 asked wrongly; 3 refused, such as a taken key or no such
@@ -91,9 +95,12 @@ writes. Other modules read it in process through projects' API, interface 1
 (`list_projects`, `get`, `for_path`, `kinds`), reached with
 `moxi.modules.load("projects", interface=1)`. Interface 2 is interface 1 and
 `for_paths`, which answers many paths' projects with one read of the store, each by
-`for_path`'s rules; a module that calls it loads projects with `interface=2`, so an older
-projects reads as absent. `moxi install projects` again is the upgrade, and moves an
-older store to the current schema.
+`for_path`'s rules; interface 3 adds `Project.dirs`, a read-only mapping of directory
+name to stored path (an absolute path, or a relative path with no `..` part resolved by
+the module that owns the name); a module that calls either loads projects with that
+interface, so an older projects reads as absent. Contribution interface 4 lets a
+module's `prepare` default `dirs` entries at add. `moxi install projects` again is the
+upgrade, and moves an older store to the current schema.
 
 `moxi doctor projects` checks the store, each root (a missing one is a warning), two
 roots naming one directory, rows whose kind no installed module declares, and each

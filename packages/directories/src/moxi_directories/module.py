@@ -16,8 +16,9 @@ CLI = "moxi_directories.cli:main"
 SUMMARY = ("Named directory kinds for every project, such as media: found for each "
            "session, named in its start context and backed up by a command you set.")
 OPTIONAL = {
-    "projects": "A project's root anchors each kind's folder for every session inside "
-                "it, whichever subfolder or worktree it starts in.",
+    "projects": "A project's root anchors each kind's folder, project rows can store "
+                "their own folder per directory kind (filled at add), and removing a "
+                "project refuses while a kind's folder that would move holds files.",
     "notes": "A kind's root is refused when it nests with notes' root, so no file falls "
              "under two backups.",
 }

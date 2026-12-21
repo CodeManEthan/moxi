@@ -65,7 +65,7 @@ for line in sys.stdin:
             result(pending_client, {"client_answer": frame.get("result")})
             pending_client = None
         continue
-    if method is None and request_id in ("perm-1", "elic-1"):
+    if method is None and request_id in ("perm-1", "elic-1", "grok-q"):
         if pending_prompt is not None:
             send({"jsonrpc": "2.0", "method": "session/update", "params": {
                 "sessionId": pending_session,
@@ -75,6 +75,21 @@ for line in sys.stdin:
             result(pending_prompt, {"stopReason": "end_turn"})
             pending_prompt = None
             pending_interaction = None
+        continue
+    if method == os.environ.get("FAKE_ACP_SILENT"):
+        continue
+    if method == "session/new" and os.environ.get("FAKE_ACP_SIGNED_OUT"):
+        send({"jsonrpc": "2.0", "id": request_id,
+              "error": {"code": -32000, "message": "Authentication required"}})
+        continue
+    if method == "initialize" and (auth := os.environ.get("FAKE_ACP_AUTH_METHODS")):
+        # An agent that sends no agentInfo and names its own extensions, as Grok does.
+        marks = {} if os.environ.get("FAKE_ACP_NO_MARKS") else {
+            "_meta": {"x.ai/hooks": {}, "x.ai/fs_notify": True}}
+        result(request_id, {
+            "protocolVersion": 1, "authMethods": [{"id": one} for one in auth.split(",")],
+            "agentCapabilities": {"loadSession": True, "sessionCapabilities": {
+                "close": {}, "resume": {}}, **marks}})
         continue
     if method == "initialize":
         if delay := os.environ.get("FAKE_ACP_INITIALIZE_DELAY"):
@@ -200,6 +215,21 @@ for line in sys.stdin:
                       "requestedSchema": {"type": "object", "properties": {
                           "colour": {"type": "string"}}}}})
             continue
+        if text in ("ask-grok-question", "ask-grok-child-question"):
+            pending_prompt = request_id
+            pending_session = params["sessionId"]
+            pending_interaction = "grok-q"
+            question_meta = {"_meta": {"x.ai/requestingSessionId": "child-9"}} \
+                if text == "ask-grok-child-question" else {}
+            send({"jsonrpc": "2.0", "id": "grok-q",
+                  "method": "_x.ai/ask_user_question", "params": {
+                      "sessionId": params["sessionId"], "toolCallId": "call-q",
+                      "questions": [{"question": "Pick?", "options": [
+                          {"label": "A", "description": "a"},
+                          {"label": "B", "description": "b"}]}], **question_meta}})
+            continue
+        if text.startswith("show-env "):
+            text = os.environ.get(text.partition(" ")[2], "unset")
         if text == "exit-agent":
             sys.stdout.flush()
             os._exit(3)
@@ -220,10 +250,22 @@ for line in sys.stdin:
     elif method == "session/close":
         if request_id is not None:
             result(request_id, {})
+    elif method == "_x.ai/interject":
+        result(request_id, {"result": {"status": "queued"}})
+    elif method == "_x.ai/subagent/list_running":
+        result(request_id, {"result": {"subagents": json.loads(
+            os.environ.get("FAKE_ACP_SUBAGENTS", "[]"))}})
+    elif method == "_x.ai/task/list":
+        result(request_id, {"result": {
+            "tasks": json.loads(os.environ.get("FAKE_ACP_TASKS", "[]"))}})
     elif method == "test/request-client":
         pending_client = request_id
-        send({"jsonrpc": "2.0", "id": "from-agent", "method": "test/echo",
-              "params": params})
+        send({"jsonrpc": "2.0", "id": "from-agent",
+              "method": params.get("method", "test/echo"),
+              "params": params.get("params", params)})
+    elif method == "test/emit":
+        send({"jsonrpc": "2.0", **params})
+        result(request_id, {})
     elif method == "test/emit-child":
         send({"jsonrpc": "2.0", "method": "session/update", "params": {
             "sessionId": "child-1",

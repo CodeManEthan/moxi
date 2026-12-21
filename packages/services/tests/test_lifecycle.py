@@ -45,6 +45,37 @@ def test_setup_on_a_store_too_new_exits_3(too_new, capsys):
     assert "newer than" in capsys.readouterr().err
 
 
+def _refuse_loose(monkeypatch) -> None:
+    """This process is loose code, and the test fence does not own the store."""
+    import importlib
+
+    claim = importlib.import_module("moxi._store_claim")
+    monkeypatch.setattr(claim, "source", lambda: claim.Source("loose"))
+    monkeypatch.setattr(claim, "_test_owns", lambda path: False)
+    monkeypatch.setattr(claim, "_checkout_store_upgrade", False)
+
+
+def test_setup_of_a_refused_migration_exits_3_with_the_words_once(store_path, capsys,
+                                                                 monkeypatch):
+    add(**written())
+    conn = sqlite3.connect(store_path)
+    conn.execute(f"PRAGMA user_version = {store.VERSION - 1}")
+    conn.commit()
+    conn.close()
+    _refuse_loose(monkeypatch)
+    assert lifecycle.setup() == 3
+    err = capsys.readouterr().err
+    assert err.count("Nothing was changed") == 1
+    assert "MOXI_CHECKOUT_STORE_UPGRADE=1" in err
+    assert "moxi install services" not in err
+    assert "  fix:" not in err
+    conn = sqlite3.connect(store_path)
+    try:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == store.VERSION - 1
+    finally:
+        conn.close()
+
+
 # --- TEARDOWN ---------------------------------------------------------------------------
 
 def test_teardown_accepts_with_no_rows(fake):

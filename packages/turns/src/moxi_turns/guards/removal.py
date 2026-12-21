@@ -110,6 +110,8 @@ REASONS = {"T": REASON_T}
 #: Each rule's letter and its reason, per harness; a harness not named here gets
 #: `REASONS`.
 HARNESS_REASONS = {"claude": REASONS, "codex": {"T": REASON_T_UNWATCHED},
+                   "copilot": {"T": REASON_T_UNWATCHED},
+                   "grok": {"T": REASON_T_UNWATCHED},
                    "muse": {"T": REASON_T_UNWATCHED},
                    "opencode": {"T": REASON_T_UNWATCHED}, "pi": {"T": REASON_T_UNWATCHED}}
 

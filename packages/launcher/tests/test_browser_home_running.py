@@ -10,7 +10,9 @@ transcripts the tests write. Each launch is a slot launch whose process is this 
 and whose claim names it; no slots answers, and the row never asks slots. A launch the
 fake turns lists as waiting on a subagent waits; one it does not list is ordinary. The
 shell also holds `peer`, a module of the tests' own whose one Home row needs nothing and is
-ordered above the Sessions row. Each test ends its launches and waits until none runs.
+ordered above the Sessions row, and a facts component about sessions that reports what a
+test sends it, which Home hands to the row. Each test ends its launches and waits until
+none runs. One test sends facts and sets `needs-drawn` on the row, as Home will.
 
 At the desk's width and at 390 px, the full install has no Launcher page and no band entry
 for it, and each thing that page did is on Home or the modules view: the box with its
@@ -172,6 +174,11 @@ def _joined(shell, request_id: str, **want) -> dict:
     return next(entry for entry in data["sessions"] if entry["request_id"] == request_id)
 
 
+def _facts(page, facts: list[dict]) -> None:
+    """peer's facts component reports `facts` to Home, which hands them to the row."""
+    page.evaluate("facts => window.dispatchEvent(new CustomEvent('peer-facts', {detail: {facts}}))", facts)
+
+
 def _opened(page, rows: tuple[str, ...] = SETTLED):
     """Home opened, with the Sessions row's list opened in place, once `rows` are the rows
     in sight and the page has settled (`press`). Home moves a row's entry when its first
@@ -326,6 +333,51 @@ def test_the_three_cases_read_in_their_order_and_the_uncovered_one_raises_the_ro
     expect(row.locator(".fact.strong")).to_have_text(
         re.compile(f"^goes cold at {HOUR}, est\\.$"), timeout=PASS_MS)
     expect(row.locator(".lead.strong")).to_have_text("waiting on 1 subagent")
+
+
+def test_facts_by_claim_name_and_mark_a_session_and_needs_drawn_leaves_the_uncovered_out(
+        ui_page, ui_shell, launches):
+    ordinary, _ = launches.seed("planner", ago_s=60)
+    loud, _ = launches.seed("curator", ago_s=180, waits=True)
+    plain = _joined(ui_shell, ordinary, waits=None)
+    entry = _joined(ui_shell, loud, waits={"kind": "subagents", "count": 1}, covered=False)
+    component = _opened(ui_page, (ROW, PEER, HEALTH, LAUNCHES))
+    expect(component.locator("moxi-ui-row")).to_have_count(2)
+    # Each report the component sends from now on, kept on the page.
+    component.evaluate("""el => { window.reports = [];
+        el.addEventListener('moxi-home-row', (event) => window.reports.push(event.detail)); }""")
+    claim = f"{plain['harness']}/{plain['session_id']}"
+    # A fact keyed by the launch id is no fact: facts are by the session's claim.
+    _facts(ui_page, [{"key": ordinary, "name": "not this"}])
+    expect(_session(ui_page, ordinary).locator(".name")).to_have_text("planner")
+    _facts(ui_page, [{"key": claim, "name": "typed planner", "mark": "working", "words": "in a turn"},
+                     {"key": f"{entry['harness']}/{entry['session_id']}", "name": "not the loud one",
+                      "mark": "idle"}])
+    row = _session(ui_page, ordinary)
+    expect(row.locator(".name")).to_have_text("typed planner")
+    expect(row.locator(".lead")).to_have_text("in a turn")
+    mark = component.locator("moxi-ui-rail[data-mark='working'] moxi-ui-mark")
+    expect(mark).to_have_attribute("label", "in a turn")
+    expect(mark).to_have_attribute("state", "owed")
+    # The uncovered session takes the typed name but keeps its own state: no mark.
+    expect(_session(ui_page, loud).locator(".name")).to_have_text("not the loud one")
+    expect(component.locator("moxi-ui-rail")).to_have_count(1)
+    expect(_line(ui_page).locator(".fact")).to_have_text("2 running · 1 working")
+    report = ui_page.evaluate("window.reports[window.reports.length - 1]")
+    assert [item["key"] for item in report["items"]] == [loud]
+    assert report["items"][0]["title"] == "not the loud one"
+    assert report["figures"] == [{"label": entry["harness_name"], "value": 2, "harness": entry["harness"],
+                                  "harness_label": entry["harness_name"]}]
+    # With needs-drawn, Home draws the uncovered session: the list and the line leave it
+    # out and say so, and the report still sends it.
+    component.evaluate("el => el.setAttribute('needs-drawn', '')")
+    expect(_session(ui_page, loud)).to_have_count(0)
+    expect(component.locator("moxi-ui-row")).to_have_count(1)
+    expect(_line(ui_page).locator(".fact")).to_have_text("2 running · 1 working · 1 in Needs you above")
+    report = ui_page.evaluate("window.reports[window.reports.length - 1]")
+    assert [item["key"] for item in report["items"]] == [loud]
+    component.evaluate("el => el.removeAttribute('needs-drawn')")
+    expect(_session(ui_page, loud)).to_have_count(1)
 
 
 def test_home_sorts_by_need_before_order_a_waiting_session_rises_above_a_row_ordered_first(

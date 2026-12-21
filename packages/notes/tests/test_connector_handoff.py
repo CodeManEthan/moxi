@@ -11,6 +11,7 @@ import os
 import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -327,6 +328,29 @@ def test_past_its_write_deadline_it_writes_nothing(root, tool, monkeypatch):
     result, _ = _file(tool)
     assert result.refusal == "too-late"
     assert _notes(root) == [] and not any(_chat_handoffs(root).iterdir())
+
+
+def test_filing_waits_again_when_a_timed_acquire_returns_early(root, monkeypatch):
+    """Filing asks again for the time left when its first timed acquire gives up with half the
+    budget left. The clock is the test's own, so no sleep's precision decides it."""
+    now_s = [100.0]
+    timeouts = []
+
+    class EarlyGate:
+        def acquire(self, *, timeout):
+            timeouts.append(timeout)
+            now_s[0] += timeout / 2 if len(timeouts) == 1 else timeout
+            return False
+
+    notes, _ = build(API)
+    monkeypatch.setattr(handoff, "HANDOFF_WRITE_S", 0.2)
+    monkeypatch.setattr(handoff, "time", SimpleNamespace(monotonic=lambda: now_s[0]))
+    monkeypatch.setattr(notes.handoffs, "lock", EarlyGate())
+    result = notes.handoffs.handoff(BASIC, {}, 100.0)
+    assert result.refusal == "too-late"
+    assert timeouts == pytest.approx([0.2, 0.1])
+    assert now_s[0] == pytest.approx(100.2)
+    assert _notes(root) == []
 
 
 def test_a_call_the_limit_ends_answers_its_own_timeout_text(root, monkeypatch):

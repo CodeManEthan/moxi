@@ -416,10 +416,10 @@ class LaunchCheckFailed(catalog.Refused):
 
 def launch_check(request: Any, env: Mapping[str, str] | None = None) -> catalog.Refused | None:
     """Whether the launch `request` makes would be accepted now: `api.check`, then
-    `api.preview`, then its target's `prepare` (the harness command found on the child's
-    `PATH`). None when it would; else the first refusal. Starts and writes nothing. A
-    request whose `replacing` names the session it takes over is not refused for that
-    session's own comms name or slot."""
+    `api.preview`, then `api.prepare` (no credential over the settings' `apiKeyHelper`,
+    and the harness command found on the child's `PATH`). None when it would; else the
+    first refusal. Starts and writes nothing. A request whose `replacing` names the
+    session it takes over is not refused for that session's own comms name or slot."""
     from . import api
 
     try:

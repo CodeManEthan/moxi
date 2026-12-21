@@ -43,6 +43,12 @@ directories = "moxi_directories.module"
 [project.entry-points."moxi.turns.listeners"]
 directories = "moxi_directories.listeners"
 
+# Default directory entries on `moxi projects add`, and remove refusals for directory
+# kinds whose folders hold files. projects reads this through its `moxi.projects` group
+# at interface 4.
+[project.entry-points."moxi.projects"]
+directories = "moxi_directories.projects_link"
+
 # One backup pass: run by the timer, and detached with --settle by the backup trigger.
 # Never typed; `moxi directories backup` is the verb.
 [project.scripts]

@@ -265,8 +265,9 @@ def operator_wait(group: dict, state, *, core: switches.Core | None = None) -> b
                 return False
         elif kind == "switch":
             one = switches.find(state, key)
-            if one is None or switches.owed_by(one, core) not in (
-                    switches.OPERATOR, switches.ANSWER_OWED):
+            if (one is None or one.kind == switches.INSTALL
+                    or switches.owed_by(one, core) not in (
+                        switches.OPERATOR, switches.ANSWER_OWED)):
                 return False
         else:
             return False
