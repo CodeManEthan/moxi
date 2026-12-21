@@ -391,23 +391,14 @@ def test_copilots_read_grep_glob_and_bash_are_judged_by_copilots_inputs(home):
     assert harness_refusal("copilot", "view", {"path": t}, home) is None
 
 
-def test_copilots_bash_is_read_as_powershell_too_on_windows(home, monkeypatch):
-    t = word(transcript(home))
-    script = f"Get-Content -LiteralPath '{t}'"
-    monkeypatch.setattr(readguard, "_WINDOWS", True)
-    calls = []
-    real = readguard._shell_named
-
-    def seen(text, dialect, *args, **kw):
-        calls.append(dialect)
-        return real(text, dialect, *args, **kw)
-
-    monkeypatch.setattr(readguard, "_shell_named", seen)
-    list(readguard._named("copilot", "Bash", {"command": script}, "/work/project", None))
-    assert calls == ["sh", "powershell"]
-    calls.clear()
-    list(readguard._named("claude", "Bash", {"command": script}, "/work/project", None))
-    assert calls == ["sh"]
+def test_copilots_bash_is_read_as_powershell_too_on_windows(windows_rules):
+    # sh drops an unquoted backslash and PowerShell keeps it, so only PowerShell's reading
+    # of this command names the path.
+    path = f"{WIN_HOME}\\.claude\\projects\\-p\\{SESSION}.jsonl"
+    assert win_refused("Bash", {"command": f"Get-Content {path}"}, harness="copilot")
+    assert not win_refused("Bash", {"command": f"Get-Content {path}"})
+    quoted = {"command": f"cat '{path}'"}
+    assert win_refused("Bash", quoted, harness="copilot") and win_refused("Bash", quoted)
 
 
 def test_muses_read_file_and_search_are_judged_by_their_paths(home):
@@ -478,11 +469,12 @@ def test_every_script_handed_to_a_shell_is_judged_in_its_own_dialect(home):
 def test_a_script_past_the_depth_is_judged_by_its_words(home):
     t = word(transcript(home))
     deep = f"cat {t}"
-    for _ in range(readguard.DEPTH):
+    depth = importlib.import_module("moxi_turns.guards.paths").SCRIPT_DEPTH
+    for _ in range(depth):
         deep = f"bash -c {shlex.quote(deep)}"
     assert refused("Bash", {"command": deep}, home)
     past = t
-    for _ in range(readguard.DEPTH + 1):
+    for _ in range(depth + 1):
         past = f"bash -c {shlex.quote(past)}"
     assert refused("Bash", {"command": past}, home)
 
@@ -848,6 +840,25 @@ def test_the_doctor_row_is_ok_when_turns_list_alone_turns_it_on(home, own_config
     row = doctor.guard_row()
     assert row.state == "ok", row.detail
     assert "turns' guards.run" in row.detail
+
+
+def test_the_doctor_row_warns_when_turns_offers_no_shell_interface(home, own_config,
+                                                                  monkeypatch):
+    write_config(own_config, "[guard]\ntranscript_read = true\n")
+    real = modules.load
+
+    def older(name, *, interface=None):
+        found = real(name, interface=interface)
+        if name == "turns" and interface is None:
+            found = found._replace(interfaces=frozenset(
+                n for n in found.interfaces if n != readguard.SHELL_INTERFACE))
+        return found
+
+    monkeypatch.setattr(modules, "load", older)
+    row = doctor.guard_row()
+    assert row.state == "warn", row.detail
+    assert "shell commands aren't judged until turns is updated" in row.detail
+    assert row.fix == "moxi install turns"
 
 
 def test_the_doctor_row_warns_when_on_and_turns_is_absent(home, own_config, monkeypatch):

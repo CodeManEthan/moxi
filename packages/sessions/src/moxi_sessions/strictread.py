@@ -792,9 +792,9 @@ def _leads(word: str, lists: dict[int, list[int]]) -> Iterator[str]:
 # --- the shell --------------------------------------------------------------------------
 
 def simple_commands(text: object, dialect: str) -> list[Simple]:
-    """The simple commands of shell `text`, as `readguard.commands` reads them, each with
-    its redirects' words apart, and those of an `eval`'s or an `env -S`'s text. Raises
-    ValueError for text that can't be read: not text, nested too deep, or past a bound."""
+    """The simple commands of shell `text`, each with its redirects' words apart, and those
+    of an `eval`'s or an `env -S`'s text. Raises ValueError for text that can't be read:
+    not text, nested too deep, or past a bound."""
     return list(_commands(text, (dialect,), _Budget()))
 
 

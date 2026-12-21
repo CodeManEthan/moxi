@@ -1912,8 +1912,8 @@ class AcpHost(Harness):
         reply = Reply()
         with self._lock:
             self._replies[str(record["interaction"])] = reply
-        if self._guard_answer(record, call):
-            return reply
+        self._guard_answer(record, call)
+        self.endpoint.interaction_waits(str(record["interaction"]))
         return reply
 
     def _elicitation(self, params: dict) -> object:
@@ -1951,6 +1951,7 @@ class AcpHost(Harness):
                                        interaction=True).deny
             if deny is not None:
                 self._deny_interaction(record, deny)
+        self.endpoint.interaction_waits(str(record["interaction"]))
 
     def record_agent(self, entry: Agent) -> None:
         """Keep a profile notification's latest subagent or task record. A later notice

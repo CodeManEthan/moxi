@@ -26,11 +26,13 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from moxi import proc
 from moxi import source
 
-from . import ending, folders, gitreads, places, switches, write
+from . import ending, folders, gitreads, landed, places, switches, telling, write
+from . import settings as own
 from .errors import NoLog, Refused, RoundsError, UnfencedTest
 
 #: `how`, when the record was not read, so the step still says what to do.
@@ -384,7 +386,41 @@ def _open_rounds(settings) -> tuple[list[tuple[str, object]], list[str]]:
     return found, skipped
 
 
-def installed(*, by: str, prefix: str | None = None, settings=None) -> Close:
+def _installed_text(marked: list[Closed]) -> str:
+    """The Installed line for `marked`, steps of one install. When every step closed
+    at one source commit, the line names it once for the install; when they closed at
+    several, the steps are grouped by commit, each group followed by its own."""
+    by_commit: dict[str, list[Closed]] = {}
+    for one in marked:
+        by_commit.setdefault(one.commit, []).append(one)
+    prefix = marked[0].prefix
+    if len(by_commit) == 1:
+        return (f"Installed: {_listed(marked)}; the install at {prefix} is at "
+                f"{marked[0].commit[:12]}.")
+    groups = "; ".join(f"{_listed(steps)} at {commit[:12]}"
+                       for commit, steps in by_commit.items())
+    return f"Installed: {groups}; the install at {prefix} carries each at that commit."
+
+
+def _listed(marked: list[Closed]) -> str:
+    return ", ".join(
+        f"{one.name}{' ' + one.stage if one.stage else ''} ({one.switch_id})"
+        for one in marked)
+
+
+def _tell_installed(marked: list[Closed], to: list[str], *, comms: Any) -> None:
+    if not marked or not to:
+        return
+    parts = tuple(f"{one.name}:{one.stage or 'none'}:{one.switch_id}" for one in marked)
+    landed._send(
+        "the Installed line", (landed.KEY, "installed", marked[0].prefix,
+                               marked[0].host, *parts), to, _installed_text(marked),
+        fields={"installed": list(parts), "prefix": marked[0].prefix}, comms=comms,
+        say=lambda _line: None)
+
+
+def installed(*, by: str, prefix: str | None = None, settings=None,
+              comms: Any = telling.LOAD) -> Close:
     """Mark done each open install switch this environment carries, and return what
     was closed.
 
@@ -394,6 +430,7 @@ def installed(*, by: str, prefix: str | None = None, settings=None) -> Close:
     mark is `switches.mark` under that round's write lock, so a switch closed
     already is written once. Raises `UnfencedTest`. One round that can't be
     written is named in `skipped` and the walk goes on."""
+    settings = own.load() if settings is None else settings
     held = _held(prefix)
     try:
         record = source.read(held)
@@ -407,6 +444,7 @@ def installed(*, by: str, prefix: str | None = None, settings=None) -> Close:
         return Close(marked=(), pending=f"the source record is {record.get('state')}")
     rounds, skipped = _open_rounds(settings)
     marked: list[Closed] = []
+    recipients: list[str] = []
     for name, state in rounds:
         try:
             for one in switches.open_of(state):
@@ -417,7 +455,7 @@ def installed(*, by: str, prefix: str | None = None, settings=None) -> Close:
                     continue
                 try:
                     written = switches.mark(name, one.id, by=by, settings=settings,
-                                            carry=found)
+                                            carry=found, send_on=False)
                 except UnfencedTest:
                     raise
                 except Refused as exc:
@@ -434,12 +472,14 @@ def installed(*, by: str, prefix: str | None = None, settings=None) -> Close:
                 marked.append(Closed(
                     name=name, switch_id=one.id, stage=one.stage, commit=commit,
                     prefix=one.prefix or held, host=str(written.event.get("host") or "")))
+                recipients.extend(landed.names(settings, one.repo or name.partition("/")[0]))
         except UnfencedTest:
             raise
         except RoundsError as exc:
             skipped.append(f"{name}: {exc.reason}")
         except Exception as exc:  # noqa: BLE001 -- one round cannot hide the others
             skipped.append(f"{name}: {_one_line(str(exc)) or type(exc).__name__}")
+    _tell_installed(marked, list(dict.fromkeys(recipients)), comms=comms)
     return Close(marked=tuple(marked), skipped=tuple(skipped))
 
 

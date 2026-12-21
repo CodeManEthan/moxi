@@ -461,7 +461,7 @@ class Backend(Protocol):
 
     A method that runs supervisor calls takes the `Fence` (or `ApplyIO`) to run them
     through. None of them takes the core lock: the core holds it around `apply`, the acts,
-    `wrap` and `unwrap`.
+    `hold`, `release`, `wrap` and `unwrap`.
     """
 
     #: `"systemd"`, `"launchd"`, `"schtasks"` (or a test backend's own name).
@@ -679,6 +679,15 @@ class Backend(Protocol):
         systemd what the manager has loaded, with a pending reload kept and a wrap's
         gate left out; on launchd the plist; on Task Scheduler the task's XML. A unit it
         can't read gives a `Definition` with `problem` set, never an error."""
+        ...
+
+    def hold(self, ref: str, fence: Fence) -> Acted:
+        """Keep a foreign daemon's changed definition from its next start, without
+        stopping the process that runs now."""
+        ...
+
+    def release(self, ref: str, fence: Fence) -> Acted:
+        """Remove `hold` from a foreign daemon, without starting it now."""
         ...
 
     def log(self, unit: UnitRef) -> str | None:
