@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- sessions' new `session-facts` component gives Home the name typed in the harness for each
+  of the newest sessions: it draws nothing and reports, in a `moxi-home-facts` event, a
+  fact per named session, keyed by the session's claim (`<harness>/<session id>`), with
+  its `name`. It reads the new route `/api/names` once a minute, and nothing on the phone.
+- New route `/api/names` (and `lists.named_sessions`): `{claim, name}` for each of the 100
+  Claude Code sessions in their live root that changed most recently and has a typed name,
+  newest first, the name read as a list's row reads it.
+- Uploads (interface 16): `moxi sessions upload PATH...` reads export
+  files (files, zips or folders, as one set) into sessions' private upload store, laid out
+  as each harness's own root, which every read reaches as a root of kind `uploaded` once
+  made. Built-in formats `claude-code` (transcripts and subagent files copied from a
+  projects folder),
+  `codex` (rollouts) and `opencode-export` (`opencode export` JSON, into the store's
+  database); more through the entry-point group `moxi.sessions.formats`. Each session is
+  `added`, `updated`, `unchanged`, `kept`, `here` (a live, Cowork or newer archive copy
+  holds it) or `refused`; an upload never deletes. `moxi sessions uploads list|remove`,
+  the record `uploads.json`, the lock `uploads.lock`, the settings
+  `uploads.max_file_mib` and `uploads.max_read_mib`, the `uploads` doctor row, and the
+  group `moxi.sessions.stored`, called with the sessions each upload wrote. The module
+  declares the `uploads` and `uploads-record` stores.
 - `moxi sessions list` and the sessions page count an Antigravity conversation's
   subagents and no longer list each one as a session of its own. The link is the
   conversation's own tracking files (`tracking_links`, no content read): a conversation

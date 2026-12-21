@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Urgency levels and kinds of build are configuration: `[levels]` (shipped: critical,
+  priority, normal, low, parked) and `[kinds]` (seven kinds, each giving a level and a
+  starting rank), each replaced whole by a table of your own. `moxi config rounds check`
+  refuses a table that breaks a rule, naming the rule, and notes each open build whose
+  recorded level the config has since changed. The read API's interface 11 adds
+  `levels()` and `build_levels(stages)`. No command sets a level yet, so no build moves.
 - `moxi rounds quiet -- COMMAND ...` now keeps install updates apart from checks,
   finishes, verdicts, merge-queue lander passes and their background carry checks with
   live process tickets. Both sides
@@ -12,6 +18,16 @@
   and the check is not run twice. Hand install updates can use the same
   gate, which waits politely for 30 minutes by default and exits 75 without running the
   command if live work remains at its give-up time.
+- The self-start passes over a stage that is `on hold`, including a hold marked after
+  the pass first read the stage, after commission but before its queued mark, and a
+  start cut off after commission. If the project's log cannot be opened or parsed, it
+  starts nothing in that project and continues with the others. A named release lets
+  its next pass proceed, and a hand commission or queued mark still works.
+- `moxi rounds mark ROUND B<n> --hold|--release --record PTR` records that one
+  stage waits on purpose, and the project form covers every stage in the project,
+  including ones added later. A stage's own mark wins over the project's, and a
+  commission releases the stage. The new `hold.marked` log event is ignored by
+  older rounds versions, which keep reading the rest of the log and show no hold.
 - A round whose stage needs another round's stage no longer folds that round's log again
   for every need, step and past event in one call: `moxi rounds next` on such a round at
   its retro took minutes and now takes seconds. A fold no longer copies each frozen

@@ -2138,6 +2138,13 @@ watcher's log, only when there is something to read:
   and unable to answer for a session the log does not hold (`turns-failed`), cache's
   `unknown`, or a list not read whole (`unreadable`).
 
+When keep-warm cannot read a session's cache (`unknown`, whatever cache's code, or
+`cache-unloadable`), it also tells the launch's directors and the operator once for that
+unread spell, with cache's code and reason. A successful read closes the spell, so a
+later unread spell is told again. It does not nudge without a clock. The watch reads each
+live keep-warm launch too, so the spell is found even when cache's timer cannot schedule
+an ask.
+
 An ask with nothing to do (no launch holds the session, the act is off, the cache outside
 the window, the session busy or idle) writes nothing and exits 0; an act other than
 `nudged`, `cleared` or `compacted`, a block and a fault exit 1. To see every verdict,
@@ -2520,6 +2527,7 @@ The settings, each a flag of `queue add`:
 | `--declaration ID` | none | accepted for older callers with a warning, but not checked or kept; it stays unused, and the queue declares each run for the entry that takes it |
 | `--urgent` | off | mark the job urgent: the pick takes it ahead of every job in its group that is not urgent; an `--again` copy keeps the mark |
 | `--no-reuse` | off | launch every run fresh: the job never forks a fork base or asks for one, and is never made to wait or end for one (below). It is a queue setting, not a launch row, so the job's rows are the same as without it; `queue show` names it. A command job takes none (`command-takes-no-reuse`) |
+| `--base FILE` | none | fork the base built from this base brief, shared with every job of its work and model naming the same file (see "A base a job names"). A queue setting too, shown by `queue show`. Refused: a file that is missing, empty, not UTF-8 or too big for a brief (`no-base-brief`), beside `--no-reuse` (`base-without-reuse`), and on a command job (`command-takes-no-base-brief`). An `--again` copy keeps it; `--no-reuse` over the copy drops it |
 
 ### One fix job per build
 
@@ -2615,12 +2623,39 @@ PATH entry start there, while a bare name still searches PATH. Its argv then run
 shell in `--cwd` (the folder where `queue add` runs by default). It needs no
 brief, harness, model, effort, preset, target, add-dir, budget or declaration; giving one
 is refused. Its work defaults to `command`. At most `queue.commands_max` command jobs run
-at once (1 to 32, default 4); they take no room from rotation entries, and agent jobs take
+at once (1 to 64, default 4); they take no room from rotation entries, and agent jobs take
 no command room. With no `--wall-clock-s`, `queue.command_wall_clock_s` supplies the
 bound (60 to 86400 seconds, default 14400). A program resolved as a Windows `.cmd` or
 `.bat` file may take plain spaces in an argument, but a word containing `cmd.exe` syntax
 is refused (`batch-argv`) because a batch file cannot preserve that argv safely; use an
 `.exe`, or pass those words another way.
+
+**The command count.** The jobs counted against `queue.commands_max` are the command
+jobs running, less two kinds, each with a cap of its own that ships at 0:
+
+- **A run waiting outside the count.** A command job's run carries its request id in
+  `MOXI_LAUNCHER_QUEUE_RUN`. A process of that run may tell the queue, through the
+  launcher's interface 8 (`leave_count`, `rejoin_count`, `end_count_wait`), that it waits
+  on something before its work, such as another tool's lock or line. While fewer than
+  `queue.run_waits_max` jobs wait outside the count, the job leaves it until the run asks
+  to rejoin; past that cap it waits inside the count. A run that holds the place it will
+  run in and is refused a rejoin wants in, and no new command job starts into the count
+  while one does. When the count is full and a job waits inside it, a rejoining holder
+  swaps with the oldest such job. A wait that ends without its work puts its job back in
+  the count at once, past the cap if it is full; a mark whose process has ended is removed
+  at the next tick.
+- **A watcher.** `queue add --command --watcher -- ARGV` marks a command that only waits
+  and reads (a file, a round's state, a CI run) and then ends; work that follows it goes
+  in a job queued `--after` it. The queue can't see what a command does, so nothing
+  enforces that. A watcher whose first start finds `queue.watchers_max` above 0 counts
+  against that cap instead, until it ends, and waits `watchers-full` at it; one started
+  while the cap is 0 counts as a command job until it ends. With no `--one-per`, a
+  watcher holds no folder place and waits on none.
+
+`queue list`'s `running:` line gives the counts (`3 of 8 in the command count (1
+waiting), 2 of 4 waiting runs outside it, 1 of 2 watchers`, leaving out a part whose cap is
+0), and each running command job's row and `queue show`'s `count:` line say where the job
+stands. Its events are `left-count`, `stayed-counted` and `rejoined-count`.
 
 A merge, check and finish are three jobs joined by `--after`:
 
@@ -2788,8 +2823,9 @@ the stored choice instead of inspecting a newer plugin copy.
 A marked run's first turn says: when the 1x notice arrives, finish the current unit and
 commit it; for a build slice the unit is the whole slice, so if it can't be finished
 before the queue stop, commit nothing. Commit once means once in that run: when an earlier
-run of the job already committed, it makes a new commit on top and never amends or rebases
-the earlier run's commit, because rewriting the job's history fails it. The run writes
+run of the job already committed, it makes a new commit on top or amends that commit. It
+never amends, rebases or drops a commit that was on the branch before the job began,
+because a job that loses one fails. The run writes
 `state: done` when the job's own brief is carried out (a check once its report is
 written), or `state: left` with done, left and where when the stop ends it with work its
 own brief still asks of it. Its stop is the queue's: the launch stamps the mark
@@ -2829,12 +2865,18 @@ continue fails `base-not-done`, as before.
 
 In a git repository each run records the HEAD it ended on and its commits: the
 first-parent line from the HEAD it started on, so a merge it made counts once and a
-commit made before a hand-off is not counted again by the next run. `queue show` prints
+commit made before a hand-off is not counted again by the next run. A run that rewrote
+commits an earlier run of the job made (`rewrote`) records the job's commits as the branch
+now holds them, and the job's count starts again there. `queue show` prints
 `commits: N` with the short ids. One job is meant to make one commit: when a job first
 settles `done` with none or more than one, its notify name is told once, with the count
 and the ids. A job whose brief carries rounds' fixed line with role build or fix commits
-once for each slice, so it is told only when it made none. The count is only reported; it
-never refuses, holds or changes a job.
+once for each slice, so it is told only when it made none. The count is only reported,
+with one exception: a `--work build` job (a fork base's build included) that would end
+`done` with no commit fails `background-stopped` when its last run's log says the harness
+stopped background work still running at the run's end. Its notice quotes the line and counts the uncommitted paths, and jobs waiting
+with `--after` stay waiting. Only a harness whose catalog names that line
+(`background_stop_line`) is read so; today that is Muse.
 
 What a job leaves uncommitted is read the same way. At a job's first run, before any
 `--pre-merge`, the queue reads `git --no-optional-locks status --porcelain` in the run's
@@ -2958,8 +3000,9 @@ continuation forks the base again, with the prior hand-off; it never resumes the
 it ran in. No count of waiting jobs decides anything.
 
 A base is built only in a lane no job needs. The queue keeps one ask per entry, work,
-repository and table model: the first asking job and its notify name, and the latest cause (`first`,
-`expiry`, `generation`, `retry`). A base job counts against its entry while it launches
+repository, table model and named base file: the first asking job and its notify name,
+and the latest cause (`first`, `expiry`, `generation`, `retry`). A base job counts
+against its entry while it launches
 or runs, or while it waits and the tick's read of presets.toml shows that entry accepts it
 (the entry is there, takes its work and keeps its table); at most one base counts per
 entry, for any of its tables. After every other job has been tried, the tick's base-only
@@ -3024,6 +3067,26 @@ the builds by cause and when the oldest leaves it. Three failed builds of one ge
 in a row latch it: its jobs start fresh until its commit, inputs or rows change, and the
 job that asked for the last build is told once. A success or an expiry ends a run of
 failures; a displaced build neither adds to one nor ends it.
+
+**A base a job names.** `queue add --base FILE` gives a job a base of its own choosing:
+a brief holding what a set of jobs all read first, and no task, such as the base brief
+`moxi rounds brief` writes for a stage's slices. Every job of one work and model that
+names the file forks one base, and so does each continuation; jobs naming different files
+never share one. All the rules above hold, with these differences:
+
+- the file's bytes (their SHA-256) decide which base it is, wherever the file lies. The
+  queue reads it at each tick, so editing it gives its jobs a new base. While it can't be
+  used, its jobs start fresh, naming why;
+- the entry still needs a `fork_base` table for the job's work, repository and resolved
+  model, which gives the base its folder and its `builds_per_day`, spent together by that
+  table's own base and every named one using it. On an entry with no table for the job's
+  work, the job starts fresh with `no-fork-base-table`;
+- the base's brief is the file and the ask to write `state: done`. The table's
+  `brief_file`, `inputs` and `ref` are not read for it, so no commit puts it out of date;
+  only a change in its resolved rows does;
+- an ask for it is dropped once no unfinished job names the file.
+
+A job that names no base forks the table's own.
 
 **The paired gate** (`forkbase.gate`) judges whether forks pay. It takes any number of
 checks, each run once fresh and once on the fork side against the same commit and
@@ -3149,8 +3212,9 @@ nothing and running jobs run to their end. Either way the switch-off launches no
 more, and a wrapped-up job continues once the switch is on again.
 
 A queued run's waiter settles its own job when the run ends (a slot run gets a waiter of
-its own too), under the lock. The outcomes, first match wins: off its branch, or its
-history rewritten, `failed` `off-branch`; ended by `queue remove --end`, `removed`; ended
+its own too), under the lock. The outcomes, first match wins: off its branch, or
+with a commit that was there when the job began gone from its history (a job may amend or
+rebase its own commits), `failed` `off-branch`; ended by `queue remove --end`, `removed`; ended
 with no end written, `continuing` the first time and `failed` `lost` the second; ended at
 its wall-clock bound, by its hand-off as above; non-zero while usage reads a window of
 its harness at its limit, `continuing` as a cut-off; a run whose launch set a run limit
@@ -3241,7 +3305,9 @@ queue's events, newest first.
 The launcher's second timer, `watch`, runs `moxi-launcher-watch` every 5 minutes. It tells
 the queue owner (comms' `policy.queue_owner`) when the queue stops, and a round's lead
 when its launched session goes cold with work out. Those two checks act only while
-`watch.enabled` is on (`moxi config set launcher watch.enabled true`). With
+`watch.enabled` is on (`moxi config set launcher watch.enabled true`). Every pass also
+reads each live launch keep-warm is on for and tells an unread-cache spell as described
+under "What a timer ask writes," even while `watch.enabled` is off. With
 `relaunch.stuck = "restart"`, every pass also ends and tells stale or overdue outside
 relaunch jobs and retries eligible holds, even while `watch.enabled` is off. `moxi
 launcher watch` runs one pass by hand, `--dry-run` reads and prints what it would tell and
@@ -3254,9 +3320,10 @@ config file through the core's gate, and a file that won't parse stops every tim
 on it. So `watch` is declared at run time with no switch, and each pass reads its settings
 itself and copies them into its record, `watch.json` beside the launch log. While the
 config can't be read (it won't parse, or holds a value of the wrong type), the watch acts
-on the settings it copied last, and does nothing if it never read them or both the watch
-and stuck-session restart were off. So a broken config is told too, once the watch was on
-before it broke, and copied restart settings can still tend outside jobs.
+on the settings it copied last. If it never read them, or both the watch and stuck-session
+restart were off, it still checks unread keep-warm caches and does none of the
+settings-driven work. So a broken config is told too, once the watch was on before it
+broke, and copied restart settings can still tend outside jobs.
 
 **A queue stop.** The watch never takes the queue's lock. It reads the queue timer's run
 lines (`STATE/launcher/runs.jsonl`, which the core's gate writes when a run ends) and
@@ -3806,7 +3873,7 @@ and the `launcher section` row says so.
 | `moxi launcher clear-expired [--session ID] [--dry-run] [--json]` | the expiry ask of every live launch that recycles on expiry, or of the one whose current session is ID, now |
 | `moxi launcher keep-warm --session ID [--dry-run] [--json]`, `keep-warm --dry-run [--json]` | the keep-warm ask of one session now; with `--dry-run` alone, of every live launch keep-warm is on for |
 | `moxi launcher keep-warm hold NAME`, `release NAME`, `holds [--json]` | this session's named holds |
-| `moxi launcher watch [--dry-run] [--json]` | one pass of the watch now: tell a queue stop, its end, or a lead gone cold with work out (see "The watch") |
+| `moxi launcher watch [--dry-run] [--json]` | one pass of the watch now: tell a queue stop, its end, a lead gone cold with work out, or a keep-warm cache that can't be read (see "The watch") |
 | `moxi launcher show [SESSION_ID\|REQUEST_ID] [--json]` | a launched session's state, and whether it needs a look |
 | `moxi launcher queue add --brief-file FILE [settings] [--json]` | queue a launch: the brief copied in, its settings checked and kept beside it (see "The run queue") |
 | `moxi launcher queue tick [--json]` | one tick now: settle ended runs, tell what they owe, and with the switch on launch what has room |

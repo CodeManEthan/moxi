@@ -8981,6 +8981,9 @@ comms	packages/comms/tests/test_shutdown.py	proc.wait(timeout=20)	keep	timeout	t
 usage	packages/usage/tests/test_allowlist.py	"git -C %s add -- up/.." % repo, want=DOTS_BEFORE_LINKS)	keep	want	want
 usage	packages/usage/tests/test_allowlist.py	name, {"file_path": notes + "/uplink/../outside.md"}, want=DOTS_BEFORE_LINKS)	keep	want	want
 usage	packages/usage/tests/test_allowlist.py	patch(add(notes + "/uplink/../outside.md", "x")), want=DOTS_BEFORE_LINKS)	keep	want	want
+usage	packages/usage/tests/test_page.py	self._gone.set()	keep	set	set
+usage	packages/usage/tests/test_page.py	gathering.set()	keep	set	set
+usage	packages/usage/tests/test_page.py	release.set()	keep	set	set
 comms	packages/comms/tests/test_cold_every_sender.py	"unhandled": unhandled_d}, timeout=5.0)	keep	timeout	timeout
 comms	packages/comms/tests/test_cold_every_sender.py	monkeypatch.setenv("HOME", str(tmp_path / "home"))	keep	HOME	HOME
 comms	packages/comms/tests/test_cold_every_sender.py	return [pushes.client.call("open_digest", {"ids": ids}, timeout=5.0)["digest"]]	keep	timeout	timeout
@@ -9075,6 +9078,11 @@ sessions	packages/sessions/tests/test_session_facts.py	{key: row[key] for key in
 memory	packages/memory/tests/test_cowork_memory.py	monkeypatch.setenv("HOME", str(home))	keep	HOME	HOME
 repo	packages/repo/src/moxi_repo/cli.py	cm.add_argument("--spec", metavar="NAME", help="the saved spec to run")	keep	NAME	NAME
 moxi-dev	packages/moxi-dev/src/moxi_dev/schedule.py	parser.add_argument("--machine", metavar="NAME", required=True,	keep	NAME	NAME
+sessions	packages/sessions/src/moxi_sessions/source.py	return env.get("HOME") or str(Path.home())	keep	HOME	HOME
+sessions	packages/sessions/src/moxi_sessions/uploads.py	session = (sid, parent, info.get("title"), info.get("directory"), info.get("version"),	keep	directory	directory
+sessions	packages/sessions/src/moxi_sessions/uploads.py	_SESSION_COLUMNS = ("id", "parent_id", "title", "directory", "version", "model", "agent",	keep	directory	directory
+sessions	packages/sessions/tests/test_upload_formats.py	return path, {"info": {"id": sid, "title": "a session", "directory": "/work/project",	keep	directory	directory
+sessions	packages/sessions/tests/test_uploads.py	info = {"id": sess["id"], "title": sess["title"], "directory": sess["directory"],	keep	directory	directory
 moxi-dev	packages/moxi-dev/tests/test_timed_schedule.py	return {"PATH": str(fakes.bin_dir), "HOME": str(tmp_path / "home"),	keep	HOME	HOME
 moxi-dev	packages/moxi-dev/src/moxi_dev/check.py	parser.add_argument("--package", metavar="NAME", action="append", default=[],	keep	NAME	NAME
 directories	packages/directories/src/moxi_directories/backup.py	return moxi.paths.Layout(MODULE).runtime_dir(env, create=True) / f"backup-{name}.{which}"	keep	create	create

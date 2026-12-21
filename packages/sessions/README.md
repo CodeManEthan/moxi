@@ -2,9 +2,12 @@
 
 Moxi's sessions module reads the records Claude Code, Codex, OpenCode, Muse Code, Grok
 Build and Pi keep of their own sessions, and turns each into one set of record kinds with
-one set of field names. It never changes a harness record. It keeps one bounded state file: an ended Claude Code
-shell's output tail, copied because Claude Code can clean that temporary output file before
-its transcript. It leaves what a record or a miss means to the caller.
+one set of field names. It never changes a harness record: it writes nothing in any
+harness's folder, Claude Desktop's folders or an archive folder, and keeps only stores of
+its own: one bounded state file holding an ended Claude Code shell's output tail, copied
+because Claude Code can clean that temporary output file before its transcript, and the
+upload store, the sessions a user uploaded from export files (see [Uploads](#uploads)). It
+leaves what a record or a miss means to the caller.
 
 It starts from one root per harness:
 
@@ -28,12 +31,14 @@ It starts from one root per harness:
   file (see Pi under [The records](#the-records) for how the root is chosen and the two
   layouts under it).
 
-For Claude Code and Codex it reads an ordered list of roots per harness (`roots()`), each
-with its kind (`held_in`). Claude starts with the reading process's account, then the
-other account folders in `claude.account_dirs`. Claude Desktop's local Cowork folders
-follow when `cowork.enabled` is on (see [Cowork](#cowork)), then archive folders, older
+For Claude Code, Codex and OpenCode it reads an ordered list of roots per harness
+(`roots()`), each with its kind (`held_in`). Claude starts with the reading process's
+account, then the other account folders in `claude.account_dirs`. Claude Desktop's local
+Cowork folders follow when `cowork.enabled` is on (see [Cowork](#cowork)), then the upload
+store once an upload made it (see [Uploads](#uploads)), then archive folders, older
 transcripts kept outside the harness's root (see [Archive folders](#archive-folders)),
-only for a caller that asks for them. A session held by an earlier root is read from that
+only for a caller that asks for them. OpenCode's list is its live database, then the
+upload store's database once made. A session held by an earlier root is read from that
 root only. While sessions' config names a cut list, the roots are its folders instead, of
 kind `cut` (see [Reading through the list](#reading-through-the-list)).
 
@@ -578,6 +583,96 @@ this machine from folder lists. `moxi doctor sessions` reports each Cowork root 
 and `moxi sessions root` prints the same counts. Because Cowork runs no turns hooks,
 searching Cowork sessions in memory uses memory's catch-up timer
 (`moxi config set memory ingest.timer.enabled true`).
+
+## Uploads
+
+`moxi sessions upload PATH...` reads export files into sessions' own upload store, so
+sessions from another machine, or exported from a harness, are listed, read and searched
+with the rest. Each PATH is a file, a zip (each file in it is one member, read as a stream,
+never unpacked to disk) or a folder (walked for files, links not followed). One upload is
+one set: a Claude Code subagent's file joins its session's transcript wherever it sits in
+the set.
+
+```
+moxi sessions upload ~/from-laptop/projects      # a copied projects folder
+moxi sessions upload rollout-2026-11-30T23-47-02-01a23024-....jsonl
+moxi sessions upload session.json --json         # opencode export ses_... > session.json
+moxi sessions upload --formats                   # each format's name and line
+moxi sessions uploads list [--harness H] [--json]
+moxi sessions uploads remove SESSION [--harness H] [--app APP]
+```
+
+The formats, each recognised by its content and asked in this order:
+
+- `claude-code`: Claude Code transcripts (`<session>.jsonl`) and subagent files, copied
+  from a projects folder (Claude Code has no export command). A subagent's file is known
+  by its lines whatever its name, and is refused when the upload holds no transcript of
+  its session and the store holds none. A copied projects folder's `memory/` and
+  `tool-results/` folders and `agent-<id>.meta.json` sidecars are skipped, unopened.
+  `/export`'s text is no transcript and is refused.
+- `codex`: Codex rollouts (`rollout-<time>-<thread>.jsonl`, Codex has no export command
+  either) whose first line is the `session_meta` its name names. A `.jsonl.zst` is
+  refused: decompress it with zstd first.
+- `opencode-export`: `opencode export <id>`'s JSON. Its rows go into the store's database;
+  the export carries no part times, so each part takes its message's time, and a model
+  step's times read as its message's.
+
+More formats come from installed packages, through the entry-point group
+`moxi.sessions.formats` (`moxi_sessions.formats` says what a format is). Each is asked
+after the built-ins, by entry-point name; `--format NAME` asks only that one. `moxi doctor
+sessions` names one that won't load.
+
+**The store** is `uploads/` in sessions' data folder, laid out as each harness lays out
+its own records (`claude/sessions/<uuid>.jsonl`, `codex/YYYY/MM/DD/rollout-...jsonl`,
+`opencode/opencode.db`), so its sessions read as any other. Each stored path is built from
+ids that pass the harness reader's tests, never from an uploaded file's name, and the
+reader reads each file whole before it is put in place. The store and its record
+(`uploads.json` in sessions' state folder) are private to you. The record holds ids,
+formats, times, sizes and counts, never a session's text, an uploaded file's name or a
+member's path; an installed format's own words for a member it failed on are shown, not
+recorded. Nothing of an upload is kept but its sessions: the files given are read
+where they are and nothing is written beside them. One upload runs at a time
+(`uploads.lock`); a second says it is waiting.
+
+**One session, one copy.** A stored session is keyed by its harness and id (a Codex
+thread's rollouts are one set). Its own time is the newest time its lines carry (OpenCode:
+the export's `time.updated`). Each session of an upload is:
+
+| | |
+|---|---|
+| `added` | nothing stored and no root holds it |
+| `updated` | stored and the upload's copy is later: the files it brings replace theirs |
+| `unchanged` | stored at the same time with the same bytes |
+| `kept` | stored as new or newer, or at the same time with other bytes |
+| `here` | the live root or a Cowork root holds it at all, or an archive folder as new or newer: not stored |
+| `refused` | it can't be stored: it names no time, its id or a name disagrees, its reader can't read it, or a file of it couldn't be copied in or put in place (a damaged zip member, a file another process holds); the other sessions go on |
+
+An upload never deletes: a newer copy keeps every stored file it doesn't bring (a later
+transcript without its subagent folder keeps the stored subagent files), and an OpenCode
+export keeps the stored rows it doesn't bring. Only `moxi sessions uploads remove` removes
+a stored session, files and rows only, never a folder; its rows stay in memory's search
+until `moxi memory reindex`. When a stored file can't be removed (another process holds
+it open on Windows), it says so with the OS's reason but doesn't name the file, writes the
+record again from what the store still holds, and exits 1. An archive folder that doesn't
+answer is named ("not compared with ...") and the session stored.
+
+**Limits.** `uploads.max_file_mib` (2048) is the largest file an upload takes, a zip
+counted packed, refused before it is read. `uploads.max_read_mib` (8192) is the most one
+upload reads, every file and zip member together, each byte counted once however often it
+is read; the members read whole by then are kept and the rest refused. An upload takes at most 100,000 members; a zip inside a zip,
+and a member whose name is absolute, holds `..` or is longer than 1,024 characters, is
+refused.
+
+`upload` prints one line per member (its name, its format, its counts, skipped, or why it
+was refused) and a total line, `added 41, updated 3, unchanged 210, kept 0, here 2,
+skipped 14, refused 1`, or with `--json` one object. It exits 0 when nothing was refused,
+1 when anything was, 2 for bad arguments; a skipped member is no refusal. Once it is done,
+sessions calls each entry point of `moxi.sessions.stored` with each harness and the
+sessions it added or updated: memory's starts a catch-up walk, so they are searched.
+
+Uploaded rows carry `held_in` `"uploaded"`, the list and the page mark them `uploaded`,
+and they carry no resume command. A folder an uploaded session names that isn't on this
+machine is in no folder list. The connector serves them like every session.
 
 ## Archive folders
 
@@ -1304,6 +1399,32 @@ without projects or with one older than its read API's interface 2, or `error`; 
 is then a fixed sentence that names no file, and an `error`'s reason goes to the page
 server's log.
 
+**On Home.** sessions' `session-facts` component (`home_as: "facts"`, `about: "session"`,
+`order` 30) gives Home the name typed in the harness for each of the newest sessions. It
+draws nothing. It sends what ui's `docs/home.md` asks of a facts component, a
+`moxi-home-facts` event: one fact for each named session, keyed by the session's claim,
+`<harness>/<session id>`, with its `name`, newest change first:
+
+```json
+{"facts": [{"key": "claude/<session id>", "name": "release notes"}]}
+```
+
+Home hands these facts to the row components that draw sessions, such as launcher's
+running sessions, which show the name over their own. A name that isn't one line is left
+out. Its read is `/api/names`, when it is placed and every 60 seconds while the tab is
+visible. A read that fails or is refused reports null, and the rows draw their own names.
+On the phone it reads nothing and reports nothing, since sessions' routes are not the
+gateway's.
+
+`/api/names` answers `now` and `names`: `{claim, name}` for each of the 100 Claude Code
+sessions in their own sessions folder (not an archive, an upload or Cowork's) that changed
+most recently and has a name, newest first. The name is the one a list's row carries, read
+by the same code: the newest name typed for the session (`/rename`, or a name given at
+launch), never a title Claude Code made up. Codex and OpenCode sessions carry no name
+sessions reads, so none of theirs is read. Of each session it reads the first lines and
+the last turn, and keeps the name while the file is unchanged. A session that can't be read
+has no name; nothing is refused.
+
 The list is four reads of the page server: `/api/list` (the counts and the groups, with
 the first 30 recent rows and the first 8 of each day), `/api/more` (the next 30 rows of a
 group, or the next older days), `/api/session` (one session opened) and `/api/folders`.
@@ -1521,7 +1642,7 @@ needs the `secrets` extra beside it.
 
 ## Interfaces
 
-`moxi_sessions.api` offers interfaces 2 to 15. Interface 3 is interface 2 plus
+`moxi_sessions.api` offers interfaces 2 to 16. Interface 3 is interface 2 plus
 `retention()` and `Retention`; a module that calls them loads sessions with
 `interface=3`. Interface 4 is interface 3 plus the list's reads: `sessions_list`,
 `sessions_more`, `sessions_newest`, `session_dirs` and `session_opened`; a module
@@ -1577,6 +1698,15 @@ tool calls and tool outputs come as `message`, `tool_call` and `tool_result` rec
 where they came as `unmapped` or not at all, so a module that keeps what Antigravity's
 sessions say loads sessions with `interface=15`. Antigravity's requests are what they
 were. Every call of interface 7 behaves as it did for the other harnesses.
+
+Interface 16 is interface 15 plus uploads:
+`upload_files(paths, *, names=None, format=None)`, `uploads()`, `remove_upload(harness,
+session, *, app=None)`, `formats()`, the format contract (`Member`, `Pick`,
+`FileSession`, `OpenCodeSession`, `MemberSession`), the results (`UploadResult`,
+`MemberResult`, `SessionResult`, `StoredSession`), and the entry-point groups
+`moxi.sessions.formats` (`FORMATS_GROUP`) and `moxi.sessions.stored` (`STORED_GROUP`);
+`roots()` also gives the upload store, kind `UPLOADED`, once made. A module that calls
+them loads sessions with `interface=16`. Every call of interface 7 behaves as it did.
 
 `writer(record)` names who a message or tool call's harness says wrote it, from the
 record's role, `injected`, `origin_kind` and flags, never its text: `person` (typed at
