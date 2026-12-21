@@ -250,7 +250,8 @@ def check_entry(item: Entry, found: presets.Presets, *,
     """One entry's problems: an unknown key, a harness the catalog lacks
     (`unknown-harness`), a preset that is missing or of another harness, a preset whose
     posture rows differ from `[defaults]` without
-    `off_posture` (`off-posture-preset`), one whose settings can't be read, which no launch
+    `off_posture`, but for a row the prompts-off grant covers (`ungranted_rows`;
+    `off-posture-preset`), one whose settings can't be read, which no launch
     of it takes (`settings-unread`), a value of the wrong type or out of range, and
     what `check_rule` says of the limit rule. A `check_rule` that raises `LookupError`
     (usage missing) gives the warning `usage-missing`, any other raise `usage-error`.
@@ -328,7 +329,7 @@ def check_entry(item: Entry, found: presets.Presets, *,
         bad("target", f"target is {values['target']!r}",
             f"a queued run's target is {' or '.join(TARGETS)}")
     if "preset" in values:
-        out += _preset_problems(item, found, harness)
+        out += _preset_problems(item, found, harness, env=env)
         if harness is not None and item.usage_account and accounts.configured(harness, env):
             kind, _, name = str(item.preset).partition(".")
             held = found.table(kind).get(name) if kind in presets.KINDS else None
@@ -641,8 +642,8 @@ def pair_holds(bound_s: int, limit_s: int | None) -> bool:
     return limit_s is None or bound_s > limit_s
 
 
-def _preset_problems(item: Entry, found: presets.Presets, harness: str | None
-                     ) -> list[Problem]:
+def _preset_problems(item: Entry, found: presets.Presets, harness: str | None, *,
+                     env: Mapping[str, str] | None = None) -> list[Problem]:
     where, value = item.where, item.values["preset"]
     kind, _, name = value.partition(".") if isinstance(value, str) else ("", "", "")
     if kind not in presets.KINDS or not name:
@@ -661,7 +662,7 @@ def _preset_problems(item: Entry, found: presets.Presets, harness: str | None
     if given is not None and given.problem is not None:
         return [Problem(where, "preset", f"preset {value}: {given.problem}",
                         catalog.unread_hint(given.value), "settings-unread")]
-    off = off_posture_rows(held, found.defaults, harness or str(own))
+    off = ungranted_rows(held, found.defaults, harness or str(own), item.target, env=env)
     if off and not item.off_posture:
         return [Problem(where, "preset", f"preset {value} sets posture row(s) "
                         f"{', '.join(off)} other than [defaults]",
@@ -691,6 +692,21 @@ def off_posture_rows(preset: presets.Preset, defaults: Mapping[str, object],
     if given is not None and given.off_posture:
         out.append(given.row)
     return out
+
+
+def ungranted_rows(preset: presets.Preset, defaults: Mapping[str, object], harness: str,
+                   target: str, *, env: Mapping[str, str] | None = None) -> list[str]:
+    """`off_posture_rows` of `preset`, less the mode row the prompts-off grant lets a
+    queued launch of it on `target` set (`presets.no_ask_row`), judged on this machine as
+    the launch's own posture check judges it: a queued launch is never the page's, and
+    the row's value is the preset's (`presets.prompts_off_refusal`). The grant covers only
+    an `acp` launch, so on the queue's own targets every row stays."""
+    rows = off_posture_rows(preset, defaults, harness)
+    row = presets.no_ask_row(harness, {**preset.values, "target": target})
+    if row in rows and presets.prompts_off_refusal(
+            harness, row, {row: presets.PRESET}, from_page=False, env=env) is None:
+        rows.remove(row)
+    return rows
 
 
 def preset_settings(preset: presets.Preset, defaults: Mapping[str, object],
@@ -925,5 +941,6 @@ __all__ = [
     "run_pair",
     "save",
     "steer_unreachable",
+    "ungranted_rows",
     "wall_clock_ok",
 ]

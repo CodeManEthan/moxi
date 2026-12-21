@@ -2303,8 +2303,9 @@ def row_refused(job: queue_store.Job, item: rotation.Entry,
         if held is None:
             return "preset"
         own = held.harness or found.defaults.get("harness") or item.harness
-        if own != item.harness or rotation.off_posture_rows(held, found.defaults,
-                                                            str(own)):
+        if own != item.harness or rotation.ungranted_rows(
+                held, found.defaults, str(own),
+                str(job.settings.get("target") or item.target)):
             return "preset"
     return None
 

@@ -2142,8 +2142,9 @@ def _named_preset(found: presets.Presets, seat: str | None,
 
 
 def launch_request(body: Mapping[str, Any], request_id: str):
-    """The `api.LaunchRequest` the page's `body` asks for, under `request_id`, and the
-    words of its `moxi launcher run` command.
+    """The `api.LaunchRequest` the page's `body` asks for, under `request_id`, marked
+    `from_page`, and the words of its `moxi launcher run` command, which carry no such
+    mark.
 
     `body` carries the whole form: `values`, each field showing a value, and `leave_out`,
     each field shown empty. A row in both, and `harness` left out, are refused
@@ -2222,7 +2223,7 @@ def launch_request(body: Mapping[str, Any], request_id: str):
                    if name in typed or (name == catalog.EXTRA and extra))
     request = api.LaunchRequest(seat=seat, project_preset=project_preset, typed=typed,
                                 extra=tuple(extra), off_posture=off_posture,
-                                extra_source="the page",
+                                from_page=True, extra_source="the page",
                                 left_out=left_out, filled=filled, request_id=request_id)
     command = ["moxi", "launcher", "run"]
     if seat:

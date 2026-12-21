@@ -52,6 +52,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import sys
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -187,15 +188,20 @@ class BadPreset(Refused):
 
 
 class OffPosture(Refused):
-    """A posture row set off its effective default without `--off-posture`."""
+    """A posture row set off its effective default without `--off-posture`. `why` says,
+    for a mode in which the harness asks nobody, why the prompts-off grant doesn't let it
+    run (`prompts_off_refusal`)."""
 
     code = "off-posture"
 
-    def __init__(self, row: str, value: object, default: object, source: str):
-        self.value, self.default, self.source = value, default, source
+    def __init__(self, row: str, value: object, default: object, source: str, *,
+                 why: str | None = None):
+        self.value, self.default, self.source, self.why = value, default, source, why
         whose = {TYPED: "typed", LEFT_OUT: "left out"}.get(source, "the preset's")
-        super().__init__(row, f"{row} {_show(value)} ({whose}) is off your default "
-                              f"{_show(default)}",
+        said = f"{row} {_show(value)} ({whose}) is off your default {_show(default)}"
+        if why:
+            said += f", and it can't run with prompts off: {why}"
+        super().__init__(row, said,
                          "launch with --off-posture to allow it, or set it in [defaults]")
 
 
@@ -2581,6 +2587,8 @@ class Request:
     extra: Sequence[str] = ()
     tail: Sequence[str] = ()
     off_posture: bool = False
+    #: Whether the launch comes from the launcher page (`api.LaunchRequest.from_page`).
+    from_page: bool = False
     cwd: str | None = None
     left_out: Sequence[str] = ()
     #: The child presets `--child` turns on, by name.
@@ -2635,12 +2643,17 @@ class Resolved:
     #: The launch's settings as they were read once and judged (`catalog.Settings`),
     #: which the composer builds the run file from; None when it gives none.
     settings: catalog.Settings | None = None
+    #: Whether the launch runs in a mode where nothing asks by the prompts-off grant
+    #: (`prompts_off_refusal`), so turns' ACP host gets `--needs-guards`.
+    needs_guards: bool = False
 
     def values_json(self) -> dict:
         """The values the launch row records: every resolved value, with `mode` and
-        `off_posture`, and `children` when a child is on. The composer adds what
-        `catalog.fit` leaves out."""
+        `off_posture`, `needs_guards` when the grant let it run, and `children` when a
+        child is on. The composer adds what `catalog.fit` leaves out."""
         out = {**self.values, "mode": self.mode, "off_posture": self.off_posture}
+        if self.needs_guards:
+            out["needs_guards"] = True
         if self.children:
             out["children"] = [c.as_json() for c in self.children]
         return out
@@ -2892,7 +2905,9 @@ def resolve(request, *, presets: Presets | None = None,
                              queue_stop=bool(getattr(request, "queue_stop", None)))
 
     given = _launch_settings(harness, values, request, cwd)
-    _check_posture_rows(harness, values, sources, laid.defaults, off_posture, given=given)
+    needs_guards = _check_posture_rows(
+        harness, values, sources, laid.defaults, off_posture, given=given,
+        from_page=bool(getattr(request, "from_page", False)), env=env)
     catalog.refuse_values(harness, values, chosen=chosen, available=avail)
 
     posture = values.get("posture") or ""
@@ -2954,7 +2969,8 @@ def resolve(request, *, presets: Presets | None = None,
         agents=tuple(project.agents) if project is not None else (),
         identity=identity, scope=scope, posture=str(posture), target=target,
         off_posture=off_posture, links=frozenset(links), warnings=tuple(warnings),
-        children=tuple(kids), name_sequence=name_sequence, settings=given)
+        children=tuple(kids), name_sequence=name_sequence, settings=given,
+        needs_guards=needs_guards)
 
 
 def _launch_settings(harness: str, values: Mapping[str, object], request,
@@ -3693,20 +3709,108 @@ def _posture_default(row, defaults: Mapping[str, object]):
 
 
 def _check_posture_rows(harness, values, sources, defaults, off_posture, *,
-                        given: catalog.Settings | None = None) -> None:
+                        given: catalog.Settings | None = None, from_page: bool = False,
+                        env: Mapping[str, str] | None = None) -> bool:
+    """Refuse a launch whose posture rows are off their defaults without `off_posture`,
+    but for the one row the prompts-off grant lets through (`no_ask_row`,
+    `prompts_off_refusal`). Returns whether the grant let it through."""
     if values.get("target") == "acp":
         _check_launch_rule(harness, values)
     in_row = given if given is not None and given.row == "settings" else None
     if in_row is not None and in_row.posture:
         in_row.refuse(harness)
     if off_posture:
-        return
-    for name in off_posture_rows(harness, values, sources, defaults)[:1]:
+        return False
+    rows = off_posture_rows(harness, values, sources, defaults)
+    no_ask = no_ask_row(harness, values)
+    granted, why = False, None
+    if no_ask in rows:
+        why = prompts_off_refusal(harness, no_ask, sources, from_page=from_page, env=env)
+        if why is None:
+            rows.remove(no_ask)
+            granted = True
+    for name in rows[:1]:
         raise OffPosture(name, values[name],
                          _posture_default(catalog.load(harness)[name], defaults),
-                         sources[name])
+                         sources[name], why=why if name == no_ask else None)
     if in_row is not None and in_row.unjudged:
         raise OffSettings(in_row, sources["settings"])
+    return granted
+
+
+#: The turns interface that gives the call-step guards an ACP host would load
+#: (`acp_call_guards`) and the profile's `prompts_off_proved` and `no_ask_modes`.
+ACP_GRANT_INTERFACE = 9
+
+
+def no_ask_row(harness: str, values: Mapping[str, object]) -> str | None:
+    """The ACP launch's mode row, the one turns' ACP host takes as `--mode`, when its value
+    is a mode in which the harness asks nobody before a tool runs (the profile's
+    `no_ask_modes`); None for any other launch."""
+    if values.get("target") != "acp":
+        return None
+    modes = tuple(getattr(acp_profile(harness), "no_ask_modes", ()) or ())
+    for row in catalog.load(harness):
+        spelling = row.modes.get("acp")
+        if spelling is not None and spelling.flag == "--mode" and row.name in values:
+            return row.name if values[row.name] in modes else None
+    return None
+
+
+def prompts_off_refusal(harness: str, row: str, sources: Mapping[str, str], *,
+                        from_page: bool, env: Mapping[str, str] | None = None
+                        ) -> str | None:
+    """Why the prompts-off grant doesn't let an ACP launch of `harness` set its mode row
+    `row` to a mode in which nothing asks without `--off-posture`, or None when it does.
+    The grant needs, in this order: the profile's `pre_tool_complete` and
+    `prompts_off_proved`, a hook path that runs on this system, the row's value from the
+    preset (`sources`), a launch not from the launcher page (`from_page`), and a call-step
+    guard on that judges the harness's calls at its hook (turns' `acp_call_guards`, read
+    in `env`). Where a harness condition fails and a guard covers its calls, the reason
+    adds that those guards wouldn't see every call."""
+    profile = acp_profile(harness)
+    hooks = getattr(profile, "hooks", None)
+    systems = getattr(hooks, "systems", None)
+    harness_why = (
+        f"{harness}'s pre-tool hook wasn't shown to see every call"
+        if not getattr(profile, "pre_tool_complete", False)
+        else f"tests haven't shown {harness}'s guards still see every call with its "
+             "prompts off" if not getattr(profile, "prompts_off_proved", False)
+        else f"{harness} has no hook path on this system"
+        if hooks is None or (systems is not None and sys.platform not in systems)
+        else None)
+    if harness_why is not None:
+        found = _call_guards(harness, env)
+        named = () if found is None else (*found.judging, *found.asks_only)
+        if named:
+            harness_why += (f", so the guards that cover its calls ({', '.join(named)}) "
+                            "wouldn't see every call")
+        return harness_why
+    source = sources.get(row)
+    if source != PRESET:
+        whose = {TYPED: "typed", LEFT_OUT: "left out"}.get(str(source), "not set")
+        return f"the mode is {whose}, and only a preset's mode can"
+    if from_page:
+        return "it is launched from the launcher page, where the checkbox is the consent"
+    found = _call_guards(harness, env)
+    if found is None:
+        return "turns gives no guard table the launcher can read"
+    if not found.judging:
+        if found.asks_only:
+            return (f"{', '.join(found.asks_only)} name only ACP kinds of call, and "
+                    f"{harness}'s hook gives no kind, so no guard would judge its calls")
+        return f"no call-step guard covers {harness}'s calls, so nothing would deny one"
+    return None
+
+
+def _call_guards(harness: str, env: Mapping[str, str] | None):
+    """turns' `acp_call_guards` for `harness`, or None when no installed turns gives it."""
+    if not modules.available("turns"):
+        return None
+    found = modules.load("turns", interface=ACP_GRANT_INTERFACE)
+    if not found.ok or found.api is None:
+        return None
+    return found.api.acp_call_guards(harness, env=env)
 
 
 def check_posture_files(harness: str, cwd: str, env: Mapping[str, str]) -> None:
@@ -3847,10 +3951,12 @@ __all__ = [
     "make_inbox",
     "mode_of",
     "needed",
+    "no_ask_row",
     "off_posture_rows",
     "path",
     "project_agents",
     "projects_api",
+    "prompts_off_refusal",
     "read",
     "remove",
     "remove_child",

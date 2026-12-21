@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- An unattended ACP launch whose preset sets the mode where the harness asks nobody can run
+  without `--off-posture` where turns' profile shows its guards see every call with
+  prompts off, its hook path runs on this system, the launch isn't from the launcher page
+  and a call-step guard judges its calls. The host gets `--needs-guards`, the row records
+  `needs_guards`, and a resume or relaunch passes it again. Where a condition fails, the
+  `off-posture` refusal names it. No harness qualifies yet, so nothing changes until one
+  does. The queue's three preset checks read the same grant. Needs turns interface 9.
 - A Muse launch over ACP refuses `identity`, `scope`, `director` and `skills`, as Muse's other
   targets do. It took them and carried them nowhere.
 - Grok has an `acp` mode for turns' shared ACP host. It takes the launch's folder, keeps an

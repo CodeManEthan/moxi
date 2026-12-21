@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- An ACP profile now says whether tests showed its guards see every call with its prompts
+  off (`prompts_off_proved`) and which launcher modes ask nobody (`no_ask_modes`), and
+  `acp_call_guards` names the call-step guards an ACP host would load for a harness. The
+  launcher reads them, through interface 9, to let an unattended launch run with prompts
+  off. No profile is proved yet, so every harness keeps its prompts; the doctor's guard
+  coverage row says so.
 - Grok Build's private ACP extensions now carry questions, mid-turn steering, session
   notifications, subagents and background tasks. Client hooks registered on every session
   give Grok pre- and after-tool points, including in always-approve mode and in subagents;
