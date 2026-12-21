@@ -12,7 +12,8 @@ in its group that has none; the `first_rank` settings key puts a job before thos
 added order. Within the continuing and waiting groups, `walk_order` sorts the urgent jobs
 first, and within the urgent jobs and within the rest, ranked jobs by rank and then the
 rest by `seq`. Only `write_first_ranks` writes or removes that key. `update` keeps the
-stored value through every other settings write. A job id is held by at most one job not
+stored value through every other settings write, as it keeps a running command job's
+`count_wait` and `count_apart`, which only `counting` writes. A job id is held by at most one job not
 yet ended, compared without case; an ended job's id may be taken again.
 
 A job's states: `waiting`, `held` (by hand), `launching` (its request id stored, its
@@ -78,6 +79,12 @@ PICKABLE = ("waiting", "continuing")
 #: The settings key holding the rank `queue first` gives a job: an int, a lower one walked
 #: first; absent for a job in added order. Only `write_first_ranks` sets or removes it.
 FIRST_RANK = "first_rank"
+#: A running command job's run-wait mark and its counted-apart flag (`counting`).
+COUNT_APART = "count_apart"
+COUNT_WAIT = "count_wait"
+COUNT_KEYS = (COUNT_APART, COUNT_WAIT)
+#: The settings an update keeps from the row it reads, whatever settings it is given.
+KEPT = (FIRST_RANK, *COUNT_KEYS)
 #: The settings key that marks a job urgent (`queue add --urgent`): true, or absent.
 URGENT = "urgent"
 
@@ -726,24 +733,38 @@ def ids_like(conn: sqlite3.Connection, stem: str) -> set[str]:
 
 def update(conn: sqlite3.Connection, seq: int, *, expect: Iterable[str] | None = None,
            events: Iterable[NewEvent] = (), at: str | None = None,
+           admit: Callable[[sqlite3.Connection, Job], Mapping[str, Any]] | None = None,
+           counting: Mapping[str, Any] | None = None,
            **changes: Any) -> Job | None:
     """Change one job and add `events`, in one transaction. With `expect`, only while the
     job's state is one of those; returns None and changes nothing otherwise. `changes`
     names columns (`settings` and `runs` as values, written as JSON); a change of `state`
-    to an end state sets `ended_at`. A settings change cannot set or remove `first_rank`:
-    it always keeps the value on the row read in this transaction."""
+    to an end state sets `ended_at`. A settings change cannot set or remove `first_rank`,
+    `count_wait` or `count_apart`: it always keeps the values on the row read in this
+    transaction. Only `counting`'s writes change the last two: `admit`, run after the
+    job is read, returns them for a command job's first write (or raises, writing
+    nothing), and `counting` gives them; a None value removes one."""
     when = at or store.now()
     with store._writing(conn):
         job = get(conn, seq)
         if job is None or (expect is not None and job.state not in tuple(expect)):
             return None
+        counted = dict(counting or {})
+        if admit is not None:
+            counted.update(admit(conn, job))
+        if counted and "settings" not in changes:
+            changes["settings"] = job.settings
         cols: dict[str, Any] = {}
         for name, value in changes.items():
             if name in ("settings", "runs"):
                 if name == "settings":
-                    settings = {k: v for k, v in dict(value).items() if k != FIRST_RANK}
-                    if FIRST_RANK in job.settings:
-                        settings[FIRST_RANK] = job.settings[FIRST_RANK]
+                    settings = {k: v for k, v in dict(value).items() if k not in KEPT}
+                    settings.update({k: job.settings[k] for k in KEPT if k in job.settings})
+                    for key in COUNT_KEYS:
+                        if key in counted:
+                            settings.pop(key, None)
+                            if counted[key] is not None:
+                                settings[key] = counted[key]
                     value = settings
                 cols[f"{name}_json"] = _encode(value)
             elif name in _COLUMNS and name not in ("seq", "job_id", "created_at"):
@@ -1088,6 +1109,9 @@ __all__ = [
     "BaseKey",
     "CHECK_AFTER",
     "CHECK_OWED",
+    "COUNT_APART",
+    "COUNT_KEYS",
+    "COUNT_WAIT",
     "Demand",
     "ENDED",
     "FIRST_RANK",
@@ -1095,6 +1119,7 @@ __all__ = [
     "HOLDING",
     "IdInUse",
     "Job",
+    "KEPT",
     "LATCH_FAILURES",
     "NewEvent",
     "NewJob",

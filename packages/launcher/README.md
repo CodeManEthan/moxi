@@ -2600,12 +2600,39 @@ PATH entry start there, while a bare name still searches PATH. Its argv then run
 shell in `--cwd` (the folder where `queue add` runs by default). It needs no
 brief, harness, model, effort, preset, target, add-dir, budget or declaration; giving one
 is refused. Its work defaults to `command`. At most `queue.commands_max` command jobs run
-at once (1 to 32, default 4); they take no room from rotation entries, and agent jobs take
+at once (1 to 64, default 4); they take no room from rotation entries, and agent jobs take
 no command room. With no `--wall-clock-s`, `queue.command_wall_clock_s` supplies the
 bound (60 to 86400 seconds, default 14400). A program resolved as a Windows `.cmd` or
 `.bat` file may take plain spaces in an argument, but a word containing `cmd.exe` syntax
 is refused (`batch-argv`) because a batch file cannot preserve that argv safely; use an
 `.exe`, or pass those words another way.
+
+**The command count.** The jobs counted against `queue.commands_max` are the command
+jobs running, less two kinds, each with a cap of its own that ships at 0:
+
+- **A run waiting outside the count.** A command job's run carries its request id in
+  `MOXI_LAUNCHER_QUEUE_RUN`. A process of that run may tell the queue, through the
+  launcher's interface 8 (`leave_count`, `rejoin_count`, `end_count_wait`), that it waits
+  on something before its work, such as another tool's lock or line. While fewer than
+  `queue.run_waits_max` jobs wait outside the count, the job leaves it until the run asks
+  to rejoin; past that cap it waits inside the count. A run that holds the place it will
+  run in and is refused a rejoin wants in, and no new command job starts into the count
+  while one does. When the count is full and a job waits inside it, a rejoining holder
+  swaps with the oldest such job. A wait that ends without its work puts its job back in
+  the count at once, past the cap if it is full; a mark whose process has ended is removed
+  at the next tick.
+- **A watcher.** `queue add --command --watcher -- ARGV` marks a command that only waits
+  and reads (a file, a round's state, a CI run) and then ends; work that follows it goes
+  in a job queued `--after` it. The queue can't see what a command does, so nothing
+  enforces that. A watcher whose first start finds `queue.watchers_max` above 0 counts
+  against that cap instead, until it ends, and waits `watchers-full` at it; one started
+  while the cap is 0 counts as a command job until it ends. With no `--one-per`, a
+  watcher holds no folder place and waits on none.
+
+`queue list`'s `running:` line gives the counts (`3 of 8 in the command count (1
+waiting), 2 of 4 waiting runs outside it, 1 of 2 watchers`, leaving out a part whose cap is
+0), and each running command job's row and `queue show`'s `count:` line say where the job
+stands. Its events are `left-count`, `stayed-counted` and `rejoined-count`.
 
 A merge, check and finish are three jobs joined by `--after`:
 
