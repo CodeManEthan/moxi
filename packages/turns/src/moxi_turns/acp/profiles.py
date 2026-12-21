@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from moxi_turns.additions import McpServer
+    from moxi_turns.guards import On
 
 
 Command = Callable[[Mapping[str, object], Mapping[str, str]], tuple[str, ...]]
@@ -150,6 +151,18 @@ class ProcessConfig:
 
 
 @dataclass(frozen=True)
+class GuardReach:
+    """What the guards that are on can judge on a harness: `note` says which calls no guard
+    sees there, `refuse` why a session is refused, for a guard that a setting of the
+    person's keeps calls from, and `said` is the launch's one line naming the guards that
+    miss calls by the harness's own ways, with the reason."""
+
+    note: str
+    refuse: str | None = None
+    said: str | None = None
+
+
+@dataclass(frozen=True)
 class Profile:
     """One harness's ACP command and protocol differences."""
 
@@ -162,6 +175,14 @@ class Profile:
     #: platform command may name another executable (Muse's Windows batch launcher).
     version_from_command: bool = False
     server_name: str | None = None
+    #: Whether an `initialize` answer is this agent's, for one that sends no `agentInfo`.
+    is_agent: Callable[[Mapping[str, object]], bool] | None = None
+    #: How to sign in, for a launch the agent refuses for want of it.
+    sign_in_with: str | None = None
+    #: The variables the agent reads an API key from, the one to name first.
+    key_env: tuple[str, ...] = ()
+    #: Variables the host sets in the agent's environment, over the launch's own.
+    spawn_env: Mapping[str, str] = field(default_factory=dict)
     #: The process-wide config the harness reads, made before the agent starts.
     process_config: Callable[[ProcessLaunch], ProcessConfig] | None = None
     #: Whether a permission request is one `process_config` forced, from its answer, the
@@ -178,7 +199,10 @@ class Profile:
     start_context: str = "session"
     prompt_context: PromptContext = lambda _sign_in: "inline"
     self_start: bool = False
+    #: The update that ends a turn the agent began, by its `sessionUpdate`.
     idle_signal: str | None = None
+    #: The notification `idle_signal` comes in, when it is not `session/update`.
+    idle_method: str | None = None
     late_grace_ms: int = 2000
     sessions: Sessions = field(default_factory=Sessions)
     hooks: object | None = None
@@ -214,6 +238,15 @@ class Profile:
     reject_fallback: str = "cancelled"
     #: Whether the pre-tool hook sees every call and a deny stops it.
     pre_tool_complete: bool = False
+    #: What the guards that are on can judge in a session in a folder, with an environment,
+    #: for a harness that asks over ACP only for some of its calls.
+    guard_reach: Callable[[Iterable[On], str, Mapping[str, str]], GuardReach] | None = None
+    #: Why a session in a folder, with an environment, runs off the default posture by a
+    #: file the harness reads; None when it doesn't. The launcher asks before a launch, and
+    #: the host before each session it opens.
+    off_posture: Callable[[str, Mapping[str, str]], str | None] | None = None
+    #: Rows the doctor adds for an installed harness, by name.
+    doctor_notes: Mapping[str, str] = field(default_factory=dict)
     #: Recheck a complete guarded launch before each prompt. A reason stops the prompt.
     prompt_guard: Callable[[ProcessLaunch], str | None] | None = None
     #: An idle accepted form is cancelled at the harness and sent as turns' next prompt.
@@ -274,6 +307,15 @@ class Profile:
                 return (resolved or override[0], *override[1:])
         return self.command(settings, env)
 
+    def reach(self, cwd: str, env: Mapping[str, str]) -> GuardReach | None:
+        """What the guards now on by `env`'s settings can judge in a session in `cwd`, or
+        None for a harness whose every call reaches them."""
+        if self.guard_reach is None:
+            return None
+        from moxi_turns import guards
+
+        return self.guard_reach(guards.load(env=env).on, cwd, env)
+
 
 _PROFILES: dict[str, Profile] = {}
 
@@ -287,9 +329,10 @@ def register(profile: Profile) -> None:
 
 def _load() -> None:
     """Register the profiles turns ships, once."""
-    from . import codex, copilot, muse, opencode
+    from . import codex, copilot, grok, muse, opencode
 
-    for profile in (codex.PROFILE, copilot.PROFILE, muse.PROFILE, opencode.PROFILE):
+    for profile in (codex.PROFILE, copilot.PROFILE, grok.PROFILE, muse.PROFILE,
+                    opencode.PROFILE):
         _PROFILES.setdefault(profile.name, profile)
 
 
@@ -347,6 +390,7 @@ def test_profile(command: tuple[str, ...]) -> Profile:
 
 
 __all__ = [
+    "GuardReach",
     "HookLaunch",
     "HookPath",
     "HookUnplaced",

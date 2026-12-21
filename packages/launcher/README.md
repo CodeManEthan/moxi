@@ -429,9 +429,19 @@ any harness. Resume, exit, steer and the wrap-up reach such a launch whatever th
 harness's own traits say; a resume passes the stored id to the host, and is refused
 only when the profile offers neither resume nor load. A model the harness's ACP mode
 doesn't take, flags passed on, a fork and a comms name are refused on this target for
-now, never dropped. A harness with an `acp` mode in its catalog (Codex, OpenCode, Copilot and
-Muse) has its other rows checked against it: one you chose that the mode doesn't take is
+now, never dropped. A harness with an `acp` mode in its catalog (Codex, OpenCode, Copilot,
+Grok and Muse) has its other rows checked against it: one you chose that the mode doesn't take is
 refused, and one that is only a default is left out and recorded on the launch.
+Grok's `acp` mode takes the folder alone, and
+keeps a `GROK_SANDBOX` you export. A launch is also refused, without `--off-posture`, when a
+file the harness reads would give it another permission mode, as a `defaultMode` in a
+`.claude/settings.json` or a `permission_mode` in Grok's own `config.toml` does for Grok, or
+when that `config.toml` can't be read; the refusal names the file. A resume and a relaunch
+read those files again, and so does the host before the new session a clear opens. Where a
+mode or an allow rule of yours lets calls that a guard covers run without asking, the launch
+is refused (`guard-missed`) with the guard and the setting named, and `--off-posture` does
+not lift that. Calls Grok never asks about refuse nothing: the launch prints a warning that
+names the guards that miss them, and why.
 OpenCode's takes none of its rows but the directory; with `compaction.enabled` off, it
 also turns OpenCode's automatic compaction off. turns refuses an OpenCode ACP
 launch before anything starts when a call-step guard that is on covers one of OpenCode's own
