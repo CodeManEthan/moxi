@@ -153,4 +153,5 @@ def test_another_target_or_a_profile_with_no_check_reads_no_file(context, monkey
 def test_turns_own_grok_profile_gives_the_check():
     profile = presets.acp_profile("grok")
     assert profile is not None and callable(profile.off_posture)
-    assert profile.reach("/nowhere", {}).note
+    # Grok's hook sees every call, so no guard misses one.
+    assert profile.reach("/nowhere", {}) is None

@@ -9,9 +9,7 @@
   applied. A launch, a resume or a relaunch over ACP is refused (`off-posture`) when a file the
   harness reads, such as a `.claude/settings.json` with a `defaultMode` or Grok's own
   `config.toml` with a `permission_mode`, would change its permission mode; `--off-posture`
-  allows it. A launch is refused (`guard-missed`) when a mode or an allow rule of yours lets
-  calls that a guard covers run without asking, and a guard that misses calls Grok never asks
-  about is named in a warning.
+  allows it.
 - GitHub Copilot CLI launches on the `acp` target. It takes `model`, `effort` and the new
   posture row `session_mode` (agent, plan, allow-all or autopilot). On a harness with an `acp`
   mode in its catalog, a row that mode doesn't take is refused when you chose it.

@@ -111,6 +111,7 @@ REASONS = {"T": REASON_T}
 #: `REASONS`.
 HARNESS_REASONS = {"claude": REASONS, "codex": {"T": REASON_T_UNWATCHED},
                    "copilot": {"T": REASON_T_UNWATCHED},
+                   "grok": {"T": REASON_T_UNWATCHED},
                    "muse": {"T": REASON_T_UNWATCHED},
                    "opencode": {"T": REASON_T_UNWATCHED}, "pi": {"T": REASON_T_UNWATCHED}}
 

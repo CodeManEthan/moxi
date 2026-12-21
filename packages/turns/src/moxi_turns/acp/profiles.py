@@ -7,7 +7,7 @@ import shutil
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 
 if TYPE_CHECKING:
@@ -17,6 +17,8 @@ if TYPE_CHECKING:
 
 Command = Callable[[Mapping[str, object], Mapping[str, str]], tuple[str, ...]]
 PromptContext = Callable[[str | None], str]
+Extension = Callable[[Any, Mapping[str, object]], object]
+Steer = Callable[[str, str], tuple[str, Mapping[str, object]]]
 
 
 @dataclass(frozen=True)
@@ -259,10 +261,19 @@ class Profile:
     hook_proof: str | None = None
     #: Kinds of work the harness never reports over ACP; they never keep it busy.
     agents: tuple[str, ...] = ()
-    #: Private methods that open interactions, keyed by method name.
-    extensions: Mapping[str, Callable[[Mapping[str, object]],
-                                      tuple[str, str | None] | None] | object] = \
-        field(default_factory=dict)
+    #: Private incoming methods, keyed by method name. The profile owns their wire shapes;
+    #: the shared host supplies the session mechanics they call.
+    extensions: Mapping[str, Extension] = field(default_factory=dict)
+    #: A private mid-turn steer, as its method and params.
+    steer: Steer | None = None
+    #: Private live-agent list methods and readers of their answers.
+    agent_lists: Mapping[str, Callable[[object], Iterable[Any]]] = field(default_factory=dict)
+    #: Plain lines said by every launch of this profile.
+    launch_notes: tuple[str, ...] = ()
+    #: Private session events, keyed by method name: what each tells the host of the main
+    #: loop's turn and the subagents, and the subagent it is about, or None.
+    signals: Mapping[str, Callable[[Mapping[str, object]],
+                                   tuple[str, str | None] | None]] = field(default_factory=dict)
     #: The launcher's `session_mode` values, loosest first, each with the harness's own.
     modes: Mapping[str, str | Mapping[str, str]] = field(default_factory=dict)
     #: Whether the host sets the model again after a session opens.
