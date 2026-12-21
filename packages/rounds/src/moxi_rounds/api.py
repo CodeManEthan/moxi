@@ -427,7 +427,8 @@ def levels() -> list[dict]:
 
 def build_levels(stages) -> list[dict | None]:
     """For each `(round, stage)` of `stages`, the level its open build is at, in the
-    order asked (interface 11). Each answer is None for a stage with no open build, or
+    order asked (interface 11). A build is open from its commission until it lands or
+    ends, in a round that is open. Each answer is None for a stage with no open build, or
     whose open build has neither a level on record nor an urgent mark; else
     `{"level", "as_set", "order", "rank", "configured", "old_urgent"}`. `as_set` is what
     the level declared when it was set (`runs`, `lands_while_paused`, and `side`:

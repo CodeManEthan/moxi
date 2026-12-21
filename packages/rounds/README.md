@@ -4301,8 +4301,10 @@ record, `{"level", "as_set", "order", "rank", "configured", "old_urgent": false}
 `as_set` being what the level declared when it was set; for an open build marked urgent
 (`finish --urgent`) and with no level on record, the plain level at rank 0 with
 `old_urgent: true`; else None, for a stage with no open build or whose build has
-neither. Once a build has a level on record, the level is all that is read, whatever
-urgent mark it also carries. A round that can't be read raises.
+neither. A build is open from its commission until it lands or ends, in a round that
+is open; a level and an urgent mark are read from the same open build. Once a build has
+a level on record, the level is all that is read, whatever urgent mark it also carries.
+A round that can't be read raises.
 
 A call never writes, the index included, `make_step_scratch` apart. A round whose log can't be read is returned as
 unreadable, with the file and the line, and is never left out. What a command refuses,

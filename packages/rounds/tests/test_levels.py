@@ -149,6 +149,26 @@ def test_a_stage_with_neither_or_no_open_build_or_only_a_hold_mark_gives_none(a_
                                ) == [None, None, None, None]
 
 
+def test_a_build_that_landed_gives_none_for_a_level_as_for_an_urgent_mark(a_round):
+    commission(a_round, "B1")
+    level_line(a_round, "B1", "priority")
+    commission(a_round, "B2")
+    urgent(a_round, "B2")
+    for stage in ("B1", "B2"):
+        by_hand(a_round, "queue.landed", stage=stage, by="lander")
+    assert levels.build_levels([(ROUND, "B1"), (ROUND, "B2")]) == [None, None]
+
+
+@pytest.mark.parametrize("ending", ["round.closed", "round.dropped"])
+def test_a_round_that_ended_gives_none_for_an_urgent_mark_as_for_a_level(a_round, ending):
+    commission(a_round, "B1")
+    urgent(a_round, "B1")
+    commission(a_round, "B2")
+    level_line(a_round, "B2", "priority")
+    by_hand(a_round, ending, by="lead")
+    assert levels.build_levels([(ROUND, "B1"), (ROUND, "B2")]) == [None, None]
+
+
 def test_a_level_line_from_before_the_commission_is_not_the_builds(a_round):
     level_line(a_round, "B1", "priority")
     commission(a_round, "B1")

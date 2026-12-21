@@ -99,11 +99,25 @@ def side(levels: tuple[Level, ...], name: str) -> str | None:
     return BEFORE if level.order < middle else PLAIN if level.order == middle else AFTER
 
 
-def recorded(state: states.State, stage: str) -> dict | None:
-    """The newest `build.level` line of the stage's current build, when the build is
-    open; None for a stage with no open build or a build with no level on record."""
+def open_build(state: states.State, stage: str) -> builds.Build | None:
+    """The stage's open build: its current build, in an open round, from its commission
+    until it lands (`queue.landed`) or ends (its finish or drop on record); None when the
+    stage has none. Both a recorded level and an urgent mark are read only from it."""
     build = builds.current(state, stage)
     if build is None or build.ended is not None or state.status != states.OPEN:
+        return None
+    for event in state.history:
+        if (event.get("type") == queue_log.LANDED and event.get("stage") == stage
+                and event["n"] > build.n):
+            return None
+    return build
+
+
+def recorded(state: states.State, stage: str) -> dict | None:
+    """The newest `build.level` line of the stage's open build (`open_build`); None for a
+    stage with no open build or a build with no level on record."""
+    build = open_build(state, stage)
+    if build is None:
         return None
     found = None
     for event in state.history:
@@ -138,6 +152,8 @@ def stage_level(state: states.State, stage: str,
     """The level the stage's open build is at (`build_levels` gives one per stage):
     its recorded level; else, for a build marked urgent before levels, the plain level
     at rank 0 with `old_urgent` true; else None."""
+    if open_build(state, stage) is None:
+        return None
     record = recorded(state, stage)
     if record is not None:
         return placed(levels, record)
@@ -221,5 +237,5 @@ def _side_words(kept: str | None, middle: str) -> str:
 
 
 __all__ = ["AFTER", "BEFORE", "LEVEL", "Level", "PLAIN", "UNANSWERED_DEFAULT", "below",
-           "build_levels", "changed_notes", "configured", "placed", "plain", "recorded",
-           "side", "stage_level"]
+           "build_levels", "changed_notes", "configured", "open_build", "placed", "plain",
+           "recorded", "side", "stage_level"]
