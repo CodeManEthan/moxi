@@ -315,6 +315,25 @@ def test_a_record_clears_when_the_server_reads_connected_or_reports_ready_or_on_
     assert records == {}
 
 
+def test_a_failed_server_has_only_the_new_threads_record_after_a_clear():
+    app = App(comms="failed")
+    thread_id = "old"
+    settle, records, cleared = _settle(app, ["comms"], thread_id=lambda: thread_id)
+
+    settle._mark({"comms": "failed"}, set())
+    assert set(records) == {"mcp:old:comms"}
+
+    thread_id = "new"
+    settle._mark({"comms": "failed"}, set())
+    assert set(records) == {"mcp:new:comms"}
+    assert cleared == ["mcp:old:comms"]
+
+    settle._mark({"comms": "connected"}, set())
+    assert records == {}
+    settle.close()
+    assert records == {}
+
+
 def test_the_first_settle_clears_an_earlier_hosts_record_for_a_connected_server():
     app = App(comms="connected")
     settle, records, cleared = _settle(app, ["comms"])

@@ -123,5 +123,20 @@ def test_loopback_is_matched_as_a_whole_token_only(text):
     assert cut(text) == text
 
 
+@pytest.mark.parametrize("text", [
+    "localhost", "LOCALHOST:8080", "http://localhost:8080/api?x=1", "127.0.0.1",
+    "https://127.12.0.3:9/x", "127.1", "0.0.0.0:80", "[::1]:3000", "::1",
+    "0:0:0:0:0:0:0:1", "ws://[0:0:0:0:0:0:0:1]/socket#top",
+])
+def test_find_loopback_gives_the_first_loopback_origin(text):
+    assert api.find_loopback(f"curl {text} -o out.txt; curl http://localhost:1") == text
+
+
+@pytest.mark.parametrize("text", ["mylocalhost", "localhost-dev", "x.localhost",
+                                  "127.0.0.1a", "no host here"])
+def test_find_loopback_finds_none_in_text_without_one(text):
+    assert api.find_loopback(text) is None
+
+
 def test_loopback_goes_before_paths():
     assert cut("http://localhost/home/u/x") == "local"

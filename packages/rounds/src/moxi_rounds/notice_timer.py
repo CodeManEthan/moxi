@@ -14,8 +14,8 @@ from __future__ import annotations
 import sys
 import time
 
-from . import (checking, folders, landed, leads, next_step, notices, queue_file, showing,
-               starting, telling, write)
+from . import (checking, folders, landed, leads, needs, next_step, notices, queue_file,
+               showing, starting, telling, write)
 from . import settings as own
 from .errors import RoundsError, UnfencedTest
 
@@ -268,7 +268,15 @@ def scan(*, settings=None, env=None, comms=telling.LOAD,
     notices, start the stages the self-start finds ready, then record the round
     stalls and tell the due ones; return the notice events this pass appended. While
     `notices.tell_stalls` is false it reads no round for stalls and records none.
-    `comms` is comms' API at `interface` (None for none), `LOAD` to load it."""
+    `comms` is comms' API at `interface` (None for none), `LOAD` to load it. The whole
+    pass reads each needed round's log once while it is unchanged."""
+    with needs.reading():
+        return _scan(settings=settings, env=env, comms=comms, interface=interface,
+                     clock=clock)
+
+
+def _scan(*, settings, env, comms, interface: int, clock) -> list[dict]:
+    """`scan`'s pass, inside its block."""
     settings = own.load() if settings is None else settings
     now = clock()
     _close_installed(settings=settings)

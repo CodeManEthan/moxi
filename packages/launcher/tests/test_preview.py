@@ -383,6 +383,20 @@ def test_preview_composes_what_resolve_returns(monkeypatch):
     assert not (Layout("launcher").state_dir() / "runs").exists()
 
 
+def test_preview_keeps_the_given_brief_and_shows_the_handed_text(tmp_path, monkeypatch):
+    named = tmp_path / "notes.md"
+    named.write_text("private")
+    brief = f"read @{named}"
+    values = {"harness": "claude", "cwd": str(tmp_path), "target": "headless",
+              "brief": brief}
+    monkeypatch.setattr(
+        api, "_resolve", lambda request, env=None, **options: Resolved(dict(values)))
+    monkeypatch.setattr(compose, "installed", lambda: frozenset())
+    shown = api.preview(Request())
+    assert shown.brief == brief
+    assert shown.prompt.endswith(f"read `@{named}`")
+
+
 #: Each names its session, so the preview and the composer are given the same values.
 CONTRACT_REQUESTS = [
     {"harness": "claude", "cwd": "/work", "model": "opus", "brief": "b", "name": "one"},
