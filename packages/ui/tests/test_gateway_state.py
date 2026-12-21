@@ -21,6 +21,7 @@ from moxi_ui.gateway.address import REFUSED
 from moxi_ui.gateway.listener import Reading, TunnelRead
 from moxi_ui.gateway.mount import Mount
 from moxi_ui.loopback.routes import Out, export, project
+from moxi_ui.session import admitted
 
 
 @dataclass(frozen=True)
@@ -150,6 +151,31 @@ def test_pairing_answers_when_its_code_ends(tmp_path):
         page._shell.reset(token)
     assert answer["url"].startswith("https://gw.example.com/pair?n=")
     assert before + pairing.PAIR_TTL <= answer["until"] <= time.time() + pairing.PAIR_TTL
+
+
+@pytest.mark.parametrize("marked", [False, True])
+def test_desktop_pairing_takes_only_its_sessions_mark(tmp_path, marked):
+    gateway = SimpleNamespace(moved=None, runtime_dir=str(tmp_path),
+                              address=Address("gw.example.com", 443, "cloudflare", "r1.1",
+                                              8461))
+    store = SimpleNamespace(person_of=lambda id_hash: marked)
+    shell = SimpleNamespace(gateway=gateway,
+                            sessions=SimpleNamespace(store=store))
+    shell_token = page._shell.set(shell)
+    admitted_token = admitted.set("session")
+    call = SimpleNamespace(
+        body={"person": not marked},
+        query={"person": "1" if not marked else "0"},
+        headers={"x-moxi-person": "1" if not marked else "0"},
+        cookies={"moxi-person": "1" if not marked else "0"},
+    )
+    try:
+        answer = asyncio.run(desk.pair(call))
+    finally:
+        admitted.reset(admitted_token)
+        page._shell.reset(shell_token)
+    code = answer["url"].split("#c=", 1)[1]
+    assert pairing.tickets(tmp_path).redeem_with_person(code) is marked
 
 
 def test_the_new_routes_are_the_desks_and_never_the_gateways():
