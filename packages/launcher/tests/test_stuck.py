@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -308,3 +309,30 @@ def test_a_claude_count_asks_the_host_for_nothing(conn, monkeypatch):
     cache = AskedCache()
     stuck.read(conn, row(conn), SID, cache=cache)
     assert "cache_source" not in cache.asked[0][2]
+
+
+def codex_row(conn, *, env=None, request_id="cx"):
+    store.insert(conn, request_id=request_id, by="ann", harness="codex",
+                 target="headless", cwd="/work", values={}, argv=["codex"],
+                 env=env or {}, posture="operator", session_id="thread-1")
+    return store.get(conn, request_id)
+
+
+def test_a_codex_count_reads_requests_under_the_launch_s_sessions_dir(conn, monkeypatch):
+    from moxi_launcher import recycle
+
+    monkeypatch.setattr(recycle, "host_report",
+                        lambda session_id, **kw: pytest.fail("asked the host"))
+    cache = AskedCache()
+    row = codex_row(conn, env={"CODEX_HOME": "/home/you/.cx"})
+    assert stuck.read(conn, row, "thread-1", cache=cache, env={}).kind == "read"
+    [(harness, session, options)] = cache.asked
+    assert (harness, session) == ("codex", "thread-1")
+    assert Path(options["cache_source"]) == Path("/home/you/.cx/sessions")
+
+
+def test_a_codex_count_takes_the_codex_home_of_the_env_it_is_given(conn):
+    cache = AskedCache()
+    stuck.read(conn, codex_row(conn), "thread-1", cache=cache,
+               env={"CODEX_HOME": "/home/you/.other"})
+    assert Path(cache.asked[0][2]["cache_source"]) == Path("/home/you/.other/sessions")

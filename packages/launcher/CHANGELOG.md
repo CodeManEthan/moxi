@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- On Codex, the expiry and keep-warm asks, `moxi launcher show` and Home's Sessions row read
+  a session's cache with a read-only drift store, so `gpt-5.6-sol` and other models on a
+  measured row read warm or cold instead of unknown. The reads that guard a kill or a
+  relaunch, and the cold-lead notice, are unchanged.
+- The expiry ask ends `blocked`, `draft`, for a Codex launch with a window, and a Codex clear
+  no longer acts on a cold read whose code is `changed`. The stuck count reads a Codex
+  session's requests under its launch's sessions directory.
+- The `keep-warm.timer` doctor row says, while it times a launched Codex session, that on
+  `gpt-5.6-sol` and `gpt-5.6-terra` a session that has started a subagent is no longer
+  nudged for it or recycled on expiry.
 - A Muse launch over ACP refuses `identity`, `scope`, `director` and `skills`, as Muse's other
   targets do. It took them and carried them nowhere.
 - Grok has an `acp` mode for turns' shared ACP host. It takes the launch's folder, keeps an

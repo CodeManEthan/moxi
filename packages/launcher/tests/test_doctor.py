@@ -560,6 +560,21 @@ def test_the_name_in_every_launched_record_is_ok(log):
     assert row.detail == "cache's timer asks about every launched session it times"
 
 
+def test_a_launched_codex_session_adds_the_subagent_limit(log):
+    codex = {**record(SID), "harness": "codex"}
+    row = keep_warm(cache(records=[codex]))
+    assert row.state == "ok"
+    assert row.detail == ("cache's timer asks about every launched session it times; "
+                          + doctor.CODEX_SUBAGENT_LIMIT)
+    assert "gpt-5.6-sol" in row.detail and "gpt-5.6-terra" in row.detail
+
+
+def test_an_unlaunched_codex_record_adds_no_limit(log):
+    codex = {**record(OTHER, asks=[]), "harness": "codex"}
+    row = keep_warm(cache(records=[record(SID), codex]))
+    assert row.detail == "cache's timer asks about every launched session it times"
+
+
 def test_no_record_at_all_is_ok_when_cache_takes_the_subscription(log):
     row = keep_warm(cache())
     assert row.state == "ok"

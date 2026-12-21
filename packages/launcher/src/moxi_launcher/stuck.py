@@ -14,6 +14,7 @@ only after secrets has redacted it.
 
 from __future__ import annotations
 
+import os
 import sqlite3
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
@@ -65,12 +66,15 @@ class Reading:
 
 
 def read(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str, *,
-         cache: Any = LOOK, now: float | None = None) -> Reading:
+         cache: Any = LOOK, now: float | None = None,
+         env: Mapping[str, str] | None = None) -> Reading:
     """Read the unanswered inputs of ``session_id`` after its newest model request.
 
     ``unknown`` when cache is absent, older than ``last_requests``, or its read is not
     ``read``.  No caller acts on an unknown reading.  A session whose host reports its
-    cache (OpenCode's) is read with the database the host reports, ``cache_source``.
+    cache (OpenCode's) is read with the database the host reports, ``cache_source``; a
+    Codex session with its launch's sessions directory (``recycle.codex_sessions`` over
+    ``env``, this process's environment by default).
     """
     api = _cache_api() if cache is LOOK else cache
     last_requests = getattr(api, "last_requests", None)
@@ -90,6 +94,9 @@ def read(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str, *,
         source = recycle.host_report(session_id).get("cache_source")
         if source is not None:
             options["cache_source"] = source
+    elif recycle.CACHE_ROOTS.get(row.harness) == "cache_source":
+        options["cache_source"] = recycle.codex_sessions(
+            row, os.environ if env is None else env)
     try:
         requests = last_requests(row.harness, session_id, **options)
     except Exception as exc:  # noqa: BLE001 -- an unread request history acts on nothing
