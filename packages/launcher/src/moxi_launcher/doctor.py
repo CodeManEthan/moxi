@@ -110,8 +110,6 @@ KEEP_WARM = "keep-warm.timer"
 SESSION_CLOCK = "session.clock"
 #: How many launches the clock row names before it says how many more.
 NAMED_MAX = 5
-#: The fix for a session whose folder can be read, as cache's own row gives it.
-UNLISTED_FIX = "add the folder to the core's accounts list (moxi config moxi, accounts)"
 #: The queue's switch row name, and its timer's PATH row name.
 QUEUE = "queue"
 QUEUE_PATH = "queue.path"
@@ -630,8 +628,8 @@ def session_clock_row(cache: Any | None) -> Row | None:
         return Row(MODULE, SESSION_CLOCK, "ok",
                    "cache's watcher covers the session of every live launch with keep-warm "
                    "on or a clear or compact at expiry set")
-    return Row(MODULE, SESSION_CLOCK, "fail", _uncovered_words(named),
-               _uncovered_fix([entry for _, own in named for entry in own]))
+    return Row(MODULE, SESSION_CLOCK, "fail", _uncovered_words(named, cache),
+               cache.uncovered_fix([entry for _, own in named for entry in own]))
 
 
 def _waiting() -> list[tuple[store.LaunchRow, list[str], set[str]]]:
@@ -690,11 +688,11 @@ def _process_started(cache: Any, entry: Mapping[str, Any]) -> proc.ProcId | None
     return proc.identity(entry["pid"])
 
 
-def _uncovered_words(named) -> str:
+def _uncovered_words(named, cache: Any) -> str:
     count = len(named)
     launches = "launch has" if count == 1 else "launches have"
     shown = [f"{_launch_name(row, own)} ({' and '.join(settings)}; "
-             + _dir_words(own[0]) + ")"
+             + cache.folder_words(own[0]["folder"]) + ")"
              for (row, settings, _), own in named[:NAMED_MAX]]
     if count > NAMED_MAX:
         shown.append(f"and {count - NAMED_MAX} more")
@@ -705,40 +703,10 @@ def _uncovered_words(named) -> str:
             "clear-expired still works)")
 
 
-def _uncovered_fix(entries: Sequence[Mapping[str, Any]]) -> str:
-    fixes = []
-    if any(entry["folder"] is not None for entry in entries):
-        fixes.append(UNLISTED_FIX)
-    unplaced = [entry["session"] for entry in entries if entry["folder"] is None]
-    if unplaced:
-        fixes.append("for a session whose folder can't be read, restart it with turns' "
-                     f"doctor clean, or read its record: moxi cache read {unplaced[0]}")
-    return "; ".join(fixes)
-
-
 def _launch_name(row: store.LaunchRow, own: Sequence[Mapping[str, Any]]) -> str:
     if row.identity:
         return f"{row.identity}@{row.scope}" if row.scope else row.identity
     return str(own[0]["session"])
-
-
-def _dir_words(entry: Mapping[str, Any]) -> str:
-    claude_dir = entry["folder"]
-    if claude_dir is None:
-        return "its folder can't be read"
-    return f"folder {_from_home(claude_dir)}"
-
-
-def _from_home(claude_dir: str) -> str:
-    """`claude_dir` with the home it is under written `~`."""
-    try:
-        home = str(paths.home())
-    except LookupError:
-        return claude_dir
-    key, home_key = os.path.normcase(claude_dir), os.path.normcase(home)
-    if key == home_key or key.startswith(home_key.rstrip("/\\") + os.sep):
-        return "~" + claude_dir[len(home):]
-    return claude_dir
 
 
 def _fresh(record: Mapping[str, Any], now: float) -> bool:

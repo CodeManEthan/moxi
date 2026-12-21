@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 from moxi import config, paths, proc, terminal, units
 from moxi.doctor import Row
+from moxi_cache import api as cache_api
 
 # keep-sorted start
 from moxi_launcher import catalog
@@ -606,7 +607,13 @@ def covering(entries, *, records=()):
     `entries` answers as a watcher that isn't reading."""
     return SimpleNamespace(uncovered=lambda: None if entries is None else
                            [dict(e) for e in entries],
-                           clock_records=lambda: [dict(r) for r in records])
+                           clock_records=lambda: [dict(r) for r in records],
+                           uncovered_fix=cache_api.uncovered_fix,
+                           folder_words=cache_api.folder_words)
+
+
+#: cache's fix for a session whose folder can be read, which the row gives as cache does.
+UNLISTED_FIX = "add the folder to the core's accounts list (moxi config moxi, accounts)"
 
 
 def entry(session, *, pid=4242, claude_dir="/home/you/.claude-other"):
@@ -652,7 +659,7 @@ def test_a_launch_with_keep_warm_in_an_uncovered_session_fails_with_its_dir(
     assert "no keep-warm nudge is sent" in row.detail
     assert "no clear or compact happens by itself at expiry" in row.detail
     assert "moxi launcher clear-expired still works" in row.detail
-    assert row.fix == doctor.UNLISTED_FIX
+    assert row.fix == UNLISTED_FIX
 
 
 def test_an_act_at_expiry_alone_is_named_and_an_identity_names_the_launch(
@@ -672,7 +679,17 @@ def test_both_settings_are_named_and_both_fixes_given(log, offered, home):
     row = clock(covering([entry(SID), entry(THIRD, claude_dir=None)]))
     assert "keep-warm and clear at expiry" in row.detail
     assert "2 live launches have" in row.detail
-    assert row.fix.startswith(doctor.UNLISTED_FIX + "; for a session whose folder")
+    assert row.fix.startswith(UNLISTED_FIX + "; for a session whose folder")
+
+
+def test_the_fix_and_folder_words_are_what_cache_s_api_gives(log, offered):
+    """One owner for the words: the row says what cache's own row would."""
+    api = covering([entry(SID)])
+    api.uncovered_fix = lambda entries: f"cache's fix for {entries[0]['session']}"
+    api.folder_words = lambda folder: f"cache's words for {folder}"
+    row = clock(api)
+    assert row.fix == f"cache's fix for {SID}"
+    assert f"{SID} (keep-warm; cache's words for /home/you/.claude-other)" in row.detail
 
 
 def test_a_watched_session_and_an_uncovered_one_of_no_launch_are_ok(log, offered):
