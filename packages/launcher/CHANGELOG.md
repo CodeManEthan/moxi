@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Home's `Options` panel shows the `Account` row as a picker of the harness's accounts by
+  name when it has more than one, preselecting the account the launch gets without it and
+  sending `--account` only when another is picked. `/api/form` gains `accounts` for it.
 - A Muse launch over ACP refuses `identity`, `scope`, `director` and `skills`, as Muse's other
   targets do. It took them and carried them nowhere.
 - Grok has an `acp` mode for turns' shared ACP host. It takes the launch's folder, keeps an
