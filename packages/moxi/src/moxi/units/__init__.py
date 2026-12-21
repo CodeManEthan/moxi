@@ -35,6 +35,8 @@ file it did not mark unless told to move it aside (`replace=True`).
     program(ref)                   the program and arguments the unit starts (`Program`)
     put_back(module, name, keep=)  copy first, then restore the recorded program
                                    (`PutBack`)
+    hold(ref) and release(ref)     keep a foreign daemon's next start from using a change,
+                                   without stopping its running process
     starts(found)                  what starts each socket daemon now: login or connection
     switched_timers(module, key)   the timers a setting is the switch of
     write_fix(module, replace=, shared=)
@@ -50,11 +52,12 @@ file it did not mark unless told to move it aside (`replace=True`).
     start_in_session(name, argv, env=, cwd=, output=)
                                    one job run once in that session (`SessionJob`)
 
-`plan`, `status`, `definition`, `program`, `written`, `last_runs` and `wraps` only read and
-take no lock. `apply`, `remove`, `put_back`, the acts, `resume`, `wrap` and `unwrap` take
-the core lock with `nested=True`, so a module
-or services may call them alone and the settle step calls them under its install. To plan
-and apply as one step outside an install, hold
+`plan`, `definition`, `program`, `written`, `last_runs` and `wraps` change no unit and take
+no core lock. `status` changes no unit; it takes the core lock only when that lock is free,
+to drop a hold entry that was never placed. `apply`, `remove`, `put_back`, the acts,
+`resume`, `hold`, `release`, `wrap` and `unwrap` take the core lock with `nested=True`, so a
+module or services may call them alone and the settle step calls them under its install. To
+plan and apply as one step outside an install, hold
 `moxi.files.lock(moxi.paths.core_lock(), nested=True)` around both, so a plan is never
 applied after an install changed the files.
 
@@ -96,6 +99,7 @@ from ._apply import apply, apply_held, core_lock, remove
 from ._backend import Backend, backend
 from ._declare import UNITS_FROM_SECONDS, declarations, digest, switch_problem
 from ._home import unit_env, home_tag
+from ._hold import hold, release
 from ._listener import is_listener
 from ._path import NOT_INSTALLED, NO_SUPERVISOR, recorded_path
 from ._fence import TASK_REFS_ENV, FenceError
@@ -481,6 +485,7 @@ __all__ = [
     "disable",
     "enable",
     "has_session",
+    "hold",
     "home_tag",
     "ids",
     "is_listener",
@@ -491,6 +496,7 @@ __all__ = [
     "put_back",
     "recorded_path",
     "register_task",
+    "release",
     "remove",
     "remove_task",
     "restart",

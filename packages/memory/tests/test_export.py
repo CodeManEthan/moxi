@@ -16,10 +16,9 @@ from moxi_memory import ingest
 from moxi_memory.cli import main
 
 T = api.testing
-#: Export and import refuse on Windows, where memory doesn't run.
+#: Export and import refuse on Windows.
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason=(
-    "Windows: memory's export and import refuse there (memory runs on Linux and macOS "
-    "only)"))
+    "Windows: memory's export and import run on Linux and macOS only, and refuse there"))
 TOKEN = "ghp_" + "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z5A"     # a 40-character token
 CONFIG = {"harnesses": ["claude"], "index.include_subagents": False,
           "index.tail_chars": 1000, "redact.sets": ["credentials", "broad"]}
@@ -473,11 +472,12 @@ def test_export_and_import_refuse_on_windows_and_write_nothing(world):
     from moxi_memory import importer
 
     done = export.export(world["a"], to=world["out"], push=False)
-    assert not done.ok and done.refused == "memory runs on Linux and macOS only"
-    assert done.lines == ("memory export: refused: memory runs on Linux and macOS only",)
+    assert not done.ok and done.refused == "memory's export and import run on Linux and macOS only"
+    assert done.lines == (
+        "memory export: refused: memory's export and import run on Linux and macOS only",)
     assert list(world["out"].iterdir()) == []
     taken = importer.import_export(world["out"])
-    assert not taken.ok and taken.refused == "memory runs on Linux and macOS only"
+    assert not taken.ok and taken.refused == "memory's export and import run on Linux and macOS only"
 
 
 @posix_only

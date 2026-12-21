@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- Home's Usage row sends a meter per plan window, for every harness with a main window
+  read, and an item per window that fills before it resets, in the shape ui's
+  `docs/home.md` sets out; a window of any harness filling early now leads the line and
+  needs you, not only one of the harness reported last. `/api/summary` gains `plans`,
+  every harness's main windows, and each window its `opened`.
+- The Usage page's tables draw a line under the header row and between rows, which a sticky
+  header or column keeps while it scrolls; the Token kinds rows are divided the same way,
+  and the Prices tab's unpriced line is edged.
+- `moxi usage accounts` reads each account's sign-in through the status command its
+  harness declares, run via `moxi.proc.run`. Usage keeps the last two results, confirms
+  a changed tier from an existing configured, detected, or confirmed plan only after two
+  agreeing reads an hour apart, keeps the open epoch's windows on sign-in reads, ignores
+  provider-plan-id changes alone for epoch closing, and shows configured-tier mismatches
+  without rejecting job measurements. A stored signed-out read holds room for at most
+  two hours; older reads and unknown sign-ins leave the limits decision unchanged. The
+  notice tick refreshes sign-ins at most hourly, doctor and `/api/limits` (`signin_state`)
+  show the state, and interface 15 exports `signin_state`, `signin_states` and
+  `SigninResult`.
 - `moxi usage points` gives every account and harness the same fixed four-class work
   unit: 1,000 fresh-input, 10,000 cache-read, 800 cache-write and 200 output tokens per
   whole bundle. It passively calibrates account-window capacity from attributed token
@@ -28,6 +46,10 @@
   the parent's session row shows its cost. A row already indexed under the old kind
   takes the listing's kind, agent id and parent on the next pass without being read
   again and without a rebuild, and no request total changes for it.
+- Antigravity totals count each conversation's requests apart. A request's key takes
+  the conversation's id, so two conversations at the same step and line both count, and
+  two copies of one conversation still count once. The first pass after this usage
+  moves the stored rows, and the totals rise by the requests that used to share a key.
 - `moxi usage limits` and the Usage page read Muse's plan limits from `muse usage
   --json` (Muse 1.5.0 or later): its weekly window, and its shorter window as one row
   with the length Muse gives, or labelled `window` when it gives none. The read turns

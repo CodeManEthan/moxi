@@ -42,7 +42,8 @@ from ._types import Applied, UnitChange
 
 @contextmanager
 def core_lock():
-    """The core lock, held for `apply`, `remove`, the acts, `resume`, `wrap` and `unwrap`.
+    """The core lock, held for `apply`, `remove`, the acts, `resume`, `hold`, `release`,
+    `wrap` and `unwrap`.
 
     Every unit call that writes or acts takes it here, and only here. It is taken with
     `nested=True`: under an install (its own process, or a settle child that adopted

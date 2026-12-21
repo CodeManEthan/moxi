@@ -84,6 +84,7 @@ from . import (answering, builds, checking, ci, closing, corrections, decisions,
                findings, finish_actions, flows, holds, leads, needs, next_step, pointers,
                questions, report_block, showing, skips, stages, step_workers, steps, switches,
                timing, versions, waits, workers)
+from . import settings as own
 from . import state as states
 
 # -- the columns -------------------------------------------------------------------------
@@ -274,6 +275,17 @@ def _lead_owes_only_marks(state: states.State, items: Items) -> bool:
                 if one.id not in items.switches]
     return bool(owed) and all(one is not None and one.what == switches.MARK_OWED
                               for one in owed)
+
+
+def _switches_by(part_: Part, items: Items) -> str:
+    """Who the close cell names for its non-operator switch steps."""
+    owed = [switches.obligation(one) for one in switches.steps_of(part_.state)
+            if one.id not in items.switches]
+    if owed and all(one is not None and one.by == switches.DIRECTOR for one in owed):
+        settings = own.load() if part_.found.settings is None else part_.found.settings
+        director = own.build_setting(settings, part_.found.project, "director")
+        return director or (part_.lead or {}).get("name") or switches.DIRECTOR
+    return LEAD
 
 
 def fixes_owed(state: states.State) -> tuple[waits.Wait, ...]:
@@ -469,7 +481,7 @@ def close_cell(part_: Part, items: Items) -> dict:
                      count=len(items.jobs) + len(items.switches), by=OPERATOR)
     if switch_steps_owed(part_.state, items):
         return _cell(OWED, word="mark" if _lead_owes_only_marks(part_.state, items)
-                     else "switch", by=LEAD)
+                     else "switch", by=_switches_by(part_, items))
     if fixes_owed(part_.state):
         return _cell(OWED, word="fix", by=LEAD)
     return _cell(TODO)
@@ -900,6 +912,7 @@ ACT_WORDS: dict[str, str] = {
     "question.put": "question put by a message",
     "stage.declared": "stage declared", "stage.changed": "stage changed",
     "stage.start_set": "self-start set",
+    "hold.marked": "hold marked",
     "ruling.recorded": "ruling recorded", "ruling.shown": "rulings shown",
     "ruling.tagged": "ruling tagged",
     "build.commissioned": "commissioned", "build.claimed": "claimed",
@@ -1032,6 +1045,7 @@ EVENT_STEPS: dict[str, str | None] = {
     "question.put": steps.QUESTIONS,
     "stage.declared": steps.COMMISSION, "stage.changed": steps.COMMISSION,
     "stage.start_set": steps.COMMISSION,
+    "hold.marked": steps.COMMISSION,
     "build.commissioned": steps.COMMISSION, "build.dropped": steps.COMMISSION,
     "build.claimed": None, "step.claimed": None, "step.worker": None,
     "act.agent": None,
