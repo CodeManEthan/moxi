@@ -520,6 +520,7 @@ comms	packages/comms/src/moxi_comms/daemon.py	b.delivered.discard(mid)	keep	deli
 comms	packages/comms/src/moxi_comms/daemon.py	back = set(released) | {mid for mid in b.delivered if mid not in b.handled}	keep	set	set
 comms	packages/comms/src/moxi_comms/daemon.py	binding is the name's) and leaves `delivered`, so the next release point hands	keep	delivered	delivered
 comms	packages/comms/src/moxi_comms/daemon.py	binding.delivered.add(message_id)	keep	delivered	delivered
+comms	packages/comms/src/moxi_comms/daemon.py	binding.delivered.discard(message_id)	keep	delivered	delivered
 comms	packages/comms/src/moxi_comms/daemon.py	binding.delivered.discard(mid)	keep	delivered	delivered
 comms	packages/comms/src/moxi_comms/daemon.py	cache_reason=clock.reason, cache_ttl=clock.ttl_seconds,	use	clock.ttl_seconds	clock.ttl_s
 comms	packages/comms/src/moxi_comms/daemon.py	held |= b.delivered	keep	delivered	delivered
@@ -900,6 +901,7 @@ comms	packages/comms/tests/test_cold_sends.py	return rig.send(to, text, *flags, 
 comms	packages/comms/tests/test_cold_sends.py	return rig.send(to, text, *flags, sender=sender, env=env)	keep	interrupt	interrupt
 comms	packages/comms/tests/test_cold_sends.py	reviewer._client.notify("activity", {"identity": REVIEWER_Q})      # an older shim's frame	keep	_client	_client
 comms	packages/comms/tests/test_cold_sends.py	rig.daemon.bindings[REVIEWER_Q].delivered.add(mid)     # handed already	keep	delivered	delivered
+comms	packages/comms/tests/test_connector_front.py	link.settle(digest, handled=False)	keep	handled	handled
 comms	packages/comms/tests/test_connector_gate.py	assert (got.identity, got.wait_default, got.wait_max) == ("claude-app", 45, 90)	use	got.wait_default	got.wait_default_s
 comms	packages/comms/tests/test_connector_gate.py	assert (got.identity, got.wait_default, got.wait_max) == ("claude-app", 45, 90)	use	got.wait_max	got.wait_max_s
 comms	packages/comms/tests/test_connector_gate.py	assert (got.identity, got.wait_default, got.wait_max) == ("phone-app", 20, 60)	use	got.wait_default	got.wait_default_s
@@ -926,7 +928,14 @@ comms	packages/comms/tests/test_delete_expiry.py	code, out = rig.send(MAIN, "tak
 comms	packages/comms/tests/test_delete_expiry.py	code, out = rig.send(REVIEWER, "pushed, not read", sender=dict(name="planner"))	keep	fail	fail
 comms	packages/comms/tests/test_delete_expiry.py	code, out = rig.send(REVIEWER, "read it", sender=dict(name="planner"))	keep	fail	fail
 comms	packages/comms/tests/test_delete_expiry.py	code, out = rig.send(f"{REVIEWER},{MAIN}", "half read", sender=dict(name="planner"))	keep	fail	fail
+comms	packages/comms/tests/test_delivery.py	assert first_msg.id not in binding.delivered	keep	delivered	delivered
+comms	packages/comms/tests/test_delivery.py	assert held_a.id not in binding.delivered	keep	delivered	delivered
+comms	packages/comms/tests/test_delivery.py	assert held_a.id not in rig.daemon.bindings[REVIEWER_Q].delivered	keep	delivered	delivered
+comms	packages/comms/tests/test_delivery.py	assert live_msg.id not in rig.daemon.bindings[REVIEWER_Q].delivered	keep	delivered	delivered
+comms	packages/comms/tests/test_delivery.py	assert msg.id in binding.delivered	keep	delivered	delivered
 comms	packages/comms/tests/test_delivery.py	assert msg.id in daemon.bindings[REVIEWER_Q].delivered, "released at the bind"	keep	delivered	delivered
+comms	packages/comms/tests/test_delivery.py	assert wait_until(lambda: late_msg.id in second_binding.delivered)	keep	delivered	delivered
+comms	packages/comms/tests/test_delivery.py	assert wait_until(lambda: live_to_new.id in third_binding.delivered)	keep	delivered	delivered
 comms	packages/comms/tests/test_digests.py	"""The daemon's digest methods: `open_digest`, `injected` naming a digest, and a turn's	keep	injected	injected
 comms	packages/comms/tests/test_digests.py	c.notify("injected", {"identity": PLANNER, "digest": digest, "text": "the digest"})	keep	injected	injected
 comms	packages/comms/tests/test_digests.py	c.notify("injected", {"identity": PLANNER, "digest": digest, "text": "x" * 70_000})	keep	injected	injected

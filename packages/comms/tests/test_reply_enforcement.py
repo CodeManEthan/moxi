@@ -115,7 +115,7 @@ def reboot():
 
 
 def payload(**extra):
-    """The delivered shape (test_frame pins it against `daemon._deliver`)."""
+    """The delivered shape (test_frame pins it against `daemon._payload`)."""
     base = {"message_id": "101", "channel_id": "c1", "room": "#names",
             "author": {"name": "lead", "tier": "chosen", "attribution": "verified"},
             "recipients": ["reviewer@proj-a"], "posture": "once",
