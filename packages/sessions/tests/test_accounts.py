@@ -113,7 +113,7 @@ def test_no_configured_rows_keep_only_the_reading_processs_root(accounts, tmp_pa
     assert roots(CLAUDE) == (HarnessRoot(accounts["own"] / "projects", LIVE),)
     stated = tmp_path / "stated-projects"
     stated.mkdir()
-    write_config(accounts["config"], f'[claude]\nprojects = "{stated}"\n')
+    write_config(accounts["config"], f"[claude]\nprojects = '{stated}'\n")
     assert roots(CLAUDE) == (HarnessRoot(stated, LIVE),)
 
 
@@ -150,7 +150,7 @@ def test_an_archive_naming_the_live_root_through_a_link_is_dropped(accounts):
     os.symlink(real, accounts["own"], target_is_directory=True)
     live = accounts["own"] / "projects"
     archive = real / "projects"
-    write_config(accounts["config"], f'[claude]\narchives = ["{archive}"]\n')
+    write_config(accounts["config"], f"[claude]\narchives = ['{archive}']\n")
     assert roots(CLAUDE) == (HarnessRoot(live, LIVE),)
 
 
@@ -159,13 +159,13 @@ def test_an_archive_naming_the_live_root_with_other_case_is_dropped(accounts, mo
     monkeypatch.setattr(core_archives.sys, "platform", "darwin")
     live = accounts["own"] / "projects"
     archive = str(live).upper()
-    write_config(accounts["config"], f'[claude]\narchives = ["{archive}"]\n')
+    write_config(accounts["config"], f"[claude]\narchives = ['{archive}']\n")
     assert roots(CLAUDE) == (HarnessRoot(live, LIVE),)
 
 
 def test_archive_paths_are_not_resolved_while_roots_are_collected(accounts, monkeypatch):
     archive = accounts["home"] / "archive" / "projects"
-    write_config(accounts["config"], f'[claude]\narchives = ["{archive}"]\n')
+    write_config(accounts["config"], f"[claude]\narchives = ['{archive}']\n")
     real_path_key = core_accounts.path_key
     real_realpath = os.path.realpath
     keyed: list[str] = []
