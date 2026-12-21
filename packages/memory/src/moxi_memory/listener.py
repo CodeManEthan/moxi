@@ -23,6 +23,12 @@ is off). The note path never raises and keeps a small record without prompt text
 `fire(event)` only starts the ingest child for a `turn` or a `gone`, detached, and
 returns (`moxi_memory.start.fire`).
 
+**In a snapshot seat** (the session's environment names a run folder,
+`MOXI_MEMORY_SNAPSHOT`), `start` and `fire` each record the session in the runs ledger
+beside the snapshots (`record_seat`), once per session id, so every later snapshot leaves
+it out, and `fire` starts no ingest: the seat's index is the snapshot's, frozen. The start
+line, the lists and the prompt note answer as anywhere, from the seat's own copies.
+
 `lists(event)` answers a `start` with two lists of recent sessions, read from memory's
 session table and nothing else: this agent's own recent sessions from any project, then
 the project's, each leaving out this session, subagents, scratch and fork launches and
@@ -150,7 +156,8 @@ def start_line(label: str | None, *, search: bool = True, read: bool = True) -> 
 
 def start(event) -> str | None:
     """The start line for `event`'s session, without what names a command it is
-    refused."""
+    refused. In a snapshot seat it records the session in the runs ledger first."""
+    record_seat(event)
     search = not refused(event, SEARCH_COMMAND)
     read = not refused(event, READ_COMMAND)
     if not (search or read):
@@ -319,11 +326,44 @@ def prompt(event) -> str | None:
 
 
 def fire(event) -> None:
-    """Start the ingest child for a `turn` or a `gone`, and return."""
+    """Start the ingest child for a `turn` or a `gone`, and return. In a snapshot seat
+    record the session in the runs ledger instead, and start nothing."""
+    if record_seat(event):
+        return None
     from . import start as starter
 
     starter.fire(event)
     return None
+
+
+# -- a snapshot seat --------------------------------------------------------------------
+
+def record_seat(event) -> bool:
+    """Whether `event`'s session runs in a snapshot seat (its environment, else this
+    process's, names a run folder): if so, write it to the runs ledger unless it is there
+    (`snapshot_seat.record_session`). A ledger that can't be written is logged, never
+    raised."""
+    from .snapshot_guard import SNAPSHOT_ENV
+
+    env = getattr(event, "env", None) or os.environ
+    run_dir = (env.get(SNAPSHOT_ENV) or "").strip()
+    if not run_dir:
+        return False
+    harness = getattr(event, "harness", None)
+    session_id = getattr(event, "session_id", None)
+    if isinstance(harness, str) and harness and isinstance(session_id, str) and session_id:
+        try:
+            from .snapshot_seat import record_session
+
+            record_session(run_dir, harness, session_id)
+        except Exception:  # noqa: BLE001 - a listener never breaks its session
+            import logging
+
+            logging.getLogger("moxi.memory").warning(
+                "memory could not write session %s of the snapshot seat in %s to the runs "
+                "ledger, so a later snapshot may hold it", session_id, run_dir,
+                exc_info=True)
+    return True
 
 
 # -- lists ------------------------------------------------------------------------------

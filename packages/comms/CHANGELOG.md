@@ -2,6 +2,40 @@
 
 ## Unreleased
 
+- Home's Comms row sends the count of messages waiting as its figure `waiting`, in the
+  shape ui's `docs/home.md` sets out, and no items.
+- `moxi comms acp` (also `moxi-comms-acp`) starts an ACP session with a comms name,
+  through turns' ACP host, for each harness turns has an ACP profile for. Mail goes in at
+  turn boundaries, and interrupt mail into a running turn where the session takes it.
+  `copilot`, `muse`, `antigravity` and `grok` are adapter kinds of their own; cache has no
+  clock for them, so their mail is never held for a cold cache.
+- When a permission prompt or a question in a session with a comms name waits for an
+  answer, comms sends each of the session's directors one `[no reply]` notice: who is
+  waiting, on what, and the Sessions page's address. It is answered there, not through
+  comms. A request Moxi's own policy answers sends none. The notice holds up to 200
+  characters of the title the agent gave the request, which may be the command itself;
+  comms adds nothing else of the tool's input.
+- On Windows, an adapter whose bind is refused no longer runs through all three wrapper
+  replacements. A refused bind starts nothing, and the next start or prompt asks the
+  wrapper for one more; the same prompt-paced retry works past the wrapper's cap.
+- The Codex wrapper and comms doctor give turns' reason when turns says its Codex host
+  cannot start here.
+- comms' `[connector]` gains `identities`, more names the connector acts for beside
+  `identity`, and each listed name keeps its own chat address and ring state: the
+  default name's in `chat-address.json`, every other name's in
+  `chat-addresses/<name>.json` in comms' state folder, declared as the
+  `chat-addresses` store. `api.ring_chat` rings a listed name's chat from its own
+  file and answers `off` for a name the connector doesn't act for. An entry Windows
+  keeps as a device name (`con`, `nul`, `com1` and the rest) is refused. The
+  connector keeps the names it read at start until it starts again. With
+  `identities` empty nothing changes.
+
+- A message is booked as handed only when the current binding also retains its complete
+  payload. A failed author or room read, or a delivery-book write that cannot complete,
+  leaves the mail waiting for another release point instead of hiding it. The connector's
+  clear also keeps ordinary mail an earlier check counted but could not list. Restart the
+  daemon and connector after updating; until both restart, the running pair does not have
+  the full delivery and clear protection.
 - With connector interface 9, the wake-up repair line reaches every Moxi tool answer,
   names the configured startup identity, and appears once. With an older connector,
   comms' four tools keep adding it themselves.
@@ -24,6 +58,7 @@
   Its session roots now record the shim's pid in the shim's log, and the shim gets no
   stdin: on Windows a shim that inherited its root's command pipe could block before
   it ran, so the second session never registered.
+- A send to a session whose cache reads limit-blocked is held for it, not refused.
 
 ## 0.3.3 (2026-12-19)
 

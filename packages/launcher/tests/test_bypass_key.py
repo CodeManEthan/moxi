@@ -18,7 +18,7 @@ import launcher_fake_slots as fake
 import launcher_fake_turns as fake_turns
 from launcher_fake_harness import Harness
 from moxi.paths import Layout
-from moxi_launcher import api, catalog, compose, store, targets
+from moxi_launcher import api, catalog, cli, compose, key_helper, store, targets
 from moxi_launcher.api import LaunchRequest
 from moxi_launcher.compose import Context, claude, common
 
@@ -27,14 +27,21 @@ SID = "5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f"
 KEY = common.SKIP_BYPASS_WARNING
 BYPASS = {"permission_mode": "bypassPermissions"}
 COMPACTION_OFF = {"autoCompactEnabled": False, "idleCompaction": False}
+HELPER = {"settings": '{"apiKeyHelper": "helper-command"}'}
 
-pytestmark = pytest.mark.touches("packages/launcher/src/moxi_launcher/compose/claude.py",
-                                 "packages/launcher/src/moxi_launcher/compose/common.py")
+pytestmark = pytest.mark.touches(
+    "packages/launcher/src/moxi_launcher/api.py",
+    "packages/launcher/src/moxi_launcher/compose/claude.py",
+    "packages/launcher/src/moxi_launcher/compose/common.py",
+    "packages/launcher/src/moxi_launcher/key_helper.py",
+)
 
 
 @pytest.fixture(autouse=True)
 def no_turns(monkeypatch):
     fake_turns.hide(monkeypatch)
+    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", *common.PROVIDER_SWITCHES):
+        monkeypatch.delenv(name, raising=False)
 
 
 @pytest.fixture
@@ -66,7 +73,8 @@ def ctx(**fields) -> Context:
 
 
 def values(**more):
-    return {"harness": "claude", "cwd": "/work", "target": "slot", **more}
+    return {"harness": "claude", "cwd": str(Path.cwd() / "work"), "target": "slot",
+            **more}
 
 
 def settings_args(argv) -> list[str]:
@@ -75,9 +83,11 @@ def settings_args(argv) -> list[str]:
     return [argv[i + 1] for i, token in enumerate(argv) if token == catalog.SETTINGS_FLAG]
 
 
-def launch(work: Path, *, extra=(), **typed) -> api.LaunchResult:
-    """A slot launch of `typed`, allowed off the posture default as `--off-posture` does."""
-    return api.launch(LaunchRequest(typed={"target": "slot", **typed}, extra=list(extra),
+def launch(work: Path, *, extra=(), target="slot", **typed) -> api.LaunchResult:
+    """A launch of `typed`, allowed off the posture default as `--off-posture` does."""
+    if target == "headless":
+        typed.setdefault("brief", "Run the check.")
+    return api.launch(LaunchRequest(typed={"target": target, **typed}, extra=list(extra),
                                     cwd=str(work), request_id="r1", session_id=SID,
                                     actor="ann", off_posture=True))
 
@@ -218,13 +228,94 @@ def test_a_relative_settings_file_is_read_from_the_launch_cwd(tmp_path):
 
 @pytest.mark.slot_target
 def test_a_bypass_slot_launch_writes_its_run_file_with_the_key(work, harness, rig):
-    got = launch(work, **BYPASS)
+    got = launch(work, **BYPASS, **HELPER)
     assert got.state == "started"
     [start] = rig.calls("start")
     assert settings_args(start["argv"]) == [str(run_file())]
-    assert json.loads(run_file().read_text()) == {**COMPACTION_OFF, KEY: True}
+    assert json.loads(run_file().read_text()) == {
+        **COMPACTION_OFF, "apiKeyHelper": "helper-command", KEY: True}
     if os.name == "posix":
         assert run_file().stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize("target", ["slot", "headless"])
+@pytest.mark.parametrize("name", [
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "CLAUDE_CODE_USE_BEDROCK",
+])
+def test_a_helper_launch_refuses_a_credential_in_its_env_before_writing(
+        work, harness, rig, monkeypatch, target, name):
+    monkeypatch.setenv(name, "credential")
+    with pytest.raises(catalog.Refused, match=name) as caught:
+        launch(work, target=target, **HELPER)
+    assert caught.value.row == "settings"
+    assert "unset" in caught.value.hint and "drop apiKeyHelper" in caught.value.hint
+    assert rig.calls("start") == []
+    assert not run_file().exists()
+    conn = store.connect()
+    try:
+        assert store.log(conn) == []
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("name", ["anthropic_api_key", "Claude_Code_Use_Bedrock"])
+def test_a_credential_in_another_case_is_refused_only_where_names_have_no_case(name):
+    composed = claude.compose(values(**HELPER), ctx())
+    refused = key_helper.refusal(composed, {name: "1"}, is_windows=True)
+    assert refused is not None and name in refused.problem
+    assert key_helper.refusal(composed, {name: "1"}, is_windows=False) is None
+
+
+@pytest.mark.parametrize("given", ["text", "file"])
+def test_a_helper_in_settings_passed_on_with_no_run_file_is_refused(tmp_path, given):
+    settings = HELPER["settings"]
+    if given == "file":
+        own = tmp_path / "own-settings.json"
+        own.write_text(settings, encoding="utf-8")
+        settings = str(own)
+    composed = claude.compose(values(settings=settings), ctx(compaction_enabled=True))
+    assert composed.settings_file is None
+    assert settings_args(composed.argv) == [settings]
+    refused = key_helper.refusal(composed, {"ANTHROPIC_API_KEY": "credential"})
+    assert refused is not None and "ANTHROPIC_API_KEY" in refused.problem
+    assert key_helper.refusal(composed, {}) is None
+
+
+def test_the_command_line_preview_refuses_a_helper_launch_beside_a_credential(
+        work, harness, rig, monkeypatch, capsys):
+    words = ["preview", "--harness", "claude", "--target", "headless", "--cwd", str(work),
+             "--brief", "Run the check.", "--settings", HELPER["settings"]]
+    assert cli.main(words) == 0
+    assert "argv:" in capsys.readouterr().out
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "credential")
+    assert cli.main(words) == 3
+    said = capsys.readouterr()
+    assert "ANTHROPIC_API_KEY" in said.err and "apiKeyHelper" in said.err
+    assert said.out == ""
+
+
+@pytest.mark.parametrize("name", [
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "CLAUDE_CODE_USE_BEDROCK",
+])
+def test_a_credential_in_the_env_does_not_block_a_launch_without_a_helper(
+        work, harness, rig, monkeypatch, name):
+    monkeypatch.setenv(name, "credential")
+    got = launch(work)
+    assert got.state == "started"
+    assert len(rig.calls("start")) == 1
+
+
+@pytest.mark.parametrize("value", ["", "0", "false"])
+def test_an_off_provider_switch_does_not_block_a_helper_launch(
+        work, harness, rig, monkeypatch, value):
+    monkeypatch.setenv("CLAUDE_CODE_USE_BEDROCK", value)
+    got = launch(work, **HELPER)
+    assert got.state == "started"
+    assert len(rig.calls("start")) == 1
 
 
 @pytest.mark.slot_target

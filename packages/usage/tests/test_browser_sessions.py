@@ -16,6 +16,7 @@ pytest-xdist in any order.
 
 from __future__ import annotations
 
+import math
 import re
 import sys
 from datetime import date, timedelta
@@ -518,7 +519,11 @@ def test_the_cursor_moves_past_the_rows_drawn_and_keeps_its_row_in_view(page):
     expect(row).to_have_class("on")
     shown = box_of(tab).bounding_box()
     drawn = row.bounding_box()
-    assert shown["y"] <= drawn["y"] and drawn["y"] + drawn["height"] <= shown["y"] + shown["height"] + 0.5, (shown, drawn)
+    # Whole pixels: the row's edges go to the pixel inside them and the box's to the pixel outside, so an
+    # overhang under one pixel (the browser's sub-pixel snapping) passes and one of two pixels or more fails.
+    top_in = math.ceil(drawn["y"]) >= math.floor(shown["y"])
+    bottom_in = math.floor(drawn["y"] + drawn["height"]) <= math.ceil(shown["y"] + shown["height"])
+    assert top_in and bottom_in, (shown, drawn)
     # The first rows are no longer drawn: their space is kept above.
     expect(table_of(tab).locator("tbody tr[data-index='0']")).to_have_count(0)
 

@@ -59,6 +59,7 @@ class Device:
     provider: str
     change: str
     stale: bool = False
+    person: bool = False
 
     @property
     def passkey(self) -> bool:
@@ -98,6 +99,8 @@ def _device(item: object) -> Device | None:
                                               and isinstance(device.public_key, str)):
         return None
     if not isinstance(device.stale, bool):
+        return None
+    if not isinstance(device.person, bool):
         return None
     return device
 
@@ -157,14 +160,14 @@ class Devices:
 
     def add(self, *, name: str, credential: str | None, public_key: str | None,
             sign_count: int, host: str, provider: str, change: str,
-            replaces: str | None = None) -> Device:
+            replaces: str | None = None, person: bool = False) -> Device:
         """Write a new device and return it. `replaces` names a device it takes the place
         of, deleted in the same write. Raises `Full` when the file holds `LIMIT` devices
         and none is replaced."""
         now = self.clock()
         device = Device(id=secrets.token_hex(8), name=name, created=now, used=now,
                         credential=credential, public_key=public_key, sign_count=sign_count,
-                        host=host, provider=provider, change=change)
+                        host=host, provider=provider, change=change, person=person)
 
         def added(devices: list[Device]) -> list[Device]:
             kept = [d for d in devices if d.id != replaces]

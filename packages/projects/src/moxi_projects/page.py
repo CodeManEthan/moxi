@@ -88,6 +88,7 @@ _PROJECT_FIELDS = {
     "agents": _NAMES,
     "notes_root": _MAYBE_PATH,
     "created": _TEXT,
+    "dirs": lb.Out("table", items=_PATH),
 }
 #: One project, as the read API's `Project` gives it: `agents` is the lead first, then
 #: the associated set; `created` UTC, ISO 8601 with `Z`.

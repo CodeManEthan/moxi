@@ -316,6 +316,16 @@ label = "Naming rule lines"
 line = "Printed by moxi launcher declare before an agent launches another, as written."
 group = "Declare"
 
+[declare.names]
+type = "list"
+default = []
+items = "str"
+doc = "The names moxi launcher declare admits, as patterns: a name that matches none is refused (exit 3, no-name-pattern), naming the patterns it tried; empty checks no name. Every character stands for itself but three placeholders: <lane>, the lane of a seat in the presets file that a <lane:new> pattern matches; <lane:new>, a lane or a new one, whose patterns make the lanes from the seats they match, and a name one of them admits only with a lane no seat has is refused (new-lane) without --approved POINTER, whatever declare.new_name says; and <n>, a positive whole number. Each at most once in a pattern, and not both lane placeholders. The whole name is matched, @scope included."
+read = "use"
+label = "Names a declared launch may take"
+line = "Patterns with <lane>, <lane:new> and <n>; a name none matches is refused. Empty checks no name."
+group = "Declare"
+
 [declare.new_name]
 type = "enum"
 values = ["note", "approval"]
@@ -329,13 +339,12 @@ group = "Declare"
 [declare_guard.enabled]
 type = "bool"
 default = false
-doc = "Run the declare guard: refuse an agent's moxi launcher run that carries no --declaration, and name moxi launcher declare, the step that gives one. Read at each session's start. Where comms is not installed it lets every launch through."
+doc = "Refuse an agent's moxi launcher run that carries no --declaration, and name moxi launcher declare, the step that gives one. run checks it itself at each call, however the agent ran it (a process started with a harness's tool mark, such as CLAUDECODE, is an agent's); where turns is installed its guard refuses the call before it runs too, read at each session's start. queue add takes no declaration, since the queue declares each queued run itself. Your own terminal and a launch the launcher makes itself (the queue's tick, a relaunch, keep-warm, a recycle) are never refused. Where comms is not installed it lets every launch through."
 read = "use"
-needs = "turns"
 label = "Declare guard"
 line = "Refuses an agent's launch that has no --declaration, and names the step that gives one."
 group = "Declare"
-hurts = { when = "on", says = "turns this guard on", confirm = "From each session's next start, an agent's moxi launcher run without --declaration is refused, naming moxi launcher declare." }
+hurts = { when = "on", says = "turns this check on", confirm = "From now, an agent's moxi launcher run without --declaration is refused, naming moxi launcher declare." }
 
 [scope_guard.enabled]
 type = "bool"
@@ -389,9 +398,25 @@ unit = "days"
 [queue.commands_max]
 type = "int"
 default = 4
-doc = "How many command jobs may run at once, from 1 to 32; a value outside is read as the nearer end. Command jobs and agent rotation entries do not take room from each other."
+doc = "How many command jobs may run at once, from 1 to 64; a value outside is read as the nearer end. Command jobs and agent rotation entries do not take room from each other. A job waiting outside the count (queue.run_waits_max) and a watcher counted apart (queue.watchers_max) don't count."
 read = "use"
 label = "Command jobs at once"
+group = "Queue"
+
+[queue.run_waits_max]
+type = "int"
+default = 0
+doc = "How many command jobs whose run has told the queue it is waiting on something before its work (another tool's lock or line) may wait outside queue.commands_max at once, 0 to 64; a value outside is read as the nearer end. Past it, such a job waits inside the count. 0 keeps every waiting job in the count."
+read = "use"
+label = "Waiting runs outside the command count"
+group = "Queue"
+
+[queue.watchers_max]
+type = "int"
+default = 0
+doc = "How many command jobs added with --watcher may run at once outside queue.commands_max, 0 to 64; a value outside is read as the nearer end. Past it, a watcher waits watchers-full. A watcher started while this is 0 counts as a command job until it ends."
+read = "use"
+label = "Watchers at once"
 group = "Queue"
 
 [queue.command_wall_clock_s]
@@ -423,7 +448,7 @@ group = "Queue"
 [queue.context_handoffs]
 type = "int"
 default = 3
-doc = "How many usage-verified context hand-offs across one queued job end it: 1 to 20, a value outside is read as the nearer end. A fix job, read from the rounds fixed line in its brief, spends one only for a run with no known commit."
+doc = "How many usage-verified context hand-offs across one queued job end it: 1 to 20, a value outside is read as the nearer end. A fix or build job, read from the rounds fixed line in its brief, spends one only for a run with no known commit. A fix job also runs at most 10 sessions in total, which this setting does not change; a build job has no such cap."
 read = "use"
 label = "End a job after verified context hand-offs"
 group = "Queue"
@@ -452,7 +477,7 @@ hurts = { when = "off", says = "turns this guard off", confirm = "From each queu
 [watch.enabled]
 type = "bool"
 default = false
-doc = "The launcher's watch: while on, its timer, every 5 minutes and behind no switch of the core's, tells the queue owner and each name in watch.queue_stop_to when the queue stops (no tick finishes, ticks fail or can't read this file, ticks never take the queue's lock, or the queue is switched off after running), and once more when it runs again; and tells a round's lead when its launched session has gone cold with work out. Off, the watch reads this file and does nothing else."
+doc = "The launcher's watch: while on, its timer, every 5 minutes and behind no switch of the core's, tells the queue owner and each name in watch.queue_stop_to when the queue stops (no tick finishes, ticks fail or can't read this file, ticks never take the queue's lock, or the queue is switched off after running), and once more when it runs again; and tells a round's lead when its launched session has gone cold with work out. Off, it makes neither check. On or off, it tells a launch's directors and the operator, once per spell, when keep-warm can't read its session's cache, and tends outside relaunch jobs while relaunch.stuck is restart."
 read = "use"
 needs = "comms"
 label = "Watch the queue and the leads"

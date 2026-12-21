@@ -1,7 +1,7 @@
 """Marking: the changes to a round's records that anyone may make.
 
-Three are here, none the operator's, so none carries a pointer. Two change a question
-of a round:
+Four are here. Three are nobody's ruling, so they carry no pointer. Two of them change a
+question of a round:
 
 - `widen(round, id, blocks, by=...)` makes the question hold up more: every stage, or
   a longer list. The result must hold up every stage the old value did. Anything that
@@ -20,6 +20,13 @@ The third changes a ruling's index, not the ruling:
   log that holds it. Tags change nothing a ruling says, applies to or replaces, so it
   is taken on a round that closed or was dropped, and on a ruling replaced or taken
   back. Empty tags take the ruling's tags away.
+
+The fourth says that work waits on purpose, and carries the pointer to the ruling that
+says so:
+
+- `set_hold(target, stage, held=..., record=..., by=...)` puts a stage of a round, or
+  every stage of a project, on hold, or takes the hold off, with one `hold.marked` event
+  in the round's log or the project's. `on_hold` says whose mark wins and reads it.
 """
 
 from __future__ import annotations
@@ -27,7 +34,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from . import corrections, ending, folders, questions, state, tagging, write
+from . import (corrections, ending, folders, pointers, questions, stages, state, tagging,
+               write)
 from . import settings as own
 from .errors import BadArgument, NoLog, NoRound, Unmet
 
@@ -258,11 +266,100 @@ def tag(target: str, ruling_id: str, tags: str | list[str] | tuple[str, ...], *,
                   failed=written.failed)
 
 
+@dataclass(frozen=True)
+class HoldSet:
+    """A hold after `set_hold`: the `name` of the round or project whose log holds it, the
+    `stage` it marks (None for a project), the `mark` that stands now, and the `event`
+    written, None when the mark stood already and nothing was written. `failed` pairs
+    each after-append callback that raised with what it raised."""
+
+    name: str
+    stage: str | None
+    mark: state.HoldMark
+    event: dict | None
+    failed: tuple[tuple[Callable, Exception], ...] = ()
+
+
+def set_hold(target: str, stage_id: str | None = None, *, held: bool, record: str | None,
+             by: str, settings=None, wait_s: float = write.WAIT_S,
+             at: str | None = None) -> HoldSet:
+    """Put the stage `stage_id` of the round `target` on hold, or with no stage every
+    stage of the project `target`; with `held` false, take the hold off. `record` is the
+    pointer to the ruling that says so.
+
+    Raises `BadArgument` for a round with no stage or a project with one, and for an id
+    that is not a stage's; `UnknownProject`, `NoFolder` or `NoRound` for a log that can't
+    be found; and `Refused` when the round has ended, the stage is not of its plan, or
+    the pointer is missing or has no known shape. A mark that stands already, with that
+    pointer, is returned with no event, and nothing is written.
+    """
+    if not isinstance(target, str) or not target.strip():
+        raise BadArgument("nothing says what is put on hold or released",
+                          "name the round, as <project>/<slug>, and its stage, B<n>, or "
+                          "the project, by its key, for every stage of it")
+    project, slug = folders.split(target) if "/" in target else (target, None)
+    flag = "--hold" if held else "--release"
+    if slug is not None and not questions.STAGE.fullmatch(stage_id or ""):
+        raise BadArgument(
+            f"{stage_id!r} is not a stage's id" if stage_id
+            else f"{target} is a round, and a hold is of one stage or of a project",
+            f"moxi rounds mark {target} B<n> {flag} --record PTR, B<n> the stage")
+    if slug is None and stage_id is not None:
+        raise BadArgument(f"{target} is a project, and a hold of it is of every stage",
+                          f"moxi rounds mark {target} {flag} --record PTR, or name the "
+                          "stage's round, as <project>/<slug>")
+    settings = own.load() if settings is None else settings
+    home = folders.home(project, settings)
+    name = home.project if slug is None else f"{home.project}/{slug}"
+    wanted = state.HELD if held else state.RELEASED
+    again = " ".join(["moxi rounds mark", name, *([stage_id] if stage_id else []), flag,
+                      "--record PTR"])
+
+    def in_the_plan(view):
+        if slug is None or stages.state_of(view.state, stage_id) not in (
+                None, stages.LEFT):
+            return None
+        return Unmet(f"{stage_id} is not a stage of the plan of {name}",
+                     f"moxi rounds show {name}")
+
+    def has_a_pointer(view):
+        names = "the ruling that says so"
+        if record is None:
+            return Unmet(f"a hold is put on and taken off with a pointer to {names}; PTR "
+                         f"below is one token: {pointers.SHAPES}", again)
+        return pointers.unmet(record, again, names=names)
+
+    def marked(view, result):
+        stands = (view.project_state if slug is None
+                  else view.state).hold_marks.get(stage_id)
+        if (stands is not None and stands.state == wanted
+                and pointers.same(stands.record, record)):
+            return None
+        return write.Entry(
+            "hold.marked", {**({} if stage_id is None else {"stage": stage_id}),
+                            "state": wanted, "record": record},
+            log=write.PROJECT if slug is None else write.ROUND)
+
+    try:
+        written = write.record(
+            write.Where(home.project, home.rounds_dir, slug), by=by,
+            gates=[ending.takes_new_work(name, "a mark"), in_the_plan, has_a_pointer],
+            event=marked, wait_s=wait_s, at=at)
+    except NoLog:
+        raise NoRound(name) from None
+    after = state.fold(written.project_events if slug is None else written.round_events)
+    return HoldSet(name=name, stage=stage_id, mark=after.hold_marks[stage_id],
+                   event=written.events[0] if written.events else None,
+                   failed=written.failed)
+
+
 __all__ = [
     # keep-sorted start
+    "HoldSet",
     "Marked",
     "Tagged",
     "reopen",
+    "set_hold",
     "tag",
     "widen",
     # keep-sorted end

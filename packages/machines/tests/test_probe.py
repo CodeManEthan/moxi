@@ -3,10 +3,18 @@ answer read, the bound, and machines asked in parallel. A stand-in ssh answers."
 
 from __future__ import annotations
 
+import json
+import os
+import signal
+import subprocess
 import sys
 import time
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+
+from moxi import proc
 
 from machines_kit import FakeSsh, cmd, linux, macos, powershell, write_record
 from moxi_machines import api, probe, record
@@ -18,13 +26,68 @@ def machine(name="box-a", **table) -> record.Machine:
 
 # --- ssh_argv, unreached, client_found ----------------------------------------------------
 
-def test_ssh_argv_is_the_session_words_with_options_before_the_host():
+def near(monkeypatch, platform: str, *, client: bool = True) -> None:
+    """Make `probe` read this machine as `platform`, its ssh client one it can run or
+    not."""
+    monkeypatch.setattr(probe, "sys",
+                        SimpleNamespace(platform=platform, executable=sys.executable))
+    monkeypatch.setattr(probe, "shutil",
+                        SimpleNamespace(which=lambda word: word if client else None))
+
+
+#: The words of a session running `uname -s` on `box_a()`, from its `ssh` words on.
+WORDS = ["ssh", "-p", "2222", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3",
+         "-o", "ControlMaster=no", "-o", "ControlPath=none", "tester@box-a.example",
+         "uname -s"]
+
+
+def box_a() -> record.Machine:
+    return machine(host="tester@box-a.example", ssh=["ssh", "-p", "2222"],
+                   connect_timeout_s=2.5)
+
+
+def script(tmp_path: Path, name: str, text: str) -> str:
+    path = tmp_path / name
+    path.write_text(text, encoding="utf-8")
+    return str(path)
+
+
+def wait_for_pid(path: Path) -> int:
+    deadline = time.monotonic() + 5
+    while not path.exists():
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+    return int(path.read_text())
+
+
+def end_group(pgid: int) -> None:
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+def test_ssh_argv_supervises_ssh_on_linux_and_macos(monkeypatch, platform):
+    near(monkeypatch, platform)
+    argv = api.ssh_argv(box_a(), "uname -s")
+    assert argv == [sys.executable, "-m", "moxi_machines._ssh_session", "3", *WORDS]
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+def test_a_client_that_cannot_be_run_is_the_first_word_itself(monkeypatch, platform):
+    near(monkeypatch, platform, client=False)
+    assert api.ssh_argv(box_a(), "uname -s") == WORDS
+
+
+def test_on_windows_ssh_argv_starts_ssh_itself(monkeypatch):
+    near(monkeypatch, "win32")
+    assert api.ssh_argv(box_a(), "uname -s") == WORDS
+
+
+def test_ssh_argv_puts_the_options_before_the_host():
     box = machine(host="tester@box-a.example", ssh=["ssh", "-p", "2222"],
                   connect_timeout_s=2.5)
-    assert api.ssh_argv(box, "uname -s") == [
-        "ssh", "-p", "2222", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3",
-        "-o", "ControlMaster=no", "-o", "ControlPath=none", "tester@box-a.example",
-        "uname -s"]
     with_options = api.ssh_argv(box, "x", options=("ServerAliveInterval=15",
                                                     "ServerAliveCountMax=4"))
     assert with_options[-6:] == ["-o", "ServerAliveInterval=15", "-o",
@@ -35,7 +98,8 @@ def test_ssh_argv_takes_a_connect_timeout_below_a_second_as_one():
     assert "ConnectTimeout=1" in api.ssh_argv(machine(connect_timeout_s=0.2), "x")
 
 
-def test_a_windows_client_path_is_kept_whole():
+def test_a_windows_client_path_is_kept_whole(monkeypatch):
+    near(monkeypatch, "win32")
     client = "C:\\Program Files\\OpenSSH\\ssh.exe"
     assert api.ssh_argv(machine(ssh=[client]), "x")[0] == client
 
@@ -72,6 +136,225 @@ def test_unreached_reads_each_failure():
                             "ssh: connect to host box-a port 22: Connection refused")
     assert other.fix == ("check that ssh tester@box-a.example works here with no prompt, "
                          "or moxi machines set box-a --host <host>")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="SIGHUP is POSIX's")
+def test_ssh_and_the_jump_it_starts_ignore_sighup(tmp_path):
+    seen = tmp_path / "hup.log"
+    fake = FakeSsh(tmp_path, {"box-a": {**linux(), "hup": str(seen)}})
+    box = machine(ssh=fake.words)
+    done = subprocess.run(api.ssh_argv(box, "uname -s"), capture_output=True, text=True,
+                          timeout=60)
+    assert (done.returncode, done.stdout) == (0, "Linux\n")
+    assert json.loads(seen.read_text()) == {"ssh": True, "proxy": True}
+
+
+STUCK_JUMP = """
+import os, signal, sys, time
+signal.signal(signal.SIGHUP, signal.SIG_IGN)
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+with open(sys.argv[1], "w", encoding="utf-8") as fh:
+    fh.write(str(os.getpid()))
+while True:
+    time.sleep(1)
+"""
+SSH_WITH_STUCK_JUMP = """
+import os, subprocess, sys, time
+jump, ssh_pid_file, jump_pid_file = sys.argv[1:4]
+with open(ssh_pid_file, "w", encoding="utf-8") as fh:
+    fh.write(str(os.getpid()))
+subprocess.Popen([sys.executable, jump, jump_pid_file])
+while not os.path.exists(jump_pid_file):
+    time.sleep(0.02)
+sys.stderr.write("ssh: silent end timed out\\n")
+sys.stderr.flush()
+sys.exit(255)
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups and signals")
+def test_a_jump_that_never_ends_is_bounded_after_ssh_exits(tmp_path, monkeypatch):
+    monkeypatch.setattr(probe, "SSH_END_GRACE_S", 0.2)
+    ssh_pid_file = tmp_path / "ssh.pid"
+    jump_pid_file = tmp_path / "jump.pid"
+    jump = script(tmp_path, "stuck_jump.py", STUCK_JUMP)
+    ssh = script(tmp_path, "stuck_ssh.py", SSH_WITH_STUCK_JUMP)
+    box = machine(ssh=[sys.executable, ssh, jump, str(ssh_pid_file), str(jump_pid_file)])
+    started = time.monotonic()
+    child = subprocess.Popen(api.ssh_argv(box, "x"), stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True, process_group=0)
+    try:
+        _out, err = child.communicate(timeout=5)
+    finally:
+        end_group(child.pid)
+        if ssh_pid_file.exists():
+            end_group(int(ssh_pid_file.read_text()))
+    assert child.returncode == 255
+    assert err.strip() == "ssh: silent end timed out"
+    assert time.monotonic() - started < 2
+
+
+INTERRUPT_JUMP = """
+import os, signal, sys, time
+pid_file, goodbye, carried, interrupted = map(str, sys.argv[1:5])
+signal.signal(signal.SIGHUP, signal.SIG_IGN)
+signal.signal(signal.SIGINT, lambda *_: open(interrupted, "w").close())
+with open(pid_file, "w", encoding="utf-8") as fh:
+    fh.write(str(os.getpid()))
+deadline = time.monotonic() + 30
+while not os.path.exists(goodbye) and time.monotonic() < deadline:
+    time.sleep(0.02)
+if os.path.exists(goodbye):
+    open(carried, "w").close()
+"""
+SSH_WITH_INTERRUPT_JUMP = """
+import os, signal, subprocess, sys, time
+jump, ssh_pid_file, jump_pid_file, goodbye, carried, interrupted = sys.argv[1:7]
+def stop(*_):
+    open(goodbye, "w").close()
+    os._exit(130)
+signal.signal(signal.SIGINT, stop)
+with open(ssh_pid_file, "w", encoding="utf-8") as fh:
+    fh.write(str(os.getpid()))
+subprocess.Popen([sys.executable, jump, jump_pid_file, goodbye, carried, interrupted])
+while not os.path.exists(jump_pid_file):
+    time.sleep(0.02)
+while True:
+    time.sleep(1)
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups and signals")
+def test_a_terminal_interrupt_reaches_ssh_before_its_jump(tmp_path, monkeypatch):
+    monkeypatch.setattr(probe, "SSH_END_GRACE_S", 1)
+    ssh_pid_file = tmp_path / "ssh.pid"
+    jump_pid_file = tmp_path / "jump.pid"
+    goodbye = tmp_path / "goodbye"
+    carried = tmp_path / "carried"
+    interrupted = tmp_path / "jump-interrupted"
+    jump = script(tmp_path, "interrupt_jump.py", INTERRUPT_JUMP)
+    ssh = script(tmp_path, "interrupt_ssh.py", SSH_WITH_INTERRUPT_JUMP)
+    box = machine(ssh=[sys.executable, ssh, jump, str(ssh_pid_file), str(jump_pid_file),
+                       str(goodbye), str(carried), str(interrupted)])
+    child = subprocess.Popen(api.ssh_argv(box, "x"), stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, process_group=0)
+    try:
+        wait_for_pid(ssh_pid_file)
+        wait_for_pid(jump_pid_file)
+        os.killpg(child.pid, signal.SIGINT)
+        child.communicate(timeout=5)
+    finally:
+        end_group(child.pid)
+        if ssh_pid_file.exists():
+            end_group(int(ssh_pid_file.read_text()))
+    assert child.returncode == 130
+    assert carried.exists()
+    assert not interrupted.exists()
+
+
+KILLED_JUMP = """
+import os, signal, sys, time
+pid_file, goodbye, carried, signalled, stuck = sys.argv[1:6]
+signal.signal(signal.SIGHUP, signal.SIG_IGN)
+signal.signal(signal.SIGTERM, lambda *_: open(signalled, "w").close())
+with open(pid_file + ".new", "w", encoding="utf-8") as fh:
+    fh.write(str(os.getpid()))
+os.rename(pid_file + ".new", pid_file)
+while stuck == "stuck" or not os.path.exists(goodbye):
+    time.sleep(0.02)
+open(carried, "w").close()
+"""
+KILLED_SSH = """
+import os, signal, subprocess, sys, time
+jump, leaves, ssh_pid_file, jump_pid_file, goodbye = sys.argv[1:6]
+def stop(*_):
+    open(goodbye, "w").close()
+    os._exit(255)
+signal.signal(signal.SIGTERM, stop)
+subprocess.Popen([sys.executable, jump, *sys.argv[4:9]])
+while not os.path.exists(jump_pid_file):
+    time.sleep(0.02)
+with open(ssh_pid_file + ".new", "w", encoding="utf-8") as fh:
+    fh.write(str(os.getpid()))
+os.rename(ssh_pid_file + ".new", ssh_pid_file)
+if leaves == "leaves":
+    sys.exit(0)
+while True:
+    time.sleep(1)
+"""
+
+
+def kill_supervisor(tmp_path: Path, *, group: bool, stuck: bool = False,
+                    leaves: bool = False) -> float:
+    """SIGKILL the supervisor of a running session, alone or with its process group, and
+    return how long ssh and its jump took to go. `stuck`: the jump never ends by itself;
+    `leaves`: ssh has exited by then, so only its jump is left."""
+    names = ("ssh.pid", "jump.pid", "goodbye", "carried", "signalled")
+    files = [str(tmp_path / name) for name in names]
+    box = machine(ssh=[sys.executable, script(tmp_path, "killed_ssh.py", KILLED_SSH),
+                       script(tmp_path, "killed_jump.py", KILLED_JUMP),
+                       "leaves" if leaves else "stays", *files,
+                       "stuck" if stuck else "ends"])
+    child = subprocess.Popen(api.ssh_argv(box, "x"), stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             process_group=0)
+    ssh_pid = None
+    try:
+        ssh_pid = wait_for_pid(tmp_path / "ssh.pid")
+        ssh = proc.identity(ssh_pid)
+        jump = proc.identity(wait_for_pid(tmp_path / "jump.pid"))
+        assert jump is not None
+        if leaves:
+            while ssh is not None and proc.alive(ssh):
+                time.sleep(0.02)
+        else:
+            assert ssh is not None
+        assert child.poll() is None
+        started = time.monotonic()
+        if group:
+            os.killpg(child.pid, signal.SIGKILL)
+        else:
+            os.kill(child.pid, signal.SIGKILL)
+        child.wait(timeout=5)
+        left = [one for one in (ssh, jump) if one is not None]
+        while any(proc.alive(one) for one in left):
+            assert time.monotonic() - started < 10, "ssh or its jump is still running"
+            time.sleep(0.02)
+        return time.monotonic() - started
+    finally:
+        end_group(child.pid)
+        if ssh_pid is not None:
+            end_group(ssh_pid)
+        child.wait(timeout=5)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups and signals")
+@pytest.mark.parametrize("group", [False, True], ids=["alone", "group"])
+def test_a_killed_supervisor_has_ssh_say_goodbye_through_its_jump(tmp_path, group):
+    took = kill_supervisor(tmp_path, group=group)
+    assert (tmp_path / "carried").exists()
+    assert not (tmp_path / "signalled").exists()
+    assert took < api.SSH_END_GRACE_S
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups and signals")
+@pytest.mark.parametrize("leaves", [False, True], ids=["ssh-running", "ssh-exited"])
+@pytest.mark.parametrize("group", [False, True], ids=["alone", "group"])
+def test_a_killed_supervisor_leaves_no_stuck_jump(tmp_path, monkeypatch, group, leaves):
+    # Long enough that the supervisor is still in its own grace when it is killed.
+    monkeypatch.setattr(probe, "SSH_END_GRACE_S", 1.5)
+    took = kill_supervisor(tmp_path, group=group, stuck=True, leaves=leaves)
+    assert (tmp_path / "signalled").exists()
+    # The grace, then at most a second from SIGTERM to SIGKILL, and room for a busy host.
+    assert took < 1.5 + 1 + 2
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX execute permission")
+def test_a_client_file_that_cannot_be_run_does_not_answer(tmp_path):
+    client = tmp_path / "ssh"
+    client.write_text("#!/bin/sh\nexit 0\n")
+    found = api.check(machine(ssh=[str(client)]))
+    assert not found.answered and found.reason.startswith("no ssh client here")
 
 
 # --- check -----------------------------------------------------------------------------
@@ -165,6 +448,21 @@ def test_the_bound_ends_a_hung_session(tmp_path, monkeypatch):
     assert time.monotonic() - started < 20
     assert not found.answered and found.reason == "no answer in 0.7 s"
     assert "moxi machines set box-a --host" in found.fix
+
+
+def test_a_session_past_its_bound_has_its_ssh_asked_to_end_alone_first(tmp_path,
+                                                                        monkeypatch):
+    asked = []
+
+    def run(argv, **options):
+        asked.append(options)
+        raise subprocess.TimeoutExpired(argv, options["timeout_s"])
+
+    monkeypatch.setattr(probe.proc, "run", run)
+    _, found, _ = checked(tmp_path, linux(), connect_timeout_s=2)
+    assert found.reason == "no answer in 17 s"
+    assert asked == [{"timeout_s": 17.0, "leader_grace_s": api.SSH_END_GRACE_S}]
+    assert api.SSH_END_GRACE_S == 3
 
 
 def test_a_machine_not_reached_from_here_is_not_asked_and_passes():

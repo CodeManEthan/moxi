@@ -384,6 +384,25 @@ to the top in heavier words, without a warning colour.
   harness does not get, `Claude only` filters, and items sort by name or recent change.
   A note under an item says only where a harness doesn't get it: `Claude Code only`,
   `Off for Codex`, or `Not read by Codex` for an agent while Codex's agents switch is off.
+- **Use** is there only with usage installed, at the desk, and for skills only: how often
+  a harness loaded each one, as a skill, in the last 30 days (usage's README says what a
+  load is). A row shows a sparkline and the count, the pane the sessions and the last
+  load, and `Most used` sorts by it. A load belongs to the skill whose placement the
+  harness loaded, by folder; where the harness named no folder, by name, unless two
+  skills share it, and then neither shows any use. Skills loaded from anywhere else (a
+  plugin's, a harness's own such as those Codex brings, a project's outside the loadout)
+  are listed last with their counts.
+- `unused in 30 days` means no harness loaded the skill as a skill in that time; one only
+  ever opened by its path is drawn unused. `Unused N` narrows the shelf to those skills
+  and adds up their descriptions, which a harness lists to the model. A count can miss
+  loads but never add one, so the page says unused only when usage read every transcript
+  in the window, and never of a skill that has a load usage could not tell, or that is
+  placed in a harness on this machine whose skill loads usage doesn't say it counts (Pi).
+  A line under the filters names what was not read, and the pane of a skill placed in such
+  a harness says its loads there are not counted. Codex opening a skill it lists counts as
+  a load, even to review it.
+- When usage's count is over 10 minutes old the page asks it, once for each count, to read
+  the transcripts again.
 - **The reading pane** shows who holds the item and when it last changed, the full
   description, one lane per harness, placement paths, conversion losses, source files and
   sizes, and the last five commits. It renders the source safely as Markdown; `Read it
