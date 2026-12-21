@@ -25,7 +25,13 @@ is an optional link, asked through `moxi.modules.load` where the feature needs i
 #: `usage_state_home`, the usage store last observed by a queue tick.
 #: Interface 6 adds `fork_points`: each fork's parent session id and when its first
 #: launch was written, a resumed fork followed back to the launch that made it.
-INTERFACES = frozenset({1, 2, 3, 4, 5, 6})
+#: Interface 7 adds `stage_jobs`: every queue job still open or ended after a time, with
+#: the round step it records.
+#: Interface 8 adds a queued command run's wait: `QUEUE_RUN_ENV`, the stamp naming the
+#: run, and `leave_count`, `rejoin_count` and `end_count_wait`, by which a process of
+#: that run tells the queue it waits outside the command count, can start its work, and
+#: its wait ended, each answered with a `CountAnswer`.
+INTERFACES = frozenset({1, 2, 3, 4, 5, 6, 7, 8})
 API = "moxi_launcher.api"
 #: What `moxi launcher` runs, in process, as `main(argv, prog="moxi launcher")`.
 CLI = "moxi_launcher.cli:main"
@@ -71,6 +77,9 @@ OPTIONAL = {
              "still launch without observations.",
     "sessions": "The latest thing said in each running session, on Home's Sessions row. "
                 "Without it a row shows when it was launched.",
+    "cloud": "The Cloud choice on Home's launch box: a Claude Code session started on "
+             "claude.ai from a link, through cloud's start. Without it the box offers no "
+             "Cloud choice.",
     "connector": "The work section of the connector's startup tool: a new chat in the "
                  "Claude apps is told which agent sessions run now, in which projects, "
                  "each line through secrets' chat redaction; it brings the secrets "
@@ -124,6 +133,8 @@ INTERNAL_ENV = {
                            "slots' API in the slot target",
 }
 SETTINGS = "settings.toml"
+#: Holds the relaunch environment lists away from usage's store, and each
+#: `declare.names` pattern to the shape `declare` reads.
 CONFIG_CHECK = "moxi_launcher.settings:check"
 #: The launch defaults, `[defaults]` of the user's `presets.toml`, which `moxi config
 #: launcher` shows and sets as `defaults.<row>` through this hook.
@@ -162,10 +173,13 @@ COMPONENTS = {
                "home": True, "home_as": "main", "order": 10,
                "doc": "Start a session: what it should do, where and with which model"},
     "running": {"script": "running.js", "title": "Sessions", "contract": 1, "place": "block",
-                "home": True, "home_as": "row", "order": 100,
+                "home": True, "home_as": "row", "about": "session", "order": 100,
                 "doc": "The sessions running now: how many, and opened, the first four",
                 "attributes": {"open": {"type": "bool",
-                                        "doc": "set by Home while the row is shown opened"}}},
+                                        "doc": "set by Home while the row is shown opened"},
+                               "needs-drawn": {"type": "bool",
+                                               "doc": "set by Home while it draws the "
+                                                      "uncovered sessions itself"}}},
     "launches": {"script": "launches.js", "title": "Launches", "contract": 1,
                  "place": "block", "home": True, "home_as": "row", "order": 999,
                  "doc": "The launch log: each launch's state, why one failed, its folder "
@@ -179,6 +193,9 @@ COMPONENTS = {
               "attributes": {"open": {"type": "bool",
                                       "doc": "place usage's limits block beside the queue "
                                              "on a host other than the modules view"}}},
+    "queue-row": {"script": "queue-row.js", "title": "Queue", "contract": 1, "place": "block",
+                  "home": True, "home_as": "row", "order": 400,
+                  "doc": "How many queued jobs run, wait and are held, as Home's figures"},
     "sessions": {"script": "sessions.js", "title": "Sessions", "contract": 1,
                  "place": "block", "home": True,
                  "doc": "Each launched session's recycle and keep-warm state"},

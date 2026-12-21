@@ -3,7 +3,7 @@
 A send may say who its answer is for; the verb writes `[audience:<name>]` on line zero,
 copies an ask's audience onto the reply, and refuses a reply that
 would change it. The daemon fills an absent audience in from its own index at
-`_deliver`, and the frame line and `moxi comms history` show it.
+`_payload`, and the frame line and `moxi comms history` show it.
 
 Everything here runs against the record seam, on the mock and on the local backend
 (`BOTH_BACKENDS` in conftest), and never against the Discord implementation.
@@ -301,7 +301,7 @@ def test_the_boot_rescan_rebuilds_the_index(rig, reboot):
 
 
 def test_rescan_deliveries_carry_the_fill_in(rig, reboot, monkeypatch):
-    """The boot rescan routes the backlog through `_deliver` like everything else: a
+    """The boot rescan routes the backlog through `_payload` like everything else: a
     bound identity handed a pre-boot reply by the rescan gets the same fields."""
     original = ask(rig, audience="operator")
     rig.daemon.stop()

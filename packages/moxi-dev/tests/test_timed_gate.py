@@ -214,9 +214,10 @@ import pytest
 import fake_machine
 
 @pytest.mark.timed
-def test_quiet():
+def test_quiet(timed_reading):
     # This process's own work and I/O waits are not other work.
     fake_machine.advance(1.0, other=0.0, own=4.0, iowait=5.0)
+    timed_reading(1, 2, "s")
 """
 
 
@@ -226,7 +227,8 @@ def test_a_quiet_machine_opens_the_gate_after_one_sample(gated, machine):
     assert machine.pauses == [0.5]
     assert timed(data)["test_quiet"] == {
         "outcome": "passed", "clock": "wall", "gauge": "stat", "other": 0.0, "line": 2.0,
-        "reading": None, "budget": None, "unit": None, "failure": None, "waited_s": 0.0}
+        "reading": 1.0, "budget": 2.0, "unit": "s", "failure": None, "reason": None,
+        "waited_s": 0.0}
     assert data["gate"] == {"gauge": "stat", "line": 2.0, "deadline": machine.started + 300,
                             "first_sample": 0.0, "waited_s": 0.0}
 
@@ -249,16 +251,19 @@ import pytest
 import fake_machine
 
 @pytest.mark.timed
-def test_one():
+def test_one(timed_reading):
     fake_machine.ran.append("one")
+    timed_reading(1, 2, "s")
 
 @pytest.mark.timed
-def test_two():
+def test_two(timed_reading):
     fake_machine.ran.append("two")
+    timed_reading(1, 2, "s")
 
 @pytest.mark.timed
-def test_three():
+def test_three(timed_reading):
     fake_machine.ran.append("three")
+    timed_reading(1, 2, "s")
 """
 
 
@@ -287,8 +292,9 @@ import pytest
 import fake_machine
 
 @pytest.mark.timed
-def test_alone():
+def test_alone(timed_reading):
     fake_machine.ran.append("alone")
+    timed_reading(1, 2, "s")
 """
 
 
@@ -314,12 +320,14 @@ def gap():
     fake_machine.advance(GAP_S)
 
 @pytest.mark.timed
-def test_first():
+def test_first(timed_reading):
     fake_machine.advance(1.0, other=BURN)
+    timed_reading(1, 2, "s")
 
 @pytest.mark.timed
-def test_second(gap):
+def test_second(gap, timed_reading):
     fake_machine.advance(1.0)
+    timed_reading(1, 2, "s")
 """
 
 
@@ -361,8 +369,9 @@ def test_fails_busy():
     assert False, "over its budget"
 
 @pytest.mark.timed
-def test_after():
+def test_after(timed_reading):
     fake_machine.advance(1.0)
+    timed_reading(1, 2, "s")
 """
 
 
@@ -377,12 +386,15 @@ def test_other_work_at_the_line_over_a_window_voids_a_pass_and_a_failure_alike(g
     assert entries["test_passes_busy"]["outcome"] == "not measured"
     assert entries["test_passes_busy"]["other"] == 2.0
     assert entries["test_passes_busy"]["failure"] is None
+    assert entries["test_passes_busy"]["reason"].startswith("not measured: machine busy")
     assert entries["test_fails_busy"]["outcome"] == "not measured"
     assert "over its budget" in entries["test_fails_busy"]["failure"]
+    assert entries["test_fails_busy"]["reason"].startswith("not measured: machine busy")
     assert entries["test_after"]["outcome"] == "passed"
-    assert {name: data["tests"][f"test_run1.py::{name}"]["outcome"]
-            for name in entries} == {"test_passes_busy": "skipped",
-                                     "test_fails_busy": "skipped", "test_after": "passed"}
+    outcomes = {nodeid.rsplit("::", 1)[1]: entry["outcome"]
+                for nodeid, entry in data["tests"].items()}
+    assert outcomes == {"test_passes_busy": "skipped", "test_fails_busy": "skipped",
+                        "test_after": "passed"}
     out = result.stdout.str()
     assert out.count("not measured: machine busy, other work 2.00 CPUs over the test's "
                      "window, at or over the line 2, waited 0 s") == 2
@@ -451,9 +463,10 @@ import pytest
 import fake_machine
 
 @pytest.mark.timed
-def test_with_children():
+def test_with_children(timed_reading):
     # Three CPUs of work by processes the session started, which ended inside its job.
     fake_machine.advance(1.0, other=0.5, own=0.5, child=3.0)
+    timed_reading(1, 2, "s")
 """
 
 
@@ -544,8 +557,13 @@ def test_skipped_at_setup(unavailable):
     pass
 
 @pytest.mark.timed
-def test_teardown_breaks(breaks_after):
-    pass
+@pytest.mark.xfail(reason="the known miss", strict=True)
+def test_xfails():
+    assert False
+
+@pytest.mark.timed
+def test_teardown_breaks(breaks_after, timed_reading):
+    timed_reading(1, 2, "s")
 
 def test_not_timed():
     pass
@@ -554,21 +572,27 @@ def test_not_timed():
 
 def test_durations_carry_each_timed_entry_and_timed_reading_s_values(gated, machine):
     result, data = gated(REPORTED)
-    result.assert_outcomes(passed=5, skipped=2, errors=1)
+    result.assert_outcomes(passed=4, failed=1, skipped=2, xfailed=1, errors=1)
     entries = timed(data)
     assert set(entries) == {"test_in_process", "test_in_a_child", "test_says_nothing",
                             "test_skips_itself", "test_skipped_at_setup",
-                            "test_teardown_breaks"}
+                            "test_teardown_breaks", "test_xfails"}
     assert entries["test_in_process"] == {
         "outcome": "passed", "clock": "wall", "gauge": "stat", "other": 0.0, "line": 2.0,
-        "reading": 4.2, "budget": 9.0, "unit": "ms", "failure": None, "waited_s": 0.0}
+        "reading": 4.2, "budget": 9.0, "unit": "ms", "failure": None, "reason": None,
+        "waited_s": 0.0}
     child = entries["test_in_a_child"]
     assert (child["clock"], child["reading"], child["budget"]) == ("child", 10.5, 10.0)
     assert entries["test_says_nothing"]["reading"] is None
-    assert entries["test_says_nothing"]["outcome"] == "passed"
+    assert entries["test_says_nothing"]["outcome"] == "failed"
+    assert "timed_reading" in entries["test_says_nothing"]["failure"]
+    assert entries["test_says_nothing"]["reason"] is None
     assert entries["test_skips_itself"]["outcome"] == "skipped"
+    assert entries["test_skips_itself"]["reason"] == "not on this platform"
     assert entries["test_skipped_at_setup"]["outcome"] == "skipped"
     assert entries["test_skipped_at_setup"]["other"] is None
+    assert entries["test_skipped_at_setup"]["reason"] == "needs a tool this machine lacks"
+    assert entries["test_xfails"]["reason"] == "the known miss"
     broke = entries["test_teardown_breaks"]
     assert broke["outcome"] == "failed" and "teardown broke" in broke["failure"]
 
@@ -593,6 +617,7 @@ def test_reports_twice(timed_reading):
 def test_refuses(timed_reading, value, budget, unit, clock):
     with pytest.raises(ValueError, match="timed_reading's"):
         timed_reading(value, budget, unit, clock=clock)
+    timed_reading(1, 2, "ms")
 """
 
 
@@ -608,7 +633,7 @@ def test_without_the_variable_nothing_is_gated(pytester, machine, monkeypatch):
     out = pytester.path / "durations.json"
     monkeypatch.setenv(testing.DURATIONS_ENV, str(out))
     result = pytester.runpytest("-p", "no:cacheprovider")
-    result.assert_outcomes(passed=5, skipped=2, errors=1)
+    result.assert_outcomes(passed=5, skipped=2, xfailed=1, errors=1)
     assert machine.pauses == []
     data = json.loads(out.read_text())
     assert "gate" not in data and timed(data) == {}
@@ -635,12 +660,12 @@ REAL = """
 import pytest
 
 @pytest.mark.timed
-def test_one():
-    pass
+def test_one(timed_reading):
+    timed_reading(1, 2, "s")
 
 @pytest.mark.timed
-def test_two():
-    pass
+def test_two(timed_reading):
+    timed_reading(1, 2, "s")
 """
 
 

@@ -34,6 +34,20 @@ repository's tracker: [CodeManEthan/moxi/issues](https://github.com/CodeManEthan
 - One third-party package, psutil. The core also carries copies of two released
   libraries, tomlkit 0.15.2 and packaging 26.3, so it doesn't depend on them.
 
+## Store upgrades from a checkout
+
+An installed Moxi may upgrade its stores. Code loaded from a checkout may upgrade stores
+that checkout made, but it refuses a pending schema upgrade of an installed Moxi's store,
+another checkout's store, or an older store with no owner claim. The refusal changes
+nothing and names both ways forward: use or upgrade the Moxi that owns the store, or run
+the one command again with `MOXI_CHECKOUT_STORE_UPGRADE=1` to let this code upgrade it.
+A copy of Moxi without its `.git`, such as an unpacked archive, can make new stores but
+owns none, so it is refused at every later upgrade, also of a store it made, until you
+give that answer again.
+That answer applies only to the command; Moxi removes it before starting agents, hosts or
+other children. A module's setup child during `moxi install` is part of the same command
+and receives the answer.
+
 ## The `moxi` command
 
 Every module runs as `moxi <module> <verb>`, for example `moxi comms send`. The core's own
@@ -351,6 +365,15 @@ behalf, and `moxi uninstall` removes what it wrote:
   refreshed by `moxi install <module>`; on Linux, if your own `~/.config/environment.d` sets
   PATH, Moxi writes none and your units use that. `moxi doctor` says when a program is
   missing from a unit's PATH.
+  `moxi.units.hold(ref)` keeps a foreign daemon's changed definition from its next start
+  without stopping the current process, and `release(ref)` removes that hold without
+  starting the daemon. systemd gets a marked failing condition; launchd and Task Scheduler
+  get disabled overrides, and Moxi records each one in its state directory. `status(ref).held`
+  reports only a hold Moxi placed, never a daemon you disabled yourself, and `release` leaves
+  a daemon that was disabled before its hold disabled. If you enable a held daemon by hand,
+  it is no longer held. `hold` refuses a timer. The hold does not change
+  `definition(ref).digest`. After the current process exits, systemd and Task Scheduler keep
+  the daemon off; launchd may restart its old loaded definition until the next login.
   Each file is marked as Moxi's, and a file Moxi didn't write is never touched unless
   `--replace` moves it aside. A link already pointing at the module's own skill (one you
   moved there by hand, say) is taken over as Moxi's, with no flag. A skill or agent file

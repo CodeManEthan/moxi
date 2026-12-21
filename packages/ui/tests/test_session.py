@@ -80,6 +80,15 @@ def test_sign_in_needs_only_a_ticket(shell):
     assert again.status == 403
 
 
+@pytest.mark.parametrize("marked", [False, True])
+def test_a_session_keeps_its_tickets_person_mark(shell, marked):
+    ticket = shell.tickets.mint(person=marked)
+    answer = shell.send("POST", "/m/ui/api/signin", headers=ACT,
+                        body=json.dumps({"ticket": ticket}).encode())
+    session_id = answer.header("set-cookie").split(";", 1)[0].split("=", 1)[1]
+    assert shell.store.person_of(_id_hash(session_id)) is marked
+
+
 def _with_own_page(shell):
     """`shell` with the shell's own page export mounted, as the shell mounts it, and a
     recorder answering for the page."""
@@ -227,6 +236,21 @@ def test_ticket_files_are_private_and_hold_no_ticket(tmp_path):
     assert ticket.encode() not in path.read_bytes()
 
 
+@pytest.mark.parametrize("marked", [False, True])
+def test_a_ticket_keeps_its_person_mark(tmp_path, marked):
+    tickets = Tickets(tmp_path / "tickets")
+    ticket = tickets.mint(person=marked)
+    assert tickets.redeem_with_person(ticket) is marked
+
+
+def test_an_old_ticket_is_unmarked(tmp_path):
+    tickets = Tickets(tmp_path / "tickets")
+    ticket = tickets.mint()
+    path = next((tmp_path / "tickets").iterdir())
+    path.write_text(json.dumps({"expires": tickets.clock() + tickets.ttl}))
+    assert tickets.redeem_with_person(ticket) is False
+
+
 def test_tickets_expire_and_are_swept(tmp_path):
     clock = Clock()
     tickets = Tickets(tmp_path / "tickets", clock=clock)
@@ -357,6 +381,35 @@ def test_the_file_holds_only_hashes_and_is_private(tmp_path):
     record = json.loads(data)
     assert record["epoch"] == "ui-shell.socket=abc"
     assert list(record["sessions"]) == [hashlib.sha256(session_id.encode()).hexdigest()]
+
+
+@pytest.mark.parametrize("marked", [False, True])
+def test_a_stored_session_keeps_its_person_mark(tmp_path, marked):
+    store = open_store(tmp_path, "epoch")
+    session_id, key = store.mint(person=marked)
+    id_hash = _id_hash(session_id)
+    assert store.person_of(id_hash) is marked
+    again = open_store(tmp_path, "epoch")
+    assert again.use([session_id], key, need_key=True) == id_hash
+    assert again.person_of(id_hash) is marked
+
+
+def test_an_old_stored_session_is_unmarked(tmp_path):
+    session_id, key = "s" * 43, "k" * 43
+    id_hash = _id_hash(session_id)
+    path = tmp_path / "sessions.json"
+    path.write_text(json.dumps({
+        "format": 1,
+        "epoch": "epoch",
+        "sessions": {id_hash: {
+            "key": _id_hash(key),
+            "created": 1_800_000_000.0,
+            "used": 1_800_000_000.0,
+        }},
+    }))
+    store = open_store(tmp_path, "epoch", clock=Clock())
+    assert store.use([session_id], key, need_key=True) == id_hash
+    assert store.person_of(id_hash) is False
 
 
 def test_sessions_last_across_shells_of_one_epoch_only(tmp_path):

@@ -61,9 +61,10 @@ reads False off Linux, so the starter is forked in a session of its own, which l
 stop of the daemon's process group doesn't reach, and `session_env` reads `claude`'s
 environment with `moxi.proc.process_env` there as on Linux. On Windows the session's
 wrapper is its root and outlives the adapter, so it replaces a lost one itself
-(`session.Keeper`), within the same cap counted in its own memory; the daemon's
-`Respawner` and the listener start none there and log at info that the wrapper does
-(`WRAPPER_REPLACES`). No respawn path reads another process's environment on Windows.
+(`session.Keeper`), within the same cap counted in its own memory. A refused bind starts
+nothing; the next start or prompt leaves `ASK` for the wrapper to take and try once,
+outside that cap. The daemon's `Respawner` starts none there. No respawn path reads
+another process's environment on Windows.
 
 **Not a headless session.** A headless session's host holds a lifeline whose other end
 only its adapter held, so it ends when its adapter dies, and a name is free once its
@@ -101,6 +102,8 @@ from pathlib import Path
 
 log = logging.getLogger("comms.claude.respawn")
 
+#: A start or prompt's one-shot request for the Windows wrapper to try one adapter.
+ASK = "respawn-ask"
 #: The claim file kind of the adapter `moxi comms claude` forks.
 CLAUDE_KIND = "claude-shim"
 #: The lock a respawned adapter holds while it lives.
@@ -169,6 +172,33 @@ def claude_root(record: dict):
     return None
 
 
+def check_record(record: dict) -> None:
+    """Raise why the claim record cannot have a new Claude adapter."""
+    if record.get("kind") != CLAUDE_KIND:
+        raise CannotRespawn("its adapter was not one `moxi comms claude` started")
+    if (record.get("claim") or {}).get("headless"):
+        raise HeadlessEnded(HEADLESS_ENDS)
+
+
+def ask_wrapper(key: str, env: dict) -> bool:
+    """Leave one whole, private `ASK` for the session's Windows wrapper.
+
+    False means its runtime directory could not be made or the ask could not be
+    replaced; the next start or prompt may try again.
+    """
+    from moxi import files
+    from .session import sessions_dir
+
+    target_dir = sessions_dir(env) / key
+    if not target_dir.is_dir():
+        return False
+    try:
+        files.atomic_write(target_dir / ASK, "\n", mode=0o600)
+    except OSError:
+        return False
+    return True
+
+
 def respawn_adapter(env: dict, key: str, record: dict, *, wait_s: float,
                     stopped_at: str | None = None, systemd_run: str | None = None):
     """Start a new adapter for the session keyed `key`, whose claim file was read as
@@ -186,10 +216,7 @@ def respawn_adapter(env: dict, key: str, record: dict, *, wait_s: float,
     already serves the session; None when it didn't come in time (the adapter goes on
     binding, or the starting process goes on to start it). Raises `CannotRespawn` when
     none can be started, `HeadlessEnded` for a headless session's claim."""
-    if record.get("kind") != CLAUDE_KIND:
-        raise CannotRespawn("its adapter was not one `moxi comms claude` started")
-    if (record.get("claim") or {}).get("headless"):
-        raise HeadlessEnded(HEADLESS_ENDS)
+    check_record(record)
     root = claude_root(record)
     if root is None:
         raise CannotRespawn("its claude process could not be found")
@@ -632,6 +659,7 @@ def session_of(key: str, env: dict):
 
 
 __all__ = [
+    "ASK",
     "BUS_ENV",
     "CLAUDE_KIND",
     "CannotRespawn",
@@ -653,6 +681,8 @@ __all__ = [
     "WORD_WAIT_S",
     "WRAPPER_REPLACES",
     "WRAPPER_REPLACES_LINE",
+    "ask_wrapper",
+    "check_record",
     "claude_root",
     "in_service",
     "lock_path",

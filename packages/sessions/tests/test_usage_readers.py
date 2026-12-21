@@ -6,6 +6,7 @@ import json
 
 from moxi_sessions import antigravity, muse
 from moxi_sessions.find import sources
+from moxi_sessions.read import last_request, records, records_since
 from moxi_sessions.shape import ANTIGRAVITY, MUSE, Request, UNKNOWN
 
 
@@ -49,6 +50,47 @@ def test_antigravity_keeps_present_counts_when_cache_read_is_absent():
     assert isinstance(request, Request) and request.input_tokens == 12
     assert request.cache_read_input_tokens is UNKNOWN
     assert request.output_tokens == 9
+
+
+#: A conversation holding every record kind Antigravity's reader knows, and two it doesn't.
+CONVERSATION = [
+    {"type": "USER_INPUT", "step_index": 0,
+     "content": "<USER_REQUEST>\nfix it\n</USER_REQUEST>"},
+    {"type": "PLANNER_RESPONSE", "step_index": 1, "model": "gemini-4-neon-high",
+     "input_tokens": 12, "cache_read_tokens": 50, "output_tokens": 9, "thinking": "look",
+     "tool_calls": [{"name": "run_command", "args": {"command": "ls"}},
+                    {"name": "view_file", "args": {"path": "a.txt"}}]},
+    {"type": "GENERIC", "step_index": 2, "status": "RUNNING", "content": "a.txt"},
+    {"type": "GENERIC", "step_index": 3, "status": "DONE", "content": "text"},
+    {"type": "PLANNER_RESPONSE", "step_index": 4, "model": "gemini-4-neon-high",
+     "input_tokens": "unread", "content": "Waiting."},
+    {"type": "SYSTEM_MESSAGE", "step_index": 5, "content": "it ended"},
+    {"type": "CHECKPOINT", "step_index": 6, "content": "a summary"},
+    {"type": "PLANNER_RESPONSE", "step_index": 7, "model": "gemini-4-neon-low",
+     "input_tokens": 70, "output_tokens": 4, "content": "Fixed."},
+]
+
+
+def test_antigravitys_requests_are_the_same_whatever_else_is_asked_for(tmp_path):
+    path = tmp_path / "brain" / "brain-1" / ".system_generated" / "logs" / "transcript.jsonl"
+    path.parent.mkdir(parents=True)
+    path.write_text("".join(json.dumps({"created_at": "2026-12-01T01:02:03Z", **entry})
+                            + "\n" for entry in CONVERSATION))
+    [listed] = sources(ANTIGRAVITY, root=tmp_path)
+
+    alone = records_since(listed, kinds={"request"}).records
+    assert [(r.request_id, r.turn_id, r.at["line"], r.model, r.input_tokens,
+             r.cache_read_input_tokens, r.output_tokens, r.final) for r in alone] == [
+        ("planner:1:2", 1, 2, "gemini-4-neon-high", 62, 50, 9, True),
+        ("planner:7:8", 7, 8, "gemini-4-neon-low", 70, UNKNOWN, 4, True)]
+    new = {"message", "tool_call", "tool_result"}
+    for kinds in ({"request", *new}, None):
+        batch = records_since(listed, kinds=kinds)
+        assert tuple(r for r in batch.records if r.kind == "request") == alone
+        with records(listed, kinds=kinds) as read:
+            assert tuple(r for r in read if r.kind == "request") == alone
+        assert new <= {r.kind for r in batch.records}
+    assert last_request(listed).request.request_id == "planner:7:8"
 
 
 def test_muse_and_antigravity_source_roots_are_listed(tmp_path):
