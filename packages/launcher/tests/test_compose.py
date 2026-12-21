@@ -802,7 +802,7 @@ def test_a_refused_host_leaves_an_unnamed_headless_launch_codex_exec_with_the_re
         "codex exec without turns, so no steer reaches its turn",)
 
 
-@pytest.mark.parametrize("rows", [{}, {"keep_warm": True}])
+@pytest.mark.parametrize("rows", [{}, {"keep_warm": "on"}, {"recycle_on_expiry": "clear"}])
 def test_a_refused_host_refuses_a_headless_resume_or_fork_with_the_reason(monkeypatch, rows):
     """A cache row typed beside it doesn't come first: leaving the row out wouldn't help."""
     fields = refusing(monkeypatch)
