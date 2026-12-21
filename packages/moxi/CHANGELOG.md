@@ -23,6 +23,12 @@
   upgrade is refused. A refused upgrade changes nothing and can be allowed for one command with
   `MOXI_CHECKOUT_STORE_UPGRADE=1`, which is removed before children start except for the
   setup child of that same `moxi install` command.
+- `moxi doctor` shows a store upgrade refused to a checkout or other loose code as a
+  failed row of the module that asked, with the refused command and
+  `MOXI_CHECKOUT_STORE_UPGRADE=1` as its fix, so a timer's or a service's refusal is
+  seen. Each refusal leaves a note in the core's state that never delays it; the doctor
+  removes a note once the store is gone, has the version wanted or is claimed by that
+  checkout, the refused code's folder is gone, or seven days pass without a refusal.
 - New `moxi.code.Held` and `moxi.code.look` let a long-lived process report whether a
   Moxi file it already loaded differs from the installed copy. The fail-open import
   observer notices updates before later Moxi imports. Installed files are compared on one
