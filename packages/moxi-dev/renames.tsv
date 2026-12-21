@@ -9146,6 +9146,7 @@ directories	packages/directories/tests/dirs_kit.py	Every test runs inside the te
 directories	packages/directories/tests/dirs_kit.py	return moxi.config.change_table("directories", f"kinds.{row}", "set", value,	keep	set	set
 directories	packages/directories/tests/dirs_kit.py	file.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
 directories	packages/directories/tests/dirs_kit.py	path.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
+directories	packages/directories/tests/test_archives.py	code, out, err = moxi_cmd("config", "set", "directories", "archives.start_wait_ms", "-1")	keep	set	set
 directories	packages/directories/tests/test_backup.py	target.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
 directories	packages/directories/tests/test_backup.py	proc.wait(timeout=20)	keep	timeout	timeout
 directories	packages/directories/tests/test_backup.py	assert outcome.state == "refused"	keep	refused	refused
