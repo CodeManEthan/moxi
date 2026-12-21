@@ -1,0 +1,33 @@
+{
+  "tip": "d0a52cbb70bc5f7c567ea5dd4b75a79522f46afc",
+  "base": "2c7af1fe2d726e522c03b4cb5e2c558415111c86",
+  "command": "MOXI_TEST_WORKERS=4 timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base 2c7af1fe2d726e522c03b4cb5e2c558415111c86",
+  "exit": 1,
+  "packages": {
+    "moxi": "failed",
+    "rounds": "failed"
+  },
+  "failed_ids": [
+    "packages/rounds/tests/test_unfenced.py::test_nothing_in_rounds_places_a_file_past_the_choke_points"
+  ],
+  "flaky": [],
+  "environment_failures": [
+    {
+      "id": "packages/moxi/tests/test_units_systemd.py::test_systemd_analyze_verifies_every_generated_file",
+      "kind": "no-system-bus",
+      "why": "systemd-analyze --user verify exits 1 in sandbox with no systemd/user bus",
+      "rerun": "failed"
+    },
+    {
+      "id": "packages/moxi/tests/test_units_systemd.py::test_systemd_analyze_reads_the_path_line",
+      "kind": "no-system-bus",
+      "why": "stderr 'Failed to connect to system bus: No such file or directory'",
+      "rerun": "failed"
+    }
+  ],
+  "duration_s": 970,
+  "failure_text": {
+    "packages/rounds/tests/test_unfenced.py::test_nothing_in_rounds_places_a_file_past_the_choke_points": "    def test_nothing_in_rounds_places_a_file_past_the_choke_points():\n        counted = _source_hits()\n        refused = {hit: count for hit, count in counted.items() if hit not in ALLOWED}\n>       assert refused == {}\nE       AssertionError: assert {('check_temp...line 249'): 1} == {}\nE         \nE         Left contains 2 more items:\nE         {('check_temp.py', '<module>', 'moxi.paths as a module'): 1,\nE          ('check_temp.py', '_make', 'a broad handler, line 249'): 1}\nE         Use -v to get more diff\n\ntests/test_unfenced.py:346: AssertionError"
+  },
+  "notes": "git 2.43.0 (git-core PPA blocked by proxy; no old-git failures seen). Static steps all passed; browser tests ran (Chromium 1243 symlinked as 1248). Real failure: new check_temp.py (added in d0a52cbb) trips rounds' test_unfenced choke-point guard (moxi.paths import + broad handler line 249); failed again alone. moxi package red only from systemd no-system-bus tests."
+}
