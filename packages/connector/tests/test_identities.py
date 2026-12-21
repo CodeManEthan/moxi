@@ -253,6 +253,131 @@ def test_sections_and_session_hand_offs_follow_the_provider_rule(identity, bound
     assert took == ([] if bound else [session])
 
 
+def _ask(provider, identity, *, bound):
+    """One `startup` call against `provider`, and what it logged."""
+    reg = Registry.of({"comms": provider})
+    run(reg.start({}))
+    reg.startup.wait_s = reg.startup.session_wait_s = 2
+    session = "session_" + "a1B2" * 6
+    ctx = Ctx(identity, bound=bound)
+    result = run(reg.startup.call({"identifier": "alpha", "session": session}, ctx))
+    return session, ctx, result
+
+
+def test_a_named_grant_reaches_on_chat_session_as_and_not_the_identifier():
+    identified, took_as, plain = [], [], []
+    mail = caller(
+        on_chat_session_as=lambda session, who: took_as.append((session, who)) or "works",
+        on_identified_session=lambda identifier, session: identified.append(
+            (identifier, session)) or True,
+        on_chat_session=plain.append)
+    session, ctx, _result = _ask(mail, "grok-app", bound=True)
+    assert took_as == [(session, "grok-app")]
+    assert identified == [] and plain == []
+    assert ctx.fields["session"] == "recorded" and ctx.fields["session_word"] == "works"
+    assert ctx.fields["session_failed"] == 0
+
+
+def test_a_grant_that_names_none_keeps_the_identifier_when_both_takers_are_declared():
+    identified, took_as, plain = [], [], []
+    mail = caller(
+        on_chat_session_as=lambda session, who: took_as.append((session, who)) or "works",
+        on_identified_session=lambda identifier, session: identified.append(
+            (identifier, session)) or True,
+        on_chat_session=plain.append)
+    session, ctx, _result = _ask(mail, None, bound=False)
+    assert identified == [("alpha", session)]
+    assert took_as == [] and plain == []
+    assert ctx.fields["session"] == "recorded" and "session_word" not in ctx.fields
+
+
+def test_a_grant_that_names_none_without_on_identified_session_uses_on_chat_session_as():
+    took_as, plain = [], []
+    mail = caller(on_chat_session_as=lambda session, who: took_as.append((session, who)),
+                  on_chat_session=plain.append)
+    session, ctx, _result = _ask(mail, None, bound=False)
+    assert took_as == [(session, None)] and plain == []
+    assert ctx.fields["session"] == "recorded"
+
+
+@pytest.mark.parametrize(("identity", "bound"), [(None, False), ("grok-app", True)])
+@pytest.mark.parametrize("has_identified", [True, False])
+def test_a_provider_without_on_chat_session_as_is_handed_the_id_as_before(
+        identity, bound, has_identified):
+    identified, plain = [], []
+
+    def take_identified(name, session):
+        identified.append((name, session))
+        return True
+
+    provider = Provider(identity="none", on_chat_session=plain.append,
+                        on_identified_session=take_identified if has_identified else None)
+    session, ctx, _result = _ask(provider, identity, bound=bound)
+    if has_identified:
+        assert identified == [("alpha", session)] and plain == []
+    else:
+        assert identified == [] and plain == [session]
+    assert ctx.fields["session"] == "recorded" and ctx.fields["session_failed"] == 0
+
+
+def test_a_provider_that_declares_no_identity_is_handed_the_id_as_before():
+    identified, took_as, plain = [], [], []
+    old = Provider(
+        on_identified_session=lambda identifier, session: identified.append(
+            (identifier, session)) or True,
+        on_chat_session=plain.append,
+        on_chat_session_as=lambda session, who: took_as.append((session, who)))
+    session, ctx, _result = _ask(old, None, bound=False)
+    assert identified == [("alpha", session)]
+    assert took_as == [] and plain == []
+    assert ctx.fields["session"] == "recorded"
+
+
+@pytest.mark.parametrize(("identity", "bound", "who"), [
+    ("grok-app", True, "grok-app"),
+    (None, False, None),
+])
+def test_on_chat_session_as_answering_false_is_not_taken_and_not_failed(
+        identity, bound, who, caplog):
+    seen = []
+
+    def take(session, handed):
+        seen.append((session, handed))
+        return False
+
+    mail = caller(on_chat_session_as=take,
+                  section=Section("mail", "Mail", lambda: Reading(["m"])))
+    with caplog.at_level("DEBUG", logger="moxi.connector.startup"):
+        session, ctx, result = _ask(mail, identity, bound=bound)
+    assert seen == [(session, who)]
+    assert ctx.fields["session"] == "not-taken" and ctx.fields["session_failed"] == 0
+    assert caplog.records == []
+    assert startup.SESSION_NOT_TAKEN in result.text
+    assert "Mail\nm" in result.text
+
+
+def test_a_broken_on_identified_session_blocks_only_a_grant_that_names_none():
+    took_as = []
+
+    def take(session, who):
+        took_as.append((session, who))
+
+    mail = caller(on_chat_session_as=take, on_identified_session="not a function")
+    reg = Registry.of({"comms": mail})
+    run(reg.start({}))
+    rows = {row.name: row for row in reg.status_rows()}
+    assert rows["comms session"].level == "warn"
+    assert "names no identity is handed no session id" in rows["comms session"].text
+    reg.startup.wait_s = reg.startup.session_wait_s = 2
+    session = "session_" + "a1B2" * 6
+    named, plain = Ctx("grok-app", bound=True), Ctx(None, bound=False)
+    run(reg.startup.call({"identifier": "alpha", "session": session}, named))
+    run(reg.startup.call({"identifier": "alpha", "session": session}, plain))
+    assert took_as == [(session, "grok-app")]
+    assert named.fields["session"] == "recorded"
+    assert plain.fields["session"] == "not-taken" and plain.fields["session_failed"] == 0
+
+
 # -- a key from its mint to its revoke -----------------------------------------------------------
 
 def test_a_key_works_until_it_lapses_and_each_use_moves_its_lapse_on(door, clock):

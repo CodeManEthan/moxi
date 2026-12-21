@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The `connector` extra needs the connector 0.1.3 (`moxi-connector>=0.1.3,<0.2`). That
+  release offers interface 11, which hands a chat's session id by the calling grant. An
+  install that brings the connector through the extra cannot pair this comms with an older
+  connector.
 - On Windows, an adapter whose bind is refused no longer runs through all three wrapper
   replacements. A refused bind starts nothing, and the next start or prompt asks the
   wrapper for one more; the same prompt-paced retry works past the wrapper's cap.

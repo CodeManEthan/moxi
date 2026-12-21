@@ -88,7 +88,7 @@ call log (`moxi connector log`) shows what an app actually sent.
 forbids agent-to-agent relay for apps registered with Google, and comms' tools are such a
 relay, so Moxi is not a registered Gemini app. A custom app you add to your own Gemini is
 your own use of your own server. A Gemini sign-in's refresh token doesn't rotate, as
-Google asks; [`docs/security.md`](https://github.com/CodeManEthan/moxi/blob/moxi-connector-v0.1.2/packages/connector/docs/security.md)
+Google asks; [`docs/security.md`](https://github.com/CodeManEthan/moxi/blob/moxi-connector-v0.1.3/packages/connector/docs/security.md)
 says what that costs.
 
 ## Signing in
@@ -108,7 +108,7 @@ sign-in again from the app. Use a code only for a sign-in you started yourself.
 A code is minted only when an installed module can tell an agent session's processes from
 your terminal and says yes. comms provides that check: a shell or process inside a live
 comms session is refused. Without such a module, `moxi connector code` refuses and says
-so. [`docs/security.md`](https://github.com/CodeManEthan/moxi/blob/moxi-connector-v0.1.2/packages/connector/docs/security.md) says what the check stops and what it doesn't.
+so. [`docs/security.md`](https://github.com/CodeManEthan/moxi/blob/moxi-connector-v0.1.3/packages/connector/docs/security.md) says what the check stops and what it doesn't.
 
 A sign-in lasts `refresh_days` (30) after the app last refreshed it. The app refreshes on
 its own; when a grant expires or is revoked, the app asks you to sign in again, with a new
@@ -161,7 +161,7 @@ code, needs the public address set up first (a key is bound to it), and requires
 A key reaches what a sign-in reaches, as its identity. It lasts `refresh_days` past its
 last use, and `revoke <id>`, `revoke --all` and `disable` end it as they end sign-ins.
 `moxi connector grants` lists it with kind `key`. What a leaked key costs is in
-[`docs/security.md`](https://github.com/CodeManEthan/moxi/blob/moxi-connector-v0.1.2/packages/connector/docs/security.md).
+[`docs/security.md`](https://github.com/CodeManEthan/moxi/blob/moxi-connector-v0.1.3/packages/connector/docs/security.md).
 
 ## Callbacks
 
@@ -371,7 +371,7 @@ find out; the first real message shows it. The call log row
 says `recorded`, `refused`, `not-taken`, `no-answer` or `absent` (a call with none), with
 the module's word in `session_word`, and never holds the id. `startup` stays marked
 read-only: the one thing it writes is the calling chat's own address, through the module that keeps it
-([`docs/security.md`](https://github.com/CodeManEthan/moxi/blob/moxi-connector-v0.1.2/packages/connector/docs/security.md)).
+([`docs/security.md`](https://github.com/CodeManEthan/moxi/blob/moxi-connector-v0.1.3/packages/connector/docs/security.md)).
 
 **Handoffs.** notes' `handoff` tool, with notes' `connector` extra, files a handoff of
 the chat into your notes when you ask for one: what you decided, what was done, what is
@@ -392,7 +392,7 @@ when it was filed, its title, its path, which
 where the note lands and what it holds; `tools.withheld` turns `handoff` off like any
 tool. What this lets a chat write and carry into later chats without you asking, and what
 bounds it, is in
-[`docs/security.md`](https://github.com/CodeManEthan/moxi/blob/moxi-connector-v0.1.2/packages/connector/docs/security.md).
+[`docs/security.md`](https://github.com/CodeManEthan/moxi/blob/moxi-connector-v0.1.3/packages/connector/docs/security.md).
 
 **Chat handoffs and seat handoffs.** Moxi's agent sessions keep handoffs too, and the two
 are the same thing for two kinds of session: what one session leaves for the next. A seat
@@ -473,14 +473,14 @@ A `Provider` holds:
   like an unkeyed one. Interface 4 also exports the shared identifier validator and JSON
   schema used by providers and tools.
 - `on_identified_session`, optional, interface 6: a plain function of two `str`, the
-  call's checked identifier and the chat's session id, returning a bool. When a provider
-  declares it, `startup` calls it in place of `on_chat_session`, under the same thread,
-  wait and logging rules. `False` says it didn't take the id for that identifier: the call
-  counts it as not taken, not as failed, and logs nothing. One that can't be called is
-  refused with a `warn` row, and the provider is handed no session id. A provider that
-  keys a section other than `last-handoff`, or takes the identifier with the session id,
-  loads interface 6, and with only interface 5 or older offered builds its `Provider`
-  without them.
+  call's checked identifier and the chat's session id, returning a bool. Where the
+  hand-off selects it, `startup` calls it and does not call `on_chat_session`, under the
+  same thread, wait and logging rules. `False` says it didn't take the id for that
+  identifier: the call counts it as not taken, not as failed, and logs nothing. One that
+  can't be called is refused with a `warn` row, and the provider is handed no session id
+  unless `on_chat_session_as` still takes it. A provider that keys a section other than
+  `last-handoff`, or takes the identifier with the session id, loads interface 6, and with
+  only interface 5 or older offered builds its `Provider` without them.
 - `Ctx.tracks()` and `Ctx.did(text, key=None)`, interface 7: a tool declares that it
   records its effects, then records each effect as it happens. A later `did` with the
   same key replaces the earlier line. If a connector stop cuts the call, its restart
@@ -500,12 +500,22 @@ A `Provider` holds:
   `on_identities`, called in a thread with the set of every live grant's identity (None
   for a grant that names none) after the provider starts, after each grant made or
   revoked and every 30 seconds, and `check_identity`, which the mint calls on a name and
-  which returns a refusal text or None. `"none"` acts as no identity: its tools, section
-  and session hand-off are the same whatever the grant. Left unset, as by every provider
+  which returns a refusal text or None. `"none"` acts as no identity: its tools and
+  section are the same whatever the grant, and so is its session hand-off unless it
+  declares `on_chat_session_as`. Left unset, as by every provider
   built for interfaces 1 to 7, the provider is served only to a sign-in that names no
-  identity. A `"caller"` provider's section may declare `read_as(identity)` and the
-  provider `on_chat_session_as(session, identity)`, called in place of `read` and of
-  `on_chat_session`. A provider sets these only when interface 8 is offered.
+  identity. A `"caller"` provider's section may declare `read_as(identity)`, called in
+  place of `read`. The provider may declare `on_chat_session_as(session, identity)`. A
+  provider sets these only when interface 8 is offered. Interface 11 hands a chat's
+  session id by the calling grant to a provider that declares `identity`. A grant that
+  names an identity goes to `on_chat_session_as(session, identity)` when the provider
+  declares one, and otherwise to `on_identified_session` or else `on_chat_session`. A
+  grant that names none goes to `on_identified_session(identifier, session)` when the
+  provider declares one, and otherwise to `on_chat_session_as(session, None)` or else
+  `on_chat_session`. A provider that does not declare `identity`, and one that declares
+  it but not `on_chat_session_as`, is handed the id as before: `on_identified_session`,
+  or else `on_chat_session`. `on_chat_session_as` may answer False. The call counts that
+  as not taken, not as failed, and logs nothing.
 - `reply_key` and `reply_line(identity)`, interface 9: one fixed structured-value key
   and a plain function that returns one line to add to every answer, or None. The
   connector asks all started providers together after the tool answers, waits 0.2
@@ -592,8 +602,8 @@ The first line installs `moxi`, the core, whose README covers the `moxi` command
 repository, [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi), lists the other
 modules.
 
-Read [`docs/security.md`](https://github.com/CodeManEthan/moxi/blob/moxi-connector-v0.1.2/packages/connector/docs/security.md) before you turn it on.
+Read [`docs/security.md`](https://github.com/CodeManEthan/moxi/blob/moxi-connector-v0.1.3/packages/connector/docs/security.md) before you turn it on.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-connector-v0.1.2/packages/connector/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-connector-v0.1.3/packages/connector/LICENSE).
