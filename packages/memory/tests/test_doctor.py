@@ -1,7 +1,6 @@
 """The doctor's rows, the announcement, and the additions contribution."""
 
 import os
-import sys
 
 import pytest
 from moxi.doctor import Row
@@ -9,9 +8,6 @@ from moxi_secrets import REDACT_VERSION
 from moxi_sessions import api
 
 from moxi_memory import additions, doctor, ingest, links, module, settings, state, table
-
-pytestmark = pytest.mark.skipif(sys.platform == "win32",
-                                reason="Windows: memory's index locks with fcntl, so memory doesn't run there")
 
 T = api.testing
 #: With comms, the launcher and notes absent, as the fixture below has them, each link is
@@ -307,24 +303,25 @@ def test_the_retention_row_is_sessions_brief_and_warns_where_sessions_does():
         fh.write("[features]\nlocal_thread_store_compression = true\n")
     row = by_name()["retention"]
     assert row.state == "warn"
-    os.makedirs(api.root("muse"))           # Muse has a store here, and Grok none
+    os.makedirs(api.root("muse"))           # the other two have no store here
     row = by_name()["retention"]
-    harnesses = set(settings.read()["harnesses"]) - {"grok"}
+    harnesses = set(settings.read()["harnesses"]) - {"grok", "antigravity"}
     items = api.retention()
     assert row.detail == "; ".join(item.brief for item in items if item.harness in harnesses)
     assert "Muse Code" in row.detail and "Grok Build" not in row.detail
+    assert "Antigravity" not in row.detail
 
 
-# -- Grok and Muse ---------------------------------------------------------------------------
+# -- Grok, Muse and Antigravity --------------------------------------------------------------
 
-def test_no_row_names_either_where_it_has_no_store():
+def test_no_row_names_one_of_the_three_where_it_has_no_store():
     said = [by_name()]
     ingest_one()
     said.append(by_name())
     for rows in said:
         for name, row in rows.items():
             text = f"{row.detail} {row.fix}".lower()
-            assert "grok" not in text and "muse" not in text, name
+            assert not any(h in text for h in ("grok", "muse", "antigravity")), name
     assert said[1]["ingest"].state == said[1]["folders"].state == said[1]["start"].state == "ok"
     write_config("memory", 'harnesses = ["grok"]\n')
     rows = by_name()
@@ -364,7 +361,10 @@ def test_a_store_a_too_old_sessions_cant_read_right_is_a_warn_to_update_it(monke
     assert row.state == "warn" and row.fix == "moxi install sessions"
     assert row.detail.startswith("grok: not read, since the sessions installed doesn't offer "
                                  "interface 13; update sessions; ")
-    assert "muse" not in row.detail
+    assert "muse" not in row.detail and "antigravity" not in row.detail
+    os.makedirs(api.root("antigravity"))
+    assert ("antigravity: not read, since the sessions installed doesn't offer interface 15"
+            in by_name()["ingest"].detail)
 
 
 # -- the announcement -----------------------------------------------------------------------

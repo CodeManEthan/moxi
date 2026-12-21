@@ -473,14 +473,14 @@ A `Provider` holds:
   like an unkeyed one. Interface 4 also exports the shared identifier validator and JSON
   schema used by providers and tools.
 - `on_identified_session`, optional, interface 6: a plain function of two `str`, the
-  call's checked identifier and the chat's session id, returning a bool. When a provider
-  declares it, `startup` calls it in place of `on_chat_session`, under the same thread,
-  wait and logging rules. `False` says it didn't take the id for that identifier: the call
-  counts it as not taken, not as failed, and logs nothing. One that can't be called is
-  refused with a `warn` row, and the provider is handed no session id. A provider that
-  keys a section other than `last-handoff`, or takes the identifier with the session id,
-  loads interface 6, and with only interface 5 or older offered builds its `Provider`
-  without them.
+  call's checked identifier and the chat's session id, returning a bool. Where the
+  hand-off selects it, `startup` calls it and does not call `on_chat_session`, under the
+  same thread, wait and logging rules. `False` says it didn't take the id for that
+  identifier: the call counts it as not taken, not as failed, and logs nothing. One that
+  can't be called is refused with a `warn` row, and the provider is handed no session id
+  unless `on_chat_session_as` still takes it. A provider that keys a section other than
+  `last-handoff`, or takes the identifier with the session id, loads interface 6, and with
+  only interface 5 or older offered builds its `Provider` without them.
 - `Ctx.tracks()` and `Ctx.did(text, key=None)`, interface 7: a tool declares that it
   records its effects, then records each effect as it happens. A later `did` with the
   same key replaces the earlier line. If a connector stop cuts the call, its restart
@@ -500,12 +500,22 @@ A `Provider` holds:
   `on_identities`, called in a thread with the set of every live grant's identity (None
   for a grant that names none) after the provider starts, after each grant made or
   revoked and every 30 seconds, and `check_identity`, which the mint calls on a name and
-  which returns a refusal text or None. `"none"` acts as no identity: its tools, section
-  and session hand-off are the same whatever the grant. Left unset, as by every provider
+  which returns a refusal text or None. `"none"` acts as no identity: its tools and
+  section are the same whatever the grant, and so is its session hand-off unless it
+  declares `on_chat_session_as`. Left unset, as by every provider
   built for interfaces 1 to 7, the provider is served only to a sign-in that names no
-  identity. A `"caller"` provider's section may declare `read_as(identity)` and the
-  provider `on_chat_session_as(session, identity)`, called in place of `read` and of
-  `on_chat_session`. A provider sets these only when interface 8 is offered.
+  identity. A `"caller"` provider's section may declare `read_as(identity)`, called in
+  place of `read`. The provider may declare `on_chat_session_as(session, identity)`. A
+  provider sets these only when interface 8 is offered. Interface 11 hands a chat's
+  session id by the calling grant to a provider that declares `identity`. A grant that
+  names an identity goes to `on_chat_session_as(session, identity)` when the provider
+  declares one, and otherwise to `on_identified_session` or else `on_chat_session`. A
+  grant that names none goes to `on_identified_session(identifier, session)` when the
+  provider declares one, and otherwise to `on_chat_session_as(session, None)` or else
+  `on_chat_session`. A provider that does not declare `identity`, and one that declares
+  it but not `on_chat_session_as`, is handed the id as before: `on_identified_session`,
+  or else `on_chat_session`. `on_chat_session_as` may answer False. The call counts that
+  as not taken, not as failed, and logs nothing.
 - `reply_key` and `reply_line(identity)`, interface 9: one fixed structured-value key
   and a plain function that returns one line to add to every answer, or None. The
   connector asks all started providers together after the tool answers, waits 0.2

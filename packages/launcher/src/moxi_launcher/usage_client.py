@@ -82,6 +82,31 @@ def account_checker(api: Any = ..., *,
     return check
 
 
+def limit_rows(harness: str, usage_account: str | None, *, api: Any = ...,
+               env: Mapping[str, str] | None = None) -> tuple[Any, ...]:
+    """usage's limit rows for a run's recorded account, read once with its pull on.
+
+    An `unlisted` run names no account to usage, which then answers for the harness's
+    one account. When the core accounts list has rows of the harness, usage can't tell
+    which of them that run used, so it is not asked and LookupError says so. Raises
+    UsageMissing without usage's interface, and passes on what usage raises.
+    """
+    from . import accounts
+
+    if usage_account == accounts.UNLISTED:
+        if accounts.configured(harness, env):
+            raise LookupError(f"the run's account is {accounts.UNLISTED}, and the "
+                              f"accounts list has {harness} accounts")
+        usage_account = None
+    if api is ...:
+        api = globals()["api"]()
+    call = getattr(api, "limits", None) if api is not None else None
+    if call is None:
+        raise UsageMissing("usage is not installed or offers no limits interface")
+    return tuple(call(harness=harness, usage_account=usage_account, pull=True,
+                      env=env).rows)
+
+
 def launch_env(selected: Selected | None, env: Mapping[str, str] | None = None
                ) -> dict[str, str] | None:
     """The queue process environment with only the selected harness-home change."""
@@ -139,5 +164,5 @@ def recorded_state_home(env: Mapping[str, str] | None = None) -> str | None:
 
 
 __all__ = ["STORE_FILE", "USAGE_INTERFACE", "Selected", "UsageMissing", "account_checker",
-           "api", "begin", "finish", "launch_env", "record_path", "record_state_home",
-           "recorded_state_home", "select"]
+           "api", "begin", "finish", "launch_env", "limit_rows", "record_path",
+           "record_state_home", "recorded_state_home", "select"]

@@ -10,6 +10,8 @@ the fix to move its folders to the core `accounts` list.
 many seconds after its last change a session counts as active recently in a list (3600 by
 default). `cowork.enabled` (false by default) switches Claude Desktop's local Cowork roots
 on, and `cowork.desktop_dirs` replaces the per-system Desktop data folders when non-empty.
+`uploads.max_file_mib` (2048) is the largest file an upload takes, a zip counted packed,
+and `uploads.max_read_mib` (8192) the most one upload reads (`moxi_sessions.uploads`).
 `cut_list` names a cut list (`moxi_sessions.cutlist`), empty by default.
 """
 

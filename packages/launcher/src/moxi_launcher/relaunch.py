@@ -23,10 +23,11 @@ reads it again before the exit.
 
 **The launch check.** The arm, the call and a repair check that the relaunch's own launch,
 on its pin, would be accepted now (`job.launch_check`: the launch's live checks, its
-composition, and its harness found on the child's `PATH`), and refuse `launch-check`
-with its words when it would not, the session untouched. The session's own comms name
-and slot are not counted against it. A dry run runs the check too and prints the model
-and the verdict. The job checks again before the exit, and a repair before its launch.
+composition, no credential over its settings' `apiKeyHelper`, and its harness found on
+the child's `PATH`), and refuse `launch-check` with its words when it would not, the
+session untouched. The session's own comms name and slot are not counted against it. A
+dry run runs the check too and prints the model and the verdict. The job checks again
+before the exit, and a repair before its launch.
 
 Each verb refuses (exit 3) with nothing written until its last step, which writes the run
 (`runs`, one open run per launch, so a second arm or call loses at insert, naming the

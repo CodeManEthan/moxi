@@ -23,6 +23,14 @@ session's start or at a prompt. A prompt says whether the person typed it, which
 delivery it is when turns handed it in, and whether it opens a turn or joins one already
 running.
 
+The registered modules' listeners run in the endpoint's own process and read that
+process's environment, their threads and children too. So an endpoint that loads them
+refuses to start when the session's environment puts one of Moxi's places (a root of the
+core's layout, or of a module that registers listeners) elsewhere than its process's own
+environment does. The refusal names the place both ways; start the whole process with the
+session's environment. A difference outside Moxi's places, such as an account's own
+folder, starts as before.
+
 A caller can also fork a Claude Code session's main loop: `fork` starts an agent that
 holds the conversation so far and runs a task beside the main loop's turns, and
 `fork_continue` gives that agent its next round once it has answered. Each round is a
@@ -124,6 +132,38 @@ installed one. `moxi doctor turns` checks each registered ACP profile's command 
 version, shows the selected protocol of a live host, and warns when an agent is still
 running after its host has gone. The doctor never stops that process.
 
+turns ships an ACP profile for Grok Build (`grok agent --no-leader stdio`, tested on
+1.0.116). The host starts it with Grok's own update off. Grok's private extension layer
+carries questions, mid-turn steering, subagents, background tasks and its idle notice. Client
+hooks registered on every new session judge every tool call before it runs, a subagent's and
+an MCP call included, and carry after-tool text back to the model. A covered call is denied
+when the host cannot judge it; it is never released by a JSON-RPC error. This is no guarantee:
+Grok runs a call that the host leaves unanswered for 30 s, as when the host hangs. A background
+command or subagent that ends can make Grok begin a turn by itself; the turn opens with its first
+words and ends on Grok's own notice. Over ACP Grok refuses a session with extra folders, and an
+answer that rejects a call once ends the whole turn.
+
+Grok takes its permission mode from its own config and from Claude Code's settings files when
+a session opens, and shows it nowhere over ACP. The profile's `off_posture` reads those
+settings files: your own, those of the folder and of each one above it to the repository's
+root, and the managed one. It also reads `permission_mode` under `[ui]` in your Grok
+`config.toml`, under `GROK_HOME` or `~/.grok`. The launcher refuses a launch, and the host a
+new session, a resume or a clear, on a `defaultMode` of `acceptEdits`, `auto`,
+`bypassPermissions`, `dontAsk` or `plan`, on a `permission_mode` of `always-approve`, `auto`
+or `bypassPermissions`,
+and on a Grok settings file that cannot be read. It also reads `permission_mode` from both
+`managed_config.toml` files and every `requirements.toml` Grok reads, including macOS MDM
+`ai.x.grok` through its `requirements_toml_base64` payload; the older
+`approval_mode = "always-approve"` and `yolo = true`; and
+`sandbox.auto_allow_bash` or `GROK_SANDBOX_AUTO_ALLOW_BASH` while a sandbox profile is
+active. `disable_bypass_permissions_mode = true` and `yolo = false` keep always-approve off only
+from a requirements file or MDM, as in Grok. This list comes from Grok 1.0.116's shipped
+configuration reference.
+`--off-posture` allows all of these.
+
+On Grok Build, a file named with `@` in a message is still attached, including when an agent
+wrote the message. The plain-text command protection below does not stop that yet.
+
 Text a person didn't type reaches an ACP agent as plain text. On every ACP harness, a
 delivery that isn't from the Sessions page and starts with `/`, after any white space, goes
 in under a line of the host's own, `Message from NAME:` or `Message:`, and a blank line, so
@@ -135,7 +175,37 @@ tool call or new usage, its sender is told that the agent gave no answer to it. 
 drops a text that starts with `/` and names no command this way. A resumed session's first
 prompt can be missed here, when its agent repeats an old usage reading the host never saw.
 
-turns ships three ACP profiles: Codex's, OpenCode's and Muse Code's. Codex runs as
+turns ships five ACP profiles: GitHub Copilot CLI's, Codex's, Grok Build's, OpenCode's and
+Muse Code's.
+GitHub Copilot CLI runs as `copilot --acp` (tested on 1.0.129). For each launch turns
+writes a plugin folder of its own and names it with `--plugin-dir`, beside your hooks and
+the project's. Those hooks judge every tool call before it runs, a subagent's and an MCP
+tool's included, also when Copilot asks nobody. Copilot skips them without a word where a
+plugin file is missing, or where a project it trusts sets `disableAllHooks` in
+`.github/copilot/settings.json`, `.claude/settings.json` or the `settings.local.json` beside
+either, at the repository's root. The host looks for both before it opens a session and before
+each prompt: with a guard that covers Copilot's calls, the launch is refused or the session
+ends, and the reason names the file. It doesn't read whether Copilot trusts the folder, so it
+refuses in an untrusted one too. If no hook is heard though the files are in place, the host
+cancels the turn, but a call may run before the cancel arrives.
+
+A turn ends when Copilot says its main loop is idle, so an attached shell that still runs
+doesn't hold it open. Copilot doesn't report its shells, so `exit` warns that they may stop. A
+message sent in the middle of a turn waits for its end, since Copilot would cancel the turn. A
+background subagent is listed until Copilot says the session is idle, which it doesn't say
+while a shell runs. Copilot saves a session once a turn in it has finished; one open in another
+process is not resumed. `COPILOT_ALLOW_ALL` turns Copilot's asking off while the session still
+reports it on, so a launch that should ask is refused until you unset it.
+
+A Copilot workflow's own script runs shell commands and writes files without a hook. So while a
+guard covers either, a launch is refused before Copilot starts when workflow scripts are turned
+on in Copilot's settings, its feature-flags variable or the `acp.commands` words; the reason
+names the guard, the source and how to turn it off. With only other guards on, the launch says
+so and goes on. Managed settings and GitHub-side rollout flags are not checked. Copilot's
+post-tool hook runs after-tool rows, including for a subagent, and carries the tool's input and
+result.
+
+Codex runs as
 `codex-acp` (tested on 2.12.1), using your installed `codex` by default; put `codex` in
 `acp.bundled_cli` to use the adapter's bundled CLI. The launch's `CODEX_CONFIG` is merged,
 not replaced. Moxi adds its process-wide hooks and per-launch trust there, keeps your hook
@@ -406,8 +476,9 @@ example `moxi config set turns guards.removal true`:
   session), and tells it to report to its parent instead. Pi has no subagents, so it
   names no Pi call.
 - **Question mode** (`turns.question-mode`, switch `guards.question_mode`): lets Claude
-  Code's `AskUserQuestion` run only in a turn where you typed something that mentions a
-  question, and never from a subagent. A prompt that asks to go through open questions
+  Code's and GitHub Copilot CLI's `AskUserQuestion` run only in a turn where you typed
+  something that mentions a question, and never from a subagent. On Copilot that is what you
+  type on the Sessions page. A prompt that asks to go through open questions
   gets a one-line reminder of this. Until the session's endpoint has sent its guards,
   Claude Code's runner can't tell whether question mode is on, so it refuses every
   `AskUserQuestion` call and tells the agent to ask in prose.
@@ -552,6 +623,31 @@ for the word that names what a command runs (past a wrapper's options, short or 
 in PowerShell past an assignment's `$x =`) and `shell_scripts` for the text it hands
 another shell. What needs evaluating to know what runs (a variable, `eval`, `printf`'s
 escapes, a script file) is not read; each guard decides that itself.
+
+A judge that guards a folder reads the paths a shell command names with
+`shell_paths(text, dialect="sh", cwd=, home=)`. Its `written` paths are the words, option
+values and redirects that look like paths, as they stand, cut at the first wildcard or
+substitution. Its `resolved` paths follow what the same text settles: a variable it assigns
+(`X=...`, a `for` loop's words, PowerShell's `$x = ...`, cmd's `set`), the folder a literal
+`cd` goes to, and a glob, kept whole as a `pattern`. Each says in `via` what settled it,
+and a word that doesn't look like a path is marked `bare`. `unresolved` holds the words
+whose start the text doesn't settle. `path.near(root)` gives the path at or under `root`,
+or the folder above it, that a path or pattern can name. It compares text alone, so a glob
+that can match a protected folder meets it whether or not a file is there.
+`glob_links(paths, untouched=)` then looks on the disk for matches a symbolic link carries
+elsewhere, opens nothing under the folders in `untouched`, and lists at most 64 folders in
+about a tenth of a second.
+
+Resolving has limits: 64 KiB of text, 10,000 characters of path work and 16 values for one
+variable. A path is charged its length, a folder a `cd` joins stays within 4,096 characters,
+and a settled path is charged that length again for the realpath a guard takes of it. Past
+a limit the paths as written are still all there, and `truncated` is true. Nothing is run,
+so these get past it: a variable set outside the text, a command's output, `${x%y}`, arrays,
+brace expansion, `eval`, a script file, and a link made in the same command. In PowerShell a
+variable in single quotes is put in too, since the reader doesn't tell those quotes apart
+there. In `sh` a wildcard in double quotes or after a backslash is read as a glob, so
+`git add "*"` is refused where the shell expands nothing. In `sh` a wildcard matches no
+leading dot, so `~/*/x` doesn't reach `~/.config/x`; in PowerShell and cmd it does.
 
 The shell reader reads nesting only as deep as its Python process can nest readers. Text
 past that depth reads as no commands with an `unclosed` mark. A guard that allows a call
@@ -1045,6 +1141,12 @@ harness names it (Pi's, such as `anthropic-messages`), and a `ready` event carri
 `record_path`, the file the harness writes the session's records to as turns knows it at
 the event (Claude Code's transcript, Pi's session file).
 
+An `interaction` listener row hears of an ACP session's permission prompts and questions,
+each with its record as `interaction`. An open record comes only once the guards have
+judged the request and left it open, so it is one that waits for an answer; the closed
+record comes for every request, with `how` and `by` saying who answered. The session's
+watchers, its chat and its list of open requests show a request from the moment it opens.
+
 ## After a tool call
 
 A registered module's `after-tool` listener row hears each tool call once it ran, and the
@@ -1316,6 +1418,27 @@ it is placed, on the `sessions` topic and every 30 seconds; while the page is hi
 reads nothing. A read that fails, is refused (the route is not the phone gateway's), or
 comes before the first scan has finished reports nothing, and the page draws its lines as
 the other modules give them.
+
+### On Home
+
+turns' `session-facts` component (`home_as: "facts"`, `about: "session"`, `order` 20)
+tells Home which sessions are working. It draws nothing. It sends what ui's
+`docs/home.md` asks of a facts component, a `moxi-home-facts` event: one fact for each
+session in the Projects page's `live` (above, so the same sessions, by the same rules),
+keyed by the session's claim, `<harness>/<session id>`, with `mark` and `words` both
+`working` while a turn is open and `idle` otherwise:
+
+```json
+{"facts": [{"key": "claude/<session id>", "mark": "working", "words": "working"}]}
+```
+
+Home hands these facts to the row components that draw sessions, such as launcher's
+running sessions, which show the mark and count the working ones. turns sends no count
+and no name. The component reads only turns' own `/api/sessions`, as `project-facts` does:
+when it is placed, on the `sessions` topic and every 30 seconds, and nothing while the
+page is hidden. A read that fails or is refused, or the list before its first scan, reports
+null, and the rows draw as they do without turns. On the phone it reads nothing and
+reports nothing, since turns' route is not the gateway's.
 
 ## Requirements
 

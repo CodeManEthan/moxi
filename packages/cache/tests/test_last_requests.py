@@ -10,9 +10,9 @@ import json
 import time
 
 import pytest
-from conftest import assistant_line, deny_reading, transcript, user_line
+from conftest import assistant_line, blocked_turn, deny_reading, transcript, user_line
 
-from moxi_cache import api, opencode
+from moxi_cache import api, clock, opencode
 
 SESS = "aaaaaaaa-1111-4111-8111-111111111111"
 AGENT_A = "a0190b0000000001"
@@ -181,6 +181,35 @@ def test_a_subagent_file_with_only_a_line_that_will_not_parse_is_unknown(tmp_pat
     got = read(tmp_path)
     assert (got.kind, got.code) == ("unknown", "malformed")
     assert AGENT_A in got.reason
+    assert got.reason.endswith(f"; the line at byte {child.offset(2)} (16 bytes, not JSON) "
+                               "will not parse")
+
+
+def test_a_main_flood_of_synthetic_requests_is_limit_blocked(tmp_path, monkeypatch):
+    monkeypatch.setattr(clock, "CLOCK_SCAN_LIMIT", 1024 * 1024)
+    t = transcript(SESS, root=tmp_path)
+    assistant_line(60, now=NOW)(t)
+    for _ in range(5):
+        blocked_turn(t)
+    t.write()
+    got = read(tmp_path)
+    assert (got.kind, got.code, got.newest_at) == ("unknown", "limit-blocked", None)
+    assert got.reason.startswith("limit-blocked since ")
+
+
+def test_a_subagents_file_past_the_bound_says_only_what_was_read(tmp_path, monkeypatch):
+    """`limit-blocked` is the main conversation's: a subagent's file with no real request
+    in the bound is `scan-limit`, which says how much was read."""
+    monkeypatch.setattr(clock, "CLOCK_SCAN_LIMIT", 2 * clock.CLOCK_BLOCK)
+    t = built(tmp_path, 60, {AGENT_A: 30})
+    child = t.subagent("a0190b0000000003")
+    child.add({"type": "attachment", "pad": "x" * (4 * clock.CLOCK_BLOCK)})
+    child.synthetic()
+    t.write()
+    got = read(tmp_path)
+    assert (got.kind, got.code) == ("unknown", "scan-limit")
+    assert got.reason == ("no real request in the last 128 KB of subagent a0190b0000000003's "
+                          "file; older lines were not read")
 
 
 def test_a_subagent_request_behind_a_torn_line_is_read(tmp_path):

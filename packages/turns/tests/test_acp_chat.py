@@ -54,7 +54,8 @@ def until(check, timeout=LIVE_S):
 
 
 def logged(log: Path) -> list[dict]:
-    return [json.loads(line) for line in log.read_text().splitlines()]
+    # Only a line break ends a frame: text may hold other characters `splitlines` breaks at.
+    return [json.loads(line) for line in log.read_text(encoding="utf-8").split("\n") if line]
 
 
 def latest(feed: dict) -> dict[str, dict]:

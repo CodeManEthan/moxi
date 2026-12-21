@@ -17,6 +17,9 @@
   row's folder, and git checks each object landing fetches. A failed fetch leaves the
   doctor record `land.<name>`; the `exports` doctor row warns while items wait and when
   `export.auto_land` is on with the snapshot timer off.
+- Filing a handoff no longer gives up its lock wait a few ms early on Windows under
+  Python 3.13 and later.
+
 ## 0.1.2 (2026-12-18)
 
 - Interface 3 adds `tree_at`, which writes a read-only copy of a notes folder as it stood

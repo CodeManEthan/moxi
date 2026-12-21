@@ -288,8 +288,8 @@ def render_check_messages(value: Mapping[str, Any]) -> str:
         text = (f"Cleared {value['cleared']} messages up to msg {value['clear_upto']}, "
                 f"still in comms history" + (f": {', '.join(named)}." if named else "."))
         if value["kept"]:
-            text += (f" Kept {value['kept']} urgent messages or replies to your asks; "
-                     "check_messages reads them.")
+            text += (f" Kept {value['kept']} urgent messages, replies to your asks, or "
+                     "mail the earlier check couldn't list; check_messages reads them.")
         return _with_front(text, value)
     messages = value["messages"]
     count = len(messages)
@@ -388,6 +388,8 @@ class Tools:
         self.awaited: set[str] = set()
         #: The clear bound from the last check_messages answer confirmed written.
         self.clear_bound: str | None = None
+        #: Ordinary ids that answer counted but no page could list, kept with the bound.
+        self.clear_unlisted: set[str] = set()
         #: The ringer (`ringer.Ringer`) while ringing is on, else None.
         self.ringer = None
 
@@ -583,12 +585,27 @@ class Tools:
             backlog_read = await asyncio.to_thread(
                 self.link.unread, {"order": order, "limit": limit, "front": "exclude"})
             messages = await self._open_read(ctx, backlog_read.get("messages") or ())
-        total = int(backlog_read.get("total") or 0)
-        more = max(0, total - len(front) - len(messages))
-        front_more = max(0, int(front_read.get("front_total") or 0) - len(front))
+            total = int(backlog_read.get("total") or 0)
+            more = max(0, total - len(front) - len(messages))
+            front_more = max(0, int(front_read.get("front_total") or 0) - len(front))
+            unlisted = backlog_read.get("unlisted") or ()
+            unlisted_ids = {str(mid) for mid in unlisted}
+            candidate_bound = (backlog_read.get("backlog_upto")
+                               if more > front_more + len(unlisted) else None)
+            clear_bound = None
+            if candidate_bound is not None:
+                try:
+                    clearable_read = await asyncio.to_thread(
+                        self.link.unread, {"order": "oldest", "front": "exclude",
+                                           "upto": str(candidate_bound), "brief": True})
+                except (DaemonError, DaemonOffline):
+                    clearable_read = {}
+                if any(not message.get("kind")
+                       and str(message["message_id"]) not in unlisted_ids
+                       for message in clearable_read.get("messages") or ()):
+                    clear_bound = candidate_bound
         ages = [m["age_s"] for m in messages if m["age_s"] is not None]
-        clear_bound = backlog_read.get("backlog_upto")
-        self._remember_clear(ctx, clear_bound)
+        self._remember_clear(ctx, clear_bound, unlisted)
         ctx.log(returned=len(front) + len(messages), more_waiting=more)
         # `oldest_at` is the oldest of the whole read. An oldest-first page already
         # holds it, so it is not how old the messages still waiting are.
@@ -610,6 +627,8 @@ class Tools:
                 "clear-bound", "That isn't the bound your last check_messages gave; "
                 "check_messages again for a fresh count. Nothing was read.")
         self.clear_bound = None
+        clear_unlisted = self.clear_unlisted
+        self.clear_unlisted = set()
         async with self._opening:
             await asyncio.to_thread(self.link.release_held)
             front_read = await asyncio.to_thread(
@@ -620,8 +639,14 @@ class Tools:
             clear_read = await asyncio.to_thread(
                 self.link.unread, {"order": "oldest", "front": "any", "upto": bound,
                                    "brief": True})
-            ordinary = [m for m in clear_read.get("messages") or () if not m.get("kind")]
-            kept = len(clear_read.get("messages") or ()) - len(ordinary)
+            read_messages = clear_read.get("messages") or ()
+            unread_ids = ({str(message["message_id"]) for message in read_messages}
+                          | {str(mid) for mid in clear_read.get("unlisted") or ()})
+            ordinary = [message for message in read_messages
+                        if not message.get("kind")
+                        and str(message["message_id"]) not in clear_unlisted]
+            kept = (sum(bool(message.get("kind")) for message in read_messages)
+                    + len(clear_unlisted & unread_ids))
             opened = await self._open_read(ctx, ordinary, brief=True, chunked=True)
         by: dict[str, int] = {}
         for message in opened:
@@ -709,10 +734,11 @@ class Tools:
         if digest is not None:
             asyncio.get_running_loop().run_in_executor(None, self._release, digest)
 
-    def _remember_clear(self, ctx, bound) -> None:
+    def _remember_clear(self, ctx, bound, unlisted) -> None:
         async def remember(written: bool) -> None:  # noqa: FBT001 -- connector callback protocol
             if written:
                 self.clear_bound = None if bound is None else str(bound)
+                self.clear_unlisted = {str(mid) for mid in unlisted}
 
         ctx.after_answer(remember)
 
