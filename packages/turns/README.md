@@ -125,20 +125,15 @@ version, shows the selected protocol of a live host, and warns when an agent is 
 running after its host has gone. The doctor never stops that process.
 
 turns ships an ACP profile for Grok Build (`grok agent --no-leader stdio`, tested on
-1.0.92 on Linux). The host starts it with Grok's own update off, and sends only what the ACP
-standard defines. The session's instructions and start context ride the first prompt. A
-background shell or subagent that ends can make Grok begin a turn by itself; the turn opens
-with its first words and ends on Grok's own notice. Over ACP Grok refuses a session with
-extra folders, and an answer that rejects a call once ends the whole turn.
-
-Over ACP Grok asks permission only for some calls. A read, a read-only shell command and a
-call an earlier "always allow" answer covers run without asking, a subagent's too, so no guard
-judges them. A guard with no `acp` entry judges nothing on Grok, since a permission request
-gives only a call's kind, and neither does one for subagents only. None of that refuses a
-launch: the launch and `moxi doctor turns` name those guards and say why. A launch and a clear
-are refused where a setting of yours lets calls that a guard covers run without asking: a
-permission mode, or an allow rule in a Claude Code settings file, in your Grok `config.toml`
-or in a project's `.grok/config.toml`. The refusal names the guard and the setting.
+1.0.116). The host starts it with Grok's own update off. Grok's private extension layer
+carries questions, mid-turn steering, subagents, background tasks and its idle notice. Client
+hooks registered on every new session judge every tool call before it runs, a subagent's and
+an MCP call included, and carry after-tool text back to the model. A covered call is denied
+when the host cannot judge it; it is never released by a JSON-RPC error. This is no guarantee:
+Grok runs a call that the host leaves unanswered for 30 s, as when the host hangs. A background
+command or subagent that ends can make Grok begin a turn by itself; the turn opens with its first
+words and ends on Grok's own notice. Over ACP Grok refuses a session with extra folders, and an
+answer that rejects a call once ends the whole turn.
 
 Grok takes its permission mode from its own config and from Claude Code's settings files when
 a session opens, and shows it nowhere over ACP. The profile's `off_posture` reads those
@@ -146,10 +141,20 @@ settings files: your own, those of the folder and of each one above it to the re
 root, and the managed one. It also reads `permission_mode` under `[ui]` in your Grok
 `config.toml`, under `GROK_HOME` or `~/.grok`. The launcher refuses a launch, and the host a
 new session, a resume or a clear, on a `defaultMode` of `acceptEdits`, `auto`,
-`bypassPermissions`, `dontAsk` or `plan`, on a `permission_mode` of `always-approve` or `auto`,
-and on a `config.toml` that can't be read. `--off-posture` allows all of these. Grok's
-`managed_config.toml` and `requirements.toml`, and the older `approval_mode` and `yolo` keys,
-are not read, so a mode set there applies unseen.
+`bypassPermissions`, `dontAsk` or `plan`, on a `permission_mode` of `always-approve`, `auto`
+or `bypassPermissions`,
+and on a Grok settings file that cannot be read. It also reads `permission_mode` from both
+`managed_config.toml` files and every `requirements.toml` Grok reads, including macOS MDM
+`ai.x.grok` through its `requirements_toml_base64` payload; the older
+`approval_mode = "always-approve"` and `yolo = true`; and
+`sandbox.auto_allow_bash` or `GROK_SANDBOX_AUTO_ALLOW_BASH` while a sandbox profile is
+active. `disable_bypass_permissions_mode = true` and `yolo = false` keep always-approve off only
+from a requirements file or MDM, as in Grok. This list comes from Grok 1.0.116's shipped
+configuration reference.
+`--off-posture` allows all of these.
+
+On Grok Build, a file named with `@` in a message is still attached, including when an agent
+wrote the message. The plain-text command protection below does not stop that yet.
 
 Text a person didn't type reaches an ACP agent as plain text. On every ACP harness, a
 delivery that isn't from the Sessions page and starts with `/`, after any white space, goes
