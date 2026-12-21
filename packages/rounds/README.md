@@ -2578,6 +2578,11 @@ build changes, or one asked for by name, is shot whatever the cap says. The comm
 0 whenever it wrote an index, whatever its own checks flagged or the shots show, and
 non-zero only when it could take no set.
 
+A project with no shot runner of its own can name `moxi ui shots`, which finds a static
+site's pages from its tracked files, or starts the project's own server, and writes the
+index with no code of the project's. moxi-ui's README, "A generic shot runner", has the
+command line to copy.
+
 **The index**, version 1:
 
 ```json

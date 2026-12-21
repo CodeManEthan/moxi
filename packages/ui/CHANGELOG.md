@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `moxi ui shots` shoots a project's pages for `moxi rounds render` with no code of the
+  project's: the tracked pages of a static site under `--site`, or the routes of the
+  project's own server, started from the words after `--`. It serves them on the
+  loopback, shoots them in Playwright's headless browser at the asked widths, and writes
+  `index.json`. It needs the `testing` extra and `python -m playwright install chromium`.
+  The README's "A generic shot runner" has the config line to copy.
 - For module authors: every test shell puts a failing stand-in for every core harness
   program ahead of the machine's programs on `PATH`. A fake harness a test put first in
   its temporary files still wins. Page servers and commands they start can no longer

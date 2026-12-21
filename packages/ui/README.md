@@ -758,6 +758,70 @@ A page module whose UI is optional:
 - gets the contract check in its suite through the plugin's fixtures, by name, and never
   imports `moxi_ui`.
 
+## A generic shot runner
+
+`moxi ui shots` takes the screenshots `moxi rounds render` asks for, for a project with no
+shot runner of its own, and writes the set and its `index.json` as the rounds README's
+"The render index" describes. It needs no code of the project's: everything it knows
+comes from its command line. Install the `testing` extra and a browser first:
+
+```sh
+pip install "moxi-ui[testing]"
+python -m playwright install chromium
+```
+
+Then copy this line into the project's config (`<key>` is the project's key), with
+`site` the folder of a static site under the checkout:
+
+```toml
+[projects.<key>.render]
+command = ["moxi", "ui", "shots", "--root", "{root}", "--round", "{round}",
+           "--stage", "{stage}", "--head", "{tip}", "--since", "{since}",
+           "--at", "{shot_at}", "--out", "{shots}", "--widths", "{widths}",
+           "--dark-widths", "{dark_widths}", "--pages", "{pages}",
+           "--max-pages", "{max_pages}", "--site", "site"]
+paths = ["site/**"]
+```
+
+A site with a server of its own takes `--serve-url URL`, `--routes LIST` and the words
+that start the server after `--` in place of `--site`:
+`"--serve-url", "http://127.0.0.1:5173/", "--routes", "/,/settings", "--", "npm", "run",
+"dev"`.
+
+| Option | Default | What it does |
+|---|---|---|
+| `--site DIR` | `.` | static mode: the folder under `--root` whose files are served |
+| `--serve-url URL` and `-- ARGV...` | none | served mode: the words after `--` start the project's server, which answers at `URL`, a loopback address |
+| `--routes LIST` | `/` | served mode: the routes, comma-joined, that are the site's pages |
+| `--serve-wait-s N` | `120` | served mode: how long the server has to answer |
+| `--name NAME` | `site` | the module part of every page name |
+| `--browser` | `chromium` | `chromium`, `firefox` or `webkit` |
+
+**Pages.** A page is a URL path, named `<name>:<path>` with the path percent-encoded as
+in a URL (`site:about.html`, `site:a%20b.html`), or `<name>` for `/`. In static mode the
+pages are the tracked `.html` and `.htm` files under `--site`, and the root `index.html`
+is the page `site`. A changed page file is shot whatever the cap. Any other changed file
+under `--site` (a stylesheet, a script, an image), or any changed file in served mode,
+calls for a sample of the other pages up to `{max_pages}`, those whose text names the
+changed file first. Files outside `--site` and deleted pages call for nothing. Name pages
+in `render.pages` or a stage's `render_pages` by the same names.
+
+**Serving.** Pages are served over HTTP on the loopback, never opened from disk. Static
+mode serves `--site` itself, and a folder with no `index.html` answers 404. Served mode
+starts the project's server in `--root` only when nothing answers at the URL yet, and
+ends it, with every process it started, when the run ends. Under `--at base` the server
+starts in a fresh checkout of the base with no dependencies installed, so such a run
+usually ends with exit 1; then set `projects.<key>.render.command` to one that can run
+there, or ask the operator for `skip:render:B<n>`.
+
+**Shots.** Each page is shot in a fresh headless browser context with no profile and
+service workers blocked, at each width and dark width, with the clock fixed at the run's
+start, and its clipped text is read at each shot. A page whose load fails is still shot
+and carries `error`; one that can't be pictured at all is listed under `missing`. The
+runner exits 0 whenever it wrote the index, 1 when it could take no set (no browser, a
+server that never answered, git that couldn't be read), and 2 for a command line it
+refuses.
+
 ## Dependencies
 
 `moxi`, Moxi's core; `starlette` and `uvicorn`, which serve every page server's requests;

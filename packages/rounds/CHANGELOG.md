@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A project with no shot runner of its own can set `render.command` to `moxi ui shots`
+  (moxi-ui), whose index `moxi rounds render` takes as any command's. The README's "The
+  render index" points to the line to copy.
 - `moxi rounds quiet -- COMMAND ...` now keeps install updates apart from checks,
   finishes, verdicts, merge-queue lander passes and their background carry checks with
   live process tickets. Both sides
