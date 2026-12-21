@@ -405,7 +405,10 @@ def server_argv(words: Sequence[str], root: Path) -> tuple[list[str], str | None
              else first)
     found = shutil.which(found) or (found if os.path.isfile(found) else None)
     if found is None:
-        raise NoSet(f"the server's command {first} was not found")
+        hint = ("" if os.path.dirname(first) else
+                f"; it is looked up on PATH, so a script under --root takes a path, such "
+                f"as ./{first}")
+        raise NoSet(f"the server's command {first} was not found{hint}")
     argv = [found, *words[1:]]
     if sys.platform == "win32" and found.lower().endswith((".cmd", ".bat")):
         argv = ["cmd.exe", "/d", "/s", "/c", '"' + subprocess.list2cmdline(argv) + '"']

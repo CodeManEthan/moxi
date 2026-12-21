@@ -786,7 +786,9 @@ paths = ["site/**"]
 A site with a server of its own takes `--serve-url URL`, `--routes LIST` and the words
 that start the server after `--` in place of `--site`:
 `"--serve-url", "http://127.0.0.1:5173/", "--routes", "/,/settings", "--", "npm", "run",
-"dev"`.
+"dev"`. The server's first word is looked up on `PATH` alone; a script of the project's
+own takes a path relative to `--root`, such as `./serve.sh` or `./serve.cmd`. On Windows
+a `.cmd` or `.bat` file runs through `cmd.exe`.
 
 | Option | Default | What it does |
 |---|---|---|

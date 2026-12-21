@@ -401,6 +401,36 @@ def test_a_server_that_exits_before_it_answers_takes_no_set(site, capsys):
     assert "exited (3)" in err and "the port is taken" in err
 
 
+def test_a_project_script_named_bare_is_not_found_and_the_error_says_to_give_a_path(
+        tmp_path):
+    (tmp_path / "serve-here-only").write_text("")
+    with pytest.raises(shots.NoSet) as raised:
+        shots.server_argv(["serve-here-only", "--port", "1"], tmp_path)
+    assert "looked up on PATH" in str(raised.value)
+    assert "./serve-here-only" in str(raised.value)
+
+
+def test_a_path_under_the_root_is_found_and_runs_as_given(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
+    script = tmp_path / "bin" / "serve.sh"
+    script.parent.mkdir()
+    script.write_text("")
+    argv, line = shots.server_argv(["bin/serve.sh", "--port", "1"], tmp_path)
+    assert argv == [str(script), "--port", "1"] and line is None
+
+
+def test_a_windows_batch_file_runs_through_cmd_with_its_command_line(tmp_path, monkeypatch):
+    """On Windows a .cmd or .bat server starts through cmd.exe /d /s /c with the whole
+    line quoted once, and the caller gets that line to pass as the command line."""
+    monkeypatch.setattr(sys, "platform", "win32")
+    script = tmp_path / "serve.cmd"
+    script.write_text("")
+    argv, line = shots.server_argv(["./serve.cmd", "--port", "5173"], tmp_path)
+    assert argv[:4] == ["cmd.exe", "/d", "/s", "/c"]
+    assert argv[4] == '"' + subprocess.list2cmdline([str(script), "--port", "5173"]) + '"'
+    assert line == " ".join(argv)
+
+
 # -- exit codes ------------------------------------------------------------------------
 
 def test_no_browser_takes_no_set(site, capsys):
