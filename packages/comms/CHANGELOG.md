@@ -58,6 +58,7 @@
   Its session roots now record the shim's pid in the shim's log, and the shim gets no
   stdin: on Windows a shim that inherited its root's command pipe could block before
   it ran, so the second session never registered.
+- A send to a session whose cache reads limit-blocked is held for it, not refused.
 
 ## 0.3.3 (2026-12-19)
 

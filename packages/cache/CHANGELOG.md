@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A Claude session whose newest requests up to the read's bound are all synthetic reads
+  `unknown`, code `limit-blocked`, since when, not "no request found"; a read that can't
+  finish names the line it couldn't parse.
 - The watcher watches every Claude account the core lists (`moxi.accounts`): it runs
   `claude agents --json` once per account with that account's environment, reads each
   account's sessions folder, and finds a session's transcript under its account's projects
