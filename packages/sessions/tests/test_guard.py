@@ -394,10 +394,10 @@ def test_copilots_read_grep_glob_and_bash_are_judged_by_copilots_inputs(home):
 def test_copilots_bash_is_read_as_powershell_too_on_windows(windows_rules):
     # sh drops an unquoted backslash and PowerShell keeps it, so only PowerShell's reading
     # of this command names the path.
-    path = f"{WIN_HOME}\\.claude\\projects\\-p\\{SESSION}.jsonl"
+    path = f"~\\.claude\\projects\\-p\\{SESSION}.jsonl"
     assert win_refused("Bash", {"command": f"Get-Content {path}"}, harness="copilot")
     assert not win_refused("Bash", {"command": f"Get-Content {path}"})
-    quoted = {"command": f"cat '{path}'"}
+    quoted = {"command": f"cat '{WIN_ROOT}\\-p\\{SESSION}.jsonl'"}
     assert win_refused("Bash", quoted, harness="copilot") and win_refused("Bash", quoted)
 
 
