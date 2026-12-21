@@ -46,6 +46,10 @@
   the parent's session row shows its cost. A row already indexed under the old kind
   takes the listing's kind, agent id and parent on the next pass without being read
   again and without a rebuild, and no request total changes for it.
+- Antigravity totals count each conversation's requests apart. A request's key takes
+  the conversation's id, so two conversations at the same step and line both count, and
+  two copies of one conversation still count once. The first pass after this usage
+  moves the stored rows, and the totals rise by the requests that used to share a key.
 - `moxi usage limits` and the Usage page read Muse's plan limits from `muse usage
   --json` (Muse 1.5.0 or later): its weekly window, and its shorter window as one row
   with the length Muse gives, or labelled `window` when it gives none. The read turns

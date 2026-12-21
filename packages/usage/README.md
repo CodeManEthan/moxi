@@ -435,6 +435,8 @@ The lanes, in the order a copy of the same request is claimed when two files hol
   session;
 - `muse`, `grok`, `antigravity` and `pi`: those harnesses' session files. A Pi fork's file
   copies its parent's requests: each is counted once, and kept apart from the fork's own.
+  An Antigravity request is one request of one conversation: two conversations at the
+  same step and line both count, and two copies of one conversation's record count once.
   An Antigravity conversation another one names is filed as that one's subagent, under
   its parent, from the listing's parent where its own header names none;
 - `archive:<id>`: each archive root in the config, in config order: a directory holding a
@@ -488,7 +490,8 @@ is removed. A directory that no longer exists is never looked up.
 
 Each report runs the token index's pass first, so it counts what the harnesses have
 written up to now; `--no-pass` reads the index as it is. A request that sits in several
-files (an archive copy, a resumed session) is counted once. `daily` and `monthly` group by
+files (an archive copy, a resumed session, two copies of one Antigravity conversation)
+is counted once. Two Antigravity conversations never share a count. `daily` and `monthly` group by
 day or month and model, cut in the shown zone (the time settings' `time.zone`), or UTC
 with `--utc`; `sessions` puts a session and its subagents together; `models` shows where
 each price came from; `projects` groups by the project each session was recorded under,
