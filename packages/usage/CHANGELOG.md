@@ -46,12 +46,20 @@
   the parent's session row shows its cost. A row already indexed under the old kind
   takes the listing's kind, agent id and parent on the next pass without being read
   again and without a rebuild, and no request total changes for it.
+- Antigravity totals count each conversation's requests apart. A request's key takes
+  the conversation's id, so two conversations at the same step and line both count, and
+  two copies of one conversation still count once. The first pass after this usage
+  moves the stored rows, and the totals rise by the requests that used to share a key.
 - `moxi usage limits` and the Usage page read Muse's plan limits from `muse usage
   --json` (Muse 1.5.0 or later): its weekly window, and its shorter window as one row
   with the length Muse gives, or labelled `window` when it gives none. The read turns
   Muse's self-update off for that call and drops `META_API_KEY`. New settings
   `limits.muse_pull_after_s` (600) and `limits.pull_muse` (true); a reply with no usage
   data reads `no-data`.
+- The `skills` report, `moxi usage skills --json` and `GET /api/skill-loads` name the
+  `harnesses` whose skill loads they count: Claude Code, Codex and OpenCode. Pi's requests
+  are in the index and its skill loads are not, so a reader can tell "not counted" from
+  "never loaded".
 - `moxi usage limits` and the Usage page read Antigravity's plan limits from `agy usage
   --json` (agy 1.5.22 or later): the Gemini group's 5-hour and weekly windows as its
   main limit, and the Claude and GPT group as `5h 3p` and `7d 3p` (on the page,

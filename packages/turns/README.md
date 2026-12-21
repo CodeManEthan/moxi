@@ -23,6 +23,14 @@ session's start or at a prompt. A prompt says whether the person typed it, which
 delivery it is when turns handed it in, and whether it opens a turn or joins one already
 running.
 
+The registered modules' listeners run in the endpoint's own process and read that
+process's environment, their threads and children too. So an endpoint that loads them
+refuses to start when the session's environment puts one of Moxi's places (a root of the
+core's layout, or of a module that registers listeners) elsewhere than its process's own
+environment does. The refusal names the place both ways; start the whole process with the
+session's environment. A difference outside Moxi's places, such as an account's own
+folder, starts as before.
+
 A caller can also fork a Claude Code session's main loop: `fork` starts an agent that
 holds the conversation so far and runs a task beside the main loop's turns, and
 `fork_continue` gives that agent its next round once it has answered. Each round is a

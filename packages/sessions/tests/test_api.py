@@ -22,8 +22,8 @@ CODEX_NAMES = {"TOP_KINDS", "EVENT_KINDS", "RESPONSE_KINDS", "META_KEYS", "HISTO
                "CHECKED_VERSIONS"}
 
 
-def test_the_announcement_offers_interfaces_2_to_16():
-    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16})
+def test_the_announcement_offers_interfaces_2_to_17():
+    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17})
     assert module.API == "moxi_sessions.api"
     assert module.CLI == "moxi_sessions.cli:main"
     assert module.SETTINGS == "settings.toml"
@@ -75,7 +75,8 @@ def test_load_finds_the_module_and_its_api():
     assert modules.load("sessions", interface=14).ok
     assert modules.load("sessions", interface=15).ok
     assert modules.load("sessions", interface=16).ok
-    assert not modules.load("sessions", interface=17).ok
+    assert modules.load("sessions", interface=17).ok
+    assert not modules.load("sessions", interface=18).ok
 
 
 def test_interface_16_adds_uploads():
@@ -132,6 +133,15 @@ def test_interface_12_adds_the_cut_list():
         "at", "dest", "exclude_sessions", "session_cuts", "harnesses"]
     assert list(inspect.signature(api.find_markers).parameters) == [
         "at", "markers", "harnesses"]
+
+
+def test_interface_17_adds_the_cut_lists_check():
+    from moxi_sessions import cutlist
+
+    assert {"check_cut_list", "CutListCheck"} <= set(api.__all__)
+    assert api.check_cut_list is cutlist.check_cut_list
+    assert api.CutListCheck is cutlist.CutListCheck
+    assert list(inspect.signature(api.check_cut_list).parameters) == ["path"]
 
 
 def test_interface_14_adds_the_strict_reading_to_interface_12s_named_under():

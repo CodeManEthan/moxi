@@ -2777,10 +2777,16 @@ duration on the 1.5.x card, or a clock time such as `Resets 10:47 PM.` on agy 1.
 card, read as that time's next occurrence in the machine's local zone — records that
 the run's harness and account have no room until then, sends one notice quoting the
 card's own first sentence and ends the run, pressing nothing in 1.6.0's picker below
-the input box. A reset it cannot parse holds room for 24 hours and says so in the
-notice. The tick applies that hold to every rotation entry for the same harness and
-account before it asks usage, and `queue list` prints when room is expected. No agy
-usage command runs.
+the input box. Before it records, the waiter asks usage once for that account's
+Antigravity limits; usage runs `agy usage` for it when a read is due by its own settings,
+and answers from its stored readings otherwise. A used-up window whose reset is within
+5 minutes of the card's gives the hold its exact time. When the card's reset cannot be
+parsed, the used-up window that resets first gives it. Without an answer from usage the
+card's own reset holds, and a reset nobody can read holds room for 24 hours. The notice
+and the event's `reset_from` (`agy-usage`, `card` or `fallback`) say which it was. Usage
+is never asked twice for one run's card, nor on a schedule. The tick applies that hold to
+every rotation entry for the same harness and account before it asks usage, and `queue
+list` prints when room is expected.
 
 Every queued run gets its own hand-off destination under the launcher's state directory,
 `queue/<job>/<run>.md`, and reads only what that run wrote there: the tick clears the

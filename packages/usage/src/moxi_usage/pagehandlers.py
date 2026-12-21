@@ -941,6 +941,7 @@ async def skill_loads(call: Any) -> dict[str, Any]:
             "sessions": [{"harness": str(item.get("harness")),
                           "session": str(item.get("session"))}
                          for item in answer["sessions"]],
+            "harnesses": _words(answer["harnesses"]),
             "complete": bool(answer["complete"]),
             "missing": [_missing(item) for item in answer["missing"]],
             "last_pass": _num(answer["last_pass"]), "running": running}

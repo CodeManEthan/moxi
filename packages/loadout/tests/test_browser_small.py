@@ -49,6 +49,22 @@ def test_small_install_keeps_the_shelf_and_omits_optional_module_controls(world)
     expect(panel).not_to_contain_text("moxi install projects")
 
 
+def test_small_install_draws_no_use_and_reads_nothing_of_usages(world):
+    asked: list[str] = []
+    world.page.on("request", lambda request: asked.append(request.url))
+    panel = kit.open_page(world.page, "only/unused")
+    expect(world.page).to_have_url(re.compile(r"/m/loadout/?$"))
+    expect(shelf_row(panel, "tidy-notes")).to_be_visible()
+    expect(shelf_row(panel, "review-diff")).to_be_visible()
+    expect(panel.locator('[data-part="use"], [data-action="only-unused"], [data-line^="use-"]')).to_have_count(0)
+    expect(panel.get_by_label("Sort").locator("option")).to_have_text(["A to Z", "Recently changed"])
+    shelf_row(panel, "tidy-notes").click()
+    expect(panel.locator('[slot="pane"] moxi-ui-markdown')).to_be_visible()
+    expect(panel.locator('[data-part="pane-use"]')).to_have_count(0)
+    expect(panel).not_to_contain_text("usage")
+    assert not [url for url in asked if "/m/usage/" in url]
+
+
 def test_small_install_reads_an_item_and_its_harness_lanes(world):
     panel = kit.open_page(world.page)
     shelf_row(panel, "tidy-notes").click()
