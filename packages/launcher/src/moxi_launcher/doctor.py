@@ -13,6 +13,22 @@ shipped flag catalog (`moxi_launcher.catalog.diff`).
 * `off`: the harness's command is not on PATH.
 * `ok`: every flag matches.
 
+`asking.<harness>`, for Claude Code, Codex, Grok and Muse, reads the harness's saved
+asking settings (`SAVED`), in the folders this process's environment gives them, and
+says whether an effective saved value lets calls run that the harness would otherwise
+ask about:
+
+* `warn`: the key holds a value that was tried and let such a call run. The row names the
+  file, the key and the value, says when your launch defaults (`[defaults]`) do the same,
+  and how to put it back. A file that can't be read is a `warn` too.
+* `off`: the key holds a value nobody has tried, or the file wasn't looked at, since where
+  the harness keeps it on this system isn't confirmed (Muse on macOS).
+* `ok`: the file or the key isn't there, so the harness keeps its own default, or the
+  value was tried and let no such call run.
+
+It writes nothing, and reads no project's settings, no list of single calls you allowed
+and no sign-in file. OpenCode and Copilot have no row: their saved settings aren't read.
+
 `queue` says whether the run queue is on and whether anyone is told when it stops: `off`
 with `queue.enabled` off; `ok` with it on and the watch on (`watch.enabled`); `warn`, "on;
 nobody is told if it stops (watch.enabled is off)", with the queue on and the watch off;
@@ -43,23 +59,31 @@ holds:
   installed cache. The fix is the restart.
 * `warn`: a launched session's fresh record has `asks` without the subscription, which a
   watcher started now would ask. The fix is the restart.
-* `ok`: none of these.
+* `ok`: none of these. When a launched session it times is Codex's, the row adds
+  `CODEX_SUBAGENT_LIMIT`: on `gpt-5.6-sol` and `gpt-5.6-terra`, once such a session has
+  started a subagent, keep-warm stops nudging it for that subagent and recycle on expiry
+  stops acting on it.
 
 A record is fresh when its `seen_at` is no older than its own `stale_after`.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import plistlib
 import shlex
 import sqlite3
 import subprocess
+import sys
 import time
-from collections.abc import Iterator, Mapping, Sequence
+import tomllib
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
-from moxi import harnesses as harness_table, modules, units
+from moxi import harnesses as harness_table, modules, paths, units
 from moxi.doctor import Row
 from moxi.store import StoreError
 
@@ -83,6 +107,12 @@ MODULE = "launcher"
 SHOWN = 8
 #: The keep-warm row's name.
 KEEP_WARM = "keep-warm.timer"
+#: What the keep-warm row adds while it times a launched Codex session.
+CODEX_SUBAGENT_LIMIT = ("on Codex's gpt-5.6-sol and gpt-5.6-terra, once a session has "
+                        "started a subagent, keep-warm no longer nudges it for its own "
+                        "subagent and recycle on expiry no longer clears or compacts it, "
+                        "because turns can't list that subagent; open holds and directed "
+                        "agents still keep it warm")
 #: The queue's switch row name, and its timer's PATH row name.
 QUEUE = "queue"
 QUEUE_PATH = "queue.path"
@@ -92,11 +122,234 @@ RESTART = ("moxi services restart cache/watch, or without services stop moxi cac
            "and start it again")
 
 
+def _in_own_dir(harness: str, name: str) -> Callable[[Mapping[str, str]], Path]:
+    def place(env: Mapping[str, str]) -> Path:
+        own_dir = harness_table.own_dir(harness, env)
+        assert own_dir is not None  # the core ships a folder for each harness named here
+        return own_dir / name
+    return place
+
+
+def _muse_settings(env: Mapping[str, str]) -> Path:
+    """Muse's settings file on Linux and Windows: in `muse` under `XDG_CONFIG_HOME`, else
+    under `.config` in the account home, else (Windows) in `USERPROFILE`."""
+    base = env.get("XDG_CONFIG_HOME")
+    home = paths.home(env)
+    return (Path(base) if base else Path(home) / ".config") / "muse" / "settings.json"
+
+
+@dataclass(frozen=True)
+class SavedSetting:
+    """One saved setting. Settings in the same `group` are fallbacks in their listed
+    order; a setting in another group has an independent effect on asking. A value in
+    `reads_on` leaves its group open, so the next fallback is read beside it: whether
+    that value wins over the fallback isn't confirmed."""
+
+    key: tuple[str, ...]
+    unasked: tuple[object, ...]
+    asks: tuple[object, ...]
+    put_back: object | None
+    group: str = "mode"
+    place: Callable[[Mapping[str, str]], Path] | None = None
+    load: Callable[[str], object] | None = None
+    still_asks: Mapping[str, tuple[object, ...]] | None = None
+    effects: Mapping[object, str] | None = None
+    reads_on: tuple[object, ...] = ()
+
+
+@dataclass(frozen=True)
+class SavedAsking:
+    """What a harness's saved asking settings were seen to do. `unasked` values let a
+    shell command or file write run with no request; `asks` values let none. Settings in
+    `before` take precedence over the primary `key`; settings in `after` are fallbacks in
+    that key's group or independent groups. `still_asks` are `unasked` primary values
+    that let none run on a system (`sys.platform`). `unconfirmed` are systems where the
+    primary file's place isn't known."""
+
+    harness: str
+    key: tuple[str, ...]
+    place: Callable[[Mapping[str, str]], Path]
+    load: Callable[[str], object]
+    unasked: tuple[str, ...]
+    asks: tuple[str, ...]
+    #: The value that has the harness ask again, or None where taking the key out does.
+    put_back: str | None
+    #: The `[defaults]` rows that do the same to a launch, each with its values.
+    launch_rows: Mapping[str, tuple[object, ...]]
+    still_asks: Mapping[str, tuple[str, ...]]
+    unconfirmed: tuple[str, ...] = ()
+    effects: Mapping[object, str] | None = None
+    before: tuple[SavedSetting, ...] = ()
+    after: tuple[SavedSetting, ...] = ()
+
+
+#: The harnesses whose saved setting the doctor reads, in the order of their rows.
+SAVED = (
+    SavedAsking("claude", ("permissions", "defaultMode"),
+                _in_own_dir("claude", "settings.json"), json.loads,
+                unasked=("acceptEdits", "auto", "bypassPermissions"),
+                asks=("default", "dontAsk", "manual", "plan"), put_back="default",
+                launch_rows={"permission_mode": ("acceptEdits", "auto",
+                                                 "bypassPermissions")},
+                still_asks={}),
+    SavedAsking("codex", ("sandbox_mode",), _in_own_dir("codex", "config.toml"),
+                tomllib.loads,
+                unasked=("danger-full-access", "workspace-write"), asks=("read-only",),
+                put_back=None,
+                launch_rows={"sandbox": ("danger-full-access", "workspace-write")},
+                still_asks={"win32": ("workspace-write",)},
+                before=(SavedSetting(("default_permissions",),
+                                     (":danger-full-access", ":workspace"),
+                                     (":read-only",), None),),
+                after=(SavedSetting(("approvals_reviewer",), ("auto_review",), ("user",),
+                                    None, group="reviewer"),)),
+    SavedAsking("grok", ("ui", "permission_mode"), _in_own_dir("grok", "config.toml"),
+                tomllib.loads,
+                unasked=("always-approve", "auto", "bypassPermissions"),
+                asks=("ask", "default"), put_back="ask",
+                launch_rows={"permission_mode": ("auto", "bypassPermissions")},
+                still_asks={},
+                effects={"auto": "which lets calls run unasked in grok -p and grok "
+                                  "agent; auto is already Grok Build's default in a "
+                                  "terminal window"},
+                after=(SavedSetting(("ui", "yolo"), (True,), (False,), put_back=False,
+                                    reads_on=(False,)),
+                       SavedSetting(("ui", "approval_mode"), ("always-approve",),
+                                    ("ask",), "ask"),
+                       SavedSetting(("permissions", "defaultMode"),
+                                    ("bypassPermissions",),
+                                    (), "default",
+                                    group="claude", place=_in_own_dir("claude", "settings.json"),
+                                    load=json.loads,
+                                    effects={"bypassPermissions":
+                                             "which Grok also reads from Claude Code and "
+                                             "which lets a file write run without asking"}))),
+    SavedAsking("muse", ("permissions", "default_profile"), _muse_settings, json.loads,
+                unasked=(":unrestricted",), asks=(":ask-me", ":auto-review", ":read-only"),
+                put_back=":ask-me",
+                launch_rows={"disable_approval": (True,),
+                             "permission_profile": (":unrestricted",),
+                             "session_mode": ("allow-all",)},
+                still_asks={}, unconfirmed=("darwin",)),
+)
+
+
+def _saved_settings(saved: SavedAsking) -> tuple[SavedSetting, ...]:
+    primary = SavedSetting(saved.key, saved.unasked, saved.asks, saved.put_back,
+                           still_asks=saved.still_asks, effects=saved.effects)
+    return (*saved.before, primary, *saved.after)
+
+
+def asking_row(saved: SavedAsking, *, env: Mapping[str, str] | None = None,
+               system: str = sys.platform) -> Row:
+    """Whether a harness's own saved settings let calls run that it would ask about."""
+    effective_env = os.environ if env is None else env
+    row, name = f"asking.{saved.harness}", harness_table.display_name(saved.harness, env)
+    if system in saved.unconfirmed:
+        return Row(MODULE, row, "off", f"{name}'s saved settings were not looked at: where "
+                                       "it keeps them on this system is not confirmed")
+    settings = _saved_settings(saved)
+    claimed: set[str] = set()
+    outcomes: list[tuple[str, str, str]] = []
+    primary_file = saved.place(effective_env)
+    primary_found = False
+    missing = object()
+    parsed: dict[tuple[Path, object], object] = {}
+    for setting in settings:
+        if setting.group in claimed:
+            continue
+        place = saved.place if setting.place is None else setting.place
+        load = saved.load if setting.load is None else setting.load
+        file = place(effective_env)
+        cache_key = (file, load)
+        if cache_key not in parsed:
+            try:
+                text = file.read_text(encoding="utf-8-sig")
+            except FileNotFoundError:
+                parsed[cache_key] = missing
+            except (LookupError, OSError, UnicodeDecodeError) as exc:
+                return _unread(row, name, f"in {file} could not be read ({exc})")
+            else:
+                try:
+                    parsed[cache_key] = load(text)
+                except (ValueError, RecursionError) as exc:
+                    return _unread(row, name, f"in {file} do not parse ({exc})")
+        value = parsed[cache_key]
+        if file == primary_file and value is not missing:
+            primary_found = True
+        if value is missing:
+            continue
+        for part in setting.key:
+            if not isinstance(value, Mapping):
+                return _unread(row, name, f"in {file} hold something else where the table with "
+                                          f"{part} belongs")
+            if part not in value:
+                break
+            value = value[part]
+        else:
+            if value not in setting.reads_on:
+                claimed.add(setting.group)
+            key = ".".join(setting.key)
+            holds = f"{file} sets {key} = {json.dumps(value, default=str)}"
+            still_asks = () if setting.still_asks is None else setting.still_asks.get(system, ())
+            if value in setting.asks or value in still_asks:
+                outcomes.append(("ok", holds, key))
+            elif value in setting.unasked:
+                effect = (setting.effects or {}).get(
+                    value, f"which lets calls run that {name} would otherwise ask about")
+                put_back = setting.put_back
+                fix = (f"take {key} out of {file}" if put_back is None
+                       else f"set {key} to {json.dumps(put_back)} in {file}")
+                outcomes.append(("warn", f"{holds}, {effect}{_launches_too(saved, env)}", fix))
+            else:
+                outcomes.append(("off", holds, key))
+
+    for state in ("warn", "off", "ok"):
+        for outcome, detail, last in outcomes:
+            if outcome != state:
+                continue
+            if state == "warn":
+                return Row(MODULE, row, state, detail, last)
+            if state == "off":
+                return Row(MODULE, row, state, f"{detail}, a value Moxi has not tried, so "
+                                               f"whether {name} still asks is not known")
+            return Row(MODULE, row, state,
+                       f"{detail}, which lets no call run that {name} would otherwise ask about")
+    if not primary_found:
+        return Row(MODULE, row, "ok",
+                   f"{primary_file} is not there, so {name} keeps its own default")
+    keys = ", ".join(".".join(setting.key) for setting in settings
+                     if setting.place is None)
+    return Row(MODULE, row, "ok",
+               f"{primary_file} sets none of {keys}, so {name} keeps its own default")
+
+
+def _unread(row: str, name: str, problem: str) -> Row:
+    return Row(MODULE, row, "warn", f"{name}'s saved settings {problem}, so whether it "
+                                    "still asks is not known")
+
+
+def _launches_too(saved: SavedAsking, env: Mapping[str, str] | None) -> str:
+    """What a warning adds when your launch defaults let calls run unasked too."""
+    from moxi.config import ConfigError
+
+    try:
+        defaults = presets.read(env=env).defaults
+    except (ConfigError, LookupError, OSError):
+        return "; your launch defaults could not be read"
+    same = [f"{name} = {json.dumps(defaults[name])}"
+            for name, values in saved.launch_rows.items()
+            if name in defaults and defaults[name] in values]
+    return f"; your launch defaults do the same ({', '.join(same)})" if same else ""
+
+
 def rows(read: catalog.Reader | None = None) -> Iterator[Row]:
     """Every row the launcher adds to `moxi doctor`. `read` stands in for running the
     harness in tests."""
     for harness in catalog.HARNESSES:
         yield from catalog_rows(catalog.diff(harness, read=read))
+    for saved in SAVED:
+        yield asking_row(saved)
     yield queue_row()
     yield queue_path_row()
     yield relaunch_fallback_row()
@@ -247,8 +500,6 @@ def _systemd_profile_dirs() -> list[tuple[str, str]]:
 def _launchd_profile_dirs() -> list[tuple[str, str]]:
     # launchd's unit files are the plists in ~/Library/LaunchAgents, one per
     # label `moxi.units` gives in `units.ids`.
-    from pathlib import Path
-
     agents = Path(os.path.expanduser("~")) / "Library" / "LaunchAgents"
     found: list[tuple[str, str]] = []
     for label in units.ids(MODULE, "queue", "timer"):
@@ -551,8 +802,10 @@ def keep_warm_row(cache: Any, *, now: float | None = None) -> Row:
                    "a watcher started now would ask about, so none of them is kept warm "
                    "if it was launched with keep-warm; restart the watcher", RESTART)
     if launched:
-        return Row(MODULE, KEEP_WARM, "ok",
-                   "cache's timer asks about every launched session it times")
+        detail = "cache's timer asks about every launched session it times"
+        if any(record.get("harness") == "codex" for record in launched):
+            detail += f"; {CODEX_SUBAGENT_LIMIT}"
+        return Row(MODULE, KEEP_WARM, "ok", detail)
     return Row(MODULE, KEEP_WARM, "ok",
                "cache takes the keep-warm subscription; no launched session is being timed")
 

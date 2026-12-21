@@ -1355,12 +1355,14 @@ def test_the_host_names_its_socket_to_the_hooks_on_its_app_server(short_runtime)
 
     h = CodexHarness(short_runtime, window=False, binary="codex", ping=["ping"],
                      app_server_factory=Server)
-    endpoint = type("E", (), {"dir": Path(short_runtime) / "ep", "env": dict(os.environ),
+    endpoint_env = {**os.environ, codex_hooks.IPC_HOST_ENV: "outer-acp-hooks"}
+    endpoint = type("E", (), {"dir": Path(short_runtime) / "ep", "env": endpoint_env,
                               "stop_wait_s": 1, "stop_bound_s": 1, "listen_wait_s": 1,
                               "prompt_wait_s": None, "after_tool_wait_s": 1,
                               "floors": type("F", (), {"rows": ()})()})()
     h.attach(endpoint)
     assert seen["env"][codex_hooks.HOST_ENV] == str(h.hook_server.socket_path)
+    assert codex_hooks.IPC_HOST_ENV not in seen["env"]
     assert codex_hooks.HOST_ENV not in h.env
 
 

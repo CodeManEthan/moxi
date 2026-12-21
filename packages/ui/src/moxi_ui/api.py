@@ -1,7 +1,8 @@
-"""ui's interfaces 2 and 3, the module other Moxi modules reach (`moxi_ui.api`).
+"""ui's interfaces 2 through 4, the module other Moxi modules reach (`moxi_ui.api`).
 
 Interface 2 is interface 1 (the component contract) plus this module: the check a page
-part makes before it writes. Interface 3 is 2 plus `loopback`, ui's page-server base. A
+part makes before it writes. Interface 3 is 2 plus `loopback`, ui's page-server base.
+Interface 4 adds the person mark a page server reads on its current request. A
 module whose page is optional reaches it at the point of use, through the `ui` extra it
 already declares:
 
@@ -19,6 +20,11 @@ already declares:
   server is built on, which a page module reaches as
   `moxi.modules.load("ui", interface=3).api.loopback`. The name imports the base on its
   first use, so a caller that never reads it pays nothing for it.
+* `person()` (interface 4): whether the shell marked the current request as coming from
+  a browser or phone session opened from the operator's own terminal.
+* `PERSON_HEADER` (interface 4): the header the shell uses for that mark.
+* `PERSON_ENV` (interface 4): the variable Settings puts on its own marked `moxi config`
+  write child.
 
 A page act that writes calls `check` before it writes anything and refuses with the line;
 a page read may show the line as a note. A page part that can't load ui at interface 2
@@ -33,11 +39,38 @@ from __future__ import annotations
 
 from .terminal import Where, check, where
 
-__all__ = ["check", "where", "Where", "loopback"]
+__all__ = [
+    "PERSON_ENV",
+    "PERSON_HEADER",
+    "Where",
+    "check",
+    "loopback",
+    "person",
+    "where",
+]
+
+#: The variable Settings puts on its own marked `moxi config` write child.
+PERSON_ENV = "MOXI_UI_PERSON"
+
+
+def person() -> bool:
+    """Whether the current page request carries the shell's person mark."""
+    from .loopback.person import request_mark
+    if request_mark.get():
+        return True
+    # The shell serves its own page without proxying it, so its authenticated session
+    # supplies the same mark directly. Import only on the call: loading the API stays a
+    # standard-library-only operation for module discovery.
+    from .session import person_mark
+    return person_mark.get()
 
 
 def __getattr__(name):
-    """`loopback`, imported on its first read and kept as a plain global after it."""
+    """The loopback names, imported on their first read and kept as plain globals."""
+    if name == "PERSON_HEADER":
+        from .loopback.person import PERSON_HEADER
+        globals()[name] = PERSON_HEADER
+        return PERSON_HEADER
     if name == "loopback":
         from .loopback import api as loopback
         globals()["loopback"] = loopback

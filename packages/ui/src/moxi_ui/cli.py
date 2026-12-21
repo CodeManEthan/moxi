@@ -43,7 +43,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from moxi import files, times
+from moxi import files, terminal, times
 from moxi.log import LOG_FILE_ENV
 from moxi.config import ConfigError
 from moxi.paths import Layout, python
@@ -612,7 +612,8 @@ def cmd_open(args: argparse.Namespace, say: Callable[[str], Any]) -> int:
         say(f"the shell holds http://127.0.0.1:{port}/")
         return 0
     tickets = session.Tickets(layout().runtime_dir(create=True) / TICKETS_DIR)
-    hand_over(session.signin_url(port, tickets.mint()), printed=args.print, say=say)
+    ticket = tickets.mint(person=terminal.person())
+    hand_over(session.signin_url(port, ticket), printed=args.print, say=say)
     return 0
 
 

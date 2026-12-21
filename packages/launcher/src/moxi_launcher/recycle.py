@@ -19,10 +19,10 @@ it (a stale one, whose job is gone, is ended at the insert).
 A clear, in this order:
 
 1. The session (`target.find`): claimed and live.
-2. Cache's read of the session: `cold`; on OpenCode (`CLEAR_SKIPS_CHANGED`) not one whose
-   code (`CHANGED`) says the next request runs on a model picked in the window, which
-   ends quietly with that code as its word.
-3. The quiet read passes.
+2. Cache's read of the session: `cold`; on OpenCode and Codex (`CLEAR_SKIPS_CHANGED`) not
+   one whose code (`CHANGED`) says the next request runs on a model picked in the window,
+   which ends quietly with that code as its word.
+3. The quiet read passes, and on Codex the launch has no window (`codex_window`).
 4. No named hold of the launch chain is open: a hold says the session waits on work it
    handed out, and a clear would drop what it knows of that work.
 
@@ -43,7 +43,7 @@ A compact, in this order, the cheap reads first:
    compacted nothing and is passed over. A last request at or before the bound is
    `compacted-already`.
 2. The session (`target.find`): claimed and live.
-3. The quiet read passes.
+3. The quiet read passes, and on Codex the launch has no window (`codex_window`).
 4. keep-warm's one reading of work (`at_work`, `keepwarm.signal_of`), whether or not
    keep-warm is on for the launch: no live subagent, no open hold of the launch chain and
    no directed agent at work (`at-work`), on lists read whole (`unreadable`).
@@ -52,11 +52,24 @@ A compact, in this order, the cheap reads first:
    window, the margin and the stretch test made again on it. One that fails drops the
    run. The slow reads all come before it, so they never eat the margin.
 
-Then turns' `command`, with the turn number the quiet read saw. A compaction's own request
-writes no record cache's clock reads, so after one the clock stays at the session's last
-request and every later ask on it ends `compacted-already`; the session then expires. A
+Then turns' `command`, with the turn number the quiet read saw. On Claude a compaction's
+own request writes no record cache's clock reads, so after one the clock stays at the
+session's last request. On Codex it writes one before the compaction ends, so the clock
+starts again from the compaction, which is still at or before the run's bound. Either way
+every later ask on it ends `compacted-already` and the session then expires. A
 window missed (busy, held or at work through every ask, or a last response that leaves the
 window empty) is not made up after the expiry.
+
+**Cache's reads of a Codex session** (`cache_read` with `store`) take a read-only drift
+store (`drift_store`), which writes nothing and follows the record comms' daemon learns
+into, so a Codex model on a measured row reads `warm` or `cold`; without it cache reads
+such a model `unknown`. The asks here and in `keepwarm`, `moxi launcher show` and Home's
+pass take one; the reads that guard a kill or a relaunch, and the cold-lead notice, take
+none and answer as they did.
+
+**A Codex launch with a window is never commanded** (`codex_window`): Codex gives turns no
+read of what is typed in its window, so the ask ends `blocked`, `draft`, as it does over a
+draft it can see.
 
 **A clear stops the session's background shells once the session has been idle an
 hour**: they never hold a recycle after that. turns gives no time for a turn's end, so
@@ -73,7 +86,7 @@ Each ask ends with one verdict, in one of the four classes `job.ask_class` names
   (`busy`), or turns' refusals that clear by themselves (`busy-turn`, `stale-turn`,
   `rate`, `in-flight`, `loading`);
 - a block, `blocked` with its word: the quiet read's `person`, `draft` or `unreadable`;
-  turns' `draft` or `busy-agents`; `held-work` (an open hold, a clear only);
+  turns' `draft` or `busy-agents`; `draft` for a Codex launch with a window; `held-work` (an open hold, a clear only);
 - an act: `failed`, with its word (turns' `not-allowed`, `unsupported`, `gone`, or
   `failed`); `unconfirmed`, when turns' answer did not come in time and the command may
   still run; error, a fault after the run was written; `cleared` or `compacted`;
@@ -364,7 +377,7 @@ def _expiry(conn: sqlite3.Connection, session_id: str, turns: Any, slots_api: An
         if not found.live or found.session is None:
             return Verdict(None, "not-live", f"session {session_id} is not live")
         sid = found.session_id or session_id
-        clock = cache_read(cache, row, sid, env, strict=True)
+        clock = cache_read(cache, row, sid, env, strict=True, store=LOOK)
         kind = getattr(clock, "kind", None) or "unknown"
         if kind != "cold":
             return Verdict(None, kind, f"the session's cache is {kind}")
@@ -372,7 +385,7 @@ def _expiry(conn: sqlite3.Connection, session_id: str, turns: Any, slots_api: An
             return Verdict(None, CHANGED, "the session's next request runs on another "
                                           "model, whose cache is the session's own")
         current_settings = settings if settings is not None else _settings()
-        counted = stuck.read(conn, row, sid, cache=stuck_cache)
+        counted = stuck.read(conn, row, sid, cache=stuck_cache, env=env)
         if counted.stuck:
             if not dry_run:
                 from . import outside
@@ -405,7 +418,7 @@ def _expiry(conn: sqlite3.Connection, session_id: str, turns: Any, slots_api: An
         acted = _act(conn, run, found.session, command, reading.turn_number, age)
         if acted.outcome == "unconfirmed":
             stuck.after(conn, row, sid, run.run_id, cache=stuck_cache, slots_api=api,
-                        current=current_settings)
+                        current=current_settings, env=env)
         return acted
     finally:
         found.close()
@@ -420,8 +433,10 @@ def _compact(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str, tu
     from . import exits
 
     now = time.time()
-    shut = compact_due(cache_read(cache, row, session_id, env, now=now, strict=True), now=now,
-                       fact=stretch_fact(conn, row.request_id))
+    drift = drift_store(cache, row)
+    shut = compact_due(cache_read(cache, row, session_id, env, now=now, strict=True,
+                                  store=drift),
+                       now=now, fact=stretch_fact(conn, row.request_id))
     if shut is not None:
         return shut
     try:
@@ -433,7 +448,7 @@ def _compact(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str, tu
             return Verdict(None, "not-live", f"session {session_id} is not live")
         sid = found.session_id or session_id
         current_settings = settings if settings is not None else _settings()
-        counted = stuck.read(conn, row, sid, cache=stuck_cache)
+        counted = stuck.read(conn, row, sid, cache=stuck_cache, env=env)
         if counted.stuck:
             return Verdict(None, "stuck", f"session {sid} has {counted.count} unanswered "
                            "inputs and no newer model request")
@@ -447,7 +462,7 @@ def _compact(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str, tu
             if verdict is not None:
                 return verdict
             now = time.time()
-            clock = cache_read(cache, row, sid, env, now=now, strict=True)
+            clock = cache_read(cache, row, sid, env, now=now, strict=True, store=drift)
             return (compact_due(clock, now=now, fact=stretch_fact(conn, row.request_id))
                     or _would("compact", found.session, getattr(clock, "age_s", None)))
         _prune(conn, current_settings)
@@ -463,7 +478,7 @@ def _compact(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str, tu
             return _blocked(conn, run, verdict)
         try:
             now = time.time()
-            clock = cache_read(cache, row, sid, env, now=now, strict=True)
+            clock = cache_read(cache, row, sid, env, now=now, strict=True, store=drift)
             shut = compact_due(clock, now=now, fact=stretch_fact(conn, row.request_id))
         except BaseException as exc:  # a run never stays open on a fault
             return _faulted(conn, run, exc)
@@ -597,6 +612,9 @@ def _held(conn: sqlite3.Connection, row: store.LaunchRow, command: str,
           reading: quiet.Reading) -> Verdict | None:
     """What holds the ask after the quiet read: a quiet end for work at hand, `blocked`
     with its word otherwise, or None when nothing holds."""
+    window = codex_window(row)
+    if window is not None:
+        return window
     first = reading.first
     if first is not None:
         if first.word in BUSY_WORDS:
@@ -609,6 +627,17 @@ def _held(conn: sqlite3.Connection, row: store.LaunchRow, command: str,
                            f"open holds of the launch chain: {', '.join(holds)}; a clear "
                            "would drop what the session knows of that work")
     return None
+
+
+def codex_window(row: store.LaunchRow) -> Verdict | None:
+    """`blocked`, `draft`, for a Codex launch whose target has a window (`WINDOW_TARGETS`):
+    turns can't read what is typed there, so a clear or compact could land on a draft.
+    None for any other launch."""
+    if row.harness != "codex" or row.target not in WINDOW_TARGETS:
+        return None
+    return Verdict("blocked", "draft", f"launch {row.request_id} runs Codex in a "
+                                       f"{row.target}, whose prompt turns can't read, so "
+                                       "it may hold a draft")
 
 
 def _blocked(conn: sqlite3.Connection, run: store.Run, verdict: Verdict) -> Verdict:
@@ -712,18 +741,25 @@ HOST_REPORT_KEYS = (
 )
 #: The harnesses whose clear never acts on a `cold` read of code `CHANGED`: a model the
 #: person picked in the window is theirs, and so is its cache.
-CLEAR_SKIPS_CHANGED = frozenset({"opencode"})
+CLEAR_SKIPS_CHANGED = frozenset({"codex", "opencode"})
+#: The launch targets with a window, where a Codex prompt can't be read.
+WINDOW_TARGETS = frozenset({"slot", "terminal"})
 #: cache's code for a read whose next request runs on another model or provider.
 CHANGED = "changed"
 
 
 def cache_read(cache: Any, row: store.LaunchRow, session_id: str,
                env: Mapping[str, str], *, now: float | None = None,
-               strict: bool = False) -> Any | None:
+               strict: bool = False, store: Any = None) -> Any | None:
     """Cache's read of the session, through cache's public API; None without cache. `now`
     (epoch seconds) is the time cache reads the clock at, passed on as cache's own `now`;
     None leaves it to cache. None for a launch whose `catalog.traits` say its session
     cache is not read.
+
+    `store` is the drift store passed to cache for a Codex launch only, so a model on a
+    measured row reads by its learned lifetime: one from `drift_store`, or `LOOK` to open
+    a read-only one from the cache this read uses. None, the default, passes none, and
+    cache reads such a model `unknown`.
 
     With `strict` (an ask, which reaches this read only for a launch that wants an act
     that needs cache), a cache that is not installed, or whose API does not load, raises
@@ -742,7 +778,11 @@ def cache_read(cache: Any, row: store.LaunchRow, session_id: str,
         if strict:
             raise CacheUnloadable(f"cache's API could not be loaded: {why}")
         return None
-    options = {} if now is None else {"now": now}
+    options: dict[str, Any] = {} if now is None else {"now": now}
+    if row.harness == "codex":
+        drift = drift_store(cache, row) if store is LOOK else store
+        if drift is not None:
+            options["store"] = drift
     root_name = (CACHE_ROOTS[row.harness] if row.harness in catalog.HARNESSES
                  else "projects_root")
     if root_name == "cache_source":
@@ -755,6 +795,25 @@ def cache_read(cache: Any, row: store.LaunchRow, session_id: str,
     else:
         assert root_name is None
     return cache.read(row.harness, session_id, **options)
+
+
+def drift_store(cache: Any, row: store.LaunchRow) -> Any | None:
+    """A read-only drift store from cache's API (`open_store` with `learn=False`), which
+    writes nothing and reads the record again when its file changes, for a Codex launch;
+    None for any other launch, without cache, or when the store will not open."""
+    if row.harness != "codex":
+        return None
+    if cache is LOOK:
+        found = modules.load("cache", interface=1) if modules.available("cache") else None
+        cache = found.api if found is not None and found.ok else None
+    opener = getattr(cache, "open_store", None)
+    if opener is None:
+        return None
+    try:
+        return opener(learn=False)
+    except Exception as exc:  # noqa: BLE001  (no store reads a measured row unknown)
+        log.warning("cache's drift store would not open: %s", _words(exc))
+        return None
 
 
 def host_report(session_id: str, *, turns: Any = LOOK) -> dict[str, Any]:
@@ -896,13 +955,18 @@ def sweep_log(conn: sqlite3.Connection | None) -> Iterator[sqlite3.Connection | 
 def on_crossing(crossing: Any) -> str | None:
     """usage's crossing of a session's `warn_at` mark: the line for the session, or None
     when it gets none. Writes at most its claim, the session's id and one row, all or
-    none, and never waits on the session. Raises what stopped it, a busy store
-    (`store.Busy`) among them, with nothing recorded, so the same crossing can be asked
-    again."""
+    none, and never waits on the session. A launch log this code may not upgrade
+    (`moxi.store.StoreUpgradeRefused`) gives no line, and its words are logged. Raises
+    what stopped it, a busy store (`store.Busy`) among them, with nothing recorded, so the
+    same crossing can be asked again."""
     try:
         conn = store.connect(create=False, timeout=CROSSING_BUSY_S)
     except store.NoLaunchLog as exc:
         log.info("a crossing was not taken: %s", _words(exc))
+        return None
+    except core_store.StoreUpgradeRefused as exc:
+        # The log isn't a newer launcher's: this code may not upgrade it.
+        log.warning("a crossing was not taken: %s", _words(exc))
         return None
     except core_store.StoreTooNew as exc:
         return _newer_line(crossing, exc)
@@ -1034,8 +1098,9 @@ __all__ = ["BLOCKED_REFUSALS", "BUSY_WORDS",
            "HOST_REPORT_KEYS",
            "QUIET_REFUSALS", "RAN", "RELAUNCH_LINE",
            "SCRATCH_RECYCLE", "SHELLS_IDLE_S", "STOP_SHELLS", "SWEEP_BUSY_S", "UNCONFIRMED",
+           "WINDOW_TARGETS",
            "Asked", "CacheUnloadable", "Stretch", "Verdict", "ask_expiry", "at_work", "cache_read",
-           "claude_projects", "clear_expired", "codex_sessions", "compact_due",
+           "claude_projects", "clear_expired", "codex_sessions", "codex_window", "compact_due",
            "crossing_line", "end",
            "host_report",
            "is_scratch_relaunch", "on_crossing", "open_log", "resolved",

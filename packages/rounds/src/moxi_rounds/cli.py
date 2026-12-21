@@ -43,6 +43,8 @@
     moxi rounds mark ROUND B<n> [--start-builder NAME]
                      [--start-queued --brief FILE [--harness H[,H...]]] [--as NAME]
     moxi rounds mark ROUND B<n> --start-clear [--as NAME]
+    moxi rounds mark ROUND B<n> --hold|--release --record PTR [--as NAME]
+    moxi rounds mark PROJECT --hold|--release --record PTR [--as NAME]
     moxi rounds mark ROUND B<n> --brief FILE [--as NAME]
     moxi rounds mark ROUND B<n>.L<k> --fixed --commit SHA [--commit SHA]...
                      --no-behaviour-change [--as NAME]
@@ -61,6 +63,7 @@
     moxi rounds queue [--repo KEY] [--resume | --drop-undelivered] [--as NAME]
     moxi rounds line --first ROUND STAGE [--as NAME]
     moxi rounds land --repo KEY
+    moxi rounds quiet [--patience-minutes N] [--give-up-minutes N] -- COMMAND ...
     moxi rounds throughput [--repo KEY] [--days N] [--round ROUND | --since WHEN] [--json]
     moxi rounds serve [--probe]
     moxi rounds next --schema design|build|step|majors|retro|answer
@@ -96,7 +99,11 @@ back. Where `start_when_ready` is on, rounds commissions a stage by itself once 
 waits for has finished, and tells the round's lead: `mark ROUND B<n> --start-builder
 NAME` names the builder it gets (else the round's lead), `--start-queued --brief FILE`
 gives the body of its builder's brief, so it is also queued, and `--start-clear` takes
-both back. `mark ROUND B<n> --brief FILE` sizes a worker's brief before the worker gets it:
+both back. `mark ROUND B<n> --hold --record PTR` says a stage waits on purpose, PTR the
+ruling that says so, and `--release` takes that off; on a PROJECT either is of every
+stage of it, later ones too, but a stage's own mark wins over its project's. A hold is
+shown and refuses nothing, and a commission of the stage releases it.
+`mark ROUND B<n> --brief FILE` sizes a worker's brief before the worker gets it:
 its data block names the stage and one slice the stage declares, given no more than
 the project's `slice_minutes`, or one verification (`verify = "build"`, `"design"` or
 `"retro"`), or, for a stage that declares no slices and so is one, neither; a pass is
@@ -215,15 +222,15 @@ tells the lead which standing rulings name the repo in their scope and are cited
 row. `next` prints, with a stage whose
 build is open, each ruling recorded since its block that reaches the stage.
 `brief` writes, for a stage's open build, the briefs its workers are handed
-(`briefing`): one per slice of a build, in the order of the `--slices` file, after the
-stage's base brief; one for a fix, holding every open finding of the `--report` in
-order, or one per group when `--slices` splits them; one for a merge or a check. Each
-holds the data block, a fixed line naming the round, stage, role, lead and round
-folder, the commission block and the rulings changed since, the role's paragraph, the
-slice list with the brief's own marked, or for a fix with no `--slices` the findings
-in order (for a check, what `next` prints for the verification step), the stop line
-(not for a check), the repo's `role_brief` lines and the `--note`. Each worker's brief
-is sized as `mark --brief` sizes one, and no file is written over.
+(`briefing`): one for a build, holding every slice of the `--slices` file in order,
+after the stage's base brief; one for a fix, holding every open finding of the
+`--report` in order, or one per group when `--slices` splits them; one for a merge or a
+check. Each holds the data block, a fixed line naming the round, stage, role, lead and
+round folder, the commission block and the rulings changed since, the role's paragraph,
+the slice list (a split fix's or a merge's own slice marked), or for a fix with no
+`--slices` the findings in order (for a check, what `next` prints for the verification
+step), the stop line (not for a check), the repo's `role_brief` lines and the `--note`.
+Each worker's brief is sized as `mark --brief` sizes one, and no file is written over.
 `check` runs the repo's declared check for a build at its tip and records the run: in
 the build's worktree, which must be clean with the build's branch checked out, on a
 build that has work, with no shell, stdin closed, no `GIT_` variable, its output in
@@ -1093,7 +1100,8 @@ def _declare_mark(verbs) -> None:
     said = ("Change a record in a way that is not the operator's ruling: make a "
             "question of a round hold up more stages, reopen a parked one or one "
             "marked answered, make a "
-            "stage wait for more stages, mark a minor finding of a build fixed, mark "
+            "stage wait for more stages, put a stage or a project on hold, "
+            "mark a minor finding of a build fixed, mark "
             "a waiting item done or misfiled, mark a switch's step done, settle a minor decision that is not the "
             "operator's or make a decision major, move a round up to a heavier flow, decide a "
             "thread of the design's "
@@ -1120,7 +1128,9 @@ def _declare_mark(verbs) -> None:
                              "with --step, the stage B<n> for a stage's step and left "
                              "out for a round's own step; "
                              "with --reread, a recorded report's file; with --tags, "
-                             "a ruling, C<n> of a round or S<n> of a project; left "
+                             "a ruling, C<n> of a round or S<n> of a project; with "
+                             "--hold or --release, a stage, B<n>, or left out for "
+                             "every stage of a PROJECT; left "
                              "out with --flow, --lead and --restamp, which mark the "
                              "round")
     form = parser.add_mutually_exclusive_group(required=False)
@@ -1148,6 +1158,15 @@ def _declare_mark(verbs) -> None:
                            "now on, as moxi/x:B1,moxi/y:B2, beside the ones it needs "
                            "already; only the operator takes one off (rule "
                            "unafter:B<n>=<project>/<slug>:B<m>)")
+    form.add_argument("--hold", action="store_true",
+                      help="the stage B<n>, or with a PROJECT every stage of it, the "
+                           "ones added later included, waits on purpose; shown as on "
+                           "hold, and refuses nothing; a stage's own mark, held or "
+                           "released, wins over its project's; needs --record")
+    form.add_argument("--release", action="store_true",
+                      help="take a hold off the stage B<n>, which then stays off hold "
+                           "whatever its PROJECT's mark says, or off a PROJECT; a "
+                           "commission of the stage releases it too; needs --record")
     form.add_argument("--step", metavar="STEP",
                       help="set or clear who works a step of the round or of an open "
                            "build, with --worker NAME|none or --queued --brief FILE "
@@ -1272,13 +1291,17 @@ def _declare_mark(verbs) -> None:
                              "with --restamp, a pointer to where the lead named what "
                              "edited the design, of those shapes; "
                              "with --put, a pointer to the message that put the "
-                             "question, of those shapes")
+                             "question, of those shapes; "
+                             "with --hold or --release, a pointer to the ruling that "
+                             "says so, of those shapes")
     _writes(parser)
 
 
 def _mark(args, out) -> int:
     from . import marking, questions
 
+    if args.hold or args.release:
+        return _mark_hold(args, out)
     if args.step is not None:
         return _mark_step(args, out)
     if args.start_builder is not None or args.start_queued or args.start_clear:
@@ -1617,6 +1640,28 @@ def _mark_start(args, out) -> int:
                   if now.is_queued else "not queued")
         print(f"{done.name} {done.stage}   self-start: builder "
               f"{now.builder or 'the round lead'}, {queued}", file=out)
+    _warn_of(done.failed, args.prog, args.verb)
+    return codes.OK
+
+
+def _mark_hold(args, out) -> int:
+    """`mark ROUND B<n>|PROJECT --hold|--release --record PTR`: a stage, or every stage
+    of a project, waits on purpose, or no longer."""
+    from . import marking, on_hold, state
+
+    if any((args.start_builder is not None, args.start_queued, args.start_clear,
+            args.worker is not None, args.queued, args.harness is not None,
+            args.brief is not None, args.commit, args.no_behaviour_change)):
+        raise BadArgument("--hold and --release are a mark of their own, with --record "
+                          "alone", f"{args.prog} mark ROUND B<n> --hold --record PTR")
+    done = marking.set_hold(args.target, args.id, held=args.hold, record=args.record,
+                            by=_actor(args))
+    stands = on_hold.WORDS if done.mark.state == state.HELD else f"not {on_hold.WORDS}"
+    covers = ("" if done.stage is not None
+              else ", every stage with no mark of its own")
+    already = "" if done.event is not None else "   (marked so already: nothing was written)"
+    print(f"{' '.join(filter(None, (done.name, done.stage)))}   {stands}{covers}   "
+          f"record: {done.mark.record}{already}", file=out)
     _warn_of(done.failed, args.prog, args.verb)
     return codes.OK
 
@@ -1980,10 +2025,10 @@ def _commission(args, out) -> int:
 def _declare_brief(verbs) -> None:
     from .settings import BRIEF_ROLES
 
-    said = ("Write the briefs a worker of an open build is handed: one per slice of a "
-            "build, in order; one for a fix, holding every open finding in order, or "
-            "one per group when --slices splits them; one for a merge or a check; for "
-            "a build, the stage's base brief first. Each worker's brief is sized as "
+    said = ("Write the briefs a worker of an open build is handed: one for a build, "
+            "holding every slice in order, after the stage's base brief; one for a fix, "
+            "holding every open finding in order, or one per group when --slices splits "
+            "them; one for a merge or a check. Each worker's brief is sized as "
             "mark --brief sizes one. Prints the paths one a line, in order, the base "
             "brief first, after 'base: '.")
     parser = verbs.add_parser("brief", help=said, description=said)
@@ -1993,19 +2038,19 @@ def _declare_brief(verbs) -> None:
     parser.add_argument("--role", required=True, choices=list(BRIEF_ROLES),
                         help="whom the brief is for")
     parser.add_argument("--slices", metavar="FILE",
-                        help="a build's slices, one a line, in the order they run; for a "
-                             "fix, the groups of the report's open findings a lead splits "
-                             "on purpose, each line starting with their ids, then what "
-                             "they share; without it a fix is one brief holding every "
-                             "open finding, in order")
+                        help="a build's slices, one a line, in the order they run, all "
+                             "held by its one brief; for a fix, the groups of the "
+                             "report's open findings a lead splits on purpose, each line "
+                             "starting with their ids, then what they share; without it "
+                             "a fix is one brief holding every open finding, in order")
     parser.add_argument("--report", metavar="FILE",
                         help="for a fix, the check or verification report whose open "
                              "findings it fixes; for a check, the earlier report a "
                              "re-check restates")
     parser.add_argument("--base-read", metavar="PATH", action="append", default=[],
                         dest="base_reads",
-                        help="for a build, what its stage base brief gives every slice: a "
-                             "file of the round folder, whose text it holds, or a path in "
+                        help="for a build, what its stage base brief gives the builder: "
+                             "a file of the round folder, whose text it holds, or a path in "
                              "the repo, read as it was at the build's base commit; repeat "
                              "for more")
     parser.add_argument("--note", metavar="TEXT", help="a lead note, last in the brief")
@@ -2628,6 +2673,8 @@ def _finish(args, out) -> int:
                   f"{one.kept.line()}", file=out)
     print(f"finished {done.stage}" if done.event is not None
           else f"{done.stage} was already recorded as finished", file=out)
+    if done.owed is not None:
+        print(f"render: {done.owed}", file=out)
     if done.install is not None:
         print(done.install, file=out)
     _cleanup_lines(done.removed, done.kept, out, done.unscanned)
@@ -3202,6 +3249,38 @@ def _land(args, out) -> int:
     return codes.OK
 
 
+def _declare_quiet(verbs) -> None:
+    from . import quiet
+
+    said = ("Run a command only while no gated rounds process (check holding its slot, "
+            "finish, verdict or lander pass) is at work. Waits up to --patience-minutes "
+            "without holding new work back, then writes pending.json, confirms no live "
+            "ticket stands, and runs the command; exits 75 at --give-up-minutes.")
+    parser = verbs.add_parser("quiet", help=said, description=said)
+    parser.add_argument("--patience-minutes", type=float,
+                        default=quiet.DEFAULT_PATIENCE_MINUTES, metavar="N",
+                        help="minutes to wait for live tickets before writing pending.json "
+                             f"to hold new gated work back (default "
+                             f"{quiet.DEFAULT_PATIENCE_MINUTES:g})")
+    parser.add_argument("--give-up-minutes", type=float,
+                        default=quiet.DEFAULT_GIVE_UP_MINUTES, metavar="N",
+                        help="minutes to wait before removing pending.json and exiting 75 "
+                             f"without running the command (default "
+                             f"{quiet.DEFAULT_GIVE_UP_MINUTES:g})")
+    parser.add_argument("command", nargs=argparse.REMAINDER, metavar="COMMAND",
+                        help="the command and its arguments, after --")
+
+
+def _quiet(args, out) -> int:
+    from . import quiet
+
+    command = list(args.command or ())
+    if command[:1] == ["--"]:
+        command = command[1:]
+    return quiet.run(command, patience_minutes=args.patience_minutes,
+                     give_up_minutes=args.give_up_minutes)
+
+
 # -- throughput --------------------------------------------------------------------------
 
 def _declare_throughput(verbs) -> None:
@@ -3570,6 +3649,7 @@ _DECLARE: tuple[Callable, ...] = (
     _declare_queue,
     _declare_line,
     _declare_land,
+    _declare_quiet,
     _declare_throughput,
     _declare_serve,
     _declare_show,
@@ -3598,6 +3678,7 @@ _VERBS: dict[str, Callable] = {
     "open": _open,
     "precheck": _precheck,
     "queue": _queue,
+    "quiet": _quiet,
     "render": _render,
     "rule": _rule,
     "search": _search,
@@ -3631,13 +3712,16 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi rounds") -> int
         parser.print_usage(sys.stderr)
         print(f"{prog}: name a verb", file=sys.stderr)
         return codes.USAGE
-    from . import write
+    from . import needs, quiet, write
 
     try:
-        with write.watching() as writes:
+        with write.watching() as writes, needs.reading():
             code = _VERBS[args.verb](args, sys.stdout)
         _say_closed(writes, sys.stdout)
         return code
+    except quiet.Restarted as exc:
+        # A gated verb started again on Windows as a child; exit with its code.
+        return exc.code
     except Refused as exc:
         print(f"{prog} {args.verb}: {exc}", file=sys.stderr)
         return exc.exit_code

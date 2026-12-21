@@ -221,6 +221,7 @@ class FakeBackend:
         #: The runner the core's fence uses when a call passes none.
         self.runner = runner if runner is not None else FakeSupervisor(self.root)
         self._path_source = path_source
+        self.holds: set[str] = set()
 
     # -- writing -----------------------------------------------------------------------------
 
@@ -601,7 +602,10 @@ class FakeBackend:
             out.append(UnitState(unit.module, unit.name, unit.kind, self.name, state,
                                  pid=pid, last=last, detail=detail,
                                  log=None if state == "missing" else self.log(unit),
-                                 enabled=enabled, wrapped=self._wrapped(service),
+                                 enabled=enabled,
+                                 held=(unit.name in self.holds
+                                       if not unit.marked and unit.kind == "daemon" else None),
+                                 wrapped=self._wrapped(service),
                                  triggers=named[0] if named else None))
         return enabled_by_socket(units, out, self._static)
 
@@ -609,6 +613,14 @@ class FakeBackend:
         from moxi.units import Definition
 
         return Definition(ref, self.name, problem="the fake backend reads no definition")
+
+    def hold(self, ref: str, fence: Fence) -> Acted:
+        self.holds.add(ref)
+        return Acted(None, ref, "hold", ok=True)
+
+    def release(self, ref: str, fence: Fence) -> Acted:
+        self.holds.discard(ref)
+        return Acted(None, ref, "release", ok=True)
 
     def log(self, unit: UnitRef) -> str | None:
         if unit.kind == "socket":

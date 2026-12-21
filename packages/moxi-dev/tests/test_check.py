@@ -1498,15 +1498,15 @@ def test_a_tag_fails_the_check_and_stops_it_before_the_packages(repo, capsys):
 
 
 def test_the_release_step_runs_whatever_the_change_picks(repo, capsys):
-    # A CHANGELOG behind its version, committed: no change since `--base HEAD` picks turns.
-    commit_file(repo, "packages/turns/CHANGELOG.md", "# Changelog\n\n## 0.0.9\n")
+    # A CHANGELOG with no Unreleased, committed: no change since `--base HEAD` picks turns.
+    commit_file(repo, "packages/turns/CHANGELOG.md", "# Changelog\n\n## 0.1.0 (2026-01-01)\n")
     runs = Runs()
     result = run_check(repo, runs, base="HEAD")
     assert result.code == 1 and result.release == "fail"
     assert ("| packages: none | lock pass | tags pass | refs pass | names pass | ruff pass | "
             "renames none | release fail |") in result.line()
-    assert ("moxi-dev check: packages/turns: CHANGELOG.md: its first version heading is "
-            "0.0.9, but project.version is 0.1.0;") in capsys.readouterr().out
+    assert ("moxi-dev check: packages/turns: CHANGELOG.md: has no ## Unreleased heading; "
+            "add ## Unreleased") in capsys.readouterr().out
 
 
 def bump_sessions(repo: Path) -> None:
@@ -1527,7 +1527,7 @@ def test_a_scoped_check_refuses_a_version_changed_since_the_fork(repo, capsys):
 def test_a_scoped_check_lets_a_release_commit_change_the_version(repo):
     bump_sessions(repo)
     commit_file(repo, "packages/sessions/CHANGELOG.md",
-                "# Changelog\n\n## 0.1.1 (2026-02-01)\n\n- next\n\n"
+                "# Changelog\n\n## Unreleased\n\n## 0.1.1 (2026-02-01)\n\n- next\n\n"
                 "## 0.1.0 (2026-01-01)\n\n- The first release.\n")
     result = run_check(repo, Runs())
     assert result.code == 0 and result.release == "pass"
@@ -1536,9 +1536,6 @@ def test_a_scoped_check_lets_a_release_commit_change_the_version(repo):
 @pytest.mark.parametrize("mode", [{"full": True}, {"static": True}])
 def test_full_and_static_compare_nothing_with_a_fork(repo, mode):
     bump_sessions(repo)
-    # The CHANGELOG reads the new shape, so the bump alone is what a fork would refuse.
-    commit_file(repo, "packages/sessions/CHANGELOG.md",
-                "# Changelog\n\n## Unreleased\n\n## 0.1.0 (2026-01-01)\n")
     result = run_check(repo, Runs(), **mode)
     assert result.release == "pass"
 

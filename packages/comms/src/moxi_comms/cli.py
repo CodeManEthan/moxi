@@ -129,15 +129,17 @@ cold, on any adapter, is HELD: the message is posted as an ordinary one, exit 0,
 waits for that session's next start, /clear, compaction or turn (an `agent-N` has only
 its current session, and its held mail ends with its binding). The `sent` line comes
 first, one `held:` line per held recipient with when its cache went cold, and the last
-line says when each held recipient reads it.
+line says when each held recipient reads it. A recipient whose session a usage limit has
+stopped (its read is `unknown`, code `limit-blocked`) is held the same way, and its
+`held:` line says since when.
 Recipients that pass get the message now. An agent comms has no clock for, a model with
 no lifetime row included, reads `no-cache` and gets its mail at once, and the send
 reports it `unchecked` with a line saying why, since it may wake a cold session. A read
 comms cannot make refuses the whole post -- nothing posted, exit 75 (`TEMPFAIL`, outcome
 `cache-unread`) -- and the refusal opens with "Nothing was sent:" and each refused
 recipient's reason, and closes with "Nothing was sent.": a bound recipient whose read is
-`unknown` (no session id yet, a transcript comms cannot read), a failed `session` query,
-a name that unbound while comms checked it, and, with `[cache] required = true`, a read
+`unknown` for another reason (no session id yet, a transcript comms cannot read), a
+failed `session` query, a name that unbound while comms checked it, and, with `[cache] required = true`, a read
 that finds the cache module missing. There is no size exception and no sender exemption: the operator's
 lane and every reserved name are held like any agent. There is no
 override. On every exit path the outcome line is last and every NOTE comes before it,
@@ -836,8 +838,15 @@ def cmd_doctor(args, ctx: Context) -> int:
     for name in DOCTOR_BINARIES:
         path = moxi_paths.which(name, {**os.environ, **ctx.env})
         row(name, f"{path}, {_binary_version(path)}" if path else "not on PATH")
-        if name == "codex" and sys.platform == "win32":
-            row("", CODEX_SANDBOX_UNPROVED)
+        if name == "codex":
+            from .adapters.codex_wrapper import _host_refusal
+
+            reason = _host_refusal(ctx.env)
+            if reason is not None:
+                row("", "moxi comms codex is refused here, as turns' Codex host can't "
+                    f"start: {reason}")
+            if sys.platform == "win32":
+                row("", CODEX_SANDBOX_UNPROVED)
 
     socket_path = ctx.socket_path or daemon_socket()
     try:
@@ -1287,9 +1296,14 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
                          "MOXI_COMMS_BACKEND, then the config file, then local)")
     sub = ap.add_subparsers(dest="verb", required=True)
 
-    # `claude`, `codex`, `opencode` and `pi` are the wrappers (`adapters/session.py`,
-    # `adapters/codex_wrapper.py`, `adapters/opencode_wrapper.py`, `adapters/pi_wrapper.py`), each with a parser of its own;
+    # `acp`, `claude`, `codex`, `opencode` and `pi` are the wrappers (`adapters/acp_wrapper.py`,
+    # `adapters/session.py`, `adapters/codex_wrapper.py`, `adapters/opencode_wrapper.py`,
+    # `adapters/pi_wrapper.py`), each with a parser of its own;
     # `main` hands it every argument after the verb. Listed here so `--help` names them.
+    sub.add_parser("acp", add_help=False,
+                   help="start an ACP session with a comms identity, through turns' "
+                        "ACP host (`acp --help` for its options). The options of "
+                        "`moxi comms` itself, such as --backend, do not apply to it")
     sub.add_parser("claude", add_help=False,
                    help="start a Claude Code session with a comms identity "
                         "(`claude --help` for its options). The options of "
@@ -1606,6 +1620,9 @@ def main(argv=None, ctx: Context | None = None, *, prog: str = PROG) -> int:
     """`moxi comms <verb>`: the umbrella calls this in process as `main(argv,
     prog="moxi comms")`, so the usage and help lines name the command as typed."""
     argv = list(argv if argv is not None else sys.argv[1:])
+    if argv[:1] == ["acp"]:
+        from .adapters import acp_wrapper
+        return acp_wrapper.main(argv[1:], prog=f"{prog} acp")
     if argv[:1] == ["claude"]:
         from .adapters import session
         return session.main(argv[1:], prog=f"{prog} claude")

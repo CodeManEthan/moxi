@@ -104,6 +104,7 @@ class Off:
     the operator ruled off (`ruled_off`) and the rows found not switches
     (`not_switches`)."""
 
+    installs: tuple[switches.Switch, ...] = ()
     yours: tuple[str, ...] = ()
     leads: tuple[str, ...] = ()
     your_marks: tuple[str, ...] = ()
@@ -115,7 +116,8 @@ class Off:
     @property
     def is_open(self) -> bool:
         """Some step is still open: the landing is still off."""
-        return bool(self.yours or self.leads or self.your_marks or self.lead_marks
+        return bool(self.installs or self.yours or self.leads
+                    or self.your_marks or self.lead_marks
                     or self.answer)
 
     def said(self) -> str:
@@ -140,13 +142,15 @@ def off_from(listed: Iterable[switches.Switch], *,
     who owes each open step and what (`switches.obligation`). A switch turned on, or
     whose stage left the plan, is not named."""
     found: dict[str, list[str]] = {field: [] for field, _words in GROUPS}
+    installs: list[switches.Switch] = []
     with switches.one_show_per_module():
-        _sort_into(found, listed, core)
-    return Off(**{field: tuple(items) for field, items in found.items()})
+        _sort_into(found, installs, listed, core)
+    return Off(installs=tuple(installs),
+               **{field: tuple(items) for field, items in found.items()})
 
 
-def _sort_into(found: dict[str, list[str]], listed: Iterable[switches.Switch],
-               core: switches.Core | None) -> None:
+def _sort_into(found: dict[str, list[str]], installs: list[switches.Switch],
+               listed: Iterable[switches.Switch], core: switches.Core | None) -> None:
     for one in listed:
         if one.state == switches.NOT_SWITCH:
             found["not_switches"].append(
@@ -154,6 +158,8 @@ def _sort_into(found: dict[str, list[str]], listed: Iterable[switches.Switch],
                 f"{f' ({one.what})' if one.what else ''}")
         elif one.state == switches.RULED_OFF:
             found["ruled_off"].append(one.id)
+        elif one.is_open and one.kind == switches.INSTALL:
+            installs.append(one)
         elif one.is_open:
             owed = switches.obligation(one, core)
             if owed is not None and owed.what == switches.MARK_OWED:
@@ -190,8 +196,14 @@ def text(name: str, stage: str, *, target: str, commit: str,
     """The Landed line of `name`'s `stage`, on `target` at `commit`, from `batch` when a
     lander landed it, saying what of its switches is still off (`off`)."""
     where = commit[:12] + (f", batch {batch}" if batch else "")
-    head = "Landed, still off" if off is not None and off.is_open else "Landed"
+    install = None if off is None or not off.installs else off.installs[0]
+    head = ("Landed, not installed yet" if install is not None else
+            "Landed, still off" if off is not None and off.is_open else "Landed")
     line = f"{head}: {name} {stage} is on {target} ({where})."
+    if install is not None:
+        how = (install.how or "update the install").strip().rstrip(".")
+        line += (f" The install at {install.prefix or 'the recorded prefix'} doesn't "
+                 f"carry it yet ({install.id}); {how}.")
     said = "" if off is None else off.said()
     return f"{line} {said}" if said else line
 
