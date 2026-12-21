@@ -6,6 +6,7 @@ nothing. Two tests run against the launcher's real interface 8 on the test's own
 from __future__ import annotations
 
 import os
+import sys
 import uuid
 from contextlib import ExitStack
 from types import SimpleNamespace
@@ -266,6 +267,61 @@ def test_a_run_sent_back_to_waiting_after_a_granted_rejoin_leaves_again(
     assert fake.calls == ["leave", "rejoin:False", "leave"]
     assert seen["away"] == 1
     assert seen["restored"] == (1 if back == "not-ready" else 0)
+
+
+def test_a_check_with_lanes_leaves_the_count_before_its_coordinated_wait(
+        fake, holder, monkeypatch, tmp_path):
+    held_lock = holder(checking.lock_file())
+    watch_runs(monkeypatch, fake.calls)
+    result = (0, 0.0, tmp_path / "out", object(), {})
+
+    def coordinated(*_args, initial_why, **_options):
+        fake.calls.append("coordinated")
+        assert initial_why
+        return result
+
+    monkeypatch.setattr(checking, "_coordinated_choose", coordinated)
+    found = checking._Look(unmet=[], worktree=tmp_path, scratch=tmp_path, argv=[],
+                           timeout_s=1.0, lanes=("far",))
+    held = checking._Held(name="p/r", step="check", count=queue_count.found())
+
+    with ExitStack() as keep:
+        assert checking._choose(found, "fix", held=held, keep=keep, settings={},
+                                lane=None) == result
+    held_lock.stdin.close()
+    assert fake.calls == ["slot:False", "leave", "coordinated"]
+
+
+def test_a_local_run_on_the_coordinated_path_rejoins_before_it_holds_its_place_and_runs(
+        fake, monkeypatch, tmp_path):
+    count = queue_count.found()
+    count.leave()
+    fake.rejoins = ["wait", "rejoined"]
+    watch_runs(monkeypatch, fake.calls)
+    now_held = checking._now_held
+
+    def held_seen(held):
+        fake.calls.append("held")
+        now_held(held)
+
+    monkeypatch.setattr(checking, "_now_held", held_seen)
+    found = checking._Look(unmet=[], worktree=tmp_path, scratch=tmp_path,
+                           argv=[sys.executable, "-c", "pass"], timeout_s=60.0,
+                           lanes=("far",))
+    held = checking._Held(name="p/r", step="check", count=count)
+    ticket = check_line.take(checking.lock_file(),
+                             checking._coordinated_fields(found, held))
+
+    with ExitStack() as keep:
+        done = checking._local_coordinated(
+            found, "fix", held=held, keep=keep, ticket=ticket, output=None,
+            limits=held.limits(), close=lambda: fake.calls.append("close"),
+            on_wait=lambda *_args: fake.calls.append("wait"),
+            on_taken=lambda _taken: fake.calls.append("taken"))
+
+    assert done is not None and done[0] == 0
+    assert fake.calls == ["leave", "close", "rejoin:True", "rejoin:True", "held", "close",
+                          "taken", "run"]
 
 
 def me() -> tuple[int, float]:
