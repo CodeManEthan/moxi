@@ -6,8 +6,9 @@ they come from the modules' declarations. Only a module daemon's stop by hand is
 
 Reads never write: they never create the store, never migrate it and never change a byte
 of it. A missing store is an empty list. A store this code can't read raises
-`Unreadable`; one written by a newer services raises `TooNew` (exit 3); one locked past
-the wait raises `Busy` (exit 75).
+`Unreadable`; one written by a newer services raises `TooNew` (exit 3); a migration the
+core refuses raises `UpgradeRefused` (exit 3) carrying that refusal's own text; one
+locked past the wait raises `Busy` (exit 75).
 
 Every write goes through `writing()`, one sequence in this order:
 
@@ -41,7 +42,7 @@ import moxi.paths
 import moxi.store
 
 from . import rows as _rows
-from .errors import Busy, Refused, TooNew, Unreadable
+from .errors import Busy, Refused, TooNew, Unreadable, UpgradeRefused
 from .rows import COLUMNS, MODULE, UserRow
 
 T = TypeVar("T")
@@ -332,6 +333,8 @@ def writing(where: str | None = None) -> Iterator[sqlite3.Connection]:
     try:
         try:
             moxi.store.migrate(conn, STEPS)
+        except moxi.store.StoreUpgradeRefused as exc:
+            raise UpgradeRefused(exc) from None
         except moxi.store.StoreTooNew as exc:
             raise TooNew(where, exc.version, exc.known) from None
         with moxi.store.transaction(conn):
@@ -358,7 +361,7 @@ def write(fn: Callable[[sqlite3.Connection], T], where: str | None = None) -> T:
 def migrate_existing(where: str | None = None) -> bool:
     """Migrate an existing store to this code's schema; make none. True when there was
     a store to migrate. `SETUP` calls it: the first write makes a missing store.
-    Raises `Unreadable`, `TooNew` or `Busy`."""
+    Raises `Unreadable`, `UpgradeRefused`, `TooNew` or `Busy`."""
     where = where or path()
     try:
         if os.path.getsize(where) == 0:
@@ -373,6 +376,8 @@ def migrate_existing(where: str | None = None) -> bool:
         raise unreadable(where, exc) from exc
     try:
         moxi.store.migrate(conn, STEPS)
+    except moxi.store.StoreUpgradeRefused as exc:
+        raise UpgradeRefused(exc) from None
     except moxi.store.StoreTooNew as exc:
         raise TooNew(where, exc.version, exc.known) from None
     except (sqlite3.Error, OSError) as exc:

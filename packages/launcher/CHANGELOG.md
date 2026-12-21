@@ -18,6 +18,10 @@
   holds no folder place. Both new caps ship at 0, which keeps today's count.
 - `queue list`'s `running:` line gives the command count, and `queue show` gains a
   `count:` line for a command job.
+- A launch log at the launcher's own version gets the core's store claim when an installed
+  launcher opens it, without waiting for its lock. A log this code may not upgrade is refused
+  with the core's own words, `[store-upgrade-refused]`, a hint and exit 3, and a crossing that
+  meets it logs those words and gives no line, where it said a newer launcher wrote the log.
 - A Muse launch over ACP refuses `identity`, `scope`, `director` and `skills`, as Muse's other
   targets do. It took them and carried them nowhere.
 - Grok has an `acp` mode for turns' shared ACP host. It takes the launch's folder, keeps an
@@ -80,6 +84,10 @@
 - Keep-warm tells a launch's directors and the operator, once per spell, when it cannot
   read a session's cache, with cache's reason. It tells again after a read succeeds and
   a later one fails.
+- `moxi doctor launcher` warns when Claude Code, Codex, Grok or Muse has a setting it reads
+  from saved config that lets calls run without asking (the rows `asking.<harness>`). The
+  warning names the file, the key and how to put it back, and says when your launch
+  defaults do the same.
 - The queue asks rounds for a step's tier only when a lane could take the job, right before
   it starts. It asked for every waiting step at every tick, and each answer reads the
   round's builds in git. Until then a waiting job shows the tier it was last given, and may
@@ -150,6 +158,11 @@
   run. Your own terminal and the launcher's own launches (the queue's tick, relaunch,
   keep-warm, recycle) are never refused, and the setting no longer needs turns. Library:
   `declare_guard.refuse_undeclared`, `declare.Undeclared`.
+- A queued Antigravity run that stops at agy's quota card asks usage once for agy's own
+  reading, and holds the lane to the used-up window's reset when it agrees with the
+  card's, or when the card's reset can't be parsed. Otherwise the card's reset holds, then
+  24 hours, as before. The notice and the `quota-card` event's `reset_from` say which.
+  The waiter needs usage with its Antigravity reader for this.
 
 ## 0.1.5 (2026-12-18)
 

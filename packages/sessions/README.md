@@ -824,6 +824,12 @@ unreadable parts, `find` probes it as `unreadable`, and `moxi sessions read` exi
 naming the list. A list that can't be read, or isn't a cut list, refuses every read
 rather than fall back to the live roots. `moxi sessions root` prints the list's folders.
 
+`check_cut_list(path)` says how the entries of the cut list at `path` check out now,
+checked as a read checks them, and writes nothing: how many it holds, how many are
+changed, gone, or in an archive folder that doesn't answer, how many sessions it holds,
+and each session with an entry changed or gone. A session the harness deleted, with no
+archive copy, shows there.
+
 The transcript-read guard keeps covering every live root and adds each of the list's
 folders that is none of them, so a folder the list names is guarded however the seat's
 own roots are set. A folder listed from an archive folder is compared as an archive folder
@@ -875,7 +881,12 @@ default or alternate into words (`cat ${x:- <transcript> }`), each of them is ju
 word. A script a command hands a shell is read the
 same way, in that shell's language: a `-c` argument (`bash -lc`, `bash --login -c`,
 `bash -co pipefail`), a heredoc or here-string fed to a shell, literal text `echo` or
-`cat` pipes into one, and `pwsh -Command` and `cmd /c` scripts. The refusal points the agent to `moxi sessions read <session>` (adding `--harness <harness>`
+`cat` pipes into one, and `pwsh -Command` and `cmd /c` scripts. What the command's own text
+settles is followed too: a glob that can match a transcript root or something under one
+(`cat ~/.cl*/projects/*/x.jsonl`), a variable set in the same command (`d=~/.claude; ls
+$d/projects`), and a path or bare word after a literal `cd` (`cd ~/.claude && ls projects`).
+A glob is compared by its text, so it is refused whether or not a file is there, and one
+that reaches a root through a symbolic link is found by a short look at the disk. The refusal points the agent to `moxi sessions read <session>` (adding `--harness <harness>`
 for every harness other than `claude`). The roots are each harness's live roots (Claude's
 configured account folders included), any enabled Cowork roots, each archive folder, and
 each folder of a configured cut list. An archive
@@ -899,13 +910,29 @@ reads transcripts for its agents can be let through by adding its verb:
 A call it can't judge runs, so one fault never refuses every read; `moxi doctor sessions`
 shows the fault in its `guard` row. The one exception is a configured cut list that can't
 be read (above). That row is `off` when the guard is off, `ok` when it
-is on and turns is there to enforce it, and `warn` when it is on and turns is not
-installed, since then nothing enforces it, or while the configured cut list can't be
-loaded, since then it refuses every call that names a path.
+is on, turns is there to enforce it and turns offers the shell interface, and `warn` when
+it is on and turns is not installed, since then nothing enforces it, when turns is
+installed but offers no shell interface, since then shell commands aren't judged until
+turns is updated, or while the configured cut list can't be loaded, since then it refuses
+every call that names a path.
 
 The guard is a nudge, not a boundary. Its known gaps:
 
-- A relative path after `cd`, a variable, or a path a script builds gets past it.
+- A variable the command doesn't set itself, a command's output used as a path, a brace
+  expansion (`~/.{claude,codex}/...`), or a path a script builds gets past it.
+- Of a command over 64 KiB, or one whose path work passes 10,000 characters, only the paths
+  as written are judged. A path is charged its length, a folder a `cd` joins has a length
+  limit, and a settled path is charged again for its realpath.
+- In PowerShell a variable in single quotes is put in too, since the shell reader doesn't
+  tell those quotes apart there. In sh a wildcard in double quotes or after a backslash is
+  read as a glob, so `git add "*"` is refused where the shell expands nothing.
+- In a glob a leading dot must be written: `~/*/projects` passes, since bash and zsh match
+  no `.claude` with `*`. After `shopt -s dotglob` they do, and the guard doesn't see it.
+- A glob that could match a root is refused even when you mean another folder beside it:
+  `ls ~/.claude/*/` names `projects` too. Name the folder instead.
+- It needs a turns that offers interface 9. With an older one, shell commands run unjudged,
+  the log says the guard couldn't judge them, and `moxi doctor sessions` warns that they
+  aren't judged until turns is updated.
 - A heredoc's body fed to anything but a shell is not read as commands; only the
   substitutions of an unquoted one are.
 - A path counts only when it is a transcript root or lies under one, so a search that
@@ -921,9 +948,9 @@ The guard is a nudge, not a boundary. Its known gaps:
   compares an archive folder by its written path and never resolves it.
 - OpenCode's root is its database file, so the `opencode.db-wal` and `opencode.db-shm`
   files beside it are not under it.
-- The doctor's `ok` means the switch is on and turns is installed. It doesn't check that
-  turns' guard loader has the guard on, so a loader that misses it without reporting a
-  problem still reads `ok`.
+- The doctor's `ok` means the switch is on, turns is installed and it offers the shell
+  interface. It doesn't check that turns' guard loader has the guard on, so a loader that
+  misses it without reporting a problem still reads `ok`.
 - A word that starts with `/` is read as a path even when it is text, quotes or not:
   `echo '<transcript path>'` is refused. A quoted
   sentence that holds such a path is one word that doesn't start with `/`, and passes.
@@ -935,12 +962,14 @@ The guard is a nudge, not a boundary. Its known gaps:
 ### The roots a call reaches
 
 Another guard can read a call's paths with the same reader. `named_under(call, roots, *,
-reach=False, escapes=(), exceptions=None, strict=False)` takes turns' tool call and a list of absolute
-roots, and gives, in the order given, each root a path the call names is at or under. Any call the
-transcript-read guard doesn't judge is read by turns' `touched_files`, so every file a
-write call touches counts: Claude Code's `Write`, `Edit`, `MultiEdit` and `NotebookEdit`,
-OpenCode's and Pi's `write` and `edit`, and each file of a Codex `apply_patch`, both ends
-of a move. With `reach`, it also gives each root at or under a path the call searches
+reach=False, escapes=(), exceptions=None, strict=False)` takes turns' tool call and a
+list of absolute roots, and gives, in the order given, each root a path the call names
+is at or under. It reads a shell command's paths as they are written, and follows no
+glob, variable or `cd`; a guard that needs those reads them with turns' `shell_paths`.
+Any call the transcript-read guard doesn't judge is read by turns' `touched_files`, so
+every file a write call touches counts: Claude Code's `Write`, `Edit`, `MultiEdit` and
+`NotebookEdit`, OpenCode's and Pi's `write` and `edit`, and each file of a Codex
+`apply_patch`, both ends of a move. With `reach`, it also gives each root at or under a path the call searches
 below (a `Grep` or `Glob` path, Pi's `grep`, `find` and `ls`, every shell word), and a
 shell command reaches its working folder too, so a search that starts above a root
 reaches it. Paths and roots are compared as written and by their real paths, and on
@@ -954,8 +983,7 @@ through a form, as written or real, under none of them, while a search from a fo
 holding the root reaches it whatever its exceptions. `find_loopback(text)` gives the first
 loopback origin in a text, read as the local-path cut reads one, or None. A Pi path Pi's reader
 can't place raises ValueError, so a guard that must fail closed can, and a call that needs
-turns' reader raises LookupError when turns can't be loaded. The transcript-read guard
-doesn't call it, and what it refuses is unchanged.
+turns' reader raises LookupError when turns can't be loaded or is too old to have it.
 
 `strict` is for a guard that must fail closed. It reads a tool neither reader knows by its
 input: a `command` or `cmd` as shell text (PowerShell's where the tool's name says so), a
@@ -1642,7 +1670,7 @@ needs the `secrets` extra beside it.
 
 ## Interfaces
 
-`moxi_sessions.api` offers interfaces 2 to 16. Interface 3 is interface 2 plus
+`moxi_sessions.api` offers interfaces 2 to 17. Interface 3 is interface 2 plus
 `retention()` and `Retention`; a module that calls them loads sessions with
 `interface=3`. Interface 4 is interface 3 plus the list's reads: `sessions_list`,
 `sessions_more`, `sessions_newest`, `session_dirs` and `session_opened`; a module
@@ -1707,6 +1735,10 @@ session, *, app=None)`, `formats()`, the format contract (`Member`, `Pick`,
 `moxi.sessions.formats` (`FORMATS_GROUP`) and `moxi.sessions.stored` (`STORED_GROUP`);
 `roots()` also gives the upload store, kind `UPLOADED`, once made. A module that calls
 them loads sessions with `interface=16`. Every call of interface 7 behaves as it did.
+
+Interface 17 is interface 16 plus `check_cut_list` and `CutListCheck` (see [Reading
+through the list](#reading-through-the-list)); a module that calls them loads sessions
+with `interface=17`.
 
 `writer(record)` names who a message or tool call's harness says wrote it, from the
 record's role, `injected`, `origin_kind` and flags, never its text: `person` (typed at

@@ -1241,6 +1241,52 @@ def test_deliver_of_an_unknown_launch_exits_3(capsys):
     assert code == codes.REFUSED and out == "no launch r-1 in the launch log\n"
 
 
+def refusal(path="launcher.db"):
+    """The core's refusal of a launch log that this code may not upgrade."""
+    return core_store.StoreUpgradeRefused(path, 11, 12, SimpleNamespace(kind="loose"), None)
+
+
+def test_a_launch_log_this_code_may_not_upgrade_is_refused_with_its_own_words(
+        monkeypatch, capsys):
+    def refused(*args, **kwargs):
+        raise refusal()
+    monkeypatch.setattr(store, "connect", refused)
+    code, _, err = run(["deliver", "r-1", "--pid", "1"], capsys)
+    line, hint = err.splitlines()
+    assert code == codes.REFUSED == 3
+    assert line == f"moxi launcher deliver: {refusal()} [store-upgrade-refused]"
+    assert "a newer" not in line and "Nothing was changed" in line
+    assert hint == ("hint: use or upgrade the installed Moxi, or set "
+                    "MOXI_CHECKOUT_STORE_UPGRADE=1 for this command")
+
+
+#: The launcher's entries, and comms' wrappers that start agents: each takes the core's
+#: upgrade answer out of its environment as it is imported, before its own code runs.
+ENTRIES = ("moxi-comms-claude", "moxi-comms-codex", "moxi-comms-opencode", "moxi-comms-pi",
+           "moxi-comms-shim", "moxi-launcher-job", "moxi-launcher-queue")
+
+
+@pytest.mark.parametrize("name", ENTRIES)
+def test_an_entrys_child_does_not_get_the_upgrade_answer(tmp_path, name):
+    child = "import os; print(os.environ.get('MOXI_CHECKOUT_STORE_UPGRADE', 'absent'))"
+    file = tmp_path / "entry.py"
+    file.write_text(
+        "import subprocess, sys\n"
+        "from importlib.metadata import entry_points\n"
+        f"found = [e for e in entry_points(group='console_scripts') if e.name == {name!r}]\n"
+        "if not found:\n    print('not installed')\n    raise SystemExit(0)\n"
+        "found[0].load()\n"
+        "sys.stdout.flush()\n"
+        f"subprocess.run([sys.executable, '-c', {child!r}], check=True)\n")
+    env = {**os.environ, "MOXI_CHECKOUT_STORE_UPGRADE": "1"}
+    done = subprocess.run([sys.executable, str(file)], env=env, text=True,
+                          capture_output=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    if done.stdout.strip() == "not installed":
+        pytest.skip(f"{name} is not installed")
+    assert done.stdout.splitlines()[-1] == "absent"
+
+
 def test_deliver_into_a_newer_launch_log_is_refused(monkeypatch, capsys):
     def too_new(*args, **kwargs):
         raise core_store.StoreTooNew("launcher.db", 9, 1)

@@ -240,6 +240,35 @@ that sets one to something other than your default (your `[defaults]` value, els
 shipped one) is refused unless you add `--off-posture`. Put the posture you work with in
 `[defaults]`.
 
+**What a harness has saved.** A harness can also save in its own settings that it doesn't
+ask, and no launch flag shows that. `moxi doctor launcher` reads one key of each and warns
+when its value was tried and let a shell command or a file write run that the harness
+would otherwise ask about (the row `asking.<harness>`):
+
+| Harness | File and key | Values that warn |
+|---|---|---|
+| Claude Code | `settings.json` in `CLAUDE_CONFIG_DIR`, else `~/.claude`: `permissions.defaultMode` | `acceptEdits`, `auto`, `bypassPermissions` |
+| Codex | `config.toml` in `CODEX_HOME`, else `~/.codex`: `default_permissions`, then `sandbox_mode`; independently, `approvals_reviewer` | `:danger-full-access`, `:workspace`; `danger-full-access`, and `workspace-write` except on Windows; `auto_review` |
+| Grok | `config.toml` in `GROK_HOME`, else `~/.grok`: under `[ui]`, `permission_mode`, then `yolo`, then `approval_mode`; Claude Code's `permissions.defaultMode` too | `always-approve`, `auto`, `bypassPermissions`; `true`; `always-approve`; Claude Code's `bypassPermissions` |
+| Muse | `muse/settings.json` in `XDG_CONFIG_HOME`, else `~/.config`: `permissions.default_profile` | `:unrestricted` |
+
+The warning names the file, the key and the value, says how to put it back, and says when
+your `[defaults]` do the same. Some of these values turn off only part of the asking:
+`acceptEdits` covers work inside the project, and Codex's `workspace-write` covers edits
+in a folder you haven't trusted (in a trusted one it is Codex's own default). Codex's
+`default_permissions` takes precedence over `sandbox_mode`. Its
+`approvals_reviewer = "auto_review"` lets a model answer an approval in your place.
+`approval_policy = "never"` gets no warning: it refuses what Codex would have asked about.
+Grok's `permission_mode` takes precedence over its older `yolo` and `approval_mode` keys,
+and Grok also reads Claude Code's saved default mode. Which of the two older keys wins
+isn't confirmed, so `approval_mode = "always-approve"` warns beside `yolo = false` too. Grok's `auto` is already its default
+in a terminal window; it lets calls run unasked in `grok -p` and `grok agent`.
+A file that doesn't read warns too, and a value nobody has tried says so. The doctor reads
+only the folder its own environment names, writes nothing, and opens no sign-in file. It
+doesn't read a project's settings, the single calls you have allowed (Claude Code's
+`permissions.allow`). Where Muse keeps its file on macOS isn't confirmed, so there its row
+says it wasn't looked at. OpenCode and Copilot have no row in this check.
+
 **Grok, and other plain harnesses.** Grok is a plain harness: its catalog file says
 everything a launch needs (the command, its modes, the targets each mode runs in, where
 the first turn goes, the Moxi modules its launches use, whether unknown flags pass on, and
@@ -2748,10 +2777,16 @@ duration on the 1.5.x card, or a clock time such as `Resets 10:47 PM.` on agy 1.
 card, read as that time's next occurrence in the machine's local zone — records that
 the run's harness and account have no room until then, sends one notice quoting the
 card's own first sentence and ends the run, pressing nothing in 1.6.0's picker below
-the input box. A reset it cannot parse holds room for 24 hours and says so in the
-notice. The tick applies that hold to every rotation entry for the same harness and
-account before it asks usage, and `queue list` prints when room is expected. No agy
-usage command runs.
+the input box. Before it records, the waiter asks usage once for that account's
+Antigravity limits; usage runs `agy usage` for it when a read is due by its own settings,
+and answers from its stored readings otherwise. A used-up window whose reset is within
+5 minutes of the card's gives the hold its exact time. When the card's reset cannot be
+parsed, the used-up window that resets first gives it. Without an answer from usage the
+card's own reset holds, and a reset nobody can read holds room for 24 hours. The notice
+and the event's `reset_from` (`agy-usage`, `card` or `fallback`) say which it was. Usage
+is never asked twice for one run's card, nor on a schedule. The tick applies that hold to
+every rotation entry for the same harness and account before it asks usage, and `queue
+list` prints when room is expected.
 
 Every queued run gets its own hand-off destination under the launcher's state directory,
 `queue/<job>/<run>.md`, and reads only what that run wrote there: the tick clears the

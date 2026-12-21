@@ -10,12 +10,16 @@ there are (`posted_while_down`).
 
 import itertools
 import re
+import sqlite3
+import threading
 import time
 
-from conftest import cursor_of, send_turn, wait_for_queue, wait_until, write_config
+from conftest import (cursor_of, send_ready, send_turn, store_rows, wait_for_queue,
+                      wait_until, write_config)
 
 from moxi_comms import cli, constants, machine_line
-from moxi_comms.daemon import Daemon
+from moxi_comms.daemon import WINDOW, Daemon
+from moxi_comms.store import books as books_mod
 from moxi_dev.testing import PROC_WAIT_S
 
 
@@ -410,8 +414,10 @@ def test_a_reader_racing_the_hand_over_writes_no_row_and_hands_nothing_twice(rig
     binding = daemon.bindings[REVIEWER_Q]
     with daemon._lock:
         daemon._queue_add(REVIEWER_Q, msg.id, None)    # a reader that raced the hand-over
+        payload = (binding.window_payloads.get(msg.id)
+                   or binding.overflow.get(msg.id))
     assert _queue(rig, REVIEWER_Q) == set()
-    assert not daemon._claim(binding, msg.id)          # handed is handed
+    assert daemon._claim(binding, payload) == "had"     # handed is handed
     daemon._release(binding, flagged=True)
     daemon.rescan()
     assert _queue(rig, REVIEWER_Q) == set()
@@ -507,3 +513,296 @@ def test_mail_posted_while_the_daemon_was_down_is_all_delivered_after_boot_once(
     assert wait_until(lambda: last.replaying is False)
     time.sleep(0.2)
     assert last.queue == []
+
+
+def test_a_failed_room_read_leaves_the_message_waiting_live_and_at_release(
+        rig, monkeypatch):
+    first = rig.shim(name="reviewer", scope="proj-a")
+    second = rig.shim(name="planner", scope="proj-a")
+    assert wait_until(lambda: first.replaying is False and second.replaying is False)
+
+    real_channel_name = rig.record.channel_name
+    fail_once = [True]
+
+    def flaky_room(channel_id):
+        if fail_once[0]:
+            fail_once[0] = False
+            raise RuntimeError("room lookup failed")
+        return real_channel_name(channel_id)
+
+    monkeypatch.setattr(rig.record, "channel_name", flaky_room)
+    live_msg = rig.post_as("agent-6", ["reviewer@proj-a", "planner@proj-a"],
+                           "live room fail")
+
+    wait_for_queue(second, 1)
+    assert [p["message_id"] for p in second.queue] == [live_msg.id]
+    assert wait_until(lambda: live_msg.id in _queue(rig, REVIEWER_Q))
+    assert live_msg.id not in rig.daemon.bindings[REVIEWER_Q].delivered
+    assert first.queue == []
+
+    send_ready(first, "clear")
+    wait_for_queue(first, 1)
+    assert [p["message_id"] for p in first.queue] == [live_msg.id]
+
+    # At a release: one failing room read skips that row without holding up the row behind.
+    held_a = rig.post_as("agent-6", [REVIEWER_Q], "release room fail", next_turn=True)
+    held_b = rig.post_as("agent-6", [REVIEWER_Q], "behind room fail", next_turn=True)
+    assert wait_until(lambda: {held_a.id, held_b.id} <= _queue(rig, REVIEWER_Q))
+    fail_once[0] = True
+    send_ready(first, "clear")
+    wait_for_queue(first, 2)
+    assert [p["message_id"] for p in first.queue][1:] == [held_b.id]
+    assert held_a.id not in rig.daemon.bindings[REVIEWER_Q].delivered
+
+    send_ready(first, "clear")
+    wait_for_queue(first, 3)
+    assert [p["message_id"] for p in first.queue][2:] == [held_a.id]
+
+
+def test_a_failed_author_read_leaves_mail_waiting_and_feeds_indexes_at_release(
+        rig, monkeypatch):
+    sender = rig.shim(name="herald", global_=True)
+    first = rig.shim(name="reviewer", scope="proj-a")
+    second = rig.shim(name="planner", scope="proj-a")
+    assert wait_until(lambda: not sender.replaying and not first.replaying
+                      and not second.replaying)
+
+    real_attribute = rig.daemon.attribute
+    fail_for: set[str] = set()
+    fail_next_live = [True]
+
+    def flaky_attribute(msg, *, live=False):
+        if live and fail_next_live[0]:
+            fail_next_live[0] = False
+            raise RuntimeError("author lookup failed live")
+        if not live and msg.id in fail_for:
+            fail_for.discard(msg.id)
+            raise RuntimeError("author lookup failed at release")
+        return real_attribute(msg, live=live)
+
+    monkeypatch.setattr(rig.daemon, "attribute", flaky_attribute)
+    body = machine_line.compose(["reviewer@proj-a", "planner@proj-a"],
+                                "please answer", posture=machine_line.POSTURE_ONCE)
+    ask_msg = rig.record.post_as_identity("herald", rig.names_channel, body)
+
+    assert wait_until(lambda: ask_msg.id in _queue(rig, REVIEWER_Q)
+                      and ask_msg.id in _queue(rig, "planner@proj-a"))
+    assert ask_msg.id not in rig.daemon.sent_by_id
+    assert ask_msg.id not in rig.daemon.asks
+
+    send_ready(first, "clear")
+    wait_for_queue(first, 1)
+    assert [p["message_id"] for p in first.queue] == [ask_msg.id]
+    assert ask_msg.id in rig.daemon.sent_by_id
+    assert rig.daemon.asks[ask_msg.id]["open"] == {REVIEWER_Q}
+
+    send_ready(second, "clear")
+    wait_for_queue(second, 1)
+    assert [p["message_id"] for p in second.queue] == [ask_msg.id]
+    assert rig.daemon.asks[ask_msg.id]["open"] == {REVIEWER_Q, "planner@proj-a"}
+
+    # At a release: one failing author read leaves the row waiting and delivers the next.
+    held_a = rig.post_as("herald", [REVIEWER_Q], "release author fail", next_turn=True)
+    held_b = rig.post_as("herald", [REVIEWER_Q], "behind author fail", next_turn=True)
+    assert wait_until(lambda: {held_a.id, held_b.id} <= _queue(rig, REVIEWER_Q))
+    fail_for.add(held_a.id)
+    send_ready(first, "clear")
+    wait_for_queue(first, 2)
+    assert [p["message_id"] for p in first.queue][1:] == [held_b.id]
+    assert held_a.id not in rig.daemon.bindings[REVIEWER_Q].delivered
+
+    send_ready(first, "clear")
+    wait_for_queue(first, 3)
+    assert [p["message_id"] for p in first.queue][2:] == [held_a.id]
+
+
+def test_a_failed_book_write_undoes_the_claim_live_and_at_release(rig, monkeypatch):
+    shim = rig.shim(**REVIEWER)
+    assert wait_until(lambda: shim.replaying is False)
+
+    real_hand = rig.daemon.books.hand
+    fail_live = [True]
+    fail_ids: set[str] = set()
+
+    def flaky_hand(name, message_id, binding_id):
+        if name == REVIEWER_Q and fail_live[0]:
+            fail_live[0] = False
+            raise sqlite3.OperationalError("books locked live")
+        if name == REVIEWER_Q and str(message_id) in fail_ids:
+            fail_ids.discard(str(message_id))
+            raise sqlite3.OperationalError("books locked at release")
+        return real_hand(name, message_id, binding_id)
+
+    monkeypatch.setattr(rig.daemon.books, "hand", flaky_hand)
+    first_msg = rig.post_as("agent-6", [REVIEWER_Q], "live book fail")
+    after_msg = rig.post_as("agent-6", [REVIEWER_Q], "live after book fail")
+
+    wait_for_queue(shim, 1)
+    assert [p["message_id"] for p in shim.queue] == [after_msg.id]
+    binding = rig.daemon.bindings[REVIEWER_Q]
+    assert first_msg.id not in binding.delivered
+    assert first_msg.id not in binding.window_payloads
+    assert first_msg.id not in binding.overflow
+    assert first_msg.id in _queue(rig, REVIEWER_Q)
+
+    send_ready(shim, "clear")
+    wait_for_queue(shim, 2)
+    assert [p["message_id"] for p in shim.queue] == [after_msg.id, first_msg.id]
+    assert sum(mid == first_msg.id for mid, _, _ in store_rows(REVIEWER_Q)) == 1
+
+    # At a release: one failed book write skips that row, delivers the next, then delivers
+    # it at the following release point and counts it once.
+    held_a = rig.post_as("agent-6", [REVIEWER_Q], "release book fail", next_turn=True)
+    held_b = rig.post_as("agent-6", [REVIEWER_Q], "behind book fail", next_turn=True)
+    assert wait_until(lambda: {held_a.id, held_b.id} <= _queue(rig, REVIEWER_Q))
+    fail_ids.add(held_a.id)
+    send_ready(shim, "clear")
+    wait_for_queue(shim, 3)
+    assert [p["message_id"] for p in shim.queue][2:] == [held_b.id]
+    assert held_a.id not in binding.delivered
+    assert any(mid == held_a.id and state == books_mod.WAITING
+               for mid, _, state in store_rows(REVIEWER_Q))
+
+    send_ready(shim, "clear")
+    wait_for_queue(shim, 4)
+    assert [p["message_id"] for p in shim.queue][3:] == [held_a.id]
+    assert sum(mid == held_a.id for mid, _, _ in store_rows(REVIEWER_Q)) == 1
+
+
+def test_a_binding_that_ended_before_claim_with_full_window_never_hides_mail(
+        rig, monkeypatch):
+    # Case 1: window full, binding ends before claim with no replacement yet.
+    first = rig.shim(**REVIEWER)
+    assert wait_until(lambda: first.replaying is False)
+    filler = [rig.post_as("agent-6", [REVIEWER_Q], f"fill-{n}") for n in range(WINDOW)]
+    wait_for_queue(first, WINDOW)
+    first_binding = rig.daemon.bindings[REVIEWER_Q]
+    assert len(first_binding.window) == WINDOW
+
+    real_read = rig.daemon._read
+    drop_once = [True]
+
+    def drop_before_claim(binding, *, quiet=False):
+        result = real_read(binding, quiet=quiet)
+        if binding is first_binding and drop_once[0]:
+            drop_once[0] = False
+            first.stop()
+            assert wait_until(lambda: rig.daemon.bindings.get(REVIEWER_Q) is not first_binding)
+        return result
+
+    monkeypatch.setattr(rig.daemon, "_read", drop_before_claim)
+    late_msg = rig.post_as("agent-6", [REVIEWER_Q], "after unbind")
+    assert wait_until(lambda: (rig.daemon.books.routed_through() or 0) >= int(late_msg.id))
+
+    second = rig.shim(**REVIEWER)
+    assert wait_until(lambda: second.replaying is False)
+    second_binding = rig.daemon.bindings[REVIEWER_Q]
+    assert wait_until(lambda: late_msg.id in second_binding.delivered)
+    with rig.daemon._lock:
+        stored = {**second_binding.window_payloads, **second_binding.overflow}
+    assert late_msg.id in stored
+
+    # Case 2: window full, binding ends before claim and a new binding is already there.
+    second_binding_ref = second_binding
+    assert len(second_binding_ref.window) == WINDOW
+    third_box: list = []
+    starters: list[threading.Thread] = []
+    swap_once = [True]
+
+    def swap_before_claim(binding, *, quiet=False):
+        result = real_read(binding, quiet=quiet)
+        if binding is second_binding_ref and swap_once[0]:
+            swap_once[0] = False
+            second.stop()
+            assert wait_until(lambda: REVIEWER_Q not in rig.daemon.bindings)
+            starter = threading.Thread(
+                target=lambda: third_box.append(rig.shim(**REVIEWER)), daemon=True)
+            starters.append(starter)
+            starter.start()
+            assert wait_until(lambda: REVIEWER_Q in rig.daemon.bindings)
+        return result
+
+    monkeypatch.setattr(rig.daemon, "_read", swap_before_claim)
+    live_to_new = rig.post_as("agent-6", [REVIEWER_Q], "live to replacement")
+    assert wait_until(lambda: len(third_box) == 1)
+    for starter in starters:
+        starter.join(5)
+        assert not starter.is_alive()
+    third_binding = rig.daemon.bindings[REVIEWER_Q]
+    assert wait_until(lambda: live_to_new.id in third_binding.delivered)
+    with rig.daemon._lock:
+        payload = (third_binding.window_payloads.get(live_to_new.id)
+                   or third_binding.overflow.get(live_to_new.id))
+    assert payload is not None
+    assert not payload.get("held"), "new binding took it live, not from a later release"
+
+
+def test_a_digest_taking_an_id_before_push_skips_requeue_on_closed_conn_and_sets_handed_at(
+        rig, monkeypatch):
+    shim = rig.shim(**REVIEWER)
+    assert wait_until(lambda: shim.replaying is False)
+    binding = rig.daemon.bindings[REVIEWER_Q]
+
+    real_push = rig.daemon._push
+    at_push = threading.Event()
+    release_push = threading.Event()
+    pushed_payload: list[dict] = []
+
+    def pause_push(target_binding, payload):
+        if target_binding is binding and not pushed_payload:
+            pushed_payload.append(payload)
+            at_push.set()
+            assert release_push.wait(5)
+        return real_push(target_binding, payload)
+
+    monkeypatch.setattr(rig.daemon, "_push", pause_push)
+    msg = rig.post_as("agent-6", [REVIEWER_Q], "digest before push")
+    try:
+        assert at_push.wait(5)
+        rig.daemon._open_digest(binding.conn, {"ids": [msg.id]})
+        with rig.daemon._lock:
+            rig.daemon.handed_at.pop((REVIEWER_Q, msg.id), None)
+        monkeypatch.setattr(binding.conn, "_ending", True)
+        release_push.set()
+    finally:
+        release_push.set()
+
+    assert wait_until(lambda: (REVIEWER_Q, msg.id) in rig.daemon.handed_at)
+    assert msg.id not in _queue(rig, REVIEWER_Q)
+    assert msg.id in binding.delivered
+    assert any(mid == msg.id and state == books_mod.IN_DIGEST
+               for mid, _, state in store_rows(REVIEWER_Q))
+
+
+def test_a_live_message_arriving_during_a_release_is_pushed_after_the_older_mail(
+        rig, monkeypatch):
+    shim = rig.shim(**REVIEWER)
+    assert wait_until(lambda: shim.replaying is False)
+    older_a = rig.post_as("agent-6", [REVIEWER_Q], "older a", next_turn=True)
+    older_b = rig.post_as("agent-6", [REVIEWER_Q], "older b", next_turn=True)
+    assert wait_until(lambda: {older_a.id, older_b.id} <= _queue(rig, REVIEWER_Q))
+
+    real_get = rig.record.get_message
+    live_box: list = []
+    sent_live = False
+
+    def post_live_mid_release(message_id):
+        nonlocal sent_live
+        got = real_get(message_id)
+        if not sent_live and str(message_id) == older_a.id:
+            sent_live = True
+            worker = threading.Thread(
+                target=lambda: live_box.append(
+                    rig.post_as("agent-6", [REVIEWER_Q], "live during release")),
+                daemon=True,
+            )
+            worker.start()
+            time.sleep(0.05)
+        return got
+
+    monkeypatch.setattr(rig.record, "get_message", post_live_mid_release)
+    send_ready(shim, "clear")
+    wait_for_queue(shim, 3)
+    assert len(live_box) == 1
+    assert [p["message_id"] for p in shim.queue] == [
+        older_a.id, older_b.id, live_box[0].id]

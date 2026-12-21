@@ -1,13 +1,13 @@
 """The announcement of Moxi's projects module, which moxi.modules reads.
 
-It offers interfaces 1 and 2 of the read API in `moxi_projects.api` (2 is 1 and
-`for_paths`), the verb `moxi projects`, and, with the `ui` extra, a page in the browser UI
-shell and three components other pages may place: a project picker, a project's card and
-the add form. With the `connector` extra it gives the chat apps three read-only tools over
-the projects its config names (`moxi_projects.connector`).
+It offers interfaces 1 to 3 of the read API in `moxi_projects.api` (2 adds `for_paths`; 3
+adds `Project.dirs`), the verb `moxi projects`, and, with the `ui` extra, a page in the
+browser UI shell and three components other pages may place: a project picker, a project's
+card and the add form. With the `connector` extra it gives the chat apps three read-only
+tools over the projects its config names (`moxi_projects.connector`).
 """
 
-INTERFACES = frozenset({1, 2})
+INTERFACES = frozenset({1, 2, 3})
 API = "moxi_projects.api"
 #: What `moxi projects` runs, in process, as `main(argv, prog="moxi projects")`.
 CLI = "moxi_projects.cli:main"
