@@ -336,3 +336,24 @@ def test_a_codex_count_takes_the_codex_home_of_the_env_it_is_given(conn):
     stuck.read(conn, codex_row(conn), "thread-1", cache=cache,
                env={"CODEX_HOME": "/home/you/.other"})
     assert Path(cache.asked[0][2]["cache_source"]) == Path("/home/you/.other/sessions")
+
+
+def test_the_check_after_a_run_reads_codex_sessions_in_the_env_it_is_given(conn,
+                                                                          monkeypatch):
+    started = []
+    monkeypatch.setattr(outside, "restart",
+                        lambda *args, **kwargs: started.append(kwargs))
+    cache = AskedCache()
+    env = {"CODEX_HOME": "/home/you/.other"}
+    stuck.after(conn, codex_row(conn), "thread-1", "run-1", cache=cache, slots_api=Slots(),
+                secrets_api=Secrets(), comms=None, current={"relaunch.stuck": "restart"},
+                env=env)
+    assert Path(cache.asked[0][2]["cache_source"]) == Path("/home/you/.other/sessions")
+
+
+def test_an_outside_restart_with_no_reading_counts_in_the_env_it_is_given(conn):
+    cache = AskedCache()
+    assert outside.restart(conn, codex_row(conn), "thread-1", cache=cache,
+                           current={"relaunch.stuck": "restart"},
+                           env={"CODEX_HOME": "/home/you/.other"}) is None
+    assert Path(cache.asked[0][2]["cache_source"]) == Path("/home/you/.other/sessions")

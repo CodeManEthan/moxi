@@ -598,17 +598,19 @@ def test_an_unconfirmed_clear_checks_stuck_only_after_its_run_ended(conn, monkey
     seen = []
 
     def after(opened, row, session_id, run_id, **options):
-        seen.append((store.get_run(opened, run_id), options["cache"]))
+        seen.append((store.get_run(opened, run_id), options["cache"], options["env"]))
         return stuck.Reading("read")
 
     install_cache(monkeypatch, RequestsCache())
     monkeypatch.setattr(recycle.stuck, "after", after)
     session = FakeSession([Result("failed", "timeout")])
     verdict = recycle.ask_expiry(SID, conn=conn, turns=FakeTurns(session),
-                                 slots_api=FakeSlots(), settings=SETTINGS)
+                                 slots_api=FakeSlots(), settings=SETTINGS,
+                                 caller_env={"CODEX_HOME": "/home/you/.other"})
     assert verdict.outcome == "unconfirmed"
     assert len(seen) == 1 and not seen[0][0].open
     assert seen[0][1] is stuck.LOOK
+    assert seen[0][2] == {"CODEX_HOME": "/home/you/.other"}
 
 
 def test_the_default_cache_seam_stops_a_counted_expiry_ask(conn, monkeypatch):

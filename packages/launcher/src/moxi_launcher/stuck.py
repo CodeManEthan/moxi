@@ -113,13 +113,15 @@ def read(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str, *,
 def after(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str, run_id: str,
           *, cache: Any = LOOK, slots_api: Any = LOOK, secrets_api: Any = LOOK,
           comms: Any = LOOK,
-          current: Mapping[str, Any] | None = None, now: float | None = None) -> Reading:
+          current: Mapping[str, Any] | None = None,
+          env: Mapping[str, str] | None = None, now: float | None = None) -> Reading:
     """Check after an input's run ended, mark a newly stuck stretch, and tell when on.
 
     The check is idempotent for one stretch.  Its event is written before either tell,
-    so a failed tell never writes a second stuck mark on a retry.
+    so a failed tell never writes a second stuck mark on a retry. ``env`` is the
+    caller's environment, read as ``read`` reads it.
     """
-    found = read(conn, row, session_id, cache=cache, now=now)
+    found = read(conn, row, session_id, cache=cache, now=now, env=env)
     if not found.stuck or _marked(conn, row, session_id, found.newest_request_at):
         return found
     detail = {
@@ -140,7 +142,7 @@ def after(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str, run_i
                         cache=job.LOOK if cache is LOOK else cache,
                         slots_api=job.LOOK if slots_api is LOOK else slots_api,
                         comms=job.LOOK if comms is LOOK else comms,
-                        current=current, now=now)
+                        current=current, env=env, now=now)
     return found
 
 

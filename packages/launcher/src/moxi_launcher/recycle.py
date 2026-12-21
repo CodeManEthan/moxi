@@ -418,7 +418,7 @@ def _expiry(conn: sqlite3.Connection, session_id: str, turns: Any, slots_api: An
         acted = _act(conn, run, found.session, command, reading.turn_number, age)
         if acted.outcome == "unconfirmed":
             stuck.after(conn, row, sid, run.run_id, cache=stuck_cache, slots_api=api,
-                        current=current_settings)
+                        current=current_settings, env=env)
         return acted
     finally:
         found.close()
