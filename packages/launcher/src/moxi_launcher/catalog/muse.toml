@@ -184,6 +184,9 @@ links = ["slots", "projects"]
 # Taken out so a Muse run always bills the subscription, never an API key in the caller's
 # environment.
 env_remove = ["META_API_KEY"]
+# What Muse writes to its stderr, which is the run log, when its run ends with background
+# work still running, before it exits 0.
+background_stop_line = '^muse: stopping \d+ background process'
 
 # Muse has no off switch for its automatic compaction: its soft threshold must stay below
 # 1 and its hard threshold at most 1 (defaults 0.75 and 0.9). With compaction.enabled off,
