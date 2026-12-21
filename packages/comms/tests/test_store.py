@@ -18,6 +18,7 @@ from moxi_comms.local_record import LocalRecord
 from moxi_comms.store import schema
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "moxi_comms"
+OWNER_TABLE = "_moxi_store_owner"
 
 #: Each table of the store and its columns, in order.
 COLUMNS = {
@@ -82,7 +83,7 @@ def test_a_new_store_has_every_table_at_the_current_version():
     try:
         tables = {r[0] for r in conn.execute(
             "SELECT name FROM sqlite_master WHERE type = 'table'")}
-        assert tables == set(COLUMNS) == set(schema.TABLES)
+        assert tables - {OWNER_TABLE} == set(COLUMNS) == set(schema.TABLES)
         for table, columns in COLUMNS.items():
             assert [r[1] for r in conn.execute(f"PRAGMA table_info({table})")] == columns
         assert conn.execute("PRAGMA user_version").fetchone()[0] == len(schema.STEPS) == 9
@@ -345,7 +346,12 @@ def test_comms_declares_its_stores():
         "root": "state", "path": "comms.db", "kind": "sqlite", "private": True,
         "retention": "keep", "rebuildable": False}
     assert set(module.STORES) == {"comms", "cards", "tokens", "codex", "opencode",
-                                  "chat-address", "chat-address-lock", "ring"}
+                                  "chat-address", "chat-address-lock", "chat-addresses",
+                                  "ring"}
+    addresses = module.STORES["chat-addresses"]
+    assert addresses == {"root": "state", "path": "chat-addresses", "kind": "dir",
+                         "private": True, "retention": "keep", "rebuildable": False,
+                         "lazy": True}
     for name in ("cards", "tokens", "codex", "opencode", "ring"):
         assert module.STORES[name]["kind"] == "dir" and module.STORES[name]["lazy"]
     address = module.STORES["chat-address"]
@@ -355,7 +361,8 @@ def test_comms_declares_its_stores():
     assert (lock["path"], lock["kind"], lock["private"], lock["lazy"]) == (
         "chat-address.json.lock", "file", True, True)
     assert module.STORES["ring"]["path"] == ring.RING_DIR
-    assert lock["path"] == address_mod.address_path().name + ".lock"
+    assert lock["path"] == address_mod.address_path(
+        name="claude-app", names=("claude-app",)).name + ".lock"
 
 
 # --------------------------------------------------------------------------- the gate

@@ -42,6 +42,14 @@ def test_a_resume_passes_the_stored_session_id():
     assert list(got.argv[-2:]) == ["--resume", SID]
 
 
+def test_codexs_acp_mode_goes_to_the_host_and_other_defaults_are_not_applied():
+    got = compose.compose(values(harness="codex", access_mode="agent-full-access"),
+                          ctx(chosen=frozenset({"access_mode"})))
+    assert list(got.argv[:5]) == [HOST, "--harness", "codex", "--cwd", "/work"]
+    assert list(got.argv[-2:]) == ["--mode", "agent-full-access"]
+    assert {"sandbox", "approval"} <= set(got.not_applied)
+
+
 def test_the_acp_target_wins_over_a_plain_harness_composer(monkeypatch):
     monkeypatch.setattr(catalog, "plain", lambda _harness: True)
     got = compose.compose(values(harness="grok"), ctx())
@@ -53,6 +61,14 @@ def test_the_acp_target_wins_over_a_plain_harness_composer(monkeypatch):
 def test_a_row_the_host_takes_no_flag_for_is_refused(given, row):
     with pytest.raises(acp.NotCarried) as caught:
         compose.compose(values(**given), ctx())
+    assert caught.value.row == row
+
+
+@pytest.mark.parametrize("row, given", [
+    ("identity", "someone"), ("scope", "proj"), ("director", "lead"), ("skills", ["one"])])
+def test_a_plain_harness_refuses_over_acp_what_it_refuses_elsewhere(row, given):
+    with pytest.raises(acp.NotCarried) as caught:
+        compose.compose(values(**{"harness": "muse", row: given}), ctx())
     assert caught.value.row == row
 
 

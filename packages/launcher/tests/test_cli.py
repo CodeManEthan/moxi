@@ -484,8 +484,8 @@ def test_preview_json_is_one_object_with_argv_and_env(work, capsys):
 def test_preview_names_the_first_turn_owed_and_the_rows_not_applied(work, monkeypatch, capsys):
     monkeypatch.setattr(api, "preview", lambda request, **kw: common.Composition(
         harness="claude", mode="interactive", target="terminal", argv=("claude",),
-        env={common.REQUEST_ENV: "r-1"}, values={}, first="Brief from launcher\n\nGo.",
-        not_applied=("effort",), warnings=("a warning",)))
+        env={common.REQUEST_ENV: "r-1"}, values={"cwd": str(work)},
+        first="Brief from launcher\n\nGo.", not_applied=("effort",), warnings=("a warning",)))
     code, out, err = run(["preview"], capsys)
     assert code == codes.OK and err == "warning: a warning\n"
     assert out.splitlines()[-5:] == ["not applied in this mode: effort",

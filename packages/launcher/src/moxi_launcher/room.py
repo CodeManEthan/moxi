@@ -7,8 +7,10 @@ passes an entry's `limit` table unchanged and never reads a window or compares a
 itself: it acts on the answer's `has_room` and `wrap`, and shows `why`, `window`,
 `used_percent` and `room_at`.
 
-- An entry with no rule (no `marks` and no `wrap_marks`) has room and never wraps; usage
-  is not asked.
+- An entry with no rule (no `marks` and no `wrap_marks`) still asks usage when usage is
+  installed so a recent `signed-out` account holds the queue entry; only `signed-out`
+  holds such an entry, and without usage or on any other answer or failure it has room
+  (`NO_RULE`) and never wraps.
 - usage not installed, or loading without the interface: an entry with a rule has no room
   and no wrap, reason `usage-missing`.
 - A call that raises (usage raises on a rule badly shaped) or runs past
@@ -113,30 +115,40 @@ def ask(harness: str, limit: Mapping[str, object] | None, *,
         usage_account: str | None = None, api: Any = ...,
         timeout_s: float = ASK_S) -> Answer:
     """The room answer for one entry's rule."""
-    if not has_rule(limit):
-        return NO_RULE
+    ruled = has_rule(limit)
     if api is ...:
         api = usage_api()
     if api is None:
+        if not ruled:
+            return NO_RULE
         return Answer(has_room=False, wrap=False, reason=USAGE_MISSING,
                       why="usage is not installed or offers no room interface, so a rule "
                           "can't be read")
+    rule = dict(limit) if ruled else {}
     try:
         if usage_account is not None:
-            call = lambda: api.room(harness, dict(limit), usage_account=usage_account)
+            call = lambda: api.room(harness, rule, usage_account=usage_account)
         else:
-            call = lambda: api.room(harness, dict(limit))
+            call = lambda: api.room(harness, rule)
         room = _bounded(call, timeout_s)
     except BaseException as exc:  # noqa: BLE001 -- any failure of usage is no room
         if isinstance(exc, (KeyboardInterrupt, SystemExit)):
             raise
+        if not ruled:
+            return NO_RULE
         return Answer(has_room=False, wrap=False, reason=USAGE_ERROR,
                       why=f"usage's room call failed: {exc}",
                       detail={"error": type(exc).__name__})
     get = (room.get if isinstance(room, Mapping)
            else (lambda name, default=None: getattr(room, name, default)))
+    reason = str(get("reason", "") or "")
+    if not ruled:
+        if reason == "signed-out" and not bool(get("has_room", False)):
+            return Answer(has_room=False, wrap=False, reason="signed-out",
+                          why=str(get("why", "") or ""))
+        return NO_RULE
     return Answer(bool(get("has_room", False)), bool(get("wrap", False)),
-                  str(get("reason", "") or ""), str(get("why", "") or ""),
+                  reason, str(get("why", "") or ""),
                   get("window"), get("used_percent"), get("room_at"))
 
 

@@ -589,10 +589,21 @@ def main(argv=None, prog: str = PROG) -> int:
     return start(launch, host, prog=prog)   # pragma: no cover - replaces this process
 
 
+def _host_refusal(env=None) -> str | None:
+    """turns' reason its Codex host can't start, or None beside an older turns."""
+    import moxi_turns
+
+    host_refusal = getattr(moxi_turns, "codex_host_refusal", None)
+    return None if host_refusal is None else host_refusal(env)
+
+
 def _cannot_start(host, launch: Launch) -> Refused | None:
     """Why the host can't start here, or None."""
     import moxi_turns
 
+    reason = _host_refusal(launch.env())
+    if reason is not None:
+        return Refused(f"turns' Codex host can't start here: {reason}", moxi_exit.ERROR)
     if host is None:
         return Refused(f"turns' Codex host ({HOST}) is not installed in this environment",
                        moxi_exit.ERROR)

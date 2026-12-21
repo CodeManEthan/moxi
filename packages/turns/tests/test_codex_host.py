@@ -9,6 +9,7 @@ import os
 import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
 from moxi_dev.testing import wait_for
@@ -2022,3 +2023,16 @@ def test_a_load_that_fails_after_the_fork_resumes_the_fork_and_never_forks_again
 def test_a_fork_names_one_thread_and_never_beside_a_resume(turns_env, given, words):
     with pytest.raises(ValueError, match=words):
         CodexHarness(turns_env, window=False, **given)
+
+
+def test_the_session_reports_where_its_codex_home_keeps_sessions(turns_env, tmp_path):
+    mine = CodexHarness(turns_env, window=False, env={"CODEX_HOME": str(tmp_path / "mine")})
+    assert mine.cache_source == str(tmp_path / "mine" / "sessions")
+    default = CodexHarness(turns_env, window=False, env={"CODEX_HOME": ""})
+    assert Path(default.cache_source).parts[-2:] == (".codex", "sessions")
+    endpoint, harness, _app = _host(turns_env)
+    try:
+        session = Session(endpoint.address, endpoint.session(), endpoint_dir=endpoint.dir)
+        assert session.cache_source == harness.cache_source is not None
+    finally:
+        end_endpoint(endpoint)
