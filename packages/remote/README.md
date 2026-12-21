@@ -50,6 +50,7 @@ work_dir = "/srv/tester/moxi-work"
 
 [sweep]
 age_hours = 24
+enabled = false
 roles = ["test"]
 ```
 
@@ -99,8 +100,16 @@ nothing, so it never starts a folder's first-seen clock. On Windows the test for
 folder is the rename that starts its removal, so a dry run there lists an old folder as
 `would remove` even when a process holds it.
 
-Nothing runs the sweep on a schedule yet. A stale folder stays until a sweep meets it
-past `sweep.age_hours`: at the next run on that machine, or a hand sweep.
+Set `sweep.enabled = true` to run one sweep here each hour. The timer reaches the same
+machines as a bare `moxi remote sweep`; it installs nothing on them. Each pass records
+its time and one line per machine in remote's state directory. `moxi doctor remote`
+warns when the switch has no target, the last pass is over two hours old, or a pass could
+not reach a machine. An unreachable machine does not fail the local timer run.
+
+With the timer off, a stale folder stays until a sweep meets it past
+`sweep.age_hours`: at the next run on that machine, or a hand sweep. With the hourly
+timer on and the sending machine running, it stays for at most `sweep.age_hours` plus
+one hour.
 
 ### Folders marked by hand
 

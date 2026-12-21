@@ -51,8 +51,7 @@ A path lies in a protected entry when it is at or under the entry and at or unde
 its exceptions. Each entry and exception is kept as written and as its real path at
 launch.
 
-Memory takes `fcntl` locks and runs only on Linux and macOS, so seats exist there; this
-module's locks go through `moxi.files`.
+This module's locks go through `moxi.files`, so seats run on Linux, macOS and Windows.
 """
 
 from __future__ import annotations
@@ -272,11 +271,13 @@ def _read_manifest(snapshot_dir: Path, *, missing: bool = True) -> dict[str, Any
     if not isinstance(fmt, int) or fmt > snapshot.FORMAT:
         raise Refused(f"the memory snapshot in {snapshot_dir} was cut by a newer memory "
                       f"(format {fmt})", "upgrade moxi-memory, or cut the snapshot again")
-    if not isinstance(schema, int) or not 1 <= schema <= len(index.SCHEMA):
-        raise Refused(f"the memory snapshot {found.get('name')} was cut under index schema "
-                      f"{schema}, which this memory can't read (it reads 1 to "
-                      f"{len(index.SCHEMA)})",
-                      "cut the snapshot again with moxi memory snapshot add")
+    if not snapshot.schema_readable(schema):
+        name = found.get("name")
+        raise Refused(f"the memory snapshot {name} was cut under index schema {schema}, "
+                      f"which this memory can't read (it reads 1 to {len(index.SCHEMA)}; "
+                      f"moxi memory snapshot list marks it {snapshot.OLD_SCHEMA})",
+                      f"cut it again: moxi memory snapshot add {name} --like {name} "
+                      "--replace")
     if not isinstance(found.get("name"), str) or not isinstance(found.get("at"), int | float):
         raise Refused(f"the memory snapshot's manifest {path} names no snapshot or moment",
                       "cut the snapshot again")

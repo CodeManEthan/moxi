@@ -128,11 +128,11 @@ def spoil(rounds, slug="a-round"):
 # -- each call is its command's data -----------------------------------------------------
 
 def test_the_api_has_its_calls_and_no_other():
-    assert api.__all__ == ["builds", "check_due", "check_requests", "check_runs",
-                           "make_step_scratch", "operator_items", "questions",
-                           "queue_work", "reading", "round_data",
+    assert api.__all__ == ["build_levels", "builds", "check_due", "check_requests",
+                           "check_runs", "levels", "make_step_scratch", "operator_items",
+                           "questions", "queue_work", "reading", "round_data",
                            "rounds", "stage_build", "step_launch", "waiting"]
-    for interface in (1, 2, 3, 4, 5, 6, 7, 8, 9):
+    for interface in (1, 2, 3, 4, 5, 6, 7, 8, 9, 11):
         assert modules.load("rounds", interface=interface).api is api
 
 
@@ -494,3 +494,29 @@ def test_reading_the_check_runs_changes_no_byte_of_any_file(tmp_path):
     api.check_runs()
 
     assert everything(tmp_path) == before
+
+
+# -- the urgency levels (interface 11) ---------------------------------------------------
+
+def test_levels_gives_each_configured_level_in_order_as_plain_data(fenced):
+    found = modules.load("rounds", interface=11).api.levels()
+    assert [row["name"] for row in found] == ["critical", "priority", "normal", "low",
+                                             "parked"]
+    assert found[0] == {"name": "critical", "order": 1, "runs": "alone", "plain": False,
+                        "asks": True,
+                        "doc": "runs through CI by itself, first; every other batch waits"}
+    assert json.loads(json.dumps(found)) == found
+
+
+def test_build_levels_gives_one_answer_per_stage_asked(rounds):
+    path = log.round_log(rounds / "a-round")
+    log.append(path, "build.commissioned",
+               {"stage": "B2", "repo": "proj-a", "branch": "branch-b2", "base": "0" * 40,
+                "target": "main", "builder": "builder-1", "build": "0123456789abcdef",
+                "worktree": "/w/B2"}, by="lead")
+    log.append(path, "queue.urgent", {"stage": "B2", "by": "lead"}, by="lead")
+    found = modules.load("rounds", interface=11).api.build_levels([(A, "B1"), (A, "B2")])
+    assert found[0] is None
+    assert (found[1]["level"], found[1]["rank"], found[1]["old_urgent"]) == (
+        "normal", 0, True)
+    assert json.loads(json.dumps(found)) == found

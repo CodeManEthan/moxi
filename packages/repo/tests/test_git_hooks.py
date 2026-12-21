@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -24,6 +26,29 @@ def existing_hook(repo: Path, event: str, log: Path) -> None:
     hook.write_text(f"#!/bin/sh\necho '{{\"id\": \"existing\", \"stdin\": \"'\"$(cat)\"'\"}}' "
                     f">> '{log}'\n", encoding="utf-8")
     hook.chmod(0o755)
+
+
+def test_the_hooks_lock_waits_again_when_a_timed_acquire_returns_early(
+        demo, monkeypatch):
+    """The lock retries on a test-owned clock when a timed acquire ends early."""
+    now_s = [100.0]
+    timeouts = []
+
+    class EarlyQueue:
+        def acquire(self, *, timeout):
+            timeouts.append(timeout)
+            now_s[0] += timeout / 2 if len(timeouts) == 1 else timeout
+            return False
+
+    repo = gitconf.resolve(demo.repo())
+    key = os.path.abspath(repo.own_dir / api.HOOKS_LOCK)
+    monkeypatch.setattr(api, "LOCK_WAIT_S", 0.2)
+    monkeypatch.setattr(api, "time", SimpleNamespace(monotonic=lambda: now_s[0]))
+    monkeypatch.setitem(api._QUEUES, key, EarlyQueue())
+    with pytest.raises(api.Busy), api._hooks_lock(repo):
+        pass
+    assert timeouts == pytest.approx([0.2, 0.1])
+    assert now_s[0] == pytest.approx(100.2)
 
 
 @pytest.mark.parametrize("mode", MODES)

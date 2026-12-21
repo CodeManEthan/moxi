@@ -750,7 +750,7 @@ def test_two_topics_and_ui_servers_on_one_stream_current_value_first_down_then_u
         # A fixture act changes a topic, and the stream shows it.
         answer = await rig.push.client.request("pspage", "POST", "/api/bump", act=True,
                                                headers=[(b"content-type", b"application/json")],
-                                               body=b'{"n":7}')
+                                               body=b'{"n":7}', person=False)
         async with answer:
             assert answer.status == 200 and json.loads(await answer.read()) == {"ok": True}
         assert await reader.until("pspage.alpha") == {"n": 7}

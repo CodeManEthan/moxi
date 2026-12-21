@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 from moxi import config
 from test_finish import ROUND, configure, ready, repo  # noqa: F401 -- fixtures
+from test_switch_shown import finished, folded, install, recorded
 
 from moxi_rounds import finishing, landed, telling
 from moxi_rounds import settings as own
@@ -117,6 +118,23 @@ def test_a_projects_landed_to_wins_over_the_defaults(write_config):
 
     assert landed.names(read, "proj-a") == ["proj-only"]
     assert landed.names(read, "proj-b") == ["all-a", "all-b"]
+
+
+def test_an_open_install_step_is_the_first_clause_of_the_landed_line():
+    switch_id = "N" + "1"
+    view = folded(
+        install(how="update this environment once its source record can be read"),
+        recorded("N2", what="turn on the relay", how="set the relay", needs="operator",
+                 stage="B1"),
+        finished("B1"))
+
+    line = landed.text(ROUND, "B1", target="main", commit="b" * 40,
+                       batch="batch-1", off=landed.off_of(view, "B1"))
+
+    assert line == (
+        f"Landed, not installed yet: {ROUND} B1 is on main ({'b' * 12}, batch batch-1). "
+        f"The install at /opt/app doesn't carry it yet ({switch_id}); update this environment "
+        "once its source record can be read. Yours: N2 turn on the relay: set the relay.")
 
 
 @pytest.mark.parametrize("where", ["defaults", "projects.proj-a"])

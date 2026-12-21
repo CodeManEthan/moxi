@@ -17,6 +17,16 @@ own. It passes every gate a job passes, walks only its own entry, never continue
 ends one build: `ready` when it ended `done` and the readings below find it eligible,
 else `failed`.
 
+**A job may name its own base** (`queue add --base FILE`, kept as `BASE_BRIEF_FILE` in
+its settings): a base brief of its own, such as the one every slice of a stage shares.
+The file is read at each tick, and its SHA-256 (`NamedBrief.digest`) joins the key, so
+jobs naming the same bytes share one base and two briefs never do. The table serves it as
+it serves its own base (folder, budget, entry), but the table's `brief_file`, `inputs` and
+`ref` are not read for it: its base job's brief is the file and the ask to write
+`state: done`, and its generation is the file and the resolved rows, so no commit makes a
+new one. On an entry with no table for the job's work, the job starts fresh
+(`NO_TABLE`). Below, "a base" is either kind.
+
 **Which jobs use it.** After the walk gives job J an entry with a table for J's work
 (`Bases.decide`), J uses the first table in file order whose resolved model is J's, then
 forks or starts fresh at once; no job waits for a base. A job with
@@ -39,7 +49,8 @@ its work and keeps its table); at most one base counts per entry. The tick build
 only after every ordinary job was tried: one base job per key asked for, where no base
 counts for its entry, the entry has a free lane, no build of the key is waiting or
 running, and the latch, the failure wait and the budget allow; it walks only its entry and
-waits behind ordinary work. A read that shows no entry accepts a waiting base ends it
+waits behind ordinary work. An ask for a named base is dropped once no unfinished job
+names that file as it reads now. A read that shows no entry accepts a waiting base ends it
 (`no-entry-accepts <work>`, its build `displaced`): no failed build and no latch; so
 does one its entry's wall-clock bound passes over (`row-refused <entry>: run_limit_s`),
 where no base is made or asked for while that pair stays warned. A tick
@@ -66,8 +77,8 @@ build, so the failure waits and the latch apply, while one already out of date t
 `expired`.
 
 **Budget and failures.** Every build, for any cause (`first`, `expiry`, `generation`,
-`retry`), spends one of that table's `builds_per_day`, a displaced one too; the first job
-sent fresh by a spent budget is told once per window. Three failed builds of one
+`retry`), spends one of that table's `builds_per_day`, a displaced one and one of a base
+its jobs name too; the first job sent fresh by a spent budget is told once per window. Three failed builds of one
 generation in a row latch it, told once to the job that asked for the last: its jobs
 start fresh until the commit, inputs or rows change. An expired build ends a run of
 failures; a displaced one neither adds to it nor ends it.
@@ -116,6 +127,10 @@ GATE_WEIGHTS = MappingProxyType({"cache_read": 0.10, "cache_write": 1.25, "outpu
 #: harness home of the account it ran in, so a base built under one can't be forked under
 #: another.
 USAGE_ACCOUNT_ROW = "usage_account"
+#: The queue setting holding the path of the base brief a job names (`queue add --base`).
+BASE_BRIEF_FILE = "base_brief_file"
+#: Why a job that names a base starts fresh on an entry with no table for its work.
+NO_TABLE = "no-fork-base-table"
 
 
 # -- identity -------------------------------------------------------------------------------
@@ -160,13 +175,39 @@ def same_dir(one: str, other: str) -> bool:
 def base_brief(table: rotation.ForkBase) -> str:
     """The base job's brief: the table's brief file, the inputs to read, and the ask to
     write `state: done`. It holds nothing of any queued job."""
-    text = Path(table.brief_file).read_text(encoding="utf-8-sig").rstrip()
-    lines = [text, ""]
-    if table.inputs:
-        lines += ["Read each of these files in full:", *(f"- {p}" for p in table.inputs), ""]
+    return _materialized(Path(table.brief_file).read_text(encoding="utf-8-sig"),
+                         table.inputs)
+
+
+def _materialized(text: str, inputs: Sequence[str] = ()) -> str:
+    lines = [text.rstrip(), ""]
+    if inputs:
+        lines += ["Read each of these files in full:", *(f"- {p}" for p in inputs), ""]
     lines.append("When the reading and setup are done, write `state: done` as the first "
                  "line of this run's hand-off file, then return. Start no other work.")
     return "\n".join(lines) + "\n"
+
+
+@dataclass(frozen=True)
+class NamedBrief:
+    """The base brief a job names: the SHA-256 of its file's bytes, and the base job's
+    brief, the file's text and the ask to write `state: done`."""
+
+    digest: str
+    brief: str
+
+
+def read_named(path: str) -> NamedBrief:
+    """The base brief file at `path` as it reads now. Raises `OSError` when it can't be
+    read, `ValueError` when it is not UTF-8 or is empty, and `store.TooLarge` when a base
+    job can't hold it."""
+    data = Path(path).read_bytes()
+    text = data.decode("utf-8-sig").replace("\r\n", "\n")
+    if not text.strip():
+        raise ValueError("it is empty")
+    brief = _materialized(text)
+    store._check_size("brief", brief)  # noqa: SLF001 -- the size `add_base` refuses
+    return NamedBrief(hashlib.sha256(data).hexdigest(), brief)
 
 
 def inputs_digest(table: rotation.ForkBase, brief: str) -> str:
@@ -266,7 +307,9 @@ def base_name(entry: str, work: str, model: str | None) -> str:
 
 @dataclass(frozen=True)
 class Table:
-    """One fork-base table as it reads now: its key and current generation."""
+    """One fork-base table as it reads now, for its own base or for one a job names
+    (`base_file`, its brief file's SHA-256; its `oid` is then empty): its key and current
+    generation."""
 
     item: rotation.Entry
     table: rotation.ForkBase
@@ -276,10 +319,12 @@ class Table:
     inputs: str
     rows: Mapping[str, object]
     rows_digest: str
+    base_file: str = ""
 
     @property
     def key(self) -> queue_store.BaseKey:
-        return (self.item.name, self.table.work, self.common, self.table.model or "")
+        return (self.item.name, self.table.work, self.common, self.table.model or "",
+                self.base_file)
 
     @property
     def generation(self) -> str:
@@ -310,7 +355,8 @@ class Bases:
         self.tick = ticking
         self.conn, self.env = ticking.conn, ticking.env
         self.at: datetime = ticking.at
-        self._tables: dict[tuple[str, rotation.ForkBase], Table | str] = {}
+        self._tables: dict[tuple[str, rotation.ForkBase, str], Table | str] = {}
+        self._named: dict[str, NamedBrief | str] = {}
         self._views: dict[tuple[int, str], _View | None] = {}
         self._unavailable: str | None | bool = False
         self._warmth: dict[int, Reading | None] = {}
@@ -322,12 +368,22 @@ class Bases:
             self._unavailable = reuse_unavailable()
         return self._unavailable  # type: ignore[return-value]
 
-    def table_now(self, item: rotation.Entry, table: rotation.ForkBase) -> Table | str:
-        """The table's key and generation now, or why it can't be read, said once a tick
-        on the tick's lines."""
-        mark = (item.name, table)
+    def named_brief(self, path: str) -> NamedBrief | str:
+        """The base brief file at `path`, read once a tick, or why it can't be used."""
+        if path not in self._named:
+            try:
+                self._named[path] = read_named(path)
+            except (OSError, ValueError, store.TooLarge) as exc:
+                self._named[path] = f"its base brief {path} can't be used: {exc}"
+        return self._named[path]
+
+    def table_now(self, item: rotation.Entry, table: rotation.ForkBase,
+                  named: NamedBrief | None = None) -> Table | str:
+        """The table's key and generation now, for the base `named` when given, or why it
+        can't be read, said once a tick on the tick's lines."""
+        mark = (item.name, table, named.digest if named is not None else "")
         if mark not in self._tables:
-            now = self._tables[mark] = self._read_table(item, table)
+            now = self._tables[mark] = self._read_table(item, table, named)
             if isinstance(now, str):
                 name = base_name(item.name, table.work, table.model)
                 self.tick.lines.append(f"fork base {name} in {table.repo}: {now}; its jobs "
@@ -335,14 +391,15 @@ class Bases:
         return self._tables[mark]
 
     def table_for(self, item: rotation.Entry, work: str, common: str | None,
-                  model: object
+                  model: object, named: NamedBrief | None = None
                   ) -> Table | str | None:
         """The table of `item` for `work` whose repository is `common` (a canonical Git
-        common directory) and whose resolved model is `model`, as it reads now; else why
-        such a table can't be read, or None when none fits."""
+        common directory) and whose resolved model is `model`, as it reads now, for the
+        base `named` when given; else why such a table can't be read, or None when none
+        fits."""
         broken = None
         for table in item.fork_bases_for(work):
-            now = self.table_now(item, table)
+            now = self.table_now(item, table, named)
             if isinstance(now, str):
                 broken = broken or now
             elif common is not None and same_dir(common, now.common) \
@@ -351,14 +408,15 @@ class Bases:
         return broken
 
     def table_for_key(self, item: rotation.Entry, work: str, common: str | None,
-                      model: str) -> Table | str | None:
-        """The table whose stored key is `work`, `common` and `model`, where an empty
-        model names a table with none."""
+                      model: str, named: NamedBrief | None = None
+                      ) -> Table | str | None:
+        """The table whose stored key is `work`, `common` and `model` (an empty model
+        names a table with none), for the base `named` when given."""
         broken = None
         for table in item.fork_bases_for(work):
             if (table.model or "") != model:
                 continue
-            now = self.table_now(item, table)
+            now = self.table_now(item, table, named)
             if isinstance(now, str):
                 broken = broken or now
             elif common is not None and same_dir(common, now.common):
@@ -376,8 +434,8 @@ class Bases:
         base_id = built.get("id")
         base = queue_store.get_base(self.conn, int(base_id)) if base_id else None
         if item is None or not item.takes(job.work) or base is not None \
-                and self.table_for_key(item, base.work, base.common_dir,
-                                       base.model) is None:
+                and self.table_for_key(item, base.work, base.common_dir, base.model,
+                                       _built_from(base, job)) is None:
             return f"no-entry-accepts {job.work}"
         if self.pair_refusal(item) is not None:
             return f"row-refused {item.name}: run_limit_s"
@@ -394,23 +452,28 @@ class Bases:
         return (f"its base can't run on {item.name}: wall_clock_s {bound} is at or under "
                 f"run_limit_s {limit}")
 
-    def _read_table(self, item: rotation.Entry, table: rotation.ForkBase) -> Table | str:
+    def _read_table(self, item: rotation.Entry, table: rotation.ForkBase,
+                    named: NamedBrief | None) -> Table | str:
         common = common_dir(table.repo)
         if common is None:
             return f"{table.repo} is not in a git repository"
-        oid = rotation.ref_commit(table.repo, table.ref)
-        if oid is None:
-            return f"{table.ref} names no commit in {table.repo}"
-        try:
-            brief = base_brief(table)
-            inputs = inputs_digest(table, brief)
-        except (OSError, UnicodeDecodeError) as exc:
-            return f"the base's brief or inputs can't be read: {exc}"
+        if named is not None:
+            oid, brief, inputs = "", named.brief, named.digest
+        else:
+            oid = rotation.ref_commit(table.repo, table.ref)
+            if oid is None:
+                return f"{table.ref} names no commit in {table.repo}"
+            try:
+                brief = base_brief(table)
+                inputs = inputs_digest(table, brief)
+            except (OSError, UnicodeDecodeError) as exc:
+                return f"the base's brief or inputs can't be read: {exc}"
         probe = self._base_job(item, table, brief, job_id="fork-base-probe")
         rows = self._rows(probe, item)
         if rows is None:
             return "the base's request does not resolve"
-        return Table(item, table, common, oid, brief, inputs, rows, rows_digest(rows))
+        return Table(item, table, common, oid, brief, inputs, rows, rows_digest(rows),
+                     named.digest if named is not None else "")
 
     def _base_job(self, item: rotation.Entry, table: rotation.ForkBase, brief: str, *,
                   job_id: str) -> queue_store.Job:
@@ -519,24 +582,29 @@ class Bases:
 
     def decide(self, job: queue_store.Job, item: rotation.Entry) -> Decision | None:
         """What `job`, walked to `item`, does about a fork base; None when no table of
-        `item` serves its work."""
-        if item.harness != "claude" or not item.fork_bases_for(job.work) \
-                or job.is_command or job.settings.get("base"):
+        `item` serves its work and it names no base."""
+        if job.is_command or job.settings.get("base"):
             return None
+        path = job.settings.get(BASE_BRIEF_FILE)
+        if item.harness != "claude" or not item.fork_bases_for(job.work):
+            return Decision("fresh", (NO_TABLE,)) if path else None
         if reuse_off(job):
             return Decision("fresh", ("reuse off",))
         if why := self.unavailable():
             return Decision("fresh", (why,))
+        named = self.named_brief(str(path)) if path else None
+        if isinstance(named, str):
+            return Decision("fresh", (named,))
         mine = self.view(job, item)
         now = self.table_for(item, job.work, mine.common if mine is not None else None,
-                             mine.rows.get("model") if mine is not None else None)
+                             mine.rows.get("model") if mine is not None else None, named)
         if isinstance(now, str):
             return Decision("fresh", (now,))
         if mine is None:
             return Decision("fresh", ("another repository",))
         if now is None:
             same_repository = any(
-                isinstance(table_now := self.table_now(item, table), Table)
+                isinstance(table_now := self.table_now(item, table, named), Table)
                 and same_dir(mine.common or "", table_now.common)
                 for table in item.fork_bases_for(job.work))
             return Decision("fresh", ("model" if same_repository
@@ -573,15 +641,17 @@ class Bases:
                 job: queue_store.Job | None = None) -> str | None:
         """Why no build of `now`'s generation may start now: its entry's wall-clock
         bound would pass the base job over (`pair_refusal`), the generation is latched,
-        `builds_per_day` is spent (told once to `job`, when given), or a failed build's
-        wait has not passed; None when one may."""
+        `builds_per_day` is spent by the table's builds, its own and those its jobs name
+        (told once to `job`, when given), or a failed build's wait has not passed; None
+        when one may."""
         if (refused := self.pair_refusal(now.item)) is not None:
             return refused
         streak = queue_store.failures_in_a_row(found, now.generation)
         if len(streak) >= queue_store.LATCH_FAILURES:
             return "generation latched"
-        window = [b for b in found if (self.at - store.parse_time(b.started_at))
-                  .total_seconds() < BUDGET_WINDOW_S]
+        window = [b for b in queue_store.table_bases(self.conn, now.key)
+                  if (self.at - store.parse_time(b.started_at)).total_seconds()
+                  < BUDGET_WINDOW_S]
         if len(window) >= now.table.builds_per_day:
             if job is not None:
                 self._spent(job, now, window)
@@ -610,16 +680,19 @@ class Bases:
         """Make one base job for each key a job asked a base for, oldest ask first, when
         `may` allows it now (the tick: no base counts for its entry and the entry has a
         free lane), no build of the key is waiting or running, and the entry's pair, the
-        latch, the failure wait and the budget allow it (`blocked`). An ask whose entry is gone, no longer takes
-        its work or keeps its table, or whose base is ready, is dropped; one that may not
+        latch, the failure wait and the budget allow it (`blocked`). An ask whose entry is
+        gone, no longer takes its work or keeps its table, whose base is ready, or whose
+        named brief no unfinished job names (`_asked_brief`), is dropped; one that may not
         build yet is kept. Only for a tick that read its entries."""
         if self.unavailable():
             return []
         out = []
         for asked in queue_store.demands(self.conn):
             item = next((e for e in self.tick.entries if e.name == asked.entry), None)
-            now = (self.table_for_key(item, asked.work, asked.common_dir, asked.model)
-                   if item is not None and item.takes(asked.work) else None)
+            named = self._asked_brief(asked)
+            now = (self.table_for_key(item, asked.work, asked.common_dir, asked.model, named)
+                   if item is not None and item.takes(asked.work)
+                   and (named is not None or not asked.base_file) else None)
             if isinstance(now, str):
                 continue
             found = queue_store.bases(self.conn, asked.key) if now is not None else []
@@ -632,6 +705,20 @@ class Bases:
                 continue
             out.append(self.make(now, cause_of(newest, now), notify=asked.notify))
         return out
+
+    def _asked_brief(self, asked: queue_store.Demand) -> NamedBrief | None:
+        """The base brief `asked` names, as an unfinished job of its work names it now;
+        None for a table's own base, or when no such job does."""
+        if not asked.base_file:
+            return None
+        states = [s for s in queue_store.STATES if s not in queue_store.ENDED]
+        for job in queue_store.jobs(self.conn, states):
+            path = job.settings.get(BASE_BRIEF_FILE)
+            if path and job.work == asked.work and not job.is_command:
+                named = self.named_brief(str(path))
+                if isinstance(named, NamedBrief) and named.digest == asked.base_file:
+                    return named
+        return None
 
     def _spent(self, job: queue_store.Job, now: Table,
                window: Sequence[queue_store.Base]) -> None:
@@ -650,7 +737,7 @@ class Bases:
                 f"{now.table.builds_per_day}; its jobs start fresh until "
                 f"{times.moment(store.stamp(frees), show_seconds=True)}, when the oldest build leaves the window.")
         tick._add_notices(self.conn, job, text,  # noqa: SLF001 -- the tick's own notices
-                          f"base-budget:{':'.join(now.key)}:{oldest.started_at}")  # noqa: MX7 -- a notice key
+                          f"base-budget:{':'.join(now.key[:4])}:{oldest.started_at}")  # noqa: MX7 -- a notice key
 
     # -- ended builds -----------------------------------------------------------------------
 
@@ -691,7 +778,8 @@ class Bases:
             why = "its launch did not record the stable layout"
         else:
             item = next((e for e in self.tick.entries if e.name == base.entry), None)
-            now = self.table_for_key(item, base.work, base.common_dir, base.model) \
+            now = self.table_for_key(item, base.work, base.common_dir, base.model,
+                                     _built_from(base, job)) \
                 if item is not None else None
             if now is None:
                 why = "its fork-base table is gone"
@@ -719,11 +807,13 @@ class Bases:
         streak = queue_store.failures_in_a_row(found, base.generation)
         if len(streak) < queue_store.LATCH_FAILURES or job is None:
             return
+        changes = ("the base brief the jobs name or the resolved rows change"
+                   if base.base_file else
+                   "the ref's commit, the brief, the inputs or the resolved rows change")
         text = (f"queue: fork base {base_name(base.entry, base.work, base.model)}: "
                 f"{len(streak)} builds of one "
                 f"generation failed in a row, the last because {base.why}; reuse is off for "
-                "that generation, and its jobs start fresh until the ref's commit, the "
-                "brief, the inputs or the resolved rows change.")
+                f"that generation, and its jobs start fresh until {changes}.")
         tick._add_notices(self.conn, job, text,  # noqa: SLF001 -- the tick's own notices
                           f"base-latched:{':'.join(base.key)}:{base.generation}")
 
@@ -745,6 +835,12 @@ def base_settings(item: rotation.Entry, table: rotation.ForkBase) -> dict[str, A
     if table.model is not None:
         settings["model"] = table.model
     return settings
+
+
+def _built_from(base: queue_store.Base, job: queue_store.Job) -> NamedBrief | None:
+    """The named brief build `base` was made from, as its base job `job` holds it; None
+    for a table's own base."""
+    return NamedBrief(base.base_file, job.brief) if base.base_file else None
 
 
 def reuse_off(job: queue_store.Job) -> bool:
@@ -897,10 +993,11 @@ def gate(runs: Sequence[GateRun], *, generations: Sequence[str] = ()) -> dict[st
     return out
 
 
-__all__ = ["BUDGET_WINDOW_S", "CACHE_INTERFACE", "FAILURE_WAITS_S", "GATE_SHARE", "GATE_WEIGHTS",
-           "GIT_WAIT_S", "TURNS_INTERFACE", "USAGE_ACCOUNT_ROW", "USAGE_INTERFACE", "Bases",
-           "Decision", "GateRun", "Reading", "Table", "base_brief", "base_name",
-           "base_settings",
+__all__ = ["BASE_BRIEF_FILE", "BUDGET_WINDOW_S", "CACHE_INTERFACE", "FAILURE_WAITS_S",
+           "GATE_SHARE", "GATE_WEIGHTS", "GIT_WAIT_S", "NO_TABLE", "TURNS_INTERFACE",
+           "USAGE_ACCOUNT_ROW", "USAGE_INTERFACE", "Bases", "Decision", "GateRun",
+           "NamedBrief", "Reading", "Table", "base_brief", "base_name", "base_settings",
            "cache_clock", "canonical", "cause_of", "common_dir", "compared_rows",
-           "fresh_words", "gate", "generation_of", "inputs_digest", "newest", "reuse_off",
+           "fresh_words", "gate", "generation_of", "inputs_digest", "newest",
+           "read_named", "reuse_off",
            "reuse_unavailable", "rows_digest", "same_dir", "weighted_cost"]

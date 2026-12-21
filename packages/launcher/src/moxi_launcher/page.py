@@ -1,5 +1,9 @@
 """The launcher's page server: the routes it answers, declared as data.
 
+    GET  /api/accounts  each listed account (configured or implicit) by id, harness,
+                        name, default and configured flags, with its stored sign-in
+                        state from usage when usage offers interface 15 and a read is
+                        stored (null otherwise)
     GET  /api/agent-names
                         each project preset's comms name sequence in order through one
                         past the next, and each seat preset's held state, from one comms
@@ -150,6 +154,19 @@ STANDING = {"state": _text(), "detail": _text(nullable=True)}
 #: A refusal, as the launcher words it: its short code, the row at fault if one is, what is
 #: wrong and what to do instead.
 REFUSAL = _table(code=_text(), row=_text(nullable=True), problem=_text(), hint=_text())
+
+#: One listed account, as Home's launch box reads it: its stable id, harness, display
+#: name, whether it is the harness's default and configured (false for an implicit
+#: single-account harness), and its stored sign-in state from usage (`signed-in`,
+#: `signed-out`, `unknown`, or null when usage is absent or no read is stored), with
+#: the stored reason when known.
+ACCOUNT = _table(
+    id=_text(), harness=_text(), name=_text(),
+    default=Out("bool"), configured=Out("bool"),
+    signin_state=_text(nullable=True),
+    signin_reason=_text(nullable=True),
+)
+ACCOUNTS = {**STANDING, "accounts": Out("list", items=ACCOUNT)}
 
 #: One catalog row as the UI shell's form reads it. `default` and `value_items` are the
 #: shipped default spelled as the command line spells it; `flag` is the launcher's option.
@@ -794,6 +811,10 @@ def _target(name: str) -> str:
 PAGE = lb.Page(
     routes=(
         # keep-sorted start
+        lb.Route("/api/accounts", "read", _target("read_accounts"),
+                 query={"harness": Field("enum", required=False,
+                                         values=catalog.HARNESSES)},
+                 returns=ACCOUNTS),
         lb.Route("/api/agent-names", "read", _target("read_agent_names"),
                  query={"project": Field("string", required=False, max=QUERY_MAX),
                         "name": Field("string", required=False, max=QUERY_MAX)},
@@ -899,6 +920,8 @@ PAGE = lb.Page(
 
 __all__ = [
     # keep-sorted start
+    "ACCOUNT",
+    "ACCOUNTS",
     "ACTED",
     "ACTIVITY",
     "AGENT_NAME",

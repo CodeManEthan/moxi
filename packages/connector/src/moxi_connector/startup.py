@@ -14,13 +14,13 @@ link. `check_session` strips
 a `https://` and a `claude.ai/code/` prefix and any `?…` query, then takes only
 `SESSION_PATTERN`, from a value of at most `SESSION_MAX_CHARS` characters. It asks no one
 whether the session exists. The connector stores nothing of it: it hands an id that passes
-to every session taker the started providers declare (`on_identified_session` with the
-call's identifier where a provider declares it, else `on_chat_session`), each in a thread
-of its own started with the section reads, and waits for each until `SESSION_WAIT_S` past
-the call's start, never past the sections' deadline. A function that raises or runs longer
-is logged and counted; it never reaches the chat and never fails the call. An
-`on_identified_session` that answers False didn't take the id: it is neither logged nor
-counted as failed. The text gains at most one line about the id, from `SESSION_LINES`:
+to every session taker the started providers declare (`moxi_connector.providers` picks
+`on_chat_session_as`, `on_identified_session` or `on_chat_session` by the grant), each in
+a thread of its own started with the section reads, and waits for each until
+`SESSION_WAIT_S` past the call's start, never past the sections' deadline. A function that
+raises or runs longer is logged and counted; it never reaches the chat and never fails the
+call. An `on_identified_session` or `on_chat_session_as` that answers False didn't take the
+id: it is neither logged nor counted as failed. The text gains at most one line about the id, from `SESSION_LINES`:
 `SESSION_REFUSED` for a value that fails the check, which reaches no provider;
 `SESSION_NOT_TAKEN` when no provider takes one; `SESSION_NO_ANSWER` when one does but none
 said in time that it has it, since the id may be kept all the same; and, for an id a
