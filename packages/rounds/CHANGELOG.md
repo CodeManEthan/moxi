@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A check in a queued command job of the launcher tells the run queue when it waits
+  for the check lock and when it runs (launcher interface 8), so with the launcher's
+  `queue.run_waits_max` above 0 it waits outside `queue.commands_max`. It first tries
+  for a place at once, and once it holds one it rejoins the count before its command
+  starts; a lane's placement it can't take for a full count is asked again after 30 s.
+  With the launcher's caps at 0 (their default) a check prints and does what it did.
 - Urgency levels and kinds of build are configuration: `[levels]` (shipped: critical,
   priority, normal, low, parked) and `[kinds]` (seven kinds, each giving a level and a
   starting rank), each replaced whole by a table of your own. `moxi config rounds check`
