@@ -55,7 +55,8 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
    kept on the job and the walk starts again. rounds reads a round's builds in git to give
    it, and for a job no lane can take it decides nothing. Where that entry has a fork-base table for the job's work and model
    (`forkbase.Bases.decide`; the pick first reads the builds whose base jobs ended), the
-   job forks an eligible base or starts fresh naming why on its run (`fresh_because`); no
+   job forks an eligible base (the one its `--base` file names, else the table's own) or
+   starts fresh naming why on its run (`fresh_because`); no
    job waits for a base. Base jobs are not walked there: after every other job, the
    base-only pass ends each waiting base that the read shows no entry accepts or whose
    entry's wall-clock bound passes it over (`row-refused <entry>: run_limit_s`), makes the
@@ -2232,8 +2233,8 @@ REUSE_REFUSALS = ("reuse-mismatch", "headless-fork-claude-only")
 def _reuse_marks(planned: Mapping[str, Any] | None, fresh_because: Sequence[str], *,
                  clear: bool = False) -> dict[str, Any]:
     """A run's reuse marks: `fork_of` and `fork_base` for a planned fork, else
-    `fresh_because` when a fork base's table served its work and it starts fresh. With
-    `clear`, the marks it does not set are written empty."""
+    `fresh_because` when a fork base's table served its work, or the job names a base, and
+    it starts fresh. With `clear`, the marks it does not set are written empty."""
     out: dict[str, Any] = {}
     if planned is not None:
         out.update(fork_of=planned["session_id"], fork_base=dict(planned))

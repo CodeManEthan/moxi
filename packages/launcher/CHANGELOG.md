@@ -27,6 +27,13 @@
   with `running`, `waiting` and `held` count figures. A held job counts only as held. It
   shows nothing with no such job and on the phone. The `queue` block stays on the modules
   view.
+- `queue add --base FILE` names the fork base a job uses: the base built from that base
+  brief, shared by every job of its work and model that names the same file and forked
+  again for each continuation. It needs the entry's `fork_base` table for that work and
+  model; without a table for that work the job starts fresh with `no-fork-base-table`. No
+  commit puts such a base out of date. The launch log moves to schema version 13, so an
+  older launcher refuses the log once this one has opened it: update every launcher that
+  shares it.
 - Codex launches on the `acp` target. The new `access_mode` posture row selects read-only,
   workspace-write, agent or full-access mode through turns' shared ACP host.
 - `moxi launcher queue add` now refuses `fixer-in-queue` when a rounds fix job for the

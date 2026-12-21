@@ -2505,6 +2505,7 @@ The settings, each a flag of `queue add`:
 | `--declaration ID` | none | accepted for older callers with a warning, but not checked or kept; it stays unused, and the queue declares each run for the entry that takes it |
 | `--urgent` | off | mark the job urgent: the pick takes it ahead of every job in its group that is not urgent; an `--again` copy keeps the mark |
 | `--no-reuse` | off | launch every run fresh: the job never forks a fork base or asks for one, and is never made to wait or end for one (below). It is a queue setting, not a launch row, so the job's rows are the same as without it; `queue show` names it. A command job takes none (`command-takes-no-reuse`) |
+| `--base FILE` | none | fork the base built from this base brief, shared with every job of its work and model naming the same file (see "A base a job names"). A queue setting too, shown by `queue show`. Refused: a file that is missing, empty, not UTF-8 or too big for a brief (`no-base-brief`), beside `--no-reuse` (`base-without-reuse`), and on a command job (`command-takes-no-base-brief`). An `--again` copy keeps it; `--no-reuse` over the copy drops it |
 
 ### One fix job per build
 
@@ -2943,8 +2944,9 @@ continuation forks the base again, with the prior hand-off; it never resumes the
 it ran in. No count of waiting jobs decides anything.
 
 A base is built only in a lane no job needs. The queue keeps one ask per entry, work,
-repository and table model: the first asking job and its notify name, and the latest cause (`first`,
-`expiry`, `generation`, `retry`). A base job counts against its entry while it launches
+repository, table model and named base file: the first asking job and its notify name,
+and the latest cause (`first`, `expiry`, `generation`, `retry`). A base job counts
+against its entry while it launches
 or runs, or while it waits and the tick's read of presets.toml shows that entry accepts it
 (the entry is there, takes its work and keeps its table); at most one base counts per
 entry, for any of its tables. After every other job has been tried, the tick's base-only
@@ -3009,6 +3011,26 @@ the builds by cause and when the oldest leaves it. Three failed builds of one ge
 in a row latch it: its jobs start fresh until its commit, inputs or rows change, and the
 job that asked for the last build is told once. A success or an expiry ends a run of
 failures; a displaced build neither adds to one nor ends it.
+
+**A base a job names.** `queue add --base FILE` gives a job a base of its own choosing:
+a brief holding what a set of jobs all read first, and no task, such as the base brief
+`moxi rounds brief` writes for a stage's slices. Every job of one work and model that
+names the file forks one base, and so does each continuation; jobs naming different files
+never share one. All the rules above hold, with these differences:
+
+- the file's bytes (their SHA-256) decide which base it is, wherever the file lies. The
+  queue reads it at each tick, so editing it gives its jobs a new base. While it can't be
+  used, its jobs start fresh, naming why;
+- the entry still needs a `fork_base` table for the job's work, repository and resolved
+  model, which gives the base its folder and its `builds_per_day`, spent together by that
+  table's own base and every named one using it. On an entry with no table for the job's
+  work, the job starts fresh with `no-fork-base-table`;
+- the base's brief is the file and the ask to write `state: done`. The table's
+  `brief_file`, `inputs` and `ref` are not read for it, so no commit puts it out of date;
+  only a change in its resolved rows does;
+- an ask for it is dropped once no unfinished job names the file.
+
+A job that names no base forks the table's own.
 
 **The paired gate** (`forkbase.gate`) judges whether forks pay. It takes any number of
 checks, each run once fresh and once on the fork side against the same commit and
