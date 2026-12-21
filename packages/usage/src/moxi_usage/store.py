@@ -56,7 +56,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 from moxi.store import StoreError
 
-from .keys import load_key, request_key, unsure_key
+from .keys import digest, load_key, request_key, unsure_key
 
 if TYPE_CHECKING:
     import sqlite3
@@ -249,15 +249,38 @@ def schema_6(conn: sqlite3.Connection) -> None:
     conn.execute(CLAIMED_6)
 
 
+def _antigravity_request_id(row: sqlite3.Row) -> str:
+    """The request id `schema_7` rekeys one stored Antigravity row from.
+
+    The step is the row's `turn_id`, or its `seq` when `turn_id` is null. A null or
+    boolean step index is stored as no `turn_id`, and the id spells that step `None`,
+    `False` or `True`. The row's key is the digest of the harness, a colon and the id,
+    so the spelling whose digest is the key is kept. Any other null step stays the line.
+    """
+    seq = row["seq"]
+    step = row["turn_id"] if row["turn_id"] is not None else seq
+    request_id = f"planner:{step}:{seq}"
+    if digest(f"antigravity:{request_id}") == row["key"]:
+        return request_id
+    for spelling in ("False", "None", "True"):
+        candidate = f"planner:{spelling}:{seq}"
+        if digest(f"antigravity:{candidate}") == row["key"]:
+            return candidate
+    return request_id
+
+
 def schema_7(conn: sqlite3.Connection) -> None:
     """Version 7: an Antigravity request's key takes its conversation.
 
-    Each stored Antigravity row is rekeyed from ``planner:<turn_id, else its seq>:<seq>``
-    and its file's ``session_id``, or from its lane and path when the file names no
-    conversation. The claim is settled, in this step's transaction, over the keys it
-    replaces and the keys it writes. No transcript is read. Every row stays: a held row,
-    a row from another root and a row in a lane no pass lists are rekeyed with the rest.
-    Every other harness's key stays.
+    Each stored Antigravity row is rekeyed from ``planner:<step>:<seq>`` and its file's
+    ``session_id``, or from its lane and path when the file names no conversation. The
+    step is the row's ``turn_id``, or its ``seq`` when that is null. A stored key that
+    is the digest of ``antigravity:planner:False:<seq>``, ``antigravity:planner:None:<seq>``
+    or ``antigravity:planner:True:<seq>`` keeps that spelling: a null or boolean step
+    index is not held in ``turn_id``. The claim is settled, in this step's transaction,
+    over the keys it replaces and the keys it writes. No transcript is read. Every row
+    stays: a held row, a row from another root and a row in a lane no pass lists are
+    rekeyed with the rest. Every other harness's key stays.
     """
     found = conn.execute(
         "SELECT r.file_id, r.key, r.seq, r.turn_id, f.lane, f.path, f.session_id "
@@ -266,8 +289,7 @@ def schema_7(conn: sqlite3.Connection) -> None:
     moves: list[tuple[int, int, int]] = []
     touched: set[int] = set()
     for row in found:
-        step = row["turn_id"] if row["turn_id"] is not None else row["seq"]
-        request_id = f"planner:{step}:{row['seq']}"
+        request_id = _antigravity_request_id(row)
         session = row["session_id"] if row["session_id"] else None
         new_key = request_key("antigravity", request_id, lane=row["lane"], path=row["path"],
                               session=session)

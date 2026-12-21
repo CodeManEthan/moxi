@@ -636,6 +636,28 @@ def antigravity_without_step(root, name, *, fresh, output):
     return path
 
 
+def antigravity_responses(root, name, responses):
+    """One conversation whose planner responses are `responses`.
+
+    Each response has `input_tokens` and `output_tokens`. `step_index`, when the
+    response has one, is written as given, null and a boolean included. A response
+    with no `step_index` names none.
+    """
+    path = root / "brain" / name / ".system_generated" / "logs" / "transcript.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = [{"type": "USER_INPUT", "created_at": "2026-12-01T01:02:03Z", "content": "go"}]
+    for response in responses:
+        entry = {"type": "PLANNER_RESPONSE", "created_at": "2026-12-01T01:02:04Z",
+                 "model": "model-a", "input_tokens": response["input_tokens"],
+                 "output_tokens": response["output_tokens"], "status": "DONE",
+                 "source": "MODEL"}
+        if "step_index" in response:
+            entry["step_index"] = response["step_index"]
+        lines.append(entry)
+    path.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
+    return path
+
+
 def old_antigravity_key(turn_id, seq):
     """The key a version 6 index stored: the request id alone, with no conversation."""
     step = turn_id if turn_id is not None else seq
@@ -753,6 +775,87 @@ def test_the_rekey_step_gives_the_keys_a_read_gives(readings):
     rebuilt = run(readings, lanes=["antigravity"], rebuild=True)
     assert rebuilt.read == 2
     assert request_snapshot("antigravity") == before
+
+
+def test_the_rekey_step_keeps_a_null_or_boolean_step(readings, tmp_path):
+    """A null or boolean step is not stored in `turn_id`, but sessions' id spells it
+    `None`, `False` or `True`. The step keeps that spelling, so a second copy of the
+    conversation read afterwards shares the row's key."""
+    responses = (
+        {"step_index": None, "input_tokens": 10, "output_tokens": 1},
+        {"step_index": True, "input_tokens": 20, "output_tokens": 2},
+        {"step_index": False, "input_tokens": 30, "output_tokens": 3},
+        {"input_tokens": 40, "output_tokens": 4},
+        {"step_index": 8, "input_tokens": 50, "output_tokens": 5},
+    )
+    root = Path(sessions.root("antigravity"))
+    antigravity_responses(root, "odd", responses)
+    run(readings, lanes=["antigravity"])
+
+    stored_rows = rows(
+        "SELECT r.file_id, r.key, r.seq, r.turn_id, r.input, f.lane, f.path, "
+        "f.session_id FROM requests r JOIN files f ON f.id = r.file_id "
+        "WHERE f.session_id = ? ORDER BY r.seq", "odd")
+    assert [row["input"] for row in stored_rows] == [10, 20, 30, 40, 50]
+    assert [row["turn_id"] for row in stored_rows] == [None, None, None, None, "8"]
+    by_input = {response["input_tokens"]: response for response in responses}
+    fresh = {}
+    request_ids = {}
+    for row in stored_rows:
+        step = by_input[row["input"]].get("step_index", row["seq"])
+        request_id = f"planner:{step}:{row['seq']}"
+        request_ids[row["input"]] = request_id
+        fresh[row["input"]] = keys.request_key(
+            "antigravity", request_id, lane=row["lane"], path=row["path"],
+            session=row["session_id"])
+        assert row["key"] == fresh[row["input"]]
+
+    import moxi.store as core_store
+
+    conn = store.connect()
+    try:
+        touched = set()
+        with core_store.transaction(conn):
+            for row in stored_rows:
+                old = keys.digest(f"antigravity:{request_ids[row['input']]}")
+                touched.add(row["key"])
+                touched.add(old)
+                conn.execute("UPDATE requests SET key = ? WHERE file_id = ? AND key = ?",
+                             (old, row["file_id"], row["key"]))
+            store.claim(conn, touched)
+        conn.execute("UPDATE meta SET value = '6' WHERE key = 'index_version'")
+        conn.execute("PRAGMA user_version = 6")
+        conn.commit()
+    finally:
+        conn.close()
+
+    result = run(readings, lanes=["antigravity"])
+
+    assert result.migrated == (6, store.INDEX_VERSION) and result.read == 0
+    moved = rows(
+        "SELECT r.key, r.turn_id, r.input FROM requests r JOIN files f ON f.id = r.file_id "
+        "WHERE f.session_id = ? ORDER BY r.seq", "odd")
+    assert [row["turn_id"] for row in moved] == [None, None, None, None, "8"]
+    assert [row["key"] for row in moved] == [fresh[row["input"]] for row in moved]
+    assert counted("antigravity") == (5, 150, 15)
+
+    other = tmp_path / "other-home"
+    antigravity_responses(other, "odd", responses)
+    write_config('[[usage_account]]\nid = "antigravity"\nname = "Antigravity"\n'
+                 'harness = "antigravity"\n'
+                 f'home = {toml_string(other)}\n')
+    run(readings, lanes=["account:antigravity"])
+
+    assert counted("antigravity") == (5, 150, 15)
+    copies = rows(
+        "SELECT r.key, r.won FROM requests r JOIN files f ON f.id = r.file_id "
+        "WHERE f.session_id = ?", "odd")
+    assert len(copies) == 10
+    won_by_key = {}
+    for row in copies:
+        won_by_key[row["key"]] = won_by_key.get(row["key"], 0) + row["won"]
+    assert len(won_by_key) == 5
+    assert set(won_by_key.values()) == {1}
 
 
 def test_the_rekey_step_leaves_other_harnesses_alone(readings, roots):
