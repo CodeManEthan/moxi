@@ -13,6 +13,7 @@ import textwrap
 from pathlib import Path
 
 import pytest
+from moxi import times
 
 from moxi_rounds import checking, commissioning, finishing, log, opening, quiet, verdicts
 
@@ -284,7 +285,7 @@ def test_check_runs_past_a_record_left_updating_by_a_gone_update(
     assert checking.check(ROUND, "B1", by="coder").passed
     assert marker.exists() and not calls
     told = [line for line in capsys.readouterr().err.splitlines() if "updating" in line]
-    assert len(told) == 1 and str(record) in told[0] and since in told[0], told
+    assert len(told) == 1 and str(record) in told[0] and times.moment(since) in told[0], told
     assert quiet.live_tickets() == []
 
 
