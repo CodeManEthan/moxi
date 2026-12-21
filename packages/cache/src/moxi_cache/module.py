@@ -1,6 +1,9 @@
-"""The announcement of Moxi's cache module, which moxi.modules reads."""
+"""The announcement of Moxi's cache module, which moxi.modules reads.
 
-INTERFACES = frozenset({1})
+It offers interfaces 1 and 2 of `moxi_cache.api`; 2 adds `lifetime_s` and `uncovered`.
+"""
+
+INTERFACES = frozenset({1, 2})
 API = "moxi_cache.api"
 CLI = "moxi_cache.cli:main"
 SUMMARY = "Know when a session's prompt cache goes cold, and act before it does."

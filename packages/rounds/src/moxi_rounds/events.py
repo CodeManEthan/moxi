@@ -95,10 +95,13 @@ TYPES = _types(
     # that came up in a build names that build's `builder`, whom the asker asked it for.
     # `see` lists its references, pointers to what bears on it. `tags` are its index
     # words, which an answer or a pick of it takes; written only when it has some.
+    # `about` says what one kind of question asks, so a later write can find it: a
+    # finish's question for a repo key's render command carries
+    # `render.command:<key>`.
     EventType("question.asked",
               ("id", "text", "from", "blocks", "state", "asked_by", "asked_at", "record",
                "options", "prepared", "until", "retired", "moved_from", "held",
-               "builder", "answered", "replied", "put", "see", "tags"),
+               "builder", "answered", "replied", "put", "see", "tags", "about"),
               required=("id", "text", "from", "blocks", "state", "asked_by", "asked_at")),
     # A question changed by something that is no ruling: its state or what it holds
     # up, with who changed it and the operator's pointer when the change needs one;
@@ -143,6 +146,11 @@ TYPES = _types(
     # newest for a stage is what stands; one with all four empty takes it back.
     EventType("stage.start_set", ("stage", "builder", "brief", "brief_sha256", "harness"),
               required=("stage",)),
+    # Work waits on purpose, or does so no longer: the `state` the mark gives it (`held`
+    # or `released`) and the pointer to the ruling that says so (`record`). In a round's
+    # log it names the `stage` it marks; in a project's it names none, and is of every
+    # stage of the project. The newest of a stage, or of a project, is what stands.
+    EventType("hold.marked", ("stage", "state", "record"), required=("state", "record")),
     # A ruling: its id and sentence, the pointer to where the operator said it, a reason,
     # the repos and paths or the stages it applies to, its kind (of substance, or an act
     # on the process) and the item it rules, the key of the option an answer chose, and
@@ -186,10 +194,12 @@ TYPES = _types(
     # stood then, `{enabled, paths, widths, dark_widths, pages, max_pages,
     # command_set}`, `command_set` saying whether the project gave a render command.
     # `self_start` is true when the self-start commissioned it, written only then.
+    # `project_hold` is the pointer of the project's hold the stage was under, which the
+    # commission takes it out of, written only when it was under one.
     EventType("build.commissioned",
               ("stage", "repo", "branch", "base", "target", "worktree", "scratch",
                "builder", "record", "host", "build", "brought", "started_in", "render",
-               "self_start")),
+               "self_start", "project_hold")),
     # A worker claimed a build: the stage, the build's id (`build`), the `role` it
     # works in, the `harness` and `session` turns found above the command (both None
     # where it found none), the act's id (`act`), the agents gate's answer at the

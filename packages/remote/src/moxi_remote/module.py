@@ -20,5 +20,24 @@ GATED = {}
 INTERNAL_ENV = {}
 SETTINGS = "settings.toml"
 CONFIG_CHECK = "moxi_remote.settings:check_text"
+#: The hourly sweep the core writes once its switch is on. It runs here and reaches each
+#: far machine over ssh; nothing is installed on the far machines.
+TIMERS = {"sweep": {"command": "moxi-remote-sweep", "args": [], "every": "1h",
+                    "switch": "sweep.enabled",
+                    "doc": "remove stale marked work directories on recorded machines"}}
 SETUP = None
+#: The timer switch, its last pass and any machine that pass could not sweep.
+DOCTOR = "moxi_remote.doctor:rows"
+#: The last timed sweep. The next pass replaces it, so it can be rebuilt.
+STORES = {
+    "sweep": {
+        "root": "state",
+        "path": "sweep.json",
+        "kind": "file",
+        "private": True,
+        "retention": "keep",
+        "rebuildable": True,
+        "lazy": True,
+    },
+}
 SEGMENT = None

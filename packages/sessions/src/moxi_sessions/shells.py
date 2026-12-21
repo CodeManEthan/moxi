@@ -811,6 +811,8 @@ class ShellCatalog:
                 else:
                     entries.extend(self._codex_entries(scan, item))
                 listing = finding.subagents(item)
+                if item.harness not in (CLAUDE, CODEX):
+                    complete = False     # no shell of another harness is read
                 if listing.state in (finding.UNREADABLE, finding.UNSUPPORTED) \
                         or listing.unreadable_parts:
                     complete = False

@@ -144,3 +144,19 @@ A package with marked lists carries `tests/test_keep_sorted.py`, which asserts
 `moxi_dev.keep_sorted.check` of the package finds nothing. The check also refuses a
 heading in that package's README that starts with a number, outside code blocks, and
 names any package that has a marked list and no such test.
+
+### Versions and the CHANGELOG
+
+A change to a package says what it changes in that package's `CHANGELOG.md`, and leaves
+version numbers to the release.
+
+1. Add your entry as a new bullet at the top of the `## Unreleased` section, right after
+   the heading's blank line. A bullet may wrap. Change no line you didn't add.
+2. Never add a version heading, or a second `## Unreleased`.
+3. Never change a package's `version`, or the floor (`>=`) of its requirement on another
+   package in this repository, in its dependencies or an extra.
+4. The release sets both, and dates the section's lines under the new version
+   (`moxi publishing bump`).
+
+`moxi-dev check` refuses a version heading no release dated, a changed version and a
+raised floor, and names the fix.

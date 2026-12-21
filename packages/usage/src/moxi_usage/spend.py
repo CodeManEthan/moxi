@@ -231,8 +231,8 @@ def per_percent(harness: str, limit_id: str, minutes: int, *, now: float | None 
     now, row, winner = found.now, found.row, found.last
     used = float(winner.used_percent)
     left = max(0.0, 100.0 - used)
-    climbs_at = _climbs([r for r in found.held if r.used_percent is not None
-                         and r.observed_at <= winner.observed_at])
+    climbs_at = climb_pairs([r for r in found.held if r.used_percent is not None
+                             and r.observed_at <= winner.observed_at])
     reason = None
     if limit_id != plan.MAIN_LIMIT[harness]:
         reason = NOT_MAIN
@@ -365,19 +365,27 @@ def _median(values: Sequence[float | None]) -> float | None:
     return known[middle] if len(known) % 2 else (known[middle - 1] + known[middle]) / 2
 
 
-def _climbs(known: Sequence[Reading]) -> list[tuple[Reading, Reading]]:
+def climb_pairs(known: Sequence[Any]) -> list[tuple[Any, Any]]:
     """The climbs of a period's readings (oldest first, each with a percent): each from
     a reading to the first later one at least `CLIMB_POINTS` higher, the next starting
     where the last ended."""
-    out: list[tuple[Reading, Reading]] = []
+    out: list[tuple[Any, Any]] = []
     if not known:
         return out
     start = known[0]
     for reading in known[1:]:
-        if float(reading.used_percent) - float(start.used_percent) >= CLIMB_POINTS:
+        start_percent = _reading_field(start, "used_percent")
+        percent = _reading_field(reading, "used_percent")
+        if float(percent) - float(start_percent) >= CLIMB_POINTS:
             out.append((start, reading))
             start = reading
     return out
+
+
+def _reading_field(reading: Any, name: str) -> Any:
+    if hasattr(reading, name):
+        return getattr(reading, name)
+    return reading[name]
 
 
 def _per_point(spent: Spent, points: float) -> Rate:

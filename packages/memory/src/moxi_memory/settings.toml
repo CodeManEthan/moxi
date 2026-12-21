@@ -5,8 +5,8 @@
 [harnesses]
 type = "list"
 items = "str"
-default = ["claude", "codex", "opencode", "pi"]
-doc = "The harnesses whose transcripts are indexed: any of claude, codex, opencode and pi."
+default = ["claude", "codex", "opencode", "pi", "grok", "muse", "antigravity"]
+doc = "The harnesses whose transcripts are indexed: any of claude, codex, opencode, pi, grok, muse and antigravity."
 read = "use"
 
 [index.include_subagents]
@@ -85,6 +85,14 @@ type = "bool"
 default = false
 doc = "Run a catch-up ingest on a timer, outside agent sessions, as well."
 read = "use"
+
+[guard.snapshot_read]
+type = "bool"
+default = true
+doc = "Run the snapshot-read guard, which turns enforces, in a memory snapshot seat: an agent's call that reads, searches or writes a live place the seat's run names (live notes, Moxi's module folders, transcript and history files) is refused. It acts only where MOXI_MEMORY_SNAPSHOT is set, so a session outside a seat never meets it."
+read = "use"
+label = "Snapshot-read guard"
+line = "In a memory snapshot seat, agents may not reach the live notes, Moxi's stores or the transcripts."
 
 [recall.chat.enabled]
 type = "bool"

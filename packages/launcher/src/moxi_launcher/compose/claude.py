@@ -89,7 +89,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from .. import catalog, run_limit, skills, tool_limit
+from .. import brief_text, catalog, run_limit, skills, tool_limit
 from .. import identity as identity_mod
 from . import common
 from .common import Composition, Context, NoBrief, NotYet, PromptFile, SettingsFile
@@ -175,6 +175,12 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     if ctx.stable_prefix:
         text = common.with_launch_lines(text, launch)
     on_argv = mode_ == "print" or not turns
+    if on_argv:
+        text = brief_text.prepare(
+            text, HARNESS, cwd,
+            passed_words=tuple(str(token) for token in values.get(catalog.EXTRA) or ()),
+            settings=ctx.user_settings,
+        )
     prompt, first = (text, None) if on_argv else (None, text)
     if mode_ == "print" and prompt is None:
         raise NoBrief("brief", "a headless launch needs a brief or a handoff to run",

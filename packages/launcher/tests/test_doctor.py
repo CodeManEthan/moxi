@@ -64,16 +64,18 @@ def rows_for(read) -> dict[str, Row]:
 def test_one_row_per_harness_and_ok_when_the_help_matches():
     helps = every_matching()
     rows = rows_for(FakeHarness(helps, version="2.1.314"))
-    assert set(rows) == {"catalog.antigravity", "catalog.claude", "catalog.codex",
+    assert set(rows) == {"asking.claude", "asking.codex", "asking.grok", "asking.muse",
+                         "catalog.antigravity", "catalog.claude", "catalog.codex",
                          "catalog.copilot", "catalog.grok", "catalog.muse",
                          "catalog.opencode", "catalog.pi", "queue",
                          "queue.path", "relaunch.fallback", "usage.store"}
     assert all(row.module == "launcher" for row in rows.values())
     assert all(row.state == "ok" for name, row in rows.items()
-               if name not in ("queue", "queue.path", "usage.store"))
+               if name not in ("asking.muse", "queue", "queue.path", "usage.store"))
     assert rows["queue"].state == rows["queue.path"].state == "off"
-    assert rows["catalog.codex"].detail == ("the catalog matches codex --help and codex "
-                                            "exec --help (codex 2.1.314)")
+    assert rows["catalog.codex"].detail == (
+        "the catalog matches codex --help and codex exec --help and "
+        "moxi-turns-acp-host --help (codex 2.1.314)")
     assert rows["catalog.muse"].detail == ("the catalog matches muse --help and muse exec "
                                            "--help and muse acp --help (muse 2.1.314)")
 
@@ -498,7 +500,8 @@ def test_the_row_follows_the_harness_rows_when_cache_is_there(monkeypatch, log):
     names = [row.name for row in doctor.rows(read=FakeHarness(helps))]
     assert names == ["catalog.antigravity", "catalog.claude", "catalog.codex",
                      "catalog.copilot", "catalog.grok", "catalog.muse",
-                     "catalog.opencode", "catalog.pi", "queue",
+                     "catalog.opencode", "catalog.pi", "asking.claude",
+                     "asking.codex", "asking.grok", "asking.muse", "queue",
                      "queue.path", "relaunch.fallback", "usage.store",
                      "keep-warm.timer"]
 
@@ -556,6 +559,21 @@ def test_a_launched_session_s_record_without_the_subscription_warns_with_the_cou
 def test_the_name_in_every_launched_record_is_ok(log):
     row = keep_warm(cache(records=[record(SID), record(OTHER, asks=[])]))
     assert row.state == "ok" and row.fix is None
+    assert row.detail == "cache's timer asks about every launched session it times"
+
+
+def test_a_launched_codex_session_adds_the_subagent_limit(log):
+    codex = {**record(SID), "harness": "codex"}
+    row = keep_warm(cache(records=[codex]))
+    assert row.state == "ok"
+    assert row.detail == ("cache's timer asks about every launched session it times; "
+                          + doctor.CODEX_SUBAGENT_LIMIT)
+    assert "gpt-5.6-sol" in row.detail and "gpt-5.6-terra" in row.detail
+
+
+def test_an_unlaunched_codex_record_adds_no_limit(log):
+    codex = {**record(OTHER, asks=[]), "harness": "codex"}
+    row = keep_warm(cache(records=[record(SID), codex]))
     assert row.detail == "cache's timer asks about every launched session it times"
 
 

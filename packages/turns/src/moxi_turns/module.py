@@ -13,7 +13,8 @@ read-only.
 #: `run_limit_covers`; interface 6 adds `adapter_capabilities`; interface 7 adds
 #: `acp_profile` and `acp_command`, the ACP host's profile and command as it reads them;
 #: interface 8 adds `restart_limit` on `Session.steer`, `Delivery.limit_restarted` and
-#: `Session.renew_life`.
+#: `Session.renew_life`; interface 9 adds the shell-path reader, `shell_paths` and
+#: `glob_links`.
 INTERFACES = frozenset({
     2,
     3,
@@ -22,6 +23,7 @@ INTERFACES = frozenset({
     6,
     7,
     8,
+    9,
 })
 API = "moxi_turns"
 CLI = "moxi_turns.cli:main"
@@ -52,6 +54,8 @@ INTERNAL_ENV = {
     "MOXI_TURNS_CODEX_HOST": "the hook socket a Codex host sets on its app-server, where "
                              "turns' user-level Codex guards hook asks whether the host "
                              "judges a call",
+    "MOXI_TURNS_CODEX_ACP_HOST": "the hook server's name the ACP host sets for a Codex "
+                                 "launch, where the same hook asks the same",
     "MOXI_TURNS_CLAUDE_HOST": "the pid a headless Claude host sets in each run's "
                               "environment, so the endpoint turns' runner spawns in the "
                               "run serves the guards alone",
@@ -67,6 +71,8 @@ INTERNAL_ENV = {
 #: Per-launch stamps turns' launch additions render, so a launcher scrubs them from what
 #: it inherits and stamps its own. turns also reads them, so they stay in INTERNAL_ENV.
 SESSION_ENV = {
+    "MOXI_TURNS_CODEX_ACP_HOST": "the hook server of one Codex launch over ACP, stamped per "
+                                 "launch",
     "MOXI_TURNS_COMMANDS": "the session commands one launch grants, stamped per launch "
                            "and bound to its session id when it names one",
     "MOXI_TURNS_ENDPOINT": "the endpoint command one Claude or Pi launch names, stamped "
@@ -91,6 +97,8 @@ QUESTIONS = {
     "guards.removal": "the removal guard (refuse a shell command with a cd, an rm and a "
                       "*, in Claude Code, Codex and OpenCode sessions alike; while it is "
                       "on, Codex agents can't answer prompts or use terminal programs)",
+    "kill_guard.enabled": "the kill guard (stop agents from ending the session manager, "
+                          "the login, another session or a process they did not start)",
     "guards.no_nested_agents": "the no-nested-agents guard (stop subagents from starting "
                                "subagents of their own)",
     "guards.question_mode": "question mode (let agents ask you questions only in a turn "
@@ -113,6 +121,8 @@ PAGE = "moxi_turns.page:PAGE"
 #: its page shows the running sessions with turns' live state, so the panel leaves the band;
 #: its address still opens it. `project-facts`, which draws nothing, tells the Projects page
 #: which sessions are in a turn, by session, so that page can say which running lines work.
+#: `session-facts`, which draws nothing either, tells Home whether each session turns can
+#: read is working or idle, by session claim, for the rows that draw sessions.
 COMPONENTS = {
     "page": {"script": "page.js", "title": "Live sessions", "contract": 1, "place": "page",
              "group": "daily", "order": 25, "band_unless": ["sessions"],
@@ -126,6 +136,11 @@ COMPONENTS = {
                                                   "doc": "the projects the page holds, JSON"},
                                      "open": {"type": "string",
                                               "doc": "the key of the opened project"}}},
+    "session-facts": {"script": "session-facts.js", "title": "Live sessions",
+                      "doc": "Whether each session turns can read is working or idle, by "
+                             "session, for Home",
+                      "contract": 1, "place": "block", "home": True, "home_as": "facts",
+                      "about": "session", "order": 20},
 }
 DOCTOR = "moxi_turns.doctor:check"
 #: A hook may cost the agent at most twice the floor, `python -I -c pass`.

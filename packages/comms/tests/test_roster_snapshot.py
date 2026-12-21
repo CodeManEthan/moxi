@@ -226,7 +226,10 @@ def test_comms_registers_the_listener_by_entry_point_and_the_target_is_stdlib_on
     from moxi_comms import listeners
     (ep,) = [e for e in entry_points(group="moxi.turns.listeners") if e.name == "comms"]
     assert ep.value == "moxi_comms.listeners"
-    assert listeners.LISTENERS == ((("start", "prompt"), "moxi_comms.listener:answer"),)
+    assert listeners.LISTENERS == (
+        (("start", "prompt"), "moxi_comms.listener:answer"),
+        (("interaction",), "moxi_comms.listener:on_interaction"),
+    )
     tree = ast.parse(Path(listeners.__file__).read_text())
     assert not [n for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom))]
 
