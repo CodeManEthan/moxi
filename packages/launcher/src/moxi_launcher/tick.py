@@ -41,8 +41,11 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
    asked for again; the job is told. Then `continuing` jobs, then waiting ones, each by
    rank and then added order.
    Those places are the positions `queue list` prints. A command job needs no rotation
-   entry and runs on its own lane, up to `queue.commands_max`; past it the job waits
-   `commands-full`. An agent job follows the rotation walk. Every job is held, before the
+   entry and runs on its own lane, up to `queue.commands_max`; past it, or while a job
+   out of the count wants in, the job waits `commands-full` (`counting`). A watcher
+   (`queue add --watcher`) started while `queue.watchers_max` is above 0 counts against
+   that cap instead and waits `watchers-full` at it; one with no `--one-per` holds no
+   folder place. An agent job follows the rotation walk. Every job is held, before the
    walk, by `after <id>`, `after-failed <id>`, `after-unknown <id>`,
    `folder-busy <id>`, `harness-not-in-rotation <h>...` (only when no
    harness of its list has an entry in rotation) and `no-entry-accepts <work>`. Otherwise
@@ -249,9 +252,9 @@ from moxi import modules
 from moxi import store as core_store
 from moxi.config import ConfigError
 
-from . import (accounts, catalog, jobcap, live, presets, queue, queue_store, queued_check,
-               quota, room, rotation, round_pull, round_step, run_limit, step_result, store,
-               targets, usage_client, waiter)
+from . import (accounts, catalog, counting, jobcap, live, presets, queue, queue_store,
+               queued_check, quota, room, rotation, round_pull, round_step, run_limit,
+               step_result, store, targets, usage_client, waiter)
 from .tick_stamp import LOCK_NAME, STAMP_NAME, read_stamp, stamp_path, state_dir
 
 #: The warning an entry gets whose own preset's run limit its wall-clock bound would cut
@@ -304,7 +307,7 @@ FIX_SESSIONS = 10
 HELD_SCREEN_END = (60, 86400)
 HELD_SCREEN_END_DEFAULT = 1800
 #: The bounds and defaults for command-job concurrency and wall-clock time.
-COMMANDS_MAX = (1, 32)
+COMMANDS_MAX = (1, 64)
 COMMANDS_MAX_DEFAULT = 4
 COMMAND_WALL_CLOCK_S = (60, 86400)
 COMMAND_WALL_CLOCK_DEFAULT_S = 14400
@@ -591,6 +594,8 @@ class _Tick:
         self.held_places: dict[str, str] = {}
         # The job the memory gate held last, and why.
         self.gate_held: tuple[queue_store.Job | None, list[str]] = (None, [])
+        #: The command job its count refused at its first write in this pass, and why.
+        self.not_admitted: tuple[queue_store.Job, list[str]] | None = None
         #: Base jobs found `launching` with no launch row: launched again after the
         #: displacement pass, unless it ended them.
         self.relaunch: list[tuple[queue_store.Job, rotation.Entry, str]] = []
@@ -607,6 +612,7 @@ class _Tick:
         self.lines += jobcap.reap_scopes()
         for job in queue_store.jobs(self.conn, ("launching", "running")):
             self._reap(job, enabled=enabled)
+        self.lines += counting.sweep_marks(self.conn)
         self._checks()
         self._results()
         self._hold_reminders()
@@ -817,12 +823,11 @@ class _Tick:
 
     def _pick(self) -> None:
         running: dict[str, int] = {}
-        commands_running = 0
+        caps = counting.caps(self.settings)
+        found = counting.counts(self.conn, caps)
         held_places: dict[str, str] = {}
         for job in queue_store.jobs(self.conn, queue_store.HOLDING):
-            if job.state in ("launching", "running") and job.is_command:
-                commands_running += 1
-            elif job.state in ("launching", "running") and job.entry:
+            if job.state in ("launching", "running") and job.entry and not job.is_command:
                 running[job.entry] = running.get(job.entry, 0) + 1
             if job.place:
                 held_places[job.place] = job.job_id
@@ -850,11 +855,9 @@ class _Tick:
                 stalled.append((job, holds))
                 continue
             if job.is_command:
-                most = _clamp(_get(self.settings, "queue.commands_max",
-                                   COMMANDS_MAX_DEFAULT), COMMANDS_MAX,
-                              COMMANDS_MAX_DEFAULT)
-                if commands_running >= most:
-                    reasons = ["commands-full"]
+                full = _count_full(job, found, caps)
+                if full:
+                    reasons = [full]
                     job = self._waits(job, reasons)
                     stalled.append((job, reasons))
                     continue
@@ -864,9 +867,11 @@ class _Tick:
                     continue
                 started = self._admitted(admission, self._start_command(job))
                 if started is not None and started.state in ("launching", "running"):
-                    commands_running += 1
+                    found = counting.counts(self.conn, caps)
                     if started.place:
                         held_places[started.place] = started.job_id
+                elif self.not_admitted is not None:
+                    stalled.append(self.not_admitted)
                 continue
             reasons, item, job = self._walk(job, running, ask_tier=True)
             if item is None:
@@ -1461,9 +1466,11 @@ class _Tick:
         again = request_id is not None
         request_id = request_id or str(uuid.uuid4())
         runs = [dict(run) for run in job.runs]
+        self.not_admitted = None
         if not again:
-            place = held_place(job.cwd, job.settings.get("one_per") or "repo")
-            busy = _busy(place, job, self.held_places)
+            place = (held_place(job.cwd, job.settings.get("one_per") or "repo")
+                     if holds_place(job) else None)
+            busy = _busy(place, job, self.held_places) if place else None
             if busy:
                 self._waits(job, [f"folder-busy {busy}"])
                 return None
@@ -1472,20 +1479,27 @@ class _Tick:
             runs.append({"n": 1, "request_id": request_id, "entry": "command",
                          "harness": "command", "cwd": job.cwd, "bound_s": bound_s,
                          "bound_from": bound_from, "log": log})
-            stored = queue_store.update(
-                self.conn, job.seq, expect=queue_store.PICKABLE, state="launching",
-                reason=None, request_id=request_id, entry="command", place=place,
-                runs=runs, settings={k: v for k, v in job.settings.items()
-                                     if k not in WAIT_KEYS},
-                events=[queue_store.NewEvent("launch", {
-                    "request_id": request_id, "entry": "command",
-                    "harness": "command", "run": 1})])
+            try:
+                stored = queue_store.update(
+                    self.conn, job.seq, expect=queue_store.PICKABLE, state="launching",
+                    reason=None, request_id=request_id, entry="command", place=place,
+                    runs=runs, settings={k: v for k, v in job.settings.items()
+                                         if k not in WAIT_KEYS},
+                    admit=counting.admit(counting.caps(self.settings),
+                                         watcher=job.settings.get(counting.WATCHER) is True),
+                    events=[queue_store.NewEvent("launch", {
+                        "request_id": request_id, "entry": "command",
+                        "harness": "command", "run": 1})])
+            except counting.NotAdmitted as exc:
+                job = self._waits(job, [exc.code])
+                self.not_admitted = (job, [exc.code])
+                return None
             if stored is None:
                 return None
             job = stored
         bound_s = int((job.last_run or {}).get("bound_s") or
                       command_bound_for(job, self.settings)[0])
-        child_env = dict(os.environ if self.env is None else self.env)
+        child_env = counting.run_env(request_id, self.env)
         from . import targets
 
         try:
@@ -2361,12 +2375,28 @@ def _base_entry(job: queue_store.Job) -> str | None:
     return (job.settings.get("base") or {}).get("entry") or job.entry
 
 
+def holds_place(job: queue_store.Job) -> bool:
+    """Whether a job holds a folder place: every job but a watcher added with no
+    `--one-per`."""
+    return not (job.settings.get(counting.WATCHER) is True and not job.settings.get("one_per"))
+
+
+def _count_full(job: queue_store.Job, found: counting.Counts,
+                caps: counting.Caps) -> str | None:
+    """The quick skip before a command job's first write: the reason it waits while its
+    count is full. The first write's own read decides (`counting.admit`)."""
+    if job.settings.get(counting.WATCHER) is True and caps.watchers_max > 0:
+        return counting.WATCHERS_FULL if found.watchers >= caps.watchers_max else None
+    return counting.COMMANDS_FULL if found.full or found.wanting_in else None
+
+
 def job_place(job: queue_store.Job, *, env: Mapping[str, str] | None = None) -> str | None:
     """The place a waiting job would hold, when it is known before the walk: its
     `--cwd`'s. A job with no `--cwd` runs where its entry's preset resolves to, so its
-    place is known only once the walk gives it an entry, and is checked then (`_start`)."""
+    place is known only once the walk gives it an entry, and is checked then (`_start`).
+    A watcher with no `--one-per` holds none."""
     work_dir = job.settings.get("cwd")
-    if not work_dir:
+    if not work_dir or not holds_place(job):
         return None
     return held_place(str(work_dir), job.settings.get("one_per") or "repo")
 
@@ -4076,7 +4106,12 @@ def listing(*, env: Mapping[str, str] | None = None, room_api: Any = ...) -> que
         if not items:
             lines.append("  none: agent jobs need a rotation entry; command jobs need none")
         running = [j for j in jobs if j.state in ("launching", "running")]
-        running_data = [_running_facts(conn, j) for j in running]
+        count_words = {j.seq: counting.words(j) for j in running}
+        found_counts = counting.tally(
+            [counting.seat_of(j) for j in running if j.is_command],
+            counting.caps(_settings()))
+        running_data = [{**_running_facts(conn, j), "count": count_words[j.seq]}
+                        for j in running]
         held_bound_s = _listing_held_screen_end_s()
         for j in running:
             relevant = [e for e in queue_store.events(conn, j.seq)
@@ -4122,8 +4157,10 @@ def listing(*, env: Mapping[str, str] | None = None, room_api: Any = ...) -> que
                 and (j.settings.get("held_from") or "waiting") == group)),
             key=queue_store.walk_key)
     pos = queue_store.positions(jobs)
-    lines.append("running:")
-    lines += [f"  {j.job_id}  on {j.entry}, {_job_kind(j)}, folder {j.cwd}, "
+    lines.append(f"running: {counting.header(found_counts)}")
+    lines += [f"  {j.job_id}  on {j.entry}, {_job_kind(j)}, "
+              + ("no folder held" if j.is_command and not j.place and not holds_place(j)
+                 else f"folder {j.cwd}") + ", "
               f"since {times.moment(j.updated_at, show_seconds=True)}"
               + (f", ends by {times.moment(j.last_run['ends_by'], show_seconds=True)}"
                  if (j.last_run or {}).get("ends_by") else "")
@@ -4133,6 +4170,8 @@ def listing(*, env: Mapping[str, str] | None = None, room_api: Any = ...) -> que
               + (f", ends {times.moment(held_ends_by_seq[j.seq], show_seconds=True)}"
                  if j.seq in held_ends_by_seq else "")
               + (f", {wrap_by_seq[j.seq]}" if j.seq in wrap_by_seq else "")
+              + (f"; {count_words[j.seq]}"
+                 if count_words[j.seq] not in (None, counting.IN_COUNT) else "")
               for j in running] or ["  none"]
     lines.append("waiting:")
     lines += [f"  {j.job_id}  {j.state}"
@@ -4150,6 +4189,7 @@ def listing(*, env: Mapping[str, str] | None = None, room_api: Any = ...) -> que
               + (f" at {times.moment(j.ended_at, show_seconds=True)}" if j.ended_at else "")
               for j in ended] or ["  none"]
     data = {"outcome": "listed", "entries": entries_data, "presets_error": presets_error,
+            "counts": found_counts.as_json(),
             "running": running_data,
             "waiting": [{**j.as_json(), "position": pos.get(j.seq),
                          "moved_first": j.first_rank is not None,

@@ -42,6 +42,11 @@ named options. The events:
   the tool's result (below).
 - `usage`: a usage reading from the harness, as given; answers ignored.
 - `codex_limits`: a Codex rate-limits reading, as given; answers ignored.
+- `interaction`: an ACP session's permission prompt or question, its record on the event
+  as `interaction`; answers ignored. It is told once policy has judged the request and
+  left it open, so an open record (`closed_at` None) is one that waits for an answer, and
+  again when any request closes. A request policy answers is told closed only, and so is
+  one answered or withdrawn before policy is done.
 - `invocation`: an invocation of the session (a child it fired) ended, with the id, the
   child, the end and its reason; answers ignored.
 

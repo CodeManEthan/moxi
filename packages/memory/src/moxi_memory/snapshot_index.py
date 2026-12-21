@@ -42,8 +42,6 @@ read.
 - **The seal (`seal`).** The file is put in WAL mode, checkpointed empty, closed, and
   given empty `-wal` and `-shm` files, so it opens and reads with no journal-mode warning
   once its folder is read-only.
-
-Memory runs only on Linux and macOS (the index's locks are `fcntl` locks), so this does.
 """
 
 from __future__ import annotations

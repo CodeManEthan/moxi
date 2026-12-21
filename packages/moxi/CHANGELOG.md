@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `moxi.paths.PYTEST_DEBUG_TEMPROOT_ENV` names pytest's temp-root variable, and
+  `moxi.paths.TEST_TREE_MAX_BYTES` the room a test run's tree takes below its temp root,
+  sockets included.
 - `moxi.proc.run` takes `leader_grace_s`: on a timeout it signals the first child alone and
   gives it and the rest of its group up to that long to end by themselves before it signals
   the group (Linux and macOS; on Windows it changes nothing). It is refused with

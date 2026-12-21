@@ -74,6 +74,9 @@ def read(path: Path) -> list[dict]:
         data = path.read_bytes()
     except FileNotFoundError:
         raise NoLog(path) from None
+    except OSError as exc:
+        raise Unreadable(path, 1,
+                         f"can't be opened: {exc.strerror or exc}") from None
     return parse(path, data)
 
 
@@ -103,6 +106,9 @@ def read_round(path: Path) -> list[dict]:
         data = path.read_bytes()
     except FileNotFoundError:
         raise NoLog(path) from None
+    except OSError as exc:
+        raise Unreadable(path, 1,
+                         f"can't be opened: {exc.strerror or exc}") from None
     return parse_round(path, data)
 
 

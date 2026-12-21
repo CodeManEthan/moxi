@@ -750,7 +750,8 @@ class SessionEvent:
     #: visible assistant text in the current turn so far, read live from the harness;
     #: None when no row asked, there is no visible text yet, or the harness gives none.
     reply_text: str | None = None
-    #: On `interaction`: the interaction's record as it opened, or as it closed.
+    #: On `interaction`: the interaction's record, open once policy has judged it and left
+    #: it open, or as it closed.
     interaction: dict[str, Any] | None = None
     #: On `turn`, for a session that owes a report: true while its report is still on
     #: its way to the parent (held with its invocation open, or accepted and posting),

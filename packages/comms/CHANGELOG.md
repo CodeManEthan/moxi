@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Home's Comms row sends the count of messages waiting as its figure `waiting`, in the
+  shape ui's `docs/home.md` sets out, and no items.
+- `moxi comms acp` (also `moxi-comms-acp`) starts an ACP session with a comms name,
+  through turns' ACP host, for each harness turns has an ACP profile for. Mail goes in at
+  turn boundaries, and interrupt mail into a running turn where the session takes it.
+  `copilot`, `muse`, `antigravity` and `grok` are adapter kinds of their own; cache has no
+  clock for them, so their mail is never held for a cold cache.
+- When a permission prompt or a question in a session with a comms name waits for an
+  answer, comms sends each of the session's directors one `[no reply]` notice: who is
+  waiting, on what, and the Sessions page's address. It is answered there, not through
+  comms. A request Moxi's own policy answers sends none. The notice holds up to 200
+  characters of the title the agent gave the request, which may be the command itself;
+  comms adds nothing else of the tool's input.
 - On Windows, an adapter whose bind is refused no longer runs through all three wrapper
   replacements. A refused bind starts nothing, and the next start or prompt asks the
   wrapper for one more; the same prompt-paced retry works past the wrapper's cap.
@@ -17,6 +30,12 @@
   connector keeps the names it read at start until it starts again. With
   `identities` empty nothing changes.
 
+- A message is booked as handed only when the current binding also retains its complete
+  payload. A failed author or room read, or a delivery-book write that cannot complete,
+  leaves the mail waiting for another release point instead of hiding it. The connector's
+  clear also keeps ordinary mail an earlier check counted but could not list. Restart the
+  daemon and connector after updating; until both restart, the running pair does not have
+  the full delivery and clear protection.
 - With connector interface 9, the wake-up repair line reaches every Moxi tool answer,
   names the configured startup identity, and appears once. With an older connector,
   comms' four tools keep adding it themselves.

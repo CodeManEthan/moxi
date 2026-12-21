@@ -89,6 +89,18 @@ def source_prefix(fenced, tmp_path, monkeypatch) -> Path:
     return prefix
 
 
+@pytest.fixture(autouse=True)
+def own_check_temp(fenced, monkeypatch) -> Path:
+    """A command's temp folder goes in the test's own short directory, never the
+    machine's `/tmp`, where a kept folder of a real check would be counted with a
+    test's: the fence's temp folders are all too long to fit, so the short place is
+    where each goes."""
+    from moxi_rounds import check_temp
+
+    monkeypatch.setattr(check_temp, "SHORT_PLACE", str(fenced.short))
+    return fenced.short
+
+
 def own_path(path: Path, tmp_path: Path, fence) -> Path:
     """`path`, when it is inside the test's own tmp (`tmp_path` or the fence's short
     directory); else the test fails, naming it."""
