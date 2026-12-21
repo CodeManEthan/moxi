@@ -243,8 +243,8 @@ def test_the_removed_keep_warm_route_is_not_found():
 def test_the_export_lists_the_built_assets():
     exported = loopback().export(page.PAGE)
     assert exported["assets"] == ["build-stamp.txt", "launches.js",
-                                  "project-facts.js", "prompt.js", "queue.js", "running.js",
-                                  "sessions.js", "state.js"]
+                                  "project-facts.js", "prompt.js", "queue-row.js", "queue.js",
+                                  "running.js", "sessions.js", "state.js"]
 
 
 def test_no_answer_declares_an_env_a_brief_or_a_process():
@@ -268,7 +268,8 @@ def test_paths_are_marked_path_and_what_may_hold_the_brief_redact():
 
 def test_a_launch_request_takes_every_settable_catalog_key_and_no_other():
     settable = {row.name: row for rows in (catalog.launcher(), catalog.load("claude"),
-                                           catalog.load("codex"), catalog.load("grok"),
+                                           catalog.load("codex"), catalog.load("copilot"),
+                                           catalog.load("grok"),
                                            catalog.load("muse"), catalog.load("antigravity"),
                                            catalog.load("opencode"), catalog.load("pi"))
                 for row in rows if row.settable}
@@ -1441,12 +1442,12 @@ def test_the_announcement_names_the_page_server_and_the_ui_link():
 def test_the_announcement_declares_the_home_pieces_the_blocks_and_the_state_and_no_panel():
     from moxi_launcher import module
 
-    assert set(module.COMPONENTS) == {"prompt", "running", "launches", "queue",
+    assert set(module.COMPONENTS) == {"prompt", "running", "launches", "queue", "queue-row",
                                       "sessions", "state", "project-facts"}
     # No panel: the launcher's work is on Home, so nothing of it sits in the band.
     assert {name: decl["place"] for name, decl in module.COMPONENTS.items()} == {
         "prompt": "block", "running": "block", "launches": "block",
-        "queue": "block", "sessions": "block", "state": "inline",
+        "queue": "block", "queue-row": "block", "sessions": "block", "state": "inline",
         "project-facts": "inline"}
     facts = module.COMPONENTS["project-facts"]
     assert facts["script"] == "project-facts.js" and "home" not in facts
@@ -1459,6 +1460,10 @@ def test_the_announcement_declares_the_home_pieces_the_blocks_and_the_state_and_
     assert (running["title"], running["home"], running["home_as"], running["order"]) == (
         "Sessions", True, "row", 100)
     assert running["attributes"]["open"]["type"] == "bool"
+    # It takes Home's facts about sessions; no other component of the launcher does.
+    assert {name for name, decl in module.COMPONENTS.items() if "about" in decl} == {"running"}
+    assert running["about"] == "session"
+    assert running["attributes"]["needs-drawn"]["type"] == "bool"
     # The Launches row comes after every other row a module may place on Home.
     launches = module.COMPONENTS["launches"]
     assert (launches["title"], launches["home"], launches["home_as"], launches["order"]) == (
@@ -1468,6 +1473,11 @@ def test_the_announcement_declares_the_home_pieces_the_blocks_and_the_state_and_
     assert (queued["title"], queued["home"]) == ("Queue", True)
     assert "home_as" not in queued and "order" not in queued
     assert queued["attributes"]["open"]["type"] == "bool"
+    # The queue keeps its block on the modules view; Home's Queue row is a component of its
+    # own, after usage's row and before Health's.
+    row = module.COMPONENTS["queue-row"]
+    assert (row["title"], row["home"], row["home_as"], row["order"]) == ("Queue", True, "row", 400)
+    assert "attributes" not in row and "about" not in row
     assert module.OPTIONAL["sessions"].startswith("The latest thing said in each running")
     assert module.COMPONENTS["state"]["attributes"] == {
         "session": {"type": "string", "required": True, "doc": "a session id"}}
@@ -1476,7 +1486,7 @@ def test_the_announcement_declares_the_home_pieces_the_blocks_and_the_state_and_
         assert decl["title"].strip() and "\n" not in decl["doc"]
     found = modules.load("launcher")
     assert found.ok and set(found.components) == {"prompt", "running", "launches", "queue",
-                                                  "sessions", "state", "project-facts"}
+                                                  "queue-row", "sessions", "state", "project-facts"}
 
 
 def test_each_components_script_is_a_built_asset_that_defines_its_element():
@@ -1514,6 +1524,14 @@ def test_the_components_reach_data_only_through_their_routes_and_topics():
     assert "api/keep-warm" not in running and "Keep warm" not in running
     assert "fetch(" not in running and "WebSocket" not in running
     assert "EventSource" not in running
+    # Home's Queue row reads the queue's one route and follows its topic, and acts on
+    # nothing.
+    queue_row = (WEB / "queue-row.js").read_text(encoding="utf-8")
+    assert '"api/queue"' in queue_row and '"launcher","queue"' in queue_row
+    for act in ("api/queue-hold", "api/queue-release", "api/queue-remove", "api/queue-tick"):
+        assert act not in queue_row, act
+    assert "fetch(" not in queue_row and "WebSocket" not in queue_row
+    assert "EventSource" not in queue_row
     # Home's Launches row reads the launch log and the live launches' states,
     # follows both topics, and places a state per opened live launch.
     launches = (WEB / "launches.js").read_text(encoding="utf-8")

@@ -68,6 +68,8 @@ def guards_switches() -> set[str]:
 
 def test_the_declarations_match_the_design():
     assert REMOVAL.calls == {"claude": ("Bash",), "codex": ("Bash",),
+                             "copilot": ("Bash",),
+                             "grok": ("run_terminal_command", "monitor"),
                              "muse": ("bash", "bash_input", "monitor", "powershell",
                                       "powershell_input"),
                              "opencode": ("bash", "shell"), "pi": ("bash", "powershell")}
@@ -91,6 +93,8 @@ def test_the_declarations_match_the_design():
     nested = BY_NAME["no-nested-agents"]
     assert nested.calls == {"claude": ("Agent", "Task"),
                             "codex": ("spawn_agent", "collaborationspawn_agent"),
+                            "copilot": ("Agent",),
+                            "grok": ("spawn_subagent",),
                             "muse": ("workflow",),
                             "opencode": ("task", "subagent")}
     assert (nested.who, nested.judge, nested.switch) == ("agents", None,
@@ -98,7 +102,9 @@ def test_the_declarations_match_the_design():
     assert nested.deny == guards.NO_NESTED_AGENTS_DENY
     q = BY_NAME["question-mode"]
     assert (q.calls, q.who, q.wants, q.on_error, q.switch) == (
-        {"claude": ("AskUserQuestion",)}, "any", ("prompts",), "deny", "guards.question_mode")
+        {"claude": ("AskUserQuestion",), "copilot": ("AskUserQuestion",),
+         "grok": ("ask_user_question",)}, "any",
+        ("prompts",), "deny", "guards.question_mode")
     assert q.judge == "moxi_turns.guards.question:judge"
     assert q.deadline_ms == 3000
     assert guards.LISTENERS == ((("prompt",), "moxi_turns.guards.question:on_prompt"),
@@ -371,7 +377,10 @@ def test_the_reason_gives_two_fixes_and_names_no_ones_paths():
     assert "hook" not in answer.reason
 
 
-@pytest.mark.parametrize("harness,tool", [("codex", "Bash"), ("opencode", "bash"),
+@pytest.mark.parametrize("harness,tool", [("codex", "Bash"),
+                                           ("grok", "run_terminal_command"),
+                                           ("grok", "monitor"),
+                                           ("opencode", "bash"),
                                            ("opencode", "shell")])
 def test_removal_refuses_a_codex_and_an_opencode_shell_call_with_that_harness_reason(
         harness, tool):
@@ -670,6 +679,8 @@ def test_a_long_call_is_refused_through_the_runner(harness, tool, watched):
     ("codex", "collaborationspawn_agent", None, "next"),
     ("codex", "collaborationwait_agent", "a-1", "next"),
     ("codex", "Agent", "a-1", "next"),
+    ("grok", "spawn_subagent", "child", "deny"),
+    ("grok", "spawn_subagent", None, "next"),
     ("opencode", "task", "ses_child", "deny"), ("opencode", "task", None, "next"),
     ("opencode", "subagent", "ses_child", "deny"),
     ("opencode", "subagent", None, "next"),

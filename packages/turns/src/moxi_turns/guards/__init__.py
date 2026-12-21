@@ -1045,10 +1045,11 @@ NO_NESTED_AGENTS_DENY = (
 #: question tool, so no-nested-agents and question mode name nothing there. Muse runs a
 #: command by `bash` or `powershell` and `monitor`, and types into a live shell by
 #: `bash_input` or `powershell_input`, whose text its profile gives as `command`. Muse
-#: starts subagents by `workflow`.
+#: starts subagents by `workflow`. Copilot's hooks give Claude Code's tool names.
 GUARDS = (
     Guard(name="removal",
-          calls={"claude": ("Bash",), "codex": ("Bash",),
+          calls={"claude": ("Bash",), "codex": ("Bash",), "copilot": ("Bash",),
+                 "grok": ("run_terminal_command", "monitor"),
                  "muse": ("bash", "bash_input", "monitor", "powershell",
                           "powershell_input"),
                  "opencode": ("bash", "shell"), "pi": ("bash", "powershell")},
@@ -1068,23 +1069,27 @@ GUARDS = (
     Guard(name="no-nested-agents",
           calls={"claude": ("Agent", "Task"),
                  "codex": ("spawn_agent", "collaborationspawn_agent"),
+                 "copilot": ("Agent",),
+                 "grok": ("spawn_subagent",),
                  "muse": ("workflow",),
                  "opencode": ("task", "subagent")}, who="agents",
           deny=NO_NESTED_AGENTS_DENY, switch="guards.no_nested_agents",
           doc="Stop subagents from starting subagents of their own."),
-    Guard(name="question-mode", calls={"claude": ("AskUserQuestion",)},
+    Guard(name="question-mode",
+          calls={"claude": ("AskUserQuestion",), "copilot": ("AskUserQuestion",),
+                 "grok": ("ask_user_question",)},
           judge="moxi_turns.guards.question:judge", wants=("prompts",), on_error="deny",
           deadline_ms=3000, switch="guards.question_mode",
           doc="Let agents ask the person questions only in a turn where they typed something "
               "about a question."),
     # Claude Code and Pi: a Codex tool list is refused at launch until its column is live,
     # and a Codex pattern here would put every Codex call through the user-level hook.
-    Guard(name="tool-list", calls={"claude": ("*",), "pi": ("*",)},
+    Guard(name="tool-list", calls={"claude": ("*",), "grok": ("*",), "pi": ("*",)},
           judge="moxi_turns.tool_list:judge", on_error="deny", deadline_ms=1000,
           sessions="moxi_turns.tool_list:stamped",
           doc="Refuse calls a launch reserves for its children, then every call its tool "
               "list does not admit, in a session whose launch stamped either list."),
-    Guard(name="run-limit", calls={"claude": ("*",), "pi": ("*",)},
+    Guard(name="run-limit", calls={"claude": ("*",), "grok": ("*",), "pi": ("*",)},
           judge="moxi_turns.run_limit:judge", on_error="deny", deadline_ms=1000,
           sessions="moxi_turns.run_limit:stamped",
           doc="Refuse further calls after a stamped turn reaches its seconds or tool-call "

@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+- Grok Build's private ACP extensions now carry questions, mid-turn steering, session
+  notifications, subagents and background tasks. Client hooks registered on every session
+  give Grok pre- and after-tool points, including in always-approve mode and in subagents;
+  a covered call is denied if its guard cannot be judged. Grok's own tool names now cover
+  turns' removal, no-nested-agents, question-mode, tool-list and run-limit guards. The
+  posture check also reads every permission switch documented by Grok 1.0.116 from its
+  managed and requirements layers, including macOS MDM, and refuses unread files.
+- Grok Build can run under the shared ACP host. The host knows it by the extensions it
+  names, keeps its own update off, and ends a turn Grok began by itself on Grok's own notice.
+  Before each session it opens, a clear's included, the host reads the files Grok takes its
+  permission mode from. It refuses where one sets another mode, unless it was started with
+  `--off-posture`. The doctor has rows for the guards, the sandbox and xAI's
+  terms. A call Grok doesn't answer in time is named with Grok's name, and Grok says how to
+  sign in, that it ended before it answered, or that it didn't take its API key.
+- A permission option over ACP is named by its `optionId`, in what is read and in every
+  answer, and a guard with only `acp` entries matches a call by its ACP kind where the
+  harness's tool names are read.
+- turns runs GitHub Copilot CLI over ACP (`copilot --acp`, tested on 1.0.129). Its hooks go
+  in a plugin folder for the launch and judge every tool call, a subagent's included, on
+  Linux, macOS and Windows; a launch whose calls a guard covers is refused where they can't
+  run, and a session that loses them ends before its next prompt. Copilot's session events
+  end a turn while an attached shell still runs. The removal, no-nested-agents and question
+  mode guards cover Copilot. `moxi-turns-acp-host` takes `--mode`, `--keep-stricter`,
+  `--model` and `--agent-arg`, and reads back what it set. A covered launch is refused when
+  workflow scripts can bypass the hooks. Copilot's post-tool hook runs after-tool rows.
+- turns' new `session-facts` component tells Home which sessions are working: it draws
+  nothing and reports, in a `moxi-home-facts` event, a fact per session the Projects
+  page's `live` holds, keyed by the session's claim (`<harness>/<session id>`), with `mark`
+  and `words` `working` while a turn is open, else `idle`. It reads only turns'
+  `/api/sessions`, and nothing on the phone.
 - turns runs Codex over ACP (`codex-acp`, tested on 2.12.1), defaulting to the person's
   installed Codex or the bundled CLI by setting. Its merged `CODEX_CONFIG` carries AIR,
   block-form instructions, token-referenced MCP servers and process-wide trusted hooks.

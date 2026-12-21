@@ -131,7 +131,7 @@ def test_only_the_posture_rows_are_posture():
                        ("claude", "disallowed_tools"), ("claude", "settings"),
                        ("codex", "sandbox"), ("codex", "profile"),
                        ("codex", "approval"), ("codex", "access_mode"),
-                       ("codex", "search"),
+                       ("codex", "search"), ("copilot", "session_mode"),
                        ("grok", "permission_mode"),
                        ("grok", "sandbox_profile"), ("muse", "session_mode"),
                        ("muse", "approval_mode"), ("muse", "approval_judge"),

@@ -930,8 +930,9 @@ can't stop the next tick from bringing in its fix; what measures is the commit's
 5. Take: for each `--take NAME=DIR`, `moxi-dev timed take DIR/NAME --machine NAME`, on
    the same Python, whatever the run did.
 6. The tick file, then the exit: 2 when the lock, the stamp, the checkout, the copy or a
-   take failed, or the run exited 2 or couldn't start; 0 for a tree not settled, which
-   the tick file records; 1 for a run cut at its bound; otherwise the run's own exit.
+   take failed, or the run exited 2 or couldn't start; 0 for a tree not settled or a run
+   that exited 3, which the tick file records; 1 for a run cut at its bound; otherwise
+   the run's own exit.
 
 A change to the tick raises its `TICK_VERSION`, and then `schedule` must run again on each
 machine to copy the new tick in. `show` prints each machine's newest tick's version beside
@@ -944,9 +945,9 @@ named for its start in UTC, a JSON object with `format` (1), `machine`, `started
 `tick_version`, `commit` (null when no tree was settled), `steps` (each of `lock`, `stamp`,
 `tree`, `run` and `take`: `ok`, `failed` or `skipped`, and `tree` also `not settled`),
 `failure` (the first failure line, or null), `not_settled` (the cause, or null), `summary`
-(the run's summary line, or null), `exit`, and `invocation` (systemd's `INVOCATION_ID`). A
-note of your own may read them, from a drop-in on `moxidev-timed.service`; moxi-dev ships
-none.
+(the run's summary line, or null), `run_exit` (the run's exit, or null), `not_measured`
+(the summary's count, or null), `exit`, and `invocation` (systemd's `INVOCATION_ID`). A note
+of your own may read them, from a drop-in on `moxidev-timed.service`; moxi-dev ships none.
 
 ### Measuring on another machine
 

@@ -113,9 +113,11 @@ command line with `--leave-out`. A row typed in a group of rows that exclude eac
 (the place rows, a text's two spellings) makes the group's other values typed too, so two
 of them are refused. A launch writes nothing to the presets file. `/api/preview` answers
 `api.preview`'s composition and the rows left out beside every
-refusal `api.check` finds, and, for a launch not in a terminal, whether the command is on
-the PATH the launch job would start it with, which is this server's (a refusal
-`not-found` naming that PATH). A launch that names no directory, project or scratch is
+refusal `api.check` finds, and, for a launch not in a terminal, whether this server's
+environment, which the launch job would start it with, holds a credential that takes
+precedence over the settings' `apiKeyHelper` (a refusal on the row `settings`), and
+whether the command is on that environment's PATH (a refusal `not-found` naming that
+PATH). A launch that names no directory, project or scratch is
 refused `no-cwd`: the server's own directory means nothing to the user. When nothing
 refuses it and its target isn't `terminal`, the preview issues a ticket: `<request
 id>.<expiry>.<hmac>`, an HMAC-SHA256 over the request as sent, its request id and its
@@ -209,6 +211,7 @@ from . import first
 from . import identity
 from . import job
 from . import joiner
+from . import key_helper
 from . import listing
 from . import names
 from . import parks
@@ -2651,6 +2654,15 @@ def on_path(composition: Any) -> dict[str, Any] | None:
     return None
 
 
+def key_overridden(composition: Any) -> dict[str, Any] | None:
+    """The refusal of a launch whose settings name an `apiKeyHelper` while the environment
+    the launch job would start it with, the page server's, holds a credential that takes
+    precedence over it; None otherwise. The check is the one `launch` makes."""
+    env = common.child_env(os.environ, composition, modules.session_env())
+    found = key_helper.refusal(composition, env)
+    return None if found is None else _refusal(found)
+
+
 def _previewing(body: Mapping[str, Any], request_id: str):
     """The page's `body` as a launch under `request_id`: the request and its command's
     words, its resolved values, its composition, the refusals `api.check` finds, and
@@ -2690,11 +2702,13 @@ def _preview_child(child: children.Child) -> dict[str, Any]:
 
 
 def _refusals(checked: list[dict[str, Any]], composition: Any) -> list[dict[str, Any]]:
-    """`checked`, then the PATH's refusal of a launch that is not in a terminal, each
-    once."""
-    terminal = composition.target == "terminal"
+    """`checked`, then, for a launch that is not in a terminal, the refusals the page
+    server's environment gives it (`key_overridden`, `on_path`), each once. A terminal
+    launch runs in the terminal's environment, which this server can't read."""
+    here = ([] if composition.target == "terminal"
+            else [key_overridden(composition), on_path(composition)])
     refused: list[dict[str, Any]] = []
-    for found in [*checked, None if terminal else on_path(composition)]:
+    for found in [*checked, *here]:
         if found is not None and found not in refused:
             refused.append(found)
     return refused

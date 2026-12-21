@@ -840,8 +840,8 @@ The guard is a nudge, not a boundary. Its known gaps:
 ### The roots a call reaches
 
 Another guard can read a call's paths with the same reader. `named_under(call, roots, *,
-reach=False, escapes=())` takes turns' tool call and a list of absolute roots, and gives,
-in the order given, each root a path the call names is at or under. Any call the
+reach=False, escapes=(), exceptions=None, strict=False)` takes turns' tool call and a list of absolute
+roots, and gives, in the order given, each root a path the call names is at or under. Any call the
 transcript-read guard doesn't judge is read by turns' `touched_files`, so every file a
 write call touches counts: Claude Code's `Write`, `Edit`, `MultiEdit` and `NotebookEdit`,
 OpenCode's and Pi's `write` and `edit`, and each file of a Codex `apply_patch`, both ends
@@ -852,10 +852,52 @@ reaches it. Paths and roots are compared as written and by their real paths, and
 Windows and macOS in any case, since their default volumes name a file in any case. A
 tool or harness neither reader knows reaches nothing. A simple command running one of this
 environment's own `moxi` verbs passes only when the caller names the verb in `escapes`;
-the guard's `guard.transcript_read_escapes` setting is not read. A Pi path Pi's reader
+the guard's `guard.transcript_read_escapes` setting is not read. `exceptions`, `strict`,
+`changed_env` and `find_loopback` are in interface 14. `exceptions` maps a root,
+as `roots` gives it, to folders under it that don't count: a path reaches the root only
+through a form, as written or real, under none of them, while a search from a folder
+holding the root reaches it whatever its exceptions. `find_loopback(text)` gives the first
+loopback origin in a text, read as the local-path cut reads one, or None. A Pi path Pi's reader
 can't place raises ValueError, so a guard that must fail closed can, and a call that needs
 turns' reader raises LookupError when turns can't be loaded. The transcript-read guard
 doesn't call it, and what it refuses is unchanged.
+
+`strict` is for a guard that must fail closed. It reads a tool neither reader knows by its
+input: a `command` or `cmd` as shell text (PowerShell's where the tool's name says so), a
+string under a key that names a path (each line of it, and each piece between blanks that
+starts as a path does, as well as the whole), and any other string that is wholly an
+absolute, `~` or `file:` path or a list of them, or that holds a separator and no blank.
+Prose that mentions a path is not read as one. A path is compared by its real path too, worked out before any `..` is
+folded, and a shell word is one however it is spelled: a bare word, each word of a brace
+list, a `file:` URL, the rest of a short option (`-f/<path>`), and each part that `:`,
+`,`, `;`, `=`, `|` or `@` sets off; on Windows Git Bash's `/c/<path>` is `C:\<path>`. A command that passes by `escapes` passes for its own
+arguments; its leading assignments and its redirects are judged. What can't be read raises
+ValueError: a command nested too deep, a relative path with no working folder, a `~` with
+no home, a `..` after a wildcard, a brace list too long to write out that goes up a
+folder, and a write call whose file can't be read. So does a call past the reader's bounds,
+which keep one call from holding up the guard: 10,000 files and folders looked up, 8 Mi
+characters of paths, 1 Mi characters of command, heredocs included, 64 Ki characters of
+shell text inside it (substitutions and scripts), 20,000 words and commands in all of that,
+and input nested 64 deep. One command in it may open with 64 words that each leave the next
+one a command's first (`{`, `!`, `time`, `if` and the like; a text of them in quotes or a
+heredoc doesn't count), hold 1,000 words in PowerShell, and hold a `${name:-default}` in a
+word of 64 Ki characters. About
+a thousand existing files (fewer the deeper they lie, since each folder above one is looked
+up too), several thousand paths that don't exist, a long heredoc and a large JSON body are
+all within them. A path inside a quoted program or a heredoc's text, one built
+while the command runs, one relative to a folder the command changed to, and a link a
+wildcard finds are not read.
+
+`changed_env(call, names)` gives the first of the environment variables `names` that a
+command in the call may set or unset, or None. A word that holds a variable's whole name
+may, as written or as its brace lists make it, whatever the command: `NAME=x`, `unset NAME`,
+`((NAME = 1))`, `declare -n r=NAME`, and `grep NAME` too. A word that only reads it doesn't:
+`$NAME`, `${NAME}` and the like, but for `${NAME=x}` and `${NAME:=x}`, and PowerShell's
+`$env:NAME` where nothing is assigned to it. `env -i` changes them all. It raises ValueError
+where the command can't be read or names the variable only as it runs (`unset $x`). It
+doesn't see a script written and then run, a name put together as the command runs or
+spelled with an escape, a change another program makes, one made by a heredoc's text, or a
+redirect that keeps its descriptor's number in the variable (`exec {NAME}>file`).
 
 ## The page
 
@@ -1262,6 +1304,32 @@ without projects or with one older than its read API's interface 2, or `error`; 
 is then a fixed sentence that names no file, and an `error`'s reason goes to the page
 server's log.
 
+**On Home.** sessions' `session-facts` component (`home_as: "facts"`, `about: "session"`,
+`order` 30) gives Home the name typed in the harness for each of the newest sessions. It
+draws nothing. It sends what ui's `docs/home.md` asks of a facts component, a
+`moxi-home-facts` event: one fact for each named session, keyed by the session's claim,
+`<harness>/<session id>`, with its `name`, newest change first:
+
+```json
+{"facts": [{"key": "claude/<session id>", "name": "release notes"}]}
+```
+
+Home hands these facts to the row components that draw sessions, such as launcher's
+running sessions, which show the name over their own. A name that isn't one line is left
+out. Its read is `/api/names`, when it is placed and every 60 seconds while the tab is
+visible. A read that fails or is refused reports null, and the rows draw their own names.
+On the phone it reads nothing and reports nothing, since sessions' routes are not the
+gateway's.
+
+`/api/names` answers `now` and `names`: `{claim, name}` for each of the 100 Claude Code
+sessions in their own sessions folder (not an archive, an upload or Cowork's) that changed
+most recently and has a name, newest first. The name is the one a list's row carries, read
+by the same code: the newest name typed for the session (`/rename`, or a name given at
+launch), never a title Claude Code made up. Codex and OpenCode sessions carry no name
+sessions reads, so none of theirs is read. Of each session it reads the first lines and
+the last turn, and keeps the name while the file is unchanged. A session that can't be read
+has no name; nothing is refused.
+
 The list is four reads of the page server: `/api/list` (the counts and the groups, with
 the first 30 recent rows and the first 8 of each day), `/api/more` (the next 30 rows of a
 group, or the next older days), `/api/session` (one session opened) and `/api/folders`.
@@ -1479,7 +1547,7 @@ needs the `secrets` extra beside it.
 
 ## Interfaces
 
-`moxi_sessions.api` offers interfaces 2 to 13 and 15. Interface 3 is interface 2 plus
+`moxi_sessions.api` offers interfaces 2 to 15. Interface 3 is interface 2 plus
 `retention()` and `Retention`; a module that calls them loads sessions with
 `interface=3`. Interface 4 is interface 3 plus the list's reads: `sessions_list`,
 `sessions_more`, `sessions_newest`, `session_dirs` and `session_opened`; a module
@@ -1525,7 +1593,12 @@ Code's readers are right, so a module that keeps what they give loads sessions w
 `interface=13`. With it, a `records_since` on a file that ends on a held prompt is
 `complete`, an assistant message's `writer` is `model`, `session_of` names a Muse
 session's id, and a Muse header with no recorded `cwd` gives the workspace root.
-Interface 15 is interface 13 with no new name: Antigravity's prompts, thoughts, answers,
+Interface 14 is interface 13 plus `named_under`'s `exceptions` and `strict`,
+`changed_env` and `find_loopback` (see [The roots a call
+reaches](#the-roots-a-call-reaches)); a module that uses them loads sessions with
+`interface=14`. Every call of interface 7 behaves as it did for the other harnesses.
+
+Interface 15 is interface 14 with no new name: Antigravity's prompts, thoughts, answers,
 tool calls and tool outputs come as `message`, `tool_call` and `tool_result` records,
 where they came as `unmapped` or not at all, so a module that keeps what Antigravity's
 sessions say loads sessions with `interface=15`. Antigravity's requests are what they

@@ -19,6 +19,8 @@
   background worker that neither an import nor a look waits for; a look answers `unknown`
   until it ends. A placed plugin copy can be included in the reading. A RECORD newer than
   the process on its first read now makes the process `old` without a timestamp tolerance.
+- An IPC client's send no longer gives up its write-lock wait a few milliseconds before
+  its deadline on Windows under Python 3.13 and later.
 
 ## 0.1.15 (2026-12-19)
 
