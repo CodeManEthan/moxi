@@ -46,6 +46,27 @@ holds:
 * `ok`: none of these.
 
 A record is fresh when its `seen_at` is no older than its own `stale_after`.
+
+With cache installed it also adds `session.clock`, after `keep-warm.timer`: whether a live
+launch has a setting that acts only through cache's clock while cache's watcher doesn't
+cover its session. The settings are `keep_warm` on (`keepwarm.launch_on`) and
+`recycle_on_expiry` at `clear` or `compact` (`recycle.EXPIRY`), each only where its row is
+offered for the launch's harness here. It reads cache's interface 2 (`uncovered` and
+`clock_records`) and the launch log, starts nothing and writes nothing. An uncovered entry
+is a launch's when its session id is one the launch holds (`store.session_ids`), or its
+process is the launch's own by pid and start time (`store.is_launch_parent`); two live
+launches holding one id are both named. The first of these that holds:
+
+* `warn`: the launch log can't be read.
+* no row: no live launch has either setting, and cache doesn't say what it covers.
+* `ok`: no live launch has either setting.
+* `warn`: the installed cache has no `uncovered` (it offers no interface 2), so whether
+  its watcher covers these launches isn't known. cache is upgraded first.
+* `warn`: `uncovered` answers None, since the watcher isn't reading; cache's own row says
+  why.
+* `fail`: a live launch with either setting has an uncovered session: each launch by name
+  or session id, its settings and its folder, `NAMED_MAX` at most. The fix is cache's.
+* `ok`: none of these.
 """
 
 from __future__ import annotations
@@ -59,7 +80,7 @@ import time
 from collections.abc import Iterator, Mapping, Sequence
 from typing import Any
 
-from moxi import harnesses as harness_table, modules, units
+from moxi import harnesses as harness_table, modules, paths, proc, units
 from moxi.doctor import Row
 from moxi.store import StoreError
 
@@ -69,9 +90,11 @@ from . import cachetimers
 from . import catalog
 from . import firing
 from . import joiner
+from . import keepwarm
 from . import live
 from . import notices
 from . import presets
+from . import recycle
 from . import rotation
 from . import settings
 from . import store
@@ -83,6 +106,12 @@ MODULE = "launcher"
 SHOWN = 8
 #: The keep-warm row's name.
 KEEP_WARM = "keep-warm.timer"
+#: The clock row's name.
+SESSION_CLOCK = "session.clock"
+#: How many launches the clock row names before it says how many more.
+NAMED_MAX = 5
+#: The fix for a session whose folder can be read, as cache's own row gives it.
+UNLISTED_FIX = "add the folder to the core's accounts list (moxi config moxi, accounts)"
 #: The queue's switch row name, and its timer's PATH row name.
 QUEUE = "queue"
 QUEUE_PATH = "queue.path"
@@ -109,6 +138,8 @@ def rows(read: catalog.Reader | None = None) -> Iterator[Row]:
     cache = joiner.cache_api()
     if cache is not None:
         yield keep_warm_row(cache)
+        if (clock_row := session_clock_row(cache_api_2())) is not None:
+            yield clock_row
     yield from child_rows()
 
 
@@ -555,6 +586,159 @@ def keep_warm_row(cache: Any, *, now: float | None = None) -> Row:
                    "cache's timer asks about every launched session it times")
     return Row(MODULE, KEEP_WARM, "ok",
                "cache takes the keep-warm subscription; no launched session is being timed")
+
+
+def cache_api_2() -> Any | None:
+    """cache's interface 2, or None when the installed cache doesn't offer it."""
+    found = modules.load("cache", interface=2)
+    return found.api if found.ok else None
+
+
+def session_clock_row(cache: Any | None) -> Row | None:
+    """The `session.clock` row, from cache's interface 2 `cache` (None when the installed
+    cache doesn't offer it) and the launch log; None where it adds no row."""
+    try:
+        waiting = _waiting()
+    except (StoreError, sqlite3.Error, OSError) as exc:
+        return Row(MODULE, SESSION_CLOCK, "warn",
+                   f"the launch log could not be read ({exc}), so whether a live launch's "
+                   "keep-warm or clear or compact at expiry waits on a session cache's "
+                   "watcher doesn't cover is not known")
+    uncovered = getattr(cache, "uncovered", None)
+    entries = uncovered() if uncovered is not None else None
+    if not waiting:
+        if entries is None:
+            return None
+        return Row(MODULE, SESSION_CLOCK, "ok",
+                   "no live launch has keep-warm on or a clear or compact at expiry set")
+    count = len(waiting)
+    launches = "launch has" if count == 1 else "launches have"
+    if uncovered is None:
+        return Row(MODULE, SESSION_CLOCK, "warn",
+                   f"{count} live {launches} keep-warm on or a clear or compact at expiry "
+                   "set, and the installed moxi-cache is too old to say which sessions its "
+                   "watcher doesn't cover, so whether these act is not known; upgrade "
+                   "moxi-cache")
+    if entries is None:
+        return Row(MODULE, SESSION_CLOCK, "warn",
+                   f"{count} live {launches} keep-warm on or a clear or compact at expiry "
+                   "set, and cache's watcher isn't reading, so whether it covers their "
+                   "sessions is not known; cache's own row says why", "moxi cache doctor")
+    named = [(launch, own) for launch in waiting
+             if (own := _own_entries(launch, entries, cache))]
+    if not named:
+        return Row(MODULE, SESSION_CLOCK, "ok",
+                   "cache's watcher covers the session of every live launch with keep-warm "
+                   "on or a clear or compact at expiry set")
+    return Row(MODULE, SESSION_CLOCK, "fail", _uncovered_words(named),
+               _uncovered_fix([entry for _, own in named for entry in own]))
+
+
+def _waiting() -> list[tuple[store.LaunchRow, list[str], set[str]]]:
+    """Each live launch with a setting that acts only through cache's clock, newest
+    first: its row, the settings, and every session id it holds; `[]` with no launch log.
+    Raises what reading the launch log raises."""
+    found = []
+    with store.reading() as conn:
+        if conn is None:
+            return []
+        for row in live.live(conn):
+            settings = _clock_settings(row)
+            if settings:
+                ids = {sid for sid, _ in store.session_ids(conn, row.request_id)}
+                ids.update(sid for sid in (row.session_id, row.newest_session_id) if sid)
+                found.append((row, settings, ids))
+    return found
+
+
+def _clock_settings(row: store.LaunchRow) -> list[str]:
+    """The settings of the launch `row` that act only through cache's clock, as words."""
+    settings = []
+    if keepwarm.launch_on(row) and keepwarm.can_act(row):
+        settings.append("keep-warm")
+    expiry = row.values.get("recycle_on_expiry")
+    if (expiry in recycle.EXPIRY
+            and catalog.launcher()["recycle_on_expiry"].offered(harness=row.harness)):
+        settings.append(f"{expiry} at expiry")
+    return settings
+
+
+def _own_entries(launch: tuple[store.LaunchRow, list[str], set[str]],
+                 entries: Sequence[Mapping[str, Any]], cache: Any) -> list[Mapping[str, Any]]:
+    """The entries of cache's `uncovered` that are the launch's: by a session id it holds,
+    or by its own process, the pid and start time it recorded."""
+    row, _, ids = launch
+    own = []
+    for entry in entries:
+        if entry["session"] in ids:
+            own.append(entry)
+        elif row.pid is not None and entry["pid"] == row.pid:
+            started = _process_started(cache, entry)
+            if store.is_launch_parent(row, started):
+                own.append(entry)
+    return own
+
+
+def _process_started(cache: Any, entry: Mapping[str, Any]) -> proc.ProcId | None:
+    """The process an uncovered entry names: its pid with the start time its clock record
+    keeps, or the start time of the process with that pid now when no record keeps one."""
+    for record in cache.clock_records():
+        started = record.get("process_started")
+        if (record.get("session") == entry["session"] and record.get("pid") == entry["pid"]
+                and isinstance(started, (int, float)) and not isinstance(started, bool)):
+            return proc.ProcId(entry["pid"], float(started))
+    return proc.identity(entry["pid"])
+
+
+def _uncovered_words(named) -> str:
+    count = len(named)
+    launches = "launch has" if count == 1 else "launches have"
+    shown = [f"{_launch_name(row, own)} ({' and '.join(settings)}; "
+             + _dir_words(own[0]) + ")"
+             for (row, settings, _), own in named[:NAMED_MAX]]
+    if count > NAMED_MAX:
+        shown.append(f"and {count - NAMED_MAX} more")
+    return (f"{count} live {launches} a setting that acts only on a session with a clock, "
+            "and cache's watcher doesn't cover the session: " + ", ".join(shown)
+            + "; until the watcher covers the folder no keep-warm nudge is sent and no "
+            "clear or compact happens by itself at expiry (a hand-run moxi launcher "
+            "clear-expired still works)")
+
+
+def _uncovered_fix(entries: Sequence[Mapping[str, Any]]) -> str:
+    fixes = []
+    if any(entry["folder"] is not None for entry in entries):
+        fixes.append(UNLISTED_FIX)
+    unplaced = [entry["session"] for entry in entries if entry["folder"] is None]
+    if unplaced:
+        fixes.append("for a session whose folder can't be read, restart it with turns' "
+                     f"doctor clean, or read its record: moxi cache read {unplaced[0]}")
+    return "; ".join(fixes)
+
+
+def _launch_name(row: store.LaunchRow, own: Sequence[Mapping[str, Any]]) -> str:
+    if row.identity:
+        return f"{row.identity}@{row.scope}" if row.scope else row.identity
+    return str(own[0]["session"])
+
+
+def _dir_words(entry: Mapping[str, Any]) -> str:
+    claude_dir = entry["folder"]
+    if claude_dir is None:
+        return "its folder can't be read"
+    return f"folder {_from_home(claude_dir)}"
+
+
+def _from_home(claude_dir: str) -> str:
+    """`claude_dir` with the home it is under written `~`."""
+    try:
+        home = str(paths.home())
+    except LookupError:
+        return claude_dir
+    key, home_key = os.path.normcase(claude_dir), os.path.normcase(home)
+    if key == home_key or key.startswith(home_key.rstrip("/\\") + os.sep):
+        return "~" + claude_dir[len(home):]
+    return claude_dir
 
 
 def _fresh(record: Mapping[str, Any], now: float) -> bool:

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `moxi doctor` has a row `session.clock`, with cache installed: it fails when a live launch
+  with keep-warm on or a clear or compact at expiry set has a session cache's watcher
+  doesn't cover, naming the launch, the setting and the folder. It warns when the launch log
+  can't be read, when the watcher isn't reading, and beside a moxi-cache without cache's
+  interface 2.
 - A Muse launch over ACP refuses `identity`, `scope`, `director` and `skills`, as Muse's other
   targets do. It took them and carried them nowhere.
 - Grok has an `acp` mode for turns' shared ACP host. It takes the launch's folder, keeps an

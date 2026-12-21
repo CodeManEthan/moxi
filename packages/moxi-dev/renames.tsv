@@ -1406,6 +1406,9 @@ launcher	packages/launcher/src/moxi_launcher/defaults.py	changed, and the launch
 launcher	packages/launcher/src/moxi_launcher/defaults.py	if op == "set":	keep	set	set
 launcher	packages/launcher/src/moxi_launcher/defaults.py	if op != "set":	keep	set	set
 launcher	packages/launcher/src/moxi_launcher/doctor.py	keep_warm_row	name	error	exc
+launcher	packages/launcher/src/moxi_launcher/doctor.py	if any(entry["folder"] is not None for entry in entries):	keep	folder	folder
+launcher	packages/launcher/src/moxi_launcher/doctor.py	unplaced = [entry["session"] for entry in entries if entry["folder"] is None]	keep	folder	folder
+launcher	packages/launcher/src/moxi_launcher/doctor.py	claude_dir = entry["folder"]	keep	folder	folder
 launcher	packages/launcher/src/moxi_launcher/exits.py	-	name	_refused	_on_refused
 launcher	packages/launcher/src/moxi_launcher/exits.py	ExitRun.act	name	error	exc
 launcher	packages/launcher/src/moxi_launcher/exits.py	_exit	kwonly	dry_run	dry_run
@@ -1747,6 +1750,7 @@ launcher	packages/launcher/tests/test_compose_env.py	-	name	test_the_scrub_leave
 launcher	packages/launcher/tests/test_doctor.py	-	name	test_a_system_that_cannot_read_an_environment_is_off	test_a_system_that_cannot_read_an_env_is_off
 launcher	packages/launcher/tests/test_doctor.py	cache.ask	name	environ	env
 launcher	packages/launcher/tests/test_doctor.py	monkeypatch.setenv("HOME", str(tmp_path))	keep	HOME	HOME
+launcher	packages/launcher/tests/test_doctor.py	return {"session": session, "pid": pid, "folder": claude_dir}	keep	folder	folder
 launcher	packages/launcher/tests/test_exits.py	conn	name	connection	conn
 launcher	packages/launcher/tests/test_exits.py	facts	kwonly	draft	draft
 launcher	packages/launcher/tests/test_exits.py	facts	kwonly	stale	stale
