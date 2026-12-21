@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- `moxi memory snapshot check NAME --session ID... [--prompt-file FILE]`, the after-run
+  check of a seat on a snapshot: it reads the run's sessions and their subagents through
+  the live sessions, outside the seat, and flags a session id the snapshot doesn't hold, a
+  call at a protected place or a loopback address that brought something back, a marker
+  outside the run's own prompt, text carrying `snapshot.flag_share` of the prompt's word
+  weight, and a handoff dated after the moment; it lists the attempts, the skills and
+  instructions files loaded, the `moxi` commands run, past sessions with records in the
+  `snapshot.near_hours` before the moment, and other seat sessions that ran meanwhile.
+  It exits 1 for a run with a flag. New settings `snapshot.flag_share` (0.5) and
+  `snapshot.near_hours` (24). It needs moxi-sessions' interface 14, as a seat does.
 - A seat on a snapshot (interface 5): `snapshot_plan` reads a snapshot and gives the
   variables a seat runs with, making nothing; `make_snapshot_run` makes the run folder in
   the snapshot (the session table and recall log copied in, the run's lock, and the

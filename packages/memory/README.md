@@ -45,6 +45,7 @@ moxi doctor memory
 | `moxi memory export [--root DIR] [--to DIR] [--no-push]` | write one project's past sessions, redacted again, to its export folder, and commit and push it (below) |
 | `moxi memory import DIR` | build the index from a project's export instead of from transcripts (below) |
 | `moxi memory snapshot add NAME --at TIME [--prompt-file FILE] [--markers FILE]... [--sweep-transcripts] [--exclude-session ID]... [--keep-session ID]... [--cut-session ID]... [--exclude-notes GLOB]... [--keep-notes PATH]... [--notes-dir DIR]...` | cut a memory snapshot: a frozen, read-only copy of what recall reads, as it stood just before TIME (below) |
+| `moxi memory snapshot check NAME --session ID... [--prompt-file FILE]` | after a run of a seat on the snapshot, flag what reached its agents from outside the snapshot (below) |
 
 Exit codes: 0 a search that ran, with or without a hit, an ingest or rebuild asked for, a
 status with an index, and an export or import done; 1 no index, or one that can't be read,
@@ -493,6 +494,48 @@ program.
 `snapshots/runs.jsonl` in memory's live data folder, at its start and at each turn's
 end, and starts no ingest. Every later snapshot leaves those sessions out, since they hold
 test prompts, and the ledger stays when a snapshot is removed.
+
+#### After the run
+
+```sh
+moxi memory snapshot check p5 --session 0190b000-0000-7000-8000-00000000a002 \
+    --prompt-file ~/tests/p5.md
+```
+
+`snapshot check` reads a finished run outside the seat, through the live sessions: the
+session `--session` names, each other session of the run named by a further `--session`
+(a fork child, say), and every subagent of each. Each must be one the runs ledger names
+for the snapshot. It reads the run's protected paths from its run folder and the marker
+files again from the paths the cut read, saying when one changed since. It writes nothing.
+
+It reads every text that reached an agent from outside it: the typed prompt, a child's
+brief, a delivered report, what a harness or hook added, and every tool result. The run's
+own prompt, the prompt file's text or else the first message you typed, never counts
+against it: a stretch that equals the whole prompt, or a head of it at least 40
+characters long, is skipped when markers and prompt words are judged. A marker that runs
+past such a stretch still counts. It flags:
+
+- a whole session id that the snapshot doesn't hold and that is none of the run's own;
+- a call that named a protected place or a loopback address and whose result brought
+  something back. One refused, or answered with nothing or a short "no such file", is an
+  attempt: listed, not flagged;
+- a marker outside the run's own prompt;
+- with `--prompt-file`, a text whose words outside the prompt carry
+  `snapshot.flag_share` or more of the prompt's word weight, each word weighed by how few
+  of the snapshot's records hold it, as the review weighs them;
+- a handoff line naming a handoff dated after the moment.
+
+It also lists the skills and instructions files the run loaded, every `moxi` command its
+agents ran, each past session that reached an agent with records in the
+`snapshot.near_hours` before the moment, and other seat sessions that ran on the snapshot
+meanwhile, which it reads only when named. A run with any flag is reported as leaked and
+exits 1; a clean run exits 0, and a check it can't run exits 3. It judges nothing beyond
+the flags: read what it lists.
+
+What it doesn't see: a session named only by part of its id; a place reached by a path
+built while a command ran, or by a program no agent called as a tool, unless what came
+back carries a marker, the prompt's words or a session id; and a change to a seat's
+variable that gets past the guard, on the same terms.
 
 Memory runs on Linux and macOS, so snapshots do.
 
@@ -1041,6 +1084,8 @@ effect at the next read.
 | `snapshot.marker_min_words` | `8` | the fewest words a marker line may hold; at least 1 |
 | `snapshot.review_days` | `7` | how many days before a snapshot's moment the review reads; at least 1 |
 | `snapshot.review_shown` | `30` | how many of the records sharing most of the prompt's words the review lists; at least 1 |
+| `snapshot.flag_share` | `0.5` | the share of a test prompt's word weight that text reaching an agent must carry for `snapshot check` to flag it; above 0 and at most 1 |
+| `snapshot.near_hours` | `24` | how many hours before a snapshot's moment `snapshot check` looks for records of each past session that reached an agent; at least 1 |
 | `guard.snapshot_read` | `true` | run the snapshot-read guard in a memory snapshot seat; a snapshot's config copy always sets it on |
 
 A config that still sets a retired key is refused, with what to set instead:

@@ -39,6 +39,7 @@ FLOORS = {
     "recall.max_points": 1,
     "recall.prefetch_hits": 0,
     "snapshot.marker_min_words": 1,
+    "snapshot.near_hours": 1,
     "snapshot.review_days": 1,
     "snapshot.review_shown": 1,
 }
@@ -118,6 +119,10 @@ def _check(settings, file) -> None:
         if not low <= settings[key] <= high:
             raise ConfigError(file, key, f"is {settings[key]}, outside {low} to {high}",
                               f"give a whole number from {low} to {high}")
+    share = settings["snapshot.flag_share"]
+    if not 0 < share <= 1:
+        raise ConfigError(file, "snapshot.flag_share", f"is {share}, outside 0 to 1",
+                          "give a share above 0 and at most 1, such as 0.5")
 
 
 def _absolute(text: str) -> bool:

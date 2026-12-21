@@ -14,6 +14,7 @@
                                  [--keep-session ID]... [--cut-session ID]...
                                  [--keep-notes PATH]... [--notes-dir DIR]...
                                  [--sweep-transcripts]
+    moxi memory snapshot check NAME --session ID... [--prompt-file FILE]
 
 `search` prints each hit (harness, session id, time, project, row kind, then a snippet),
 the hits holding every word first and, where hits holding only some of the words fill the
@@ -59,6 +60,12 @@ While the index came from an export, `ingest` and `reindex` say so and exit 1.
 folder, and exits 0; a cut it refuses prints why, with each record still to settle and
 the fix, and exits 3, having left nothing behind. With `--prompt-file` it reviews the
 records most likely to carry the prompt or its plan (`moxi_memory.snapshot_review`).
+
+`snapshot check` reads a finished run of a seat on the snapshot NAME, outside the seat,
+through the live sessions (`moxi_memory.snapshot_check`): the session `--session` names,
+the others it names again, and their subagents. It prints a line saying whether the run
+leaked, each flag, and the lists a person reads, then exits 0 with no flag and 1 with any;
+a check it can't run prints why and exits 3.
 
 `status` prints the index's rows, reads and backlog, whether the first full read has
 finished, whether a rebuild is running, a request waiting, the session table's counts
@@ -554,6 +561,8 @@ def _import(args, out, prog: str) -> int:
 def _snapshot(args, out, prog: str) -> int:
     from . import snapshot
 
+    if args.snapshot_verb == "check":
+        return _snapshot_check(args, out, prog)
     try:
         at = times.read_local(args.at)
     except (ValueError, OverflowError, OSError) as exc:
@@ -579,6 +588,22 @@ def _snapshot(args, out, prog: str) -> int:
         print(line, file=out)
     print(f"snapshot {added.name} cut at {show(added.at)}: {added.path}", file=out)
     return codes.OK
+
+
+def _snapshot_check(args, out, prog: str) -> int:
+    from . import snapshot, snapshot_check
+
+    try:
+        checked = snapshot_check.check(args.name, tuple(args.session),
+                                       prompt_file=args.prompt_file)
+    except snapshot.Refused as exc:
+        print(f"{prog} snapshot check: {exc.what}", file=sys.stderr)
+        if exc.fix:
+            print(f"  fix: {exc.fix}", file=sys.stderr)
+        return codes.REFUSED
+    for line in checked.lines():
+        print(line, file=out)
+    return codes.ERROR if checked.leaked else codes.OK
 
 
 _VERBS = {
@@ -734,6 +759,20 @@ def _parser(prog: str) -> argparse.ArgumentParser:
     p.add_argument("--notes-dir", action="append", default=[], metavar="DIR",
                    help="also freeze this notes folder outside the notes root, beside "
                         "config snapshot.notes_dirs (repeatable)")
+    p = snapshot_verbs.add_parser(
+        "check", help="check a finished seat run for leaks",
+        description="Read a finished run of a seat on the memory snapshot NAME through "
+                    "the live sessions, and flag what reached its agents from outside the "
+                    "snapshot. Run it outside the seat. Writes nothing.")
+    p.add_argument("name", metavar="NAME",
+                   help="the snapshot the run used")
+    p.add_argument("--session", action="append", required=True, metavar="ID",
+                   help="the run's main session, first; again for each other session of "
+                        "the run, such as a fork child (repeatable). Their subagents are "
+                        "read too")
+    p.add_argument("--prompt-file", metavar="FILE",
+                   help="the test prompt's text: the run's own prompt, and flags text "
+                        "carrying snapshot.flag_share or more of its word weight")
     return parser
 
 

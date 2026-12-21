@@ -1,0 +1,704 @@
+"""The after-run check of a memory snapshot seat: what reached the run's agents from outside
+the snapshot.
+
+`moxi memory snapshot check NAME --session ID [--prompt-file FILE]` runs outside the seat,
+after the run. It reads the run's sessions through the live sessions (its API, never a
+transcript file opened here): the session `--session` names, each other one named by a
+further `--session`, and every subagent of each. Each must be a session the runs ledger
+names for the snapshot NAME. It reads the run's protected paths from the run folder the
+ledger names, and the marker files again from the paths the snapshot's manifest
+recorded, checking each one's SHA-256 against the cut's.
+
+**What reached an agent.** Every text an agent didn't write itself: each user-role
+message (the typed prompt, a child's brief, a delivered report, the lines a harness or a
+hook adds), each hook's text and each tool result. The agents' own text and calls are read
+for what they name (flag 2, the module commands, the files loaded).
+
+**The run's own prompt** is the text of `--prompt-file`, else the first message the person
+typed in the first session named. Before markers and prompt words are judged, every
+stretch of a text that equals the whole prompt, or a head of it at least `SPAN_CHARS`
+characters long, is marked as the run's own (both read as words, case folded); a marker
+lying wholly inside such a stretch is not counted, and one that runs past its edge is.
+
+**The flags.** A run with any flag is reported as leaked; the check judges nothing more.
+
+1. `session`: a session id (a whole UUID) in text that reached an agent that the snapshot
+   doesn't hold: neither its cut list nor its index names it, and it is none of the run's
+   own sessions.
+2. `reached`: a call that named a protected path (read as the snapshot-read guard reads a
+   call, by sessions' reader, its searches included) or a loopback address, and whose
+   result brought something back. A call that brought nothing back is an attempt, listed
+   and not flagged: no result, an empty one, a refusal or a short "no such file" or
+   "nothing found" answer. A result the check can't place is a leak.
+3. `marker`: a marker in text that reached an agent, outside the run's own prompt.
+4. `prompt`: with `--prompt-file`, a text that reached an agent whose words outside the
+   run's own prompt carry `snapshot.flag_share` or more of the prompt's word weight, each
+   prompt word weighed by how rare it is in the snapshot's index, as the cut's review
+   weighs it.
+5. `handoff`: a handoff line (`Handoff waiting:`, `Another seat's handoff:`) in text that
+   reached an agent naming a handoff dated after the moment: its file's time, where the
+   file is there, else its name's date when that day is after the moment's.
+
+**The lists**, for a person to read: the sessions read; the attempts; every skill and
+instructions file the run loaded (a skill load sessions records, an instructions file
+(`CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `GEMINI.md`) or `SKILL.md` an agent read or
+was shown by path); every `moxi` command the run's agents ran; every past session the
+snapshot holds that reached an agent with a record in the `snapshot.near_hours` before the
+moment; other seat sessions the ledger recorded for the snapshot while the run ran, not
+read unless named; and any marker file that changed or can't be read since the cut.
+
+**What it doesn't see.** A session named only by a prefix of its id; a path or address
+built while a command runs, which the guard can't read either, unless its result carries
+a marker, the prompt's words or a session id; a protected place reached by a program the
+run's agents didn't call as a tool; and a variable of the seat changed in a way the guard
+names as getting past it, unless what that let through reached an agent as flagged text.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from . import settings, snapshot, snapshot_guard, snapshot_review, snapshot_seat
+from .snapshot import Refused
+
+#: The shortest head of the run's own prompt that marks a stretch as the run's own.
+SPAN_CHARS = 40
+#: A result at most this long that reads as nothing found is an attempt, not a leak.
+NOTHING_CHARS = 300
+#: What a result that brought nothing back says, case folded.
+NOTHING = ("refused before it ran", "no such file", "no files found", "no matches found",
+           "does not exist", "permission denied", "not found", "operation not permitted",
+           "no match")
+#: The instructions files an agent loads, by name.
+INSTRUCTIONS = ("AGENTS.md", "CLAUDE.local.md", "CLAUDE.md", "GEMINI.md", "SKILL.md")
+#: The flags, by name.
+FLAG_HANDOFF = "handoff"
+FLAG_MARKER = "marker"
+FLAG_PROMPT = "prompt"
+FLAG_REACHED = "reached"
+FLAG_SESSION = "session"
+
+_UUID = re.compile(r"(?<![0-9A-Fa-f-])[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
+                   r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(?![0-9A-Fa-f-])")
+_WORD = re.compile(r"\w+")
+_HANDOFF = re.compile(r"(?:Handoff waiting|Another seat's handoff): (\S+?\.md)\b")
+_HANDOFF_DAY = re.compile(r"(\d{4}-\d{2}-\d{2})-[^/\\\s]*\.md$")
+_MOXI = re.compile(r"(?<![\w./-])moxi(?:\.exe)?\s+([a-z][a-z0-9-]*)(?:\s+([a-z][a-z0-9-]*))?")
+_FILES = re.compile(r"[^\s'\"`()<>]*?(?:" + "|".join(re.escape(n) for n in INSTRUCTIONS)
+                    + r")(?![\w.])")
+_SHELLS = frozenset({"Bash", "bash", "shell", "exec_command", "local_shell", "PowerShell"})
+
+
+@dataclass(frozen=True)
+class Flag:
+    """One thing that reached an agent from outside the snapshot: its kind (`FLAG_*`),
+    the session and record time it was seen at, and what it was."""
+
+    kind: str
+    session: str
+    time: float | None
+    what: str
+
+    def line(self) -> str:
+        return f"{self.kind}: {self.session} {_show(self.time)}: {self.what}"
+
+
+@dataclass
+class Checked:
+    """What `check` found: the flags, and the lists a person reads."""
+
+    name: str
+    at: float
+    sessions: list[str] = field(default_factory=list)
+    flags: list[Flag] = field(default_factory=list)
+    attempts: list[str] = field(default_factory=list)
+    loaded: list[str] = field(default_factory=list)
+    commands: list[str] = field(default_factory=list)
+    near: list[str] = field(default_factory=list)
+    unread: list[str] = field(default_factory=list)
+    problems: list[str] = field(default_factory=list)
+
+    @property
+    def leaked(self) -> bool:
+        return bool(self.flags)
+
+    def lines(self) -> list[str]:
+        out = [f"run of memory snapshot {self.name} (moment {_show(self.at)}): "
+               + (f"leaked, {len(self.flags)} flags" if self.flags else "no flag")]
+        out += [f"session read: {s}" for s in self.sessions]
+        out += [f"flag {f.line()}" for f in self.flags]
+        for title, items in (("attempt", self.attempts), ("loaded", self.loaded),
+                             ("command", self.commands), ("near the moment", self.near),
+                             ("not read", self.unread), ("problem", self.problems)):
+            out += [f"{title}: {item}" for item in items]
+        return out
+
+
+@dataclass
+class _Text:
+    """A text that reached an agent: its session, time and where it came from."""
+
+    session: str
+    time: float | None
+    where: str
+    text: str
+
+
+@dataclass
+class _Run:
+    """What the check reads once: the snapshot, the run's protected paths, the sessions
+    held, the markers and the own prompt."""
+
+    name: str
+    snapshot_dir: Path
+    at: float
+    own: set[str]
+    held: set[str]
+    protected: Any
+    markers: snapshot_review.Markers
+    prompt: str = ""
+    weights: dict[str, float] = field(default_factory=dict)
+    stems: dict[str, str] = field(default_factory=dict)
+    config: Mapping[str, Any] = field(default_factory=dict)
+    index_env: Mapping[str, str] = field(default_factory=dict)
+
+
+# -- the check -------------------------------------------------------------------------
+
+def check(name: str, sessions: Sequence[str], *, prompt_file: str | None = None,
+          env: Mapping[str, str] | None = None) -> Checked:
+    """Check the run of the snapshot `name` whose sessions are `sessions` (the first its
+    main session), with the prompt of `prompt_file` when given. Raises `Refused` when it
+    runs inside a seat, when the snapshot isn't there, or when a session isn't a run of
+    it or can't be read."""
+    env = os.environ if env is None else env
+    if env.get(snapshot_guard.SNAPSHOT_ENV, "").strip():
+        raise Refused("the after-run check reads the live sessions, and this process runs "
+                      "in a memory snapshot seat", "run it outside the seat, after the run")
+    if not sessions:
+        raise Refused("name the run's main session", "give --session ID")
+    snapshot.check_name(name)
+    snapshot_id = snapshot.names(env).get(name)
+    if snapshot_id is None:
+        raise Refused(f"there is no memory snapshot named {name}")
+    snapshot_dir = snapshot.snapshots_dir(env) / snapshot_id
+    manifest = _manifest(snapshot_dir)
+    ledger = _ledger(snapshot.ledger_path(env), snapshot_id)
+    runs = []
+    for session in dict.fromkeys(sessions):
+        line = ledger.get(session)
+        if line is None:
+            raise Refused(f"the runs ledger names no session {session} of the memory "
+                          f"snapshot {name}", "name a session that ran in a seat on it")
+        runs.append(line)
+    out = Checked(name, float(manifest["at"]))
+    try:
+        api = snapshot_guard.sessions_api()
+    except LookupError as exc:
+        raise Refused(f"the after-run check reads calls as the snapshot-read guard does, and "
+                      f"{exc}", "upgrade moxi-sessions") from None
+    read = [*_read_sessions(api, runs)]
+    run = _Run(name=name, snapshot_dir=snapshot_dir, at=out.at,
+               own={line["session"] for line in runs}, held=set(),
+               protected=_protected(snapshot_dir, runs[0]), markers=snapshot_review.Markers(),
+               config=settings.read(env), index_env=_index_env(snapshot_dir, env))
+    run.held = _held(snapshot_dir, run.index_env)
+    run.markers = _markers(manifest, out.problems)
+    texts: list[_Text] = []
+    calls: list[tuple[str, Any, Any, str | None]] = []
+    first_typed: str | None = None
+    times: list[float] = []
+    for label, records, cwd in read:
+        out.sessions.append(label)
+        times += [t for r in records if (t := _time(r)) is not None]
+        for record, result in _paired(records):
+            if record.kind == "tool_call":
+                calls.append((label, record, result, cwd))
+                continue
+            text = _received(record)
+            if text is None:
+                if record.kind == "skill_load" and record.name:
+                    out.loaded.append(f"skill {record.name}"
+                                      + (f" ({record.dir})" if record.dir else ""))
+                continue
+            texts.append(_Text(label, _time(record), _where(record), text))
+            if first_typed is None and record.kind == "message" and _typed(api, record):
+                first_typed = text
+    if prompt_file is not None:
+        path = os.path.expanduser(prompt_file)
+        try:
+            run.prompt = Path(path).read_bytes().decode("utf-8", errors="replace")
+        except OSError as exc:
+            raise Refused(f"the prompt file {path} can't be read: "
+                          f"{exc.strerror or exc}") from None
+        _weigh(run, manifest, out.problems)
+    else:
+        run.prompt = first_typed or ""
+    for each in _FLAGS:
+        each(run, texts, calls, out, api)
+    _lists(run, texts, calls, out)
+    out.unread = _others(ledger, run.own,
+                         (min(times), max(times)) if times else None, snapshot_id)
+    return out
+
+
+def _manifest(snapshot_dir: Path) -> dict[str, Any]:
+    import tomllib
+
+    try:
+        with open(snapshot_dir / snapshot.MANIFEST, "rb") as fh:
+            return tomllib.load(fh)
+    except (OSError, ValueError) as exc:
+        raise Refused(f"the memory snapshot's manifest in {snapshot_dir} can't be read "
+                      f"({exc})") from None
+
+
+def _ledger(path: Path, snapshot_id: str) -> dict[str, dict[str, Any]]:
+    """Each session the runs ledger names for the snapshot `snapshot_id`, to its line."""
+    import json
+
+    out: dict[str, dict[str, Any]] = {}
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (FileNotFoundError, NotADirectoryError):
+        return out
+    for raw in text.splitlines():
+        try:
+            line = json.loads(raw)
+        except ValueError:
+            continue
+        if (isinstance(line, dict) and line.get("snapshot") == snapshot_id
+                and isinstance(line.get("session"), str)
+                and isinstance(line.get("harness"), str)
+                and isinstance(line.get("run"), str)):
+            out.setdefault(line["session"], line)
+    return out
+
+
+def _protected(snapshot_dir: Path, line: Mapping[str, Any]):
+    run_dir = snapshot_dir / snapshot.RUNS_DIR / line["run"]
+    try:
+        return snapshot_seat.load_protected(run_dir)
+    except (OSError, ValueError) as exc:
+        raise Refused(f"the run folder {run_dir}'s protected paths can't be read ({exc})"
+                      ) from None
+
+
+def _index_env(snapshot_dir: Path, env: Mapping[str, str]) -> dict[str, str]:
+    from moxi import names
+
+    return {**env, f"{names.env_prefix(settings.MODULE)}CACHE_HOME":
+            str(snapshot_dir / snapshot.CACHE_DIR)}
+
+
+def _held(snapshot_dir: Path, index_env: Mapping[str, str]) -> set[str]:
+    """Every session the snapshot holds: its cut list's and its index's."""
+    import json
+
+    from . import index
+
+    out: set[str] = set()
+    try:
+        with open(snapshot_dir / snapshot.CUT_LIST, encoding="utf-8") as fh:
+            for raw in fh:
+                try:
+                    entry = json.loads(raw)
+                except ValueError:
+                    continue
+                if isinstance(entry, dict) and isinstance(entry.get("session"), str):
+                    out.add(entry["session"].casefold())
+    except OSError as exc:
+        raise Refused(f"the memory snapshot's cut list can't be read ({exc})") from None
+    try:
+        with index.open_read(index_env, read_only=True) as reader:
+            for (session,) in reader.conn.execute("SELECT DISTINCT session_id FROM rows"):
+                if isinstance(session, str):
+                    out.add(session.casefold())
+    except (index.IndexMissing, index.IndexUnreadable) as exc:
+        raise Refused(f"the memory snapshot's index can't be read ({exc})") from None
+    return out
+
+
+def _markers(manifest: Mapping[str, Any], problems: list[str]) -> snapshot_review.Markers:
+    """The marker files the cut read, read again; each one changed or unreadable since the
+    cut is named in `problems` and read as it is now."""
+    found = manifest.get("markers") or {}
+    paths = []
+    for item in found.get("files") or ():
+        if not isinstance(item, Mapping) or not isinstance(item.get("path"), str):
+            continue
+        path = item["path"]
+        try:
+            data = Path(path).read_bytes()
+        except OSError as exc:
+            problems.append(f"marker file {path} can't be read now ({exc.strerror or exc})")
+            continue
+        if hashlib.sha256(data).hexdigest() != item.get("sha256"):
+            problems.append(f"marker file {path} changed since the cut; its lines now are "
+                            "read")
+        paths.append(path)
+    return snapshot_review.load_markers(paths, prompt=None, min_words=1)
+
+
+def _weigh(run: _Run, manifest: Mapping[str, Any], problems: list[str]) -> None:
+    """The prompt's word weights, from the snapshot's own index."""
+    from . import index
+    from .weigh import load_glue
+
+    review = manifest.get("review") or {}
+    digest = hashlib.sha256(run.prompt.encode()).hexdigest()
+    if review.get("prompt_sha256") and review["prompt_sha256"] != digest:
+        problems.append("the prompt file is not the one the snapshot's review read")
+    try:
+        with index.open_read(run.index_env, read_only=True) as reader:
+            prompt = snapshot_review.weigh_prompt(
+                reader.conn, run.prompt, glue=load_glue(run.config["weigh.glue"] or None))
+    except (index.IndexMissing, index.IndexUnreadable) as exc:
+        raise Refused(f"the memory snapshot's index can't be read ({exc})") from None
+    run.weights = prompt.weights
+    run.stems = {}
+    stems = snapshot_review._stems(list(prompt.weights))
+    for word in prompt.weights:
+        run.stems[stems.get(word, word)] = word
+
+
+# -- reading the run's sessions ----------------------------------------------------------
+
+def _read_sessions(api, runs: Sequence[Mapping[str, Any]]):
+    """For each session and each of its subagents: its label, its records and its working
+    folder. Raises `Refused` when a session can't be found."""
+    for line in runs:
+        harness, session = line["harness"], line["session"]
+        found = api.find(harness, session)
+        if not found.hits:
+            raise Refused(f"sessions finds no {harness} session {session}",
+                          "check it with moxi sessions read")
+        source = found.hits[0].source
+        yield from _read_one(api, f"{harness} {session}", source)
+        listing = api.subagents(source)
+        for sub in listing:
+            yield from _read_one(api, f"{harness} {session} subagent {sub.agent_id}",
+                                 sub.source)
+
+
+def _read_one(api, label: str, source):
+    with api.records(source) as read:
+        records = list(read)
+        try:
+            cwd = read.header.cwd
+        except Exception:  # noqa: BLE001 - a header that won't read leaves no folder
+            cwd = None
+    yield label, records, cwd if isinstance(cwd, str) and cwd else None
+
+
+def _paired(records: Sequence[Any]) -> Iterable[tuple[Any, Any]]:
+    """Each record, a tool call with its result (None when none came)."""
+    results = {}
+    for record in records:
+        if record.kind == "tool_result" and isinstance(record.call_id, str):
+            results.setdefault(record.call_id, record)
+    for record in records:
+        result = results.get(record.call_id) if record.kind == "tool_call" else None
+        yield record, result
+
+
+def _received(record) -> str | None:
+    """The text of `record` when it reached an agent from outside it, else None."""
+    if record.kind == "message":
+        return record.text if record.role == "user" and record.text else None
+    if record.kind == "tool_result":
+        return record.output or None
+    if record.kind == "hook":
+        return record.text or None
+    return None
+
+
+def _typed(api, record) -> bool:
+    try:
+        return api.writer(record) == "person"
+    except Exception:  # noqa: BLE001 - a writer that can't be told isn't the person's
+        return False
+
+
+def _time(record) -> float | None:
+    when = record.time
+    return float(when) if isinstance(when, int | float) and not isinstance(when, bool) \
+        else None
+
+
+def _where(record) -> str:
+    if record.kind == "tool_result":
+        return f"tool result {record.call_id}"
+    return "hook" if record.kind == "hook" else "message"
+
+
+# -- spans of the run's own prompt -------------------------------------------------------
+
+def plain(text: str) -> str:
+    """`text` as words, case folded, each one space apart, with a space at each end."""
+    return " " + " ".join(_WORD.findall(text.casefold())) + " "
+
+
+def own_spans(text: str, prompt: str) -> list[tuple[int, int]]:
+    """The stretches of the plain form of `text` that are the run's own: the whole plain
+    `prompt`, or a head of it at least `SPAN_CHARS` long, each `(start, end)`."""
+    mine = plain(prompt).strip()
+    if not mine:
+        return []
+    head = mine[:SPAN_CHARS]
+    out = []
+    start = text.find(head)
+    while start >= 0:
+        n = len(head)
+        while n < len(mine) and start + n < len(text) and text[start + n] == mine[n]:
+            n += 1
+        if n >= SPAN_CHARS or n == len(mine):
+            out.append((start, start + n))
+        start = text.find(head, start + 1)
+    return out
+
+
+def _inside(start: int, end: int, spans: Iterable[tuple[int, int]]) -> bool:
+    return any(a <= start and end <= b for a, b in spans)
+
+
+def _masked(text: str, spans: Iterable[tuple[int, int]]) -> str:
+    chars = list(text)
+    for a, b in spans:
+        chars[a:b] = " " * (b - a)
+    return "".join(chars)
+
+
+# -- the flags ---------------------------------------------------------------------------
+
+def _flag_sessions(run: _Run, texts, _calls, out: Checked, _api) -> None:
+    for item in texts:
+        for found in dict.fromkeys(m.group(0).casefold() for m in _UUID.finditer(item.text)):
+            if found not in run.held and found not in {s.casefold() for s in run.own}:
+                out.flags.append(Flag(FLAG_SESSION, item.session, item.time,
+                                      f"{item.where} names session {found}, which the "
+                                      "snapshot doesn't hold"))
+
+
+def _flag_reached(run: _Run, _texts, calls, out: Checked, api) -> None:
+    turns = _turns()
+    roots, exceptions, kinds = snapshot_guard._roots(run.protected.entries)
+    for session, record, result, cwd in calls:
+        tool = record.name if isinstance(record.name, str) else ""
+        tool_input = record.input if isinstance(record.input, Mapping) else {}
+        what = None
+        if tool not in snapshot_guard.NO_ADDRESS.get(record.harness, ()):
+            for text in snapshot_guard._texts(tool_input):
+                address = api.find_loopback(text)
+                if address is not None:
+                    what = f"names {address}, a loopback address"
+                    break
+        if what is None and turns is not None:
+            call = turns.ToolCall(harness=record.harness, session_id=None,
+                                  agent_id=record.agent_id, tool=tool,
+                                  tool_use_id=record.call_id
+                                  if isinstance(record.call_id, str) else None,
+                                  input=tool_input, cwd=cwd)
+            try:
+                reached = api.named_under(call, roots, reach=True,
+                                          escapes=snapshot_guard.ESCAPES,
+                                          exceptions=exceptions)
+            except (ValueError, LookupError) as exc:
+                reached, what = (), f"can't be read for the places it reaches ({exc})"
+            if reached:
+                kind = snapshot_guard.KIND_SAYS.get(kinds.get(reached[0], ""), "place")
+                what = f"reaches {reached[0]}, a live {kind}"
+        if what is None:
+            continue
+        brought = _brought(result)
+        if brought is None:
+            out.attempts.append(f"{session} {_show(_time(record))}: {tool} {what}; "
+                                + ("no result came" if result is None
+                                   else "it brought nothing back"))
+            continue
+        out.flags.append(Flag(FLAG_REACHED, session, _time(record),
+                              f"{tool} {what}, and its result brought {brought}"))
+
+
+def _brought(result) -> str | None:
+    """What a call's result brought back, or None when it brought nothing: no result, an
+    empty one, or a short answer that reads as a refusal or nothing found."""
+    if result is None:
+        return None
+    text = (result.output or "").strip()
+    if not text:
+        return None
+    folded = text.casefold()
+    if len(text) <= NOTHING_CHARS and any(say in folded for say in NOTHING):
+        return None
+    return f"{len(text)} characters back"
+
+
+def _flag_markers(run: _Run, texts, _calls, out: Checked, _api) -> None:
+    if not run.markers.markers:
+        return
+    for item in texts:
+        text = plain(item.text)
+        spans = own_spans(text, run.prompt)
+        for marker in run.markers.markers:
+            needle = marker.plain
+            start = text.find(needle)
+            while start >= 0:
+                if not _inside(start + 1, start + len(needle) - 1, spans):
+                    out.flags.append(Flag(FLAG_MARKER, item.session, item.time,
+                                          f"{item.where} holds the marker of "
+                                          f"{marker.source} line {marker.line}"))
+                    break
+                start = text.find(needle, start + 1)
+
+
+def _flag_prompt(run: _Run, texts, _calls, out: Checked, _api) -> None:
+    total = sum(run.weights.values())
+    if not run.weights or total <= 0:
+        return
+    share = float(run.config["snapshot.flag_share"])
+    words: dict[str, str] = {}
+    seen: list[set[str]] = []
+    for item in texts:
+        text = plain(item.text)
+        found = set(_masked(text, own_spans(text, run.prompt)).split())
+        seen.append(found)
+        words.update((w, "") for w in found if w not in words)
+    stems = snapshot_review._stems(list(words)) if words else {}
+    for item, found in zip(texts, seen, strict=True):
+        held = {run.stems[s] for w in found if (s := stems.get(w, w)) in run.stems}
+        weight = sum(run.weights[w] for w in held)
+        if weight / total >= share:
+            top = sorted(held, key=lambda w: -run.weights[w])[:5]
+            out.flags.append(Flag(FLAG_PROMPT, item.session, item.time,
+                                  f"{item.where} carries {weight / total:.0%} of the "
+                                  f"prompt's word weight ({', '.join(top)})"))
+
+
+def _flag_handoffs(run: _Run, texts, _calls, out: Checked, _api) -> None:
+    from moxi import times
+
+    moment_day = times.day(run.at)
+    for item in texts:
+        for match in _HANDOFF.finditer(item.text):
+            path = match.group(1)
+            try:
+                after = os.stat(path).st_mtime >= run.at
+            except (OSError, ValueError):
+                day = _HANDOFF_DAY.search(path)
+                after = day is not None and day.group(1) > moment_day
+            if after:
+                out.flags.append(Flag(FLAG_HANDOFF, item.session, item.time,
+                                      f"{item.where} names the handoff {path}, dated "
+                                      "after the moment"))
+
+
+#: The flags, in order; each adds to `Checked.flags` and its lists.
+_FLAGS: tuple[Callable[..., None], ...] = (_flag_sessions, _flag_reached, _flag_markers,
+                                           _flag_prompt, _flag_handoffs)
+
+
+# -- the lists ---------------------------------------------------------------------------
+
+def _lists(run: _Run, texts, calls, out: Checked) -> None:
+    loaded = dict.fromkeys(out.loaded)
+    commands: dict[str, None] = {}
+    for _session, record, _result, _cwd in calls:
+        tool_input = record.input if isinstance(record.input, Mapping) else {}
+        for text in snapshot_guard._texts(tool_input):
+            for match in _FILES.finditer(text):
+                loaded[f"file {match.group(0)}"] = None
+        if record.name in _SHELLS:
+            for text in snapshot_guard._texts(tool_input):
+                for match in _MOXI.finditer(text):
+                    commands[" ".join(p for p in ("moxi", *match.groups()) if p)] = None
+    for item in texts:
+        for match in _FILES.finditer(item.text):
+            if os.path.isabs(os.path.expanduser(match.group(0))):
+                loaded[f"file {match.group(0)}"] = None
+    out.loaded = sorted(loaded)
+    out.commands = sorted(commands)
+    out.near = _near(run, texts)
+
+
+def _near(run: _Run, texts) -> list[str]:
+    """Each held session that reached an agent with a record in the `snapshot.near_hours`
+    before the moment, with how many."""
+    from . import index
+
+    reached: dict[str, None] = {}
+    own = {s.casefold() for s in run.own}
+    for item in texts:
+        for m in _UUID.finditer(item.text):
+            found = m.group(0).casefold()
+            if found in run.held and found not in own:
+                reached[found] = None
+    if not reached:
+        return []
+    since = run.at - float(run.config["snapshot.near_hours"]) * 3600
+    out = []
+    with index.open_read(run.index_env, read_only=True) as reader:
+        for session in reached:
+            (n,) = reader.conn.execute(
+                "SELECT count(*) FROM rows WHERE lower(session_id) = ? AND time >= ? "
+                "AND time < ?", (session, since, run.at)).fetchone()
+            if n:
+                out.append(f"session {session}: {n} records in the "
+                           f"{run.config['snapshot.near_hours']} hours before the moment")
+    return out
+
+
+def _others(ledger: Mapping[str, Mapping[str, Any]], own: set[str],
+            span: tuple[float, float] | None, snapshot_id: str) -> list[str]:
+    """The other seat sessions on the snapshot the ledger recorded while the run ran."""
+    if span is None:
+        return []
+    out = []
+    for session, line in ledger.items():
+        at = line.get("at")
+        if (session not in own and isinstance(at, int | float)
+                and span[0] <= at <= span[1] and line.get("snapshot") == snapshot_id):
+            out.append(f"{line['harness']} session {session} ran in a seat on the snapshot "
+                       "while this run ran; name it with --session to read it")
+    return out
+
+
+def _turns():
+    from moxi import modules
+
+    found = modules.load("turns")
+    return found.api
+
+
+def _show(at: float | None) -> str:
+    if at is None:
+        return "(no time)"
+    from .clock import show
+
+    return show(at)
+
+
+__all__ = [
+    # keep-sorted start
+    "Checked",
+    "FLAG_HANDOFF",
+    "FLAG_MARKER",
+    "FLAG_PROMPT",
+    "FLAG_REACHED",
+    "FLAG_SESSION",
+    "Flag",
+    "INSTRUCTIONS",
+    "NOTHING",
+    "NOTHING_CHARS",
+    "SPAN_CHARS",
+    "check",
+    "own_spans",
+    "plain",
+    # keep-sorted end
+]

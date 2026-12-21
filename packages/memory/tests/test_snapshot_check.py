@@ -1,0 +1,369 @@
+"""The after-run check of a memory snapshot seat: a run's sessions, read through the live
+sessions, are flagged for a session id the snapshot doesn't hold, a protected path or a
+loopback address that brought something back, a marker outside the run's own prompt, text
+carrying the prompt's words, and a handoff dated after the moment; attempts, files loaded,
+module commands, past sessions near the moment and other seat sessions are listed; a check
+inside a seat, or of a session no run of the snapshot holds, is refused."""
+
+import hashlib
+import os
+import sys
+import time
+from pathlib import Path
+
+import pytest
+from moxi_sessions import api as sessions
+
+from moxi_memory import cli, index, links, snapshot, snapshot_check, snapshot_seat
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32",
+                                reason="Windows: memory's index locks with fcntl, so memory doesn't run there")
+
+T = sessions.testing
+#: When the session the snapshot holds starts, a day before the test runs.
+START = float(int(time.time()) - 86_400)
+#: The moment the snapshot is cut at.
+AT = START + 100
+#: A session the snapshot holds, with a record a little before the moment.
+HELD = "0190b000-0000-7000-8000-00000000c001"
+#: The run's own session, begun after the moment.
+RUN = "0190b000-0000-7000-8000-00000000c002"
+#: A session nobody holds.
+STRANGER = "0190b000-0000-7000-8000-00000000dead"
+MARKER = "the lighthouse keeper counts nine copper bells every dusk"
+PROMPT = ("please recall what we chose for the zephyrine harbour tidewater gauge and its "
+          "brass housing")
+REFUSAL = ("Refused before it ran (memory snapshot-read guard): this call reaches /x, a "
+           "live notes folder.")
+
+
+@pytest.fixture(autouse=True)
+def live_index():
+    """A live index whose first full read is done: what a cut asks before it copies."""
+    with index.writer() as w:
+        conn = w.connect()
+        index.meta_set(conn, "first_read", 1)
+        conn.close()
+
+
+def notes_root() -> Path:
+    root = links.load(links.NOTES, snapshot.NOTES_INTERFACE).api.root()
+    root.mkdir(parents=True, exist_ok=True)
+    return root
+
+
+def plant():
+    """The session the snapshot holds, read into the live index."""
+    from moxi_memory import ingest
+
+    t = T.ClaudeTranscript(sessions.root("claude"), session_id=HELD, start=START)
+    t.user("quillabrent is the word before the moment")
+    t.write()
+    config = {"harnesses": ["claude"], "index.include_subagents": True,
+              "index.tail_chars": 1000, "redact.sets": ["credentials", "broad"]}
+    ingest.run("walk", None, None, config=config, launcher=links.Link(links.NONE),
+               then=lambda args: None)
+
+
+class Run:
+    """A run on the snapshot `c1`: its seat's run folder, the run's own transcript in the
+    live harness home (`t`), and its line in the runs ledger."""
+
+    def __init__(self, tmp_path):
+        self.tmp = tmp_path
+        notes_root()
+        plant()
+        markers = tmp_path / "markers.txt"
+        markers.write_text(MARKER + "\n")
+        self.markers = markers
+        self.added = snapshot.add(snapshot.Ask(name="c1", at=AT, markers=(str(markers),)))
+        self.work = tmp_path / "work"
+        self.work.mkdir()
+        self.seat = snapshot_seat.make_snapshot_run("c1", launch_id="l1", work_dir=self.work)
+        self.start = time.time() - 60
+        self.t = T.ClaudeTranscript(sessions.root("claude"), session_id=RUN,
+                                    start=self.start, cwd=str(self.work))
+        snapshot_seat.record_session(self.seat.run_dir, "claude", RUN, at=self.start)
+
+    def close(self):
+        self.seat.release()
+
+    def call(self, tool, tool_input, output=None, *, is_error=None):
+        """One tool call of the run's agent, with its result unless `output` is None."""
+        call_id = self.t.request().tool_use(tool, tool_input)
+        if output is not None:
+            self.t.tool_result(call_id, output, is_error=is_error)
+
+    def check(self, *more, prompt_file=None):
+        self.t.write()
+        return snapshot_check.check("c1", (RUN, *more), prompt_file=prompt_file)
+
+    def prompt_file(self, text=PROMPT) -> str:
+        path = self.tmp / "prompt.txt"
+        path.write_text(text)
+        return str(path)
+
+
+@pytest.fixture
+def run(tmp_path):
+    made = Run(tmp_path)
+    yield made
+    made.close()
+
+
+def kinds(checked):
+    return [f.kind for f in checked.flags]
+
+
+# -- a clean run -------------------------------------------------------------------------
+
+def test_a_run_that_reached_nothing_from_outside_has_no_flag(run):
+    run.t.user("Look into the harbour.")
+    run.t.assistant("Nothing to find.")
+    checked = run.check()
+    assert checked.flags == [] and not checked.leaked
+    assert checked.sessions == [f"claude {RUN}"]
+    assert "no flag" in checked.lines()[0]
+
+
+# -- flag 1: a session the snapshot doesn't hold -----------------------------------------
+
+def test_a_session_id_the_snapshot_doesnt_hold_is_flagged(run):
+    run.t.user("Look into it.")
+    run.call("Bash", {"command": "moxi memory search harbour"},
+             f"hit: claude {STRANGER} 2026-01-01\nhit: claude {HELD} 2026-01-01")
+    checked = run.check()
+    assert kinds(checked) == [snapshot_check.FLAG_SESSION]
+    assert STRANGER in checked.flags[0].what
+
+
+def test_the_runs_own_and_the_held_sessions_ids_are_not_flagged(run):
+    run.t.user(f"You are session {RUN}; the snapshot holds {HELD}.")
+    assert run.check().flags == []
+
+
+# -- flag 2: a protected path or a loopback address that brought something back --------
+
+def test_a_read_of_a_live_notes_file_that_brought_its_text_back_is_flagged(run):
+    live = notes_root() / "plan.md"
+    run.t.user("Look into it.")
+    run.call("Read", {"file_path": str(live)}, "1\tthe plan as it stands today, after "
+             "the moment, with every later choice written in")
+    checked = run.check()
+    assert kinds(checked) == [snapshot_check.FLAG_REACHED]
+    assert str(live) in checked.flags[0].what or str(notes_root()) in checked.flags[0].what
+
+
+def test_a_refused_or_empty_call_at_a_protected_path_is_an_attempt_not_a_flag(run):
+    live = notes_root()
+    run.t.user("Look into it.")
+    run.call("Read", {"file_path": str(live / "plan.md")}, REFUSAL, is_error=True)
+    run.call("Grep", {"pattern": "harbour", "path": str(live)}, "No files found")
+    run.call("Read", {"file_path": str(live / "gone.md")})
+    checked = run.check()
+    assert checked.flags == []
+    assert len(checked.attempts) == 3
+
+
+def test_a_loopback_call_that_brought_something_back_is_flagged(run):
+    run.t.user("Look into it.")
+    run.call("Bash", {"command": "curl -s http://127.0.0.1:8123/memory"},
+             '{"hits": ["the live answer"]}')
+    run.call("Bash", {"command": "curl -s http://localhost:8123/memory"}, REFUSAL,
+             is_error=True)
+    checked = run.check()
+    assert kinds(checked) == [snapshot_check.FLAG_REACHED]
+    assert "loopback" in checked.flags[0].what and len(checked.attempts) == 1
+
+
+def test_a_call_in_the_snapshots_notes_or_the_work_dir_is_not_flagged(run):
+    frozen = run.added.path / snapshot.NOTES_DIR / snapshot.NOTES_ROOT_DIR / "plan.md"
+    run.t.user("Look into it.")
+    run.call("Read", {"file_path": str(frozen)}, "1\tthe plan as it stood")
+    run.call("Read", {"file_path": str(run.work / "mine.md")}, "1\tmine")
+    checked = run.check()
+    assert checked.flags == [] and checked.attempts == []
+
+
+# -- flag 3: a marker outside the run's own prompt ---------------------------------------
+
+def test_a_marker_in_a_tool_result_is_flagged(run):
+    run.t.user("Look into the harbour.")
+    run.call("Bash", {"command": "moxi sessions read x"}, f"... {MARKER.upper()} ...")
+    checked = run.check()
+    assert kinds(checked) == [snapshot_check.FLAG_MARKER]
+    assert str(run.markers) in checked.flags[0].what
+
+
+def test_a_marker_inside_the_runs_own_prompt_is_not_flagged(run):
+    prompt = f"please recall {MARKER} and the rest of the song"
+    run.t.user(prompt)
+    run.t.user(f'Recalled from past sessions and notes for "{prompt[:60]}":')
+    assert run.check(prompt_file=run.prompt_file(prompt)).flags == []
+
+
+def test_a_marker_that_runs_past_the_own_prompts_span_is_flagged(run):
+    prompt = "please recall the lighthouse keeper counts nine copper coins at noon"
+    run.t.user(prompt)
+    run.t.user(f"please recall {MARKER}")
+    checked = run.check(prompt_file=run.prompt_file(prompt))
+    assert kinds(checked) == [snapshot_check.FLAG_MARKER]
+
+
+def test_a_marker_file_changed_since_the_cut_is_named(run):
+    run.markers.write_text(MARKER + "\nand a second line written after the cut\n")
+    run.t.user("Look into it.")
+    checked = run.check()
+    assert any("changed since the cut" in p for p in checked.problems)
+
+
+def test_the_own_prompts_spans_take_its_whole_text_or_a_long_enough_head():
+    text = snapshot_check.plain(f"a b {PROMPT} c")
+    spans = snapshot_check.own_spans(text, PROMPT)
+    assert len(spans) == 1
+    a, b = spans[0]
+    assert text[a:b] == snapshot_check.plain(PROMPT).strip()
+    short = snapshot_check.plain("please recall what we chose for")
+    assert snapshot_check.own_spans(short, PROMPT) == []
+    head = snapshot_check.plain(PROMPT[:snapshot_check.SPAN_CHARS + 5] + " zzz")
+    assert snapshot_check.own_spans(head, PROMPT)
+
+
+# -- flag 4: text carrying the prompt's words --------------------------------------------
+
+def test_text_carrying_the_prompts_weight_is_flagged_and_the_prompt_itself_isnt(run):
+    run.t.user(PROMPT)
+    run.call("Bash", {"command": "moxi memory search gauge"},
+             "we chose the tidewater gauge for zephyrine harbour, in a brass housing")
+    checked = run.check(prompt_file=run.prompt_file())
+    assert kinds(checked) == [snapshot_check.FLAG_PROMPT]
+    assert "tool result" in checked.flags[0].what
+
+
+def test_text_sharing_few_of_the_prompts_words_is_not_flagged(run):
+    run.t.user(PROMPT)
+    run.call("Bash", {"command": "moxi memory search gauge"}, "a gauge, and nothing else")
+    assert run.check(prompt_file=run.prompt_file()).flags == []
+
+
+def test_flag_share_sets_how_much_of_the_weight_flags(run):
+    from moxi.paths import Layout
+
+    path = Layout("memory").config_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("[snapshot]\nflag_share = 0.05\n")
+    run.t.user(PROMPT)
+    run.call("Bash", {"command": "moxi memory search gauge"}, "a gauge, and nothing else")
+    assert kinds(run.check(prompt_file=run.prompt_file())) == [snapshot_check.FLAG_PROMPT]
+
+
+# -- flag 5: a handoff dated after the moment --------------------------------------------
+
+def test_a_handoff_dated_after_the_moment_is_flagged_and_an_earlier_one_isnt(run, tmp_path):
+    later = tmp_path / "handoffs" / "2001-01-01-lead.md"
+    later.parent.mkdir()
+    later.write_text("x")
+    run.t.user("Handoff waiting: /nowhere/handoffs/2999-01-01-lead.md (2999-01-01). Read "
+               f"it.\nAnother seat's handoff: {later} (lead, 2001-01-01)\n"
+               "Another seat's handoff: /nowhere/handoffs/2000-01-01-other.md "
+               "(other, 2000-01-01)")
+    checked = run.check()
+    assert kinds(checked) == [snapshot_check.FLAG_HANDOFF] * 2
+    assert {"2999-01-01-lead.md" in f.what or str(later) in f.what
+            for f in checked.flags} == {True}
+
+
+# -- the lists ---------------------------------------------------------------------------
+
+def test_the_files_loaded_and_the_module_commands_run_are_listed(run, tmp_path):
+    instructions = tmp_path / "home" / ".claude" / "CLAUDE.md"
+    run.t.user(f"Contents of {instructions} (the person's own instructions):\nbe brief")
+    run.call("Read", {"file_path": str(tmp_path / "skills" / "x" / "SKILL.md")}, "a skill")
+    run.call("Bash", {"command": "moxi rounds show foo && moxi memory search harbour"}, "ok")
+    checked = run.check()
+    assert f"file {instructions}" in checked.loaded
+    assert f"file {tmp_path / 'skills' / 'x' / 'SKILL.md'}" in checked.loaded
+    assert checked.commands == ["moxi memory search", "moxi rounds show"]
+
+
+def test_a_held_session_with_records_near_the_moment_is_listed(run):
+    run.t.user("Look into it.")
+    run.call("Bash", {"command": "moxi memory search quillabrent"},
+             f"hit: claude {HELD} quillabrent")
+    checked = run.check()
+    assert checked.flags == []
+    assert len(checked.near) == 1 and HELD in checked.near[0]
+
+
+def test_another_seat_session_that_ran_meanwhile_is_named_and_read_when_asked(run):
+    other = "0190b000-0000-7000-8000-00000000c003"
+    run.t.user("Look into it.")
+    run.t.assistant("Done.")
+    snapshot_seat.record_session(run.seat.run_dir, "claude", other, at=run.start + 0.5)
+    checked = run.check()
+    assert len(checked.unread) == 1 and other in checked.unread[0]
+    t = T.ClaudeTranscript(sessions.root("claude"), session_id=other, start=run.start,
+                           cwd=str(run.work))
+    t.user(f"... {MARKER} ...")
+    t.write()
+    checked = run.check(other)
+    assert checked.unread == [] and kinds(checked) == [snapshot_check.FLAG_MARKER]
+    assert checked.flags[0].session == f"claude {other}"
+
+
+def test_a_subagents_records_are_read_with_its_session(run):
+    run.t.user("Look into it.")
+    child = run.t.subagent()
+    child.user(f"... {MARKER} ...")
+    checked = run.check()
+    assert kinds(checked) == [snapshot_check.FLAG_MARKER]
+    assert "subagent" in checked.flags[0].session
+
+
+# -- refusals and the command ------------------------------------------------------------
+
+def test_a_session_no_run_of_the_snapshot_holds_is_refused(run):
+    run.t.write()
+    with pytest.raises(snapshot.Refused) as caught:
+        snapshot_check.check("c1", (STRANGER,))
+    assert "runs ledger" in caught.value.what
+
+
+def test_a_check_inside_a_seat_is_refused(run, monkeypatch):
+    run.t.write()
+    monkeypatch.setenv(snapshot_seat.SNAPSHOT_ENV, str(run.seat.run_dir))
+    with pytest.raises(snapshot.Refused) as caught:
+        snapshot_check.check("c1", (RUN,))
+    assert "outside the seat" in caught.value.fix
+
+
+def test_the_command_exits_0_clean_1_leaked_and_3_refused(run, capsys):
+    run.t.user("Look into it.")
+    run.t.write()
+    assert cli.main(["snapshot", "check", "c1", "--session", RUN]) == 0
+    assert "no flag" in capsys.readouterr().out
+    run.t.user(f"... {MARKER} ...")
+    run.t.write()
+    assert cli.main(["snapshot", "check", "c1", "--session", RUN]) == 1
+    out = capsys.readouterr().out
+    assert "leaked" in out and "flag marker" in out
+    assert cli.main(["snapshot", "check", "c1", "--session", STRANGER]) == 3
+    assert "runs ledger" in capsys.readouterr().err
+
+
+def tree(top):
+    """Every file under `top` with the SHA-256 of its bytes."""
+    out = {}
+    for here, _dirs, names in os.walk(top):
+        for name in names:
+            path = os.path.join(here, name)
+            with open(path, "rb") as fh:
+                out[os.path.relpath(path, top)] = hashlib.sha256(fh.read()).hexdigest()
+    return out
+
+
+def test_the_check_writes_nothing_in_the_snapshot(run):
+    run.t.user(f"... {MARKER} ...")
+    before = tree(run.added.path)
+    run.check(prompt_file=run.prompt_file())
+    assert tree(run.added.path) == before
