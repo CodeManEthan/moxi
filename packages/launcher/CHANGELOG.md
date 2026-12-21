@@ -73,6 +73,10 @@
 - Keep-warm tells a launch's directors and the operator, once per spell, when it cannot
   read a session's cache, with cache's reason. It tells again after a read succeeds and
   a later one fails.
+- `moxi doctor launcher` warns when Claude Code, Codex, Grok or Muse has a setting it reads
+  from saved config that lets calls run without asking (the rows `asking.<harness>`). The
+  warning names the file, the key and how to put it back, and says when your launch
+  defaults do the same.
 - The queue asks rounds for a step's tier only when a lane could take the job, right before
   it starts. It asked for every waiting step at every tick, and each answer reads the
   round's builds in git. Until then a waiting job shows the tier it was last given, and may

@@ -3,6 +3,7 @@ declares."""
 
 from __future__ import annotations
 
+import sys
 from importlib import metadata
 
 import pytest
@@ -67,6 +68,8 @@ def test_its_doctor_target_answers_with_rows(found, monkeypatch):
     assert found.doctor == "moxi_launcher.doctor:rows"
     monkeypatch.setattr(joiner, "cache_api", lambda: None)
     rows = list(doctor.rows(read=lambda argv: None))
+    # On macOS the doctor doesn't look at Muse's saved settings.
+    muse_asking = "off" if sys.platform == "darwin" else "ok"
     assert [(row.name, row.state) for row in rows] == [("catalog.antigravity", "off"),
                                                        ("catalog.claude", "off"),
                                                        ("catalog.codex", "off"),
@@ -75,6 +78,10 @@ def test_its_doctor_target_answers_with_rows(found, monkeypatch):
                                                        ("catalog.muse", "off"),
                                                        ("catalog.opencode", "off"),
                                                        ("catalog.pi", "off"),
+                                                       ("asking.claude", "ok"),
+                                                       ("asking.codex", "ok"),
+                                                       ("asking.grok", "ok"),
+                                                       ("asking.muse", muse_asking),
                                                        ("queue", "off"),
                                                        ("queue.path", "off"),
                                                        ("relaunch.fallback", "ok"),
