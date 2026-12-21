@@ -124,6 +124,38 @@ installed one. `moxi doctor turns` checks each registered ACP profile's command 
 version, shows the selected protocol of a live host, and warns when an agent is still
 running after its host has gone. The doctor never stops that process.
 
+turns ships an ACP profile for Grok Build (`grok agent --no-leader stdio`, tested on
+1.0.116). The host starts it with Grok's own update off. Grok's private extension layer
+carries questions, mid-turn steering, subagents, background tasks and its idle notice. Client
+hooks registered on every new session judge every tool call before it runs, a subagent's and
+an MCP call included, and carry after-tool text back to the model. A covered call is denied
+when the host cannot judge it; it is never released by a JSON-RPC error. This is no guarantee:
+Grok runs a call that the host leaves unanswered for 30 s, as when the host hangs. A background
+command or subagent that ends can make Grok begin a turn by itself; the turn opens with its first
+words and ends on Grok's own notice. Over ACP Grok refuses a session with extra folders, and an
+answer that rejects a call once ends the whole turn.
+
+Grok takes its permission mode from its own config and from Claude Code's settings files when
+a session opens, and shows it nowhere over ACP. The profile's `off_posture` reads those
+settings files: your own, those of the folder and of each one above it to the repository's
+root, and the managed one. It also reads `permission_mode` under `[ui]` in your Grok
+`config.toml`, under `GROK_HOME` or `~/.grok`. The launcher refuses a launch, and the host a
+new session, a resume or a clear, on a `defaultMode` of `acceptEdits`, `auto`,
+`bypassPermissions`, `dontAsk` or `plan`, on a `permission_mode` of `always-approve`, `auto`
+or `bypassPermissions`,
+and on a Grok settings file that cannot be read. It also reads `permission_mode` from both
+`managed_config.toml` files and every `requirements.toml` Grok reads, including macOS MDM
+`ai.x.grok` through its `requirements_toml_base64` payload; the older
+`approval_mode = "always-approve"` and `yolo = true`; and
+`sandbox.auto_allow_bash` or `GROK_SANDBOX_AUTO_ALLOW_BASH` while a sandbox profile is
+active. `disable_bypass_permissions_mode = true` and `yolo = false` keep always-approve off only
+from a requirements file or MDM, as in Grok. This list comes from Grok 1.0.116's shipped
+configuration reference.
+`--off-posture` allows all of these.
+
+On Grok Build, a file named with `@` in a message is still attached, including when an agent
+wrote the message. The plain-text command protection below does not stop that yet.
+
 Text a person didn't type reaches an ACP agent as plain text. On every ACP harness, a
 delivery that isn't from the Sessions page and starts with `/`, after any white space, goes
 in under a line of the host's own, `Message from NAME:` or `Message:`, and a blank line, so
@@ -135,7 +167,8 @@ tool call or new usage, its sender is told that the agent gave no answer to it. 
 drops a text that starts with `/` and names no command this way. A resumed session's first
 prompt can be missed here, when its agent repeats an old usage reading the host never saw.
 
-turns ships four ACP profiles: GitHub Copilot CLI's, Codex's, OpenCode's and Muse Code's.
+turns ships five ACP profiles: GitHub Copilot CLI's, Codex's, Grok Build's, OpenCode's and
+Muse Code's.
 GitHub Copilot CLI runs as `copilot --acp` (tested on 1.0.129). For each launch turns
 writes a plugin folder of its own and names it with `--plugin-dir`, beside your hooks and
 the project's. Those hooks judge every tool call before it runs, a subagent's and an MCP
@@ -1352,6 +1385,27 @@ it is placed, on the `sessions` topic and every 30 seconds; while the page is hi
 reads nothing. A read that fails, is refused (the route is not the phone gateway's), or
 comes before the first scan has finished reports nothing, and the page draws its lines as
 the other modules give them.
+
+### On Home
+
+turns' `session-facts` component (`home_as: "facts"`, `about: "session"`, `order` 20)
+tells Home which sessions are working. It draws nothing. It sends what ui's
+`docs/home.md` asks of a facts component, a `moxi-home-facts` event: one fact for each
+session in the Projects page's `live` (above, so the same sessions, by the same rules),
+keyed by the session's claim, `<harness>/<session id>`, with `mark` and `words` both
+`working` while a turn is open and `idle` otherwise:
+
+```json
+{"facts": [{"key": "claude/<session id>", "mark": "working", "words": "working"}]}
+```
+
+Home hands these facts to the row components that draw sessions, such as launcher's
+running sessions, which show the mark and count the working ones. turns sends no count
+and no name. The component reads only turns' own `/api/sessions`, as `project-facts` does:
+when it is placed, on the `sessions` topic and every 30 seconds, and nothing while the
+page is hidden. A read that fails or is refused, or the list before its first scan, reports
+null, and the rows draw as they do without turns. On the phone it reads nothing and
+reports nothing, since turns' route is not the gateway's.
 
 ## Requirements
 

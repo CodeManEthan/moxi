@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The Usage page's tables draw a line under the header row and between rows, which a sticky
+  header or column keeps while it scrolls; the Token kinds rows are divided the same way,
+  and the Prices tab's unpriced line is edged.
 - `moxi usage points` gives every account and harness the same fixed four-class work
   unit: 1,000 fresh-input, 10,000 cache-read, 800 cache-write and 200 output tokens per
   whole bundle. It passively calibrates account-window capacity from attributed token

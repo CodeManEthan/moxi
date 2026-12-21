@@ -2,9 +2,31 @@
 
 ## Unreleased
 
+- A Muse launch over ACP refuses `identity`, `scope`, `director` and `skills`, as Muse's other
+  targets do. It took them and carried them nowhere.
+- Grok has an `acp` mode for turns' shared ACP host. It takes the launch's folder, keeps an
+  exported `GROK_SANDBOX`, refuses a chosen row it can't carry and shows a default one as not
+  applied. A launch, a resume or a relaunch over ACP is refused (`off-posture`) when a file the
+  harness reads, such as a `.claude/settings.json` with a `defaultMode` or Grok's own
+  `config.toml` with a `permission_mode`, would change its permission mode; `--off-posture`
+  allows it.
 - GitHub Copilot CLI launches on the `acp` target. It takes `model`, `effort` and the new
   posture row `session_mode` (agent, plan, allow-all or autopilot). On a harness with an `acp`
   mode in its catalog, a row that mode doesn't take is refused when you chose it.
+- Home's Sessions row (`running`) is announced with `about: "session"`, and its reports
+  carry Home's `items` and `figures`: an item per session that waits with nothing keeping
+  it warm (its request id, name, when it goes cold, harness, model, where it runs and, at
+  the desk, where its `Open` goes) and a count figure per harness running a session.
+- The Sessions row draws the facts Home hands it, by each session's claim
+  (`<harness>/<session id>`): a typed name wins over the launcher's own, a `working` or
+  `idle` mark shows beside the harness mark on a session with no state of the launcher's
+  own, and the line counts the working sessions (`3 running · 2 working`). It declares
+  `needs-drawn`: while Home sets it, the row leaves the waiting sessions out of its line
+  and list and says how many Home draws above. It reads no other module's routes.
+- A new component, `queue-row`, gives Home a Queue row: `2 running · 3 waiting · 1 held`,
+  with `running`, `waiting` and `held` count figures. A held job counts only as held. It
+  shows nothing with no such job and on the phone. The `queue` block stays on the modules
+  view.
 - Codex launches on the `acp` target. The new `access_mode` posture row selects read-only,
   workspace-write, agent or full-access mode through turns' shared ACP host.
 - `moxi launcher queue add` now refuses `fixer-in-queue` when a rounds fix job for the

@@ -327,6 +327,24 @@ def test_patterns_for_prefers_the_harness_entry_only_when_a_name_is_read():
     assert guard.patterns_for("copilot", reads_name=True) == ("execute",)
 
 
+def found(calls, **more):
+    given = {"name": "g", "calls": calls, "deny": "no", **more}
+    return On(Found("t.g", Guard(**given), "py", path="/g/t.py"), ("list",))
+
+
+def entry(calls, **more):
+    return entry_for(found(calls, **more), "opencode", 3000, reads_name=True,
+                     acp_match=True)
+
+
+def test_a_guard_with_only_acp_kinds_is_matched_by_kind():
+    by_kind = entry({"acp": ("execute",)})
+    assert by_kind.covers("bash", None, {}, kind="execute")
+    assert not by_kind.covers("execute", None, {}, kind="edit")
+    own = entry({"acp": ("execute",), "opencode": ("write",)})
+    assert not own.covers("bash", None, {}, kind="execute")
+
+
 def test_an_allow_at_the_interaction_point_is_a_verdict():
     from moxi_turns.guards import ToolCall
 
