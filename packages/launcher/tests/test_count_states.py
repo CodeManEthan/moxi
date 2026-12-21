@@ -12,7 +12,9 @@ run or, with `place_away` None or `NotReady`, the run goes back to the line and 
 `leave_count` again. Other steps: the end of a run's work; the end of a wait without its
 work (`end_count_wait`); a waiting process dying and the tick's sweep; a change of any
 cap; a `leave_count` answering `busy` or `not-queued`, after which the job waits in the
-line with no mark; and a job's wall clock.
+line with no mark; a second asker in a marked job, another wait of the same job asking
+`leave_count`, `rejoin_count` or `end_count_wait` from a process the mark doesn't name;
+and a job's wall clock.
 
 The rules asserted (`counting`'s module docstring words them): a count goes up only in a
 write that read it below its cap (the command count also with no earlier job wanting in),
@@ -20,7 +22,8 @@ or by a wait ending without its work; only a holding run wants in; every check w
 the line in the count carries a mark, apart from one a `busy` or `not-queued` answer left
 unmarked and one whose `leave_count` answered `off` (no cap and no mark standing); and a
 job's mark is changed only by its own calls, the swap (which only puts a counted mark out
-of the count) and the sweep. `queue_store.update`'s keeping of the marks is
+of the count) and the sweep, so a second asker's calls leave the state as it was.
+`queue_store.update`'s keeping of the marks is
 `test_counting.py`'s. Progress: from every state, every job can end through ordinary
 steps alone; from a state a `busy` or `not-queued` answer led to, through its jobs' wall
 clocks too.
@@ -164,6 +167,22 @@ def end_wait(state: State, i: int) -> counting.Decision:
                                at=now(state))
 
 
+#: The pid of a second asker in job i: another wait of the same job, not the mark's owner.
+SECOND = 100
+
+
+def second_asks(state: State, i: int) -> list[tuple[str, counting.Decision]]:
+    """The three calls a second asker in job `i` can make, each with its decision."""
+    found, caps, at, pid = seats(state), caps_of(state), now(state), SECOND + i
+    return [("second-leave", counting.decide_leave(found, caps, str(i), pid=pid,
+                                                   created=1.0, waits_on="the check lock",
+                                                   at=at)),
+            ("second-rejoin", counting.decide_rejoin(found, caps, str(i), pid=pid,
+                                                     created=1.0, holding=True, at=at)),
+            ("second-end", counting.decide_end(found, str(i), pid=pid, created=1.0,
+                                               at=at))]
+
+
 def freed(state: State, i: int) -> dict[str, Any]:
     """The places and line with job `i` gone from them."""
     return {"places": tuple(None if holder == i else holder for holder in state.places),
@@ -237,6 +256,9 @@ def steps(state: State):
                                                    where="local")
             else:
                 yield i, "rejoin-refused", NORMAL, applied(state, i, decision)
+        if job.step in ("line", "holding") and job.live_mark:
+            for label, decision in second_asks(state, i):
+                yield i, label, NORMAL, applied(state, i, decision)
         if job.step in ("line", "holding"):
             yield i, "wait-ended", FORCED, replace(applied(
                 state, i, end_wait(state, i), step="ended"), **freed(state, i))
@@ -262,6 +284,9 @@ def steps(state: State):
 def check_rules(before: State, i: int | None, label: str, kind: str, after: State) -> None:
     """The rules across one step; `after` is read before its stamps are renumbered."""
     was, now_ = tally(before), tally(after)
+    if label.startswith("second-"):
+        assert after == before, (label, before, after)
+        return
     if kind not in (CAP, WALL, FORCED, FAULT) and now_.in_count > was.in_count:
         # A lane run back in the line went in by its granted rejoin, then asked again.
         assert label in ("admit", "rejoin", "lane-run", "lane-back"), label
