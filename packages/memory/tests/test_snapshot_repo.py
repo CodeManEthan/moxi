@@ -299,8 +299,8 @@ def test_a_tree_holding_the_openings_words_out_of_order_is_frozen(tmp_path):
                        "build the at look you can Hi\n", "words", OLD)
     prompt = tmp_path / "prompt.md"
     prompt.write_text(PROMPT)
-    folder, _got = _one(snapshot.add(_ask(repo, prompt_file=str(prompt))))
-    assert folder["commit"] == sha
+    entry, _got = _one(snapshot.add(_ask(repo, prompt_file=str(prompt))))
+    assert entry["commit"] == sha
 
 
 def test_a_repo_that_holds_the_notes_root_is_refused(tmp_path):
