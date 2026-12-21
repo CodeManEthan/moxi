@@ -8,6 +8,11 @@
   refuses a table that breaks a rule, naming the rule, and notes each open build whose
   recorded level the config has since changed. The read API's interface 11 adds
   `levels()` and `build_levels(stages)`. No command sets a level yet, so no build moves.
+- Each command a check runs (the check, `ci.local`, a lane's run, the lander's candidate
+  runs, a pre-check part) gets a `PYTEST_DEBUG_TEMPROOT` folder of its own (`mxc-*`, in
+  the caller's root, the system temp folder or `/tmp`, whichever first is short enough for
+  a test's Unix socket), removed when it passes and kept when it fails (the newest 3), so
+  concurrent checks can't remove each other's temp trees.
 - `moxi rounds quiet -- COMMAND ...` now keeps install updates apart from checks,
   finishes, verdicts, merge-queue lander passes and their background carry checks with
   live process tickets. Both sides
