@@ -480,7 +480,9 @@ data, state, cache and runtime folders of every installed Moxi module but the co
 (`module`), with the snapshot's frozen `notes/` an exception in memory's data folder; each
 harness's transcript roots, account roots and archive folders, and the folders the cut
 list reads (`transcripts`); and Claude Code's `history.jsonl` and `file-history/` and
-Codex's `history.jsonl` (`history`). Each is kept as written and as its real path.
+Codex's `history.jsonl` (`history`). Each is kept as written and as its real path. A seat
+is refused while the core `accounts` setting is refused, since the listed accounts'
+folders can't be named then.
 
 **The snapshot-read guard** (`memory.snapshot-read`, through turns) runs in every seat
 session while `guard.snapshot_read` is on, which it is by default and in every

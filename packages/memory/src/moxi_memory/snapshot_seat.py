@@ -521,10 +521,18 @@ def _module_dirs(env: Mapping[str, str]) -> list[str]:
 
 def _transcript_roots(env: Mapping[str, str]) -> list[str]:
     """Every root sessions reads a harness from in `env`: live roots, account roots,
-    Cowork roots and archive folders."""
-    from moxi import harnesses
+    Cowork roots and archive folders. sessions reads a refused core `accounts` setting as
+    the implicit accounts only, which would leave the listed accounts' folders
+    unprotected, so the setting is read here first and a refused one raises `Refused`."""
+    from moxi import accounts, harnesses
     from moxi.config import ConfigError
 
+    try:
+        accounts.listed(env=env)
+    except ConfigError as exc:
+        raise Refused(f"the core `accounts` setting can't be read ({exc}), so the seat's "
+                      "protected paths can't be written",
+                      "fix the core's `accounts` setting (moxi doctor moxi)") from None
     api = snapshot.sessions_api()
     out: list[str] = []
     for harness in sorted(harnesses.known(env)):

@@ -4,6 +4,8 @@
 
 - memory receives every configured account root from sessions' `corpus()`, which reads
   the core `accounts` list. memory keeps no account list or harness layout of its own.
+  A seat on a snapshot is refused while that setting is refused, so no listed account's
+  folder is left out of the seat's protected paths.
 - `moxi memory snapshot list` and `show NAME` print each snapshot's moment, its runs and
   how many still hold their lock, and how many of its transcript files no longer check
   out (with moxi-sessions' interface 17), `show` naming each session with a file changed
