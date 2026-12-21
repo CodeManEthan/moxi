@@ -2857,7 +2857,9 @@ def resolve(request, *, presets: Presets | None = None,
     Then `_settle_recycle`: a relaunch set for a launch that
     can't act on it is warned of; and `_settle_stop`: a `stop_at` on a launch that can't
     relaunch itself is refused, or left out when it came from `[defaults]`, unless it is
-    a queued run's own stop (the request's `queue_stop`). Reads
+    a queued run's own stop (the request's `queue_stop`). Once the mode is known,
+    `_settle_cache_rows`: a `keep_warm` or `recycle_on_expiry` from `[defaults]` that the
+    composer would refuse here is left out with a warning. Reads
     projects when a place needs it. Raises a
     `catalog.Refused`: `UnknownPreset`, `BadPreset`, `OffPosture`, `PostureBrief`,
     `NotYet`, `NeedsProjects`, `UnknownProject`, `ProjectsUnreadable`, `ProjectsBusy`, or the
@@ -2930,6 +2932,7 @@ def resolve(request, *, presets: Presets | None = None,
                                 "comms' wrapper takes it")
 
     _headless_rows(harness, target, named, values, chosen, warnings)
+    warnings += _settle_cache_rows(harness, mode, target, values, sources)
     catalog.refuse_wrapper_flags(harness, named, values.get(catalog.EXTRA) or ())
 
     from . import tool_limit
@@ -3217,6 +3220,46 @@ def _headless_rows(harness: str, target: str, identity: str | None, values: dict
                        "or 2h") from None
     if getattr(parsed, "cold_gap", False):
         warnings.append(COLD_GAP)
+
+
+#: The warning of a cache-timer row from `[defaults]` that the launch's composer would
+#: refuse: the row, its value, and the composer's problem.
+CACHE_ROW_LEFT_OUT = "{row} {value} is left out: {problem}"
+
+
+def _cache_row_rule(harness: str) -> Callable[[str, str, str], tuple[str, str] | None] | None:
+    """The composer's rule for where the cache-timer rows can act (`cache_row_problem`),
+    for a harness whose composer refuses them by it; None for any other."""
+    from .compose import codex, opencode
+
+    return {"codex": codex.cache_row_problem,
+            "opencode": opencode.cache_row_problem}.get(harness)
+
+
+def _settle_cache_rows(harness: str, mode: str, target: str, values: dict,
+                       sources: dict) -> list[str]:
+    """Leave out each cache-timer row set in `[defaults]` that the launch's composer
+    would refuse (`_cache_row_rule`): it goes back to `off`, with a warning
+    (`CACHE_ROW_LEFT_OUT`). `[defaults]` serves every launch, so a value there must not
+    stop a windowed one; a value chosen for the launch (a flag, the page or its preset)
+    stays, for the composer to refuse. An ACP launch has a composer of its own, which
+    this leaves alone."""
+    from .compose import common
+
+    rule = _cache_row_rule(harness)
+    if rule is None or mode == "acp":
+        return []
+    warnings = []
+    for row in common.cache_rows_set(values):
+        if sources.get(row) != DEFAULTS:
+            continue
+        found = rule(row, mode, target)
+        if found is None:
+            continue
+        warnings.append(CACHE_ROW_LEFT_OUT.format(row=row, value=values[row],
+                                                  problem=found[0]))
+        values[row], sources[row] = "off", LEFT_OUT
+    return warnings
 
 
 def _one_spelling(layers, rows, values: dict, sources: dict) -> None:
@@ -3784,6 +3827,7 @@ __all__ = [
     # keep-sorted start
     "Agent",
     "BadPreset",
+    "CACHE_ROW_LEFT_OUT",
     "CACHE_TIMER_ROWS",
     "CODEX_START_CEILING",
     "COLD_GAP",

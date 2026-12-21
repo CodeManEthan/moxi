@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `keep_warm` and `recycle_on_expiry` are offered on each harness cache names in its
+  `TIMED_HEADLESS_HARNESSES` too. On Codex they need turns' Codex host, Unix sockets and no
+  window: a Codex launch without the host, with a window, or on Windows refuses them
+  (`not-carried`), by the same rule OpenCode's composer now shares.
+- A `keep_warm` or `recycle_on_expiry` from `[defaults]` that a Codex or OpenCode launch
+  would refuse is left out of that launch with a warning, so `[defaults] keep_warm = "on"`
+  no longer stops a windowed OpenCode launch.
 - On Codex, the expiry and keep-warm asks, the watch's unread keep-warm cache check,
   `moxi launcher show` and Home's Sessions row read a session's cache with a read-only drift
   store, so `gpt-5.6-sol` and other models on a measured row read warm or cold instead of

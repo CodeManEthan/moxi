@@ -2122,8 +2122,12 @@ the quiet ends as a run would end them, `blocked` with its word, or `would-clear
 `would-compact` or `would-nudge` where a run would act. Each exits 1 when a verdict is
 `blocked`, `failed` or `unconfirmed`.
 Keep-warm and recycle on expiry are offered wherever turns and cache are installed, on
-each harness whose sessions cache's timer asks about: cache's `TIMED_HARNESSES`, or
-Claude Code alone with a cache that names none. On OpenCode the launcher reads each
+each harness whose sessions cache's timer asks about: cache's `TIMED_HARNESSES`, then its
+`TIMED_HEADLESS_HARNESSES` (those whose rows a launcher may offer only where it refuses
+them on a launch with a window, as this one does), or Claude Code alone with a cache that
+names neither. A value from your `[defaults]` that a launch would refuse below is left out
+of that launch with one warning line, and the launch goes on; the same value typed or set
+by the launch's preset is refused. On OpenCode the launcher reads each
 session's cache with the database and default agent model turns' live OpenCode host
 reports, and grants the host `clear` or `compact` as `recycle_on_expiry` names. An
 OpenCode launch outside turns' host refuses both rows, as nothing asks about its session
@@ -2135,6 +2139,18 @@ runs on a model picked in the window, whose cache is the session's own); it ends
 when a row it sets can never act on that model: cache has no lifetime for it (a
 `[[lifetime]]` row in cache's config adds one), it is free, or its cache lasts 360 s or
 less, which leaves `keep_warm` and `compact` no window.
+
+On Codex both rows are offered once cache names Codex, and need turns' Codex host, Unix
+sockets for it, and no window. A launch without the host (`exec` or `interactive`)
+refuses them, as nothing asks about its session; so does one with a window, since Codex
+doesn't show Moxi a half-typed prompt and Moxi starts no nudge, clear or compact there;
+and so does every Codex launch where Python has no Unix sockets, which is Windows: there
+keep-warm and recycle on expiry are Linux and macOS only. A headless launch with a comms
+name takes `keep_warm` and works; `recycle_on_expiry` is left out of it as on Claude
+(below). A headless launch with no name takes both, but the host ends with its first
+turn, so neither has idle time to act in. With a turns older than the Codex host's cache
+report beside this launcher and cache, `keep_warm` is taken and never acts: cache reads
+such a session `unknown`.
 
 On Codex, the asks, the `keep warm:` line of `moxi launcher show` and Home's Sessions row
 (its cache state, `covered` and `next_keep_alive_at`) read the session's cache with a

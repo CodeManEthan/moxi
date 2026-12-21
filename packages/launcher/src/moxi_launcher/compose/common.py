@@ -866,6 +866,53 @@ def commands(values: Mapping[str, object]) -> tuple[str, ...]:
     return tuple(granted)
 
 
+@dataclass(frozen=True)
+class CacheWords:
+    """How one harness's composer names what the cache-timer rows need
+    (`cache_row_problem`): the launch (`an OpenCode launch`), the host that gives the
+    launcher its session, the install that brings that host, and why the harness's
+    window can't take the rows."""
+
+    launch: str
+    host: str
+    install: str
+    window: str
+
+
+def cache_rows_set(values: Mapping[str, object]) -> tuple[str, ...]:
+    """The cache-timer rows `values` turns on: `keep_warm` on, `recycle_on_expiry` other
+    than off."""
+    rows = []
+    if values.get("keep_warm") == "on":
+        rows.append("keep_warm")
+    if values.get("recycle_on_expiry") not in (None, "", "off"):
+        rows.append("recycle_on_expiry")
+    return tuple(rows)
+
+
+def cache_row_problem(row: str, *, mode: str, target: str, words: CacheWords,
+                      sockets: bool = True) -> tuple[str, str] | None:
+    """Why a launch can't take the cache-timer row `row` set (its problem and hint), or
+    None when it can. Neither row can act where turns' host can't reach the session:
+    where Python has no Unix sockets (`sockets` False, for a host that needs them), or
+    outside host mode, where no turns session exists to ask about. Nor in a window (a
+    terminal or slot target), whose half-typed prompt Moxi can't see. Each composer that
+    takes the rows refuses by this rule, and the resolver leaves a `[defaults]` value
+    out by it."""
+    if not sockets:
+        return (f"{words.launch} can't take {row} on this system: {words.host} reaches "
+                "its session over Unix sockets, which Python has none of here",
+                f"leave {row} out")
+    if mode != "host":
+        return (f"{words.launch} in {mode} mode can't take {row}: only {words.host} "
+                "gives the launcher a session to keep warm or recycle",
+                f"{words.install}, or leave {row} out")
+    if target != "headless":
+        return (f"{words.launch} with a window can't take {row}: {words.window}",
+                f"launch it headless, or leave {row} out")
+    return None
+
+
 def option_stamps(values: Mapping[str, object], *,
                   queue_stop: str | None = None) -> dict[str, str]:
     """The stamps a launch's option rows set: keep-warm on, recycle on expiry's value,
@@ -1169,9 +1216,14 @@ __all__ = ["BASE_NAMES", "BASE_PREFIXES", "CALLER_FIRST_NAMES", "CODEX_KEEP", "C
            "RELAUNCH_ENV", "RELAUNCHED", "REQUEST_ENV", "SCRUB_NAMES", "SCRUB_PREFIXES",
            "TERMINAL_NAMES",
            "WINDOWS_BASE_NAMES", "WINDOWS_LINE", "WORD", "Additions", "Composition",
-           "BYPASS", "Context", "NoBrief", "NotYet", "PromptFile", "SETTINGS_SUFFIX",
+           "BYPASS",
+           "CacheWords",
+           "Context", "NoBrief", "NotYet", "PromptFile", "SETTINGS_SUFFIX",
            "SKIP_BYPASS_WARNING", "SettingsFile", "TooLong", "TurnsAdditions",
-           "Unreadable", "agent_role", "base_env", "check_sizes", "commands",
+           "Unreadable", "agent_role", "base_env",
+           "cache_row_problem",
+           "cache_rows_set",
+           "check_sizes", "commands",
            "director_words", "encode",
            "env_class", "child_env", "first_turn", "forked_from",
            "headless_words", "identity_block",

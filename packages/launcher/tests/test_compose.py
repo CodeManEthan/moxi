@@ -758,6 +758,107 @@ def test_the_headless_brief_on_the_argv_counts_toward_its_size_limits():
                       ctx(**HEADLESS_CODEX, handoff_text="x" * store.CAP))
 
 
+# -- Codex: keep-warm and recycle on expiry ---------------------------------------------------
+
+CACHE_ROWS = [("keep_warm", "on"), ("recycle_on_expiry", "clear"),
+              ("recycle_on_expiry", "compact")]
+
+
+@pytest.fixture
+def sockets(monkeypatch):
+    """Unix sockets for turns' Codex host on every system, Windows included."""
+    from moxi_launcher import presets
+
+    monkeypatch.setattr(presets, "unix_sockets", lambda: True)
+
+
+@pytest.mark.parametrize("row, value", CACHE_ROWS)
+def test_a_headless_codex_launch_under_the_host_takes_the_cache_rows(sockets, row, value):
+    got = codex.compose(codex_values(target="headless", **{row: value}),
+                        ctx(**HEADLESS_CODEX, brief="b"))
+    assert got.mode == "host" and got.argv[-1] == "--no-window"
+    assert got.values[row] == value
+    named = codex.compose(codex_values(identity="coder", target="headless", **{row: value}),
+                          ctx(**HEADLESS_CODEX, brief="b"))
+    assert named.mode == "host" and named.argv[:3] == ("moxi", "comms", "codex")
+
+
+@pytest.mark.parametrize("expiry, want", [("clear", ("exit", "clear")),
+                                          ("compact", ("exit", "compact"))])
+def test_a_headless_codex_host_launch_grants_what_recycle_on_expiry_names(
+        sockets, monkeypatch, expiry, want):
+    real, seen = common.stamps, []
+
+    def stamps(*args, **kwargs):
+        seen.append(kwargs.get("granted"))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(common, "stamps", stamps)
+    codex.compose(codex_values(target="headless", recycle_on_expiry=expiry),
+                  ctx(**HEADLESS_CODEX, brief="b"))
+    assert seen == [want]
+
+
+@pytest.mark.parametrize("target", ["terminal", "slot"])
+@pytest.mark.parametrize("row, value", CACHE_ROWS)
+def test_a_codex_launch_with_a_window_refuses_the_cache_rows_naming_why(
+        sockets, target, row, value):
+    for values in (codex_values(target=target, **{row: value}),
+                   codex_values(identity="coder", target=target, **{row: value})):
+        with pytest.raises(codex.NotCarried) as caught:
+            codex.compose(values, ctx(**HEADLESS_CODEX, brief="b"))
+        assert caught.value.code == "not-carried" and caught.value.row == row
+        assert caught.value.problem == (
+            f"a Codex launch with a window can't take {row}: Codex's window doesn't show "
+            "Moxi a half-typed prompt, so Moxi starts no nudge, clear or compact there")
+        assert caught.value.hint == f"launch it headless, or leave {row} out"
+
+
+@pytest.mark.parametrize("target, links, host", [
+    ("terminal", frozenset(), None), ("headless", frozenset(), None),
+    ("terminal", frozenset({"turns"}), None), ("headless", frozenset({"turns"}), None)])
+@pytest.mark.parametrize("row, value", CACHE_ROWS)
+def test_outside_the_codex_host_the_cache_rows_are_refused_naming_it(
+        sockets, target, links, host, row, value):
+    with pytest.raises(codex.NotCarried) as caught:
+        codex.compose(codex_values(target=target, **{row: value}),
+                      ctx(session_id=None, modules=links, host=host, brief="b"))
+    assert caught.value.row == row
+    assert "turns' Codex host" in caught.value.problem
+    assert caught.value.hint == f"install moxi-turns with its codex extra, or leave {row} out"
+
+
+@pytest.mark.parametrize("target, identity", [("headless", ""), ("headless", "coder"),
+                                              ("terminal", "")])
+@pytest.mark.parametrize("row, value", CACHE_ROWS)
+def test_where_python_has_no_unix_sockets_the_cache_rows_are_refused(
+        monkeypatch, target, identity, row, value):
+    """Windows: turns' Codex host reaches its session over Unix sockets, so no Codex
+    launch there can take either row, whatever its mode or target."""
+    from moxi_launcher import presets
+
+    monkeypatch.setattr(presets, "unix_sockets", lambda: False)
+    with pytest.raises(codex.NotCarried) as caught:
+        codex.compose(codex_values(target=target, identity=identity, **{row: value}),
+                      ctx(**HEADLESS_CODEX, brief="b"))
+    assert caught.value.row == row
+    assert caught.value.problem == (
+        f"a Codex launch can't take {row} on this system: turns' Codex host reaches its "
+        "session over Unix sockets, which Python has none of here")
+    assert caught.value.hint == f"leave {row} out"
+
+
+@pytest.mark.parametrize("have_sockets", [True, False])
+def test_the_cache_rows_off_are_taken_by_every_codex_launch(monkeypatch, have_sockets):
+    from moxi_launcher import presets
+
+    monkeypatch.setattr(presets, "unix_sockets", lambda: have_sockets)
+    off = {"keep_warm": "off", "recycle_on_expiry": "off"}
+    for target in ("terminal", "slot", "headless"):
+        codex.compose(codex_values(target=target, **off), ctx(**HEADLESS_CODEX, brief="b"))
+        codex.compose(codex_values(target=target, **off), ctx(session_id=None, brief="b"))
+
+
 THREAD = "7c6d5e4f-3a2b-4c1d-9e8f-0a1b2c3d4e5f"
 
 

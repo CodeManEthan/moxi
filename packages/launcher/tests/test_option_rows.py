@@ -53,6 +53,11 @@ def test_the_cache_rows_are_offered_for_claude_only(readable, monkeypatch):
     assert "cache times only claude sessions" in why
 
 
+def test_the_cache_rows_are_offered_for_codex_once_cache_times_it(readable, monkeypatch):
+    monkeypatch.setattr(catalog, "cache_timed", lambda: ("claude", "opencode", "codex"))
+    assert {"keep_warm", "recycle_on_expiry"} <= set(catalog.offered("codex", everything))
+
+
 @pytest.mark.parametrize("windows", [False, True])
 def test_the_cache_rows_are_offered_on_every_system(monkeypatch, windows):
     """cache's timer reads no session's environment for the launcher's asks, so the

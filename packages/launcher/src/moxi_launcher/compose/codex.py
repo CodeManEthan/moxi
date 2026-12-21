@@ -78,6 +78,15 @@ refused. A relaunch, a repair and a recycle are not resumes, and start a new thr
 A fork (`Context.fork_of`, the parent's thread id) is the host's own `--fork THREAD_ID`,
 after the rows: the host forks that thread into a new one and hosts the new one. Only
 the host forks a thread: a fork in another mode is refused.
+
+**Keep-warm and recycle on expiry.** `keep_warm` on and `recycle_on_expiry` set need
+turns' host, Unix sockets for it, and no window (`refuse_cache_rows`, OpenCode's rule
+with Codex's words): outside host mode nothing asks about the session, where Python has
+no Unix sockets (Windows) the host can't reach it, and Codex's window doesn't show Moxi a
+half-typed prompt, so Moxi starts no nudge, clear or compact there. Each is refused
+(`NotCarried`); one set in `[defaults]` is left out by the resolver, with a warning,
+before it gets here. A host launch grants turns `clear` or `compact` as
+`recycle_on_expiry` names (`common.commands`).
 """
 
 from __future__ import annotations
@@ -113,6 +122,38 @@ HOST_MISSING = ("turns' Codex host can't start here (it is not installed, turns 
                 "steer goes into its turn")
 MODELS_CACHE = "models_cache.json"
 COMPACTION_LIMIT = 10_000_000
+#: How the cache-timer rows' refusal names a Codex launch (`refuse_cache_rows`).
+CACHE_WORDS = common.CacheWords(
+    launch="a Codex launch", host="turns' Codex host",
+    install="install moxi-turns with its codex extra",
+    window=("Codex's window doesn't show Moxi a half-typed prompt, so Moxi starts no "
+            "nudge, clear or compact there"))
+
+
+class NotCarried(catalog.Refused):
+    """A row set for a Codex launch that its mode, target or system can't carry."""
+
+    code = "not-carried"
+
+
+def cache_row_problem(row: str, mode: str, target: str) -> tuple[str, str] | None:
+    """Why a Codex launch in `mode` on `target` can't take the cache-timer row `row` set,
+    or None (`common.cache_row_problem`). turns' Codex host reaches Codex over Unix
+    sockets, so where Python has none (Windows) no launch can take it."""
+    from ..presets import unix_sockets
+
+    return common.cache_row_problem(row, mode=mode, target=target, words=CACHE_WORDS,
+                                    sockets=unix_sockets())
+
+
+def refuse_cache_rows(values: Mapping[str, object], mode: str, target: str) -> None:
+    """Refuse (`NotCarried`) `keep_warm` on or `recycle_on_expiry` set where neither can
+    act (`cache_row_problem`): where Python has no Unix sockets, outside turns' host, and
+    in a window (a terminal or slot target)."""
+    for row in common.cache_rows_set(values):
+        found = cache_row_problem(row, mode, target)
+        if found is not None:
+            raise NotCarried(row, *found)
 
 
 def context_window(model: object, env: Mapping[str, str]) -> int | None:
@@ -207,6 +248,7 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     headless = bool(identity) and values.get("target") == "headless"
     windowless = host and not identity and values.get("target") == "headless"
 
+    refuse_cache_rows(values, mode_, str(values.get("target") or "terminal"))
     posture = ctx.posture_of(values) or None
     if ctx.resume:
         _resumable(mode_, identity, ctx)
@@ -329,6 +371,7 @@ def _resumable(mode_: str, identity: str | None, ctx: Context) -> None:
 
 
 __all__ = [
+    "CACHE_WORDS",
     "COMPACTION_LIMIT",
     "HARNESS",
     "HOST_MISSING",
@@ -337,8 +380,11 @@ __all__ = [
     "ORDER",
     "TRUST",
     "TRUST_ROW",
+    "NotCarried",
+    "cache_row_problem",
     "comms_identity",
     "compose",
     "context_window",
     "mode",
+    "refuse_cache_rows",
 ]

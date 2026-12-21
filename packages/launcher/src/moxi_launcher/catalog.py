@@ -843,7 +843,9 @@ FORK_CLASSES = ("copy", "drop", "own")
 WHEN_FIELDS = ("requires", "condition", "target", "refused", "hint")
 #: The harnesses whose sessions cache's timer asks about when cache does not say
 #: (`cache_timed`): a cache that publishes no `TIMED_HARNESSES` keeps clock records for
-#: Claude sessions only.
+#: Claude sessions only. A cache that also publishes `TIMED_HEADLESS_HARNESSES` times
+#: those too, and a launcher offers their rows only where its composer refuses them on a
+#: launch with a window.
 CACHE_TIMED = ("claude",)
 SPELLING_FIELDS = ("flag", "value", "join")
 PLACEHOLDERS = ("{value}", "{toml}", "{cwd_toml}")
@@ -2753,18 +2755,28 @@ def slots_here() -> bool:
 
 def cache_timed() -> tuple[str, ...]:
     """The harnesses whose sessions cache's timer asks about: cache's own
-    `TIMED_HARNESSES`, else `CACHE_TIMED` when cache is absent, does not load or does
-    not publish it."""
+    `TIMED_HARNESSES`, then its `TIMED_HEADLESS_HARNESSES` (those it times whose rows a
+    launcher may offer only where it refuses them on a launch with a window, as this one
+    does), else `CACHE_TIMED` when cache is absent, does not load or does not publish the
+    first name. A cache without the second name adds nothing."""
     from moxi import modules
 
     try:
         found = modules.load("cache", interface=1)
     except Exception:  # noqa: BLE001  (a cache that can't say times what an older one does)
         return CACHE_TIMED
-    named = getattr(found.api, "TIMED_HARNESSES", None) if found.ok else None
-    if not isinstance(named, (tuple, list)) or not all(isinstance(h, str) for h in named):
+    named = _names(getattr(found.api, "TIMED_HARNESSES", None) if found.ok else None)
+    if named is None:
         return CACHE_TIMED
-    return tuple(named)
+    headless = _names(getattr(found.api, "TIMED_HEADLESS_HARNESSES", None)) or ()
+    return named + tuple(h for h in headless if h not in named)
+
+
+def _names(given: object) -> tuple[str, ...] | None:
+    """`given` as a tuple of harness names, or None when it is not a list of strings."""
+    if isinstance(given, (tuple, list)) and all(isinstance(h, str) for h in given):
+        return tuple(given)
+    return None
 
 
 def _cache_timer(harness: str | None) -> str | None:
