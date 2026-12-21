@@ -70,6 +70,9 @@
 - A Claude launch whose settings name an `apiKeyHelper` is refused before anything is
   written when its environment holds a credential that takes precedence over the helper.
   A relaunch checks it before it ends its session, and the previews say it.
+- Keep-warm tells a launch's directors and the operator, once per spell, when it cannot
+  read a session's cache, with cache's reason. It tells again after a read succeeds and
+  a later one fails.
 - The queue asks rounds for a step's tier only when a lane could take the job, right before
   it starts. It asked for every waiting step at every tick, and each answer reads the
   round's builds in git. Until then a waiting job shows the tier it was last given, and may

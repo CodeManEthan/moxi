@@ -2123,6 +2123,13 @@ watcher's log, only when there is something to read:
   and unable to answer for a session the log does not hold (`turns-failed`), cache's
   `unknown`, or a list not read whole (`unreadable`).
 
+When keep-warm cannot read a session's cache (`unknown`, whatever cache's code, or
+`cache-unloadable`), it also tells the launch's directors and the operator once for that
+unread spell, with cache's code and reason. A successful read closes the spell, so a
+later unread spell is told again. It does not nudge without a clock. The watch reads each
+live keep-warm launch too, so the spell is found even when cache's timer cannot schedule
+an ask.
+
 An ask with nothing to do (no launch holds the session, the act is off, the cache outside
 the window, the session busy or idle) writes nothing and exits 0; an act other than
 `nudged`, `cleared` or `compacted`, a block and a fault exit 1. To see every verdict,
@@ -3283,7 +3290,9 @@ queue's events, newest first.
 The launcher's second timer, `watch`, runs `moxi-launcher-watch` every 5 minutes. It tells
 the queue owner (comms' `policy.queue_owner`) when the queue stops, and a round's lead
 when its launched session goes cold with work out. Those two checks act only while
-`watch.enabled` is on (`moxi config set launcher watch.enabled true`). With
+`watch.enabled` is on (`moxi config set launcher watch.enabled true`). Every pass also
+reads each live launch keep-warm is on for and tells an unread-cache spell as described
+under "What a timer ask writes," even while `watch.enabled` is off. With
 `relaunch.stuck = "restart"`, every pass also ends and tells stale or overdue outside
 relaunch jobs and retries eligible holds, even while `watch.enabled` is off. `moxi
 launcher watch` runs one pass by hand, `--dry-run` reads and prints what it would tell and
@@ -3296,9 +3305,10 @@ config file through the core's gate, and a file that won't parse stops every tim
 on it. So `watch` is declared at run time with no switch, and each pass reads its settings
 itself and copies them into its record, `watch.json` beside the launch log. While the
 config can't be read (it won't parse, or holds a value of the wrong type), the watch acts
-on the settings it copied last, and does nothing if it never read them or both the watch
-and stuck-session restart were off. So a broken config is told too, once the watch was on
-before it broke, and copied restart settings can still tend outside jobs.
+on the settings it copied last. If it never read them, or both the watch and stuck-session
+restart were off, it still checks unread keep-warm caches and does none of the
+settings-driven work. So a broken config is told too, once the watch was on before it
+broke, and copied restart settings can still tend outside jobs.
 
 **A queue stop.** The watch never takes the queue's lock. It reads the queue timer's run
 lines (`STATE/launcher/runs.jsonl`, which the core's gate writes when a run ends) and
@@ -3848,7 +3858,7 @@ and the `launcher section` row says so.
 | `moxi launcher clear-expired [--session ID] [--dry-run] [--json]` | the expiry ask of every live launch that recycles on expiry, or of the one whose current session is ID, now |
 | `moxi launcher keep-warm --session ID [--dry-run] [--json]`, `keep-warm --dry-run [--json]` | the keep-warm ask of one session now; with `--dry-run` alone, of every live launch keep-warm is on for |
 | `moxi launcher keep-warm hold NAME`, `release NAME`, `holds [--json]` | this session's named holds |
-| `moxi launcher watch [--dry-run] [--json]` | one pass of the watch now: tell a queue stop, its end, or a lead gone cold with work out (see "The watch") |
+| `moxi launcher watch [--dry-run] [--json]` | one pass of the watch now: tell a queue stop, its end, a lead gone cold with work out, or a keep-warm cache that can't be read (see "The watch") |
 | `moxi launcher show [SESSION_ID\|REQUEST_ID] [--json]` | a launched session's state, and whether it needs a look |
 | `moxi launcher queue add --brief-file FILE [settings] [--json]` | queue a launch: the brief copied in, its settings checked and kept beside it (see "The run queue") |
 | `moxi launcher queue tick [--json]` | one tick now: settle ended runs, tell what they owe, and with the switch on launch what has room |
