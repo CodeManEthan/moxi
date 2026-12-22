@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A project with no shot runner of its own can set `render.command` to `moxi ui shots`
+  (moxi-ui), whose index `moxi rounds render` takes as any command's. The README's "The
+  render index" points to the line to copy.
 - `moxi rounds check --if-due` runs every part a build's pre-check still owes, then the
   check, so one job takes a build through both. With `wait_for_verdict` in a project's
   check table it runs only the parts `precheck_before_verdict` names until the build's
