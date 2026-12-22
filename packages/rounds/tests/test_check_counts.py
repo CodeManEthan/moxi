@@ -136,9 +136,9 @@ class Built:
     def joins(self) -> bool:
         try:
             return joining.join(ROUND, "B1", by="coder").tip == self.tree.rev()
-        except Refused as refused:
+        except Refused as exc:
             assert ["the check of B1 has not passed" in one.reason
-                    for one in refused.unmet] == [True]
+                    for one in exc.unmet] == [True]
             return False
 
     def shown(self) -> dict:
