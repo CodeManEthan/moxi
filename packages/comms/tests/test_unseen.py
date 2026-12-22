@@ -1094,7 +1094,7 @@ def test_remove_withdraws_nothing_from_a_terminal_whose_hand_has_ended(
     rig.shim(name="planner")
     t = terminal()
     older = post(rig, "still waiting")
-    code, out = rig.send(RECIPIENT, "seen by now", sender=dict(name="planner"))
+    code, out = rig.send(RECIPIENT, "take it back", sender=dict(name="planner"))
     assert code == 0, out
     mid = rig.record.history(rig.names_channel)[-1].id
     hand = t.go(mid)["hand"]

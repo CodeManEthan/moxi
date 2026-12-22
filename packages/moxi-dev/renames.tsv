@@ -9295,3 +9295,4 @@ comms	packages/comms/tests/test_unseen.py	assert mid not in b.delivered and mid 
 comms	packages/comms/tests/test_unseen.py	assert mid in rig.daemon.bindings[RECIPIENT].delivered	keep	delivered	delivered
 comms	packages/comms/tests/test_unseen.py	assert (answer["state"], answer["refused"]) == ("refused", "the prompt is busy")	keep	refused	refused
 comms	packages/comms/tests/test_unseen.py	code, out = rig.send(RECIPIENT, "take it back", sender=dict(name="planner"))	keep	fail	fail
+comms	packages/comms/tests/test_unseen.py	@pytest.mark.parametrize("outcome", ["refused", "offline"])	keep	refused	refused
