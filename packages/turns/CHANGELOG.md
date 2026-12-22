@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The held-code reading compares the plugin file the harness loaded: Claude Code's runner
+  and Pi's extension name their own file to the endpoint (`moxi-turns-endpoint
+  --plugin-file`), so a session's plugin copy reads as old only when a restart would load
+  a newer one. With no file named, the placed copy counts as before.
 - Every long-lived turns process now reports whether it holds Moxi code or a placed
   harness plugin from before an update. The socket `session` answer carries `code`, and
   `moxi doctor turns` warns for old sessions with their changed packages and how to
