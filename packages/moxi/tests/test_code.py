@@ -549,7 +549,7 @@ def test_an_import_of_a_package_not_installed_owes_no_comparison(
     assert reads == [] and held._comparison is None
 
 
-def test_a_folder_an_uninstall_left_behind_owes_no_comparison(install, reads):
+def test_a_package_dir_an_uninstall_left_behind_owes_no_comparison(install, reads):
     install.put("moxi-demo", {"moxi_demo/__init__.py": "VALUE = 1\n"})
     held = code.Held()
     (install.root / "moxi_demo_left" / "__pycache__").mkdir(parents=True)
