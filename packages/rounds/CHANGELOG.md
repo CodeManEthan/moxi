@@ -37,6 +37,14 @@
   group made of each fix alone (`small_fixes_least` 1, `small_fixes_days` 0); the person
   at the keyboard can. While `notices.timer` is off, `moxi rounds list` and the doctor name each due group with the
   command that makes it.
+- A ruling with a `comms:<digits>` pointer takes the operator's words from that message:
+  `moxi rounds rule` reads comms' `operator_words` (comms interface 8) before it locks
+  anything and copies them as `said`, and the event records `said_from` (`message`, or
+  `typed` for a `--said` given with any other pointer). A `--said` beside a comms pointer
+  is refused; a ruling given with `--text` whose message carries no words that count is
+  refused with the cure for its cause; a pick, a switch's answer or an act on the process
+  is recorded without them and with a note; a message rounds can't read refuses the
+  ruling. `--answered-by` carries the earlier ruling's `said` and `said_from`.
 - rounds can send a project's cloud checks itself. With `cloud_check.start` naming a cloud
   task, `moxi rounds check --wait` and `--if-due` ask for the check, push the tip to the
   check's branch, start the task, wait for its result and record it; `at_once` bounds the

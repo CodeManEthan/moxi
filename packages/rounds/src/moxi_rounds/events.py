@@ -193,14 +193,15 @@ TYPES = _types(
     # `<round>:C<n>`. A ruling
     # that replaces an earlier one names it in `supersedes`, and one that takes an
     # earlier one back in `revokes`; the earlier ruling's line is never changed. `said`
-    # holds the operator's words, and the ask they answered, as whoever heard them
-    # wrote them down. `tags` are the ruling's index words, written only when it has
-    # some.
+    # holds the operator's words, and the ask they answered; `said_from` says where
+    # they came from, `message` (copied from the comms message of `record`) or `typed`
+    # (by whoever recorded it), and is absent from a line written before it was kept.
+    # `tags` are the ruling's index words, written only when it has some.
     EventType("ruling.recorded",
               ("id", "text", "record", "reason", "scope", "stages", "kind", "rules",
                "chose", "question", "state", "until", "blocks", "covers", "supersedes",
                "revokes", "moved_to", "was", "flow", "steps", "build", "head",
-               "settlement", "answered_by", "said", "tags"),
+               "settlement", "answered_by", "said", "said_from", "tags"),
               required=("id", "record", "kind")),
     # A ruling's tags were set: the ruling's `id` and its `tags` from then on, an empty
     # list for none. Tags are an index, not the operator's words, so the event carries
