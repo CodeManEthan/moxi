@@ -1,0 +1,118 @@
+{
+ "tip": "d6c566cc3b6587e4691f502d924fa30f9c8eaab9",
+ "base": "f2588ee6f03c6c32cb49a02d2140dbdeb0f410ea",
+ "command": "MOXI_TEST_WORKERS=4 MOXI_TEST_SUITE_BOUND_S=1800 timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base f2588ee6f03c6c32cb49a02d2140dbdeb0f410ea",
+ "exit": 124,
+ "packages": {
+  "moxi": "failed",
+  "sessions": "passed",
+  "turns": "passed",
+  "cache": "passed",
+  "comms": "passed",
+  "usage": "passed",
+  "moxi-dev": "passed",
+  "launcher": "failed",
+  "repo": "failed",
+  "secrets": "passed",
+  "projects": "passed",
+  "slots": "not run",
+  "browsers": "not run"
+ },
+ "failed_ids": [],
+ "flaky": [],
+ "failure_text": {},
+ "environment_failures": [
+  {
+   "id": "packages/moxi/tests/test_units_systemd.py::test_systemd_analyze_verifies_every_generated_file",
+   "kind": "no-system-bus",
+   "why": "systemd-analyze --user verify: 'Failed to connect to system bus: No such file or directory'",
+   "rerun": "failed"
+  },
+  {
+   "id": "packages/moxi/tests/test_units_systemd.py::test_systemd_analyze_reads_the_path_line",
+   "kind": "no-system-bus",
+   "why": "systemd-analyze --user verify: 'Failed to connect to system bus: No such file or directory'",
+   "rerun": "failed"
+  },
+  {
+   "id": "packages/comms/tests/test_page_messages.py::test_no_connection_stays_open_after_the_read_answers",
+   "kind": "root-only",
+   "why": "psutil open_files() could not stat the runner's inherited stdout log in a root-only folder (PermissionError -> AccessDenied); passed alone",
+   "rerun": "passed"
+  },
+  {
+   "id": "packages/launcher/tests/test_folder_trust.py::test_a_relative_paths_worktree_opened_through_a_symlink_gets_rules",
+   "kind": "old-git",
+   "why": "git 2.43.0 is older than 2.54 (git worktree add --relative-paths exits 129)",
+   "rerun": "failed"
+  },
+  {
+   "id": "packages/repo/tests/test_browser_acts.py::test_a_piece_added_from_the_page_is_in_the_repos_git_config[12-hour]",
+   "kind": "old-git",
+   "why": "git 2.43.0 is older than 2.54 (repo fallback: hooks run from scripts in its hooks folder, not git config)",
+   "rerun": "failed"
+  },
+  {
+   "id": "packages/repo/tests/test_committer_index.py::test_the_pieces_run_on_a_committer_commit",
+   "kind": "old-git",
+   "why": "git 2.43.0 is older than 2.54 (repo fallback: hooks run from scripts in its hooks folder, not git config)",
+   "rerun": "failed"
+  },
+  {
+   "id": "packages/repo/tests/test_browser_acts.py::test_a_piece_added_from_the_page_is_in_the_repos_git_config[24-hour]",
+   "kind": "old-git",
+   "why": "git 2.43.0 is older than 2.54 (repo fallback: hooks run from scripts in its hooks folder, not git config)",
+   "rerun": "failed"
+  },
+  {
+   "id": "packages/repo/tests/test_browser_acts.py::test_refresh_puts_back_an_entry_taken_out_by_hand[12-hour]",
+   "kind": "old-git",
+   "why": "git 2.43.0 is older than 2.54 (repo fallback: hooks run from scripts in its hooks folder, not git config)",
+   "rerun": "failed"
+  },
+  {
+   "id": "packages/repo/tests/test_browser_acts.py::test_refresh_puts_back_an_entry_taken_out_by_hand[24-hour]",
+   "kind": "old-git",
+   "why": "git 2.43.0 is older than 2.54 (repo fallback: hooks run from scripts in its hooks folder, not git config)",
+   "rerun": "failed"
+  },
+  {
+   "id": "packages/repo/tests/test_browser_questions.py::test_a_repo_says_what_else_runs_on_its_commits[12-hour]",
+   "kind": "old-git",
+   "why": "git 2.43.0 is older than 2.54 (repo fallback: hooks run from scripts in its hooks folder, not git config)",
+   "rerun": "failed"
+  },
+  {
+   "id": "packages/repo/tests/test_browser_questions.py::test_a_repo_says_what_else_runs_on_its_commits[24-hour]",
+   "kind": "old-git",
+   "why": "git 2.43.0 is older than 2.54 (repo fallback: hooks run from scripts in its hooks folder, not git config)",
+   "rerun": "failed"
+  },
+  {
+   "id": "packages/repo/tests/test_browser_questions.py::test_each_repo_says_which_git_runs_its_pieces_and_how[12-hour]",
+   "kind": "old-git",
+   "why": "git 2.43.0 is older than 2.54 (repo fallback: hooks run from scripts in its hooks folder, not git config)",
+   "rerun": "failed"
+  },
+  {
+   "id": "packages/repo/tests/test_browser_questions.py::test_an_opened_repo_says_what_runs_in_its_commits_and_pushes[12-hour]",
+   "kind": "old-git",
+   "why": "git 2.43.0 is older than 2.54 (repo fallback: hooks run from scripts in its hooks folder, not git config)",
+   "rerun": "failed"
+  },
+  {
+   "id": "packages/repo/tests/test_browser_questions.py::test_each_repo_says_which_git_runs_its_pieces_and_how[24-hour]",
+   "kind": "old-git",
+   "why": "git 2.43.0 is older than 2.54 (repo fallback: hooks run from scripts in its hooks folder, not git config)",
+   "rerun": "failed"
+  },
+  {
+   "id": "packages/repo/tests/test_browser_questions.py::test_an_opened_repo_says_what_runs_in_its_commits_and_pushes[24-hour]",
+   "kind": "old-git",
+   "why": "git 2.43.0 is older than 2.54 (repo fallback: hooks run from scripts in its hooks folder, not git config)",
+   "rerun": "failed"
+  }
+ ],
+ "duration_s": 3601,
+ "notes": "INCOMPLETE: the 3600 s bound hit (exit 124) during the slots suite, so slots and the browsers package (the package this build changed) never ran their tests; static steps passed. git 2.43.0 (git-core PPA blocked); moxi/launcher/repo read 'failed' only from environment failures that failed their rerun (no-system-bus, old-git); no code failure found. Chromium 1243 symlinked as 1248; npm ci ok."
+}
