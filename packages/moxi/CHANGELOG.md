@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- On Windows, a read of the placer's ledger that meets another process renaming a new
+  ledger into place is tried again for as long as `moxi.files.replace` tries, so `plan`,
+  `status`, `targets`, `placed_targets` and the doctor no longer fail on it, nor show
+  a false "cannot be read" row. Elsewhere a read error is raised at once, as before.
+- `python -m moxi.source write` takes `--run ID`, and `moxi.source.build` a `run`
+  keyword: the id of the run that writes, kept in the record as `run`. An updating
+  record keeps `since` only from one updating by the same run, so an update started
+  after one that was killed starts its own clock, and the doctor no longer calls it
+  stalled at once. Without `--run` the record is as before.
 - New `moxi.units.armed_timers()`: a read-only inventory of this account's armed timers,
   with supervisor refs, and a problem when the inventory cannot be read in full (one
   LaunchAgents plist that can't be parsed, for example). It covers user
