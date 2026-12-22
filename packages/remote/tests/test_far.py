@@ -639,8 +639,9 @@ def test_heartbeats_keep_a_run_past_its_silence_and_their_stop_ends_it(tmp_path,
 
 @pytest.mark.skipif(not POSIX, reason="POSIX signals")
 @pytest.mark.parametrize("mode", ["words", "line"])
-@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGQUIT], ids=["int", "quit"])
-def test_a_far_command_ends_by_an_interrupt_it_sends_itself(tmp_path, mode, signum):
+@pytest.mark.parametrize("name", ["SIGINT", "SIGQUIT"], ids=["int", "quit"])
+def test_a_far_command_ends_by_an_interrupt_it_sends_itself(tmp_path, mode, name):
+    signum = getattr(signal, name)  # Windows has no SIGQUIT to name at import
     work = tmp_path / "moxi-work"
     run_dir = prepare(work, job="signal")
     # Python ends by SIGINT when its KeyboardInterrupt goes unhandled, and by SIGQUIT
