@@ -537,6 +537,7 @@ def ceiling_on_in_turns(env: Mapping[str, str] | None = None) -> str | None:
 TURNS_EVENTS = {
     "after-tool": "the warn-at mark, with its floor",
     "prompt": "the lines still waiting for the session",
+    "turn": "a turn's end, for the crossing's reminder",
     "gone": "forgetting a session's fired marks",
     "usage": "Claude limits",
     "codex_limits": "Codex limits from the app-server",
