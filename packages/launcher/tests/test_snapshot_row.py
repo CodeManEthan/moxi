@@ -2,8 +2,9 @@
 launch on one (a seat) and a recall child that sees only the frozen past; the preview
 and a check making nothing while each launch makes one run; the seat's working folder
 from a linked worktree, a folder below the repo's top and inside a seat; each refusal
-with its fix; the run's lock while the session runs, on each target; a relaunch, a replay
-and a fork child; and the guard's warning line. Every harness is a stand-in."""
+with its fix; the run's lock while the session runs, on each target, through its hand-off
+to the holder, and a run removed in that hand-off; a relaunch, a replay and a fork child;
+and the guard's warning line. Every harness is a stand-in."""
 
 from __future__ import annotations
 
@@ -12,8 +13,10 @@ import importlib
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -30,9 +33,7 @@ from moxi_launcher import (api, cli, compose, first, firing, memory_seat, preset
                            slots, store, targets)
 from moxi_launcher.api import LaunchRequest
 
-if sys.platform == "win32":
-    pytest.skip("memory's snapshots and their seats run on Linux and macOS",
-                allow_module_level=True)
+WINDOWS = sys.platform == "win32"
 if shutil.which("git") is None:
     pytest.skip("a seat works in a clone of a git repo, and git is not installed",
                 allow_module_level=True)
@@ -97,6 +98,11 @@ def _repo(path: Path) -> Path:
     return path
 
 
+def same(one, other) -> bool:
+    """Whether two folders, as a process and a launch name them, are one place."""
+    return os.path.normcase(os.path.realpath(one)) == os.path.normcase(os.path.realpath(other))
+
+
 def _ingest() -> None:
     config = {"harnesses": ["claude"], "index.include_subagents": True,
               "index.tail_chars": 1000, "redact.sets": ["credentials", "broad"]}
@@ -123,15 +129,20 @@ def tree(top: Path) -> dict[str, str]:
     return out
 
 
+@pytest.fixture(autouse=True)
+def live_index():
+    """A live index whose first full read is done: what a cut asks before it copies."""
+    with index.writer() as w:
+        conn = w.connect()
+        index.meta_set(conn, "first_read", 1)
+        conn.close()
+
+
 @pytest.fixture
 def snap(tmp_path):
     """A memory snapshot `p5` memory cut of a live index holding one session read before
     the moment, a notes root with one note, and a repo with one commit; then, in the live
     places, a later session and a later note on the same word."""
-    with index.writer() as w:
-        conn = w.connect()
-        index.meta_set(conn, "first_read", 1)
-        conn.close()
     repo = _repo(tmp_path / "proj")
     root = _notes_root()
     notes = root / "proj"
@@ -161,7 +172,7 @@ def snap(tmp_path):
 @pytest.fixture
 def harness(tmp_path, monkeypatch):
     """The stand-in `claude` and `codex` on PATH, each run recorded in `seen` beside their
-    `bin` and lasting until `stop` is made there."""
+    `bin` and lasting until `stop` is made there, as it is when the test ends."""
     top = tmp_path / "harness"
     bin_dir, out = top / "bin", top / "seen"
     bin_dir.mkdir(parents=True)
@@ -174,7 +185,8 @@ def harness(tmp_path, monkeypatch):
     def runs():
         return [json.loads(p.read_text()) for p in sorted(out.glob("*.json"))]
 
-    return SimpleNamespace(out=out, stop=stop, runs=runs, end=lambda: stop.touch())
+    yield SimpleNamespace(out=out, stop=stop, runs=runs, end=lambda: stop.touch())
+    stop.touch()
 
 
 @pytest.fixture(autouse=True)
@@ -362,7 +374,7 @@ def test_a_seat_fires_a_recall_child_that_sees_only_the_frozen_past(
     # The child runs on the parent's snapshot, in a run of its own, in the parent's clone.
     child_dir = snap.path / snapshot.RUNS_DIR / child_rid
     assert child_run["env"]["MOXI_MEMORY_SNAPSHOT"] == str(child_dir)
-    assert child_run["cwd"] == parent_start["cwd"]
+    assert same(child_run["cwd"], parent_start["cwd"])
     # notes_dir is dropped by a fork, and worked out again: never a live folder.
     assert child_run["env"].get("MOXI_NOTES_DIR", str(snap.path)).startswith(str(snap.path))
     child_row = row(child_rid)
@@ -421,6 +433,19 @@ def test_inside_a_seat_a_launch_takes_the_callers_snapshot_and_clone(snap, recor
         launch(snap.repo, "other", env=caller, memory_snapshot="p6")
     assert "its own memory snapshot" in caught.value.problem
     assert row("other") is None
+
+
+def test_the_seat_compares_paths_as_windows_does(monkeypatch):
+    """A drive letter or a folder's case may differ between two names of one folder on
+    Windows, and two drives have no relative path: Windows' own path rules stood in."""
+    import ntpath
+
+    monkeypatch.setattr(memory_seat.os, "path", ntpath)
+    assert memory_seat._within(r"C:\Users\Ann\notes\proj", r"c:\users\ann\NOTES")
+    assert memory_seat._same(r"C:\Work\proj\.", r"c:\work\PROJ")
+    assert not memory_seat._within(r"D:\notes", r"C:\notes")
+    assert not memory_seat._within(r"C:\notes-2", r"C:\notes")
+    assert not memory_seat._same(r"C:\Work\proj", r"D:\Work\proj")
 
 
 # -- refusals -----------------------------------------------------------------------------
@@ -502,6 +527,8 @@ def _lock(snap, rid):
     return snap.path / snapshot.RUNS_DIR / rid / "run.lock"
 
 
+@pytest.mark.skipif(WINDOWS, reason="this terminal execs the harness only on Linux and "
+                    "macOS; on Windows it waits for it, which the next test covers")
 def test_the_lock_is_held_while_a_terminal_session_runs_and_free_after(
         snap, harness, tmp_path, monkeypatch):
     fake_turns.hide(monkeypatch)
@@ -518,7 +545,7 @@ def test_the_lock_is_held_while_a_terminal_session_runs_and_free_after(
     try:
         [seen] = wait_for(harness.runs, timeout=60)
         assert seen["pid"] == child.pid
-        assert seen["cwd"] == str(snap.path / snapshot.RUNS_DIR / "t1" / "work" / "proj")
+        assert same(seen["cwd"], snap.path / snapshot.RUNS_DIR / "t1" / "work" / "proj")
         assert files.lock_held(_lock(snap, "t1"))
         held = (first.run_log("t1", None)).read_text()
         assert "holds the run lock" in held
@@ -526,6 +553,172 @@ def test_the_lock_is_held_while_a_terminal_session_runs_and_free_after(
         harness.end()
         child.wait(timeout=60)
     wait_for(lambda: not files.lock_held(_lock(snap, "t1")), timeout=30)
+
+
+def test_on_windows_this_terminal_waits_and_the_launcher_keeps_the_lock_itself(
+        snap, harness, monkeypatch, holders):
+    """This terminal on Windows starts the harness as a child and waits for it, so the
+    launcher holds the run's lock itself, hands it to no holder, and lets it go when the
+    harness ends. Run on every system, with the Windows branch taken."""
+    fake_turns.hide(monkeypatch)
+    starts.keep_cwd(monkeypatch)
+    lock = _lock(snap, "w1")
+    seen: list[dict] = []
+
+    class Child:
+        def __init__(self, argv, *, env, cwd):
+            seen.append({"argv": list(argv), "cwd": str(cwd)})
+            self.pid = os.getpid()
+
+        def wait(self, timeout=None):
+            seen[-1]["held"] = files.lock_held(lock)
+            seen[-1]["holders"] = list(holders)
+            return 0
+
+    monkeypatch.setattr(targets, "WINDOWS", True)
+    monkeypatch.setattr(targets, "_popen", Child)
+    got = launch(snap.repo, "w1")
+    assert got.state == "started", got.line
+    [child] = seen
+    assert same(child["cwd"], snap.path / snapshot.RUNS_DIR / "w1" / "work" / "proj")
+    assert child["held"] is True and child["holders"] == []
+    assert holders == [] and not files.lock_held(lock)
+
+
+def test_the_lock_reads_held_through_the_hand_off_to_the_holder(
+        snap, harness, monkeypatch):
+    """The run's lock read in a tight loop from the moment the run is made, through the
+    hand-off, until the launch returns: it never reads free for longer than the holder's
+    spin takes to see the release."""
+    fake_turns.hide(monkeypatch)
+    samples: list[tuple[float, bool]] = []
+    stop = threading.Event()
+    real = memory_seat.make_run
+
+    def make_run(*args, **kwargs):
+        run = real(*args, **kwargs)
+
+        def probe():
+            while not stop.is_set():
+                samples.append((time.perf_counter(), files.lock_held(run.lock_path)))
+
+        threading.Thread(target=probe, daemon=True).start()
+        return run
+
+    monkeypatch.setattr(memory_seat, "make_run", make_run)
+    try:
+        got = launch(snap.repo, "h1", target="headless", brief="go")
+    finally:
+        stop.set()
+    assert len(samples) > 100
+    longest, since = 0.0, None
+    for when, locked in samples:
+        if not locked and since is None:
+            since = when
+        elif locked and since is not None:
+            longest, since = max(longest, when - since), None
+    assert since is None, "the lock read free when the launch returned"
+    assert longest < 0.025, f"the lock read free for {longest * 1000:.1f} ms"
+    assert got.state in ("started", "ready"), got.line
+    held = (first.run_log("h1", None)).read_text()
+    assert "waits for the run lock" in held and "holds the run lock" in held
+    harness.end()
+    wait_for(lambda: not files.lock_held(_lock(snap, "h1")), timeout=30)
+
+
+@pytest.fixture
+def removed_in_gap(snap, monkeypatch, holders):
+    """The memory snapshot removed, by memory's own `remove`, in the gap between the
+    launcher's release of the run's lock and the holder's take: the holder is stopped
+    before the release and let go on after the remove."""
+    real = memory_seat.make_run
+    done: list[str] = []
+
+    def stopped(pid):
+        stat = Path(f"/proc/{pid}/stat")
+        if stat.exists():
+            wait_for(lambda: stat.read_text().rsplit(")", 1)[1].split()[0] in ("T", "t"),
+                     timeout=10)
+        else:
+            time.sleep(0.2)
+
+    def make_run(*args, **kwargs):
+        run = real(*args, **kwargs)
+        release = run.made.release
+
+        def in_gap():
+            if done or not holders:
+                release()
+                return
+            holder = holders[-1]
+            os.kill(holder, signal.SIGSTOP)
+            try:
+                stopped(holder)
+                release()
+                snapshot.remove(snap.name)
+                done.append(snap.name)
+            finally:
+                os.kill(holder, signal.SIGCONT)
+
+        run.made = SimpleNamespace(lock_path=run.made.lock_path, release=in_gap)
+        return run
+
+    monkeypatch.setattr(memory_seat, "make_run", make_run)
+    return done
+
+
+def _nothing_made_again(snap, holders):
+    for pid in holders:
+        found = proc.identity(pid)
+        if found is not None:
+            wait_for(lambda found=found: not proc.alive(found), timeout=30)
+    assert not os.path.lexists(snap.path)
+
+
+@pytest.mark.skipif(WINDOWS, reason="the holder is stopped in the gap with SIGSTOP, which "
+                    "Windows lacks; this terminal execs only on Linux and macOS")
+def test_a_run_removed_in_the_hand_off_fails_a_terminal_launch_before_exec(
+        snap, recorded, harness, removed_in_gap, holders):
+    got = launch(snap.repo, "r1")
+    assert removed_in_gap == ["p5"]
+    assert got.state == "failed" and recorded == []
+    assert "was removed while the launch started" in got.line
+    stored = row("r1")
+    assert stored.state == "failed" and stored.reason == targets.SPAWN_FAILED
+    assert "found the run lock" in first.run_log("r1", None).read_text()
+    _nothing_made_again(snap, holders)
+
+
+@pytest.mark.skipif(WINDOWS, reason="the holder is stopped in the gap with SIGSTOP, which "
+                    "Windows lacks")
+def test_a_run_removed_in_the_hand_off_ends_a_headless_session(
+        snap, harness, removed_in_gap, holders, monkeypatch):
+    fake_turns.hide(monkeypatch)
+    got = launch(snap.repo, "h1", target="headless", brief="go")
+    assert removed_in_gap == ["p5"]
+    assert got.state == "failed", got.line
+    assert "was removed while the launch started" in got.line
+    stored = row("h1")
+    assert stored.state == "failed" and stored.reason == targets.SPAWN_FAILED
+    said = first.run_log("h1", None).read_text()
+    assert "found the run lock" in said and "snapshot's run was removed" in said
+    session = proc.identity(stored.pid) if stored.pid else None
+    if session is not None:
+        wait_for(lambda: not proc.alive(session), timeout=30)
+    _nothing_made_again(snap, holders)
+
+
+def test_the_holder_makes_nothing_for_a_run_that_is_gone(tmp_path):
+    """A holder asked to hold a lock whose run folder is gone says so and ends, and
+    makes neither the folder nor the file."""
+    lock = tmp_path / "runs" / "r1" / "run.lock"
+    me = proc.identity(os.getpid())
+    done = subprocess.run([sys.executable, "-m", "moxi_launcher.memory_seat", "hold",
+                           str(lock), str(me.pid), repr(me.started)],
+                          capture_output=True, text=True, timeout=60)
+    assert done.returncode == memory_seat.GONE, done.stdout + done.stderr
+    assert "gone" in done.stdout
+    assert not (tmp_path / "runs").exists()
 
 
 def test_the_lock_is_held_while_a_headless_session_runs_and_free_after(
@@ -562,7 +755,7 @@ def test_the_lock_is_held_while_a_slot_session_runs_and_free_after(
     got = launch(snap.repo, "s1", target="slot")
     assert got.state != "failed", got.line
     [seen] = wait_for(harness.runs, timeout=30)
-    assert seen["cwd"] == str(snap.path / snapshot.RUNS_DIR / "s1" / "work" / "proj")
+    assert same(seen["cwd"], snap.path / snapshot.RUNS_DIR / "s1" / "work" / "proj")
     assert files.lock_held(_lock(snap, "s1"))
     harness.end()
     wait_for(lambda: not files.lock_held(_lock(snap, "s1")), timeout=30)

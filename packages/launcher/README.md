@@ -658,8 +658,16 @@ the harness's own home, the launcher's settings and the delivery of turns and co
 live.
 
 memory reads a run as going while its lock is held. The launcher hands the lock to a small
-holder (`python -m moxi_launcher.memory_seat hold`), which says so in the launch's run log
-and holds it until the session's process ends; a start that fails lets it go.
+holder (`python -m moxi_launcher.memory_seat hold`) that holds it until the session's
+process ends. The holder starts first and says in the launch's run log that it waits; only
+then does the launcher let the lock go, and the holder, trying in a tight loop, takes it.
+For that moment, under a millisecond on an idle machine, the run reads as free, and a
+`moxi memory snapshot remove` that lands in it removes the run. The holder then makes
+nothing again: it says the run is gone and ends. In this terminal on Linux and macOS the
+launch then fails before the harness starts; on any other target the session, whose folder
+is gone, is ended, and the row and the run log say the memory snapshot was removed. On
+Windows this terminal waits for the harness, and the launcher keeps the lock itself. A
+start that fails lets the lock go.
 
 A launch from inside a seat that names no snapshot takes the caller's, and works in the
 caller's clone; another name is refused there. Before anything is written a launch is
@@ -669,8 +677,8 @@ launch's repo (`--repo-dir`), the folder is in no git repository (a limit of thi
 version), or the harness doesn't take memory. A resume or fork of a Claude Code seat from
 a new run is refused too, since Claude Code keeps its transcript under its working folder.
 memory's read guard reads every call of Claude Code and Pi; on another harness the launch
-and its preview say in one warning line which calls it doesn't read. memory runs on Linux
-and macOS today.
+and its preview say in one warning line which calls it doesn't read. memory's snapshots,
+and so its seats, run on Linux, macOS and Windows.
 
 ### The session's name
 

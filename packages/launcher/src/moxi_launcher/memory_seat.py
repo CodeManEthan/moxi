@@ -36,21 +36,34 @@ fix, and starts nothing.
 **The run's lock.** memory reads a run as going while its lock is held, and
 `make_snapshot_run` holds it in the launching process. The launcher's process doesn't live
 as long as the session on most targets, so the lock is handed to a small detached holder
-(`hold_main`, run as `python -m moxi_launcher.memory_seat hold LOCK PID STARTED`): the
-holder waits on the lock, the launcher lets it go, and the holder takes it, writes
-`HELD_LINE` to the launch's run log, which the launcher waits for, and holds it until the
-session's process (by pid and start time) ends. In this terminal on Linux and macOS the
-hand-off is made just before the launcher execs the harness, watching its own pid, which
-the harness keeps (`Run.before_exec`); on every other target it is made once the target
-says the session started, watching the process the row records (the harness under its
-waiter, the ACP host, the slot pane's harness), the launcher holding the lock until then. On
-Windows this terminal waits for the harness, so the launcher holds the lock itself and lets
-it go when the harness ends. A start that fails lets the lock go, and ends a holder already
-started. Between the launcher's release and the holder's take, which the holder is already
-waiting on, a probe of the lock (`moxi.files.lock_held`) can read the run as free for that
-instant. A holder that doesn't say it holds the lock in time ends the launch `failed`
-before a terminal exec; after another target's start the launcher takes the lock back and
-holds it while its own process lives, and logs that.
+(`hold_main`, run as `python -m moxi_launcher.memory_seat hold LOCK PID STARTED`). The
+holder starts first: it does all its imports, opens the lock file that is there (it never
+makes a folder or the file), and writes `WAIT_LINE` to the launch's run log. Only once the
+launcher reads that line does it let its own hold go, and the holder, which tries for the
+lock in a tight loop (`SPIN_S` between tries), takes it, checks that the file it locked is
+still the one at the path, and writes `HELD_LINE`, which the launcher waits for. It then
+holds the lock until the session's process (by pid and start time) ends. The holder takes
+the same lock `moxi.files.lock` takes (`flock` on Linux and macOS, one byte at
+`moxi.files.LOCK_OFFSET` on Windows) on the file opened read-only, and writes nothing in
+it, so a `moxi.files.lock` that waits on the run names no holder's pid.
+
+Between the launcher's release and the holder's take the lock reads free for the time the
+spinning holder takes to see the release, well under a millisecond on an idle machine; a
+`moxi memory snapshot remove` that lands in it removes the run. The holder then finds the
+lock file gone, or no longer the one at the path, writes `GONE_LINE` and ends, and makes
+nothing again. In this terminal on Linux and macOS the hand-off is made just before the
+launcher execs the harness, watching its own pid, which the harness keeps
+(`Run.before_exec`): a run gone there fails the launch before the exec, with nothing
+started. On every other target it is made once the target says the session started,
+watching the process the row records (the harness under its waiter, the ACP host, the
+slot pane's harness), the launcher holding the lock until then: a run gone there ends the
+session, whose folder is gone, and the row ends `failed`, the row and the run log saying
+the memory snapshot was removed. On Windows this terminal waits for the harness, so the
+launcher holds the lock itself and lets it go when the harness ends. A start that fails
+lets the lock go, and ends a holder already started. A holder that doesn't say it holds
+the lock in time ends the launch `failed` before a terminal exec; after another target's
+start the launcher takes the lock back and holds it while its own process lives, and logs
+that.
 
 **A launch from inside a seat.** A launch whose caller runs in a seat (its environment
 carries memory's `SNAPSHOT_ENV`) and that sets no `memory_snapshot` takes the caller's
@@ -75,8 +88,8 @@ doesn't read in one warning line (`guard_warning`). turns' ACP host is not asked
 **What stays live:** the model, the sign-in and the harness's own home, the launcher's
 config, and turns' and comms' delivery: a seat changes none of them.
 
-memory runs on Linux and macOS, and its seat calls on Windows too; the holder takes its
-lock through `moxi.files`.
+memory's snapshots and seats run on Linux, macOS and Windows, its locks going through
+`moxi.files`; so does the holder.
 """
 
 from __future__ import annotations
@@ -107,14 +120,23 @@ GUARD_PART = {
     "codex": "Codex's shell and apply_patch, not its MCP or other tools",
     "opencode": "OpenCode's shell, write and edit, not its read, grep, glob or other tools",
 }
+#: The line the holder writes to the launch's run log once it is ready to take the lock.
+WAIT_LINE = "memory snapshot: pid {holder} waits for the run lock {lock}"
 #: The line the holder writes to the launch's run log once it holds the run's lock.
 HELD_LINE = "memory snapshot: pid {holder} holds the run lock {lock} while pid {pid} runs"
+#: The line the holder writes when the run's lock file is gone: its snapshot was removed.
+GONE_LINE = ("memory snapshot: pid {holder} found the run lock {lock} gone: the memory "
+             "snapshot's run was removed")
 #: The holder's command word.
 HOLD = "hold"
 #: How long the holder waits for the lock, and the launcher for the holder's line.
 HOLD_WAIT_S = 20.0
 #: How often the holder looks whether the session still runs.
 POLL_S = 0.5
+#: The holder's pause between two tries for the lock while the launcher hands it over.
+SPIN_S = 0.0002
+#: What the holder's exit code says.
+HELD, NOT_HAD, GONE = 0, 1, 3
 WINDOWS = sys.platform == "win32"
 
 
@@ -201,8 +223,7 @@ def plan(values: Mapping[str, object], *, request_id: str, env: Mapping[str, str
                                   work_dir=work, env=env)
     except api.SnapshotRefused as exc:
         raise SeatRefused(ROW, exc.what, exc.fix or f"leave {ROW} out") from None
-    kept = found.caller_run_dir is not None \
-        and os.path.normpath(str(found.seat_dir)) == os.path.normpath(work)
+    kept = found.caller_run_dir is not None and _same(str(found.seat_dir), work)
     if (resume or fork) and harness == "claude" and not kept:
         raise SeatRefused(ROW, "a Claude Code session keeps its transcript under its "
                                "working folder, and a launch on a memory snapshot works in "
@@ -277,10 +298,23 @@ def _notes(values: Mapping[str, object], work: str, found: Any
                       "name a notes folder the memory snapshot froze with --notes-dir")
 
 
+def _norm(path: str) -> str:
+    """`path` as this system compares paths: normalised, and on Windows in one case."""
+    return os.path.normcase(os.path.normpath(path))
+
+
+def _same(one: str, other: str) -> bool:
+    """True when the two paths, as written, name one place on this system."""
+    return _norm(one) == _norm(other)
+
+
 def _within(path: str, top: str) -> bool:
-    """True when `path` is `top` or lies under it, as written."""
-    rel = os.path.relpath(os.path.normpath(path), os.path.normpath(top))
-    return rel != os.pardir and not rel.startswith(os.pardir + os.sep) \
+    """True when `path` is `top` or lies under it, as written; False on another drive."""
+    try:
+        rel = os.path.relpath(_norm(path), _norm(top))
+    except ValueError:  # on Windows, two drives have no relative path
+        return False
+    return rel != os.pardir and not rel.startswith(os.pardir + os.path.sep) \
         and not os.path.isabs(rel)
 
 
@@ -304,14 +338,19 @@ def guard_warning(harness: str, target: str = "") -> str | None:
 
 class Run:
     """A seat's run, made, and its lock: held by this process until `hand_off` gives it to
-    the holder, or `release` lets it go."""
+    the holder, or `release` lets it go. `gone` is set once the holder found the run
+    removed in the hand-off."""
 
-    def __init__(self, made: Any, request_id: str, env: Mapping[str, str] | None):
+    def __init__(self, made: Any, request_id: str, env: Mapping[str, str] | None, *,
+                 conn: Any = None, name: str = ""):
         self.made = made
         self.request_id = request_id
         self.env = env
+        self.conn = conn
+        self.name = name
         self.lock_path = Path(made.lock_path)
         self.holder: proc.ProcId | None = None
+        self.gone = False
         self._back = ExitStack()
 
     def before_exec(self, pid: int) -> str | None:
@@ -320,9 +359,11 @@ class Run:
         return self.hand_off(pid)
 
     def hand_off(self, pid: int) -> str | None:
-        """Start the holder watching `pid`, let this process's hold go, and wait for the
-        holder's line. None once it holds the lock, or when the session has ended already
-        (the lock is let go); the reason otherwise, the lock taken back here."""
+        """Start the holder watching `pid`, wait until it says it waits for the lock, let
+        this process's hold go, and wait for the holder to say it holds it. None once it
+        does, or when the session has ended already (the lock is let go); the reason
+        otherwise: the run removed in the hand-off (`gone` set), or the lock taken back
+        here."""
         target = proc.identity(pid)
         if target is None:
             self.release()
@@ -337,41 +378,76 @@ class Run:
         except OSError as exc:
             return f"the memory snapshot run's lock holder could not be started ({exc})"
         holder = proc.identity(holder_pid)
-        self.made.release()
-        mark = HELD_LINE.format(holder=holder_pid, lock=self.lock_path, pid=target.pid)
-        deadline = time.monotonic() + HOLD_WAIT_S
-        while time.monotonic() < deadline:
-            if mark in _read(log_path):
-                self.holder = holder
-                return None
-            if holder is None or not proc.alive(holder):
-                break
-            time.sleep(0.02)
+        lines = {key: line.format(holder=holder_pid, lock=self.lock_path, pid=target.pid)
+                 for key, line in (("wait", WAIT_LINE), ("held", HELD_LINE),
+                                   ("gone", GONE_LINE))}
+        said = _await(log_path, holder, (lines["wait"], lines["gone"]))
+        if said == lines["wait"]:
+            self.made.release()
+            said = _await(log_path, holder, (lines["held"], lines["gone"]))
+        if said == lines["held"]:
+            self.holder = holder
+            return None
+        if said == lines["gone"]:
+            self.made.release()
+            self.gone = True
+            return self.gone_words()
         if holder is not None and proc.alive(holder):
             proc.end_tree(holder)
+        self.made.release()
         try:
-            self._back.enter_context(files.lock(self.lock_path, timeout_s=1))
+            if self.lock_path.is_file():
+                self._back.enter_context(files.lock(self.lock_path, timeout_s=1))
         except (OSError, RuntimeError):
             pass
         return (f"the memory snapshot run's lock holder (pid {holder_pid}) did not say it "
                 f"holds {self.lock_path}")
 
-    def settle(self, started: Any) -> None:
-        """After the target's start: a failed start lets the lock go; a started session
-        not yet handed off hands it to the holder, watching the process the start
-        recorded. A hand-off that fails keeps the lock here while this process lives."""
+    def gone_words(self) -> str:
+        """Why a launch whose run was removed in the hand-off can't go on."""
+        named = f"the memory snapshot {self.name}" if self.name else "the memory snapshot"
+        return (f"{named} was removed while the launch started, and its run "
+                f"{self.lock_path.parent} with it")
+
+    def settle(self, started: Any, *, ended: bool = False) -> Any:
+        """After the target's start, the `Started` the launch reports. A failed start lets
+        the lock go; so does a session the target waited for (`ended`: this terminal on
+        Windows). A started session not yet handed off hands it to the holder, watching the
+        process the start recorded: a run removed in the hand-off ends that session, whose
+        folder is gone, and the row `failed`, the run log saying why; a hand-off that fails
+        otherwise keeps the lock here while this process lives."""
         if getattr(started, "state", None) == "failed" or getattr(started, "pid", None) is None:
             self.release()
-            return
+            return started
         if self.holder is not None:
-            return
+            return started
+        if ended:
+            self.release()
+            return started
+        session = proc.identity(int(started.pid))
         why = self.hand_off(int(started.pid))
-        if why is not None:
-            import logging
+        if why is None:
+            return started
+        if self.gone:
+            return self._end_gone(session, why)
+        import logging
 
-            logging.getLogger("moxi.launcher.memory_seat").warning(
-                "launch %s: %s; the run reads as going only while the launcher's process "
-                "lives", self.request_id, why)
+        logging.getLogger("moxi.launcher.memory_seat").warning(
+            "launch %s: %s; the run reads as going only while the launcher's process "
+            "lives", self.request_id, why)
+        return started
+
+    def _end_gone(self, session: proc.ProcId | None, why: str) -> Any:
+        """End the started session of a run removed in the hand-off, and its row. The run
+        log already holds the holder's `GONE_LINE`."""
+        from . import targets
+
+        if session is not None and proc.alive(session):
+            proc.end_tree(session)
+        if self.conn is None:
+            return None
+        return targets.fail(self.conn, self.request_id, targets.SPAWN_FAILED,
+                            f"the session was ended: {why}")
 
     def release(self) -> None:
         """Let the lock go, here and in a holder started for it."""
@@ -383,7 +459,26 @@ class Run:
                 proc.end_tree(holder)
 
 
-def make_run(seat: Seat, *, request_id: str, env: Mapping[str, str] | None) -> Run:
+def _await(log_path: Path, holder: proc.ProcId | None, marks: tuple[str, ...]) -> str | None:
+    """The first of `marks` the holder writes to the run log, or None when it ends or
+    `HOLD_WAIT_S` runs out first."""
+    deadline = time.monotonic() + HOLD_WAIT_S
+    while True:
+        text = _read(log_path)
+        for mark in marks:
+            if mark in text:
+                return mark
+        if holder is None or not proc.alive(holder):
+            # It may have written its last line just before it ended.
+            text = _read(log_path)
+            return next((mark for mark in marks if mark in text), None)
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(0.002)
+
+
+def make_run(seat: Seat, *, request_id: str, env: Mapping[str, str] | None,
+             conn: Any = None) -> Run:
     """Make the seat's run folder (`make_snapshot_run`) in the launching process's
     environment `env`. Raises `SeatRefused` with memory's words and fix, or the error."""
     api = memory_api()
@@ -398,7 +493,7 @@ def make_run(seat: Seat, *, request_id: str, env: Mapping[str, str] | None) -> R
                                      env=None if env is None else dict(env))
     except api.SnapshotRefused as exc:
         raise SeatRefused(ROW, exc.what, exc.fix or f"leave {ROW} out") from None
-    return Run(made, request_id, env)
+    return Run(made, request_id, env, conn=conn, name=seat.name)
 
 
 def start_run(composition: Any, conn: Any, request_id: str, *,
@@ -412,7 +507,7 @@ def start_run(composition: Any, conn: Any, request_id: str, *,
     from . import targets
 
     try:
-        return make_run(seat, request_id=request_id, env=env), None
+        return make_run(seat, request_id=request_id, env=env, conn=conn), None
     except catalog.Refused as exc:
         why = f"the memory snapshot run could not be made: {exc.problem}; {exc.hint}"
     except OSError as exc:
@@ -446,24 +541,71 @@ _spawn: Callable[..., Any] = proc.spawn
 # -- the holder ---------------------------------------------------------------------------
 
 def hold_main(argv: list[str]) -> int:
-    """`hold LOCK PID STARTED`: take the lock `LOCK` once the launcher lets it go, say so
-    on stdout (`HELD_LINE`), and hold it until the process PID, started at STARTED, ends.
-    1 when the lock wasn't had in `HOLD_WAIT_S`."""
+    """`hold LOCK PID STARTED`: open the lock file `LOCK` that is there, read-only, say
+    it waits (`WAIT_LINE`), take the lock as soon as the launcher lets it go, check that
+    the file it locked is still the one at `LOCK`, say so (`HELD_LINE`), and hold it until
+    the process PID, started at STARTED, ends. Makes no folder and no file: a lock file
+    gone, or no longer the one at its path, is a run removed (`GONE_LINE`, exit `GONE`).
+    `NOT_HAD` when the lock wasn't had in `HOLD_WAIT_S`."""
     if len(argv) != 4 or argv[0] != HOLD:
         print("usage: python -m moxi_launcher.memory_seat hold LOCK PID STARTED",
               file=sys.stderr)
         return 2
     lock_path, target = argv[1], proc.ProcId(int(argv[2]), float(argv[3]))
+    me = os.getpid()
+    gone = GONE_LINE.format(holder=me, lock=lock_path)
     try:
-        with files.lock(lock_path, timeout_s=HOLD_WAIT_S):
-            print(HELD_LINE.format(holder=os.getpid(), lock=lock_path, pid=target.pid),
-                  flush=True)
-            while proc.alive(target):
-                time.sleep(POLL_S)
-    except files.LockTimeout as exc:
-        print(f"memory snapshot: the run lock {lock_path} was not had: {exc}", flush=True)
-        return 1
-    return 0
+        fd = os.open(lock_path, os.O_RDONLY | getattr(os, "O_BINARY", 0))
+    except (FileNotFoundError, NotADirectoryError):
+        print(gone, flush=True)
+        return GONE
+    try:
+        print(WAIT_LINE.format(holder=me, lock=lock_path), flush=True)
+        deadline = time.monotonic() + HOLD_WAIT_S
+        while not _try_lock(fd):
+            if time.monotonic() >= deadline:
+                print(f"memory snapshot: the run lock {lock_path} was not had in "
+                      f"{HOLD_WAIT_S:g} s", flush=True)
+                return NOT_HAD
+            time.sleep(SPIN_S)
+        if not _still_there(fd, lock_path):
+            print(gone, flush=True)
+            return GONE
+        print(HELD_LINE.format(holder=me, lock=lock_path, pid=target.pid), flush=True)
+        while proc.alive(target):
+            time.sleep(POLL_S)
+        return HELD
+    finally:
+        os.close(fd)  # the lock goes with the descriptor's last close
+
+
+def _try_lock(fd: int) -> bool:
+    """One try at the lock `moxi.files.lock` takes on `fd`'s file."""
+    if WINDOWS:
+        import msvcrt
+
+        os.lseek(fd, files.LOCK_OFFSET, os.SEEK_SET)
+        try:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        except OSError:
+            return False
+        return True
+    import fcntl
+
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    return True
+
+
+def _still_there(fd: int, path: str) -> bool:
+    """Whether the file `fd` is open on is still the one at `path`."""
+    try:
+        held, there = os.fstat(fd), os.stat(path)
+    except OSError:
+        return False
+    return held.st_nlink > 0 and (held.st_dev, held.st_ino) == (there.st_dev, there.st_ino)
 
 
 if __name__ == "__main__":
