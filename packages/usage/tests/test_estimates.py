@@ -433,6 +433,47 @@ def test_a_priced_model_does_not_import_estimates():
     assert out == ["False"]
 
 
+def test_a_percent_on_a_priced_model_with_a_window_does_not_import_estimates():
+    code = ("import sys; sys.path.insert(0, sys.argv[1]); from conftest import doc; "
+            "from moxi_usage import mark, models, thresholds; "
+            "t = models.Table(doc({'m-1': {'input': 10.0, 'output': 50.0, "
+            "'cache_read': 0.5, 'window': 1000000}})); "
+            "f = thresholds.fold(thresholds.Call(50000, cache_read=25000, model='m-1') "
+            "for _ in range(4)); "
+            "p = thresholds.point(f, table=t, marks=('30%',)); "
+            "mark.bound_thresholds(p, hard_mark=None, reported_window=500000); "
+            "assert p.marks['30%'].tokens == 150000; "
+            "print('moxi_usage.estimates' in sys.modules)")
+    out = subprocess.run([sys.executable, "-c", code, str(Path(__file__).parent)],
+                         capture_output=True, text=True, check=True).stdout.split()
+    assert out == ["False"]
+
+
+def test_a_percent_on_an_unpriced_model_looks_in_the_points_own_table():
+    found = table(extra={"claude-own-4-1": {"input": 10.0, "output": 50.0,
+                                            "window": 400_000}})
+    point = point_of("claude-own-4-1", found, marks=("30%",))
+    point.calls = 4
+    assert mark.bound_thresholds(point, hard_mark=None, reported_window=None) is None
+    assert (tokens(point), point.marks["30%"].words) == ({"30%": 120_000}, None)
+    assert point.estimate.words is None                  # nothing else was estimated
+    point = point_of("claude-opus-5-6", table(extra={"claude-opus-5-5": WRITES}),
+                     marks=("30%", "2x"))
+    point.calls = 4
+    mark.bound_thresholds(point, hard_mark=None, reported_window=None)
+    assert tokens(point) == {"30%": 300_000, "2x": exact("2x", 0.05)}
+    assert point.marks["30%"].words == f"estimated from claude-opus-5-5; {UPDATE}"
+    assert point.estimate.words == f"estimated from claude-opus-5-5; {UPDATE}"
+    assert mark.estimate_words(point, "30%") == point.marks["30%"].words
+    point = point_of("claude-nobody-9", table(), marks=("30%",))
+    point.calls = 4
+    mark.bound_thresholds(point, hard_mark=None, reported_window=None)
+    assert tokens(point) == {"30%": 60_000}
+    assert mark.estimate_words(point, "30%") == (
+        f"estimated from an assumed 200,000-token window; {UPDATE}")
+    assert mark.estimate_words(point) is None and mark.estimate_words(point, "2x") is None
+
+
 # --- the whole of it at the listener ----------------------------------------------------
 
 S, P, G = 40_000, 20_000, thresholds.STARTING_GROWTH_TOKENS

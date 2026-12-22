@@ -694,7 +694,8 @@ model table can't price the model (it doesn't know it, or has no input price or 
 cache-read price of the row's own), when no call names a model or states its cache read
 (a harness that never says it may not cache at all), or when the numbers give no restart
 point. A model with an input price of 0 is priced: OpenCode's free models never get a
-warn-at mark, since restarting a free session saves nothing.
+`1x`, `1.5x` or `2x` warn-at mark, since restarting a free session saves nothing (a
+percent mark, which rests on the window alone, still fires on them; see The warn-at mark).
 
 A model the table can't price still gets marks to fire on, estimated from its reader's own
 S, P and g. The ratios r and w come from the model's own row looked up with the request's
@@ -727,8 +728,9 @@ nothing is written.
 With turns installed, usage's after-tool listener tells the model when a context passes
 its mark: `context 120k: past the 1x mark for <model>` (the context in thousands,
 halves up). The
-mark is the launch's `MOXI_USAGE_WARN_AT` (`1x`, `1.5x`, `2x`, `off`); a session with no
-stamp gets no notice, and no config setting stands in for one. The launcher stamps its
+mark is the launch's `MOXI_USAGE_WARN_AT` (`1x`, `1.5x`, `2x`, a percent such as `30%`,
+or `off`); a session with no stamp gets no notice, and no config setting stands in for
+one, and a stamp that names no mark (`3x`, `95%`) is off too. The launcher stamps its
 `warn_at` row, `2x` unless the launch sets another; a seat launch or a Codex launch is
 stamped only with a mark it sets, so set `warn_at` on such a launch, its preset or
 `[defaults]` to be warned. The main session and each of its agents are measured against
@@ -738,6 +740,23 @@ call. Each threshold is capped at 90% of the context window the session reports,
 model table's window when the session reports none. If the calls do not give a restart
 point yet, a hard mark uses that window bound while the warn mark stays unavailable. A
 reader with neither a restart point (nor an estimate) nor a known window has no mark.
+
+A percent mark, `<n>%` with n a whole number from 1 to 90 written plainly (`30%`, never
+`030%`, `30.0%` or `30 %`), sits at that share of the context window `moxi usage
+context` measures the session against, so `30%` fires once that command's percent
+reaches 30: `context 300k: past the 30% mark for <model>`. The window is the one the
+harness reported, else the model table's row for the model id as the request names it, so
+a `[1m]` id goes by its 1,000,000-token window, while the restart-point marks keep the
+base id's window for their cap. It needs no price and no restart point, so it also fires
+on a free model and on calls that state no cache read, and no 90% cap applies to it. A
+percent mark holds for the main session only, as notice and as crossing; an agent of a
+session stamped with a percent notice is warned at its own `2x` instead, and the session's
+marks still show the percent. When neither the harness nor the model's own row gives a
+window, the percent goes by the window of the model's previous version, else by an
+assumed 200,000 tokens, and the line says it is an estimate: `(estimated from
+claude-opus-5-5; for the real numbers run moxi usage prices update)`, or `(estimated from
+an assumed 200,000-token window; ...)`. `moxi usage marks SESSION` shows the same words.
+A percent mark brings no early line of its own (below); the notice's words say it.
 
 On a model the table can't price, the notice, the crossing and an agent's notice fire at
 the estimated mark (see "Context and the restart point"), and the line says so:
@@ -1911,9 +1930,13 @@ api.job_usage_points(rows=[{"model": "example-model", "input": 12000,
                             "cache_read": 10000, "cache_write": 800,
                             "cache_write_1h": 0, "output": 200}])  # its cost per window
 api.usage_point_jobs(work="check")             # work profiles by label and harness
+
+# interface 20: modules.load("usage", interface=20)
+api.is_mark("30%"), api.is_mark("2x")          # True, True
+api.is_mark("95%"), api.is_mark("3x")          # False, False
 ```
 
-usage offers interfaces 1 to 15, 18 and 19. Interface 2 is interface 1 plus those four: a limits
+usage offers interfaces 1 to 15 and 18 to 20. Interface 2 is interface 1 plus those four: a limits
 row's `opened`, `report`'s `folder` filter, the `projects` report by folder, and `saving`
 on a `terms` total. Interface 3 adds the multiple marks (`<k>x`, read by `cost_multiple`)
 and the stop's stamp names. Interface 4 adds `session_restart_point`, a session's own
@@ -1953,6 +1976,9 @@ fill, `PointBounds` costs per window (`WindowCost`, `ProfileCost`) and the rate'
 `Calibration`. Interface 14's fixed token bundle, its constants, its class rates and
 `NormalizedTokenVector` are retired: what 14 added has 19's shape under 14 and 15 too,
 and nothing outside usage loaded them.
+Interface 20 adds `is_mark`, the one test of a warning mark: one of `MARKS` or a percent
+mark `<n>%` of the context window (see The warn-at mark). `MARKS` stays the three named
+marks.
 Interface 1's `threshold(model, mark, population)` and `restart_point()`
 answered from the measure of past sessions, which is retired: `threshold` is always
 unavailable with that reason, and `restart_point()` has no measure and no rows. A module
