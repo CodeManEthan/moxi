@@ -46,6 +46,14 @@ Then one row per window, a window being `(harness, limit_id, window_minutes)`:
   period's first reading, and for a window at 0% whose period holds one reading. An
   unused Codex window reports a reset that moves with the clock, and both cases catch it.
 
+* **An unscheduled reset.** A row carries `unscheduled_reset`, the newest reset its
+  account window had ahead of schedule in the row's period (`readings` records them),
+  or None. A reset counts only when it was observed no later than the row's reading.
+  It is of the row's period when the first reading from it on that gives a reset time is
+  one of `period`'s, so a reset time that drifts during the period keeps it. A row with
+  no period, its reading giving no reset time or no length, takes a reset observed no
+  earlier than one window before that reading, or any when the length is unknown.
+
 Readings older than `limits.history_days` are pruned here when the last prune is over an
 hour old. `room()` answers whether a harness has room under a limit rule, from these
 same rows, so its pull and its prune are this one's. A mark is over by one test, which
@@ -149,7 +157,8 @@ class Row:
     are None when there is nothing to say; `note` says why no newer reading came when one
     was wanted.
     `extra` holds what else the reading said (a spend limit's dollars, say);
-    `dollars(extra)` picks the dollar figures out of it.
+    `dollars(extra)` picks the dollar figures out of it. `unscheduled_reset` is the
+    reset of the row's period that came ahead of schedule, or None (module doc).
     """
 
     harness: str
@@ -178,6 +187,7 @@ class Row:
     source_root: str | None = None
     plan_epoch_id: int | None = None
     signin_state: str | None = None
+    unscheduled_reset: store.UnscheduledReset | None = None
 
     @property
     def window(self) -> tuple[str, str, Any]:
@@ -209,6 +219,7 @@ class Row:
             "source_root": self.source_root,
             "plan_epoch_id": self.plan_epoch_id,
             "signin_state": self.signin_state,
+            "unscheduled_reset": _reset_dict(self.unscheduled_reset),
         }
         unknown = [name for name, value in out.items() if value is UNKNOWN]
         for name in unknown:
@@ -216,6 +227,26 @@ class Row:
         if unknown:
             out["unknown"] = unknown
         return out
+
+
+def _reset_dict(reset: store.UnscheduledReset | None) -> dict[str, Any] | None:
+    if reset is None:
+        return None
+    return {"observed_at": iso(reset.observed_at), "used_percent": reset.used_percent,
+            "before_observed_at": iso(reset.before_observed_at),
+            "before_percent": reset.before_percent,
+            "scheduled_reset_at": iso(reset.scheduled_reset_at)}
+
+
+def unscheduled_reset_words(row: Row, *, now: float) -> str | None:
+    """A row's unscheduled reset in words, or None: `Weekly reset early at Fri 22:01,
+    88% used before, ahead of Tue 00:52`."""
+    reset = row.unscheduled_reset
+    if reset is None:
+        return None
+    return (f"{row.label} reset early at {format_reset(reset.observed_at, now)}, "
+            f"{reset.before_percent:.0f}% used before, ahead of "
+            f"{format_reset(reset.scheduled_reset_at, now)}")
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -238,12 +269,16 @@ class Pull:
 @dataclass(frozen=True, kw_only=True, slots=True)
 class Limits:
     """`limits()`'s answer: the rows at `now`, in the limit harnesses' order; the
-    Codex pull when one was wanted; and `notes`, the problems met on the way."""
+    Codex pull when one was wanted; and `notes`, the problems met on the way.
+    `projection_minutes` is how many minutes of readings back from `now` each row's
+    projection fitted (`limits.projection_minutes`), for the text line to name; None
+    when not given. `as_dict()` leaves it out."""
 
     now: float
     rows: tuple[Row, ...]
     pull: Pull | None = None
     notes: tuple[str, ...] = ()
+    projection_minutes: float | None = None
 
     def of(self, harness: str) -> list[Row]:
         """The rows of one harness."""
@@ -374,6 +409,7 @@ def limits(*, harness: str | None = None, now: float | None = None, pull: bool =
     now = time.time() if now is None else float(now)
     settings = current(env)
     days = float(settings["limits.history_days"])
+    projection_minutes = float(settings["limits.projection_minutes"])
     targets = _account_targets(harness, usage_account, settings, env)
     wanted = tuple(dict.fromkeys(account.harness for account in targets))
     notes: list[str] = []
@@ -406,6 +442,8 @@ def limits(*, harness: str | None = None, now: float | None = None, pull: bool =
                 conn, targets, now=now, days=days, settings=settings, env=env,
                 notes=notes)
         found = _stored(conn, targets, store.cutoff(now, days))
+        resets = store.unscheduled_resets(conn, since=store.cutoff(now, days),
+                                          usage_account_ids=[a.id for a in targets])
     finally:
         conn.close()
     turns = _turns_available()
@@ -422,7 +460,7 @@ def limits(*, harness: str | None = None, now: float | None = None, pull: bool =
         account_rows = harness_rows(
             name, found.get(account.id, []), now=now, days=days,
             usage_account_id=account.id, source_root=account.source_root,
-            projection_minutes=float(settings["limits.projection_minutes"]))
+            projection_minutes=projection_minutes)
         rows.extend(replace(row, usage_account_id=account.id,
                             usage_account_name=account.name,
                             source_root=row.source_root or account.source_root)
@@ -448,7 +486,7 @@ def limits(*, harness: str | None = None, now: float | None = None, pull: bool =
             if result is None:
                 continue
             signin_by_account[account.id] = result.state
-            note = signin.words(result, name=f"{account.name} ({account.id})")
+            note = signin.words(result, name=f"{account.name} ({account.id})", env=env)
             if (result.state == signin.SIGNED_IN
                     and account.plan is not None and account.plan.tier is not None
                     and result.tier is not None and account.plan.tier != result.tier):
@@ -458,7 +496,47 @@ def limits(*, harness: str | None = None, now: float | None = None, pull: bool =
         rows = [replace(row, signin_state=signin_by_account.get(row.usage_account_id))
                 if row.usage_account_id in signin_by_account else row
                 for row in rows]
-    return Limits(now=now, rows=tuple(rows), pull=pulled, notes=tuple(notes))
+    if resets:
+        rows = [_with_unscheduled_reset(row, resets, found.get(row.usage_account_id, []),
+                                        now=now) for row in rows]
+    return Limits(now=now, rows=tuple(rows), pull=pulled, notes=tuple(notes),
+                  projection_minutes=projection_minutes)
+
+
+def _with_unscheduled_reset(row: Row, resets: list[store.UnscheduledReset],
+                            found: list[Reading], *, now: float) -> Row:
+    """``row`` with the newest of ``resets`` that is of its period (module doc); ``found``
+    is the stored readings of the row's account."""
+    if row.observed_at is UNKNOWN:
+        return row
+    minutes = None if row.window_minutes is UNKNOWN else row.window_minutes
+    seen = [reset for reset in resets
+            if reset.account_window == (row.usage_account_id, row.harness, row.limit_id,
+                                        minutes)
+            and reset.observed_at <= row.observed_at]
+    if not seen:
+        return row
+    if minutes is not None and row.resets_at is not UNKNOWN:
+        group = [reading for reading in found
+                 if reading.window == (row.harness, row.limit_id, minutes)]
+        winner = pick(row.harness, group, now)
+        seen = [reset for reset in seen
+                if period(_first_timed(group, since=reset.observed_at), winner)]
+    elif minutes is not None:
+        seen = [reset for reset in seen
+                if reset.observed_at >= row.observed_at - minutes * 60]
+    if not seen:
+        return row
+    return replace(row, unscheduled_reset=max(seen, key=lambda reset: reset.observed_at))
+
+
+def _first_timed(found: list[Reading], *, since: float) -> list[Reading]:
+    """The first of ``found`` observed at ``since`` or later that gives a reset time, with
+    any others observed at that same moment."""
+    timed = [reading for reading in found
+             if reading.resets_at is not None and reading.observed_at >= since]
+    first = min((reading.observed_at for reading in timed), default=None)
+    return [reading for reading in timed if reading.observed_at == first]
 
 
 def window(harness: str, limit_id: str, minutes: int, *, now: float | None = None,

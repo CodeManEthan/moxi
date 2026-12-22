@@ -22,8 +22,8 @@ from moxi import exit as codes, modules
 from moxi_dev.testing import time_settings
 
 from moxi_launcher import (api, brief as brief_result, catalog, cli, module, presets,
-                           queue, queue_store, quota, rotation, round_step, store, targets,
-                           tick, usage_client, waiter)
+                           queue, queue_store, quota, rotation, round_step, scratch, store,
+                           targets, tick, usage_client, waiter)
 
 REAL_UNDER_WAITER = targets._under_waiter
 CLAUDE_SUPPORT = tick.claude_stable_prefix_supported
@@ -969,8 +969,9 @@ def test_an_antigravity_run_composes_its_hand_off_parent_dir_as_an_added_dir(
     job = find("j")
     handoff_dir = tick.handoff_path(job, job.runs[0]).parent
     argv = launcher.composition.argv
-    assert argv.count("--add-dir") == 1
-    assert argv[argv.index("--add-dir") + 1] == str(handoff_dir)
+    own = scratch.place_of("x", scratch.JobOwner(job.seq, job.job_id, job.created_at))
+    assert [argv[at + 1] for at, word in enumerate(argv) if word == "--add-dir"] == [
+        str(handoff_dir), str(own)]
     assert launcher.composition.values["reach"]["dirs"] == [str(handoff_dir)]
 
 
@@ -1339,6 +1340,68 @@ def launched(usage, brief, tmp_path, *argv: str) -> queue_store.Job:
     job = find("j")
     assert job.state == "running"
     return job
+
+
+@pytest.mark.parametrize("target", ["headless", "slot"])
+def test_launch_request_marks_queued(usage, brief, tmp_path, target):
+    write_rotation(("a1", HARNESS_A, 1))
+    add(brief, tmp_path, "--id", "j", "--target", target)
+    launcher = Launcher()
+    run_tick(usage, launcher)
+    [asked] = launcher.requests
+    assert asked.queued is True
+    # The queue-foreground stamp stays a headless run's alone.
+    assert asked.queue_job == ("j" if target == "headless" else None)
+    # It survives the copy a launch is made from, and no other launch carries it.
+    assert api._with_ids(asked, HARNESS_A, target).queued is True
+    assert api.LaunchRequest().queued is False
+
+
+def test_immediate_failed_launch_notice_carries_line(usage, brief, tmp_path):
+    write_rotation(("a1", HARNESS_A, 1))
+    add(brief, tmp_path, "--id", "j", "--notify", "lead")
+    comms = Teller()
+
+    def launch(request, *, env=None):
+        rid = request.request_id
+        return SimpleNamespace(
+            state="failed", target="slot", reason="folder-untrusted", duplicate=False,
+            line=f"launch {rid} failed: the folder /w is not trusted; run: fix it")
+
+    run_tick(usage, launch, comms)
+    job = find("j")
+    assert (job.state, job.reason) == ("failed", "folder-untrusted")
+    [told] = [text for _, _, text in comms.sent if "j failed" in text]
+    assert ("(folder-untrusted: its launch failed: folder-untrusted: the folder /w is not "
+            "trusted; run: fix it)") in told
+
+
+@pytest.mark.parametrize("why, outcome, words", [
+    ("the CLAUDE_WELCOME screen showed in slot 2", "its session was ended, so slot 2 is free",
+     ": the CLAUDE_WELCOME screen showed in slot 2; its session was ended, so slot 2 is "
+     "free)"),
+    ("the folder /w is not trusted", None, ": the folder /w is not trusted)"),
+    (None, None, "its launch failed: screen-not-answered)")])
+def test_later_failed_launch_notice_carries_start_failed_why(usage, brief, tmp_path, why,
+                                                             outcome, words):
+    job = launched(usage, brief, tmp_path)
+    request_id = job.runs[-1]["request_id"]
+    conn = store.connect()
+    try:
+        store.set_state(conn, request_id, "failed", reason="screen-not-answered",
+                        leaving=("started",))
+        if why:
+            store.add_event(conn, "start-failed", {"why": why}, request_id=request_id)
+        if outcome:
+            store.add_event(conn, targets.SCREEN_ENDED, {"outcome_why": outcome},
+                            request_id=request_id)
+    finally:
+        conn.close()
+    comms = Teller()
+    run_tick(usage, comms=comms)
+    assert (find("j").state, find("j").reason) == ("failed", "screen-not-answered")
+    [told] = [text for _, _, text in comms.sent if "j failed" in text]
+    assert words in told
 
 
 def test_reap_learns_an_opencode_run_session_from_its_log(

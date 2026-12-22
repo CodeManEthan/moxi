@@ -2776,3 +2776,161 @@ def test_check_says_nothing_of_defaults_a_bare_launch_takes(monkeypatch):
     for text in ('[defaults]\npermission_mode = "plan"\n',
                  '[defaults]\nscratch = true\nrecycle_at_limit = "relaunch"\n'):
         assert _bare(text, only("turns", "usage", "slots")) == []
+
+
+# -- the rows a launch takes on its target ----------------------------------------------
+
+def _toy_acp(monkeypatch, links: str = '["slots", "projects", "comms"]'):
+    """The toy plain harness with an `acp` mode whose `links` are `links`, and turns'
+    ACP host and profile stood in for, so an `acp` launch of it resolves."""
+    import launcher_plain_kit as kit
+
+    meta = ('[catalog.modes.acp]\nwords = "toy acp"\ntargets = ["acp"]\n'
+            f'links = {links}\n'
+            '[catalog.help.acp]\ncommand = ["toy", "acp", "--help"]\nmodes = ["acp"]\n')
+    monkeypatch.setattr(presets, "acp_profile", lambda _harness: object())
+    monkeypatch.setattr(presets, "acp_host", lambda: "moxi-turns-acp-host")
+    return kit.install(monkeypatch, meta=meta)
+
+
+TOY_LINKS = only("comms", "projects", "slots", "turns")
+DIRECTOR_NOT_TAKEN = ("director is not taken by toy launches",
+                      "leave director out: a toy launch uses slots, projects")
+
+
+def toy_resolve(text: str = "", argv=(), **request):
+    """A toy launch of `argv` read by the parser, then resolved over `text`."""
+    parsed = catalog.parse(["--harness", "toy", *argv], "toy", available=TOY_LINKS)
+    return resolve(text, TOY_LINKS, typed=dict(parsed.values), **request)
+
+
+@pytest.mark.parametrize("argv", [["--director", "d"], ["--identity", "x"]])
+def test_an_acp_launch_takes_a_row_its_modes_links_take(monkeypatch, argv):
+    _toy_acp(monkeypatch)
+    got = toy_resolve("", ["--target", "acp", *argv])
+    assert got.target == "acp" and got.mode == "acp"
+    name = argv[0][2:]
+    assert got.values[name] == (["d"] if name == "director" else "x")
+
+
+def test_a_slot_launch_is_refused_a_row_only_acp_takes_in_todays_words(monkeypatch):
+    _toy_acp(monkeypatch)
+    with pytest.raises(NeedsModule) as caught:
+        toy_resolve("", ["--target", "slot", "--director", "d"])
+    assert (caught.value.problem, caught.value.hint) == DIRECTOR_NOT_TAKEN
+    # A comms name meets the plain composer, not the resolver.
+    assert toy_resolve("", ["--target", "slot", "--identity", "x"]).identity == "x"
+
+
+@pytest.mark.parametrize("table", ["[seat.s]\nharness = \"toy\"\ntarget = \"{target}\"\n",
+                                   "[defaults]\ntarget = \"{target}\"\n"])
+def test_the_target_a_preset_or_defaults_sets_decides_the_rows(monkeypatch, table):
+    _toy_acp(monkeypatch)
+    seat = {"seat": "s"} if table.startswith("[seat") else {}
+    got = toy_resolve(table.format(target="acp"), ["--director", "d"], **seat)
+    assert got.target == "acp" and got.values["director"] == ["d"]
+    with pytest.raises(NeedsModule) as caught:
+        toy_resolve(table.format(target="slot"), ["--director", "d"], **seat)
+    assert (caught.value.problem, caught.value.hint) == DIRECTOR_NOT_TAKEN
+    # A typed target wins over the layers' either way.
+    got = toy_resolve(table.format(target="slot"), ["--target", "acp", "--director", "d"],
+                      **seat)
+    assert got.target == "acp" and got.values["director"] == ["d"]
+    with pytest.raises(NeedsModule):
+        toy_resolve(table.format(target="acp"), ["--target", "slot", "--director", "d"],
+                    **seat)
+
+
+def test_with_no_target_anywhere_a_launch_is_a_terminal_one(monkeypatch):
+    _toy_acp(monkeypatch)
+    with pytest.raises(NeedsModule) as caught:
+        toy_resolve("", ["--director", "d"])
+    assert (caught.value.problem, caught.value.hint) == DIRECTOR_NOT_TAKEN
+    # A left-out target is taken out of the layers before the target is settled.
+    with pytest.raises(NeedsModule):
+        toy_resolve('[defaults]\ntarget = "acp"\n', ["--director", "d"],
+                    left_out=("target",))
+
+
+def test_a_presets_row_is_refused_on_a_target_that_doesnt_take_it(monkeypatch):
+    _toy_acp(monkeypatch)
+    text = '[seat.s]\nharness = "toy"\ntarget = "acp"\ndirector = ["d"]\n'
+    assert toy_resolve(text, seat="s").values["director"] == ["d"]
+    with pytest.raises(presets.BadPreset) as caught:
+        toy_resolve(text, ["--target", "slot"], seat="s")
+    assert (caught.value.problem, caught.value.hint) == (
+        f"seat.s: {DIRECTOR_NOT_TAKEN[0]}", DIRECTOR_NOT_TAKEN[1])
+
+
+def _check(text: str, name: str = "s") -> list[presets.Problem]:
+    found = presets.read(write(text))
+    return [p for p in presets.check_preset(found.get("seat", name),
+                                            defaults=found.defaults, available=TOY_LINKS)
+            if p.level == presets.ERROR]
+
+
+def test_presets_check_reads_a_row_on_the_target_the_preset_sets(monkeypatch):
+    _toy_acp(monkeypatch)
+    seat = '[seat.s]\nharness = "toy"\ndirector = ["d"]\n'
+    assert _check(seat + 'target = "acp"\n') == []
+    refused = _check(seat + 'target = "slot"\n')
+    assert [(p.key, p.problem, p.hint) for p in refused] == [
+        ("director", *DIRECTOR_NOT_TAKEN)]
+    # Set on no target: some target of toy takes it, and a terminal launch is refused.
+    assert _check(seat) == []
+    with pytest.raises(presets.BadPreset) as caught:
+        toy_resolve(seat, seat="s")
+    assert caught.value.problem == f"seat.s: {DIRECTOR_NOT_TAKEN[0]}"
+    # A bad target meets the refusal it meets today.
+    bad = _check(seat + 'target = "nowhere"\n')
+    assert [p.problem for p in bad if p.key == "target"] == [
+        "target cannot be 'nowhere'"]
+
+
+def test_a_save_checks_a_row_on_the_target_the_preset_sets(monkeypatch):
+    _toy_acp(monkeypatch)
+    write("")
+    presets.save("seat", "a", {"harness": "toy", "target": "acp", "director": ["d"]},
+                 available=TOY_LINKS)
+    presets.save("seat", "n", {"harness": "toy", "director": ["d"]}, available=TOY_LINKS)
+    with pytest.raises(presets.Unsaved) as caught:
+        presets.save("seat", "b", {"harness": "toy", "target": "slot",
+                                   "director": ["d"]}, available=TOY_LINKS)
+    assert caught.value.problem == f"seat.b: {DIRECTOR_NOT_TAKEN[0]}"
+    assert set(presets.read().seats) == {"a", "n"}
+
+
+def test_layered_lays_the_rows_some_target_takes_for_a_reader_that_launches_nothing(
+        monkeypatch):
+    _toy_acp(monkeypatch)
+    found = presets.read(write('[seat.s]\nharness = "toy"\ndirector = ["d"]\n'))
+    laid = presets.layered(Request(seat="s"), presets=found, available=TOY_LINKS,
+                           some_target=True)
+    assert laid.values["director"] == ["d"] and laid.sources["director"] == presets.PRESET
+    assert "notes_dir" not in laid.values
+    with pytest.raises(presets.BadPreset):
+        presets.layered(Request(seat="s"), presets=found, available=TOY_LINKS)
+    # `target` lays for the one given, and the row keeps the layers' value.
+    laid = presets.layered(Request(seat="s"), target="acp", presets=found,
+                           available=TOY_LINKS)
+    assert laid.values["director"] == ["d"] and laid.values["target"] == "terminal"
+    assert presets.target_of(Request(seat="s"), presets=found) == "terminal"
+
+
+def test_a_bare_launch_of_defaults_is_checked_on_the_target_they_set(monkeypatch):
+    _toy_acp(monkeypatch, links='["slots", "projects", "comms", "turns", "usage"]')
+    monkeypatch.setattr(catalog, "HARNESSES", ("toy",))
+    avail = only("comms", "projects", "slots", "turns", "usage")
+
+    def relaunch_lines(table):
+        return [p for p in presets.defaults_problems(table, available=avail)
+                if p.key == "recycle_at_limit"]
+
+    # On acp toy takes recycle_at_limit, and its relaunch needs a slot launch.
+    on_acp = relaunch_lines({"target": "acp", "recycle_at_limit": "relaunch"})
+    assert [p.problem for p in on_acp] == [
+        "a launch with no preset is refused: relaunch at limit needs slots and a slot "
+        "launch"]
+    # On a terminal, and on a slot, a toy launch doesn't take it.
+    assert relaunch_lines({"recycle_at_limit": "relaunch"}) == []
+    assert relaunch_lines({"target": "slot", "recycle_at_limit": "relaunch"}) == []

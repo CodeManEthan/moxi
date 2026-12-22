@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `moxi_dev.setting_keys.check_setting_keys` runs a module's guards on sample calls, each
+  in a new empty home, and fails a guard that reads a setting its `SETTING_KEYS` entry
+  doesn't name.
+- The pytest kit accepts `MOXI_TEST_PART=k/n`, n of 1 or more: it keeps every nth test
+  of what the rest of the selection and the run's `-m` and `-k` leave, in collected
+  order, from the kth on. `moxi-dev check` clears it from a suite's environment.
+- The contract check counts `mentions` among the core modules another module may import.
 - `moxi_dev.keep_sorted.check` skips the test that calls it, by raising
   `unittest.SkipTest`, where the package is in no git repository: neither its directory
   nor any above it holds a `.git`. It used to fail there with git's exit 128. Where there

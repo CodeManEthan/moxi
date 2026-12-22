@@ -5,6 +5,9 @@ details a list shows of one.
 (`sources(harness, heads=False)`) and keeps one `Entry` per main session:
 
 * Claude Code: each main transcript, with the number of subagent files under its session.
+  Its roots are each live root, each Cowork root and the store of pulled cloud sessions; a
+  stored copy's entry carries its claude.ai/code link and its newest line's time, both
+  from the cloud list, read once a gather.
 * OpenCode: each session row with no parent, with the number of rows naming it as parent.
 * Codex: each rollout that is not compressed and that no thread spawned, with the number
   of rollouts whose spawn link names its thread. A forked thread is a main session. The
@@ -149,6 +152,7 @@ name, so finds that overlap read each name once.
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import os
@@ -171,7 +175,7 @@ from .shape import (ANTIGRAVITY, CLAUDE, CODEX, GROK, HARNESSES, MUSE, OPENCODE,
                     UNKNOWN, Marker, Message, Request)
 from .view import TEXT_MAX, view_row
 from .writer import PERSON, opening, writer
-from .source import (ARCHIVE, LIVE, Source, claude_header, claude_named_head, codex_head,
+from .source import (ARCHIVE, CLOUD, LIVE, Source, claude_header, claude_named_head, codex_head,
                      codex_header, configured_cut, file_header, plain_unpack, root_origin,
                      roots as harness_roots, unpack)
 
@@ -234,14 +238,21 @@ class Entry:
 
     * `harness`, `session`: whose it is and the harness's own id for it.
     * `path`: the transcript, the rollout, or OpenCode's database.
-    * `changed_ns`: its last change in epoch nanoseconds: the file's mtime, or an OpenCode
-      row's `time_updated`; None where the row has none. `changed` is the same in seconds.
+    * `changed_ns`: its last change in epoch nanoseconds: the file's mtime, an OpenCode
+      row's `time_updated`, or for a stored copy of a cloud session its newest line's time
+      as the cloud list records it (the file's mtime where it records none); None where an
+      OpenCode row has none. `changed` is the same in seconds.
     * `size`: the file's size when it was listed, a cut-list entry's byte; None for an
       OpenCode session.
     * `subagents`: how many subagent files, child rows, spawned threads or child
       conversations it has; None for a Claude Code or Antigravity session whose
       subagents folder could not be listed.
     * `listed`: the listing entry itself, which `window` and the other reads take.
+    * `held_in`: the kind of root that holds it (`source.HELD_IN`).
+    * `link`: a stored copy's claude.ai/code link, from the cloud list; None for any
+      other session and for a copy the list does not name.
+    * `gaps`: the turns a stored copy is known to miss, from the cloud list
+      (`moxi_sessions.cloud`, "Gaps"); empty for any other session.
     """
 
     harness: str
@@ -252,6 +263,13 @@ class Entry:
     subagents: int | None
     listed: Listed = field(compare=False, repr=False)
     held_in: str = LIVE
+    link: str | None = None
+    gaps: tuple[dict, ...] = field(default=(), compare=False)
+
+    @property
+    def is_cloud(self) -> bool:
+        """Whether it is a stored copy of a cloud session (held in the cloud store)."""
+        return self.held_in == CLOUD
 
     @property
     def changed(self) -> float | None:
@@ -979,6 +997,64 @@ def _notices(text: Any, *, anywhere: bool = False) -> list[str]:
     return notices
 
 
+def _notice(notice: str) -> tuple[str | None, str | None, str | None, bool]:
+    """What one task notification says, as `(task_id, tool_use_id, status, interim)`,
+    read from its part before `<result>`, so a notification quoted in its result says
+    nothing here: each id and the status as its first tag of that name has it, stripped,
+    None where it has none or it is empty; `interim` when its note holds `INTERIM_NOTE`
+    or its status is `INTERIM_STATUS`. The callers judge what an end is."""
+    tags: dict[str, str] = {}
+    for name, value in _TAG.findall(notice.split("<result>", 1)[0]):
+        tags.setdefault(name, value.strip())
+    status = tags.get("status") or None
+    return (tags.get("task-id") or None, tags.get("tool-use-id") or None, status,
+            INTERIM_NOTE in tags.get("note", "") or status == INTERIM_STATUS)
+
+
+def ended_tasks(text: Any) -> tuple[str, ...]:
+    """The task ids whose end the Claude Code task notifications of a prompt tell, in
+    the order of the notifications, each id once.
+
+    `text` is a prompt as Claude Code's `UserPromptSubmit` hook gives it. It counts only
+    when it opens with a notification (after its opening characters and white space);
+    then each that follows the one before with only white space between is read too. A
+    notification quoted in another's result is part of that one, and one after other
+    text tells nothing. A notification tells an end when it has a task id and a status
+    that is neither empty nor `INTERIM_STATUS`, and its note does not hold
+    `INTERIM_NOTE`: any other status word is an end. Of two that name the same id the
+    later decides, and the id stands at its place. The id is the `<task-id>`, never the
+    `<tool-use-id>`, which can differ from the call a subagent's listing names.
+
+    Whether an id is a subagent's (`subagents`) or a background shell's is not said
+    here. Only Claude Code's notifications are read: text from another harness gives
+    `()`, and so does anything that is not text. Never raises."""
+    ends: dict[str, None] = {}
+    for notice in _notices(text):
+        task_id, _call, status, interim = _notice(notice)
+        if task_id is None:
+            continue
+        ends.pop(task_id, None)
+        if status is not None and not interim:
+            ends[task_id] = None
+    return tuple(ends)
+
+
+def ended_subagent(tool_response: Any) -> str | None:
+    """The agent id a Claude Code `Agent` tool call's result (older name `Task`) tells
+    the end of, else None.
+
+    `tool_response` is the object Claude Code's `PostToolUse` hook gives as
+    `tool_response`, which a transcript line holds as `toolUseResult`. A finished
+    subagent's result and a background start's both name it in `agentId`; a start's
+    `status` is `LAUNCHED`, and that is no end. A result with no `status` is an end. A
+    result of any other shape (no `agentId`, one that is not a non-empty string, not an
+    object) gives None, and so does another harness's. Never raises."""
+    if not isinstance(tool_response, dict) or tool_response.get("status") == LAUNCHED:
+        return None
+    agent_id = tool_response.get("agentId")
+    return agent_id if isinstance(agent_id, str) and agent_id else None
+
+
 def _claude_ends(entry: dict, found: dict, queued: list, position: int) -> None:
     """What a Claude Code line tells of its subagents' ends, kept in `found` under the
     ids a subagent is matched on (`Ends.found`); the newest line under an id replaces
@@ -998,7 +1074,10 @@ def _claude_ends(entry: dict, found: dict, queued: list, position: int) -> None:
     * A stop: `TaskStop`'s result, whose `toolUseResult` names the `task_id` it stopped
       and its `task_type`, kept under that id with the status `STOPPED`.
     * A subagent's tool result that is not a background launch's acknowledgement
-      (`LAUNCHED`), kept under its call with `toolUseResult.status`.
+      (`ended_subagent`), kept under its call with `toolUseResult.status`.
+
+    A notification is read by `_notice`, as `ended_tasks` reads it; this keeps an
+    interim one and one with no status, which `ended_tasks` leaves out.
     """
     kind = entry.get("type")
     at = claude.parse_timestamp(entry.get("timestamp"))
@@ -1026,13 +1105,9 @@ def _claude_ends(entry: dict, found: dict, queued: list, position: int) -> None:
         elif digest in queued:
             queued.remove(digest)        # the delivery of one already read
             continue
-        tags: dict[str, str] = {}
-        for name, value in _TAG.findall(notice.split("<result>", 1)[0]):
-            tags.setdefault(name, value.strip())
-        status = tags.get("status") or None
-        told = ("note", at, status,
-                INTERIM_NOTE in tags.get("note", "") or status == INTERIM_STATUS, position)
-        for key in (tags.get("tool-use-id"), tags.get("task-id")):
+        task_id, call, status, interim = _notice(notice)
+        told = ("note", at, status, interim, position)
+        for key in (call, task_id):
             if key:
                 found[key] = told
     if not isinstance(result, dict):
@@ -1046,8 +1121,7 @@ def _claude_ends(entry: dict, found: dict, queued: list, position: int) -> None:
     if isinstance(stopped, str) and stopped and isinstance(result.get("task_type"), str):
         found[stopped] = ("stop", at, STOPPED, False, position)
         return
-    if "agentId" not in result or result.get("status") == LAUNCHED \
-            or not isinstance(content, list):
+    if ended_subagent(result) is None or not isinstance(content, list):
         return
     status = result.get("status") if isinstance(result.get("status"), str) else None
     for block in content:
@@ -1274,6 +1348,28 @@ def _claude_entries(listing: Listing) -> list[Entry]:
             for e in listing if e.kind == "main"]
 
 
+def _cloud_entries(entries: list[Entry]) -> list[Entry]:
+    """A cloud store's entries with each one's link, gaps and newest line's time from the
+    cloud list (`cloud.by_store_id`), read once; an entry the list doesn't name keeps its
+    mtime and has no link."""
+    from . import cloud
+
+    if not entries:
+        return entries
+    listed = cloud.by_store_id()
+    out = []
+    for entry in entries:
+        item = listed.get(entry.session)
+        if item is None:
+            out.append(entry)
+            continue
+        newest = cloud.stamp_seconds(item.get("newest_line_at"))
+        out.append(dataclasses.replace(
+            entry, link=cloud.link(item["key"]), gaps=cloud.gaps_of(item),
+            changed_ns=entry.changed_ns if newest is None else round(newest * 1e9)))
+    return out
+
+
 def _opencode_entries(listing: Listing) -> list[Entry]:
     out = []
     children: Counter[str] = Counter()
@@ -1430,7 +1526,8 @@ class Catalog:
                     continue
                 targets = [
                     (hr.path,
-                     origin.configured if position == 0 and hr.held_in == LIVE else True,
+                     (origin.configured if position == 0 and hr.held_in == LIVE
+                      else hr.held_in != CLOUD),
                      hr.held_in)
                     for position, hr in enumerate(all_roots) if hr.held_in != ARCHIVE]
             harness_seen: set[str] = set()
@@ -1448,6 +1545,8 @@ class Catalog:
                 parts = _unlisted(listing)
                 if harness == CLAUDE:
                     root_entries = _claude_entries(listing)
+                    if listing.held_in == CLOUD:
+                        root_entries = _cloud_entries(root_entries)
                 elif harness == OPENCODE:
                     root_entries = _opencode_entries(listing)
                 elif harness == CODEX:

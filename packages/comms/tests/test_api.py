@@ -25,7 +25,7 @@ from conftest import LAUNCHES, wait_for_queue, wait_until, write_config
 import bind_kit
 from moxi import modules
 from moxi import exit as moxi_exit
-from moxi_comms import adapter, api, chat_address, cli, module, sending
+from moxi_comms import adapter, api, chat_address, cli, module, name_holders, sending
 from moxi_comms.api import tokens as api_tokens
 from moxi_comms.claimhold import ClaimServer
 from moxi_dev.testing import toml_string
@@ -41,10 +41,10 @@ def backend():
 
 # --------------------------------------------------------------------------- the pins
 
-def test_the_announcement_offers_interfaces_2_through_9():
-    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9})
+def test_the_announcement_offers_interfaces_2_through_9_and_11():
+    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9, 11})
     assert module.API == "moxi_comms.api"
-    assert api.INTERFACE == 9
+    assert api.INTERFACE == 11
 
 
 def test_the_codex_wrapper_takes_a_resume():
@@ -166,6 +166,11 @@ def test_load_finds_comms_and_its_api():
     modules.reset()
     assert not modules.load("comms", interface=10).ok
     modules.reset()
+    found = modules.load("comms", interface=11)
+    assert found.api is api and callable(found.api.keeps_person_mark)
+    modules.reset()
+    assert not modules.load("comms", interface=12).ok
+    modules.reset()
     assert not modules.load("comms", interface=1).ok
 
 
@@ -194,7 +199,8 @@ def test_interface_2_holds_its_names():
         "tell", "retry_told", "told_records", "Told", "Send", "Try", "TELL_BOUND_S",
         "TELL_KEEP_DAYS", "SENDING_S", "TOLD_STATES", "SEND_STATES", "RETRIED",
         "tell_operator", "OperatorTell", "OPERATOR_RING_WAIT_MAX_S",
-        "chat_link", "ChatLink", "operator_words", "OperatorWords"}
+        "chat_link", "ChatLink", "operator_words", "OperatorWords",
+        "keeps_person_mark"}
     for name in api.__all__:
         assert hasattr(api, name), name
     assert api.ClaimServer is ClaimServer
@@ -217,6 +223,16 @@ def test_interface_9_is_the_read_of_the_replies_to_one_message():
     assert list(params) == ["identity", "reply_to", "author", "timeout_s"]
     assert params["timeout_s"].kind is inspect.Parameter.KEYWORD_ONLY
     assert params["timeout_s"].default == api.READ_DEADLINE
+
+
+def test_interface_11_is_the_person_mark():
+    params = inspect.signature(api.keeps_person_mark).parameters
+    assert list(params) == ["timeout_s"]
+    assert params["timeout_s"].kind is inspect.Parameter.KEYWORD_ONLY
+    assert params["timeout_s"].default == api.READ_DEADLINE
+    # Every public send takes no mark: only the page's server and the terminal set one.
+    assert "person" not in inspect.signature(api.send).parameters
+    assert "person" not in inspect.signature(api.check).parameters
 
 
 def test_interfaces_4_and_5_are_the_teller_and_owner_route():
@@ -253,7 +269,7 @@ def test_the_send_and_check_signatures():
         assert list(params) == ["sender", "to", "text", "posture", "reply_to", "new",
                                 "audience", "held", "cap", "no_cap", "timeout_s",
                                 "standing", "new_name", "interrupt", "expires", "ask",
-                                "asks", "see", "on"], fn
+                                "asks", "see", "on", "words", "asked"], fn
         assert all(params[n].kind is inspect.Parameter.KEYWORD_ONLY
                    for n in list(params)[3:])
         assert params["posture"].default is inspect.Parameter.empty
@@ -261,8 +277,8 @@ def test_the_send_and_check_signatures():
         assert [params[n].default for n in ("reply_to", "new", "audience", "held", "cap",
                                             "no_cap", "standing", "new_name")] == [
             None, False, None, False, None, False, False, False]
-        assert [params[n].default for n in ("ask", "asks", "see", "on")] == [
-            (), (), (), None]
+        assert [params[n].default for n in ("ask", "asks", "see", "on", "words",
+                                            "asked")] == [(), (), (), None, None, None]
 
 
 def test_the_outcomes_deliveries_and_exit_codes():
@@ -437,7 +453,9 @@ def test_chat_link_is_not_linked_after_a_ring_that_was_not_accepted(rig, bind):
         CHAT, held=True, recorded=True, wake="works", linked=False)
 
 
-def test_chat_link_requires_the_connector_to_hold_the_name(rig, bind):
+def test_chat_link_requires_the_connector_to_hold_the_name(rig, bind, monkeypatch):
+    # Another kind binds the chat's name as the daemon lets it without the connector module.
+    monkeypatch.setattr(name_holders, "connector_installed", lambda: False)
     bind(name=CHAT, global_=True, adapter="claude-shim")
     _record_chat("works")
     assert api.chat_link() == api.ChatLink(
@@ -780,6 +798,74 @@ def test_the_operator_lane(rig):
     assert [(r.qualified, r.delivery) for r in got.recipients] == [(R_SCOPED, "live")]
     wait_for_queue(reviewer, 1)
     assert reviewer.queue[0]["author"]["name"] == "operator"
+
+
+#: The operator's words as said: embedded double quotes, an emoji, and characters
+#: outside cp1252.
+SAID = ('Yes, "B" first.', "ship it 🚀", "да, 好的 Ω")
+ASKED = "Which lands first – “A” or “B”?"
+
+
+def _posted(rig) -> int:
+    return len(rig.record.history(rig.names_channel))
+
+
+def test_send_carries_the_operators_words_and_check_posts_nothing(rig):
+    rig.shim(name="reviewer", scope="proj-a")
+    operator = api.Sender.operator(rig.prov.operator_user_id)
+    before = _posted(rig)
+    checked = api.check(operator, R_SCOPED, "B first.", posture=None, words=list(SAID),
+                        asked=ASKED)
+    assert (checked.outcome, checked.refusal) == ("would-send", None), checked.lines()
+    assert _posted(rig) == before
+    got = api.send(operator, R_SCOPED, "B first.", posture=None, words=list(SAID),
+                   asked=ASKED)
+    assert got.outcome == "sent", got.lines()
+    text = api.attributed(got.message_id)["text"]
+    assert text.startswith("B first.\n::words ") and "🚀" in text
+    said = api.operator_words(got.message_id)
+    assert (said.said, said.asked, said.why) == (SAID, ASKED, None)
+
+
+@pytest.mark.parametrize("call", [api.send, api.check])
+@pytest.mark.parametrize("words, asked, why", [
+    (None, "Which?", "a question with no words"),
+    ([], None, "there are no words"),
+    ("Yes.", None, "a list of quotes"),
+    ([" "], None, "a quote is empty"),
+    (["one\ntwo"], None, "a quote holds a line break"),
+    (["q"] * 9, None, "9 quotes"),
+    (["a" * 1000, "b" * 800], "c", "1801 characters"),
+])
+def test_words_that_cannot_go_are_refused_and_nothing_is_sent(rig, call, words, asked,
+                                                              why):
+    rig.shim(name="reviewer", scope="proj-a")
+    before = _posted(rig)
+    got = call(api.Sender.operator(rig.prov.operator_user_id), R_SCOPED, "x",
+               posture=None, words=words, asked=asked)
+    assert (got.outcome, got.refusal.code, got.message_id) == (
+        "refused", "words-shape", None), got.lines()
+    assert why in got.refusal.text and "Nothing was sent" in got.refusal.text
+    assert _posted(rig) == before
+
+
+@pytest.mark.parametrize("call", [api.send, api.check])
+def test_prose_ending_in_a_words_line_is_refused_beside_structured_words(rig, call):
+    rig.shim(name="reviewer", scope="proj-a")
+    before = _posted(rig)
+    got = call(api.Sender.operator(rig.prov.operator_user_id), R_SCOPED,
+               'So.\n::words {"said": ["Yes."]}', posture=None, words=["Yes."])
+    assert (got.outcome, got.refusal.code) == ("refused", "words-line"), got.lines()
+    assert _posted(rig) == before
+
+
+def test_a_message_of_only_the_words_line_goes(rig):
+    rig.shim(name="reviewer", scope="proj-a")
+    got = api.send(api.Sender.operator(rig.prov.operator_user_id), R_SCOPED, "",
+                   posture=None, words=["Yes."])
+    assert got.outcome == "sent", got.lines()
+    assert api.attributed(got.message_id)["text"] == '::words {"said": ["Yes."]}'
+    assert api.operator_words(got.message_id).said == ("Yes.",)
 
 
 def test_a_config_that_does_not_load_is_a_refusal(rig):

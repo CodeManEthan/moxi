@@ -20,6 +20,7 @@
     moxi comms whois <name>
     moxi comms explain <identity> [<message-id>]
     moxi comms notices [--json | --resolve MESSAGE-ID RECIPIENT --as NAME]
+    moxi comms unseen [--json | --send-again|--let-go MESSAGE-ID RECIPIENT --as NAME]
     moxi comms cache [<name> | <session-id>] ...   (the policy's cache callers only)
     moxi comms doctor
     moxi comms migrate [--dry-run]
@@ -213,10 +214,12 @@ def _offline(e: DaemonOffline) -> int:
 def cmd_send(args, ctx: Context) -> int:
     """`moxi comms send`: the library's send, rendered. It decides nothing of its own.
     With `--as NAME`, a program's send under the send-only name NAME
-    (`cmd_send_under`)."""
+    (`cmd_send_under`). On the operator's lane the send runs the person test, and a
+    test that holds marks the message (`sending.PERSON_TEST`)."""
     tags = [t.strip() for t in args.to.split(",") if t.strip()]
     if getattr(args, "as_name", None) is not None:
         return cmd_send_under(args, ctx, tags)
+    args.person = sending.PERSON_TEST
     return _render(ctx, sending.run(ctx, args, tags=tags))
 
 
@@ -258,7 +261,9 @@ def cmd_send_under(args, ctx: Context, tags) -> int:
 
 
 def cmd_reply(args, ctx: Context) -> int:
-    """`moxi comms reply`: the library's reply, rendered."""
+    """`moxi comms reply`: the library's reply, rendered, with the person test on the
+    operator's lane as `cmd_send` runs it."""
+    args.person = sending.PERSON_TEST
     return _render(ctx, sending.run(ctx, args))
 
 
@@ -529,7 +534,18 @@ def cmd_explain(args, ctx: Context) -> int:
                 ctx.say(line)
         elif args.message_id is not None:
             dropped = books.read_dropped(qualified, args.message_id)
-            if dropped is not None:
+            hands = books.read_hands(name=qualified, message_id=args.message_id)
+            if hands:
+                from .daemon import CASE_REASONS, CASE_UNSEEN
+                from .unseen import view as unseen_view
+
+                ctx.say(f"{qualified}   {CASE_UNSEEN}   message {args.message_id}")
+                ctx.say("")
+                ctx.say("\n".join(_wrap(CASE_REASONS[CASE_UNSEEN], 74, "  ")))
+                ctx.say("")
+                for line in _field("sent", _hand_fact(unseen_view(hands[-1]))):
+                    ctx.say(line)
+            elif dropped is not None:
                 from .daemon import CASE_REASONS
 
                 ctx.say(f"{qualified}   {dropped}   message {args.message_id}")
@@ -950,6 +966,90 @@ def cmd_notices(args, ctx: Context) -> int:
     return moxi_exit.OK
 
 
+def cmd_unseen(args, ctx: Context) -> int:
+    """`moxi comms unseen`: the messages sent into a terminal that hasn't shown them,
+    read from comms' store, so it works with the daemon down; or one choice for one of
+    them: `--send-again` puts it back in its recipient's row and sends it again,
+    `--let-go` ends it there so the messages behind it move. The choice is the daemon's:
+    with the daemon down nothing changes. The first choice, or a sighting before it,
+    wins.
+
+    Exits: `OK`; `USAGE`; `REFUSED` when the message was never sent into that
+    recipient's terminal; `TEMPFAIL` with the daemon down; `ERROR` when the store
+    can't be read."""
+    from . import pagereads, unseen
+
+    chosen = args.send_again or args.let_go
+    if (chosen is not None) != (args.as_name is not None):
+        ctx.say("--send-again or --let-go goes with --as")
+        return moxi_exit.USAGE
+    if chosen is None:
+        try:
+            hands = unseen.rows(env=ctx.env)
+        except sqlite3.Error as exc:
+            ctx.say(f"the messages sent into terminals can't be read: {exc}")
+            return moxi_exit.ERROR
+        if args.json:
+            ctx.say(json.dumps({"unseen": hands}, sort_keys=True))
+        elif not hands:
+            ctx.say("No message sent into a terminal is waiting to show there.")
+        else:
+            for hand in hands:
+                ctx.say(f"{times.moment(hand['sent_at'])}  message {hand['message_id']} to "
+                        f"{hand['recipient']}  ({hand['adapter']})"
+                        f"{unseen.told_words(hand)}")
+        return moxi_exit.OK
+    message_id, recipient = chosen
+    if not pagereads.is_message_id(message_id) or not recipient or not args.as_name.strip():
+        ctx.say("--send-again and --let-go need a numeric MESSAGE-ID, a RECIPIENT and "
+                "--as NAME")
+        return moxi_exit.USAGE
+    choice = unseen.SEND_AGAIN if args.send_again else unseen.LET_GO
+    qualified = identity_of(recipient)
+    try:
+        client = ctx.daemon()
+    except DaemonOffline as exc:
+        ctx.say(f"{exc}\nNothing was changed: the daemon makes this choice.")
+        return _offline(exc)
+    try:
+        answer = client.call("unseen", {"message_id": message_id, "recipient": qualified,
+                                        "choice": choice, "by": args.as_name.strip()})
+    except DaemonError as exc:
+        ctx.say(f"{exc}. Nothing was changed.")
+        return moxi_exit.REFUSED if exc.refused else moxi_exit.ERROR
+    finally:
+        client.close()
+    ctx.say(_unseen_answer(answer, choice))
+    return moxi_exit.OK
+
+
+def _unseen_answer(answer: dict, choice: str) -> str:
+    """What `moxi comms unseen` says of the daemon's answer to one choice."""
+    from . import unseen
+
+    mid, q = answer["message_id"], answer["recipient"]
+    state, by = answer["state"], answer.get("ended_by")
+    at = times.moment(answer["ended_at"]) if answer.get("ended_at") else "just now"
+    if answer["chosen"]:
+        if answer.get("dropped"):
+            return (f"Message {mid} to {q} came back from its terminal "
+                    f"{answer['dropped']}: it was dropped, not sent again.")
+        if choice == unseen.SEND_AGAIN:
+            return (f"Message {mid} to {q} is sent again: it goes into the terminal as "
+                    "soon as its session takes it. If it was only late, it shows twice.")
+        return (f"Message {mid} to {q} is let go: it won't be sent again, and the "
+                "messages behind it move.")
+    if state == books.SEEN:
+        return f"It was seen at {at}. Nothing was changed."
+    if state in (books.REFUSED, books.NEVER_HAD_IT):
+        return (f"It came back from the terminal at {at} ({state}) and waits in its row "
+                "again. Nothing was changed.")
+    if state == books.OPEN:
+        return "It is still open. Nothing was changed."
+    who = f" by {by}" if by else ""
+    return f"It was already {state}{who} at {at}. Nothing was changed."
+
+
 def cmd_send_only(args, ctx: Context) -> int:
     """`moxi comms send-only add|renew|remove NAME`: a program's send-only name, written
     straight to comms.db and the credential chain under the reserved names' lock, so each
@@ -1197,12 +1297,31 @@ def _render_facts(info: dict) -> list[str]:
     lines += _field("waiting", "none" if not waiting
                     else f"{len(waiting)} in the queue for its next release point: "
                          f"{', '.join(waiting[:5])}")
+    hand = None if d is None else d.get("hand")
+    if hand is not None:
+        lines += _field("sent", _hand_fact(hand))
+    if d is not None and d.get("unsent_reason"):
+        lines += _field("unsent", f"its session's words: {d['unsent_reason']}")
     lines += _render_cursor(info["cursor"]).splitlines()
 
     if info["digest"]:
         lines += ["", "  the text this identity was shown, verbatim:"]
         lines += _digest_lines(info["digest"])
     return lines
+
+
+def _hand_fact(hand: dict) -> str:
+    """`explain`'s line for the newest time the message was sent into a terminal."""
+    from .unseen import told_words
+
+    sent = f"into its {hand['adapter']} terminal {times.moment(hand['sent_at'])}"
+    if hand["state"] == books.OPEN:
+        session = ("" if hand.get("launch_bound") is None
+                   else "; its launch is bound" if hand["launch_bound"]
+                   else "; its launch isn't bound")
+        return f"{sent}, not shown there yet{session}{told_words(hand)}"
+    by = f" by {hand['ended_by']}" if hand.get("ended_by") else ""
+    return f"{sent}, ended {hand['state']}{by} {times.moment(hand['ended_at'])}"
 
 
 def _digest_lines(digest: str, max_lines: int = 14, max_chars: int = 900) -> list[str]:
@@ -1288,6 +1407,9 @@ CHECK_HELP = ("run every check this send makes before posting and then stop: pos
               "and records nothing. Prints \"would send N message(s) to NAMES\", any "
               "held: lines and every NOTE the post would print, exit 0; or the send's own "
               "refusal, with its exit code")
+TEXT_HELP = ("the message, in your own words. It never carries the operator's words: a "
+             "relay of what the operator said goes in the structured words field of the "
+             "session's comms send or reply tool, never on this command line")
 
 def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog=prog, description="agent-to-agent comms")
@@ -1325,7 +1447,7 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
 
     s = sub.add_parser("send", help="message an identity by name")
     s.add_argument("to", help="name, or a comma-separated list (one post, one thread)")
-    s.add_argument("text")
+    s.add_argument("text", help=TEXT_HELP)
     s.add_argument("--reply-to", dest="reply_to",
                    help="correlate with this message id (rides the machine line as "
                         "re:<id>; digits only)")
@@ -1367,7 +1489,7 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
 
     r = sub.add_parser("reply", help="answer a message")
     r.add_argument("message_id")
-    r.add_argument("text")
+    r.add_argument("text", help=TEXT_HELP)
     r.add_argument("--standing", action="store_true",
                    help="declare that every recipient is a STANDING identity (the "
                         "message's author, or for your own message its recipients); "
@@ -1476,6 +1598,23 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
                    help="the person or agent resolving the obligation (required with "
                         "--resolve)")
     n.set_defaults(func=cmd_notices)
+
+    un = sub.add_parser("unseen", help="messages sent into a terminal that hasn't shown "
+                                       "them, and the choice for one")
+    unseen_action = un.add_mutually_exclusive_group()
+    unseen_action.add_argument(
+        "--json", action="store_true",
+        help="print one JSON object with the open ones, oldest first")
+    unseen_action.add_argument(
+        "--send-again", dest="send_again", nargs=2, metavar=("MESSAGE-ID", "RECIPIENT"),
+        help="put it back in the recipient's row and send it again (if it is only late, "
+             "it shows twice)")
+    unseen_action.add_argument(
+        "--let-go", dest="let_go", nargs=2, metavar=("MESSAGE-ID", "RECIPIENT"),
+        help="end it there, so the messages behind it move")
+    un.add_argument("--as", dest="as_name", metavar="NAME",
+                    help="the person or agent choosing (required with a choice)")
+    un.set_defaults(func=cmd_unseen)
 
     rs = sub.add_parser("reserved", help="the send-only names modules reserve")
     rs_sub = rs.add_subparsers(dest="action", required=True)

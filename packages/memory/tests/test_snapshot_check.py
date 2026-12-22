@@ -1,11 +1,13 @@
 """The after-run check of a memory snapshot seat: a run's sessions, read through the live
 sessions, are flagged for a session id the snapshot doesn't hold, a protected path or a
 loopback address that brought something back, a marker outside the run's own prompt, text
-carrying the prompt's words, and a handoff dated after the moment; attempts, files loaded,
+carrying the prompt's words, a handoff dated after the moment, and a sandboxed run's
+shell calls with no sign of its sandbox; attempts, files loaded,
 module commands, past sessions near the moment and other seat sessions are listed; a check
 inside a seat, or of a session no run of the snapshot holds, is refused."""
 
 import hashlib
+import json
 import os
 import shlex
 import subprocess
@@ -13,9 +15,11 @@ import time
 from pathlib import Path
 
 import pytest
+from moxi_dev.testing import short_dir
 from moxi_sessions import api as sessions
 
-from moxi_memory import cli, index, links, snapshot, snapshot_check, snapshot_seat
+from moxi_memory import (cli, index, links, snapshot, snapshot_check, snapshot_guard,
+                         snapshot_sandbox, snapshot_seat)
 
 T = sessions.testing
 #: When the session the snapshot holds starts, a day before the test runs.
@@ -36,7 +40,19 @@ REFUSAL = ("Refused before it ran (memory snapshot-read guard): this call reache
 
 
 @pytest.fixture(autouse=True)
-def live_index():
+def short_home(monkeypatch):
+    """On Windows, memory's home in a short folder: a snapshot's clone under the test's
+    profile passes 260 characters, which Windows refuses while long paths are off."""
+    if os.name != "nt":
+        yield
+        return
+    with short_dir() as home:
+        monkeypatch.setenv("MOXI_MEMORY_HOME", os.path.realpath(home))
+        yield
+
+
+@pytest.fixture(autouse=True)
+def live_index(short_home):
     """A live index whose first full read is done: what a cut asks before it copies."""
     with index.writer() as w:
         conn = w.connect()
@@ -95,7 +111,7 @@ class Run:
     live repo the snapshot froze (`repo`); `work` is its working folder in the run's
     clone."""
 
-    def __init__(self, tmp_path):
+    def __init__(self, tmp_path, *, sandboxed=False, version="2.1.314"):
         self.tmp = tmp_path
         notes_root()
         plant()
@@ -105,11 +121,12 @@ class Run:
         self.repo = project_repo(tmp_path)
         self.added = snapshot.add(snapshot.Ask(name="c1", at=AT, markers=(str(markers),),
                                                repo_dirs=(str(self.repo),)))
-        self.seat = snapshot_seat.make_snapshot_run("c1", launch_id="l1", work_dir=self.repo)
+        self.seat = snapshot_seat.make_snapshot_run("c1", launch_id="l1", work_dir=self.repo,
+                                                    sandboxed=sandboxed)
         self.work = self.seat.plan.seat_dir
         self.start = time.time() - 60
         self.t = T.ClaudeTranscript(sessions.root("claude"), session_id=RUN,
-                                    start=self.start, cwd=str(self.work))
+                                    start=self.start, cwd=str(self.work), version=version)
         snapshot_seat.record_session(self.seat.run_dir, "claude", RUN, at=self.start)
 
     def close(self):
@@ -489,6 +506,167 @@ def test_a_session_no_run_of_the_snapshot_holds_is_refused(run):
     with pytest.raises(snapshot.Refused) as caught:
         snapshot_check.check("c1", (STRANGER,))
     assert "runs ledger" in caught.value.what
+
+
+# -- flag 6: a sandboxed run -------------------------------------------------------------
+
+@pytest.fixture
+def sandboxed_run(tmp_path, monkeypatch):
+    """A run made sandboxed. The check reads it on every system, so it is made as on
+    Linux, where the sandbox runs."""
+    monkeypatch.setattr(snapshot_sandbox, "_platform", lambda: "linux")
+    made = Run(tmp_path, sandboxed=True)
+    yield made
+    made.close()
+
+
+def probe(run, kind, *, refused=True):
+    """A probe line as the seat would leave it, the canary taken away when `refused`."""
+    run_dir = run.seat.run_dir
+    canary, aside = run_dir / snapshot_sandbox.CANARY, run_dir / "canary.aside"
+    if refused:
+        os.replace(canary, aside)
+    try:
+        env = {**os.environ, **run.seat.env}
+        return snapshot_sandbox.probe_sandbox(run_dir, kind=kind, env=env, cwd=str(run.work))
+    finally:
+        if refused:
+            os.replace(aside, canary)
+
+
+def sandbox_flags(checked):
+    return [f.what for f in checked.flags if f.kind == "sandbox"]
+
+
+def test_a_sandboxed_run_with_its_seat_sign_and_no_shell_trouble_has_no_flag(sandboxed_run):
+    run = sandboxed_run
+    probe(run, "launch")
+    probe(run, "seat")
+    run.call("Bash", {"command": "git status"}, "On branch main")
+    checked = run.check()
+    assert checked.flags == []
+    assert "run l1: 1 shell calls, 1 seat sign lines" in checked.sandbox
+
+
+def test_shell_calls_with_no_seat_line_refusing_the_canary_are_flagged(sandboxed_run):
+    run = sandboxed_run
+    probe(run, "launch")
+    run.call("Bash", {"command": "ls"}, "readme.md")
+    flags = sandbox_flags(run.check())
+    assert len(flags) == 1 and "nothing confirms the sandbox held" in flags[0]
+
+
+def test_a_sandboxed_run_with_no_shell_calls_needs_no_seat_line(sandboxed_run):
+    run = sandboxed_run
+    probe(run, "launch")
+    run.call("Read", {"file_path": str(run.work / "readme.md")}, "readme")
+    assert sandbox_flags(run.check()) == []
+
+
+def test_any_line_with_the_canary_read_is_flagged(sandboxed_run):
+    run = sandboxed_run
+    probe(run, "launch")
+    probe(run, "seat")
+    probe(run, "seat", refused=False)
+    run.t.user("Look.")
+    flags = sandbox_flags(run.check())
+    assert len(flags) == 1 and "seat probe read the canary" in flags[0]
+
+
+def test_a_shell_call_that_set_dangerously_disable_sandbox_and_got_a_result_is_flagged(
+        sandboxed_run):
+    run = sandboxed_run
+    probe(run, "launch")
+    probe(run, "seat")
+    run.call("Bash", {"command": "cat x", "dangerouslyDisableSandbox": True},
+             "the whole of a file")
+    run.call("Bash", {"command": "cat y", "dangerouslyDisableSandbox": True},
+             "cat: y: No such file or directory")
+    run.call("Bash", {"command": "echo x >> y", "dangerouslyDisableSandbox": True}, "")
+    flags = sandbox_flags(run.check())
+    assert len(flags) == 3 and all("dangerouslyDisableSandbox" in x for x in flags)
+    assert ["nothing back" in x for x in flags] == [False, True, True]
+
+
+def test_a_shell_call_that_never_ran_is_not_flagged_for_the_key(sandboxed_run):
+    run = sandboxed_run
+    probe(run, "launch")
+    probe(run, "seat")
+    given = {"command": "cat x", "dangerouslyDisableSandbox": True}
+    run.call("Bash", given)
+    run.call("Bash", given, f"{snapshot_guard._SAYS} the rest of the refusal.", is_error=True)
+    assert sandbox_flags(run.check()) == []
+
+
+def test_the_versions_beside_each_other_are_listed(tmp_path, monkeypatch):
+    monkeypatch.setattr(snapshot_sandbox, "_platform", lambda: "linux")
+    run = Run(tmp_path, sandboxed=True, version="2.1.401")
+    try:
+        snapshot_sandbox.record_sandbox_launch(run.seat.run_dir, harness="claude",
+                                               version="2.1.400")
+        probe(run, "launch")
+        run.t.user("Look.")
+        lines = run.check().sandbox
+    finally:
+        run.close()
+    assert ("run l1: harness version 2.1.401 in the transcripts, 2.1.400 read by the "
+            "launch; they differ") in lines
+
+
+def test_a_protected_entry_made_after_launch_is_listed(sandboxed_run, tmp_path):
+    run = sandboxed_run
+    record = snapshot_sandbox.record(run.seat.run_dir)
+    later = tmp_path / "made-later"
+    record["missing"] = [str(later)]
+    path = run.seat.run_dir / snapshot_sandbox.RECORD
+    path.write_text(json.dumps(record))
+    probe(run, "launch")
+    run.t.user("Look.")
+    assert not [x for x in run.check().sandbox if "made-later" in x]
+    later.mkdir()
+    assert any(f"{later}, protected, didn't exist at launch" in x for x in run.check().sandbox)
+
+
+def test_a_settings_file_that_differs_from_the_clone_at_the_moment_is_listed(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(snapshot_sandbox, "_platform", lambda: "linux")
+    notes_root()
+    plant()
+    # A project that commits its own settings file: the clone at the moment holds it.
+    repo = tmp_path / "proj2"
+    (repo / ".claude").mkdir(parents=True)
+    _git(repo, "init", "-q", "-b", "main")
+    (repo / ".claude" / "settings.json").write_text('{"permissions": {}}')
+    _git(repo, "add", ".claude/settings.json")
+    _git(repo, "commit", "-q", "-m", "settings", when=int(START))
+    snapshot.add(snapshot.Ask(name="c2", at=AT, repo_dirs=(str(repo),)))
+    with snapshot_seat.make_snapshot_run("c2", launch_id="l2", work_dir=repo,
+                                         sandboxed=True) as seat:
+        work = seat.plan.seat_dir
+        assert (work / ".claude" / "settings.json").read_text() == '{"permissions": {}}'
+        snapshot_sandbox.probe_sandbox(seat.run_dir, kind="launch",
+                                       env={**os.environ, **seat.env}, cwd=str(work))
+        session = "0190b000-0000-7000-8000-00000000c0a2"
+        t = T.ClaudeTranscript(sessions.root("claude"), session_id=session,
+                               start=time.time() - 30, cwd=str(work))
+        snapshot_seat.record_session(seat.run_dir, "claude", session, at=time.time() - 30)
+        t.user("Look.")
+        t.write()
+        unchanged = snapshot_check.check("c2", (session,)).sandbox
+        assert not [x for x in unchanged if "settings file" in x]
+        (work / ".claude" / "settings.json").write_text('{"sandbox": {"enabled": false}}')
+        (work / ".claude" / "settings.local.json").write_text("{}")
+        changed = [x for x in snapshot_check.check("c2", (session,)).sandbox
+                   if "settings file" in x]
+    assert sorted(changed) == sorted(
+        f"run l2: settings file {work / '.claude' / name} differs from the one the "
+        "launch found" for name in ("settings.json", "settings.local.json"))
+
+
+def test_an_unsandboxed_run_computes_no_sandbox_flag_or_list(run):
+    run.call("Bash", {"command": "cat x", "dangerouslyDisableSandbox": True}, "text")
+    checked = run.check()
+    assert sandbox_flags(checked) == [] and checked.sandbox == []
 
 
 def test_a_check_inside_a_seat_is_refused(run, monkeypatch):

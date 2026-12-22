@@ -34,6 +34,7 @@ members = [
     "packages/cloud",
     "packages/machines",
     "packages/remote",
+    "packages/browsers",
 ]
 
 [tool.uv.sources]
@@ -64,6 +65,7 @@ moxi-fleet = { workspace = true }
 moxi-cloud = { workspace = true }
 moxi-machines = { workspace = true }
 moxi-remote = { workspace = true }
+moxi-browsers = { workspace = true }
 
 # The contributor's tools: `uv sync` installs moxi-dev, whose `moxi-dev check` runs the
 # checks a change must pass.
@@ -86,7 +88,9 @@ dev = ["moxi-dev"]
 # and every full-jobs job must pass. Never excused, whatever it says: check-job, a
 # job still running, and a job missing from the run (a rerun that runs it is the way).
 [tool.moxi-publishing]
-not-ready = []
+not-ready = [
+    "moxi-browsers",
+]
 ready = [
     "moxi",
     "moxi-cache",
@@ -121,13 +125,17 @@ check-job = "linux"
 excusable-systems = ["macos", "windows"]
 full-jobs = [
     "browser (ui, chromium)",
-    "browser (ui, firefox)",
+    "browser (ui, firefox, 1 of 2)",
+    "browser (ui, firefox, 2 of 2)",
     "browser (cache, chromium)",
     "browser (cache, firefox)",
     "browser (comms, chromium)",
     "browser (comms, firefox)",
-    "browser (launcher, chromium)",
-    "browser (launcher, firefox)",
+    "browser (launcher, chromium, 1 of 2)",
+    "browser (launcher, chromium, 2 of 2)",
+    "browser (launcher, firefox, 1 of 3)",
+    "browser (launcher, firefox, 2 of 3)",
+    "browser (launcher, firefox, 3 of 3)",
     "browser (usage, chromium)",
     "browser (usage, firefox)",
     "browser (loadout, chromium)",
@@ -148,6 +156,7 @@ full-jobs = [
     "browser (repo, firefox)",
     "browser (statusline, chromium)",
     "browser (statusline, firefox)",
+    "browser (every part)",
     "web (ubuntu-latest)",
     "web (macos-latest)",
     "web (windows-latest)",

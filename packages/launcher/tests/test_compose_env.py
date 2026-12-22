@@ -52,6 +52,7 @@ def test_the_launchers_own_stamps_are_named_exactly_so_its_configuration_stays()
                                      "MOXI_LAUNCHER_QUEUE_JOB",
                                      "MOXI_LAUNCHER_KEEP_WARM",
                                      "MOXI_LAUNCHER_RECYCLE_ON_EXPIRY",
+                                     "MOXI_LAUNCHER_SCRATCH",
                                      "MOXI_USAGE_ACCOUNT", "MOXI_USAGE_CLI",
                                      "MOXI_USAGE_CROSSING_AT", "MOXI_USAGE_WARN_AT",
                                      "MOXI_USAGE_STOP_AT", "MOXI_USAGE_STOP_AT_COMMIT",
@@ -88,12 +89,8 @@ def test_the_scrub_keeps_the_users_claude_configuration_and_sign_in():
         "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX",
         "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"}
     assert got["CLAUDE_CONFIG_DIR"] == "/home/u/.claude-work"
-    # Every kept name is a Claude name, and none is one a session stamps.
-    assert all(name.startswith("CLAUDE") for name in common.CLAUDE_KEEP)
-    assert not common.CLAUDE_KEEP & {"CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT",
-                                     "CLAUDE_CODE_SSE_PORT", "CLAUDE_CODE_SESSION_ID",
-                                     "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_PID",
-                                     "CLAUDE_EFFORT", "CLAUDE_ENV_FILE"}
+    # The launcher's scrub is the core's, then the modules' stamps.
+    assert got == modules.scrub_claude(caller, is_windows=False)
 
 
 def test_a_composed_claude_launch_runs_on_the_users_configuration_dir():
@@ -455,6 +452,64 @@ def test_a_config_naming_a_default_mark_moves_no_launch_mark():
     assert common.option_stamps({"recycle_at_limit": "relaunch", "warn_at": ""}) == {}
 
 
+# -- a memory snapshot seat -----------------------------------------------------------------
+
+#: A seat's stamps as memory's plan and the notes stamp give them.
+SEAT_STAMPS = {
+    "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+    "MOXI_MEMORY_CACHE_HOME": "/snap/runs/r1/cache",
+    "MOXI_MEMORY_CONFIG_HOME": "/snap/config/memory",
+    "MOXI_MEMORY_DATA_HOME": "/snap/data",
+    "MOXI_MEMORY_RUNTIME_DIR": "/snap/runs/r1/runtime",
+    "MOXI_MEMORY_SNAPSHOT": "/snap/runs/r1",
+    "MOXI_MEMORY_STATE_HOME": "/snap/runs/r1/state",
+    "MOXI_NOTES_CONFIG_HOME": "/snap/config/notes",
+    "MOXI_NOTES_DIR": "/snap/notes/proj",
+    "MOXI_SESSIONS_CONFIG_HOME": "/snap/config/sessions",
+}
+#: A caller holding its own value of each, and the live notes folder.
+SEAT_CALLER = {**CALLER, **{name: f"/live/{name.lower()}" for name in SEAT_STAMPS}}
+
+
+def _seat():
+    from moxi_launcher import memory_seat
+
+    return memory_seat.Seat(name="p5", snapshot="p5", work_dir="/work",
+                            seat_dir="/snap/runs/r1/work/proj", run_dir="/snap/runs/r1",
+                            stamps=dict(SEAT_STAMPS), notes_dir="/notes/proj")
+
+
+@pytest.mark.parametrize("values", [
+    {"harness": "claude"}, {"harness": "codex"}, {"harness": "pi"},
+    {"harness": "opencode"}, {"harness": "codex", "target": "acp"},
+    {"harness": "copilot", "target": "acp"},
+], ids=lambda v: "-".join(v.values()))
+def test_every_seat_variable_reaches_the_child_after_the_scrub(values):
+    values = {**values, "cwd": "/work", "notes_dir": "/notes/proj"}
+    composition = compose.compose(values, ctx(seat=_seat(), modules=frozenset({"notes"}),
+                                              acp_host="/env/bin/moxi-turns-acp-host",
+                                              moxi="moxi"))
+    env = common.child_env(SEAT_CALLER, composition, modules.session_env(),
+                           is_windows=False)
+    for name, value in SEAT_STAMPS.items():
+        assert env[name] == value, name
+    # The notes folder the child is told is the frozen copy, never the live one.
+    assert env["MOXI_NOTES_DIR"] == "/snap/notes/proj"
+
+
+def test_a_launch_on_no_snapshot_outside_a_seat_has_todays_env():
+    from moxi_launcher import memory_seat
+
+    values = {"harness": "claude", "cwd": "/work"}
+    assert memory_seat.plan(values, request_id="r1", env=CALLER,
+                            links=frozenset({"memory", "notes"}), harness="claude") is None
+    composition = compose.compose(values, ctx())
+    seated = compose.compose(values, ctx(seat=None))
+    assert composition.env == seated.env == {"MOXI_USAGE_WARN_AT": "2x",
+                                             "MOXI_LAUNCHER_REQUEST": "r1"}
+    assert composition.seat is None
+
+
 # -- the stop -------------------------------------------------------------------------------
 
 
@@ -553,3 +608,78 @@ def test_a_launch_from_a_stopped_session_scrubs_the_stop_stamps():
               "MOXI_USAGE_STOP_HANDOFFS": "/handoffs"}
     assert common.scrub(caller, modules.session_env(), is_windows=False) == {
         "PATH": "/usr/bin"}
+
+
+# -- the modules of the launch's own mode ---------------------------------------------------
+
+#: The modules installed for the module cuts below.
+INSTALLED = frozenset({"comms", "projects", "slots", "turns"})
+
+
+def _modules(harness: str, target: str) -> frozenset[str]:
+    values = {"harness": harness, "target": target}
+    return compose.context(values, request_id="r1", modules=INSTALLED, env={}).modules
+
+
+def test_context_cuts_the_installed_modules_by_the_links_of_the_launchs_target(
+        monkeypatch):
+    from test_catalog_fields import install_acp, no_acp_reads
+
+    install_acp(monkeypatch)
+    no_acp_reads(monkeypatch)
+    assert _modules("toy", "acp") == {"comms", "projects", "slots"}
+    for target in ("terminal", "slot", "headless"):
+        assert _modules("toy", target) == {"projects", "slots"}, target
+
+
+def test_a_terminal_modes_links_reach_the_composer_and_the_headless_mode_keeps_the_files(
+        monkeypatch):
+    from moxi_launcher import catalog
+    from moxi_launcher.compose import plain
+    from test_catalog_fields import install_terminal_links
+
+    install_terminal_links(monkeypatch)
+    for target in ("terminal", "slot"):
+        assert _modules("toy", target) == {"comms", "projects", "slots"}, target
+        assert "director" in plain.launch_values("toy", {}, target), target
+        assert "director" in catalog.offered("toy", lambda _m: True, target), target
+    assert _modules("toy", "headless") == {"projects", "slots"}
+    assert "director" not in plain.launch_values("toy", {}, "headless")
+    # With no target, the file's links.
+    assert "director" not in plain.launch_values("toy", {})
+    assert catalog.linked("toy") == ("slots", "projects")
+
+
+def _named(harness: str, target: str, cwd: str):
+    from moxi_launcher.compose import plain
+
+    values = {"harness": harness, "target": target, "identity": "x", "cwd": cwd}
+    context = Context(request_id="r1", actor="ann", runs_dir="/runs")
+    return plain.compose(values, context)
+
+
+def test_the_harness_and_the_target_both_reach_the_answer_to_not_carried(
+        monkeypatch, tmp_path):
+    from moxi_launcher.compose import plain
+    from test_catalog_fields import install_terminal_links
+
+    install_terminal_links(monkeypatch)
+    real = plain.not_carried
+
+    def lifted(harness, name, target=None):
+        if harness == "toy" and target in ("terminal", "slot"):
+            return None
+        return real(harness, name, target)
+
+    monkeypatch.setattr(plain, "not_carried", lifted)
+    for target in ("terminal", "slot"):
+        assert _named("toy", target, str(tmp_path)).target == target
+    with pytest.raises(plain.NotCarried) as caught:
+        _named("toy", "headless", str(tmp_path))
+    assert (caught.value.problem, caught.value.hint) == (
+        "toy launches take no comms name: comms reaches Claude and Codex sessions only",
+        "leave identity out of a toy launch")
+    for target in ("terminal", "slot", "headless"):
+        with pytest.raises(plain.NotCarried) as caught:
+            _named("grok", target, str(tmp_path))
+        assert caught.value.problem.startswith("grok launches take no comms name"), target

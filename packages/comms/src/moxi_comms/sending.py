@@ -114,6 +114,31 @@ INTERRUPT_WITH_HELD = ("--interrupt asks for the message to go into a running tu
                        "can't both hold; nothing was sent. Drop one of them.")
 
 
+# --------------------------------------------------------------------------- the person mark
+
+#: `args.person` for the terminal's `send` and `reply`: run the person test
+#: (`moxi.terminal.person()`) in this process when the send is the operator's lane. A bool
+#: True is a mark the caller read where it sent (the comms page's server reads the page's
+#: own); anything else, absent included, sends no mark, as every API caller does.
+PERSON_TEST = "person-test"
+
+
+def _person_mark(args) -> bool:
+    """The person mark an operator's send carries: True only when `args.person` asks for
+    the person test and it holds, or is a mark of True. A test that raises says no."""
+    asked = getattr(args, "person", None)
+    if asked is True:
+        return True
+    if asked != PERSON_TEST:
+        return False
+    import moxi.terminal
+
+    try:
+        return moxi.terminal.person() is True
+    except Exception:  # noqa: BLE001 - a test that fails says no
+        return False
+
+
 # --------------------------------------------------------------------------- the result
 
 #: What a send came to. The word is the reason, in `--json` and in `SendResult.outcome`;
@@ -1020,7 +1045,8 @@ def _send_resolved(args, ctx: Context, *, sender, operator_id, tags, reply_to,
                   if reserved_token is not None else
                   _post_from_claim(ctx, claim_path, sender, claim_answer["token"], body))
     else:
-        posted = _post_as_operator(ctx, operator_id, token, body)
+        posted = _post_as_operator(ctx, operator_id, token, body,
+                                   person=_person_mark(args))
     if isinstance(posted, int):
         return posted
     message_id = str(posted)
@@ -1234,15 +1260,17 @@ _RESERVED_CODES = {wire.NAME_RESERVED: "name-reserved",
                    wire.SCOPED_RECIPIENT: "scoped-recipient"}
 
 
-def _post_as_operator(ctx: Context, user_id: str, token: str, content: str):
+def _post_as_operator(ctx: Context, user_id: str, token: str, content: str, *,
+                      person: bool = False):
     """The operator's post: `send` as `operator` with the operator's credential, the
-    one writer being the daemon. Returns the message id, or a step code once the
-    refusal is said."""
+    one writer being the daemon, and the person mark when `person`. Returns the message
+    id, or a step code once the refusal is said."""
     client = None
     try:
         client = ctx.daemon()
         try:
-            answer = client.send("operator", token, content, user=user_id)
+            answer = client.send(as_="operator", token=token, content=content,
+                                 user=user_id, person=person)
         except DaemonError as exc:
             if exc.data.get("credential"):
                 _refuse(ctx, "credential", f"{exc} — nothing was sent.")
@@ -2815,14 +2843,19 @@ def _bodies(args, ctx: Context, resolved, reply_to, audience=None, *,
             thread_mark: str | None = None, interrupt: bool = False,
             expires_at: int | None = None, tail: str = "") -> list[str] | None:
     """The postable body for one `send`, as a one-item list, or None when it is over
-    the cap, or its text or `tail` ends in a words line, and refused; the refusal is
-    printed here.
+    the cap, its text or `tail` ends in a words line, or its words can't go on one,
+    and refused; the refusal is printed here.
 
     The record seam declares `max_content_length`, the one cap on one message
     (`record.MAX_CONTENT_LENGTH`). Comms does not split: over the cap, nothing is sent.
 
-    Only `args.text` is read off `args`; `tail` is added after it (the questions a send
-    names). `[held]` (`next_turn`), the cold-at, `posture`,
+    Only `args.text`, `args.words` and `args.asked` are read off `args`; `tail` is added
+    after the text (the questions a send names), and the words line (`words.compose`)
+    after that, so it stays last. `args.words` is the operator's quotes and
+    `args.asked` the question they answered, from a message tool's structured inputs
+    or the page's send box; either one unset or missing is None, and a command's send
+    carries neither. The cap counts the whole body, words line included.
+    `[held]` (`next_turn`), the cold-at, `posture`,
     `[open]`, the cap tokens, the thread mark, `[interrupt]` and the expiry are keywords the verb decided on its
     checks; None is the open posture with no explicit token, exactly as `format_line`
     has it.
@@ -2839,7 +2872,21 @@ def _bodies(args, ctx: Context, resolved, reply_to, audience=None, *,
                 "message's text. Nothing was sent. Leave the line out, or put a line of "
                 "your own after it if you are only showing it.")
         return None
-    body = f"{line}\n{args.text}{tail}"
+    content = f"{args.text}{tail}"
+    said, asked = getattr(args, "words", None), getattr(args, "asked", None)
+    if said is not None or asked is not None:
+        try:
+            carried = words.compose(words.validate(said or [], asked))
+        except words.WordsRefused as exc:
+            _refuse(ctx, "words-shape",
+                    f"the operator's words can't go on that message: {exc}. Nothing was "
+                    f"sent. Give words 1 to {words.SAID_MAX} quotes, each one thing the "
+                    "operator said, exactly as heard, on one line and not empty, at most "
+                    f"{words.WORDS_MAX_CHARS} characters with asked; give asked only "
+                    "beside words, or leave both out.")
+            return None
+        content = f"{content}\n{carried}" if content else carried
+    body = f"{line}\n{content}"
     limit = ctx.record.max_content_length
     if len(body) <= limit:
         return [body]
@@ -2937,7 +2984,8 @@ def run(ctx: Context, args, *, tags=None, sender=None) -> SendResult:
     `no_cap`, `audience`, `new`, `held`, `interrupt`, `expires`, `standing`,
     `new_name`, `check`, and either
     `reply_to` (with `tags`, the names) or `message_id` (the reply verb: the names come
-    from the message it answers). The sender is the one `ctx.env` describes, or
+    from the message it answers). `person`, read only on the operator's lane, is
+    `PERSON_TEST` or a mark of True (`_person_mark`); without it the send has no mark. The sender is the one `ctx.env` describes, or
     `sender`, a `Sender.bound` (comms' tools, inside the daemon)."""
     bound = _bound(sender)
     capture, outer = _Capture(), ctx.capture
@@ -3144,9 +3192,12 @@ def delete(ctx: Context, message_id, *, sender=None) -> DeleteResult:
     withdrawn = tuple(data.get("withdrawn") or ())
     delivered = tuple(data.get("delivered") or ())
     expired = tuple(data.get("expired") or ())
+    handed = tuple(data.get("handed") or ())
     lines = ([f"withdrawn from {q}" for q in withdrawn]
              + [f"already delivered to {q}" for q in delivered]
-             + [f"expired before delivery to {q}" for q in expired])
+             + [f"expired before delivery to {q}" for q in expired]
+             + [f"sent into {q}'s terminal and not shown there yet: dropped if it comes "
+                "back from there" for q in handed])
     if code == _OK:
         return DeleteResult(outcome=DELETE_DELETED, message_id=mid, withdrawn=withdrawn,
                             delivered=delivered, expired=expired,
@@ -3214,6 +3265,7 @@ def _delete(ctx: Context, mid: str, *, bound=None):
         return _OFFLINE, None
     except DaemonError as exc:
         names = {k: exc.data.get(k) for k in ("delivered", "expired")}
+        names["handed"] = exc.data.get("handed")
         if exc.refused:
             _refuse(ctx, wire.CODE_NAMES.get(exc.code, "refused"),
                     f"{exc} — nothing was withdrawn.")

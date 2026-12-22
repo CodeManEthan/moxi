@@ -44,6 +44,8 @@ def test_show_json_gives_every_key_a_label_and_common_first(capsys):
     assert keys["guard.transcript_read_escapes"]["label"] == "Commands the guard lets through"
     assert {name: key["unit"] for name, key in keys.items() if key["unit"]} == {
         "archives.answer_wait_s": "seconds", "list.recent_s": "seconds",
+        "cloud.settle_days": "days", "cloud.pull_wait_s": "seconds",
+        "cloud.keep_days": "days",
         "uploads.max_file_mib": "MiB", "uploads.max_read_mib": "MiB"}
     for key in keys.values():
         assert key["group"] is None and key["choices"] is None and key["pick"] is False

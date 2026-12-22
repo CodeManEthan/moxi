@@ -30,6 +30,37 @@ def agent(monkeypatch):
     return named
 
 
+@pytest.fixture(autouse=True)
+def person(monkeypatch):
+    """The core's person test, faked: it answers True unless a test sets
+    `person["answer"]` (a bool, or an exception to raise), so tests act as the operator
+    at their own terminal by default. `person["real"]` is the core's own test."""
+    import moxi.terminal
+
+    held = {"answer": True, "real": moxi.terminal.person}
+
+    def fake_person(*args, **kwargs):
+        answer = held["answer"]
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(moxi.terminal, "person", fake_person)
+    return held
+
+
+@pytest.fixture(autouse=True)
+def comms(monkeypatch):
+    """comms' API as services' approvals load it: absent unless a test sets
+    `comms["api"]` (a `FakeComms`, or any stand-in), so no test reads a real comms.
+    `comms["real"]` is services' own loader."""
+    from moxi_services import approvals
+
+    held = {"api": None, "real": approvals.comms_api}
+    monkeypatch.setattr(approvals, "comms_api", lambda interface=None: held["api"])
+    return held
+
+
 @pytest.fixture
 def store_path() -> Path:
     """The test's own store file (not yet created)."""
@@ -124,7 +155,7 @@ def fake(monkeypatch):
     lock is held by services' act."""
     from fake_units import FakeUnits
 
-    from moxi_services import acts, doctor, lifecycle, state, verdict
+    from moxi_services import acts, approvals, doctor, lifecycle, state, verdict
 
     units = FakeUnits()
     depth = [0]
@@ -144,6 +175,6 @@ def fake(monkeypatch):
     units.probe = lambda: depth[0] > 0
     monkeypatch.setattr(acts, "_locked", watched)
     monkeypatch.setattr(acts, "units", units)
-    for module in (doctor, state, verdict, lifecycle):
+    for module in (approvals, doctor, state, verdict, lifecycle):
         monkeypatch.setattr(module, "units", units)
     return units

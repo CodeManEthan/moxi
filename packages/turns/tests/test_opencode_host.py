@@ -1360,7 +1360,7 @@ def test_a_launch_whose_server_never_listens_fails_with_the_reason(turns_env, tm
     monkeypatch.setenv("PATH", str(bin_dir))
     with pytest.raises(opencode.OpenCodeOffline, match="exit 3"):
         opencode.launch(tmp_path)
-    assert not list((turns_env / "rt").rglob("hello.json"))
+    assert not list(turns_env.rglob("hello.json"))
 
 
 def test_the_doctor_names_the_opencode_binary(monkeypatch, tmp_path):

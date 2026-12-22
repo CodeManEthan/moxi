@@ -503,7 +503,7 @@ def test_a_covered_call_is_refused_and_a_safe_one_passes(turns_env):
 def test_camel_case_alone_is_read():
     data = {"sessionId": "s-1", "toolName": "run_terminal_command",
             "toolInput": {"command": RM}}
-    p = guards_ping.Ping("grok", env={})
+    p = guards_ping.GrokPing(env={})
     assert p.fields(data)["tool_name"] == "run_terminal_command"
     assert p.fields(data)["tool_input"] == {"command": RM}
 
@@ -527,7 +527,7 @@ def test_an_inherited_stamp_refuses_nothing(turns_env, stamp):
     env = {**os.environ, name: value}
     data = payload("run_terminal_command", {"command": "ls"})
     assert ping(data, env=env) is None
-    p = guards_ping.Ping("grok", env=env)
+    p = guards_ping.GrokPing(env=env)
     assert name not in p.env
     if stamp == "run_limit":
         # The same stamp refuses a Codex call: it is the drop that lets the call run.
@@ -965,7 +965,8 @@ def test_the_run_row_runs_the_hook_and_fails_with_its_own_line(placed, tmp_path,
 def test_the_doctor_shows_the_rows_after_pis_and_counts_grok_in_the_guard_rows():
     from moxi_turns import doctor
 
-    assert doctor.ADAPTER_ROWS[-1] == "moxi_turns.grok_user:rows"
+    assert doctor.ADAPTER_ROWS.index("moxi_turns.grok_user:rows") == \
+        doctor.ADAPTER_ROWS.index("moxi_turns.pi_setup:rows") + 1
     assert doctor.GUARD_PLUGINS["grok"] == "moxi_turns.grok_user:is_placed"
     assert doctor.GUARD_SETUPS["grok"] == "moxi_turns.grok_user"
     assert [row.name for row in grok_user.rows()] == [grok_user.ROW, grok_user.RUN_ROW]

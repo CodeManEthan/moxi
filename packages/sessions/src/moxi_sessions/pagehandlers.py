@@ -72,7 +72,7 @@ from typing import Any
 from moxi import modules
 from moxi.config import ConfigError
 
-from . import catalog, find as finding, lists, settings, shells as shell_records
+from . import catalog, cloud, find as finding, lists, settings, shells as shell_records
 from .catalog import ACTIVITY_BYTES, cut
 from .errors import Unreadable
 from .find import LISTED, Found
@@ -196,6 +196,7 @@ def window(call: Any) -> dict[str, Any]:
         "has_earlier": read.has_earlier,
         "before": None if read.before is None else str(read.before),
         "ended": read.ended,
+        "lacks": cloud.lacks_of(session) if harness == CLAUDE else [],
         "records": rows,
     }
 

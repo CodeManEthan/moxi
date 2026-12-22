@@ -3,9 +3,10 @@
 # composer launches it from this file alone. Modes: interactive (grok, in a terminal or a
 # slot, its first turn on the command line) and single (grok --prompt-file, headless, its
 # first turn in a run file). On the acp target turns' shared ACP host runs it
-# (compose/acp.py, mode acp), which takes the launch's directory and none of the other
+# (compose/acp.py, mode acp), which takes the launch's directory and the permission mode
+# (default, auto or bypassPermissions, as the host's own --mode) and none of the other
 # rows here. `moxi doctor` checks the rows against the installed grok --help and
-# grok agent --help.
+# grok agent --help; the host's --mode is not grok agent's, so that check leaves it out.
 
 [cwd]
 type = "path"
@@ -44,14 +45,14 @@ type = "enum"
 default = "default"
 values = ["default", "acceptEdits", "auto", "dontAsk", "bypassPermissions", "plan"]
 posture = true
-doc = "The permission mode."
+doc = "The permission mode. Over ACP it takes default, auto or bypassPermissions, only when chosen for the launch: in auto Grok judges a shell command itself and refuses one it finds unsafe to the model, with no question to you."
 fork = "copy"
 group = "access"
 sub = "Mode"
 label = "Permission mode"
 danger = ["bypassPermissions"]
 flag = "--permission-mode"
-modes = ["interactive", "single"]
+modes = { interactive = "--permission-mode", single = "--permission-mode", acp = { flag = "--mode" } }
 
 [sandbox_profile]
 type = "string"

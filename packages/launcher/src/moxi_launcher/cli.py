@@ -3,13 +3,18 @@ launched.
 
     moxi launcher run [--seat NAME | --project-preset NAME] [--leave-out ROW ...]
                       [--child NAME ...] [--round R --step S [--stage B<n>]]
-                      [--declaration ID] [catalog flags] [-- extra]
+                      [--declaration ID [--said WORDS]] [catalog flags] [-- extra]
     moxi launcher run --machine NAME [--request-id ID] [the launch's words]
     moxi launcher preview [--seat NAME | --project-preset NAME] [--leave-out ROW ...]
                           [--child NAME ...] [--round R --step S [--stage B<n>]]
                           [catalog flags] [--json]
     moxi launcher declare NAME --owner OWNER --kind lead|one-off [--approved POINTER]
                           [--json]
+    moxi launcher allow [--on | --off] [--add NAME]... [--remove NAME]... [--door DOOR]
+                        [--json]
+    moxi launcher allow --request ID [--said WORDS] [--json]
+    moxi launcher answer ID yes|no [--words TEXT] [--json]
+    moxi launcher answer ID yes --said WORDS [--json]
     moxi launcher log [--table runs|exits|holds|declarations|queue] [--limit N] [--before TIME]
                       [--json]
     moxi launcher log --machine NAME | --all-machines [--limit N] [--before TIME] [--json]
@@ -61,7 +66,7 @@ launched.
                       [--wall-clock-s N] [--round R --step S [--stage B<n>]]
                       [--again JOB] [--handoff-of JOB] [--declaration ID]
                       [--no-reuse | --base FILE]
-                      [--urgent] [--json]
+                      [--urgent] [--level LEVEL [--rank N]] [--json]
     moxi launcher queue tick [--json]
     moxi launcher queue list [--json]
     moxi launcher queue first JOB [JOB...] [--clear] [--json]
@@ -81,7 +86,13 @@ and its tier's model for the harness, under a typed `--model`; a typed place is 
 the name the launch takes (against `declare.names`' patterns, when it holds any; a new
 lane needs `--approved`), checks who owns the work, records the answers and prints the
 mark `run --declaration ID` carries; under `declare.new_name = "approval"` a name no
-launch has used needs `--approved`, a pointer to where it was agreed. `log` lists
+launch has used needs `--approved`, a pointer to where it was agreed. While the allow
+list is on (`allow.enabled`), an agent's declaration of a name not on `allow.agents`
+records a request to the user, and `run` with its mark waits for the answer, read where
+it waits (`moxi_launcher.allow`); `run --said WORDS` records a yes the user gave the
+agent in its session. `allow` asks for a change of the list from an agent's process, and
+makes it in the user's; `allow --request ID` makes a change the user approved, once.
+`answer ID yes|no` records the user's own answer at a terminal. `log` lists
 launches, newest first, or with `--table` the runs, the exits, the holds, the
 declarations or the run queue's events. `presets` lists, shows or checks the seats and project presets, and with
 `--project KEY` lists a project's agents beside the seat of each. `presets list child`
@@ -132,11 +143,14 @@ and keep-warm state, and whether it needs a look.
 
 `queue add` queues an agent launch, or with `--command -- ARGV` a command run as given
 without a shell, to wait its turn. The brief or argv and settings are kept beside it.
-`--urgent` marks the job urgent: it is taken ahead of every job in its group that is not.
+`--urgent` marks the job urgent: it is taken ahead of every job of its level, rank and
+group that is not. `--level LEVEL [--rank N]` gives a job with no build a level of rounds'
+`[levels]` and its rank there; the jobs of a build walk at the build's level and rank.
 `--notify-on failed` tells the job's notify name of its failure or cut-off only: while comms
 names a queue owner, a done end is told to the owner alone.
-`queue first` puts the jobs named ahead of the others that wait, in that order, among the
-urgent jobs or among the rest, and `--clear` puts them back in added order. `queue
+`queue first` puts the jobs named ahead of the others that wait, in that order, within
+their level and rank, among the urgent jobs or among the rest, and `--clear` puts them
+back in added order. `queue
 replace` gives a queued job a new brief or argv and new settings in its own row, its
 place, urgency, rank, runs, state and waiters kept; its settings flags are `queue add`'s
 (`setting_flags`), JOB goes before or after them, and the words after its first `--` are
@@ -315,9 +329,11 @@ def _round_step(args: argparse.Namespace, typed: dict, harness: str) -> dict | N
 
 
 def _run(args: argparse.Namespace, prog: str) -> int:
-    from . import api, declare_guard, queue
+    from . import allow, api, declare_guard, queue
 
     declaration = getattr(args, "declaration", None)
+    for line in allow.before_run(declaration, said=getattr(args, "said", None)):
+        print(line, file=sys.stderr)
     declare_guard.refuse_undeclared(declaration)
     if declaration is not None:
         queue.refuse_queued_declaration(declaration)
@@ -581,6 +597,20 @@ def table_line(table: str, row) -> str:
         return queue_store.event_line(row)
     if table == "declarations":
         used = f"used by {row.request_id}" if row.request_id else "unused"
+        if getattr(row, "allow", None) is not None:
+            from . import allow, store
+
+            if row.kind == store.REQUEST_KIND:
+                used = "used" if row.request_id else "unused"
+                return (f"{times.moment(row.created_at, show_seconds=True)}  "
+                        f"{row.declaration_id}  {allow.row_words(row)}  by {row.actor}  "
+                        f"{used}")
+            if row.kind == store.CHANGE_KIND:
+                used = "made" if row.request_id else "not made"
+                return (f"{times.moment(row.created_at, show_seconds=True)}  "
+                        f"{row.declaration_id}  {allow.row_words(row)}  by {row.actor}  "
+                        f"{used}")
+            used += f"  {allow.row_words(row)}"
         new = ", new" if row.new else ""
         return (f"{times.moment(row.created_at, show_seconds=True)}  "
                 f"{row.declaration_id}  {row.name} ({row.kind}"
@@ -982,14 +1012,16 @@ def _catalog(args: argparse.Namespace, prog: str) -> int:
                 where = (row["unoffered"] or (f"needs {needs}" if needs else "retired")) + "."
             else:
                 where = row["option"] or ""
+                if row.get("targets"):
+                    where += " on " + ", ".join(row["targets"])
             modes = f" [{', '.join(row['modes'])}]" if row["modes"] else ""
             print(f"  {row['name']:<26} {where:<24} {row['doc']}{modes}")
     return codes.OK
 
 
 def _left_out(catalog, harness: str) -> list[str]:
-    """The launcher rows a launch of the plain `harness` doesn't take, where the launcher
-    group alone would list them as offered."""
+    """The launcher rows no launch of the plain `harness` takes, on any of its targets,
+    where the launcher group alone would list them as offered."""
     return [row.name for row in catalog.launcher()
             if catalog.describe(row)["offered"]
             and not catalog.describe(row, harness=harness)["offered"]]
@@ -1323,6 +1355,41 @@ def _keep_warm(args: argparse.Namespace, prog: str) -> int:
     return _said(keepwarm.holds(), args)
 
 
+def _allow(args: argparse.Namespace, prog: str) -> int:
+    from . import allow
+
+    asked = allow.steps_asked(on=args.on, off=args.off, add=args.add or (),
+                              remove=args.remove or (), door=args.door)
+    if args.request is not None:
+        if asked:
+            print(f"{prog} allow: --request takes no other flag but --said",
+                  file=sys.stderr)
+            return codes.USAGE
+        return _said(allow.make_request(args.request, said=args.said), args)
+    if args.said is not None:
+        print(f"{prog} allow: --said goes with --request ID", file=sys.stderr)
+        return codes.USAGE
+    if not asked:
+        print(f"{prog} allow: name a change: --on, --off, --add NAME, --remove NAME or "
+              "--door DOOR", file=sys.stderr)
+        return codes.USAGE
+    return _said(allow.change(asked), args)
+
+
+def _answer(args: argparse.Namespace, prog: str) -> int:
+    from . import allow
+
+    if args.said is not None:
+        from . import approvals
+
+        if args.words is not None:
+            print(f"{prog} answer: --said and --words don't go together", file=sys.stderr)
+            return codes.USAGE
+        return _said(approvals.answer_said(args.request, args.word, args.said), args)
+    return _said(allow.answer_at_terminal(args.request, args.word, words=args.words),
+                 args)
+
+
 def _declare(args: argparse.Namespace, prog: str) -> int:
     from . import declare
 
@@ -1341,7 +1408,8 @@ def _queue(args: argparse.Namespace, prog: str) -> int:
             brief_file=args.brief_file, job_id=args.id, chain=args.chain,
             again=args.again, handoff_of=args.handoff_of, declaration=args.declaration,
             command=args.command, argv=command_argv, caller_cwd=os.getcwd(),
-            urgent=args.urgent, round=args.round, step=args.step, stage=args.stage,
+            urgent=args.urgent, level=args.level, rank=args.rank,
+            round=args.round, step=args.step, stage=args.stage,
             **_settings_asked(args))
         return _said(queue.add(asked), args)
     if args.action == "replace":
@@ -1512,13 +1580,32 @@ def _declaration_in(words: Sequence[str]) -> str | None:
     return found
 
 
+def _said_in(words: Sequence[str]) -> tuple[str | None, list[str]]:
+    """The `--said` the words of `run --machine` give, before any `--`, the last one
+    given (None for none), and the words without it: it is never sent on."""
+    end = words.index("--") if "--" in words else len(words)
+    found, kept, at = None, [], 0
+    while at < end:
+        flag, eq, inline = words[at].partition("=")
+        if flag == "--said" and (eq or at + 1 < end):
+            found = inline if eq else words[at + 1]
+            at += 1 if eq else 2
+            continue
+        kept.append(words[at])
+        at += 1
+    return found, kept + list(words[end:])
+
+
 def _run_on(name: str, request_id: str | None, words: Sequence[str], prog: str) -> int:
     """`run --machine NAME`: the launch handed to the launcher there, after the same
     declaration checks `run` makes here."""
-    from . import api, declare_guard, queue
+    from . import allow, api, declare_guard, queue
 
     try:
         declaration = _declaration_in(words)
+        said, words = _said_in(words)
+        for line in allow.before_run(declaration, said=said):
+            print(line, file=sys.stderr)
         declare_guard.refuse_undeclared(declaration)
         if declaration is not None:
             queue.refuse_queued_declaration(declaration)
@@ -1531,6 +1618,8 @@ def _run_on(name: str, request_id: str | None, words: Sequence[str], prog: str) 
 
 VERBS: dict[str, Callable[[argparse.Namespace, str], int]] = {
     # keep-sorted start
+    "allow": _allow,
+    "answer": _answer,
     "catalog": _catalog,
     "child": _child,
     "clear-expired": _clear_expired,
@@ -1630,6 +1719,9 @@ def build_parser(prog: str = "moxi launcher") -> argparse.ArgumentParser:
     run.add_argument("--declaration", metavar="ID",
                      help="the id moxi launcher declare printed for this launch; a launch "
                           "takes one declaration, for the name it takes")
+    run.add_argument("--said", metavar="WORDS",
+                     help="with the allow list on, the user's yes to this declaration's "
+                          "request as they gave it in this session, quoted exactly")
 
     preview = verbs.add_parser("preview", help="print what a launch would run",
                                allow_abbrev=False, epilog=LAUNCH_EPILOG,
@@ -1657,6 +1749,43 @@ def build_parser(prog: str = "moxi launcher") -> argparse.ArgumentParser:
                               "time>; asked for a new name when declare.new_name is "
                               "approval")
     declare.add_argument("--json", action="store_true", help="print one JSON object")
+
+    allow = verbs.add_parser(
+        "allow", help="ask for a change of the launcher's allow list, or make one",
+        description="Name a change of the allow list (allow.enabled, allow.agents, "
+                    "allow.door). In an agent's process it records a request to the user "
+                    "and changes nothing (exit 75); in yours it makes the change. "
+                    "--request ID makes a change the user approved, once.")
+    switch = allow.add_mutually_exclusive_group()
+    switch.add_argument("--on", action="store_true", help="turn the list on")
+    switch.add_argument("--off", action="store_true", help="turn the list off")
+    allow.add_argument("--add", action="append", metavar="NAME",
+                       help="add NAME (name or name@scope); give it once per name")
+    allow.add_argument("--remove", action="append", metavar="NAME",
+                       help="remove NAME; give it once per name")
+    allow.add_argument("--door", metavar="DOOR",
+                       help="send requests to DOOR: connector, terminal or a comms identity")
+    allow.add_argument("--request", metavar="ID",
+                       help="make the change request ID holds, once the user approved it")
+    allow.add_argument("--said", metavar="WORDS",
+                       help="with --request, the user's yes as they gave it in this "
+                            "session, quoted exactly")
+    allow.add_argument("--json", action="store_true", help="print one JSON object")
+
+    answer = verbs.add_parser(
+        "answer", help="answer a request at your own terminal",
+        description="Record your own answer to a request the allow list made: a launch's, "
+                    "a change's or a module's, asked or untold, whatever its door. An agent "
+                    "the user gave a yes to a module's request in its session quotes it "
+                    "with --said.")
+    answer.add_argument("request", metavar="ID", help="the request's id")
+    answer.add_argument("word", choices=("yes", "no"), help="yes or no")
+    answer.add_argument("--words", metavar="TEXT",
+                        help="the words to keep with the answer (else yes or no)")
+    answer.add_argument("--said", metavar="WORDS",
+                        help="for a module's request, the user's yes as they gave it in "
+                             "this agent's session, quoted exactly")
+    answer.add_argument("--json", action="store_true", help="print one JSON object")
 
     log = verbs.add_parser("log", help="list launches, newest first",
                            description="List launches from the launch log, newest first, or "
@@ -2214,7 +2343,15 @@ def _queue_parsers(verbs) -> None:
                           "each run for the lane that takes it")
     add.add_argument("--urgent", action="store_true",
                      help="mark the job urgent: it is taken ahead of every waiting job "
-                          "that is not urgent; an --again copy of it is urgent too")
+                          "of its level and rank that is not urgent; an --again copy of "
+                          "it is urgent too")
+    add.add_argument("--level", metavar="LEVEL",
+                     help="the urgency level of a job with no build, one of rounds' "
+                          "[levels] that takes jobs and doesn't ask; a build's job walks "
+                          "at the build's level")
+    add.add_argument("--rank", metavar="N", type=int,
+                     help="the job's rank within its level, -99 to 99, higher first; "
+                          "default 0")
     add.add_argument("--json", action="store_true", help="print one JSON object")
     add.add_argument("argv", nargs=argparse.REMAINDER, metavar="ARGV",
                      help="the command and its arguments after --")
@@ -2226,8 +2363,9 @@ def _queue_parsers(verbs) -> None:
                                  description=what[0].upper() + what[1:] + ".")
         one.add_argument("--json", action="store_true", help="print one JSON object")
     first = actions.add_parser(
-        "first", help="put the jobs named ahead of every other job that waits, in the "
-                      "order given; --clear puts them back in added order",
+        "first", help="put the jobs named ahead of every other job of their level and "
+                      "rank that waits, in the order given; --clear puts them back in "
+                      "added order",
         allow_abbrev=False)
     first.add_argument("jobs", metavar="JOB", nargs="+",
                        help="the jobs' ids, in the order you want them")

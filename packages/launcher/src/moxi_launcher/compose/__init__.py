@@ -22,8 +22,18 @@ turns' launch additions, which write nothing, for a headless Pi launch with turn
 whether turns can serve its endpoint here (`pi_leg`), and for a Grok launch that isn't
 over ACP, whether turns' Grok hook judges its calls (`grok_points`).
 
+A launch on a memory snapshot (`memory_seat`) is planned here, reading only: its seat's
+stamps go with the option rows', and it is composed in the seat's folder while its values
+keep the live one.
+
 `build(request, resolved)` is the two together, and is what both `preview` and the launch
-call, so for one request, its ids given, `preview` shows the argv that runs. A replay of a
+call, so for one request, its ids given, `preview` shows the argv that runs. It names the
+launch's own scratch folder (`scratch.place_of`, under the root the launcher's own
+environment gives, never the child's): its queue job's when the request names one
+(`scratch_job`), else the launch's. Every composer stamps it as `MOXI_LAUNCHER_SCRATCH`,
+and Claude, Codex and Antigravity add it to `add_dir` where the mode takes the row; it is
+never in the launch's values, so a replayed row carries no earlier folder. The launch
+makes the folder, last, just before its start; composing makes nothing. A replay of a
 stored launch (a request whose `replay` is true, `api.ReplayRequest`) comes the same way,
 with what it adds: its posture, a resume, the relaunch's header and stamps.
 """
@@ -42,8 +52,8 @@ from moxi import modules as moxi_modules
 from moxi import paths
 from moxi.paths import Layout
 
-from .. import (catalog, codex_trust, first, folder_trust, handoffs, identity, own_key,
-                presets, settings, skills, slots, store)
+from .. import (catalog, codex_trust, first, folder_trust, handoffs, identity, memory_seat,
+                own_key, presets, scratch, settings, skills, slots, store)
 from . import acp, claude, codex, common, opencode, pi, plain
 from .common import (Additions, Composition, Context, NoBrief, NotYet, PromptFile,
                      SettingsFile, TooLong, TurnsAdditions, Unreadable, child_env, first_turn,
@@ -124,6 +134,7 @@ def context(values: Mapping[str, object], *, request_id: str,
             child_env: Mapping[str, str] | None = None,
             modules: frozenset[str] | None = None, create: bool = False,
             replay: Mapping[str, object] | None = None,
+            launch_scratch_dir: str | None = None,
             given: catalog.Settings | None = None) -> Context:
     """Gather the context of one launch. `mode` is the resolver's, None to let the
     composer work it out. `create` lets notes make its handoff folder when it is missing
@@ -135,16 +146,24 @@ def context(values: Mapping[str, object], *, request_id: str,
     differs). `replay` holds the `Context` fields a replay sets (`posture`, `resume`,
     `fork_of`, `relaunched`, `extra_stamps`). `given` is the launch's settings as its
     resolver read them, which are read here only when it did not. A harness whose catalog names its `links`
-    sees only those of the installed modules."""
+    sees only those of the installed modules: the links of the launch's target
+    (`catalog.linked`), `terminal` when `values` name none. `launch_scratch_dir` is the
+    launch's own scratch folder, which the composers stamp and add to `add_dir`; nothing
+    here makes it. A Codex launch off the `acp` target reads the user's `config.toml` for
+    it (`codex.user_config`)."""
     env = dict(os.environ if env is None else env)
     child = env if child_env is None else dict(child_env)
     launch_env = common.launch_env(values, child)
     links = installed() if modules is None else frozenset(modules)
     harness = values.get("harness") or "claude"
-    own = catalog.linked(harness)
+    own = catalog.linked(harness, values.get("target") or "terminal")
     if own is not None:
         links = links & frozenset(own)
     who = by if by is not None else first.actor(launch_env)
+    seat = memory_seat.plan(values, request_id=request_id, env=env, links=links,
+                            harness=str(harness),
+                            resume=bool((replay or {}).get("resume")),
+                            fork=bool((replay or {}).get("fork_of")))
 
     brief = values.get("brief") or _read("brief_file", values.get("brief_file"))
     handoff_text = _read("handoff", values.get("handoff"))
@@ -203,6 +222,12 @@ def context(values: Mapping[str, object], *, request_id: str,
             from ..fork import recorded_file
 
             pi_fork_file = recorded_file(str(fork_of))
+    codex_config = None
+    if harness == "codex" and values.get("target") != acp.TARGET:
+        # A seat's Codex starts in the clone, so it never reads the live folder's own config.
+        codex_config = codex.user_config(
+            launch_env, cwd=(values.get("cwd") or None) if seat is None else None,
+            profile=values.get("profile") or None)
     codex_context_window = None
     if harness == "codex" and not compaction_enabled:
         codex_context_window = codex.context_window(values.get("model"), launch_env)
@@ -283,7 +308,9 @@ def context(values: Mapping[str, object], *, request_id: str,
                                        and presets.comms_codex_resume()),
                    comms_headless=comms and harness in presets.comms_headless(comms_api),
                    comms_has_policy=comms and presets.comms_has_policy(comms_api),
-                   pi_leg=pi_leg, grok_points=grok_guards, **dict(replay or {}))
+                   launch_scratch_dir=launch_scratch_dir, codex_config=codex_config,
+                   pi_leg=pi_leg, grok_points=grok_guards, seat=seat,
+                   **dict(replay or {}))
 
 
 def pi_leg_available() -> bool:
@@ -402,6 +429,7 @@ def build(request, resolved, *, env: Mapping[str, str] | None = None,
         values["off_posture"] = bool(resolved.off_posture)
     if getattr(resolved, "needs_guards", False):
         values["needs_guards"] = True
+    launch_scratch_dir = str(scratch.place_of(request_id, getattr(request, "scratch_job", None), env))
     ctx = context(values, request_id=request_id, session_id=session_id,
                   mode=getattr(resolved, "mode", None),
                   by=getattr(request, "actor", None),
@@ -412,8 +440,25 @@ def build(request, resolved, *, env: Mapping[str, str] | None = None,
                   env=env, child_env=child_env, modules=modules,
                   create=create, replay=_with_fork_name(
                       replay if replay is not None else _stamped(request), fork_of_name),
+                  launch_scratch_dir=launch_scratch_dir,
                   given=getattr(resolved, "settings", None))
-    return compose(values, ctx)
+    if ctx.seat is None:
+        return compose(values, ctx)
+    return _on_seat(values, ctx)
+
+
+def _on_seat(values: dict[str, object], ctx: Context) -> Composition:
+    """Compose a launch on a memory snapshot: told of the seat's folder, where it starts,
+    its values keeping the live folder and the snapshot's name (taken from the caller's
+    seat when the launch names none), so a relaunch, a replay or a fork makes a new run
+    from them. The guard's line, when it has one, goes with the composer's warnings."""
+    seat = ctx.seat
+    live = values["cwd"]
+    values[memory_seat.ROW] = seat.name
+    composition = compose({**values, "cwd": seat.seat_dir}, ctx)
+    warnings = composition.warnings + ((seat.warning,) if seat.warning else ())
+    return dataclasses.replace(composition, seat=seat, warnings=warnings,
+                               values={**composition.values, "cwd": live})
 
 
 def _with_fork_name(fields: dict[str, object] | None, name: str | None

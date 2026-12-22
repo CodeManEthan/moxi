@@ -19,10 +19,13 @@ A module whose `ui` is an optional extra uses these fixtures by name and never i
     `conftest.py` to give `site` (directories put on the shell's `PYTHONPATH`, holding
     distributions a test installs), `child_args` (for every page server the shell starts,
     such as `["--idle-s", "0.5"]`), `leave_out` (installed modules the shell's snapshot
-    leaves out, such as `["cache"]`), `failed_for` (the seconds a page server's failed
+    leaves out, such as `["cache"]`, and as `<module>[<extra>]` extras that read not
+    installed, such as `"ui[gateway]"`), `failed_for` (the seconds a page server's failed
     start answers with its failure, 10 unless given, for a test that waits out several),
     `checks` (True lets the shell run the doctor for its kept run, which a test shell
-    otherwise never starts), `port` (the port it binds, 0 for one the system picks) or `env` (variables added to
+    otherwise never starts), `kept` (a doctor run written to the shell's `checks.json`
+    before it starts, `{"rows": [...], "at": ..., "error": ...}`, `at` now unless given),
+    `port` (the port it binds, 0 for one the system picks) or `env` (variables added to
     the shell's environment, which its page servers inherit, such as
     `{"GIT_CONFIG_NOSYSTEM": "1"}`; not one that keeps the shell under its home). No
     setting or variable reaches these.

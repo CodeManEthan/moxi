@@ -16,7 +16,7 @@ from moxi import exit as codes
 
 import launcher_fake_turns as fake_turns
 from moxi_launcher import (api, cli, queue, queue_store, rotation, round_pull, round_step,
-                           store, tick)
+                           scratch, store, tick)
 from test_tick import Launcher, Teller, Usage, write_rotation
 
 
@@ -490,7 +490,8 @@ def test_a_rounds_own_step_on_antigravity_reaches_its_step_scratch_dir(
     handoff_dir = tick.handoff_path(kept, kept.runs[0]).parent
     argv = launcher.composition.argv
     added = [argv[at + 1] for at, word in enumerate(argv) if word == "--add-dir"]
-    assert added == [str(handoff_dir), str(step_dir)]
+    own = scratch.place_of("x", scratch.JobOwner(kept.seq, kept.job_id, kept.created_at))
+    assert added == [str(handoff_dir), str(step_dir), str(own)]
     assert launcher.composition.values["reach"]["dirs"] == [str(handoff_dir),
                                                            str(step_dir)]
 
