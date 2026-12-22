@@ -16,6 +16,8 @@ import pytest
 import repo_page_kit as kit
 from playwright.sync_api import expect
 
+from tests.conftest import NEEDS_CONFIG_GIT
+
 pytestmark = kit.MARKS
 
 ADD = ("repo", "git-hooks", "add")
@@ -52,6 +54,7 @@ def enabled(world, repo: Path, piece: str) -> str | None:
     return config(world, repo, f"moxi-repo.piece.{piece}.enabled")
 
 
+@NEEDS_CONFIG_GIT
 def test_a_piece_added_from_the_page_is_in_the_repos_git_config(world):
     panel = kit.open_page(world.page, "repo/~!2Fcode!2Fatlas-api/add")
     listed = panel.locator("[data-part=add-piece]")
@@ -122,6 +125,7 @@ def test_a_piece_turned_on_from_the_page_runs_again(world):
     expect(kit.row(panel, kestrel)).to_have_attribute("where", "gate")
 
 
+@NEEDS_CONFIG_GIT
 def test_refresh_puts_back_an_entry_taken_out_by_hand(world):
     key = "hook.moxi-repo-commit-msg.command"
     entry = config(world, world.atlas, key)
