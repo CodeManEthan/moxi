@@ -169,7 +169,7 @@ def _queues() -> Iterator[Row]:
                       f"mend or remove the last line of {queue_file.queue_file(repo)}")
             continue
         queue = queue_file.read(repo)
-        waiting = queue.queued()
+        waiting = queue.live()
         name = f"queue {repo}"
         if queue.paused is not None:
             yield Row(MODULE, name, "warn", f"the queue is paused: {queue.paused}",
