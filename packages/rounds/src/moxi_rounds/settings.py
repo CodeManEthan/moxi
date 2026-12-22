@@ -181,6 +181,8 @@ def check(settings):
     _check_kinds(settings.file, "kinds", settings["kinds"], settings["levels"])
     _check_server_error_minutes(settings.file, "defaults.ci_server_error_minutes",
                                 settings["defaults.ci_server_error_minutes"])
+    _check_let_finish_minutes(settings.file, "defaults.let_finish_minutes",
+                              settings["defaults.let_finish_minutes"])
     _check_stall_minutes(settings.file, "defaults.stall_notice_minutes",
                          settings["defaults.stall_notice_minutes"])
     _check_need(settings.file, "check_lock.need_mib", settings["check_lock.need_mib"])
@@ -245,7 +247,9 @@ BUILD_KEYS = ("into", "land", "check", "check_by", "cloud_check", "ci", "finish"
               "drift_ignore", "drift_merge", "keep_branch", "lock_ref", "brief", "disposable",
               "landed_to",
               "director", "private_files", "generated_files", "batches_at_once",
-              "ci_server_error_minutes", "role_brief", "bookkeeping")
+              "ci_server_error_minutes",
+              "let_finish_minutes",
+              "role_brief", "bookkeeping")
 #: The keys only a project's own table holds, with no `defaults` form: what the project's
 #: code is checked against belongs to that project.
 PROJECT_KEYS = ("checklist", "watched_paths", "verifier_brief")
@@ -754,6 +758,9 @@ def _check_project(file, name, table) -> None:
     if "ci_server_error_minutes" in table:
         _check_server_error_minutes(file, f"{key}.ci_server_error_minutes",
                                     table["ci_server_error_minutes"])
+    if "let_finish_minutes" in table:
+        _check_let_finish_minutes(file, f"{key}.let_finish_minutes",
+                                  table["let_finish_minutes"])
     if "role_brief" in table:
         _check_role_brief(file, f"{key}.role_brief", table["role_brief"])
     if "dir" in table:
@@ -1190,6 +1197,20 @@ def _check_server_error_minutes(file, where, value) -> None:
         raise ConfigError(file, where, f"is {value!r}, not a whole number of at least 0",
                           "give how many minutes a lander reads a candidate's CI again "
                           "through server errors before it pauses: 0 or more")
+
+
+#: The most minutes `let_finish_minutes` may say.
+LET_FINISH_MINUTES_MAX = 240
+
+
+def _check_let_finish_minutes(file, where, value) -> None:
+    if (isinstance(value, bool) or not isinstance(value, int)
+            or not 0 <= value <= LET_FINISH_MINUTES_MAX):
+        raise ConfigError(file, where, f"is {value!r}, not a whole number from 0 to "
+                          f"{LET_FINISH_MINUTES_MAX}",
+                          "give how many minutes of CI left a running batch may have to "
+                          "finish under the critical hold: 0 to "
+                          f"{LET_FINISH_MINUTES_MAX}")
 
 
 def _check_stall_minutes(file, where, value) -> None:

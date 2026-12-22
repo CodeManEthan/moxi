@@ -54,6 +54,12 @@ The kinds:
   follows. A `reach` run, and a carry's
   `reach` and flat `ci.local` fields, are found only in records from before the carry
   took its check from the scoped check; they are read as before.
+  A batch's `read` carries the clock's time of the read (`at_s`, absent from reads
+  recorded before it was written). A `held` run is the critical hold's decision on a batch
+  built of others that ran when the hold started: its `decision` (`finish`, `land` or
+  `end`), its estimated CI time left (`left_s`), when it is ended if still running
+  (`until`, for `finish` and `land`), `at_s`, and the hold it belongs to (`hold`, the
+  line of that hold's `on` event).
 - `landed`, `ejected`: a member's end in a batch, with its `landing` or `reason`. A
   carried landing names `carried`: the head it was carried onto, the merge, and the
   candidate whose run was read.
@@ -78,6 +84,12 @@ The kinds:
   batch, main head, candidate and rolling seven-day count; `listed` marks the excuse
   that put it on the flake list.
 - `told`: a message the lander sent or could not send, with what comms reported.
+- `critical hold`: the lander's critical hold started (`state` "on", with the build it
+  started for, named as a member's, and `at_s`) or lifted (`state` "off", with `at_s`).
+  It decides nothing about whether the hold is on, which `Queue.critical_hold` reads from
+  the rest of the file: it keeps a hold's place, so that its start and lift are told once and each
+  running batch is decided once per hold, its record (a `held` run) naming the hold by the
+  line of its `on` event.
 
 Several batches run at once while candidates stack, or while a red batch is split
 (`running_batches`); a group an ended batch named and no batch has been built from yet
@@ -147,6 +159,7 @@ RUN = "run"
 LANDED = "landed"
 EJECTED = "ejected"
 CANCEL = "cancel"
+CRITICAL_HOLD = "critical hold"
 FLAKY = "flaky"
 FINISH_DONE = "finish done"
 FINISH_OWED = "finish owed"
@@ -166,6 +179,7 @@ LEVEL = "level"
 KINDS = (
     BATCH,
     CANCEL,
+    CRITICAL_HOLD,
     EJECTED,
     FINISH_DONE,
     FINISH_OWED,
@@ -443,6 +457,15 @@ class Batch:
 
 
 @dataclass(frozen=True)
+class CriticalHold:
+    """What `Queue.critical_hold` finds: the `member` the hold is for, and the running
+    batch it is in (`batch`), None while it waits."""
+
+    member: Member
+    batch: Batch | None = None
+
+
+@dataclass(frozen=True)
 class Trees:
     """The batches as trees, as `Queue.trees` reads them: each batch's root by id
     (`roots`), the ids of the roots whose tree holds a batch ended `halved` (`halved`),
@@ -649,6 +672,31 @@ class Queue:
         """The members set aside by a presence hold, in join order."""
         return sorted((one for one in self.members.values() if one.state == HELD),
                       key=lambda one: one.line)
+
+    def critical_hold(self) -> CriticalHold | None:
+        """Whether the critical hold is on, and the member it is for: the member of a
+        running batch recorded `alone`; else the first member at a level that runs alone
+        that waits, in the line or in an unbuilt source group (`waiting`'s order); else
+        one at such a level in a running batch built of others. None when none of these
+        is in the file. A member set aside by a presence hold (`held`) does not count,
+        and no level's name is read."""
+        for batch in self.running_batches():
+            if batch.alone and batch.members:
+                name, stage, _tip = batch.members[0]
+                member = self.members.get((name, stage))
+                if member is not None:
+                    return CriticalHold(member, batch)
+        alone = [one for one in self.members.values()
+                 if one.state == QUEUED and one.band == ALONE_BAND]
+        if alone:
+            return CriticalHold(min(alone, key=self.standing(alone)))
+        for batch in self.running_batches():
+            for name, stage, _tip in batch.members:
+                member = self.members.get((name, stage))
+                if (member is not None and member.state == IN_BATCH
+                        and member.batch == batch.id and member.band == ALONE_BAND):
+                    return CriticalHold(member, batch)
+        return None
 
     def main_at(self, head: str) -> dict | None:
         """The newest `red` or `green` event of the target's full run at `head`."""
@@ -894,6 +942,8 @@ __all__ = [
     "BY_HAND",
     "Batch",
     "CANCEL",
+    "CRITICAL_HOLD",
+    "CriticalHold",
     "EJECTED",
     "ENDED",
     "EndsPartly",
