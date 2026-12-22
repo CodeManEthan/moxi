@@ -559,8 +559,9 @@ def _left(opened) -> list[str]:
 
 def _declare_rule(verbs) -> None:
     said = ("Record a ruling of the operator's: one plain sentence, with a pointer to "
-            "where the operator said it and, in --said, the operator's own words and "
-            "the ask they answered; a sentence given with --text is refused without "
+            "where the operator said it and the operator's own words with the ask "
+            "they answered: copied from the message for a comms pointer, given in "
+            "--said for any other; a sentence given with --text is refused without "
             "them. On a round it is the round's own; with --standing, or on "
             "a project, it goes in the project's register and outlasts the round. With "
             "an ITEM it rules a question: answers it, parks it, narrows what it holds "
@@ -619,10 +620,12 @@ def _declare_rule(verbs) -> None:
     parser.add_argument("--text", metavar="TEXT",
                         help="the ruling, in a sentence or a few that read on their own")
     parser.add_argument("--said", metavar="SAID", help=(
-        "the operator's words, and the ask they answered where no question on record holds "
-        "it, copied unchanged as whoever heard them wrote them, as "
-        "'Asked: \"...\" Said: \"...\"'; up to 2,000 characters, a quote and not a "
-        "transcript; any ruling takes it, and one given with --text is refused without it"))
+        "for a --record that is not a comms message: the operator's words, and the ask "
+        "they answered where no question on record holds it, copied unchanged as whoever "
+        "heard them wrote them, as 'Asked: \"...\" Said: \"...\"'; up to 2,000 "
+        "characters, a quote and not a transcript. A comms pointer's words come from the "
+        "message, copied by rounds, and --said beside one is refused. A ruling given with "
+        "--text is refused without the operator's words"))
     parser.add_argument("--chose", metavar="K",
                         help="with Q<n>, the key of the option the operator chose, one the "
                              "question offers now; with no --text the option's line "
@@ -684,6 +687,8 @@ def _rule(args, out) -> int:
         print(f"{args.prog} {args.verb}: note: {ruled.name} was {ruled.ended} and "
               f"stays as it ended; {ruled.id} is recorded, and what follows from it "
               "is new work, in a new round", file=sys.stderr)
+    if ruled.note is not None:
+        print(f"{args.prog} {args.verb}: note: {ruled.note}", file=sys.stderr)
     _warn_of(ruled.failed, args.prog, args.verb)
     return codes.OK
 

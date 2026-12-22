@@ -1625,16 +1625,32 @@ separated by commas.
 A second ruling of one thing is refused without `--supersedes`, and `revoke:` takes a
 ruling back. A question whose answer was revoked is open again.
 
-**The operator's words.** `--said SAID` keeps, with any ruling, what the operator said,
-as whoever heard it wrote it down, copied unchanged; where the ruling answers no question
-on record, it holds the ask too, as `Asked: "<the ask>" Said: "<the words>"`. rounds
-never writes it itself. It holds up to 2,000 characters: a quote of the ask and the
-answer, not a transcript, and past that it is refused. A ruling given with `--text` is
-worded by whoever records it, so it is refused without `--said`, and the refusal names
-the fix. A pick (`--chose K`, or a decision's `accept` or `reject`, with no `--text`)
-keeps its ask and answer in its record, the question and the option, and needs none. An
-act on the process (a park, a withdrawal, a skip and the like) takes `--said` when the
-words are at hand, and is never refused for lacking them.
+**The operator's words.** A ruling keeps what the operator said, and where it answers no
+question on record the ask too, as `Asked: "<the ask>" Said: "<the words>"`, up to 2,000
+characters: a quote of the ask and the answer, not a transcript.
+
+- With a `comms:<digits>` pointer, rounds copies them from that message, through comms'
+  `operator_words` (interface 8): the message's last line carries them when a sender comms
+  counts (the connector's identity, a name in comms' `words.from`, or the operator from
+  the comms page) wrote them in its message tool's `words` field. One quote with no ask is
+  kept exactly as it is. The message is read before anything is locked, and the event
+  records `said_from: message`. A `--said` beside such a pointer is refused: leave it out,
+  and put your own account in `--reason`. A message rounds can't read (comms not
+  installed or older than interface 8, its daemon offline, no such message) refuses the
+  ruling, whatever it rules.
+- With any other pointer (`<session>@<UTC>`, `https://`, `file:`, `page:`), `--said SAID`
+  is what whoever heard the operator wrote down, copied unchanged, and the event records
+  `said_from: typed`.
+- A ruling given with `--text` is worded by whoever records it, so it is refused without
+  the operator's words, and the refusal names the fix for the cause: a counted sender is
+  asked to send the words again in its `words` field, any other is pointed at a sender
+  comms counts or at the session moment where the operator typed them. A pick (`--chose
+  K`, or a decision's `accept` or `reject`, with no `--text`), a switch's answer and an act
+  on the process (a park, a withdrawal, a skip and the like) are recorded without them,
+  with a note saying why none were copied.
+- `--answered-by` carries the earlier ruling's words and their `said_from` with its
+  sentence and pointer, read from its log, not from the message again. A ruling recorded
+  before `said_from` was kept has none.
 
 Every ruling is printed as it was recorded, with the operator's words kept with it and
 the question it answers:
