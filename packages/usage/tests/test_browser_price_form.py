@@ -98,18 +98,23 @@ def until_held(page, held: list) -> None:
     raise AssertionError("the limits read was not held")
 
 
-@pytest.mark.parametrize("up", ["where it went down", "dragged off"])
+@pytest.mark.parametrize("up", ["where it went down", "dragged off", "on a disabled act"])
 def test_a_press_on_add_a_price_that_straddles_the_limits_answer(page, up):
     """The limits answer draws the band above the strip, so the act moves down under a press
-    that went down on it before the answer. Coming up where it went down opens the form, once;
-    dragged off the act's old box first, nothing."""
+    that went down on it before the answer. Coming up where it went down opens the form, and
+    the act and what is around it hear one click; dragged off the act's old box first, or on
+    an act disabled since, nothing."""
     held: list = []
     limits = re.compile(r".*/m/usage/api/limits$")
     page.route(limits, lambda route: held.append(route))
     panel, tab = prices(page)
     until_held(page, held)
     act = tab.get_by_role("button", name="Add a price for it")
-    act.evaluate("act => { window.__clicks = 0; act.addEventListener('click', () => { window.__clicks += 1; }); }")
+    act.evaluate("""act => {
+      window.__clicks = 0; window.__around = 0;
+      act.addEventListener('click', () => { window.__clicks += 1; });
+      document.addEventListener('click', () => { window.__around += 1; });
+    }""")
     box = act.bounding_box()
     assert box is not None
     x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
@@ -130,10 +135,17 @@ def test_a_press_on_add_a_price_that_straddles_the_limits_answer(page, up):
         assert page.evaluate("window.__clicks") == 0
         expect(form).to_have_count(0)
         return
+    if up == "on a disabled act":
+        act.evaluate("act => { act.disabled = true; }")
+        page.mouse.up()
+        assert page.evaluate("window.__clicks") == 0
+        expect(form).to_have_count(0)
+        act.evaluate("act => { act.disabled = false; }")
+        return
     page.mouse.up()
     expect(form).to_be_visible()
     expect(boxes(form)[0]).to_be_focused()
-    assert page.evaluate("window.__clicks") == 1
+    assert page.evaluate("[window.__clicks, window.__around]") == [1, 1]
 
 
 def test_fill_puts_a_priced_models_prices_in_the_boxes_and_saves_nothing(page, shell):
