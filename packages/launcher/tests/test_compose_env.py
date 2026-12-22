@@ -455,6 +455,64 @@ def test_a_config_naming_a_default_mark_moves_no_launch_mark():
     assert common.option_stamps({"recycle_at_limit": "relaunch", "warn_at": ""}) == {}
 
 
+# -- a memory snapshot seat -----------------------------------------------------------------
+
+#: A seat's stamps as memory's plan and the notes stamp give them.
+SEAT_STAMPS = {
+    "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+    "MOXI_MEMORY_CACHE_HOME": "/snap/runs/r1/cache",
+    "MOXI_MEMORY_CONFIG_HOME": "/snap/config/memory",
+    "MOXI_MEMORY_DATA_HOME": "/snap/data",
+    "MOXI_MEMORY_RUNTIME_DIR": "/snap/runs/r1/runtime",
+    "MOXI_MEMORY_SNAPSHOT": "/snap/runs/r1",
+    "MOXI_MEMORY_STATE_HOME": "/snap/runs/r1/state",
+    "MOXI_NOTES_CONFIG_HOME": "/snap/config/notes",
+    "MOXI_NOTES_DIR": "/snap/notes/proj",
+    "MOXI_SESSIONS_CONFIG_HOME": "/snap/config/sessions",
+}
+#: A caller holding its own value of each, and the live notes folder.
+SEAT_CALLER = {**CALLER, **{name: f"/live/{name.lower()}" for name in SEAT_STAMPS}}
+
+
+def _seat():
+    from moxi_launcher import memory_seat
+
+    return memory_seat.Seat(name="p5", snapshot="p5", work_dir="/work",
+                            seat_dir="/snap/runs/r1/work/proj", run_dir="/snap/runs/r1",
+                            stamps=dict(SEAT_STAMPS), notes_dir="/notes/proj")
+
+
+@pytest.mark.parametrize("values", [
+    {"harness": "claude"}, {"harness": "codex"}, {"harness": "pi"},
+    {"harness": "opencode"}, {"harness": "codex", "target": "acp"},
+    {"harness": "copilot", "target": "acp"},
+], ids=lambda v: "-".join(v.values()))
+def test_every_seat_variable_reaches_the_child_after_the_scrub(values):
+    values = {**values, "cwd": "/work", "notes_dir": "/notes/proj"}
+    composition = compose.compose(values, ctx(seat=_seat(), modules=frozenset({"notes"}),
+                                              acp_host="/env/bin/moxi-turns-acp-host",
+                                              moxi="moxi"))
+    env = common.child_env(SEAT_CALLER, composition, modules.session_env(),
+                           is_windows=False)
+    for name, value in SEAT_STAMPS.items():
+        assert env[name] == value, name
+    # The notes folder the child is told is the frozen copy, never the live one.
+    assert env["MOXI_NOTES_DIR"] == "/snap/notes/proj"
+
+
+def test_a_launch_on_no_snapshot_outside_a_seat_has_todays_env():
+    from moxi_launcher import memory_seat
+
+    values = {"harness": "claude", "cwd": "/work"}
+    assert memory_seat.plan(values, request_id="r1", env=CALLER,
+                            links=frozenset({"memory", "notes"}), harness="claude") is None
+    composition = compose.compose(values, ctx())
+    seated = compose.compose(values, ctx(seat=None))
+    assert composition.env == seated.env == {"MOXI_USAGE_WARN_AT": "2x",
+                                             "MOXI_LAUNCHER_REQUEST": "r1"}
+    assert composition.seat is None
+
+
 # -- the stop -------------------------------------------------------------------------------
 
 

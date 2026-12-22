@@ -710,6 +710,57 @@ launch would set, starting nothing. For a launch whose children set
 it: the total for the harness, then each start entry's room, the launcher's kept
 instructions first (`start_plan` in `--json`).
 
+### On a memory snapshot
+
+`--memory-snapshot NAME` (the `memory_snapshot` row, Config › Roots; needs memory with
+its memory snapshot seat) runs the launch on a memory snapshot memory cut: a seat, whose
+memory, sessions and notes read only what stood before the snapshot's moment. A preview
+and a check of presets make nothing. The launch makes one run of the snapshot, named by
+its request id, just before the session starts, and the session works in the run's clone
+of the repo, at the place the launch's folder has in the live work tree (a linked
+worktree's or a folder below the repo's top included). The launch log keeps the live
+folder and the snapshot's name, so a relaunch, a replay and a fork child each make a new
+run from the live folder, and a fork child copies the row. A run that can't be made ends
+the row `failed` with memory's words and fix.
+
+memory's variables reach the session after the scrub, so a value the caller holds never
+does. With notes, `MOXI_NOTES_DIR` is the snapshot's frozen copy of the launch's notes
+folder (the `notes_dir` row's, else the one notes gives the live folder); a notes folder
+the snapshot froze no copy of is refused, naming `--notes-dir`. The model, the sign-in,
+the harness's own home, the launcher's settings and the delivery of turns and comms stay
+live.
+
+memory reads a run as going while its lock is held. The launcher hands the lock to a small
+holder (`python -m moxi_launcher.memory_seat hold`) that holds it until the session's
+process ends. The holder starts first and says in the launch's run log that it waits; only
+then does the launcher let the lock go, and the holder, trying in a tight loop, takes it.
+For that moment, under a millisecond on an idle machine, the run reads as free, and a
+`moxi memory snapshot remove` that lands in it removes the run. The holder then makes
+nothing again: it says the run is gone and ends. In this terminal on Linux and macOS the
+launch then fails before the harness starts; on any other target the session, whose folder
+is gone, is ended, and the row and the run log say the memory snapshot was removed. On
+Windows this terminal waits for the harness, and the launcher keeps the lock itself. The
+lock is let go only once no process of the session is left. A slot launch that fails
+`no-ready`, `screen-not-answered` or `screen-mismatch` leaves Claude Code running in the
+slot, so the holder takes the lock as for a started session; when the session's process
+can't be found, the launcher keeps the lock while its own process lives and says so. A
+start that fails before any process began, or whose process is gone, lets the lock go.
+
+Each run works in a new folder, its own clone, so in a slot Claude Code asks whether to
+trust the folder at every launch on a snapshot, even when the live folder is trusted. The
+launcher answers it where `startup.trust_dialog` is on; a headless launch is never asked.
+
+A launch from inside a seat that names no snapshot takes the caller's, and works in the
+caller's clone; another name is refused there. Before anything is written a launch is
+refused, with its fix, when memory doesn't publish the seat, the snapshot isn't there or
+was cut under an index schema this memory can't read, the snapshot holds no clone of the
+launch's repo (`--repo-dir`), the folder is in no git repository (a limit of this
+version), or the harness doesn't take memory. A resume or fork of a Claude Code seat from
+a new run is refused too, since Claude Code keeps its transcript under its working folder.
+memory's read guard reads every call of Claude Code and Pi; on another harness the launch
+and its preview say in one warning line which calls it doesn't read. memory's snapshots,
+and so its seats, run on Linux, macOS and Windows.
+
 ### The session's name
 
 Every launch has a name. `--name TEXT` (or `name` in a preset) sets it; a launch that
@@ -4329,6 +4380,7 @@ A refusal prints one line ending in a short code, such as `[off-posture]`, and a
 | cache | the `keep_warm` and `recycle_on_expiry` rows, and a director's relaunch refused while the session's cache is warm; each running session's cache on Home's Sessions row; the doctor rows `keep-warm.timer` and `session.clock` | neither row is offered; no session reads as kept warm |
 | projects | `project` keys, a project's agent listing, a directory's project key; with ui, the launcher's facts on the Projects page; the Projects, Topics and Agents tabs of Home's place menu | `cwd` paths and scratch launches only; the place menu is One-offs' list alone |
 | notes | the `notes_dir` row, and notes' handoff folder; a launch notes gives no notes directory has none; the `inbox` row, a launch in a new inbox one-off, with `+ New inbox folder` and the kept inbox folders in Home's place menu, and its Topics tab | the launcher's own handoff folder; no `inbox` row, inbox folders or Topics tab |
+| memory | the `memory_snapshot` row: a launch on a memory snapshot (see "On a memory snapshot") | the row is not offered |
 | usage | the `warn_at`, `recycle_at_limit`, `stop_at`, `stop_at_commit` and `hand_in_root` rows; a queued run's 1x notice and harness-specific queue stop | the rows are not offered; queued runs run unmarked, the gap shown |
 | ui | Home's box, Sessions row, Queue row and Launches list, the sessions and queue blocks on the Modules page, and its state views on other pages | the command line only |
 | sessions | the latest thing said in each running session, on Home's Sessions row; `Open` and `All sessions` go to the sessions page | the row shows when each session was launched; `Open` goes to the launch's row in Home's Launches list, and `All sessions` to turns' Live sessions, or without turns to Home's Launches list |

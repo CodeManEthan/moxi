@@ -7,6 +7,10 @@
   asked on Home and one the launcher makes are not. Interface 10 adds `seat_name`, whether
   a comms name is a seat's and which name a launch took. The hint of a `reserved` comms
   name reads `no session binds this name`.
+- `--memory-snapshot NAME`, the `memory_snapshot` row, with memory's memory snapshot seat
+  (the `memory` extra): the launch runs on a memory snapshot, in a new run's clone of the
+  repo, its memory, sessions and notes reading only what stood before the snapshot's
+  moment, and the run's lock is held while the session runs.
 - `moxi launcher queue replace JOB --brief-file FILE` (or `--command -- ARGV`) gives a
   waiting, held or continuing job a new brief or argv and new settings in its own row: it
   keeps its place, chain, urgency, rank, runs and state, and the jobs waiting `--after` it

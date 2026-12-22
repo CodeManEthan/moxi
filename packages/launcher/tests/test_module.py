@@ -55,8 +55,8 @@ def test_the_launcher_offers_a_seats_name_on_interface_10_and_not_11(found):
 
 def test_it_declares_its_optional_links_as_extras(found):
     assert set(found.optional) == {"turns", "comms", "slots", "projects", "ui", "notes",
-                                   "cache", "usage", "sessions", "cloud", "connector", "secrets",
-                                   "fleet", "rounds", "machines"}
+                                   "memory", "cache", "usage", "sessions", "cloud", "connector",
+                                   "secrets", "fleet", "rounds", "machines"}
     extras = set(metadata.distribution("moxi-launcher").metadata.get_all("Provides-Extra"))
     assert set(found.optional) == extras
 

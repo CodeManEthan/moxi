@@ -52,8 +52,9 @@ row's).
 launch run crash discovery (`parks.discover_before_launch`, which may reserve crashed
 slots and settle others, or refuse `park or restore is running`), check the
 live state (`check`), compose it (`compose.build`, the call `preview` makes), find the
-command its target runs, write its row to the launch log (state `spawning`), then start it
-in its target (`targets`), which records the process and moves the row on. The session's
+command its target runs, write its row to the launch log (state `spawning`), make a memory
+snapshot seat's run (`memory_seat.start_run`) for a launch on one, then start it in its
+target (`targets`), which records the process and moves the row on. The session's
 readiness and its first turn come after, from the ready recorder and the first-turn
 sender.
 
@@ -265,6 +266,7 @@ from . import handoffs
 from . import identity
 from . import key_helper
 from . import live
+from . import memory_seat
 from . import names
 from . import own_key
 from . import parks
@@ -849,17 +851,25 @@ def launch(request, *, env: Mapping[str, str] | None = None,
             targets.sweep(conn, env=env)
         except Exception as exc:  # noqa: BLE001  (the sweep never stops a launch)
             log.warning("the run-file sweep stopped: %s", exc)
+        seat_run, failed = memory_seat.start_run(composition, conn, rid, env=caller)
+        if failed is not None:
+            return _result(composition, rid, session_id, failed, warnings)
         for line in warnings if warn is not None else ():
             warn(line)
         started = target.start(targets.Launch(
             conn=conn, request_id=rid, composition=composition, argv=composition.argv,
-            command=command, env=launch_env, cwd=str(values["cwd"]), deliverer_env=caller,
+            command=command, env=launch_env,
+            cwd=memory_seat.cwd_of(composition, str(values["cwd"])), deliverer_env=caller,
             hold=getattr(request, "hold", None),
             respawn=bool(getattr(request, "respawn", False)),
             chain=_chain(conn, request, rid),
             desktop=reading is not None
             and reading.state == signin_mod.SIGNED_IN_KEYCHAIN,
-            queued=bool(getattr(request, "queued", False))))
+            queued=bool(getattr(request, "queued", False)),
+            before_exec=None if seat_run is None else seat_run.before_exec))
+        if seat_run is not None:
+            # This terminal returns from its start only once the harness has ended.
+            started = seat_run.settle(started, ended=target.name == "terminal")
         result = _result(composition, rid, session_id, started, warnings, base)
         if reading is not None:
             result = dataclasses.replace(result, signin=reading.as_dict())

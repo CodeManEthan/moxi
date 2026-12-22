@@ -21,7 +21,7 @@ classifiers = [
 ]
 # The launcher requires the core, and psutil, which reads the process table for wake's
 # guard and this machine's addresses for the scope-leave guard. Every other module it works with (turns, comms, slots,
-# projects, notes, cache, usage, ui, sessions, connector, secrets, fleet, rounds,
+# projects, notes, memory, cache, usage, ui, sessions, connector, secrets, fleet, rounds,
 # machines) is an optional link it reaches through moxi.modules.load where a feature needs
 # it, and never imports.
 dependencies = ["moxi>=0.1.14,<0.2", "psutil>=5.9"]
@@ -40,6 +40,8 @@ ui = ["moxi-ui>=0.2.9,<0.3"]
 # notes' handoff folder, which a launch's handoff pointer and a relaunch's handoff use;
 # the inbox row, a launch in a new inbox one-off, and the place menu's inbox and Topics.
 notes = ["moxi-notes>=0.1.2,<0.2"]
+# memory's snapshot seat (interface 5), for the memory_snapshot row.
+memory = ["moxi-memory>=0.1.1,<0.2"]
 # cache's timer, for keep-warm and recycle on expiry; its reads turn the wake guard on.
 cache = ["moxi-cache>=0.1.8,<0.2"]
 # usage's context warning and stop, plus queue usage-account selection and passive job
