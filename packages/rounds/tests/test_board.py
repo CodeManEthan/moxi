@@ -868,6 +868,7 @@ def test_an_event_belongs_to_the_step_its_fields_say(event, expected):
     ({"type": "brief.sized", "stage": "B1", "slice": 2}, "brief sized"),
     ({"type": "ruling.recorded", "id": "B1.M2", "rules": "B1.M2"}, "ruling recorded"),
     ({"type": "ci.read", "reading": "green"}, "CI green"),
+    ({"type": "check.unfinished"}, "check in a cloud session not finished"),
     ({"type": "wait.marked", "id": "B1.W1", "state": "done"}, "job marked done"),
     ({"type": "finish.action", "stage": "B1", "id": "merge", "kind": "merge",
       "state": "ok"}, "finish: merge ok"),

@@ -2,9 +2,16 @@
 
 `build()` gives the repo `Spec` named `notes/snapshot`: the whole notes root, notes'
 prepare step, the interval, the push remote and the size cap from config, and an author
-of this device's own. The author is per device because the committer's cadence reads
+of this device's own. It also says what runs the spec, for repo's Git hooks page: its
+one line (`commits and pushes your notes on its own`, or `commits your notes on its own`
+without a push remote; none while neither a session's end nor the timer starts a
+snapshot), and the timer `notes/snapshot` while `snapshot.timer` is on. The author is per device because the committer's cadence reads
 this author's last commit on any ref, so a snapshot fetched from another machine never
 throttles this one. The email's `.invalid` domain is never a real address.
+
+`words(root, name)` answers repo's Git hooks page for the spec, through notes' entry in
+repo's `moxi.repo.specs` group: the line and timer notes' config gives now, so the page
+never shows words a config change has made untrue before the next pass saves the spec.
 
 `ensure_saved(spec)` compares the spec with the one saved in the notes repo (one
 `git config` read) and saves it when they differ, so a config edit takes effect at the
@@ -26,6 +33,12 @@ NAME = "notes/snapshot"
 PREPARE = "moxi_notes.prepare:prepare"
 #: The whole tree.
 PATHS = (".",)
+#: The timer that runs a snapshot outside agent sessions, as the Services page names it:
+#: notes' `TIMERS` entry `snapshot`.
+TIMER = "notes/snapshot"
+#: What the spec does for its user, with a push remote and without one.
+DOC_PUSHED = "commits and pushes your notes on its own"
+DOC = "commits your notes on its own"
 #: Seconds in one minute of `snapshot.interval_minutes`; tests shorten it.
 MINUTE = 60
 MIB = 1024 * 1024
@@ -42,6 +55,14 @@ def author(settings) -> tuple[str, str]:
     return settings["snapshot.author_name"], email
 
 
+def doc(settings) -> str | None:
+    """The spec's one line: what notes does with the notes on its own, or None when
+    nothing but `moxi notes snapshot` starts a snapshot."""
+    if not (settings["snapshot.session_end"] or settings["snapshot.timer"]):
+        return None
+    return DOC_PUSHED if settings["snapshot.push"] else DOC
+
+
 def build(places=None):
     """The spec notes' config gives now. Raises `moxi.config.ConfigError`."""
     from moxi_repo.api import Spec
@@ -51,7 +72,18 @@ def build(places=None):
     return Spec(name=NAME, root=places.root, paths=PATHS, author=author(s),
                 min_interval_s=s["snapshot.interval_minutes"] * MINUTE, message=None,
                 prepare=PREPARE, push=s["snapshot.push"] or None,
-                max_bytes=s["max_mib"] * MIB)
+                max_bytes=s["max_mib"] * MIB, doc=doc(s),
+                timer=TIMER if s["snapshot.timer"] else None)
+
+
+def words(root, name: str) -> dict[str, str | None] | None:
+    """The `doc` and `timer` notes' config gives now for the spec `name` at `root`, or
+    None when that isn't notes' spec. Raises `moxi.config.ConfigError` when notes' config
+    can't be read."""
+    current = build()
+    if current.name != name or os.path.realpath(current.root) != os.path.realpath(root):
+        return None
+    return {"doc": current.doc, "timer": current.timer}
 
 
 def _plain(spec):
@@ -82,4 +114,5 @@ def ensure_saved(spec) -> bool:
     return True
 
 
-__all__ = ["NAME", "PREPARE", "PATHS", "author", "build", "same", "ensure_saved"]
+__all__ = ["NAME", "PREPARE", "PATHS", "TIMER", "author", "doc", "build", "same",
+           "ensure_saved", "words"]

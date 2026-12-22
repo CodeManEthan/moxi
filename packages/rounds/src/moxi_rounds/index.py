@@ -52,7 +52,8 @@ from pathlib import Path
 
 from moxi import store, times
 
-from . import builds, decisions, folders, log, paths, questions, since, state, versions
+from . import (builds, decisions, folders, log, on_hold, paths, questions, since, state,
+               versions)
 from .errors import NoLog, Unreadable
 
 #: The schema, one step per version of it (`moxi.store.migrate`). A step is never
@@ -111,7 +112,7 @@ STEPS = ("""
 
 #: Counts the changes to what a row is made from. A row made under another count is
 #: stale, so it is not trusted after an upgrade that derives more from a log.
-DERIVED = 38
+DERIVED = 39
 
 #: What a log holds open, by kind: each function is given the log's `State` and lists
 #: `(id, body)` pairs, the body a JSON-ready mapping. A question is here while it is
@@ -147,6 +148,9 @@ STANDING = "standing"
 #: open state, which way its step turns it and whether it is due, read from the log
 #: alone (`switches.of_round`).
 SWITCH = "switch"
+#: And each hold mark that stands, held or released, under its stage's id, or in a
+#: project's log under an empty one (`on_hold.items`).
+HOLD = "hold"
 
 
 def _step(folded: state.State):
@@ -197,7 +201,8 @@ ITEMS: dict[str, Callable[[state.State], Iterable[tuple[str, Mapping]]]] = {
     QUESTION: questions.waiting, STAGE: _stages, VERSION: versions.newest,
     PENDING: versions.waiting, VERDICT: versions.verdicts,
     THREAD: versions.threads, STEP: _step, BUILD: builds.opened, WAIT: _waits,
-    DECISION: decisions.items, STANDING: since.standing, SWITCH: _switches}
+    DECISION: decisions.items, STANDING: since.standing, SWITCH: _switches,
+    HOLD: on_hold.items}
 
 #: The slug the tables give a project's own log.
 _PROJECT = ""
@@ -647,7 +652,7 @@ def _drop(conn, project: str, slug: str) -> None:
 
 
 __all__ = ["STEPS", "DERIVED", "QUESTION", "STAGE", "VERSION", "VERDICT", "THREAD", "STEP",
-           "BUILD", "WAIT", "DECISION", "STANDING", "SWITCH",
+           "BUILD", "WAIT", "DECISION", "STANDING", "SWITCH", "HOLD",
            "PENDING", "ITEMS", "Item", "Summary", "Landed", "Disagreement", "on_append",
            "refresh", "rebuild", "read", "rounds", "landings", "usable",
            "disagreements"]

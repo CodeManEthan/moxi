@@ -495,9 +495,9 @@ def check_requests(project: str | None = None) -> dict:
     """Each open request for a check in a cloud session (interface 6), across every
     open round or those of `project`: `{"requests", "unreadable"}`. Each request is
     `{"round", "stage", "repo", "tip", "merge_base", "branch", "n", "at", "worktree"}`:
-    the newest request of an open build with no result recorded for its branch yet, `n`
-    its line in the round's log and `worktree` the build's. A request stays here until
-    `moxi rounds check` reads its result. `unreadable` names each round whose log can't
+    the newest request of an open build whose result `moxi rounds check` has not
+    recorded yet, one that says the check didn't finish included, `n` its line in the
+    round's log and `worktree` the build's. `unreadable` names each round whose log can't
     be read. Takes no lock, reads no git and writes nothing.
 
     Raises `UnknownProject` or `NoFolder` for a `project` with no rounds folder.

@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- The snapshot-read guard covers Copilot and Muse. It reads Copilot's `Bash`, `Read`,
+  `Grep`, `Glob`, `Write` and `Edit` by Copilot's fields, and Muse's `bash`,
+  `bash_input`, `monitor`, `powershell`, `powershell_input`, `read_file`, `search`,
+  `write_file` and `edit_file`. Other tools of either harness are still not read.
+- `moxi memory snapshot check NAME --session ID... [--prompt-file FILE]`, the after-run
+  check of a seat on a snapshot: it reads the run's sessions and their subagents through
+  the live sessions, outside the seat, and flags a session id the snapshot doesn't hold, a
+  call at a protected place or a loopback address that brought something back, a marker
+  outside the run's own prompt, text carrying `snapshot.flag_share` of the prompt's word
+  weight, and a handoff dated after the moment; it lists the attempts, the skills and
+  instructions files loaded, the `moxi` commands run, past sessions with records in the
+  `snapshot.near_hours` before the moment, and other seat sessions that ran meanwhile.
+  It exits 1 for a run with a flag. New settings `snapshot.flag_share` (0.5) and
+  `snapshot.near_hours` (24). It needs moxi-sessions' interface 14, as a seat does.
 - A memory snapshot freezes each repo named by `--repo-dir` or `snapshot.repo_dirs`: a
   clone cut to that folder's last commit before the moment, from its own HEAD by first
   parent and committer date, with no remote, reflog or later commit. The cut refuses a

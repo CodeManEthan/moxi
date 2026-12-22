@@ -11,6 +11,17 @@
   doesn't cover, naming the launch, the setting and the folder. It warns when the launch log
   can't be read, when the watcher isn't reading, and beside a moxi-cache without cache's
   interface 2.
+- `keep_warm` and `recycle_on_expiry` are offered on each harness cache names in its
+  `TIMED_HEADLESS_HARNESSES` too. On Codex they need turns' Codex host, Unix sockets and no
+  window: a Codex launch without the host, with a window, or on Windows refuses them
+  (`not-carried`), by the same rule OpenCode's composer now shares.
+- A `keep_warm` or `recycle_on_expiry` from `[defaults]` that a Codex or OpenCode launch
+  would refuse is left out of that launch with a warning, so `[defaults] keep_warm = "on"`
+  no longer stops a windowed OpenCode launch.
+- A queued run whose only reply is a synthetic API error, with no model turn (a credit
+  balance or a usage limit), ends `synthetic-error`, never done. It leaves a hand-off
+  line naming the error and its reset, and runs once more after its lane's backoff or the
+  stated reset; a second such run in a row fails the job.
 - On Codex, the expiry and keep-warm asks, the watch's unread keep-warm cache check,
   `moxi launcher show` and Home's Sessions row read a session's cache with a read-only drift
   store, so `gpt-5.6-sol` and other models on a measured row read warm or cold instead of
@@ -25,6 +36,15 @@
 - A queued job skips a harness that cannot take one of its settings and runs on the next
   of its list; the add is refused only when none can. Grok's catalog no longer offers
   `add_dir`, which Grok refuses.
+- `muse.use_api_key` (off by default) lets Muse runs use your own Meta API key. While it is
+  on, a Muse launch on any target keeps `META_API_KEY` where you set it, warns that the run
+  bills the key and records it, and a queue lane whose runs bill the key isn't held to
+  Muse's plan limits. Off, the key is still taken out of every Muse launch. `moxi doctor
+  launcher` has a `muse.api-key` row while the setting is on or a key is set.
+- A check the tick queues after a build no longer holds jobs bound `--after` it when it
+  fails or is removed: those jobs go on (each told once), the failure notice says none is
+  held and that a landing released this way is refused at the finish gate, and an `--again`
+  copy still holds its waiters.
 - `queue.commands_max` takes up to 64.
 - A queued command job's run carries its request id in `MOXI_LAUNCHER_QUEUE_RUN`, and
   interface 8 (`leave_count`, `rejoin_count`, `end_count_wait`) lets a process of that run
@@ -104,6 +124,11 @@
   draws every line cloud gives, then `Open the session` or cloud's refusal. New `POST
   /api/cloud-start` does it (desk only, never `how="cli"`, nothing in the launch log), and
   `/api/targets` carries `cloud_offered`.
+- Where cloud loads at interface 2, Home's box shows a `Notes` line while `Cloud` is
+  picked, to add other projects' notes to the session or leave its own out. New `GET
+  /api/cloud-notes` reads cloud's choices for the place (desk only), `/api/targets`
+  carries `cloud_notes_offered`, and `/api/cloud-start` takes `notes` and `own_notes`,
+  refused `no-cloud-notes` where cloud can't take them.
 - A queue tick's reads of rounds share one read of each round for the whole pass.
 - A Claude launch whose settings name an `apiKeyHelper` is refused before anything is
   written when its environment holds a credential that takes precedence over the helper.

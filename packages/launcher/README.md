@@ -323,8 +323,25 @@ refused. On Windows, where `muse` is the batch file
 `muse.cmd`, a terminal launch with a brief is refused (`batch-prompt`): launch it
 headless, or in the terminal without a brief. Muse has no folder flag: it works in the
 folder it starts in. `META_API_KEY` is taken out of every Muse launch's environment and
-of the doctor's help runs, so a run bills your Muse subscription. A person with only a
-Meta API key cannot use Muse over ACP through Moxi; Muse must also have an account sign-in.
+of the doctor's help runs, so a run bills your Muse subscription and Muse must be signed
+in to an account. To have Muse runs use your own Meta API key instead, set `moxi config set
+launcher muse.use_api_key true`. It is off by default. While it is on:
+
+- A terminal, slot, headless or ACP launch made where `META_API_KEY` is set leaves it in
+  the run's environment. Muse uses the key even when it is signed in to an account, so the
+  launch warns "this run bills your Meta API key" and its record keeps the same under
+  `own_key`, never the key's value.
+- Where no key is set, the run uses the account as before.
+- A queued job follows it too: the queue's own environment must hold the key. A lane whose
+  runs bill the key is not held, wrapped up or cut off by Muse's plan limits. A `limit`
+  that names another harness's `plan` still holds.
+- Muse can't be relaunched, and only an ACP launch of it can be resumed. A resume carries
+  the key only by name, as for any credential: add `META_API_KEY` to `relaunch.pass_env`.
+  Without it the resumed run uses the account, and the resume warns that no sign-in
+  variable was passed.
+- `moxi doctor launcher` shows `muse.api-key`, which says what is billed. With the setting
+  off it warns when a key is set that Muse launches won't get.
+
 A passed-on
 `--contributor-mode off`, or a `-c`/`--config` key that starts with `contributor`, is
 refused: contributor mode stays as you set it in Muse, and `--contributor-mode on`
@@ -2190,8 +2207,12 @@ the quiet ends as a run would end them, `blocked` with its word, or `would-clear
 `would-compact` or `would-nudge` where a run would act. Each exits 1 when a verdict is
 `blocked`, `failed` or `unconfirmed`.
 Keep-warm and recycle on expiry are offered wherever turns and cache are installed, on
-each harness whose sessions cache's timer asks about: cache's `TIMED_HARNESSES`, or
-Claude Code alone with a cache that names none. On OpenCode the launcher reads each
+each harness whose sessions cache's timer asks about: cache's `TIMED_HARNESSES`, then its
+`TIMED_HEADLESS_HARNESSES` (those whose rows a launcher may offer only where it refuses
+them on a launch with a window, as this one does), or Claude Code alone with a cache that
+names neither. A value from your `[defaults]` that a launch would refuse below is left out
+of that launch with one warning line, and the launch goes on; the same value typed or set
+by the launch's preset is refused. On OpenCode the launcher reads each
 session's cache with the database and default agent model turns' live OpenCode host
 reports, and grants the host `clear` or `compact` as `recycle_on_expiry` names. An
 OpenCode launch outside turns' host refuses both rows, as nothing asks about its session
@@ -2203,6 +2224,18 @@ runs on a model picked in the window, whose cache is the session's own); it ends
 when a row it sets can never act on that model: cache has no lifetime for it (a
 `[[lifetime]]` row in cache's config adds one), it is free, or its cache lasts 360 s or
 less, which leaves `keep_warm` and `compact` no window.
+
+On Codex both rows are offered once cache names Codex, and need turns' Codex host, Unix
+sockets for it, and no window. A launch without the host (`exec` or `interactive`)
+refuses them, as nothing asks about its session; so does one with a window, since Codex
+doesn't show Moxi a half-typed prompt and Moxi starts no nudge, clear or compact there;
+and so does every Codex launch where Python has no Unix sockets, which is Windows: there
+keep-warm and recycle on expiry are Linux and macOS only. A headless launch with a comms
+name takes `keep_warm` and works; `recycle_on_expiry` is left out of it as on Claude
+(below). A headless launch with no name takes both, but the host ends with its first
+turn, so neither has idle time to act in. With a turns older than the Codex host's cache
+report beside this launcher and cache, `keep_warm` is taken and never acts: cache reads
+such a session `unknown`.
 
 On Codex, the asks, the `keep warm:` line of `moxi launcher show` and Home's Sessions row
 (its cache state, `covered` and `next_keep_alive_at`) read the session's cache with a
@@ -2618,7 +2651,7 @@ The settings, each a flag of `queue add`:
 | `--cwd DIR`, `--add-dir DIR` | the preset's place, none | the working folder, and more folders the session may reach |
 | `--target headless\|slot` | the rotation entry's | `terminal` is refused (`no-terminal`): the tick that starts a job has none |
 | `--work W` | `build` | a label: `build`, `check`, `recheck`, `draft`, `bookkeeping`, `trial`, or a name of your own; a rotation entry takes only the work it accepts |
-| `--after ID` | none | launch only once that job ended `done` (repeatable); bound at add to the job holding the id then |
+| `--after ID` | none | launch only once that job ended `done` (repeatable), or ended at all for a check the tick queued after a build; bound at add to the job holding the id then |
 | `--pre-merge REF` | none | merge these refs together in the job's folder before its first run; a conflict is left for the job to resolve. A ref may not start with `-`. With `--cwd`, the folder must be in a git repository (`pre-merge-needs-git`); with no `--cwd` the folder is known only at the pick, where one outside git fails the job `pre-merge-failed` |
 | `--one-per repo\|folder` | `repo` | what one unfinished job holds: its folder's git repository, or only its folder |
 | `--chain C` | the job's id | the chain name its notices carry (`queue: C: ...`) |
@@ -2658,8 +2691,8 @@ with reason `handed-off`, jobs waiting `--after JOB` wait after the replacement 
 and the replacement keeps JOB's chain and hand-off path. Its first run starts from that
 file when it remains; if the file has gone, the run starts without it and its launch
 event records `handoff_missing`. A later run starts from it the same way while every run
-before it ended rate-limited. `queue show --json` exposes the replacement's
-`handoff_of` setting. A failed add changes none of these jobs.
+before it ended rate-limited or with only a synthetic error. `queue show --json` exposes
+the replacement's `handoff_of` setting. A failed add changes none of these jobs.
 
 The guard reads only rounds' fixed line. A hand-written brief with no such line, a fix
 started outside the queue, and command jobs are outside it. It keys a build by round and
@@ -2722,7 +2755,11 @@ job's chain ends and is told as it would be without it. The build job gets one e
 failed run already at its tip tells the round's lead once per tip (`check-failed-at-tip`):
 `ROUND B<n>: its build ended, but the check at its tip TIP failed (exit N): LOG`, or
 `was ended at its time limit` in place of `failed (exit N)` for a run that hit it. A chain
-that should wait on the check uses `--after` the job `check-queued` names. A job without a
+that should wait on the check uses `--after` the job `check-queued` names: its job waits
+until that check has ended, then goes on whatever the end, since a check the tick queued
+holds no job (after one that failed or was removed the job is told so once, and a landing
+released this way is refused at the finish gate because no check has passed at the tip; an
+`--again` copy belongs to whoever copied it and still holds its waiters). A job without a
 round step is never read as a build, and without rounds nothing is queued.
 
 ### Command jobs
@@ -3367,6 +3404,15 @@ ends `failed`; its notice gives the turn's error in one line, and jobs waiting w
 queued-run adapter until the first turn error, which later answers do not replace. If an
 adapter cannot tell a rate limit from another turn error, the job fails without a retry.
 
+A queued Claude run whose session contains no model request and only synthetic API-error
+replies, such as a credit balance or usage-limit error, ends `synthetic-error`, never
+`done`. The queue writes a hand-off line naming the error and its reset, leaves jobs
+waiting with `--after` bound to it, and runs it once more after usage's stated reset or
+the lane's 60-to-900-second backoff. A second synthetic-only run in a row fails the job
+and tells its owner to queue it again with `--again`. A run with a real model request
+before or after the synthetic reply keeps its ordinary outcome, as does a transcript
+read that cannot prove the narrower result.
+
 A plain harness whose process exits 0, and a slot whose end is clean, succeeds regardless
 of free text in its run log. Only the harness's structured JSON output with `is_error`
 true or type `error`, or the queued-run adapter's recorded turn error, overrides that
@@ -3703,6 +3749,13 @@ page never opens it), with its address under it, or cloud's refusal. The box kee
 text, and nothing goes in the launch log, `Run again` or `Sessions`: the session runs on
 claude.ai once you open the link and send the task.
 
+Where cloud can take a notes pick, a `Notes` line under the box opens cloud's choices for
+the project or folder on the line: its own notes first and picked, each one cloud can't
+give dim with its reason, and the button waits until they are read. A press sends only
+what you changed from cloud's default; the picks start there each time the box is drawn,
+and a move to another place picks its own notes again and keeps the other picks it can
+still give.
+
 `Options` beside the chip opens a panel with the form's other rows, in groups, with a
 find field. Each row you change there is named on a `Changed` line under the box, with
 `Reset`. A value that can do harm (skipping permission checks, no sandbox) is drawn in
@@ -4030,7 +4083,7 @@ A refusal prints one line ending in a short code, such as `[off-posture]`, and a
 | usage | the `warn_at`, `recycle_at_limit`, `stop_at`, `stop_at_commit` and `hand_in_root` rows; a queued run's 1x notice and harness-specific queue stop | the rows are not offered; queued runs run unmarked, the gap shown |
 | ui | Home's box, Sessions row, Queue row and Launches list, the sessions and queue blocks on the modules view, and its state views on other pages | the command line only |
 | sessions | the latest thing said in each running session, on Home's Sessions row; `Open` and `All sessions` go to the sessions page | the row shows when each session was launched; `Open` goes to the launch's row in Home's Launches list, and `All sessions` to turns' Live sessions, or without turns to Home's Launches list |
-| cloud | `Cloud` under the caret of Home's box: a session started on claude.ai from a link, through cloud's start | no `Cloud` choice |
+| cloud | `Cloud` under the caret of Home's box: a session started on claude.ai from a link, through cloud's start; with interface 2, its `Notes` line | no `Cloud` choice |
 | connector | the `work` section of the connector's `startup` tool in the Claude apps; it brings the `secrets` extra (see "In the Claude apps") | no section |
 | secrets | the chat redaction the `work` section's lines go through | the `work` section is off |
 | rounds | the watch tells a round's lead whose launched session went cold with work out (see "The watch"); a marked job gets its confirmed round folder as a usage stop root; the queue's memory gate counts a running check's scopes up to the peak the check line expects of it (a rounds that offers interface 3); `--round`, `--step` and `--stage` launch a round's step, and each tick pulls round work into the queue (interface 2, see "A round's step") | no round stop root is stamped; the watch tells no lead, though it still tells a queue stop; the gate counts each check's scopes up to their own bounds; `--round` is refused (`needs-rounds`) and the tick pulls nothing |

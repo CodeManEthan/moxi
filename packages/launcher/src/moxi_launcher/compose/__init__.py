@@ -45,8 +45,8 @@ from moxi import modules as moxi_modules
 from moxi import paths
 from moxi.paths import Layout
 
-from .. import (catalog, codex_trust, first, folder_trust, handoffs, identity,
-                memory_seat, presets, settings, skills, slots, store)
+from .. import (catalog, codex_trust, first, folder_trust, handoffs, identity, memory_seat,
+                own_key, presets, settings, skills, slots, store)
 from . import acp, claude, codex, common, opencode, pi, plain
 from .common import (Additions, Composition, Context, NoBrief, NotYet, PromptFile,
                      SettingsFile, TooLong, TurnsAdditions, Unreadable, child_env, first_turn,
@@ -265,6 +265,7 @@ def context(values: Mapping[str, object], *, request_id: str,
                    handoff_dir=handoff_dir, role_found=role_found, additions=additions,
                    settings=given, user_settings=user_settings,
                    compaction_enabled=compaction_enabled,
+                   own_key=own_key.kept(harness, launch_env),
                    codex_context_window=codex_context_window, codex_trust=trust,
                    pi_trust=pi_trust, pi_fork_file=pi_fork_file,
                    plain_trust=plain_trust, trusted_workspaces=trusted_workspaces,

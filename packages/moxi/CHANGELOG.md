@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- New `moxi.units.armed_timers()`: a read-only inventory of this account's armed timers,
+  with supervisor refs, and a problem when the inventory cannot be read in full (one
+  LaunchAgents plist that can't be parsed, for example). It covers user
+  and transient systemd timers, scheduled LaunchAgents, and this user's time-triggered
+  Task Scheduler tasks outside the Microsoft folder.
 - The core now records the exact text, declaration digest, resolved program and time of
   every module daemon and timer write in `unit-writes.json`; uninstall removes that
   module's rows. A yes to one of install's four timer questions is marked only when the

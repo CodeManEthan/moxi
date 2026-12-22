@@ -81,7 +81,9 @@ and `run` can't carry them: a seat with instructions there is refused
 **Keep-warm and recycle on expiry.** `keep_warm` on and `recycle_on_expiry` set
 need turns' host and no window (`refuse_cache_rows`): outside host mode nothing
 asks about the session, and in a window turns can't see a half-typed prompt, so
-it holds every act; both are refused (`NotCarried`) there. A host launch grants
+it holds every act; both are refused (`NotCarried`) there, by the rule Codex's
+composer shares (`common.cache_row_problem`). One set in `[defaults]` is left out
+of such a launch by the resolver, with a warning, before it gets here. A host launch grants
 turns `clear` or `compact` as `recycle_on_expiry` names (`common.commands`).
 Where the launch names a model that a row it sets can never act on, by cache's
 lifetime for it, one warning line says so and the launch goes on (`lifetime_line`).
@@ -142,36 +144,29 @@ class NeedsAgent(catalog.Refused):
                          "set agent too, or leave " + row + " out")
 
 
-def cache_rows_set(values: Mapping[str, object]) -> tuple[str, ...]:
-    """The cache-timer rows `values` turns on: `keep_warm` on, `recycle_on_expiry` other
-    than off."""
-    rows = []
-    if values.get("keep_warm") == "on":
-        rows.append("keep_warm")
-    if values.get("recycle_on_expiry") not in (None, "", "off"):
-        rows.append("recycle_on_expiry")
-    return tuple(rows)
+#: How the cache-timer rows' refusal names an OpenCode launch (`refuse_cache_rows`).
+CACHE_WORDS = common.CacheWords(
+    launch="an OpenCode launch", host="turns' OpenCode host",
+    install="install moxi-turns with its OpenCode host",
+    window=("OpenCode's window doesn't show Moxi a half-typed prompt, so turns would "
+            "hold every clear, compact and nudge there"))
+
+
+def cache_row_problem(row: str, mode: str, target: str) -> tuple[str, str] | None:
+    """Why an OpenCode launch in `mode` on `target` can't take the cache-timer row `row`
+    set, or None (`common.cache_row_problem`)."""
+    return common.cache_row_problem(row, mode=mode, target=target, words=CACHE_WORDS)
 
 
 def refuse_cache_rows(values: Mapping[str, object], mode: str, target: str) -> None:
     """Refuse (`NotCarried`) `keep_warm` on or `recycle_on_expiry` set where neither can
-    act: outside host mode no turns session exists to ask about, and in a window (a
-    terminal or slot target) turns holds every clear, compact and nudge, since OpenCode's
-    window can't show what is typed in its prompt."""
-    rows = cache_rows_set(values)
-    if not rows:
-        return
-    row = rows[0]
-    if mode != "host":
-        raise NotCarried(row, f"an OpenCode launch in {mode} mode can't take {row}: "
-                         "only turns' OpenCode host gives the launcher a session to "
-                         "keep warm or recycle",
-                         f"install moxi-turns with its OpenCode host, or leave {row} out")
-    if target != "headless":
-        raise NotCarried(row, f"an OpenCode launch with a window can't take {row}: "
-                         "OpenCode's window doesn't show Moxi a half-typed prompt, so "
-                         "turns would hold every clear, compact and nudge there",
-                         f"launch it headless, or leave {row} out")
+    act (`cache_row_problem`): outside host mode no turns session exists to ask about,
+    and in a window (a terminal or slot target) turns holds every clear, compact and
+    nudge, since OpenCode's window can't show what is typed in its prompt."""
+    for row in common.cache_rows_set(values):
+        found = cache_row_problem(row, mode, target)
+        if found is not None:
+            raise NotCarried(row, *found)
 
 
 def lifetime_line(values: Mapping[str, object]) -> str | None:
@@ -180,7 +175,7 @@ def lifetime_line(values: Mapping[str, object]) -> str | None:
     a free model, no row acts; on a lifetime that leaves keep-warm no window, `keep_warm`
     and `recycle_on_expiry` compact don't, and clear does. None too when the launch names
     no model, or cache can't say."""
-    rows = cache_rows_set(values)
+    rows = common.cache_rows_set(values)
     model = str(values.get("model") or "")
     provider, _, name = model.partition("/")
     if not rows or not provider or not name:
@@ -494,6 +489,7 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
 
 
 __all__ = [
+    "CACHE_WORDS",
     "CONFIG_ENV",
     "DISABLE_AUTOCOMPACT_ENV",
     "DISABLE_CLAUDE_CODE_ENV",
@@ -503,7 +499,7 @@ __all__ = [
     "ORDER",
     "NeedsAgent",
     "NotCarried",
-    "cache_rows_set",
+    "cache_row_problem",
     "comms_identity",
     "compose",
     "config_object",
