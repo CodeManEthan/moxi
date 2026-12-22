@@ -1,0 +1,13 @@
+{
+  "tip": "7f07a9f58a6144af3417e467f6c5e3ba2dea77de",
+  "base": "1277d0a4f7de802afa78225ad91c4b5a82478cde",
+  "command": "uv run --locked moxi-dev check --base 1277d0a4f7de802afa78225ad91c4b5a82478cde",
+  "exit": 2,
+  "packages": {},
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {},
+  "duration_s": 14,
+  "notes": "Wrong tree: branch head 19b41f2f1b374663ac1164446d9dc907d593a8a4 has parent f206d908b70c05b8a1043ef207bb807aedc934a1, not TIP; TIP 7f07a9f58a6144af3417e467f6c5e3ba2dea77de is not present in the repo (rechecked against payload). Check not run."
+}
