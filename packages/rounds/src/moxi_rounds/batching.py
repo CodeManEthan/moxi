@@ -735,15 +735,15 @@ class _LocalCheck:
 
 @dataclasses.dataclass
 class _InLine:
-    """A run this process started in the background (a local check, or a carry's check
-    with `carry`), held to be in the machine's check line until it is gone and its end is
+    """A run this process started in the background (a local check, or the carry's check
+    `carry`), held to be in the machine's check line until it is gone and its end is
     on record (`_Pass.clear_line`): its handle, repo and batch; once it was told to end,
     why (`told`), and whether that end is on record (`recorded`)."""
 
     handle: queue_ci.Background
     repo: str
     batch: str
-    carry: bool = False
+    carry: _Carrying | None = None
     told: str | None = None
     recorded: bool = False
 
@@ -2553,13 +2553,16 @@ class _Pass:
 
     def look_told(self, tag: str, one: _InLine) -> None:
         """Look once whether the run `one`, told to end, is gone: its thread has ended and
-        no process carries its tag (`rebuilding.end_tagged`). A local check's end not yet
-        on record is written first. Once gone and on record, its handle leaves
+        no process carries its tag (`rebuilding.end_tagged`). An end not yet on record is
+        written first. Once gone and on record, its handle leaves
         `_IN_LINE` and `_LOCAL_CHECKS`."""
         held = _LOCAL_CHECKS.get(str(self.local_place))
         mine = held if held is not None and held.handle is one.handle else None
         if not one.recorded and mine is not None:
             self.record_told(one, mine.commit, head=mine.head, left=[])
+        if not one.recorded and one.carry is not None:
+            self.record_carry_end(one.carry, str(one.told))
+            one.recorded = True
         if not one.handle.ended() or rebuilding.end_tagged(tag):
             return
         if not one.recorded:
@@ -4586,20 +4589,19 @@ class _Pass:
         (`carry check ended`, with `why`) on its batch, say so once, and do `then`. The
         check's quiet ticket goes last: a lander that an install update holds back has no
         other, and the update may run once it is gone. Its run leaves the check line's
-        record of this process (`_IN_LINE`) once it is gone; one that is not stays there,
-        told to end, and the passes look at it (`look_told`)."""
+        record of this process (`_IN_LINE`) once it is gone and that end is on record; any
+        other stays there, told to end, and the passes look at it (`look_told`)."""
         _CARRYING.pop(str(self.carry_place), None)
         one = None if held.handle is None else _IN_LINE.get(held.handle.tag)
         try:
             if one is not None:
                 one.told = why
             left = [] if held.handle is None else held.handle.end()
-            batch = queue_file.read(self.repo, self.env).batch(held.batch)
-            if batch is not None:
-                self.run_event(batch, CARRY_CHECK_ENDED, onto=held.onto, commit=held.commit,
-                               tag=None if held.handle is None else held.handle.tag, why=why)
-            if one is not None and held.handle.ended() and not left:
-                _IN_LINE.pop(held.handle.tag, None)
+            self.record_carry_end(held, why)
+            if one is not None:
+                one.recorded = True
+                if held.handle.ended() and not left:
+                    _IN_LINE.pop(held.handle.tag, None)
             self.say(f"lander of {self.repo}: batch {held.batch}: ended the check at "
                      f"{held.commit[:12]}: {why}"
                      + ("" if not left else
@@ -4607,9 +4609,14 @@ class _Pass:
             if then is not None:
                 then()
         finally:
-            if one is not None:
-                one.recorded = True
             held.release()
+
+    def record_carry_end(self, held: _Carrying, why: str) -> None:
+        """Record the end of the carry's check `held` (`carry check ended`) on its batch."""
+        batch = queue_file.read(self.repo, self.env).batch(held.batch)
+        if batch is not None:
+            self.run_event(batch, CARRY_CHECK_ENDED, onto=held.onto, commit=held.commit,
+                           tag=None if held.handle is None else held.handle.tag, why=why)
 
     def member_gone(self, batch: queue_file.Batch) -> bool | None:
         """Whether a member has gone; None when its round lock is busy."""
@@ -4660,9 +4667,9 @@ class _Pass:
             self.say(f"lander of {self.repo}: batch {batch.id}: the check at "
                      f"{pending.commit[:12]} could not start: {exc}")
             return
-        _CARRYING[str(self.carry_place)] = dataclasses.replace(
-            pending, handle=handle, ticket=held_ticket)
-        _IN_LINE[handle.tag] = _InLine(handle, self.repo, batch.id, carry=True)
+        started = dataclasses.replace(pending, handle=handle, ticket=held_ticket)
+        _CARRYING[str(self.carry_place)] = started
+        _IN_LINE[handle.tag] = _InLine(handle, self.repo, batch.id, carry=started)
         _KNOWN_TAGS.add(handle.tag)
         self.run_event(batch, CARRY_CHECK, onto=pending.onto, commit=pending.commit,
                        base=batch.main, check_kind=plan.kind, argv=list(handle.argv),

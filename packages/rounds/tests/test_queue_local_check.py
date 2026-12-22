@@ -647,6 +647,57 @@ def test_a_check_that_cant_be_ended_holds_the_line_and_an_older_batch_still_land
     assert batching.LOCAL not in kinds_of(newest.id)
 
 
+@pytest.mark.parametrize("stops", [True, False], ids=["gone", "still stops"])
+def test_a_carrys_check_whose_end_could_not_be_written_keeps_the_line_until_it_is(
+        repo, ready, fake, lander_pass, configure, monkeypatch, stops):
+    configure(LOCAL)
+    fake.word = ci.PENDING
+    ready()
+    lander_pass()
+    lander_pass()
+    batch = queue().running()
+    fake.word = ci.GREEN
+    repo.commit("hand.txt", "a hand commit on main")
+    gate = fake.check_gate = threading.Event()
+    lander_pass()
+    (started,) = runs_of(batch.id, batching.CARRY_CHECK)
+    first = fake.started[-1]
+    if not stops:
+        first.end = lambda **_more: [4321]
+    repo.commit("again.txt", "main moved again")
+    real = batching._Pass.run_event
+
+    def run_event(self, batch, kind, **fields):
+        if kind == batching.CARRY_CHECK_ENDED:
+            raise OSError("no room for the event")
+        real(self, batch, kind, **fields)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(batching._Pass, "run_event", run_event)
+        with pytest.raises(OSError, match="no room for the event"):
+            lander_pass()
+    assert first.ended() is stops and started["tag"] in batching._IN_LINE
+    assert batching.CARRY_CHECK_ENDED not in kinds_of(batch.id)
+
+    lander_pass()
+
+    if not stops:
+        lander_pass()
+        assert runs_of(batch.id, batching.CARRY_CHECK) == [started]
+        gate.set()
+        assert first.wait(fake.GATE_S)
+        fake.check_gate = threading.Event()
+        lander_pass()
+    (ended,) = runs_of(batch.id, batching.CARRY_CHECK_ENDED)
+    assert {key: ended[key] for key in ("onto", "commit", "tag")} == {
+        key: started[key] for key in ("onto", "commit", "tag")}
+    assert "the target moved off" in ended["why"]
+    assert started["tag"] not in batching._IN_LINE
+    kinds = [one for one in kinds_of(batch.id)
+             if one in (batching.CARRY_CHECK, batching.CARRY_CHECK_ENDED)]
+    assert kinds == [batching.CARRY_CHECK, batching.CARRY_CHECK_ENDED, batching.CARRY_CHECK]
+
+
 # -- on the real check line ------------------------------------------------------------------
 
 #: `ci.local` for the real line: it notes its start (`starts`: tip and pid), and while
