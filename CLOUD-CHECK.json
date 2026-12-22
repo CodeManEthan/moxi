@@ -1,0 +1,17 @@
+{
+  "tip": "68cbb2ddaa164d7e516769a54a494737032888c2",
+  "base": "521877ea56c48fec7ef0985555e4f3dfd814d24e",
+  "command": "uv run --locked moxi-dev check --base \"521877ea56c48fec7ef0985555e4f3dfd814d24e\"",
+  "exit": 0,
+  "packages": {
+    "turns": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "turns": 17
+  },
+  "duration_s": 809,
+  "notes": "turns: 6368 passed, 17 skipped; all static steps passed. git 2.43.0 (git-core PPA blocked by sandbox network); Chromium linked from preinstalled 1243."
+}
