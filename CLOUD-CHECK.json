@@ -1,0 +1,25 @@
+{
+  "tip": "28b5a64104c3f6e77469ea6063ba8b5f39ef5b01",
+  "base": "d05cf9a394e7a947038ee76564112c51f2439f61",
+  "command": "runuser -u checker -- env PATH=/usr/local/bin:/usr/bin:/bin:/home/checker/.local/bin SSL_CERT_FILE=/usr/local/share/ca-bundle.crt HOME=/home/checker UV_PYTHON=3.12 MOXI_TEST_WORKERS=4 MOXI_TEST_SUITE_BOUND_S=1800 tini -s -- timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base 'd05cf9a394e7a947038ee76564112c51f2439f61'",
+  "exit": 0,
+  "packages": {
+    "moxi": "passed",
+    "sessions": "passed",
+    "moxi-dev": "passed",
+    "launcher": "passed",
+    "memory": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "moxi": 184,
+    "sessions": 36,
+    "moxi-dev": 16,
+    "launcher": 1,
+    "memory": 1
+  },
+  "duration_s": 2202,
+  "notes": "All static steps and all 5 suites passed (check 2139.9s), browser tests ran (Chromium 1243 symlinked as 1248). git 2.43.0 (PPA blocked by proxy), so repo ran in fallback mode; memory not capped (no systemd user manager)."
+}
