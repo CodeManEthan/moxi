@@ -212,6 +212,23 @@ class Definition:
 
 
 @dataclass(frozen=True)
+class ArmedTimers:
+    """The user's timers that the supervisor currently holds armed.
+
+    `refs` are supervisor names, sorted. `problem` says why the inventory could not be
+    read in full; `refs` then holds only what was read, which may be nothing.
+    """
+
+    backend: str | None
+    refs: tuple[str, ...] = ()
+    problem: str | None = None
+
+    @property
+    def ok(self) -> bool:
+        return self.problem is None
+
+
+@dataclass(frozen=True)
 class Wrapped:
     """A foreign timer's wrap drop-in, read back: the module that wrote it, its switch key
     and the run record's name."""

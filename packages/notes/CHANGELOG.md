@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The snapshot spec says what runs it, for repo's Git hooks page: `commits and pushes
+  your notes on its own` (or `commits your notes on its own` with no push remote; none
+  while neither a session's end nor the timer starts a snapshot), and the timer
+  `notes/snapshot` while `snapshot.timer` is on. notes answers for the spec in repo's
+  `moxi.repo.specs` group, so the page reads both from notes' live config and switching
+  the triggers off removes stale words before another snapshot pass. It needs repo
+  interface 4, which no released moxi-repo carries yet.
 - Landing. Branches a cloud session pushed to an export's repo (`notes-cloud/<id>`) land
   into the row's notes folder on the snapshot cycle, a row at most once every five
   minutes, with the new `export.auto_land` setting (true). A file changed here since the

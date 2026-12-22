@@ -13,6 +13,9 @@
   it. The doctor can ask Codex about its hook there, and the short Codex rate-limit pull
   works there. The Codex host itself remains unavailable on Windows while its hook server
   still needs Python's Unix-socket server.
+- The doctor's warning about a set `META_API_KEY` moved from turns' Muse rows to the
+  launcher's `muse.api-key` row: the launcher takes the key out and has the setting that
+  keeps it.
 - An endpoint that loads the registered modules' listeners refuses to start when the
   session's environment puts one of Moxi's places elsewhere than its own process's
   environment does, before any listener is imported. The listeners, their threads and

@@ -23,6 +23,9 @@ or `check-not-queued`, naming the first reason none was. A build that ended `don
 failed run already at its tip is told to the lead once per tip
 (`check-failed-at-tip`). Without rounds at interface 4 nothing is queued, and the event
 says so.
+
+A check queued here (`is_tick_check`) holds no other job: the tick lets a job `--after` it
+go on once it ended, whatever its end.
 """
 
 from __future__ import annotations
@@ -95,6 +98,14 @@ def follow(conn, job: queue_store.Job, api: Any, *, at: datetime) -> str | None:
     if added is not None:
         return f"{job.job_id}: queued {added.job_id}, the check of {round_name} {stage}"
     return f"{job.job_id}: no check of {round_name} {stage} queued ({due_reason(due)})"
+
+
+def is_tick_check(job: queue_store.Job) -> bool:
+    """Whether `job` is a check the tick queued after a build. An `--again` copy of one is
+    its copier's, and is not."""
+    mark = job.settings.get(round_step.ROUND_STEP)
+    return (job.is_command and job.actor == BY and isinstance(mark, Mapping)
+            and mark.get("step") == CHECK)
 
 
 def due_reason(due: Mapping[str, Any]) -> str:
@@ -213,5 +224,6 @@ __all__ = [
     "build_step",
     "due_reason",
     "follow",
+    "is_tick_check",
     "rounds_api",
 ]

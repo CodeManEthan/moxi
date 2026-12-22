@@ -6,7 +6,10 @@ The blocks here are built from lines, so this file holds no block of its own."""
 from __future__ import annotations
 
 import subprocess
+import unittest
 from pathlib import Path
+
+import pytest
 
 from moxi_dev import keep_sorted, prose
 
@@ -117,6 +120,30 @@ def test_a_package_with_a_block_and_no_test_is_unguarded(tmp_path):
         found[0])
     assert [str(hit) for hit in keep_sorted.check(root / "packages" / "guarded")] == [
         str(found[0])]
+
+
+# --- no repository, or one git can't read ------------------------------------------------
+
+
+def test_check_skips_where_the_files_are_in_no_repository(tmp_path):
+    held = [str(at) for at in tmp_path.resolve().parents if (at / ".git").exists()]
+    assert held == [], "this test needs a temp directory outside any git repository"
+    package = tmp_path / "copy" / "packages" / "p"
+    package.mkdir(parents=True)
+    (package / "m.py").write_text(block('"b",', '"a",'), encoding="utf-8")
+    with pytest.raises(unittest.SkipTest, match="not in a git repository"):
+        keep_sorted.check(package)
+
+
+@pytest.mark.parametrize("holder", ["the package", "a directory above it"])
+def test_check_fails_where_there_is_a_repository_and_git_fails(tmp_path, holder):
+    package = tmp_path / "copy" / "packages" / "p"
+    package.mkdir(parents=True)
+    root = package if holder == "the package" else tmp_path / "copy"
+    # What a worktree's copy holds: a `.git` file naming a repository that isn't there.
+    (root / ".git").write_text(f"gitdir: {tmp_path / 'gone'}\n", encoding="utf-8")
+    with pytest.raises(subprocess.CalledProcessError):
+        keep_sorted.check(package)
 
 
 # --- accepted -----------------------------------------------------------------------------

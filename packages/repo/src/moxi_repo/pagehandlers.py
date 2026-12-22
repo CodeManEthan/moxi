@@ -104,7 +104,49 @@ def _problem(problem: Any) -> dict[str, Any]:
             "detail": getattr(problem, "detail", str(problem)),
             "fix": getattr(problem, "fix", None), "code": getattr(problem, "code", None),
             "piece": getattr(problem, "piece", None), "event": getattr(problem, "event", None),
-            "refresh": bool(getattr(problem, "refresh", False))}
+            "refresh": bool(getattr(problem, "refresh", False)),
+            "uninstalled_at": getattr(problem, "uninstalled_at", None)}
+
+
+#: The extension group in which a module answers for a spec it owns with the spec's words
+#: now: the entry `<module>.<name>` for the spec `<module>/<name>`.
+SPEC_WORDS = "moxi.repo.specs"
+
+
+def _spec_words(root: str, name: str, saved: dict) -> tuple[str | None, str | None]:
+    """The spec's line and timer for the page.
+
+    A module that declares the spec in `SPEC_WORDS` owns its words: its target, called
+    as `target(root, name)`, gives a mapping with `doc` and `timer` (each a str or None),
+    or None when `root` and `name` aren't its spec now, and the page says what it gives.
+    A target that can't be loaded or that raises, a second declaration of the same spec,
+    or an answer of another shape says nothing. A spec no module declares keeps the words
+    it saved while the module its name begins with is installed, and says nothing once
+    that module is gone.
+    """
+    module, _, rest = name.partition("/")
+    entry = f"{module}.{rest}"
+    try:
+        from moxi import modules
+
+        owners = [ext for ext in modules.extensions(SPEC_WORDS) if ext.name == entry]
+        if not owners:
+            if modules.available(module):
+                return saved.get("doc"), saved.get("timer")
+            return None, None
+        if len(owners) > 1:
+            return None, None
+        live = owners[0].load()(root, name)
+        if not isinstance(live, Mapping):
+            return None, None
+        return _word(live.get("doc")), _word(live.get("timer"))
+    except Exception as exc:  # noqa: BLE001 - one module's words never fail the page
+        _log_once(exc, "reading a spec's words from its module failed")
+        return None, None
+
+
+def _word(value: Any) -> str | None:
+    return value if isinstance(value, str) else None
 
 
 def _spec(root: str, item: dict, head: Any) -> dict[str, Any]:
@@ -114,7 +156,10 @@ def _spec(root: str, item: dict, head: Any) -> dict[str, Any]:
     commit = item.get("last_commit") or {}
     name = item["name"]
     failed = item.get("push") or {}
-    remote = (item.get("spec") or {}).get("push")
+    spec = item.get("spec") or {}
+    remote = spec.get("push")
+    pushed_at = item.get("pushed_at") or {}
+    doc, timer = _spec_words(root, name, spec)
     return {
         "name": name, "saved": bool(item.get("saved")), "problem": item.get("problem"),
         "status": last.get("status"), "line": last.get("line"), "time": last.get("time"),
@@ -124,11 +169,12 @@ def _spec(root: str, item: dict, head: Any) -> dict[str, Any]:
         "index_busy_since": item.get("index_busy_since"),
         "index_stale": bool(item.get("index_stale")),
         "last_commit": commit.get("sha"), "last_commit_time": commit.get("time"),
-        "remote": remote,
-        "pushed": [{"branch": branch, "sha": sha}
+        "remote": remote, "doc": doc, "timer": timer,
+        "pushed": [{"branch": branch, "sha": sha, "at": pushed_at.get(branch)}
                    for branch, sha in sorted((item.get("pushed") or {}).items())],
         "push_failed": [{"branch": branch, "error": (info or {}).get("error"),
-                         "failed_at": (info or {}).get("failed_at")}
+                         "failed_at": (info or {}).get("failed_at"),
+                         "since": (info or {}).get("since")}
                         for branch, info in sorted(failed.items())],
         "unpushed": ([{"branch": gap["branch"], "ahead": gap["ahead"]}
                       for gap in committer.unpushed(root, remote, failed, head=head())]

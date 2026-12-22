@@ -1,4 +1,5 @@
-"""`moxi ui`: open, serve, status, stop, signout, and `gateway` (`moxi_ui.gateway.verbs`).
+"""`moxi ui`: open, serve, status, stop, signout, `gateway` (`moxi_ui.gateway.verbs`) and
+`shots` (`moxi_ui.shots`), the shot runner any project's render command can name.
 
 Every call `moxi ui` makes to the shell goes through loopback's `call` on the runtime
 file it read, which proves the shell before it sends the token. A shell that fails the
@@ -777,6 +778,14 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi ui") -> int:
     verbs.add_parser("signout", help="sign every browser out",
                      description="End every browser session the shell holds.")
     _gateway_parser(verbs)
+    verbs.add_parser("shots", add_help=False,
+                     help="shoot a project's pages and write index.json for moxi rounds "
+                          "render (moxi ui shots --help)")
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ["shots"]:
+        from . import shots
+
+        return shots.run(argv[1:])
     args = parser.parse_args(argv)
     say = print
     handlers = {"open": cmd_open, "serve": cmd_serve, "status": cmd_status, "stop": cmd_stop,

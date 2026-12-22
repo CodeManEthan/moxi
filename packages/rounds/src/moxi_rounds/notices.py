@@ -109,6 +109,9 @@ def _event_numbers(group: dict, state) -> dict[str, list[int]]:
         if kind == "check.ran" and event_stage == stage and (
                 step in ("check", "finish") or event.get("step") == step):
             found["check"].append(number)
+        if kind == "check.unfinished" and event_stage == stage and (
+                step in ("check", "finish")):
+            found["check"].append(number)
         if kind == "ci.read" and event_stage == stage and (
                 step in ("check", "finish") or event.get("step") == step):
             found["ci"].append(number)
