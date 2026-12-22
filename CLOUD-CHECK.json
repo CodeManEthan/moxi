@@ -1,0 +1,17 @@
+{
+  "tip": "e8150bd8a0f8d4a09d95f761c33ec6aeff7866a8",
+  "base": "521877ea56c48fec7ef0985555e4f3dfd814d24e",
+  "command": "uv run --locked moxi-dev check --base 521877ea56c48fec7ef0985555e4f3dfd814d24e",
+  "exit": 0,
+  "packages": {
+    "launcher": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "launcher": 1
+  },
+  "duration_s": 1607,
+  "notes": "launcher: 12103 passed, 1 skipped in 1115s. Sandbox git is 2.43.0 (git-core PPA blocked), older than 2.54; Chromium 1243 symlinked for Playwright's 1248."
+}
