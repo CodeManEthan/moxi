@@ -1,0 +1,26 @@
+{
+  "tip": "57b413ada799cefd53a4507d17f7da8169563385",
+  "base": "521877ea56c48fec7ef0985555e4f3dfd814d24e",
+  "command": "uv run --locked moxi-dev check --base 521877ea56c48fec7ef0985555e4f3dfd814d24e",
+  "exit": 1,
+  "packages": {
+    "comms": "passed",
+    "moxi-dev": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "tests/test_local_record.py::test_a_reconnect_without_resume_makes_the_daemon_rescan",
+    "tests/test_claude_adapter.py::test_a_steer_refused_idle_falls_back_to_one_deliver_with_the_same_ref[from-wait-started]"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "comms": 54,
+    "moxi-dev": 16
+  },
+  "duration_s": 1186,
+  "notes": "Check exit 1 only from 2 comms tests that each passed alone on rerun (flaky); all static steps passed. git 2.43.0 (git-core PPA blocked); Chromium 1243 symlinked as 1248 and launched fine.",
+  "failure_text": {
+    "tests/test_local_record.py::test_a_reconnect_without_resume_makes_the_daemon_rescan": "        post(gw, channel, \"into the gap\")\n        assert sub.next_event(timeout=0.2) is None\n        gw.reconnect(resume=False)\n>       assert sub.next_event(timeout=1.0) == {\"t\": \"READY\", \"resumed\": False}\nE       AssertionError: assert {'t': 'MESSAG...entity', ...}} == {'t': 'READY'...sumed': False}\nE         \nE         Differing items:\nE         {'t': 'MESSAGE_CREATE'} != {'t': 'READY'}\nE         Left contains 1 more item:\nE         {'d': {'author_display': 'planner',\nE                'author_id': 'planner',\nE                'author_kind': 'identity',...\nE         \nE         ...Full output truncated (8 lines hidden), use '-vv' to show\ntests/test_local_record.py:617: AssertionError",
+    "tests/test_claude_adapter.py::test_a_steer_refused_idle_falls_back_to_one_deliver_with_the_same_ref[from-wait-started]": "        assert steer[2] == deliver[2] and steer[3] == deliver[3], \"same text, same ref\"\n        assert ep.deliveries[deliver[1]][\"by\"] == \"comms\"\n        assert ep.deliveries[deliver[1]][\"senders\"] == [\"planner@proj-a\"], \"same senders\"\n        assert not turn_frames(frames, \"unhandled_ids\"), \"the digest stays open\"\n        ep.end_turn(\"answer\")                 # the delivery opens the next turn\n        assert wait_until(lambda: ep.turn is not None and ep.turn[\"opening\"] == deliver[1])\n        ep.end_turn(\"answer\")\n        assert wait_until(lambda: turn_frames(frames, \"handled_ids\"))\n        time.sleep(0.3)\n        assert len(ep.calls) == 2, \"the text ran once\"\n>       assert len(turn_frames(frames, \"handled_ids\")) == 1\nE       AssertionError: assert 2 == 1\nE        +  where 2 = len(['4611686018427387906', '4611686018427387906'])\nE        +    where ['4611686018427387906', '4611686018427387906'] = turn_frames([{'identity': 'reviewer@proj-a', 'turned': False, 'endpoint': True, 'session_id': '5e55a1d0-0000-4000-8000-00000000000...: [], 'turned': True, ...}, {'identity': 'reviewer@proj-a', 'handled': [1], 'unhandled': [], 'turned': True, ...}, ...], 'handled_ids')\ntests/test_claude_adapter.py:1020: AssertionError"
+  }
+}
