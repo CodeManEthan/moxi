@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- While the connector module is installed, only a binding of adapter kind `connector`
+  binds the names `[connector] identity` and `identities` list: the daemon refuses
+  another kind `name-reserved`, reading the names at each bind, and mail for such a name
+  waits until the connector binds it. `identity_state` answers `reserved`, module
+  `connector`, for one that is not bound.
 - Home's Comms row sends the count of messages waiting as its figure `waiting`, in the
   shape ui's `docs/home.md` sets out, and no items.
 - `moxi comms acp` (also `moxi-comms-acp`) starts an ACP session with a comms name,
