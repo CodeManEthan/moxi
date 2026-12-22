@@ -1,0 +1,18 @@
+{
+  "tip": "9b9cc6e55fe628c409f40c4358c6a9d868cb1b9b",
+  "base": "28bfe4fa1e451fe4e1a09ac9a663bc8c1e49071f",
+  "command": "uv run --locked moxi-dev check --base '28bfe4fa1e451fe4e1a09ac9a663bc8c1e49071f'",
+  "exit": 1,
+  "packages": {
+    "launcher": "not run"
+  },
+  "failed_ids": [
+    "static: refs packages/launcher/src/moxi_launcher/scratch.py:614 cites RENAME_EXCL, which nothing in the repository defines",
+    "static: refs packages/launcher/src/moxi_launcher/scratch.py:614 cites RENAME_NOREPLACE, which nothing in the repository defines"
+  ],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {},
+  "duration_s": 331,
+  "notes": "The refs static step failed on a docstring new in this build (not in BASE), so the check stopped before stamps/web/sync/lint and the launcher suite never ran. git is 2.43.0 (git-core PPA blocked by the proxy); Chromium 1243 symlinked as 1248 and launched fine."
+}
