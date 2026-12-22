@@ -16,6 +16,7 @@ import os
 import uuid
 import subprocess
 import sys
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -36,6 +37,7 @@ from moxi_comms.adapters.pi_adapter import PiAdapter, PiAgent
 from moxi_comms.claimhold import CLAIM_SOCKET_ENV, ClaimServer
 from moxi_comms.client import DaemonClient, DaemonError, LauncherRequest
 from moxi_comms.constants import NAME_ENV
+from moxi_comms.daemon import Daemon
 from moxi_comms.membership import DEFAULT_PROC, TREE
 from moxi_comms.paths import daemon_socket
 
@@ -276,7 +278,7 @@ def launcher_answers(monkeypatch, stand_in, *, state=modules.PRESENT) -> Launche
     real = modules.load
 
     def load(name, *args, **kwargs):
-        if name == "launcher":
+        if name == "launcher" and kwargs.get("interface") == name_holders.LAUNCHER_INTERFACE:
             return SimpleNamespace(state=state, api=stand_in if state == modules.PRESENT
                                    else None)
         return real(name, *args, **kwargs)
@@ -539,26 +541,34 @@ def test_a_mark_reads_back_only_from_a_seat_and_a_reason():
 
 # ------------------------------------------------------------------ the real launcher
 
-def test_the_launchers_own_answer_decides_the_bind(rig):
+def real_launcher(launches) -> None:
+    """The launcher at interface 10 in this test's home, with one seat preset for each
+    name `launches` gives and one launch row for each `(request id, comms name)` there;
+    the test is skipped where that launcher isn't installed."""
     found = modules.load("launcher", interface=name_holders.LAUNCHER_INTERFACE)
     if not found.ok:
         pytest.skip(f"the launcher at interface 10 isn't installed: {found.reason}")
     presets = pytest.importorskip("moxi_launcher.presets")
     store = pytest.importorskip("moxi_launcher.store")
+    seats = sorted({name for name in launches.values() if name != "builder"})
     where = presets.path()
     where.parent.mkdir(parents=True, exist_ok=True)
-    where.write_text(f'[seat.{SEAT}]\nharness = "claude"\nidentity = "{SEAT}"\n',
-                     encoding="utf-8")
+    where.write_text("".join(f'[seat.{name}]\nharness = "claude"\nidentity = "{name}"\n'
+                             for name in seats), encoding="utf-8")
     conn = store.connect()
     try:
-        for rid, identity in (("req-seat", SEAT), ("req-builder", "builder")):
+        for rid, identity in launches.items():
             store.insert(conn, request_id=rid, by="ann", harness="claude", target="headless",
                          cwd=os.getcwd(), values={"identity": identity, "scope": ""},
                          argv=["claude"], env={}, posture="", preset_kind="seat",
-                         preset_name=SEAT, identity=identity, scope=None,
-                         session_id=str(uuid.uuid4()))
+                         preset_name=seats[0] if identity == "builder" else identity,
+                         identity=identity, scope=None, session_id=str(uuid.uuid4()))
     finally:
         conn.close()
+
+
+def test_the_launchers_own_answer_decides_the_bind(rig):
+    real_launcher({"req-seat": SEAT, "req-builder": "builder"})
     with bound(name=SEAT, launch="req-seat"):
         assert mark_of(rig, SEAT) is None
     assert "builder" in str(refused(name=SEAT, launch="req-builder"))
@@ -566,3 +576,83 @@ def test_the_launchers_own_answer_decides_the_bind(rig):
         assert mark_of(rig, SEAT) == name_holders.SeatMark(SEAT, name_holders.BY_HAND)
     with bound(name=SEAT, launch="req-nowhere"):
         assert mark_of(rig, SEAT) == name_holders.SeatMark(SEAT, name_holders.NOT_LOGGED)
+
+
+# ------------------------------------------------------------------ a daemon restart
+
+SEATS = [f"seat-{n:02d}" for n in range(30)]
+#: How long the 30 seats have to bind again after a restart, in the worst run.
+REBIND_S = 30.0
+
+
+class BusyLog(Launcher):
+    """The launcher with its launch log busy: each question with a request id waits its
+    full second and raises `Busy`; one with none, the presets' own answer, says the name
+    is the seat's of the same name."""
+
+    def __init__(self):
+        super().__init__(None)
+        self.busy = False
+
+    def seat_name(self, name, scope=None, request_id=None, *, timeout_s=1.0):
+        self.asked.append((name, scope, request_id))
+        if request_id is None:
+            return seat("unlaunched", seats=(name,))
+        if self.busy:
+            time.sleep(timeout_s)
+            raise busy()
+        return seat("same", name, seats=(name,))
+
+
+def seats_bound(rig, caplog, launches) -> list:
+    """The 30 seats' sessions, each a Claude adapter stamped with its own launch and bound."""
+    shims = []
+    for rid, name in launches.items():
+        shim = rig.shim(name=name, autoreconnect=True, backoff=itertools.repeat(0.02),
+                        start=False)
+        shim.launcher_request = LauncherRequest({REQUEST_ENV: rid})
+        shims.append(shim)
+    for shim in shims:
+        shim.start()
+    assert wait_until(lambda: set(SEATS) <= set(rig.daemon.bindings), timeout=REBIND_S)
+    caplog.clear()
+    return shims
+
+
+def restarted(rig) -> float:
+    """Stop the rig's daemon and start a fresh one under the live seats: the seconds until
+    all 30 are bound again."""
+    rig.daemon.stop()
+    began = time.monotonic()
+    rig.daemon = Daemon(rig.record, clock=rig.clock, start_trim_thread=False).start()
+    assert wait_until(lambda: set(SEATS) <= set(rig.daemon.bindings), timeout=REBIND_S)
+    return time.monotonic() - began
+
+
+def test_thirty_seats_bind_again_after_a_restart_with_the_log_readable(rig, caplog):
+    launches = {f"req-{name}": name for name in SEATS}
+    real_launcher(launches)
+    with caplog.at_level(logging.WARNING):
+        seats_bound(rig, caplog, launches)
+        took = restarted(rig)
+    assert all(rig.daemon.bindings[name].mark is None for name in SEATS)
+    assert "bind refused" not in caplog.text
+    print(f"30 seats bound again in {took:.2f} s, the launch log readable")
+
+
+def test_thirty_seats_bind_again_after_a_restart_with_the_log_busy(rig, monkeypatch,
+                                                                   caplog):
+    launches = {f"req-{name}": name for name in SEATS}
+    stand_in = launcher_answers(monkeypatch, BusyLog())
+    with caplog.at_level(logging.WARNING):
+        seats_bound(rig, caplog, launches)
+        stand_in.busy, stand_in.asked = True, []
+        took = restarted(rig)
+    assert {name: rig.daemon.bindings[name].mark for name in SEATS} == {
+        name: name_holders.SeatMark(name, name_holders.LOG_UNREAD) for name in SEATS}
+    assert "bind refused" not in caplog.text
+    asked = {(name, rid) for name, _scope, rid in stand_in.asked}
+    assert asked == {(name, rid) for rid, name in launches.items()} | {
+        (name, None) for name in SEATS}
+    assert took >= 1.0
+    print(f"30 seats bound again in {took:.2f} s, the launch log busy")
