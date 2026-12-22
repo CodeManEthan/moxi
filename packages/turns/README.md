@@ -120,7 +120,10 @@ calls and its subagents' through turns' plugin (below, "Under turns' OpenCode ho
 object the host lays into its server.
 
 Each long-lived turns process also records the Moxi code it holds and the harness plugin
-copy placed for it. The socket's `session` answer includes `code`: `current`, `old` or
+copy it was handed: the file the harness loaded, which Claude Code's runner and Pi's
+extension name to their endpoint, else the copy placed for it (OpenCode's host, or a
+runner from before that name). That copy reads as old only when a restart would load a
+newer one. The socket's `session` answer includes `code`: `current`, `old` or
 `unknown`, the packages that changed, the update time, why an answer is unknown, and
 `asked`, which stays empty for now. The answer never waits for installed files to be
 compared, so the first read after an update can be `unknown` while they are, and a read a
