@@ -229,12 +229,15 @@ ACP kinds of call judges Codex's tools of the kinds `edit`, `execute` and `other
 names one whose kinds no Codex tool has, which judges a call only when Codex asks about it. A
 session over ACP gives no account rate limits.
 
-With a shell-command guard on, the launch sets `features.unified_exec_tty=false` and asks
-that Codex what took effect. When it stayed off, the session offers guards at the pre-tool
-point and checks again before every prompt. Otherwise it says that text typed into a running
-shell is unseen (and full-access asks nothing), offers only `interaction-guards`, and refuses
-`--needs-guards`. Turning terminal shells off removes terminal dialogue—prompts, REPLs,
-debuggers and full-screen programs—but keeps long commands, polling, Ctrl-C and large output.
+With a shell-command guard on, the session offers guards at the pre-tool point, so
+`--needs-guards` starts, and Codex keeps its live terminal: prompts, REPLs, debuggers and
+full-screen programs work. turns sets nothing of `features.unified_exec_tty` and asks Codex
+nothing about it; what your `CODEX_CONFIG` or own config says goes through, and a `false`
+there still turns terminals off. In a Codex Moxi started, the plain-shell check refuses a
+call that opens a plain shell. The launch says one line: no guard sees text typed into a
+program that was allowed to open (Python, vim, a debugger, `ssh`, `tmux`, `screen`,
+`script`), a shell opened from inside one runs whatever is typed, and in full-access mode
+Codex asks nothing either.
 
 OpenCode runs as `opencode acp`
 (tested on 1.19.5). The host puts the session's instructions and Moxi's MCP servers in `OPENCODE_CONFIG_CONTENT`,
@@ -597,6 +600,25 @@ example `moxi config set turns guards.removal true`:
   can't tell. `turns.run_limit_covers(
   harness)` says which harnesses the guard judges; Claude Code alone today.
 
+- **The plain-shell check** (`turns.plain-shell`, no switch of its own): on Codex only, in
+  a Codex Moxi started (every launch, queued run and resume of the launcher, and a Codex a
+  launched session starts). It is there while a guard that covers shell commands is on (a
+  call-step guard naming `Bash`, or `execute` over ACP, turns' or another module's), and
+  whenever turns can't tell: its config doesn't read, a guard, a module's guards or a
+  custom file didn't load, or a match doesn't compile, or a switch or `sessions` function
+  can't be read. It refuses a call that opens a plain shell, one that would read what is
+  typed: `sh`, `bash`, `zsh`, `dash`, `ksh`, `mksh`, `ash`, `fish`, `csh`, `tcsh`, `pwsh`,
+  `powershell`, `cmd` or `$SHELL` given nothing to run (no script, `-c`, `-Command`,
+  `-File`, `/c`, or flag that prints and ends) and no input of its own (a pipe, a file, a
+  here-string or a heredoc); `su` with no `-c`; `sudo` or `doas` with `-i` or `-s` and no
+  command; `wsl` with only where it opens; and `cmd /k` or PowerShell's `-NoExit`. It
+  reads the whole command, behind assignments and wrappers, and three levels into script
+  arguments; on Windows it reads Codex's text as PowerShell. The agent reads `Refused before
+  it ran (turns plain-shell check)` and to run each command directly; a program that needs
+  a terminal, such as `python3` or a debugger, still opens in one. A check that breaks lets
+  the call run with one line. In a Codex started by hand it says nothing, so there the
+  removal guard doesn't see what is typed into an open shell.
+
 Which calls a guard judges on Claude Code: every agent's, a fork's that turns started
 among them. Only the runner's own calls skip the guards, and a call counts as the runner's
 only when it comes from turns' plugin and carries no agent id. The runner holds a fork's
@@ -794,33 +816,32 @@ gone, as after the environment that wrote it moved. If you turn turns' hook off 
 hook review, `moxi install turns` turns it back on; it leaves your own hooks' settings as
 they are. Code mode's `wait` reaches no hook.
 
-Text a Codex agent types into a shell that is already running reaches no guard at all: Codex
-calls no hook for it. So while the removal guard is on, turns turns off the terminal shells
-an agent could type into, with Codex's own `features.unified_exec_tty`. The removal guard
-alone does this; no other guard does, yours included.
+Text a Codex agent types into a program that is already running reaches no guard: Codex
+calls no hook for it. A Codex Moxi started keeps its live terminal, and with a
+shell-command guard on, the plain-shell check refuses a call that opens a plain shell
+("The guards", above).
 
-- **What an agent loses.** It can't answer a prompt or use a program that needs a terminal: a
-  REPL, a debugger, an `ssh` prompt, an installer that asks, a full-screen tool. Long
-  commands, polling, Ctrl-C and large output work as before.
-- **Under turns' Codex host** the feature is off from the session's start, whatever your
-  config or a project's says, and a launch whose options set it to true is refused. A guard
-  turned on later reaches the session's typed text at its next start.
-- **Under the ACP Codex host** it is off for that launch when a shell-command guard is on
-  and that Codex confirms the switch took effect. The host checks again before each prompt;
-  otherwise it launches with `interaction-guards` and names the uncovered terminal input.
-- **In runs you start by hand** it comes from your Codex config. `moxi install turns` writes
-  `unified_exec_tty = false` under `[features]` there and says so. It writes only where your
-  Codex lists the feature and the file doesn't name it, so a value you set stays. Every
-  setting, comment and their order stay too. Turning the guard on or off doesn't write to
-  the file by itself: run `moxi install turns` afterwards. With the guard off that takes the
-  line out again, and so does `moxi uninstall turns`.
-- **Where typed text still isn't judged.** A Codex without the feature (0.153.0 has none;
-  0.172.0 has it) runs as before, and so does one where something stronger keeps it on. A
-  `codex` or `codex exec` started outside the host with a flag or a profile that turns it
-  on gets it, and a trusted project's own config can turn it on in a run you start by hand.
-  `moxi install turns` and the doctor's "Codex terminal shells" row ask your Codex and say
-  when it isn't off, and a Codex host says it on stderr, before its window opens and again
-  once it has closed.
+- **What no guard sees.** Text typed into a program that was allowed to open (Python, vim, a
+  debugger, `ssh`, `tmux`, `screen`, `script`) is judged by nothing, and a shell opened from
+  inside one runs whatever is typed. In full-access mode Codex asks nothing either.
+- **Under turns' Codex host and the ACP Codex host** turns sets nothing of
+  `features.unified_exec_tty` and asks Codex nothing about it: what your config, the
+  launch's options or `CODEX_CONFIG` say goes through as given, and a `false` there turns
+  terminal shells off.
+- **In runs you start by hand** the plain-shell check says nothing, so the removal guard
+  doesn't see what is typed into an open shell there. `moxi install turns` writes
+  `unified_exec_tty = false` under `[features]` in your Codex config while the removal guard
+  is on, and says so. It writes only where your Codex lists the feature and the file doesn't
+  name it, so a value you set stays. Every setting, comment and their order stay too.
+  Turning the guard on or off doesn't write to the file by itself: run `moxi install turns`
+  afterwards. With the guard off that takes the line out again, and so does `moxi uninstall
+  turns`. While the line is there, a Codex that reads that config has terminal shells off,
+  one Moxi started included.
+- **Where that line doesn't hold.** A Codex without the feature (0.153.0 has none; 0.172.0
+  has it) runs as before, and so does one where something stronger keeps it on. A `codex` or
+  `codex exec` started with a flag or a profile that turns it on gets it, and a trusted
+  project's own config can turn it on in a run you start by hand. `moxi install turns` and
+  the doctor's "Codex terminal shells" row ask your Codex and say when it isn't off.
 - **The line is turns' while turns has its record of it**, `codex-terminal-shells.json` in
   turns' state folder. If that folder is removed without the teardown (`moxi uninstall turns
   --skip-teardown`), the line stays in your Codex config: it only keeps terminal shells off,
