@@ -298,7 +298,9 @@ launch to choose otherwise. Grok starts subagents unless you pass `--no-subagent
 shares the name of Claude's row, so a `[defaults] disallowed_tools` reaches Grok launches
 too, though Grok's tool names are its own. Grok's permission deny rules are `--deny`, which
 passes on. `minimal` (`--minimal`) turns on Grok's experimental scrollback-native
-rendering. A headless Grok launch's run log holds Grok's stderr
+rendering. Grok 1.0.92 lists `--add-dir` but refuses it at session start, so Grok's
+catalog does not offer `add_dir`; a Grok launch works only in its own directory. A
+headless Grok launch's run log holds Grok's stderr
 lines mixed in with its output, so with a JSON `--output-format` keep the lines that parse
 as JSON. A plain launch carries no comms name, seat instructions or start posture (each
 refused, `not-carried`), mints no session id, and starts no turns host; resume, fork,
@@ -2718,11 +2720,15 @@ shell interpretation for native executables, so a pipe or `&&` is passed as an o
 argument, not run as syntax. Batch files are refused when an argument contains such
 syntax, as described above.
 
-A job's settings hold on every harness it may run on: each harness of its list, or, for
-`any`, each harness with a rotation entry in rotation that takes its work. A row one of
-them lacks, or a value one refuses, is refused naming that harness, even when another
-harness of the list offers it; the way round is a shorter list, or the row in the entry's
-preset. `--preset` names one harness's preset, so it too takes a one-harness list.
+A job's settings are checked on every harness it may run on: each harness of its list,
+or, for `any`, each harness with a rotation entry in rotation that takes its work. A
+harness that lacks a row, refuses its value, cannot compose it at the target or cannot
+enforce its run limit is skipped. When another harness can take all the settings, the job
+is added with a warning naming each harness it will skip and why. When none can, the add
+is refused naming each harness and what it cannot take. The add's checks of the
+rotation's entries, of their wall-clock bounds and of a round step's tier models read
+only the harnesses left.
+`--preset` names one harness's preset, so it still takes a one-harness list.
 
     moxi launcher queue add --brief-file flake-hunt.md --harness claude,codex
     queued flake-hunt-1 (work build, harness claude, then codex); 3 ahead of it

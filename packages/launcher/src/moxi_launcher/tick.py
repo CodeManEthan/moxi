@@ -2309,15 +2309,10 @@ def row_refused(job: queue_store.Job, item: rotation.Entry,
     else the entry's: `rotation.run_pair`) is `run_limit_s`."""
     if not rotation.pair_holds(*rotation.run_pair(job.settings, item, found)):
         return "run_limit_s"
-    for name in queue.TYPED_ROWS:
-        value = job.settings.get(name)
-        if value is None:
-            continue
-        try:
-            queue.check_row([item.harness], name, value,
-                            job.settings.get("target") or item.target)
-        except catalog.Refused:
-            return name
+    cannot = queue.harness_can(item.harness, job.settings,
+                               job.settings.get("target") or item.target)
+    if cannot is not None:
+        return cannot[0]
     preset = job.settings.get("preset")
     if preset and found is not None and preset != item.preset:
         kind, _, name = preset.partition(".")

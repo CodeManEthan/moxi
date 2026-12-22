@@ -13,6 +13,9 @@
 - The `keep-warm.timer` doctor row says, while it times a launched Codex session, that on
   `gpt-5.6-sol` and `gpt-5.6-terra` a session that has started a subagent is no longer
   nudged for it or recycled on expiry.
+- A queued job skips a harness that cannot take one of its settings and runs on the next
+  of its list; the add is refused only when none can. Grok's catalog no longer offers
+  `add_dir`, which Grok refuses.
 - `queue.commands_max` takes up to 64.
 - A queued command job's run carries its request id in `MOXI_LAUNCHER_QUEUE_RUN`, and
   interface 8 (`leave_count`, `rejoin_count`, `end_count_wait`) lets a process of that run
