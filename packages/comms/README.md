@@ -904,6 +904,12 @@ The settings, in `[connector]`:
   agent's words reach the chat as a turn the chat can't tell from one you typed except by
   comms' framing; turn it off if you'd rather no agent's text arrive that way.
 - `claude` (default empty): the `claude` command or its path.
+- `account` (default empty): the id of the Claude account, in the core's accounts list
+  (`moxi config moxi`), whose claude.ai sign-in owns the chat. The ring runs `claude` with
+  that account's `CLAUDE_CONFIG_DIR`, so moving the default account doesn't move the
+  ring. Empty, it runs as the default Claude account, which with no accounts listed is
+  the connector's own folder. An id the core doesn't list stops every ring until it
+  does: the ring row and `moxi doctor`'s `ring account` row say why.
 - `ring_alert_to` (default empty): comms names told, besides `policy.queue_owner`, when
   mail can no longer wake the chat.
 
@@ -1010,6 +1016,13 @@ a message whose own text ends in one.
 
 So a program that keeps the words should keep the message's id beside them, which lets you
 look up where they came from.
+
+Comms API interface 9 reads the replies to one message:
+`moxi_comms.api.replies_to(identity, reply_to, author)` gives those that `author` sent to
+`identity`, oldest first and at most 8, each with its id, author and how that author is
+attributed, posture and text. It finds mail of the last day alone and changes nothing. A
+caller that acts on a reply checks that its author is `verified`. A daemon from before
+this read is refused with how to restart it.
 
 ## Configuration and files
 

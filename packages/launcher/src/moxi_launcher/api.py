@@ -487,6 +487,11 @@ class LaunchRequest:
     extra: Sequence[str] = ()
     tail: Sequence[str] = ()
     off_posture: bool = False
+    #: Whether the person launches it from the launcher page: set only on the page's
+    #: request-file path (`job.launch_request` and the page's own `launch_request`). Such a
+    #: launch never runs with prompts off by the grant (`presets.prompts_off_refusal`); its
+    #: checkbox, `off_posture`, stays the consent.
+    from_page: bool = False
     cwd: str | None = None
     request_id: str | None = None
     session_id: str | None = None
@@ -1384,14 +1389,14 @@ PASSED_WORDS_LEFT_OUT = "passed-words-left-out"
 #: launcher cannot judge: `words`, each with its reason.
 PASSED_WORDS_UNJUDGED = "passed-words-unjudged"
 #: What a replay does not take from the stored values as values: the composer's own
-#: record of the mode and the rows it left out, `--off-posture`, which goes back on
-#: its own field, a fresh launch's record of what its request gave, a new inbox
+#: record of the mode and the rows it left out, `--off-posture` and the prompts-off
+#: grant's `needs_guards` mark, which each go back on their own field, a fresh launch's record of what its request gave, a new inbox
 #: one-off's slug, whose folder the row's directory already is, a round step's mark,
 #: which belongs to the launch made for the step, the name sequence of a drawn name,
 #: which a replay keeps or replaces but never draws, and the record that a run billed the
 #: person's API key, which each launch works out from its own environment.
-_NOT_REPLAYED = ("mode", "not_applied", "off_posture", "sources", "filled", "stamps",
-                 presets.INBOX, "round_step", NAME_SEQUENCE, own_key.RECORD)
+_NOT_REPLAYED = ("mode", "not_applied", "off_posture", "needs_guards", "sources", "filled",
+                 "stamps", presets.INBOX, "round_step", NAME_SEQUENCE, own_key.RECORD)
 #: What a child's fork does not take from the stored values besides: the children the
 #: session's launch turned on, so a child never fires its parent's children; it takes
 #: the ones its own child preset turns on (`ChildMark.children`) in their place. A fork
@@ -1633,6 +1638,7 @@ def _forked(request: ReplayRequest) -> Replayed:
         project_key=row.project_key, agents=(), identity=identity_, scope=scope, posture="",
         target=target, off_posture=bool(row.values.get("off_posture", False))
         or bool(passed_words_kept),
+        needs_guards=row.values.get("needs_guards") is True,
         links=frozenset(links), warnings=tuple(warnings), hold=request.hold,
         model_pin=model_pin, passed_words_left_out=passed_words_left_out,
         passed_words_kept=passed_words_kept, settings=given)
@@ -1708,6 +1714,7 @@ def _replayed(request: ReplayRequest) -> Replayed:
         scratch=bool(values.get("scratch")), project_key=row.project_key, agents=(),
         identity=identity, scope=scope, posture=str(posture or ""), target=target,
         off_posture=bool(stored.get("off_posture", False)) or bool(passed_words_kept),
+        needs_guards=stored.get("needs_guards") is True,
         links=frozenset(links),
         warnings=tuple(warnings), hold=request.hold, model_pin=model_pin,
         replacing=request.replacing,
@@ -2012,8 +2019,8 @@ def _with_ids(request, harness: str, target: str = ""):
         return dataclasses.replace(request,
                                    request_id=request.request_id or str(uuid.uuid4()),
                                    session_id=session_id)
-    names = ("seat", "project_preset", "typed", "extra", "off_posture", "left_out",
-             "filled", "cwd", "actor", "stamps", "children", "reuse", "append_flags",
+    names = ("seat", "project_preset", "typed", "extra", "off_posture", "from_page",
+             "left_out", "filled", "cwd", "actor", "stamps", "children", "reuse", "append_flags",
              "stable_prefix", "context_handoff", "queue_stop", "queue_job", "queued",
              "child", "queue_dirs", "queue_dirs_line")
     given = {name: getattr(request, name, None) for name in names}

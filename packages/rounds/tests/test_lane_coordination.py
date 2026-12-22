@@ -161,6 +161,57 @@ def test_restore_rewrites_an_old_away_record_fresh(fenced):
     assert check_line.lane_heads(lock())["other"].path == restored
 
 
+def test_a_restored_ticket_keeps_no_waiting_reason(fenced):
+    old_take(fields("p/ahead"))
+    path = check_line.take(lock(), fields("p/long", ["far", "other"]))
+    with pytest.raises(check_line.NotFree):
+        with check_line.coordinated_place(lock(), path, fields("p/long")):
+            raise AssertionError("a later ticket took the local place")
+    assert ticket(path).fields[check_line.WAITING_ON] == "order"
+    assert check_line.WAITING_SINCE in ticket(path).fields
+
+    gone = away(path, "far")
+    assert check_line.WAITING_ON not in ticket(gone).fields
+    with check_line.changing(lock()):
+        record = json.loads(gone.read_text(encoding="utf-8"))
+        files.atomic_write(gone, json.dumps({**record, check_line.WAITING_ON: "memory",
+                                             check_line.WAITING_SINCE: "2026-12-01T00:00:00Z"}))
+    restored = check_line.restore(lock(), gone, "far")
+    assert restored is not None
+    assert not {check_line.WAITING_ON, check_line.WAITING_SINCE} & set(ticket(restored).fields)
+
+
+@pytest.mark.parametrize("ahead_lanes", [["far"], None])
+def test_a_check_with_lanes_passes_and_is_passed_for_this_machines_place(
+        fenced, holder, ahead_lanes):
+    from test_check_slots import hold
+
+    hold(holder, 1, memory_mib=1000)
+    ahead = check_line.take(lock(), {**fields("p/big", ahead_lanes), "memory_mib": 8000})
+    mine = check_line.take(lock(), {**fields("p/small", ["far"]), "memory_mib": 500})
+    if ahead_lanes:
+        assert check_line.own_lanes(lock(), ahead) == ("far",)
+    on = check_line.Limits(at_once=3, need_mib=0)
+
+    def place():
+        return check_line.coordinated_place(lock(), mine, fields("p/small"), memory_mib=500,
+                                            limits=lambda: on, available=lambda: 2000)
+    with pytest.raises(check_line.NotFree, match="1 ahead of you"), place():
+        raise AssertionError("it passed a ticket that wrote no reason")
+    assert ticket(mine).fields[check_line.WAITING_ON] == "order"
+    with check_line.changing(lock()):
+        check_line._note_waiting(ahead, "memory")
+    owners = check_line.lane_owners(lock())
+    heads = {lane: one.path for lane, one in check_line.lane_heads(lock()).items()}
+
+    with place() as taken:
+        assert taken.k == 2
+        assert check_line.ticket_at(ahead) is not None
+        assert check_line.lane_owners(lock()) == owners
+        assert {lane: one.path for lane, one in check_line.lane_heads(lock()).items()} \
+            == {lane: path for lane, path in heads.items() if path != mine}
+
+
 def test_a_refused_placement_rename_keeps_the_ticket_active(
         fenced, monkeypatch):
     path = check_line.take(lock(), fields("p/refused", ["far"]))

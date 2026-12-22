@@ -777,7 +777,8 @@ The read changes nothing. Any process that can open the socket may ask it, as fo
 `replies_to` reads the replies one identity can read to one message, by one author. comms'
 connector provider asks it while `send_and_wait` waits, for a reply the daemon hasn't
 pushed because the binding's window is full of other mail, and only when the hello lists
-the `connector` capability.
+the `connector` capability. `moxi_comms.api.replies_to` (comms' API, interface 9) asks it
+for other modules, on the same condition.
 
 ```
 ->  {"jsonrpc": "2.0", "id": 6, "method": "replies_to",

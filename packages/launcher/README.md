@@ -507,6 +507,26 @@ visible settings, feature-flags variable or `acp.commands` words.
 Codex's takes `access_mode`, a posture row with `agent` as its default; its adapter uses
 your installed Codex unless turns' `acp.bundled_cli` names `codex`.
 
+**Prompts off, unattended.** On this target the mode row (Codex's `access_mode`, Copilot's
+and Muse's `session_mode`) set to a mode where the harness asks nobody (the turns profile's
+`no_ask_modes`) needs no `--off-posture` when all of these hold: turns' profile says its
+pre-tool hook sees every call (`pre_tool_complete`) and that tests showed its guards still
+do with prompts off (`prompts_off_proved`); its hook path runs on this system; the value
+comes from the preset, not typed or left out; the launch isn't from the launcher page,
+whose checkbox stays the consent there; and a call-step guard that is on judges the
+harness's calls at its hook (a guard that names only ACP kinds of call doesn't count on a
+harness whose hook gives no kind). Only that row is covered: every other posture row off
+its default still needs `--off-posture`. Such a launch passes turns' host `--needs-guards`,
+which ends it before any prompt if its hooks don't register, and records `needs_guards`
+on its row, which a resume or a relaunch passes again without judging the launch anew.
+Where a condition fails, the `off-posture` refusal names it, and says when the guards
+that cover the harness's calls wouldn't see every call. No harness turns ships passes yet,
+so for now every such mode still needs `--off-posture`; turns' README says why for each.
+The queue's checks (at `moxi launcher queue add`, a rotation entry's preset and the tick's
+job preset) read the same grant, but a queued run's targets are `headless` and `slot`, which
+it never covers. A launch the page sends to another machine goes as `moxi launcher run`
+words, so that machine judges it as not the page's.
+
 **How a slot launch starts.** Claude Code can open on a screen of its own before the
 session runs: the folder-trust screen, the development-channels screen, and in
 `bypassPermissions` the bypass-permissions warning. A Claude slot launch watches for every

@@ -199,6 +199,7 @@ def check(settings):
                         settings["check_lock.hold_spacing_max_s"])
     _check_between_checks(settings.file, "check_lock.between_checks_s",
                           settings["check_lock.between_checks_s"])
+    _check_pass_max(settings.file, "check_lock.pass_max_s", settings["check_lock.pass_max_s"])
     _check_stall_notice(settings.file, "check_lock.stall_notice_minutes",
                         settings["check_lock.stall_notice_minutes"])
     _check_director(settings.file, "defaults.director", settings["defaults.director"])
@@ -293,9 +294,11 @@ CHECK_BY_CI = "ci"
 CHECK_BY_CLOUD = "cloud"
 #: The keys of a queue project's `cloud_check` table, each with what it reads when left
 #: out: the template of the branch a check's code and result are pushed to, how long
-#: `moxi rounds check --wait` reads it for, in seconds, and the remote it is fetched from.
+#: `moxi rounds check --wait` reads it for, in seconds, the remote it is fetched from, and
+#: which builds are checked here instead: one whose pick (`check.pick`) holds more than
+#: `packages_max` packages (0 is no limit), or one of `not_packages`.
 CLOUD_CHECK_KEYS = {"branch": "claude/cloud-check-{slug}-{stage}-{tip8}", "wait_s": 4500,
-                    "remote": "origin"}
+                    "remote": "origin", "packages_max": 0, "not_packages": ()}
 #: What the `cloud_check.branch` template may hold, each filled in for the request: the
 #: round's project and slug, the stage in lower case, and the first 8 characters of the
 #: tip. `{tip8}` is required.
@@ -933,6 +936,20 @@ def _check_cloud_check(file, where, value) -> None:
                               "in seconds: 4500 by default")
     if "remote" in value:
         _check_string(file, f"{where}.remote", value["remote"], "a git remote's name")
+    if "packages_max" in value:
+        found = value["packages_max"]
+        if isinstance(found, bool) or not isinstance(found, int) or found < 0:
+            raise ConfigError(file, f"{where}.packages_max", f"is {found!r}, not a whole "
+                              "number of packages, 0 or more",
+                              "give the most packages a build checked in the cloud may "
+                              "touch, or 0 for no limit")
+    if "not_packages" in value:
+        found = value["not_packages"]
+        if not isinstance(found, list) or not all(
+                isinstance(one, str) and one.strip() for one in found):
+            raise ConfigError(file, f"{where}.not_packages", "is not a list of packages' "
+                              "names", "name each as check.pick prints it: not_packages = "
+                              '["core"]')
 
 
 def _check_cloud_branch(file, where, value) -> None:
@@ -1289,6 +1306,19 @@ def _check_between_checks(file, where, value) -> None:
         raise ConfigError(file, where, f"is {value!r}, not a whole number of at least 0",
                           "give the seconds after a whole check ends in which other runs "
                           "may start ahead of a waiting one, or 0 for none")
+
+
+#: The most seconds `check_lock.pass_max_s` may say: a day.
+_PASS_MAX_S = 86400
+
+
+def _check_pass_max(file, where, value) -> None:
+    if (isinstance(value, bool) or not isinstance(value, int)
+            or not 0 <= value <= _PASS_MAX_S):
+        raise ConfigError(file, where, f"is {value!r}, not a whole number from 0 to "
+                          f"{_PASS_MAX_S}",
+                          "give the seconds a run may wait before no check passes it, "
+                          "or 0 for no bound")
 
 
 def _check_stall_notice(file, where, value) -> None:

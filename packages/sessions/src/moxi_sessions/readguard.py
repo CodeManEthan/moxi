@@ -47,9 +47,9 @@ paths are compared without regard to case, a word holding a `\\` is read as a pa
 a program is named with or without its `.exe`.
 
 The roots are each harness's roots in `source.roots()` over the launch's environment
-(`transcript_roots`) but its archive folders and Cowork roots: every live root (the
-reading process's own and, for Claude, `claude.account_dirs`) and any other root that is
-not one of those, compared by path text and by real path. Each archive folder
+(`transcript_roots`) but its archive folders and Cowork roots: the reading process's live
+root, every configured account in the core `accounts` list, and any other root that is not one of
+those, compared by path text and by real path. Each archive folder
 sessions' config names (`claude.archives`, `codex.archives`) is a transcript root too. An
 archive folder is compared by its path as written (normalized by its text alone, as
 `archives.archive_dirs` gives it), never resolved, and a path under it is
@@ -662,7 +662,8 @@ def transcript_roots(env: Mapping[str, str] | None = None) -> tuple[tuple[str, s
     roots_env = dict(os.environ if env is None else env)
     out: list[tuple[str, str]] = list(_configured_roots())
     for harness in HARNESSES:
-        for hr in _roots_of(harness, roots_env, existing_only=False):
+        for hr in _roots_of(harness, roots_env, existing_only=False,
+                            include_archives=False):
             if ARCHIVE not in (hr.held_in, hr.cut_from) and hr.held_in != COWORK:
                 out.append((harness, str(hr.path)))
     return tuple(dict.fromkeys(out))
@@ -677,7 +678,8 @@ def guard_cowork_roots(env: Mapping[str, str] | None = None) -> tuple[tuple[str,
 
     roots_env = dict(os.environ if env is None else env)
     out = [(CLAUDE, str(hr.path))
-           for hr in _roots_of(CLAUDE, roots_env, existing_only=False)
+           for hr in _roots_of(CLAUDE, roots_env, existing_only=False,
+                               include_archives=False)
            if hr.held_in == COWORK]
     return tuple(dict.fromkeys(out))
 

@@ -1059,27 +1059,33 @@ def lock_file(env=None) -> Path:
 _LOCK_DEFAULTS = {field.name: field.default for field in dataclasses.fields(check_line.Limits)
                   if field.name not in ("pressure_max", "problem", "pressure_problem")
                   } | {"at_once": 1, "need_mib": 0}
+#: The settings key of a figure whose `check_line.Limits` field has another name: `pass`
+#: is a Python keyword.
+_LOCK_KEYS = {"passing": "pass"}
 
 
 def lock_setting(settings, key: str) -> int | bool | tuple:
     """The machine's `check_lock.<key>` as the settings give it: `at_once`, `need_mib`,
     `reserve_mib`, `growth_mib`, `peak_runs`, `peak_min_runs`, `workers_max`,
-    `disk_need_mib`, `load_wait_max_s`, `start_free_mib`, `hold_spacing_max_s` or
-    `between_checks_s`, a whole number, `reserve_growth`, `by_package` or `by_memory`, a bool, or `start_spacing_s`,
-    pairs of a load and its seconds; each its default where the settings hold no such key."""
+    `disk_need_mib`, `load_wait_max_s`, `start_free_mib`, `hold_spacing_max_s`,
+    `between_checks_s` or `pass_max_s`, a whole number, `reserve_growth`, `by_package`,
+    `by_memory` or `passing` (the key `check_lock.pass`, `_LOCK_KEYS`), a bool, or
+    `start_spacing_s`, pairs of a load and its seconds; each its default where the
+    settings hold no such key. `key` is the figure's `check_line.Limits` field."""
     default = _LOCK_DEFAULTS[key]
+    name = f"check_lock.{_LOCK_KEYS.get(key, key)}"
     if key == "start_spacing_s":
         try:
-            return own.start_spacing(settings[f"check_lock.{key}"])
+            return own.start_spacing(settings[name])
         except (AttributeError, KeyError):
             return default
     if isinstance(default, bool):
         try:
-            return settings[f"check_lock.{key}"] is True
+            return settings[name] is True
         except KeyError:
             return default
     try:
-        return int(settings[f"check_lock.{key}"])
+        return int(settings[name])
     except (KeyError, TypeError):
         return default
 
@@ -1087,8 +1093,14 @@ def lock_setting(settings, key: str) -> int | bool | tuple:
 def declared_mib(settings, table) -> int | None:
     """The memory a run that is not a repo's whole check declares to the check line, its
     repo's check `table` at hand: the table's `memory_mib`, else the machine's
-    `check_lock.need_mib`, None when that is 0 too."""
-    return own.memory_mib(table) or lock_setting(settings, "need_mib") or None
+    `check_lock.need_mib` as a `check_line.StandIn`, which marks it on the ticket as no
+    declaration, so the run needs `need_mib` itself and not that plus the headroom
+    figures (`check_line.own_need`); None when that is 0 too."""
+    found = own.memory_mib(table)
+    if found:
+        return found
+    need = lock_setting(settings, "need_mib")
+    return check_line.StandIn(need) if need else None
 
 
 def lock_limits(settings) -> check_line.Limits:
@@ -1185,7 +1197,8 @@ class LockLimits:
 def lock_fields(taken: check_line.Taken) -> dict:
     """What a run's record says of the check lock's place it held: `check_lock`, the
     test workers it declared (`workers`) when it declared them, its estimate
-    (`estimate_mib`) when its need was its own by its pick, and for a run started beside
+    (`estimate_mib`) when its need was its own estimate from recorded peaks (not when it
+    was its declared `memory_mib`, `check_line.Need.by_declared`), and for a run started beside
     others the `available_mib` and `need_mib` read when it took it and how many places
     were held then (`places_held`), with the room it kept for the running checks to grow
     (`reserved_mib`) when it reserved it; beside either, the `measure` the peaks they
@@ -1193,8 +1206,9 @@ def lock_fields(taken: check_line.Taken) -> dict:
     found: dict = {"check_lock": taken.k}
     if taken.workers is not None:
         found["workers"] = taken.workers
-    if taken.decision.own_need is not None:
-        found["estimate_mib"] = taken.decision.own_need.estimate_mib
+    need = taken.decision.own_need
+    if need is not None and not need.by_declared:
+        found["estimate_mib"] = need.estimate_mib
     if taken.beside:
         found.update(available_mib=taken.decision.available_mib,
                      need_mib=taken.decision.need_mib,
@@ -1287,7 +1301,9 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
     its result (`cloud_check.check`, giving a `cloud_check.CloudChecked`): `ask_again` asks
     afresh at the same tip and `wait_for_result` reads a pending result until it is
     there or the project's `cloud_check.wait_s` pass; neither is taken by any other
-    check. `local` runs such a build's check here in place of the cloud's, as a
+    check. A build whose pick holds no package, more than the project's
+    `cloud_check.packages_max` or one of its `not_packages` (`cloud_check.KeptHere`) is
+    checked here instead, as with `local`, and there the two change nothing. `local` runs such a build's check here in place of the cloud's, as a
     project checked here would (the scoped check, with no pre-check gate, since such a
     build has none), and its pass meets the check as any run here does; it is taken by
     no other check. `timeout_s` is the time limit of the run rounds makes, in place of its own.
@@ -1314,6 +1330,11 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
     fails, or the project has the rest wait for a verdict that does not count yet, the
     check does not run and a `precheck_owed.Stopped` says why. `early` runs the parts the
     project runs before that verdict, never the check.
+
+    For a check in the cloud, `if_due` means `wait_for_result` after the same look, made
+    once, at the start: with a run recorded at the tip it gives the `NotRun`, and else it
+    waits for the result. Where the newest request there ended with a check that didn't
+    finish, it says so and asks for nothing. Beside `ask_again` it changes nothing.
 
     `first` puts the run's tickets ahead of every other waiting check, as `moxi rounds
     line --first` does; a check that takes no place here is not changed by it.
@@ -1397,9 +1418,20 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
         from . import cloud_check
 
         cloud_check.refuse_elsewhere(urgent=urgent, lane=lane)
-        return cloud_check.check(name, stage, by=by, settings=settings, home=home,
-                                 slug=slug, again=ask_again, wait=wait_for_result,
-                                 wait_s=wait_s, at=at, env=env, say=say)
+        # An asked-for fresh run looks for no run on record and waits only when told to.
+        yields = if_due and not ask_again
+        try:
+            return cloud_check.check(name, stage, by=by, settings=settings, home=home,
+                                     slug=slug, again=ask_again,
+                                     wait=wait_for_result or yields, if_due=yields,
+                                     wait_s=wait_s, at=at, env=env, say=say)
+        except _AlreadyChecked as exc:
+            return exc.found
+        except cloud_check.KeptHere as exc:
+            # From here on the run is the one `--local` makes.
+            if say is not None:
+                say(f"{exc.why}, so its check runs here, as --local runs it")
+            local, ask_again, wait_for_result = True, False, False
     if ask_again or wait_for_result:
         raise BadArgument("--again and --wait read a check in a cloud session, and this "
                           "build's check is not one", "leave them out")
@@ -1787,7 +1819,7 @@ def _local_coordinated(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                        on_taken: Callable[[check_line.Taken], None]) -> tuple | None:
     """Run locally when the coordinated ticket is first and a place is free now, by the
     check lock's figures `limits`. A wait gives `on_wait` its reason with those figures
-    and the run's own need by its pick, and its words. `line_state` is the one item its
+    and the run's own need, and its words. `line_state` is the one item its
     caller keeps between the tries of one wait: the line as the last try read it while
     the window after a whole check held it."""
     try:
@@ -2822,28 +2854,38 @@ def _queue_look(found: _Look, *, full: bool, name: str, stage: str) -> None:
     found.argv = fill_base(found.argv, found.merge_base)
 
 
-def _read_pick(found: _Look, *, settings, say) -> tuple[list[str] | None, str | None]:
-    """Run a scoped check's optional package pick before it takes a ticket. A failed
-    pick is said once and leaves the run with no pick; it never refuses the check."""
+def run_pick(found: _Look, *, settings
+             ) -> tuple[list[str] | None, str | None, str | None]:
+    """Run the package pick of the build read in `found` (`check.pick`) in its worktree:
+    the packages it printed, the template of a package's folder, and why it failed. All
+    None where no pick goes with the run: a project that declares none, `--full`, a check
+    by CI, and a project with no queue."""
     from . import ci
 
     build = found.build
     if (build is None or found.full or found.ci is not None
             or not queued(settings, build.repo)):
-        return None, None
+        return None, None, None
     check = own.build_setting(settings, build.repo, "check")
     table = check.get("pick") if isinstance(check, Mapping) else None
     words, timeout_s = ci.packages_command(table)
     if words is None or timeout_s is None:
-        return None, None
+        return None, None, None
     packages, why = ci.run_packages(words, timeout_s, cwd=found.worktree,
                                     base=found.merge_base)
+    if why is not None:
+        return None, None, why
+    return packages, table.get(own.PICK_DIR_KEY, "{name}"), None
+
+
+def _read_pick(found: _Look, *, settings, say) -> tuple[list[str] | None, str | None]:
+    """Run a scoped check's optional package pick before it takes a ticket. A failed
+    pick is said once and leaves the run with no pick; it never refuses the check."""
+    packages, pick_dir, why = run_pick(found, settings=settings)
     if why is not None:
         if say is not None:
             say(f"the pick could not be read ({why}); this check's need is its repo's "
                 "figure")
-        return None, None
-    pick_dir = table.get(own.PICK_DIR_KEY, "{name}")
     return packages, pick_dir
 
 
