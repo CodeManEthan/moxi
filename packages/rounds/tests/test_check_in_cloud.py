@@ -93,7 +93,7 @@ def test_check_by_cloud_reads_with_the_cloud_check_defaults(write_config):
     assert checking.by_cloud(read, "proj-a") and not checking.by_ci(read, "proj-a")
     assert settings.cloud_check(read, "proj-a") == {
         "branch": "claude/cloud-check-{slug}-{stage}-{tip8}", "wait_s": 4500,
-        "remote": "origin"}
+        "remote": "origin", "packages_max": 0, "not_packages": ()}
 
 
 @pytest.mark.parametrize("table, key, said", [
@@ -110,6 +110,12 @@ def test_check_by_cloud_reads_with_the_cloud_check_defaults(write_config):
      'cloud_check = { branch = "ci/{tip8}" }\n', "cloud_check.branch", "another workflow"),
     (f'land = "queue"\ncheck_by = "cloud"\n{CHECK}cloud_check = {{ wait_s = 0 }}\n',
      "cloud_check.wait_s", "above 0"),
+    *((f'land = "queue"\ncheck_by = "cloud"\n{CHECK}cloud_check = {{ packages_max = '
+       f'{bad} }}\n', "cloud_check.packages_max", "0 or more")
+      for bad in ("-1", "true", "1.5", '"3"')),
+    *((f'land = "queue"\ncheck_by = "cloud"\n{CHECK}cloud_check = {{ not_packages = '
+       f'{bad} }}\n', "cloud_check.not_packages", "list of packages")
+      for bad in ('"core"', "[1]", '[""]')),
 ])
 def test_the_config_check_refuses_a_check_in_the_cloud_it_can_t_read(table, key, said):
     with pytest.raises(ConfigError) as caught:
@@ -650,6 +656,128 @@ def test_again_and_wait_are_refused_for_a_check_that_is_not_in_the_cloud(
 
     with pytest.raises(BadArgument):
         checking.check(ROUND, "B1", by="coder", ask_again=True)
+
+
+# -- which builds stay here ------------------------------------------------------------------
+
+@pytest.fixture
+def picking(write_config, tmp_path):
+    """`picking(pick, **cloud)`: the project of `configure`, whose pick prints `pick` (a
+    list), runs the Python `pick` (a text) or is not declared (None), counting each run in
+    a file, with `cloud` as its `cloud_check` table. Returns how often the pick ran."""
+    ran = tmp_path / "pick-ran"
+
+    def write(pick, **cloud):
+        said = pick if isinstance(pick, str) else (
+            f"print({json.dumps(json.dumps({'packages': pick}))})")
+        command = shlex.join([PY, "-c", f"open({str(ran)!r}, 'a').write('x'); {said}"])
+        declared = "" if pick is None else (
+            f", pick = {{ command = {json.dumps(command)} }}")
+        table = ", ".join(f"{key} = {json.dumps(value)}" for key, value in cloud.items())
+        scoped = marker_command(tmp_path / "scoped-ran", "--base", "{base}")
+        write_config(f'[projects.proj-a]\nland = "queue"\ncheck_by = "cloud"\n'
+                     f"cloud_check = {{ {table} }}\n"
+                     f"check = {{ command = \"true\", scoped = {json.dumps(scoped)}"
+                     f"{declared} }}\n")
+        return lambda: len(ran.read_text()) if ran.exists() else 0
+
+    return write
+
+
+KEPT = [
+    (["a", "b", "c"], {"packages_max": 2}, "holds 3 packages, more than"),
+    (["a", "b"], {"not_packages": ["b", "z"]}, "holds b, which cloud_check.not_packages"),
+    ([], {}, "holds no package"),
+    ([], {"packages_max": 2, "not_packages": ["b"]}, "holds no package"),
+]
+
+
+@pytest.mark.parametrize("how", [
+    {}, {"wait_for_result": True}, {"ask_again": True},
+    {"ask_again": True, "wait_for_result": True}, {"if_due": True}])
+@pytest.mark.parametrize("pick, cloud, why", KEPT)
+def test_a_build_its_pick_keeps_here_runs_its_check_here_on_every_path(
+        made, configure, picking, repo, tmp_path, pick, cloud, why, how):  # noqa: F811
+    path, tree, _bare = made()
+    picking(pick, **cloud)
+    said: list[str] = []
+
+    done = checking.check(ROUND, "B1", by="coder", say=said.append, **how)
+
+    assert isinstance(done, checking.Ran) and done.passed
+    assert done.argv[-2:] == ("--base", repo.rev("main"))
+    assert (tmp_path / "scoped-ran").read_text() == "ran"
+    assert events(path, cloud_check.REQUESTED) == []
+    [ran] = events(path, checking.RAN)
+    assert (ran["commit"], ran.get("by"), ran["pick"]) == (tree.rev(), None, pick)
+    assert why in said[0] and "runs here, as --local runs it" in said[0]
+    assert check_step(path).state == steps.DONE
+
+
+@pytest.mark.parametrize("pick, cloud", [
+    (["a", "b"], {"packages_max": 2}),
+    (["a", "b"], {"packages_max": 0, "not_packages": ["c"]}),
+    (["a", "b"], {}),
+])
+def test_a_pick_within_the_limits_goes_to_the_cloud(
+        made, configure, picking, tmp_path, pick, cloud):  # noqa: F811 -- fixtures
+    path, _tree, _bare = made()
+    picking(pick, **cloud)
+    said: list[str] = []
+
+    done = checking.check(ROUND, "B1", by="coder", say=said.append)
+
+    assert (done.state, said) == (cloud_check.ASKED, [])
+    assert not (tmp_path / "scoped-ran").exists()
+    assert len(events(path, cloud_check.REQUESTED)) == 1
+
+
+@pytest.mark.parametrize("pick, cloud, words", [
+    ("raise SystemExit(1)", {"packages_max": 1}, ["the pick could not be read (exited 1)"]),
+    ("raise SystemExit(1)", {}, ["the pick could not be read (exited 1)"]),
+    (None, {"not_packages": ["a"]}, ["declares no pick"]),
+    (None, {}, []),
+])
+@pytest.mark.parametrize("how", [{}, {"wait_for_result": True}, {"ask_again": True}])
+def test_a_pick_that_fails_or_is_not_there_goes_to_the_cloud_and_says_so_once(
+        made, configure, picking, tmp_path, monkeypatch, pick, cloud, words,
+        how):  # noqa: F811 -- fixtures
+    path, _tree, _bare = made()
+    ran = picking(pick, wait_s=200, **cloud)
+    clock = [0.0]
+    monkeypatch.setattr(cloud_check, "_monotonic", lambda: clock[0])
+    monkeypatch.setattr(cloud_check, "_sleep", lambda seconds: clock.__setitem__(
+        0, clock[0] + seconds))
+    said: list[str] = []
+
+    done = checking.check(ROUND, "B1", by="coder", say=said.append, **how)
+
+    assert done.state == (cloud_check.PENDING if "wait_for_result" in how
+                          else cloud_check.ASKED)
+    assert ran() == (0 if pick is None else 1)
+    of_pick = [line for line in said if "pick" in line]
+    assert len(of_pick) == len(words)
+    assert all(word in line for word, line in zip(words, of_pick, strict=True))
+    assert not (tmp_path / "scoped-ran").exists()
+    assert len(events(path, cloud_check.REQUESTED)) == 1
+
+
+def test_the_pick_is_read_after_the_gates_and_keeps_a_build_asked_before(
+        made, configure, picking, tmp_path):  # noqa: F811 -- fixtures
+    from moxi_rounds.errors import Refused
+
+    path, tree, _bare = made()
+    assert ask().state == cloud_check.ASKED
+    ran = picking(["a"], not_packages=["a"])
+    (tree.root / "loose.txt").write_text("not committed")
+
+    with pytest.raises(Refused, match="not committed"):
+        ask()
+
+    assert ran() == 0
+    (tree.root / "loose.txt").unlink()
+    assert isinstance(ask(), checking.Ran)
+    assert len(events(path, cloud_check.REQUESTED)) == 1
 
 
 # -- no pre-check ----------------------------------------------------------------------------

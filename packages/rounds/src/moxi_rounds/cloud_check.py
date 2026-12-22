@@ -17,8 +17,15 @@ path, the round's lock held only to read and to append:
 1. Under the lock: what any run of the build's check needs (`checking`'s step 1: the
    build is open with no open finding, its worktree is here, clean and on the branch,
    the build has work, the merge-base of the tip and the target is one commit). No
-   pre-check gate, no pick, no check-line ticket: nothing runs here (`moxi rounds check
-   --local` runs the scoped check here instead, through `checking`'s own path).
+   pre-check gate and no check-line ticket: nothing runs here (`moxi rounds check
+   --local` runs the scoped check here instead, through `checking`'s own path). Then,
+   with the lock released and before any request is made or read, the project's
+   `check.pick` runs, once for each tip and merge-base (`why_here`): a build whose pick
+   holds no package, more packages than `cloud_check.packages_max` or one of
+   `cloud_check.not_packages` is not checked in the cloud. `check` raises `KeptHere`,
+   with nothing recorded, and `checking.check` runs it as `--local` does, whatever
+   `again` and `wait` are. A pick that fails says so and the check goes to the cloud, as
+   it does with no pick declared, said where one of the two keys is set.
 2. **Ask.** With no request of the build at the tip `T` and its merge-base `B`, or with
    `again`, it records `check.requested` with `T`, `B` and the branch (`branch_of`): the
    project's `cloud_check.branch` template filled in for the request, with `-r<n>`
@@ -83,7 +90,7 @@ import json
 import re
 import subprocess
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -510,6 +517,53 @@ class _ReadRefused(Refused):
         self.repo = repo
 
 
+class KeptHere(Exception):
+    """A build that is checked on this machine and not in the cloud, by its pick: `why`,
+    in words."""
+
+    def __init__(self, why: str):
+        super().__init__(why)
+        self.why = why
+
+
+def why_here(packages: Sequence[str], table: Mapping) -> str | None:
+    """Why a build whose pick holds `packages` is checked on this machine, by the
+    project's `cloud_check` `table`; None when it goes to the cloud. A pick of no package
+    stays here whatever the table says: a result that names no package is never green."""
+    if not packages:
+        return "this build's pick holds no package, which no check in the cloud can pass"
+    named = [one for one in packages if one in table["not_packages"]]
+    if named:
+        return (f"this build's pick holds {', '.join(named)}, which "
+                "cloud_check.not_packages names")
+    most = table["packages_max"]
+    if most and len(packages) > most:
+        return (f"this build's pick holds {len(packages)} packages, more than "
+                f"cloud_check.packages_max, {most}")
+    return None
+
+
+def _refuse_kept(look, *, settings, say: Callable[[str], None] | None) -> None:
+    """Run the pick of the build read in `look` and raise `KeptHere` when it keeps the
+    build on this machine; say why nothing was read of it when a pick failed, or when a
+    key needs one and the project declares none."""
+    table = own.cloud_check(settings, look.build.repo)
+    packages, _pick_dir, why = checking.run_pick(look, settings=settings)
+    if packages is not None:
+        here = why_here(packages, table)
+        if here is not None:
+            raise KeptHere(here)
+        return
+    if say is None:
+        return
+    if why is not None:
+        say(f"the pick could not be read ({why}), so this build is checked in the cloud "
+            "whatever it touches")
+    elif table["packages_max"] or table["not_packages"]:
+        say("the project's check declares no pick, so cloud_check's packages_max and "
+            "not_packages keep no build here")
+
+
 @dataclass
 class _Found:
     look: object = None
@@ -528,17 +582,20 @@ def check(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
     `say`, and reads again a branch git couldn't read, saying the first such failure.
     `wait_s` is how long to wait for the round's lock.
 
-    Raises `Refused` with every condition of the build that does not hold, with a tip
+    Raises `KeptHere`, with nothing recorded, for a build its pick keeps on this machine;
+    and `Refused` with every condition of the build that does not hold, with a tip
     or worktree that changed during the read, and with a branch git can't read (with
     `wait`, still can't read when the time runs out), in which case nothing is
     recorded."""
     started = _monotonic()
     again_now = again
+    picked: set[tuple[str, str]] = set()
     said_failed = False
     while True:
         try:
             done = _once(name, stage, by=by, settings=settings, home=home, slug=slug,
-                         again=again_now, wait_s=wait_s, at=at, env=env)
+                         again=again_now, wait_s=wait_s, at=at, env=env, say=say,
+                         picked=picked)
         except _ReadRefused as exc:
             waited_s = _monotonic() - started
             limit_s = float(own.cloud_check(settings, exc.repo)["wait_s"])
@@ -563,7 +620,10 @@ def check(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
 
 
 def _once(name: str, stage: str, *, by: str, settings, home: folders.Home, slug: str,
-          again: bool, wait_s: float, at: str | None, env) -> CloudChecked:
+          again: bool, wait_s: float, at: str | None, env, say,
+          picked: set[tuple[str, str]]) -> CloudChecked:
+    """One pass of `check`: ask, or read once. `picked` holds each tip and merge-base
+    whose pick was read and sends the build to the cloud; this pass adds its own."""
     where = write.Where(home.project, home.rounds_dir, slug)
     command = f"moxi rounds check {name} {stage}"
     found = _Found()
@@ -582,6 +642,9 @@ def _once(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
 
     def act(view):
         look = found.look
+        if (look.tip, look.merge_base) not in picked:
+            _refuse_kept(look, settings=settings, say=say)
+            picked.add((look.tip, look.merge_base))
         if found.request is None or found.recorded is not None:
             return None
         table = own.cloud_check(settings, look.build.repo)
@@ -682,7 +745,8 @@ def refuse_elsewhere(*, urgent: bool, lane: str | None) -> None:
     """Refuse `urgent` and `lane` for a check in the cloud, which runs nowhere here."""
     if urgent or lane is not None:
         raise BadArgument("this build's check runs in a cloud session, so it takes no "
-                          "--urgent or --lane", "leave them out")
+                          "--urgent or --lane", "leave them out, or give --local too, to "
+                          "run the check outside the cloud")
 
 
 __all__ = ["REQUESTED", "UNFINISHED_EVENT", "NOTES_CHARS", "RESULT_FILE", "SKIP_CI", "RERUN_PASSED", "GREEN_EXITS",
@@ -691,5 +755,5 @@ __all__ = ["REQUESTED", "UNFINISHED_EVENT", "NOTES_CHARS", "RESULT_FILE", "SKIP_
            "recorded", "result_of", "unfinished",
            "open_request", "open_requests", "every_open_request", "why_not", "Read",
            "ReadFailed", "read_result", "not_green", "is_unfinished", "why_unfinished",
-           "not_run_there", "CloudChecked",
+           "not_run_there", "KeptHere", "why_here", "CloudChecked",
            "check", "refuse_elsewhere"]
