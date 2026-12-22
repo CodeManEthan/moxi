@@ -20,7 +20,7 @@ from test_gitreads import ODD_NAME, with_files
 from test_queue_join import no_lander_process, repo  # noqa: F401 -- fixtures
 
 from moxi_rounds import (checking, cloud_check, commission_block, log, prechecking,
-                         queue_count, quiet, settings, showing, steps)
+                         queue_count, quiet, settings, showing, step_launch, steps)
 from moxi_rounds import state as states
 from moxi_rounds.errors import BadArgument
 
@@ -380,7 +380,7 @@ def test_a_result_is_recorded_green_or_red_by_the_rule(
     assert (ran["by"], ran["step"], ran["commit"], ran["exit_code"], ran["branch"],
             ran["result_commit"]) == ("cloud", "check", tree.rev(), 0 if green else 1,
                                       branch, head)
-    assert "argv" not in ran
+    assert ran["place"] == "cloud" and "argv" not in ran and "declared" not in ran
     assert (check_step(path).state == steps.DONE) == green
     assert cloud_check.every_open_request()["requests"] == []
     again = ask()
@@ -646,7 +646,7 @@ def test_local_runs_the_scoped_check_here_and_meets_the_step(
     assert (tmp_path / "scoped-ran").read_text() == "ran"
     assert done.argv[-2:] == ("--base", repo.rev("main"))
     [ran] = events(path, checking.RAN)
-    assert (ran["commit"], ran.get("by")) == (tree.rev(), None)
+    assert (ran["commit"], ran.get("by"), ran["place"]) == (tree.rev(), None, "here")
     assert events(path, cloud_check.REQUESTED) == []
     assert check_step(path).state == steps.DONE
 
@@ -1005,6 +1005,33 @@ def test_if_due_yields_to_a_run_here_at_the_tip_before_it_reads_the_pick(
     assert isinstance(done, checking.NotRun)
     assert (done.commit, done.exit_code, ran()) == (tree.rev(), 0, 0)
     assert events(path, cloud_check.REQUESTED) == []
+
+
+@pytest.mark.parametrize("fields", [{}, {"exit": 1, "failed_ids": ["t::x"]}])
+def test_if_due_asks_afresh_when_a_later_green_here_no_longer_counts(
+        made, configure, write_config, repo, tmp_path, clocked, fields):  # noqa: F811
+    path, tree, bare = made()
+    first = ask().branch
+
+    def answered(branch, **more):
+        lane_push(tree, branch)
+        session_push(repo, tmp_path, bare, branch, result(tree, repo, **more))
+
+    answered(first, **fields)
+    ask()
+    assert checking.check(ROUND, "B1", by="coder", local=True).passed
+    write_config('[projects.proj-a]\nland = "queue"\ncheck_by = "cloud"\n'
+                 'check = { command = "make other", scoped = "make other --base {base}" }\n')
+    assert step_launch.check_due(ROUND, "B1")["due"]
+    assert ask().already and len(events(path, cloud_check.REQUESTED)) == 1
+    clocked(lambda n: answered(f"{first}-r2") if n == 1 else None)
+
+    done = due()
+
+    assert (done.state, done.branch) == (cloud_check.GREEN, f"{first}-r2")
+    assert step_launch.check_due(ROUND, "B1")["reason"] == "check-passed-at-tip"
+    assert isinstance(due(), checking.NotRun)
+    assert len(events(path, cloud_check.REQUESTED)) == 2
 
 
 def test_if_due_says_an_unfinished_check_and_asks_for_nothing(

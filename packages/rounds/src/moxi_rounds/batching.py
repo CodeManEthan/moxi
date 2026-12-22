@@ -448,7 +448,7 @@ LANDER_ENDED_WHY = "the lander that started it ended"
 CARRY_WAIT_S = 900.0
 CARRY_WAITS_MAX = 2
 #: The exit code a check gives to say the machine failed it, not the tree: EX_TEMPFAIL.
-MACHINE_EXIT = 75
+MACHINE_EXIT = checking.TRY_AGAIN_EXIT
 #: The kinds of a carry's check: the repo's scoped check, `ci.local` at a tree CI read
 #: green, or nothing, at such a tree in a repo with no `ci.local`.
 SCOPED_CHECK, LOCAL_CHECK, NO_CHECK = "scoped", "local", "none"
@@ -4629,7 +4629,8 @@ class _Pass:
         entries = [write.Entry(ci.READ, recorded)]
         if local is not None:
             entries.append(write.Entry(checking.RAN, {
-                **same, "step": ci.LOCAL, "argv": checking.recorded_argv(local["argv"]),
+                **same, "step": ci.LOCAL, "place": checking.HERE,
+                "argv": checking.recorded_argv(local["argv"]),
                 "exit_code": local.get("exit_code"),
                 "duration_s": local.get("duration_s"),
                 "output": places.contract_home(str(local.get("output") or "")),
