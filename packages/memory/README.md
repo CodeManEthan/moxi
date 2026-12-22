@@ -506,13 +506,13 @@ snapshot's config copy; it never acts outside a seat. Before a call runs it refu
 - a call that names a path in a protected place, outside its exceptions, a read and a
   write alike;
 - a search from a folder holding a protected place (a Grep or Glob, Pi's `grep`, `find`
-  and `ls`, every shell word, a path given to any tool but the file tools, and a shell
-  command's working folder): your home folder, `/`, a drive's root or the snapshot's own
-  folder, whatever their exceptions;
+  and `ls`, Muse's `search`, every shell word, a path given to any tool but the file
+  tools, and a shell command's working folder): your home folder, `/`, a drive's root or
+  the snapshot's own folder, whatever their exceptions;
 - a write (Write, Edit, MultiEdit, NotebookEdit, a Codex patch, OpenCode's and Pi's
-  `write` and `edit`) in the snapshot outside this run's `work/`: its frozen notes can
-  be read, not changed, and the run's clone of a repo lives in `work/`, which the run
-  may write;
+  `write` and `edit`, Copilot's Write and Edit, Muse's `write_file` and `edit_file`) in
+  the snapshot outside this run's `work/`: its frozen notes can be read, not changed, and
+  the run's clone of a repo lives in `work/`, which the run may write;
 - a command that may set or unset a variable the launch set for the seat, since a `moxi`
   command would then read live places: any command with the variable's name in a word, so a
   harmless `grep NAME` as well, unless it reads it as `$NAME` or `${NAME}`;
@@ -538,6 +538,8 @@ What it reads depends on the harness:
 | Claude Code, Pi | every call: the file tools and the shells by their own fields, any other tool (Monitor, LSP, an MCP or custom tool) by its input, a `command` as shell text and any string that is a path as one |
 | Codex | its shell and `apply_patch`; not its MCP or other tools |
 | OpenCode | its shell, `write` and `edit`; not its `read`, `grep`, `glob` or other tools |
+| Copilot | `Bash`, `Read`, `Grep`, `Glob`, `Write` and `Edit`, by Copilot's own fields (`path`, `file_text`, `old_str`, `new_str`); not its other tools |
+| Muse | `bash`, `bash_input`, `monitor`, `powershell`, `powershell_input`, `read_file`, `search`, `write_file` and `edit_file`; not its other tools |
 | any other | none |
 
 It fails closed: a call it can't judge is refused, such as a command nested too deep to

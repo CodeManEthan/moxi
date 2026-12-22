@@ -21,6 +21,9 @@
   `--wait` does, and first yields to a run on record at the tip. It only asked before, and
   exited 1. After a check that didn't finish it says so and asks for nothing. With `--again`
   it does what it did.
+- The watched-paths guard covers Copilot's `Write` and `Edit` and Muse's `write_file`
+  and `edit_file`. It reads the file from `path`, with `file_text`, `new_str`, `content`
+  or `replace`.
 - `moxi rounds check --if-due` runs every part a build's pre-check still owes, then the
   check, so one job takes a build through both. With `wait_for_verdict` in a project's
   check table it runs only the parts `precheck_before_verdict` names until the build's

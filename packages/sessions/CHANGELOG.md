@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The strict reading of a call reads Copilot's `Read`, `Grep` and `Glob` and Muse's
+  `read_file` and `search` by their own fields, and both harnesses' writes through
+  `touched_files`. Copilot's `Read` takes `path`. Muse's `search` takes each of its
+  `paths`, or the working folder when it names none. A Copilot `Bash` on Windows is read
+  as `sh` and as PowerShell. The transcript-read guard is unchanged.
 - The transcript-read guard covers Copilot and Muse. On Copilot it judges `Read` by its
   `path`, `Grep`, `Glob` and `Bash` as on Claude Code, and on Windows reads `Bash` as
   PowerShell too. On Muse it judges `read_file` by its `path`, `search` by its `paths`

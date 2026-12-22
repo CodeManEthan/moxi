@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `touched_files` reads a Copilot `Write` and `Edit` from `path` and `file_text` or
+  `new_str`, and a Muse `write_file` and `edit_file` from `path` and `content` or
+  `replace`.
 - Every long-lived turns process now reports whether it holds Moxi code or a placed
   harness plugin from before an update. The socket `session` answer carries `code`, and
   `moxi doctor turns` warns for old sessions with their changed packages and how to

@@ -987,9 +987,11 @@ is at or under. It reads a shell command's paths as they are written, and follow
 glob, variable or `cd`; a guard that needs those reads them with turns' `shell_paths`.
 Any call the transcript-read guard doesn't judge is read by turns' `touched_files`, so
 every file a write call touches counts: Claude Code's `Write`, `Edit`, `MultiEdit` and
-`NotebookEdit`, OpenCode's and Pi's `write` and `edit`, and each file of a Codex
-`apply_patch`, both ends of a move. With `reach`, it also gives each root at or under a path the call searches
-below (a `Grep` or `Glob` path, Pi's `grep`, `find` and `ls`, every shell word), and a
+`NotebookEdit`, OpenCode's and Pi's `write` and `edit`, Copilot's `Write` and `Edit`,
+Muse's `write_file` and `edit_file`, and each file of a Codex `apply_patch`, both ends of
+a move. With `reach`, it also gives each root at or under a path the call searches
+below (a `Grep` or `Glob` path, Pi's `grep`, `find` and `ls`, Muse's `search`, every
+shell word), and a
 shell command reaches its working folder too, so a search that starts above a root
 reaches it. Paths and roots are compared as written and by their real paths, and on
 Windows and macOS in any case, since their default volumes name a file in any case. A
@@ -1004,8 +1006,12 @@ loopback origin in a text, read as the local-path cut reads one, or None. A Pi p
 can't place raises ValueError, so a guard that must fail closed can, and a call that needs
 turns' reader raises LookupError when turns can't be loaded or is too old to have it.
 
-`strict` is for a guard that must fail closed. It reads a tool neither reader knows by its
-input: a `command` or `cmd` as shell text (PowerShell's where the tool's name says so), a
+`strict` is for a guard that must fail closed. Claude Code's and Copilot's `Read`, `Grep`
+and `Glob`, Pi's path tools, Muse's `read_file` and `search`, and each harness's write
+tools are read by their own fields. Copilot's `Read` takes `path`. Muse's `search` takes
+each of its `paths`, or the working folder when it names none. A Copilot `Bash` on Windows
+is read as `sh` and as PowerShell. Any other tool is read by its input: a `command` or
+`cmd` as shell text (PowerShell's where the tool's name says so), a
 string under a key that names a path (each line of it, and each piece between blanks that
 starts as a path does, as well as the whole), and any other string that is wholly an
 absolute, `~` or `file:` path or a list of them, or that holds a separator and no blank.

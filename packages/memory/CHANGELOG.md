@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The snapshot-read guard covers Copilot and Muse. It reads Copilot's `Bash`, `Read`,
+  `Grep`, `Glob`, `Write` and `Edit` by Copilot's fields, and Muse's `bash`,
+  `bash_input`, `monitor`, `powershell`, `powershell_input`, `read_file`, `search`,
+  `write_file` and `edit_file`. Other tools of either harness are still not read.
 - A memory snapshot freezes each repo named by `--repo-dir` or `snapshot.repo_dirs`: a
   clone cut to that folder's last commit before the moment, from its own HEAD by first
   parent and committer date, with no remote, reflog or later commit. The cut refuses a
