@@ -3054,7 +3054,7 @@ def test_queue_list_shows_entries_then_jobs(usage, brief, tmp_path, capsys):
     assert "  b1  codex, in rotation, running 0 of 1, no room: 5h at 93%, room " \
            "expected 14:20" in out
     assert "  j  on a1" in out and "  k  waiting, position 1 of 1, work build, " \
-        "harness codex: no-room b1" in out
+        "harness codex, project (none): no-room b1" in out
     assert cli.main(["queue", "list", "--json"]) == codes.OK
     data = json.loads(capsys.readouterr().out)
     assert [e["name"] for e in data["entries"]] == ["a1", "b1"]
