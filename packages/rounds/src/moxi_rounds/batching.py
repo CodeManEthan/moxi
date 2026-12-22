@@ -337,7 +337,7 @@ import json
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 
 from moxi import times
@@ -1102,9 +1102,17 @@ class _Pass:
                  f"for {max(0.0, ended_s - started_s):g} s"
                  + ("" if unroute.code == 0 else f"; unroute failed: {unroute.said}"))
 
-    def read_cancel_records(self, *, batch: str | None = None,
-                            head: str | None = None) -> list[dict]:
-        """The recorded cancels of one running batch or target read since its rerun."""
+    def read_cancel_records(self, *, batch: str | None = None, head: str | None = None,
+                            read: queue_ci.Read | None = None) -> list[dict]:
+        """The recorded cancels of one running batch or target read since its rerun.
+        Given the `read`, a run it finds at a later attempt than the attempt a record
+        cancelled was run again by hand since, so it is left out of that record, and a
+        record left with no run is left out (`_rerun_by_hand`)."""
+        return self._read_cancels(batch=batch, head=head, read=read)[0]
+
+    def _read_cancels(self, *, batch: str | None, head: str | None,
+                      read: queue_ci.Read | None) -> tuple[list[dict], set[str]]:
+        """`read_cancel_records`, and the runs it left out as run again by hand."""
         found: list[dict] = []
         for event in queue_file.read(self.repo, self.env).events:
             same = (event.get("event") == queue_file.CANCEL
@@ -1118,12 +1126,27 @@ class _Pass:
                      and event.get("batch") == batch and event.get("head") == head)
             if rerun:
                 found.clear()
-        return found
+        if read is None:
+            return found, set()
+        kept: list[dict] = []
+        by_hand: set[str] = set()
+        for event in found:
+            later = _rerun_by_hand(event, read)
+            if not later:
+                kept.append(event)
+                continue
+            by_hand |= later
+            runs = [run for run in event.get("runs") or () if str(run) not in later]
+            if runs:
+                kept.append({**event, "runs": runs})
+        return kept, by_hand
 
     def guard_read_cancel(self, read: queue_ci.Read, *, batch: str | None = None,
                           head: str | None = None) -> queue_ci.Read:
-        """Leave a lander-cancelled gating job out of the read that caused its cancel."""
-        records = self.read_cancel_records(batch=batch, head=head)
+        """Leave a lander-cancelled gating job out of the read that caused its cancel. A
+        run read at a later attempt than its cancel's was run again by hand, and is read
+        as itself."""
+        records = self.read_cancel_records(batch=batch, head=head, read=read)
         accepted = {
             str(run)
             for event in records
@@ -1150,19 +1173,23 @@ class _Pass:
 
         A successful ask is made again only when its recorded bound has passed. A
         refusal is tried again on the next pass. Once the runs have ended, the cancel
-        is recorded done and the caller may rerun or read their failures.
+        is recorded done and the caller may rerun or read their failures. Each record
+        keeps the attempt of each run it names, where the read gives one; a run read at
+        a later attempt was run again by hand, and is cancelled only as `start` would
+        cancel any run, its own attempt recorded then.
         """
-        records = self.read_cancel_records(batch=batch, head=head)
+        records, by_hand = self._read_cancels(batch=batch, head=head, read=read)
         if not records and not start:
             return False
         if not read.going:
             asked = [event for event in records if event.get("state") == "asked"]
             if asked and (not records or records[-1].get("state") != "done"):
+                runs = sorted({str(run) for event in asked
+                               for run in event.get("runs") or ()})
                 queue_file.append(self.repo, {
                     "event": queue_file.CANCEL, "state": "done", "purpose": READ,
-                    "batch": batch, "head": head,
-                    "runs": sorted({str(run) for event in asked
-                                    for run in event.get("runs") or ()})}, self.env)
+                    "batch": batch, "head": head, "runs": runs,
+                    **_attempts_field(_recorded_attempts(asked), runs)}, self.env)
                 return True
             return False
 
@@ -1173,6 +1200,8 @@ class _Pass:
         now = self.clock()
         due: list[str] = []
         for run in read.going:
+            if run in by_hand and not start:
+                continue
             event = latest.get(run)
             if event is None or event.get("state") != "asked":
                 due.append(run)
@@ -1190,7 +1219,8 @@ class _Pass:
             "event": queue_file.CANCEL, "state": state, "purpose": READ,
             "batch": batch, "head": head, "runs": due, "asked_s": now,
             "bound_s": bound_s, "code": cancelled.code, "said": cancelled.said,
-            "preserve_cancelled": read.word == queue_ci.CANCELLED},
+            "preserve_cancelled": read.word == queue_ci.CANCELLED,
+            **_attempts_field({run: read.attempt_of(run) for run in due}, due)},
             self.env)
         what = f"batch {batch}" if batch is not None else f"the target at {str(head)[:12]}"
         if cancelled.code != 0:
@@ -4792,6 +4822,35 @@ def _read_differs(last: dict | None, read: queue_ci.Read) -> bool:
             or list(last.get("running") or ()) != list(read.running)
             or list(last.get("waiting") or ()) != list(read.waiting)
             or list(last.get("cancelling") or ()) != list(read.cancelling))
+
+
+def _recorded_attempts(events: Iterable[dict]) -> dict[str, int]:
+    """The attempt each run of the cancel `events` was cancelled at, the last naming it
+    winning."""
+    found: dict[str, int] = {}
+    for event in events:
+        attempts = event.get("attempts")
+        if isinstance(attempts, Mapping):
+            found.update({str(run): attempt for run, attempt in attempts.items()
+                          if queue_ci.is_attempt(attempt)})
+    return found
+
+
+def _attempts_field(attempts: Mapping[str, int | None], runs: Iterable[str]) -> dict:
+    """A cancel's `attempts`, each of `runs` with the attempt it was cancelled at; no
+    field where none is known. A reader that knows no attempts reads past it."""
+    known = {str(run): attempts[str(run)] for run in runs
+             if queue_ci.is_attempt(attempts.get(str(run)))}
+    return {"attempts": known} if known else {}
+
+
+def _rerun_by_hand(event: dict, read: queue_ci.Read) -> set[str]:
+    """The runs of the cancel `event` that `read` finds at a later attempt than the one
+    the event recorded; none where either side gives no attempt."""
+    recorded = _recorded_attempts([event])
+    return {str(run) for run in event.get("runs") or ()
+            if str(run) in recorded and queue_ci.is_attempt(read.attempt_of(str(run)))
+            and read.attempt_of(str(run)) > recorded[str(run)]}
 
 
 def _running(read: queue_ci.Read) -> dict:

@@ -127,9 +127,9 @@ LOCAL_JOB = "local"
 #: What `local` says for a repo whose CI does all of its check.
 NONE = "none"
 #: The default command that lists a commit's CI runs, and the one that maps workflow
-#: files to ids.
+#: files to ids. A run's `attempt` tells a rerun of it (`queue_ci.Read.attempts`).
 STATUS = ("gh", "run", "list", "--commit", "{tip}", "--json",
-          "databaseId,workflowDatabaseId,headSha,status,conclusion,createdAt,url",
+          "attempt,databaseId,workflowDatabaseId,headSha,status,conclusion,createdAt,url",
           "--limit", "100")
 IDS = ("gh", "workflow", "list", "--all", "--json", "id,path")
 #: The built-in command that lists one run's latest-attempt jobs in pages of at most 50;

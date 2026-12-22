@@ -2,7 +2,7 @@
 // run, wait and are held by hand, and reports that line to Home with a `moxi-home-row`
 // event, with the three counts as figures; with no such job it reports null and Home
 // shows no row. It draws nothing of its own: the whole queue is the `queue` block on the
-// modules view.
+// Modules page.
 //
 // It reads `/api/queue` each time it is connected and each time the document is shown
 // again, and follows the topic `queue`. When a read fails it keeps its last line until a

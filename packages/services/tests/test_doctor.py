@@ -15,6 +15,7 @@ from moxi_services.errors import Busy
 from fake_units import Unit
 from services_kit import add, adopted, written
 from test_alerts import BadConfig, FakeComms
+from test_approvals import a_daemon, a_timer, no_modules, run  # noqa: F401 - a fixture
 
 PY = sys.executable
 
@@ -324,3 +325,28 @@ def test_the_alerts_row_warns_on_a_record_that_does_not_read(fake):
     alerts.path().write_text("{not json", encoding="utf-8")
     row = doctor.alerts_row(comms=FakeComms())
     assert row.state == "warn" and "starts its counts again" in row.detail
+
+
+# --- approvals --------------------------------------------------------------------------
+
+def test_the_doctor_counts_rows_running_without_approval_and_names_the_first_few(
+        fake, no_modules):
+    for n in range(5):
+        a_daemon(fake, f"web{n}", on=True)
+    a_daemon(fake, "idle")
+    found = [r for r in doctor.rows() if r.name == doctor.APPROVALS_ROW]
+    assert len(found) == 1 and found[0].state == "warn"
+    assert found[0].detail == ("5 rows run without approval: services/web0, services/web1, "
+                               "services/web2, and 2 more")
+
+
+def test_the_doctor_warns_of_each_row_changed_since_approved(fake, no_modules, capsys):
+    a_timer(fake)
+    a_timer(fake, "hourly")
+    assert run(capsys, "enable", "nightly", "hourly")[0] == 0
+    store.write(lambda c: c.execute("UPDATE services SET every = '5m' WHERE name = 'nightly'"))
+    found = {r.name: r for r in doctor.rows()}
+    assert found["approval:services/nightly"].state == "warn"
+    assert "approval:services/hourly" not in found
+    assert doctor.APPROVALS_ROW not in found
+    assert all(r.state != "fail" for r in found.values() if "approval" in r.name)

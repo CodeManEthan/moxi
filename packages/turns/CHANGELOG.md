@@ -12,6 +12,37 @@
   The `session` answer's `code` gains `asks`, and `asked` lists the times it was given;
   `moxi doctor turns` says whether an old session holding a line will be asked, was
   asked, or was asked twice.
+- The Sessions page's live chat no longer misses what changed before turns' page server
+  began to watch the session: once its watch is live, the server reads an open chat's
+  changes since its last read, so a message delivered in that moment shows with the rest
+  of its turn.
+- While the removal guard is on, turns turns off the Codex terminal shells an agent could
+  type into (`features.unified_exec_tty`), since Codex calls no hook for typed text and the
+  guard never saw it. An agent then can't answer a prompt or use a program that needs a
+  terminal. The Codex host does it at each session's start; for runs you start by hand,
+  `moxi install turns` writes the line in your Codex config where your Codex lists the
+  feature and the file doesn't name it, says so, and takes it out again when run with the
+  guard off. A Codex without the feature (0.153.0) runs as before.
+- A Codex that Moxi started keeps its live terminal with a guard on. With a shell-command
+  guard on, Codex's guard table ends with the plain-shell check (`turns.plain-shell`),
+  which refuses a call that opens a plain shell and tells the agent to run each command
+  directly, over ACP, under turns' Codex host and through the guards-only ping. It is there
+  too whenever turns can't tell what is on, and says nothing in a Codex started by hand.
+  turns no longer sets `features.unified_exec_tty`, asks Codex about it or refuses a launch
+  that sets it; a guarded ACP launch and the doctor say what no guard sees.
+- The doctor's `ACP copilot borrowed hooks` row names the project's `.claude` settings files that
+  hold Claude Code hooks, which Copilot runs in a folder it trusts with no per-run switch to
+  stop them, and the events they hook.
+- `moxi doctor turns` no longer warns about the own settings of a harness that isn't installed here;
+  a row that would warn reads `off` there and says so.
+- On an OpenCode that reports a 2.x version, work OpenCode begins by itself after a prompt
+  has ended opens a turn the Sessions page can release, once 500 ms have passed since the
+  last turn closed; Cancel is sent to it but doesn't stop it, and a message sent only if
+  the session is idle is refused until the turn is released. A subagent is listed from the
+  call that starts it, a subagent's call still open when its prompt ends or the turn is
+  released reads `unknown` and stays the subagent's for a later request that names it, and
+  a question that names no call goes under the one subagent whose title starts it. Any
+  other version works as before.
 - `touched_files` reads a Copilot `Write` and `Edit` from `path` and `file_text` or
   `new_str`, and a Muse `write_file` and `edit_file` from `path` and `content` or
   `replace`.
@@ -93,8 +124,7 @@
 - turns runs Codex over ACP (`codex-acp`, tested on 2.12.1), defaulting to the person's
   installed Codex or the bundled CLI by setting. Its merged `CODEX_CONFIG` carries AIR,
   block-form instructions, token-referenced MCP servers and process-wide trusted hooks.
-  A guarded launch turns terminal shells off only when that Codex confirms the switch,
-  and otherwise reports the uncovered input and offers interaction-point guards only.
+  A guarded launch keeps Codex's live terminal and offers guards at the pre-tool point.
 - A Codex, Claude, OpenCode or ACP host keeps a stop ask that lands during launch, in a
   weak-reference callback or in a Python finalizer, and repeated asks leave cleanup whole.
 - The Codex host offers `clear` on a session with no window: it opens a new thread on the

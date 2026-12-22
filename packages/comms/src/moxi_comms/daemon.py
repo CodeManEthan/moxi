@@ -104,6 +104,7 @@ from . import kinds as kinds_mod
 from . import grants as grants_mod
 from . import reserved as reserved_mod
 from . import scoped as scoped_mod
+from . import unseen as unseen_mod
 from .paths import comms_db, daemon_socket
 from .record import Forbidden
 from .replies import SentEntry
@@ -185,6 +186,9 @@ CASE_WITHDRAWN = books_mod.WITHDRAWN
 #: And one more, read the same way: the message waited for a name that a module then
 #: reserved, so it was dropped.
 CASE_RESERVED = books_mod.RESERVED
+#: Read from the books' `hands` before every case but the archive's: the message was
+#: sent into the name's terminal and hasn't shown there, wherever the cursor stands.
+CASE_UNSEEN = books_mod.UNSEEN
 
 #: The `kind` of an `activity` notify for a turn that ran and ended. With `handled` on
 #: it, it is a release point and settles the ids it names.
@@ -258,6 +262,7 @@ CASE_REASONS = {
         "The message was waiting for this name when a module reserved it as a send-only "
         "name. Nobody receives mail under a reserved name, so it was dropped undelivered, "
         "and its sender was not told."),
+    CASE_UNSEEN: books_mod.REASONS[books_mod.UNSEEN],
 }
 
 
@@ -366,6 +371,10 @@ class Binding:
     #: its `bind` named it. A tool token's row maps to it. None when the bind named none;
     #: such a binding registers no tool token.
     claim_key: str | None = None
+    #: Whether its adapter takes each message into its session's terminal itself and
+    #: asks the daemon before each step (`hand_next`, `hand_report`): its bind said
+    #: `asks: true`. The daemon then holds each message it sent there in `hands`.
+    asks: bool = False
 
 
 def _pulls(binding: Binding) -> bool:
@@ -652,6 +661,9 @@ class Daemon:
         #: When this daemon started: the earliest a message it never handed over can
         #: have become readable since (`query kind="readable"`).
         self.started_at = self.clock()
+        #: The timer of the notices of messages sent into a terminal and not shown, and
+        #: of mail a session that asks hasn't taken (`unseen.Watch`), started at boot.
+        self.unseen = unseen_mod.Watch(self)
 
         #: The daemon socket's server (`wire.Host`), made at `start()`. `moxi.ipc.serve`
         #: holds the lock beside the socket for the daemon's life, so a second daemon
@@ -679,6 +691,9 @@ class Daemon:
             "unanswered": self._note_unanswered,
             "mcp_token": self._mcp_token,
             "mcp_endpoint": _read(self, "_mcp_endpoint_query"),
+            "hand_next": self._hand_next,
+            "hand_report": self._hand_report,
+            "unseen": self._unseen_choice,
         }
 
     # ------------------------------------------------------------------ directory
@@ -786,6 +801,7 @@ class Daemon:
         self._spawn(self._window_loop)
         self._spawn(self._backoff_loop)
         self._spawn(self._expiry_loop)
+        self._spawn(self.unseen.run)
         # boot: the endpoint of comms' tools settles before any method is answered, so
         # an adapter's answered `bind` means the endpoint is up when this daemon serves
         # it, and `mcp_endpoint` never answers from a half-started one.
@@ -997,6 +1013,7 @@ class Daemon:
             self._backoff_cond.notify_all()
         with self._expiry_cond:
             self._expiry_cond.notify_all()
+        self.unseen.wake()
         if self.host is not None:
             # The endpoint of comms' tools stops first, through the host's stop hook,
             # while the daemon still holds its socket's lock.
@@ -1421,6 +1438,295 @@ class Daemon:
             self._on_relook(b)
         return None
 
+    # ------------------------------------------------------------------ hands
+    def _asking(self, conn, params: dict, method: str) -> Binding:
+        """The binding a session that asks speaks for: bound with `asks`, from its own
+        connection."""
+        b = self._own_binding(conn, params)
+        self._not_bound(b)
+        if not b.asks:
+            raise Refusal(f"{method}: this binding didn't bind with `asks`",
+                          code=wire.INVALID_PARAMS)
+        return b
+
+    def _hand_next(self, conn, params: dict) -> dict:
+        """`hand_next`: a session that asks, before it sends one text into its terminal.
+
+        `can` says whether its tool can take a text now; `code` and `reason` say why
+        not, in its words; `message_id` names the message it would send. The answer's
+        `do` is `look` (an open hand of this launch: report it first), `nothing`,
+        `drop` (forget the id: it isn't this session's to send) or `go`, with the
+        message's payload and its hand. A `go` is written to the books first, and an
+        error leaves nothing changed: the row stays as it was."""
+        b = self._asking(conn, params, "hand_next")
+        can = params.get("can")
+        if not isinstance(can, bool):
+            raise Refusal("hand_next: `can` must be true or false", code=wire.INVALID_PARAMS)
+        code, reason = params.get("code"), params.get("reason")
+        if code is not None and not isinstance(code, str):
+            raise Refusal("hand_next: `code` must be text", code=wire.INVALID_PARAMS)
+        if reason is not None and not isinstance(reason, str):
+            raise Refusal("hand_next: `reason` must be text", code=wire.INVALID_PARAMS)
+        raw = params.get("message_id")
+        mid = None if raw is None else str(raw).strip()
+        if mid is not None and not mid.isdigit():
+            raise Refusal("hand_next: `message_id` must be a message id",
+                          code=wire.INVALID_PARAMS)
+        q = b.qualified
+        self.unseen.asked(q, can=can, code=code, reason=reason)
+        with self._name_lock(q):
+            hand = self.books.open_hand(q, launch=b.claim_key)
+            if hand is not None:
+                return {"do": "look", **unseen_mod.view(hand)}
+            if not can or mid is None:
+                return {"do": "nothing"}
+            with self._lock:
+                ours = mid in b.delivered
+                payload = b.window_payloads.get(mid) or b.overflow.get(mid)
+            state = self.books.has_row(q, mid)
+            if not ours or state is None or state == books_mod.IN_DIGEST:
+                why = ("not-handed" if not ours else "in-digest" if state is not None
+                       else self.books.dropped_reason(q, mid) or "no-row")
+                if ours and state is None:
+                    self._forget(b, mid)
+                return {"do": "drop", "message_id": mid, "reason": why}
+            expires_at = None if payload is None else payload.get("expires_at")
+            gone = self._gone(mid, expires_at=expires_at)
+            if gone is not None:
+                self._drop_rows(q, [mid], gone)
+                self._forget(b, mid)
+                return {"do": "drop", "message_id": mid, "reason": gone}
+            if payload is None:
+                payload = self._payload_of(mid)
+            last = self.books.last_hand(q, mid)
+            payload = dict(payload)
+            if last is not None and last.ended == books_mod.SENT_AGAIN:
+                payload["sent_again"] = True
+            with self._lock:
+                if self.bindings.get(q) is not b:
+                    raise Refusal("this connection holds no binding", code=wire.NOT_BOUND)
+                # Written first, and not through `_book`: a failed write raises, and
+                # the row and memory stay as they were.
+                hand = self.books.take_hand(q, mid, launch=b.claim_key, adapter=b.adapter,
+                                            binding_id=b.history_id)
+                if hand is None:
+                    return {"do": "drop", "message_id": mid, "reason": "no-row"}
+                b.delivered.discard(mid)
+                rows = self.queue.get(q)
+                if rows is not None:
+                    rows.pop(mid, None)
+                    if not rows:
+                        self.queue.pop(q, None)
+                self.unhandled_hands.pop((q, mid), None)
+                self.handed_at[(q, mid)] = self.clock()
+            self._window_take(b, lambda m: m == mid)
+        log.info("hand %s: msg=%s sent into the terminal of %s", hand.id, mid, q)
+        self.unseen.wake()
+        return {"do": "go", "hand": hand.id, "message_id": mid, "payload": payload}
+
+    def _hand_report(self, conn, params: dict) -> dict:
+        """`hand_report`: what the session saw of its open hand. `shown` ends it seen
+        (its digest and the ack, in one transaction); a refusal and `never-had-it` put
+        its message back in the name's row, sent again at once; `not-yet` changes
+        nothing. Only the hand's own launch reports it; a hand that has ended is
+        answered as it is."""
+        b = self._asking(conn, params, "hand_report")
+        try:
+            hand_id = int(params.get("hand"))
+        except (TypeError, ValueError):
+            raise Refusal("hand_report: `hand` names a hand", code=wire.INVALID_PARAMS) from None
+        state = params.get("state")
+        if state not in unseen_mod.REPORTS:
+            raise Refusal(f"hand_report: `state` is one of {', '.join(unseen_mod.REPORTS)}",
+                          code=wire.INVALID_PARAMS)
+        reason, text = params.get("reason"), params.get("text")
+        if reason is not None and not isinstance(reason, str):
+            raise Refusal("hand_report: `reason` must be text", code=wire.INVALID_PARAMS)
+        if text is not None and not isinstance(text, str):
+            raise Refusal("hand_report: `text` must be text", code=wire.INVALID_PARAMS)
+        q = b.qualified
+        with self._name_lock(q):
+            hand = self.books.hand_of(hand_id)
+            if hand is None or hand.name != q or hand.launch != b.claim_key:
+                raise Refusal(f"hand_report: hand {hand_id} isn't this launch's",
+                              code=wire.INVALID_PARAMS)
+            if not hand.is_open or state == unseen_mod.NOT_YET:
+                if hand.is_open:
+                    self.unseen.looked(hand.id)
+                return {**unseen_mod.view(hand), "moved": False, "dropped": None}
+            mid = hand.message_id
+            if state == unseen_mod.SHOWN:
+                if text is not None and len(text.encode()) > INJECTED_CAP:
+                    text = text.encode()[:INJECTED_CAP].decode(errors="ignore")
+                moved = self.books.end_seen(hand.id, text=text or "", by=q)
+                if moved.moved:
+                    with self._lock:
+                        b.handled.add(mid)
+                        kept = self.injected_through.get(q)
+                        if kept is None or _as_id(mid) > _as_id(kept):
+                            self.injected_through[q] = mid
+                        if text is not None:
+                            self.injected_digest[q] = text
+                    self.unseen.seen(q, mid)
+            else:
+                moved = self._put_back_hand(q, hand, state, by=q, reason=reason)
+        self.unseen.wake()
+        return {**unseen_mod.view(moved.hand), "moved": moved.moved,
+                "dropped": moved.dropped}
+
+    def _unseen_choice(self, conn, params: dict) -> dict:
+        """`unseen`: a person's or the sender's choice for a message sent into a
+        terminal that hasn't shown it: `sent-again` puts it back in its recipient's row
+        and sends it again at once, `let-go` ends it there. The first choice, or a
+        sighting before it, wins: a later one changes nothing and is answered with what
+        stands."""
+        mid = str(params.get("message_id") or "").strip()
+        recipient = params.get("recipient")
+        choice = params.get("choice")
+        by = params.get("by")
+        if not mid.isdigit():
+            raise Refusal("unseen: `message_id` must be a message id",
+                          code=wire.INVALID_PARAMS)
+        if not isinstance(recipient, str) or not recipient:
+            raise Refusal("unseen: `recipient` names the qualified recipient",
+                          code=wire.INVALID_PARAMS)
+        if choice not in unseen_mod.CHOICES:
+            raise Refusal(f"unseen: `choice` is one of {', '.join(unseen_mod.CHOICES)}",
+                          code=wire.INVALID_PARAMS)
+        if not isinstance(by, str) or not by.strip():
+            raise Refusal("unseen: `by` names who chose", code=wire.INVALID_PARAMS)
+        q = recipient
+        with self._name_lock(q):
+            if choice == unseen_mod.SEND_AGAIN:
+                hand = self.books.open_hand(q, message_id=mid)
+                moved = (self._put_back_hand(q, hand, choice, by=by.strip())
+                         if hand is not None else self.books.choose(
+                             q, mid, choice, by=by.strip()))
+            else:
+                moved = self.books.choose(q, mid, choice, by=by.strip())
+        if moved is None:
+            raise Refusal(f"message {mid} was never sent into the terminal of {q}",
+                          code=wire.UNKNOWN_MESSAGE, message_id=mid, recipient=q)
+        if moved.moved:
+            log.info("unseen: msg=%s to %s %s by %s", mid, q, choice, by.strip())
+            self.unseen.wake()
+        hand = moved.hand
+        return {"message_id": mid, "recipient": q, "hand": hand.id, "state": hand.state,
+                "ended_at": hand.ended_at, "ended_by": hand.ended_by,
+                "chosen": moved.moved, "dropped": moved.dropped}
+
+    def _put_back_hand(self, qualified: str, hand, how: str, *, by: str | None,
+                       reason: str | None = None):
+        """An open hand ends `how` and its message waits in the name's row again, sent
+        at once to the name's live session past every hold; withdrawn or expired, it is
+        dropped instead. Under the name's lock."""
+        mid = hand.message_id
+        with self._lock:
+            moved = self.books.put_back(hand.id, how, by=by, reason=reason,
+                                        expires=self._expiry_of(mid))
+            if moved.moved and moved.dropped is None:
+                self.queue.setdefault(qualified, {}).setdefault(mid, None)
+        if moved.dropped == books_mod.EXPIRED:
+            self._request_expiry_notice_dispatch()
+        if moved.moved and moved.dropped is None:
+            log.info("hand %s: msg=%s for %s %s; it waits in its row again", hand.id, mid,
+                     qualified, how)
+            self._push_back(qualified, mid)
+            self._queue_flush()
+        return moved
+
+    def _push_back(self, qualified: str, message_id: str) -> bool:
+        """A message put back goes to the name's live binding at once: no cache read,
+        no `[held]`, no back-off, and the binding's window takes it however full. True
+        when it went."""
+        with self._name_lock(qualified):
+            with self._lock:
+                b = self.bindings.get(qualified)
+                if b is None or message_id in b.delivered:
+                    return False
+            gone = self._gone(message_id, expires_at=self._expiry_of(message_id))
+            if gone is not None:
+                self._drop_rows(qualified, [message_id], gone)
+                return False
+            try:
+                payload = self._payload_of(message_id)
+            except Exception:                                      # noqa: BLE001
+                log.exception("sending %s again to %s failed; its row waits for the next "
+                              "release point", message_id, qualified)
+                return False
+            outcome = self._claim(b, payload, front=True)
+            if outcome == "push":
+                self._push(b, payload)
+            return outcome in ("push", "stored")
+
+    def _release_put_back(self, b: Binding) -> None:
+        """At a bind: every row put back from a terminal goes to the session at once,
+        whatever holds the name's other rows."""
+        if not self.books.is_open:
+            return
+        try:
+            ids = self.books.put_back_ids(b.qualified)
+        except Exception:                                          # noqa: BLE001
+            log.exception("could not read the rows put back for %s; they wait for the "
+                          "next release point", b.qualified)
+            return
+        for mid in sorted(ids, key=_as_id):
+            self._push_back(b.qualified, mid)
+
+    def _payload_of(self, message_id: str) -> dict:
+        """A held payload built again from the record, for an id whose payload memory
+        no longer holds. Raises when the record has no machine line for it."""
+        msg = self.record.get_message(message_id)
+        ml = parse_machine_line(msg.content) if msg is not None else None
+        if ml is None:
+            raise LookupError(f"message {message_id} has no machine line in the record")
+        self._note_message(msg, ml)
+        return self._payload(msg, ml, self.attribute(msg, live=False), backlog=False,
+                             held=True)
+
+    def _expiry_of(self, message_id: str) -> int | None:
+        """The message's expiry, a Unix second: from memory, else its line zero. None
+        when it never expires or can't be read."""
+        with self._expiry_cond:
+            at = self.expires.get(str(message_id))
+        if at is not None:
+            return at
+        try:
+            msg = self.record.get_message(str(message_id))
+        except Exception:                                          # noqa: BLE001
+            return None
+        ml = parse_machine_line(msg.content) if msg is not None else None
+        return None if ml is None else ml.expires_at
+
+    def _forget(self, b: Binding, message_id: str) -> None:
+        """The binding no longer holds `message_id`: out of its window and memory."""
+        with self._lock:
+            b.delivered.discard(message_id)
+        self._window_take(b, lambda m: m == message_id)
+
+    def _ever_handed(self, qualified: str, message_id) -> bool:
+        """Whether `message_id` was ever sent into a terminal of `qualified`. A read that
+        fails is logged and reads False: `_queue_add` and `_claim` look again."""
+        if not self.books.is_open:
+            return False
+        try:
+            return self.books.has_hand(qualified, message_id)
+        except Exception:                                          # noqa: BLE001
+            log.exception("could not read the hands of %s for %s", qualified, message_id)
+            return False
+
+    def _handed_to(self, qualified: str, message_id) -> bool:
+        """Whether `message_id` was sent into a terminal of `qualified` and has no row:
+        nothing may queue or hand it for the name again. A read that fails is logged and
+        reads False; the books' own `add` and `hand` refuse such a row all the same."""
+        if not self.books.is_open:
+            return False
+        try:
+            return self.books.hand_blocks(qualified, message_id)
+        except Exception:                                          # noqa: BLE001
+            log.exception("could not read the hands of %s for %s", qualified, message_id)
+            return False
+
     # ------------------------------------------------------------------ register
     def _register(self, conn, frame: dict) -> dict:
         adapter = frame.get("adapter") or "claude-shim"
@@ -1432,6 +1738,12 @@ class Daemon:
         claim_key = frame.get("claim")
         if claim_key is not None and not mcp_tokens_mod.valid_claim_key(claim_key):
             raise Refusal("claim: not a claim key", code=wire.INVALID_PARAMS)
+        # An adapter that takes texts into its terminal itself names its launch: the
+        # daemon keeps what it sent there by that claim key, across a restart of either.
+        asks = frame.get("asks") is True
+        if asks and claim_key is None:
+            raise Refusal("asks: a bind that asks names its `claim`",
+                          code=wire.INVALID_PARAMS)
         # The catch-up boundary is READ BEFORE THE LOCK. It is a record round trip -- a
         # file read, local or mock -- and taking it under the daemon's ONE lock made every register
         # wait out every other register's network call, and every router, resolver and
@@ -1448,6 +1760,9 @@ class Daemon:
                 raise DaemonStopping()
             name = frame.get("name")
             if not name or name == "auto":
+                if asks:
+                    raise Refusal("asks: an agent-N's mail ends with its binding, so a bind "
+                                  "that asks names its name", code=wire.INVALID_PARAMS)
                 self._auto_seq += 1                     # monotonic; NEVER reused
                 name, scope, tier = f"agent-{self._auto_seq}", GLOBAL, TIER_EPHEMERAL
             else:
@@ -1514,7 +1829,7 @@ class Daemon:
             hwm = max(hwm, self._seen_max, key=int)
             binding = Binding(conn=conn, qualified=q, name=name, scope=scope, tier=tier,
                               adapter=adapter, bound_at=self.clock(),
-                              replay_hwm=hwm, claim_key=claim_key)
+                              replay_hwm=hwm, claim_key=claim_key, asks=asks)
             # The session behind the name, from the register itself: this frame is the
             # binding's own connection by construction. With it, the shim's evidence for
             # `fresh`; an id another live binding holds is refused.
@@ -1541,8 +1856,12 @@ class Daemon:
             log.info("bind %s tier=%s adapter=%s", q, tier, adapter)
         # `high`, the catch-up boundary: the shim's registration high-water id. A `re:`
         # below it was sent before that shim could see payments.
-        return {"identity": {"name": name, "scope": scope, "tier": tier, "qualified": q},
-                "high": hwm, "token": token}
+        answer = {"identity": {"name": name, "scope": scope, "tier": tier, "qualified": q},
+                  "high": hwm, "token": token}
+        if asks:
+            answer["asks"] = True
+            self.unseen.wake()
+        return answer
 
     def _send(self, conn, params: dict) -> dict:
         """`send`: one message, written by the daemon, under the credential `as` and
@@ -1809,7 +2128,8 @@ class Daemon:
         # Under the lock, so routing (which checks `withdrawn` under it before it
         # queues or hands a row) and this delete see one order. A name with no row
         # that routing hasn't reached yet is withdrawn from too; one routing passed
-        # (acked, or at or below its cursor) had it.
+        # (acked, or at or below its cursor) had it, and so did one whose terminal it
+        # was sent into (`books.withdraw` reads its hands).
         with self._lock:
             through = self.books.routed_through()
             routed = (through is not None and int(mid) <= through
@@ -1834,13 +2154,25 @@ class Daemon:
             log.info("delete %s by %s: withdrawn from %s; delivered to %s", mid,
                      author[1], ", ".join(done.withdrawn) or "nobody",
                      ", ".join(done.delivered) or "nobody")
-        delivered = [q for q in names if q not in done.withdrawn and q not in done.expired]
+        # An open hand is sent and not shown: never delivered. Its withdrawal is kept
+        # on the hand, and counts if the message is put back.
+        handed = list(done.handed)
+        delivered = [q for q in names if q not in done.withdrawn and q not in done.expired
+                     and q not in handed]
+        if not done.withdrawn and handed:
+            raise Refusal(f"message {mid} was sent into the terminal of "
+                          f"{', '.join(handed)} and hasn't shown there; it can't be taken "
+                          "back from there, and if it comes back from there it is dropped",
+                          code=wire.ALREADY_DELIVERED, message_id=mid,
+                          delivered=delivered, expired=list(done.expired), handed=handed)
         if not done.withdrawn:
             raise Refusal(f"message {mid} has already reached every recipient; nothing was "
                           "withdrawn", code=wire.ALREADY_DELIVERED, message_id=mid,
                           delivered=delivered, expired=list(done.expired))
-        return {"message_id": mid, "withdrawn": list(done.withdrawn),
-                "delivered": delivered, "expired": list(done.expired)}
+        answer = {"message_id": mid, "withdrawn": list(done.withdrawn),
+                  "delivered": delivered, "expired": list(done.expired)}
+        answer["handed"] = handed
+        return answer
 
     def _operator_user(self, params: dict) -> str:
         """The operator's user id: `user`, or the directory's one operator."""
@@ -2025,11 +2357,21 @@ class Daemon:
             bindings = [{"qualified": b.qualified, "name": b.name, "scope": b.scope,
                          "tier": b.tier, "adapter": b.adapter,
                          "endpoint": b.endpoint, "endpoint_since": b.endpoint_since,
-                         "handed": len(b.delivered - b.handled)}
+                         "handed": len(b.delivered - b.handled), "asks": b.asks}
                         for b in sorted(self.bindings.values(), key=lambda x: x.qualified)]
+            waits = {b["qualified"]: sorted(self.queue.get(b["qualified"], {}), key=_as_id)
+                     for b in bindings if b["asks"]}
             now = self.clock()
             waiting = self._waiting_view(now)
             unanswered = self._unanswered_rows(now)
+        # `asks`: whether its adapter takes texts into its terminal itself, and, for such
+        # a session, `unsent_reason`: why its mail waits, in its session's words
+        # (`unseen.Watch.reason_for`), read for its oldest waiting message.
+        for b in bindings:
+            ids = waits.get(b["qualified"])
+            b["unsent_reason"] = (self.unseen.reason_for(b["qualified"], ids[0] if ids
+                                                         else None)
+                                  if b["asks"] else None)
         # `waiting`: what waits in the queue for each name, one count, since one
         # queue holds offline, cold and flagged mail alike and no reason is stored.
         # `pending` stays in the answer, always empty and read by nothing here: an
@@ -2365,9 +2707,16 @@ class Daemon:
             through = self.injected_through.get(identity)
             digest = self.injected_digest.get(identity)
             activity = self.activity.get(identity)
+        # A message sent into the name's terminal and not shown there has no row.
+        try:
+            open_ids = ({h.message_id for h in self.books.open_hands() if h.name == identity}
+                        if self.books.is_open else set())
+        except Exception:                                          # noqa: BLE001
+            log.exception("explain: could not read the hands of %s", identity)
+            open_ids = set()
         # With no id asked, the newest message this daemon handed the name or holds
         # queued for it.
-        known = seen | set(waiting)
+        known = seen | set(waiting) | open_ids
         message_id = str(asked) if asked is not None else (
             max(known, key=_as_id) if known else None)
         handed_at = handed.get(message_id)
@@ -2403,8 +2752,33 @@ class Daemon:
             except Exception:                                      # noqa: BLE001
                 log.exception("explain: could not read why %s left %s's queue",
                               message_id, identity)
+        hand = None
+        if older is None and message_id is not None and self.books.is_open:
+            try:
+                last = self.books.last_hand(identity, message_id)
+            except (TypeError, ValueError):
+                last = None
+            except Exception:                                      # noqa: BLE001
+                log.exception("explain: could not read the hands of %s", identity)
+                last = None
+            if last is not None:
+                hand = {**unseen_mod.view(last),
+                        "launch_bound": b is not None and b.claim_key == last.launch}
+        unsent_reason = None
+        if b is not None and b.asks and message_id is not None and message_id in waiting:
+            unsent_reason = self.unseen.reason_for(identity, message_id)
+        if delivery is not None:
+            # The newest time the message was sent into the name's terminal, and why a
+            # session that asks hasn't taken it, in its words.
+            delivery = {**delivery, "hand": hand, "unsent_reason": unsent_reason}
         if older is not None:
             case = None                 # no case: the facts that would make one are gone
+        elif hand is not None and hand["state"] == books_mod.OPEN:
+            # Sent into its terminal and not shown there: not the cursor's, whatever
+            # it says, and not a row's.
+            case = CASE_UNSEEN
+            cursor = {**cursor, "reason": books_mod.UNSEEN,
+                      "sentence": books_mod.REASONS[books_mod.UNSEEN]}
         elif dropped is not None:
             case = dropped
         elif message_id is not None and message_id in waiting:
@@ -2622,6 +2996,10 @@ class Daemon:
                 # Routed before this pass: its rows are in the books, or it was acked.
                 continue
             q = r.qualified
+            if r.resolvable and self._ever_handed(q, msg.id):
+                # Sent into the name's terminal, open or ended: routing leaves it alone,
+                # before its expiry is looked at.
+                continue
             gone = self._gone(msg.id, ml, msg)
             if gone is not None and not r.send_only and r.resolvable and (
                     r.binding is not None or r.tier in (TIER_CHOSEN, TIER_STANDING)):
@@ -3218,11 +3596,13 @@ class Daemon:
             log.info("unbind %s: %d handed message(s) not yet handled are queued again",
                      b.qualified, len(added))
 
-    def _claim(self, binding: Binding, payload: dict) -> str:
+    def _claim(self, binding: Binding, payload: dict, *, front: bool = False) -> str:
         """Claim, retain and book one payload as a single daemon-lock section.
 
         The answer tells the caller whether the id was already held, the binding ended,
         booking failed, the payload waits in overflow, or the caller should push it.
+        `front`: the window takes it however full (a message put back from a terminal).
+        An id sent into a terminal of the name, with no row, is had.
         """
         message_id = str(payload["message_id"])
         with self._lock:
@@ -3230,8 +3610,10 @@ class Daemon:
                 return "had"
             if self.bindings.get(binding.qualified) is not binding:
                 return "ended"
+            if self._handed_to(binding.qualified, message_id):
+                return "had"
             binding.delivered.add(message_id)
-            if len(binding.window) >= WINDOW or binding.overflow:
+            if not front and (len(binding.window) >= WINDOW or binding.overflow):
                 binding.overflow[message_id] = payload
                 outcome = "stored"
             else:
@@ -3335,6 +3717,11 @@ class Daemon:
             held = {mid for rows in self.queue.values() for mid in rows}
             for b in self.bindings.values():
                 held |= b.delivered
+        try:
+            # An open hand's message is checked when the hand is put back.
+            held |= {h.message_id for h in self.books.open_hands()}
+        except Exception:                                          # noqa: BLE001
+            held |= set(due)
         with self._expiry_cond:
             self._swept_at = max(self._swept_at, now)
             for mid in due:
@@ -3457,6 +3844,8 @@ class Daemon:
             return
         if message_id in self.withdrawn:
             return                          # its author withdrew it
+        if self._handed_to(qualified, message_id):
+            return                          # sent into the name's terminal
         b = self.bindings.get(qualified)
         if b is not None and message_id in b.delivered:
             return
@@ -3822,6 +4211,7 @@ class Daemon:
         A bind is how offline mail reaches a name. Flagged rows wait for a real
         boundary: a reconnect is not a turn. A register opens no settle window."""
         self._queue_flush()
+        self._release_put_back(b)
         with self._lock:
             if not self.queue.get(b.qualified):
                 return
@@ -4725,5 +5115,5 @@ def main(argv=None) -> int:  # pragma: no cover - exercised by the CLI smoke run
 
 __all__ = ["Daemon", "Refusal", "Author", "Binding", "TRIM_INTERVAL", "TRIM_TICK",
            "CASE_HANDLED", "CASE_IGNORED", "CASE_NOT_ADDRESSABLE", "CASE_TURN_INCOMPLETE",
-           "CASE_EXPIRED", "CASE_WITHDRAWN", "CASE_RESERVED",
+           "CASE_EXPIRED", "CASE_WITHDRAWN", "CASE_RESERVED", "CASE_UNSEEN",
            "CASE_REASONS"]

@@ -16,6 +16,11 @@ function pluginRoot(): string {
 export const PLUGIN_FILE = `${pluginRoot()}/hooks/register.ts`
 export const ROOT_ARGV = [...ROOT_COMMAND, '--plugin-file', PLUGIN_FILE]
 export const SOCK = '/run/user/1000/moxi/turns/claude-n1/mod.sock'
+/** `path` with `/` between its parts, whichever separator the system wrote: a path on
+ *  Windows may take backslashes, so the kit knows a file by its parts, not by its text. */
+function slashed(path: string): string {
+  return path.replaceAll('\\', '/')
+}
 
 type Answer = Record<string, unknown> | 'hang' | 'fail' | ((body: Record<string, unknown>) => Promise<Record<string, unknown>>)
 
@@ -53,7 +58,7 @@ export function world(on: On, options: { surfaces?: string[]; endpointJson?: str
     box: '',
     gate: options.gate ?? true,
     spawned: [] as string[][],
-    /** Every path the runner read with `$.fs.read`, in order. */
+    /** Every path the runner read with `$.fs.read`, in order, with `/` between its parts. */
     reads: [] as string[],
     /** Every request the endpoint got, in order: path and body. */
     got: [] as { path: string; body: Record<string, unknown> }[],
@@ -121,6 +126,7 @@ export function world(on: On, options: { surfaces?: string[]; endpointJson?: str
     sendAnswer: { isDelivered: true } as Record<string, unknown> | 'throw',
   }
   const endpointJson = options.endpointJson === undefined ? JSON.stringify({ argv: ROOT_COMMAND }) : options.endpointJson
+  const files = new Map(Object.entries(options.files ?? {}).map(([path, text]) => [slashed(path), text]))
 
   on('session.start', async ($, e) => ({ cwd: e.cwd }))
   on('session.surfaces', async () => ({ value: w.surfaces as never }))
@@ -147,10 +153,11 @@ export function world(on: On, options: { surfaces?: string[]; endpointJson?: str
   on('classic.Stop', async () => ({}))
   on('classic.PermissionRequest', async () => ({}))
   on('fs.read', async ($, e) => {
-    w.reads.push(e.path)
-    if (e.path.endsWith('/endpoint.json') && endpointJson !== null) return { value: endpointJson }
+    const path = slashed(e.path)
+    w.reads.push(path)
+    if (path.endsWith('/endpoint.json') && endpointJson !== null) return { value: endpointJson }
     // Any other file the test names, by its whole path.
-    const named = options.files?.[e.path]
+    const named = files.get(path)
     if (named !== undefined) return { value: named }
     throw new Error(`ENOENT: ${e.path}`)
   })

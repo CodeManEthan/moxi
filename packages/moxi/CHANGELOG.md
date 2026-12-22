@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- New `moxi.files.windows_retry(step)`: calls `step`, and on Windows tries it again while
+  it raises `PermissionError`, for as long as `replace` does, so a read of a file another
+  process replaces waits out the replace there. Elsewhere it calls `step` once.
+- New public module `moxi.mentions`: the names in a text that Claude Code or Grok would
+  attach because an `@` comes before them, and the text written so that the harness
+  reads them as plain text. `attached(text, harness, lookup)` gives where each such name
+  is; `plain(text, harness, lookup)` gives the text with each made plain (inside
+  backticks, or quotes where it is already in code, or without its `@`);
+  `on_disk(cwd, home=None, second=None)` gives the lookup of what a harness started in
+  `cwd` finds on disk, with an optional second lookup for paths the disk doesn't hold
+  yet. `FINDERS` holds one reader per harness; a harness not listed keeps its text
+  unchanged. The launcher's first-turn preparation uses it.
 - New `moxi.units.armed_timers()`: a read-only inventory of this account's armed timers,
   with supervisor refs, and a problem when the inventory cannot be read in full (one
   LaunchAgents plist that can't be parsed, for example). It covers user

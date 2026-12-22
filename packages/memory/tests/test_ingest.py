@@ -15,8 +15,6 @@ from moxi_sessions import api
 
 from moxi_memory import index, ingest, links, rows, start, state, table
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32",
-                                reason="Windows: memory's index locks with fcntl, so memory doesn't run there")
 
 T = api.testing
 TOKEN = "ghp_" + "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z5A"     # a 40-character token
@@ -859,6 +857,8 @@ def test_a_trigger_walk_records_nothing_and_an_asked_walk_does(monkeypatch):
 
 # -- the starters ----------------------------------------------------------------------
 
+@pytest.mark.skipif(sys.platform == "win32", reason=(
+    "Windows: the stand-in child is a POSIX shell script, which Windows can't start"))
 def test_starters_return_before_their_child_finishes(tmp_path, monkeypatch):
     done = tmp_path / "done"
     script = tmp_path / "slow-child"

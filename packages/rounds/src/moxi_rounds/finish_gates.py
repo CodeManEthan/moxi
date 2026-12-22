@@ -1,4 +1,4 @@
-"""What `finish` of a stage waits for: its eleven gates, read at the tip `T` being finished.
+"""What `finish` of a stage waits for: its twelve gates, read at the tip `T` being finished.
 
 `unmet(state, stage, seen=...)` gives every gate that does not hold, in order, each with
 its number, what is not met and the command that meets it. Nothing here reads git, a
@@ -8,7 +8,8 @@ answer.
 
 1. **Verification.** The `verify-build` step is done at `T`, or skipped for the stage,
    or the flow has no such step.
-2. **Findings.** No finding of the stage's build is open. Each open one is named.
+2. **Findings.** No finding of the stage's build is open, and no decision of it that a
+   ruling rejected still owes its fix (an open waiting item `B<n>.M<k>`). Each is named.
 3. **The check.** The `check` step is done at `T` (the newest whole check there that ran
    to its end passed, here, on a lane or in the cloud (`checking.met`), or CI's form
    holds apart from the target, or in a queue project checked by CI that check), or
@@ -51,6 +52,14 @@ answer.
     a private file of the repo: a `path` the build's event records `brought`, or an
     entry of the repo's `private_files` now (`private_files.held`, read into `Seen`).
 
+12. **Done when.** The stage's done-when line is answered at `T` by its owner
+    (`done_when.owner`): its `done-when` step done at `T`, the run of its `done_run`
+    passing there; or the newest build report's `[done_when]`, `yes` or `wait` with
+    `until`, while the verification counts at `T`. A stage with no line on record holds
+    it; so does one whose line is the tests form, which gate 3 holds, and one whose
+    checker the flow does not ask (no `verify-build` step, or one skipped for the
+    stage), the skip of the verification taking the line with it.
+
 Gates 9, 10 and 11 are not steps, so no skip meets them, and nothing here reads a skip of
 `finish`: the operator can't skip it.
 """
@@ -60,8 +69,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from . import (builds, checking, findings, flows, private_files, rebuilding, render_step,
-               report_block, skips)
+from . import (builds, checking, done_when, findings, flows, private_files, rebuilding,
+               render_step, report_block, skips)
 from .settings import LAND_QUEUE
 from . import state as states
 from .errors import Unmet
@@ -77,11 +86,12 @@ USER_STEPS = 8
 WORK = 9
 SHARING = 10
 PRIVATE = 11
+DONE_WHEN = 12
 #: The gates, by number, each with a word for it.
 GATES = {VERIFIED: "verification", FINDINGS: "findings", CHECKED: "check",
          QUESTIONS: "questions", DRIFT: "drift", TARGET: "target",
          WORKTREE: "worktree", USER_STEPS: "user steps", WORK: "work",
-         SHARING: "sharing", PRIVATE: "private files"}
+         SHARING: "sharing", PRIVATE: "private files", DONE_WHEN: "done-when"}
 
 #: `check_on`: the check passed on the tip merged with the target, or on the tip alone.
 MERGED = "merged"
@@ -95,7 +105,7 @@ ELSEWHERE = "elsewhere"
 
 @dataclass(frozen=True)
 class Gate:
-    """One gate of `finish` that does not hold: its `number` (1 to 11) and what is not
+    """One gate of `finish` that does not hold: its `number` (1 to 12) and what is not
     met, with the command that meets it."""
 
     number: int
@@ -153,6 +163,9 @@ def unmet(state: states.State, stage: str, *, seen, tip: str | None = None,
                 f"fix it, and a report sets it fixed: moxi rounds verdict {name} "
                 f"<your report>; a minor or a note: moxi rounds mark {name} {one.key} "
                 "--fixed --commit SHA --no-behaviour-change")
+    for key in _fix_owed(state, build):
+        add(FINDINGS, f"decision {key} was rejected and its fix is owed",
+            f"fix it, then moxi rounds mark {name} {key} --done --record SHA")
 
     checked = steps.one(state, checking.CHECK, stage, **every)
     if checked is not None and not checked.settled:
@@ -265,7 +278,21 @@ def unmet(state: states.State, stage: str, *, seen, tip: str | None = None,
         reason, fix = private_files.words(seen.private, repo=build.repo,
                                           target=build.target, round_name=name)
         add(PRIVATE, reason, fix)
+
+    answered = done_when.gate(state, stage, name=name, tip=at, every=every)
+    if answered is not None:
+        add(DONE_WHEN, answered.reason, answered.fix)
     return tuple(found)
+
+
+def _fix_owed(state: states.State, build) -> list[str]:
+    """The keys of the decisions of `build` that a ruling rejected and whose fix is
+    still owed: each an open waiting item `B<n>.M<k>` (`waits.of_round`)."""
+    from . import decisions, waits
+
+    own = {one.key for one in decisions.of_build(state, build)}
+    return [one.key for one in waits.open_of(state)
+            if one.id.startswith("M") and one.key in own]
 
 
 def _drifts(state: states.State, stage: str, seen):
@@ -284,5 +311,6 @@ def _drifts(state: states.State, stage: str, seen):
 
 
 __all__ = ["VERIFIED", "FINDINGS", "CHECKED", "QUESTIONS", "DRIFT", "TARGET",
-           "WORKTREE", "USER_STEPS", "WORK", "SHARING", "PRIVATE", "GATES", "MERGED", "TIP",
+           "WORKTREE", "USER_STEPS", "WORK", "SHARING", "PRIVATE", "DONE_WHEN", "GATES",
+           "MERGED", "TIP",
            "CLEAN", "CHANGED", "ELSEWHERE", "Gate", "unmet"]

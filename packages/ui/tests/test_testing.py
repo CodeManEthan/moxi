@@ -112,7 +112,7 @@ def test_the_test_shell_serves_the_fixture_and_reaches_its_page_server(ui_shell)
     modules = {m["name"]: m for m in view["modules"]}
     assert status == 200 and modules["fixture"]["mounted"]
     assert {c["name"] for c in modules["fixture"]["components"]} == {
-        "page", "block", "row-one", "row-two", "tag"}
+        "page", "banner", "block", "row-one", "row-two", "tag"}
     assert [r["name"] for r in modules["fixture"]["refused"]] == ["later"]
     before = fixture_kit.acts(ui_shell)
     status, answer = session.post("/m/fixture/api/add", {"by": 2})
@@ -381,6 +381,17 @@ def test_a_left_out_module_is_not_in_the_snapshot(ui_shells, fixture_site):
     names = {m["name"] for m in view["modules"]}
     assert status == 200 and "fixture" in names and "cache" not in names
     assert shell.session().get("/m/cache/")[0] == 404
+
+
+def test_a_kept_run_given_before_the_start_is_what_the_shell_answers(ui_shells, fixture_site):
+    row = {"module": "fixture", "name": "today", "state": "warn", "detail": "late"}
+    shell = ui_shells(site=[fixture_site], kept={"rows": [row], "at": "2026-01-02T03:04:05Z"})
+    status, kept = shell.session().get("/m/ui/api/checks")
+    assert status == 200 and kept["at"] == "2026-01-02T03:04:05Z" and kept["error"] is None
+    assert kept["rows"] == [{**row, "fix": None, "needs": None}] and not kept["running"]
+    status, now = ui_shells(site=[fixture_site], kept={"rows": [], "error": "no doctor"}).session().get(
+        "/m/ui/api/checks")
+    assert status == 200 and now["error"] == "no doctor" and now["at"] is not None
 
 
 @pytest.mark.browser

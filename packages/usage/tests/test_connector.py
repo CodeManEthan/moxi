@@ -1119,6 +1119,28 @@ def children(monkeypatch):
     return started_procs
 
 
+def work_threads(usage):
+    """The threads `usage`'s calls do their work on, from now on, each kept as its work
+    starts: a test waits on them so a call that timed out is over before the test ends."""
+    threads = []
+    work = usage.work
+
+    def recorded(*args, **kw):
+        threads.append(threading.current_thread())
+        return work(*args, **kw)
+
+    usage.work = recorded
+    return threads
+
+
+def wait_for(threads):
+    """Wait for each of `threads` to end, a call's work run inline excepted."""
+    for thread in threads:
+        if thread is not threading.current_thread():
+            thread.join(30)
+    assert not any(thread.is_alive() for thread in threads)
+
+
 def pass_of(result):
     return result.structured["today"]["index"]["pass"]
 
@@ -1200,6 +1222,7 @@ def test_a_call_after_one_that_timed_out_with_its_pass_running_answers_busy(env,
     fake_run.release.clear()
     usage, provider = started(env, run_pass=fake_run)
     usage.limit = HOST.Limit(call_s=0.5)
+    threads = work_threads(usage)
     try:
         timed_out, _fields = call(provider)
         assert timed_out.refusal == "timeout"
@@ -1208,6 +1231,7 @@ def test_a_call_after_one_that_timed_out_with_its_pass_running_answers_busy(env,
         result, fields = call(provider)
     finally:
         fake_run.release.set()
+        wait_for(threads)
     assert not result.is_error
     assert pass_of(result) == fields["index_pass"] == "busy"
     assert len(fake_run.calls) == 1
