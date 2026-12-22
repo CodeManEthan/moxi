@@ -1,0 +1,19 @@
+{
+  "tip": "eb30d6398596613b90088f3a456b4b7d5c3b1bca",
+  "base": "b61d8436b2f2576c421b2834a49bcc87244ddc7f",
+  "command": "uv run --locked moxi-dev check --base b61d8436b2f2576c421b2834a49bcc87244ddc7f",
+  "exit": 0,
+  "packages": {
+    "comms": "passed",
+    "moxi-dev": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "comms": 54,
+    "moxi-dev": 16
+  },
+  "duration_s": 1276,
+  "notes": "git 2.43.0 (git-core PPA blocked by sandbox proxy); Chromium 1243 symlinked as 1248 and launched OK. All static steps and both suites passed; no failures to rerun."
+}
