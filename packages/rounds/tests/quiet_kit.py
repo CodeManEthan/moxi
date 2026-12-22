@@ -8,6 +8,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from moxi_rounds import check_line, checking, quiet
 
 #: Takes the lock its argument names, without waiting. A process of its own does it, as a
@@ -74,3 +76,22 @@ class Update:
         nothing = {"locks": [], "line": [], "tickets": []}
         assert self.held == [(step, nothing) for step in self.steps]
         return True
+
+
+@pytest.fixture(params=[False, True], ids=["posix", "windows"])
+def update(fenced, request, monkeypatch):
+    """An `Update` of the install, on each kind of system."""
+    found = Update(monkeypatch, windows=request.param)
+    yield found
+    found.end()
+
+
+def comes_with_the_place(monkeypatch, update: Update) -> None:
+    """Start `update` as a check is given its place, just before it takes its ticket."""
+    enter = quiet.Gate.enter
+
+    def as_it_comes(gate) -> None:
+        update.start()
+        enter(gate)
+
+    monkeypatch.setattr(quiet.Gate, "enter", as_it_comes)

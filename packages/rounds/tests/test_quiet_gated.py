@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 from moxi import times
 
-from quiet_kit import Update
+from quiet_kit import update  # noqa: F401 -- a fixture
 
 from moxi_rounds import (check_line, checking, commissioning, finishing, log, opening, quiet,
                          verdicts)
@@ -78,13 +78,6 @@ def _blocked_restart(monkeypatch, code: int = 99):
     monkeypatch.setattr(quiet, "restart", fake_restart)
     monkeypatch.setattr(quiet, "wait_clear", fake_wait_clear)
     return calls
-
-
-@pytest.fixture(params=[False, True], ids=["posix", "windows"])
-def update(request, monkeypatch):
-    found = Update(monkeypatch, windows=request.param)
-    yield found
-    found.end()
 
 
 # -- restart mechanics -------------------------------------------------------------------

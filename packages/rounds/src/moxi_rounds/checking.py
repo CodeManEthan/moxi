@@ -1681,6 +1681,13 @@ def _look_at_gate(held: _Held) -> None:
         held.quiet_gate.look()
 
 
+def _place_gone(held: _Held) -> None:
+    """The place was let go with nothing run there: give the quiet gate's ticket back
+    (`quiet.Gate.leave`), so the run holds no update up while it waits for another."""
+    if held.quiet_gate is not None:
+        held.quiet_gate.leave()
+
+
 @contextmanager
 def _check_lock(held: _Held, found: _Look, *, memory_mib: int | None = None,
                 workers: int | None = None, alone: bool = False,
@@ -1771,15 +1778,18 @@ def _choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack, settings,
     """Where the run goes, and its run: on `lane` when one is named; else here when a
     place is free now, else the first of `found.lanes` that takes it now, else here,
     waiting in line (refused at once where `held.wait` is false). What `_run` gives,
-    with an `_OnLane` in place of the place held for a run on a lane."""
+    with an `_OnLane` in place of the place held for a run on a lane. Raises
+    `quiet.Blocked` where an update of the install is pending or was made: before a place
+    is asked for, at each poll of a wait or as a place is given, with the place, the line's
+    ticket and every lane session given back."""
     from . import sending
 
     say = held.say or (lambda _line: None)
     if lane is not None:
         try:
-            return _on_lane(found, lane, settings=settings, wait=held.wait, say=say,
-                            name=held.name)
+            return _on_lane(found, lane, settings=settings, held=held, say=say)
         except sending.LaneError as exc:
+            _place_gone(held)
             raise Refused([Unmet(exc.reason, exc.fix or held.again)]) from None
     try:
         plan = check_cap(found.memory_mib, env=held.env)
@@ -1800,8 +1810,12 @@ def _choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack, settings,
         return code, duration_s, output, taken, cap_fields(plan, code, output)
     if held.count is not None:
         held.count.leave()
-    return _coordinated_choose(found, fix, held=held, keep=keep, settings=settings,
-                               initial_why=why, one_cycle=not held.wait)
+    try:
+        return _coordinated_choose(found, fix, held=held, keep=keep, settings=settings,
+                                   initial_why=why, one_cycle=not held.wait)
+    except quiet.Blocked:
+        sending.wait_ended()
+        raise
 
 
 LANE_POLL_S = 5.0
@@ -1942,6 +1956,7 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
 
     try:
         while True:
+            _look_at_gate(held)
             limits = held.limits()
             for line in figures.note(limits):
                 say(line)
@@ -2041,6 +2056,7 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
             away = check_line.place_away(lock_path, ticket, lane)
             if away is None:
                 polls.pop(lane, None).close()
+                _place_gone(held)
                 if held.count is not None:
                     held.count.leave()
                 continue
@@ -2053,6 +2069,7 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                     ran = poll.finish(worktree=found.worktree, output=output,
                                       brought=found.brought)
                 except sending.NotReady as exc:
+                    _place_gone(held)
                     say(f"{exc.reason}; so another place is tried")
                     ticket = _restore_ticket(lock_path, away, lane, again=held.again)
                     if held.count is not None:
@@ -2086,6 +2103,7 @@ def _coordinated_once(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
     lock_path = lock_file(held.env)
     line_state: list[check_line.LineState | None] = [None]
     for lane in found.lanes:
+        _look_at_gate(held)
         local = _local_coordinated(found, fix, held=held, keep=keep, ticket=ticket,
                                     output=output, limits=held.limits(),
                                     line_state=line_state, close=lambda: None,
@@ -2107,6 +2125,7 @@ def _coordinated_once(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
             continue
         try:
             while True:
+                _look_at_gate(held)
                 tick = _monotonic() + check_line.LINE_POLL_S
                 try:
                     answer = poll.read(tick)
@@ -2138,6 +2157,8 @@ def _coordinated_once(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                 _now_held(held)
                 away = check_line.place_away(lock_path, ticket, lane)
                 if away is None:
+                    poll.close()
+                    _place_gone(held)
                     why.append(f"lane {lane} lost its place before the bundle")
                     break
                 try:
@@ -2146,6 +2167,7 @@ def _coordinated_once(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                         ran = poll.finish(worktree=found.worktree, output=output,
                                           brought=found.brought)
                     except sending.NotReady as exc:
+                        _place_gone(held)
                         why.append(exc.reason)
                         ticket = _restore_ticket(lock_path, away, lane, again=held.again)
                         break
@@ -2172,21 +2194,27 @@ def _coordinated_once(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                          f"{held.again}, or leave --no-wait out to wait in line")])
 
 
-def _on_lane(found: _Look, lane: str, *, settings, wait: bool, say, name: str) -> tuple:
+def _on_lane(found: _Look, lane: str, *, settings, held: _Held, say) -> tuple:
     """Run the check on `lane` (`sending.send`): the lane's words, filled here but for
     `{root}`, which the far side fills; its time limit (the call's, else the project's
     lane table's, else the check's, else `DEFAULT_TIMEOUT_S`); its `memory_mib`
     (`lane_memory_mib`), its preflight and its machine's shared lock; and what the run
     is, which the far side admits it by: its pick, the pick's folder and its test
-    workers (`lane_workers`). Gives what `_run`
-    gives, with an `_OnLane`. Raises what `sending.send` raises."""
+    workers (`lane_workers`). `held` says whether it waits in that machine's line, and
+    names the quiet gate it looks at before it asks and while it waits there, and whose
+    ticket it takes once the lane's locks are had. Gives what `_run`
+    gives, with an `_OnLane`. Raises what `sending.send` raises, and `quiet.Blocked`."""
     from . import sending
 
-    request, here, machine = _lane_request(found, lane, settings=settings, wait=wait,
-                                           poll=False, name=name)
+    _look_at_gate(held)
+    request, here, machine = _lane_request(found, lane, settings=settings, wait=held.wait,
+                                           poll=False, name=held.name)
     output = _output_file(found.scratch)
+    gate = held.quiet_gate
     ran = sending.send(lane, machine, request, worktree=found.worktree, output=output,
-                       brought=found.brought, say=say)
+                       brought=found.brought, say=say,
+                       on_poll=None if gate is None else gate.look,
+                       on_place=None if gate is None else gate.enter)
     cap = ({"cap_mib": ran.cap_mib} if ran.cap_mib is not None else {})
     if ran.cap_end is not None:
         cap["cap_end"] = ran.cap_end
