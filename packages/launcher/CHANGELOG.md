@@ -12,6 +12,11 @@
   same order and name a job's level; `stage_jobs` rows carry `level`; `queue show` says
   `moved first (2nd)` where it said `moved first (rank -3)`. With no level anywhere the
   walk is unchanged.
+- `moxi launcher queue replace JOB --brief-file FILE` (or `--command -- ARGV`) gives a
+  waiting, held or continuing job a new brief or argv and new settings in its own row: it
+  keeps its place, chain, urgency, rank, runs and state, and the jobs waiting `--after` it
+  keep waiting on it. It takes `queue add`'s settings flags, checks the job as add does,
+  and with `--fresh` starts its next run without an earlier run's hand-off.
 - The launcher now sweeps owned scratch folders under `<launcher cache dir>/scratch` via
   `moxi.owned`: marker validation, read-only store and owner-end checks, keep and quiet
   windows, process-use checks, a trash log with retry (`scratch-sweep.jsonl`), an
@@ -47,6 +52,10 @@
   other job, run to their wall clock, whose end of a latched build run carries
   `in_hand_in`. A build job's unmarked run records `outside_marks` and is read from
   outside; `queue.no_notice_text` tells such a run to keep its hand-off current.
+- An ACP launch (`--target acp`) refuses `keep_warm` on and `recycle_on_expiry` set, on
+  every harness, since turns' ACP host doesn't tell cache where the session is kept. From
+  `[defaults]` either is left out with a warning and the launch goes on; a resume, relaunch
+  or restore of an ACP launch whose row holds one leaves it out with the same warning.
 - `moxi doctor` has a row `session.clock`, with cache installed: it fails when a live launch
   with keep-warm on or a clear or compact at expiry set has a session cache's watcher
   doesn't cover, naming the launch, the setting and the folder. It warns when the launch log

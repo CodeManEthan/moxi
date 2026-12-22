@@ -492,7 +492,11 @@ any harness. Resume, exit, steer and the wrap-up reach such a launch whatever th
 harness's own traits say; a resume passes the stored id to the host, and is refused
 only when the profile offers neither resume nor load. A model the harness's ACP mode
 doesn't take, flags passed on, a fork and a comms name are refused on this target for
-now, never dropped. A harness with an `acp` mode in its catalog (Codex, OpenCode, Copilot,
+now, never dropped. So are `keep_warm` on and `recycle_on_expiry` set, on every harness:
+turns' ACP host doesn't tell cache where the session is kept, so nothing would keep it warm
+or recycle it. From your `[defaults]` either is left out with a warning and the launch goes
+on, and a resume or relaunch leaves out, with the same warning, one its row holds.
+A harness with an `acp` mode in its catalog (Codex, OpenCode, Copilot,
 Grok and Muse) has its other rows checked against it: one you chose that the mode doesn't take is
 refused, and one that is only a default is left out and recorded on the launch.
 Grok's `acp` mode takes the folder alone, and
@@ -2241,7 +2245,8 @@ Keep-warm and recycle on expiry are offered wherever turns and cache are install
 each harness whose sessions cache's timer asks about: cache's `TIMED_HARNESSES`, then its
 `TIMED_HEADLESS_HARNESSES` (those whose rows a launcher may offer only where it refuses
 them on a launch with a window, as this one does), or Claude Code alone with a cache that
-names neither. A value from your `[defaults]` that a launch would refuse below is left out
+names neither; an ACP launch refuses both (above).
+A value from your `[defaults]` that a launch would refuse below is left out
 of that launch with one warning line, and the launch goes on; the same value typed or set
 by the launch's preset is refused. On OpenCode the launcher reads each
 session's cache with the database and default agent model turns' live OpenCode host
@@ -2257,7 +2262,7 @@ when a row it sets can never act on that model: cache has no lifetime for it (a
 less, which leaves `keep_warm` and `compact` no window.
 
 On Codex both rows are offered once cache names Codex, and need turns' Codex host, Unix
-sockets for it, and no window. A launch without the host (`exec` or `interactive`)
+sockets for it, and no window. A launch without the host (`exec`, `interactive` or `acp`)
 refuses them, as nothing asks about its session; so does one with a window, since Codex
 doesn't show Moxi a half-typed prompt and Moxi starts no nudge, clear or compact there;
 and so does every Codex launch where Python has no Unix sockets, which is Windows: there
@@ -2697,7 +2702,7 @@ The settings, each a flag of `queue add`:
 | `--wall-clock-s N` | the rotation entry's `wall_clock_s` | how long each of the job's runs may last, in seconds, 60 to 86400, before its waiter ends it |
 | `--round R --step S [--stage B<n>]` | none | queue a round's step (below): its folder, work, notify name and tier's model come from rounds |
 | `--again JOB` | none | copy an ended job's brief and settings, its harness list included, then lay the flags given over them; a `--harness` given replaces the whole list. A base job's copy is an ordinary job: its fork-base build is not copied |
-| `--handoff-of JOB` | none | replace an unended fix job of the same round and stage from its newest `state: left` hand-off; the old job must be continuing or held after a run. The new job needs its own id and takes the old job's chain and waiters. `--again` does not copy this mark; a command job takes none |
+| `--handoff-of JOB` | none | replace an unended fix job of the same round and stage from its newest `state: left` hand-off; the old job must be continuing or held after a run. The new job needs its own id and takes the old job's chain and waiters. `--again` does not copy this mark; a command job takes none. A queued job that needs only a new brief takes it with `queue replace` |
 | `--declaration ID` | none | accepted for older callers with a warning, but not checked or kept; it stays unused, and the queue declares each run for the entry that takes it |
 | `--urgent` | off | mark the job urgent: the pick takes it ahead of every job of its level, rank and group that is not urgent, a job of a build too; it orders the job only within its level and rank. An `--again` copy keeps the mark |
 | `--level LEVEL` | the plain level | the urgency level of a job with no build: one of rounds' `[levels]` that runs and doesn't ask the operator (see "Urgency levels"). Needs rounds with its levels (`level-needs-rounds`); refused for a name rounds doesn't configure (`no-such-level`, the line listing each level and its doc), a level that runs `never` (`level-never`), one that asks (`level-asks`), and a job tied to a build, which takes its build's level (`level-of-build`). An `--again` copy keeps it, unless it is given a build of its own |
@@ -2712,11 +2717,14 @@ that role is `fix`, `queue add` allows at most one job for that round and stage 
 not ended. Waiting, held, launching, running and continuing fix jobs all count. A second
 add is refused `fixer-in-queue`, names the job in the way and tells the lead either to
 let it go on, replace it from a hand-off, remove it where its newest run left no
-`state: left` hand-off, or wait for it to end. This also means that
+`state: left` hand-off, or wait for it to end. A fix job that waits and needs only a new
+brief, with every open finding, takes it in its own row with `queue replace JOB
+--brief-file FILE`, keeping its place and its waiters. This also means that
 groups from a deliberately split fix are added one at a time; `--after` does not reserve
 a later group while the earlier one remains in the queue.
 
-`--handoff-of JOB` is the one replacement. JOB must be a fix job of the same round and
+`--handoff-of JOB` is the one replacement by a new job; `queue replace` changes a fix
+job in its own row (see "Replacing a queued job"). JOB must be a fix job of the same round and
 stage, must have finished a run and now be continuing or held, and its newest hand-off
 must begin `state: left`. The new id must differ, and the new job takes no `--after JOB`
 (`after-its-handoff`). In one store write, JOB ends `removed`
@@ -2974,6 +2982,60 @@ waits so, and the jobs with no build walk as without rounds. Each cause, the rou
 the levels) and the error's kind, is written once as a `levels-unread` event and told
 once to the queue owner, until the sweep takes the event; the first tick that can read
 the levels walks the jobs again.
+
+**Replacing a queued job.** `queue replace JOB` gives a waiting, held or continuing job a
+new brief (`--brief-file FILE`), or a command job a new argv (`--command -- ARGV`), and
+new settings, in its own row. The job keeps its id, `seq`, chain, place in the walk,
+urgent mark, `queue first` rank, runs, state (a held job stays held, a continuing one
+continuing), round step and every setting no flag names, and the jobs waiting `--after`
+it keep waiting on it, since nothing moves. It takes every settings flag of `queue add`
+(the table above, from `--harness` to `--base`, `--watcher` and `--after`): a flag given
+replaces that setting, an `--after` given the whole list; a flag sets a setting and
+clears none, so to drop a `--model`, an `--after` list or a mark such as `--keep-open`,
+remove the job and add it again. The new job is checked as `queue add` checks one, on
+the job as it would stand, with add's codes and warnings, and a refusal writes nothing. A
+round step's job is not read from rounds again: its folder, step and tier stay. A new
+brief or argv is always given: with neither, `no-brief` or `no-argv`.
+
+```console
+$ moxi launcher queue replace fix-typo-1 --brief-file fix-typo-v2.md --effort high
+replaced fix-typo-1: kept place 3, chain fix-typo-1, 1 job(s) waiting after it
+```
+
+A held job prints `held, no place` in place of its place. `--json` prints the job's row,
+its `position` (null while held), the ids `waiting_after` it, the settings `changed` and
+any `warnings`. The job gets one event, `replaced`, naming who replaced it, the first
+line of its old brief (a command job's old argv), the settings changed and whether
+`--fresh` was given; nobody is told. A job that has run reads its last run's hand-off at
+its next run beside the new brief, as a continuation does; `--fresh` starts that next run
+from the brief alone, also when that run is launched again with its request id, and runs
+after it read hand-offs as before. It also leaves out a hand-off a fix job took over with
+`--handoff-of`. The runs stay counted, so a fix job's session cap still counts them.
+`--fresh` is kept as the setting `fresh_after_runs`; a replace without it drops it.
+
+`replace` works under the queue's lock, waiting for it as a run's waiter does
+(`busy`, exit 75, with nothing written, when a tick holds it past that), and writes in
+one store transaction that reads the other jobs again (for `fixer-in-queue` and
+`after-cycle`) and the row as it is then: a row whose brief, settings or state changed
+since its checks (a `queue first` rank aside, which is kept) is left unwritten, `busy`.
+Its refusals:
+
+| code | exit | when |
+|---|---|---|
+| `no-job` | 3 | no job holds the id |
+| `job-ended` | 3 | the job has ended; `queue add --again JOB` makes a new one |
+| `job-running` | 3 | the job is launching or running; `queue remove --end JOB` first, or wait |
+| `replace-kind` | 2 | `--brief-file` on a command job, `--command` on an agent job, or a fork base's own build job |
+| `replace-tie` | 3 | `--round`, `--stage` or `--step` that differ from the job's round step (or any of them on a job with none), or a new brief whose rounds line names another round or stage than the job's round step or its old brief's line: a job keeps its build |
+| `after-its-own` | 3 | an `--after` that names the job itself, in any case |
+| `after-cycle` | 3 | the new `--after` jobs, followed through their own `--after`, wait on the job: none would ever start (the refusal names the way round) |
+| `replace-takes-no-id`, `-again`, `-handoff-of`, `-chain`, `-declaration`, `-urgent`, `-level`, `-rank` | 2 | a flag that is no setting of a queued job; the hint names what does it (`queue first JOB` moves a job ahead; a build's level belongs to rounds) |
+| `fixer-in-queue` | 3 | the new brief makes the job a fix job of a build that has another fix job not ended |
+| add's own | add's | `no-brief`, `no-argv`, `bad-value`, `needs-one-harness`, `no-entry-accepts`, `wall-clock-under-run-limit`, `no-tier-model`, `round-cwd`, `not-a-build-job`, `pre-merge-needs-git`, `no-cwd`, a preset's or a base brief's refusals, `too-large` and the rest |
+
+A new brief with no rounds line, on a job whose old brief had one, is taken with a warning
+that the job is no longer read as a job of that build; `--pre-merge` on a job that has
+run is kept with a warning that refs are merged only before a job's first run.
 
 A run's wall-clock bound is always above its run limit, so turns refuses a turn's tool
 calls before the waiter ends the run. Each side is the job's own where it sets it
@@ -4199,6 +4261,7 @@ and the `launcher section` row says so.
 | `moxi launcher queue tick [--json]` | one tick now: settle ended runs, tell what they owe, and with the switch on launch what has room |
 | `moxi launcher queue list [--json]` | the rotation entries, then the jobs running, waiting in walk order (by urgency level, see "Urgency levels") with positions, and last ended |
 | `moxi launcher queue first JOB [JOB...] [--clear] [--json]` | put waiting jobs ahead of the rest of their level and rank in the order given; `--clear` puts them back in added order |
+| `moxi launcher queue replace JOB (--brief-file FILE \| --command -- ARGV) [settings] [--fresh] [--json]` | give a waiting, held or continuing job a new brief or argv and new settings in its own row, its place, urgency, rank, runs, state and waiters kept (see "Replacing a queued job") |
 | `moxi launcher queue show JOB [--json]` | one queued job: settings, state, walk position, level, runs and events |
 | `moxi launcher queue hold JOB [--reason TEXT]`, `release JOB` | hold a waiting job by hand, and let it go |
 | `moxi launcher queue remove JOB [--end]` | take a job out; `--end` ends a running job's run first |
