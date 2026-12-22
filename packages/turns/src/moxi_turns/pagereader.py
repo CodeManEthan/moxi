@@ -372,6 +372,7 @@ class _Held:
                 self.watch = watch
                 self.watching = True
             self.reader._read_ok(self, "watch")
+            self.reader._catch_up_chat(self)
             self.dirty.set()
             gone = False
             try:
@@ -778,6 +779,20 @@ class Reader:
             if not closed and record.get("closed_at") is None:
                 held.interactions.append(dict(record))
         self._notify()
+
+    def _catch_up_chat(self, held: _Held) -> None:
+        """On the watch thread, once the watch has begun: merge what an open chat changed
+        since its last read, which the watch, carrying only later changes, never brings."""
+        with self._lock:
+            if self._held.get(held.key) is not held or not held.chat_open:
+                return
+            since = held.chat_cursor
+        try:
+            answer = held.session.chat(since)
+        except Exception as exc:  # noqa: BLE001 - the watch still brings later changes
+            log.info("catching up the chat of %s failed: %s", held.key, exc)
+            return
+        self._on_chat(held, tuple(answer["items"]), answer["cursor"])
 
     def _on_chat(self, held: _Held, items: tuple[dict[str, Any], ...], cursor: int) -> None:
         with self._lock:

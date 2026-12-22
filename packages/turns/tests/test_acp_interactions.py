@@ -337,7 +337,7 @@ def entry(calls, **more):
                      acp_match=True)
 
 
-def test_a_guard_with_only_acp_kinds_is_matched_by_kind():
+def test_a_custom_file_guard_with_only_acp_kinds_is_matched_by_kind():
     by_kind = entry({"acp": ("execute",)})
     assert by_kind.covers("bash", None, {}, kind="execute")
     assert not by_kind.covers("execute", None, {}, kind="edit")
