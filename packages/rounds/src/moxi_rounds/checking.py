@@ -1323,6 +1323,11 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
     waits for the result. Where the newest request there ended with a check that didn't
     finish, it says so and asks for nothing. Beside `ask_again` it changes nothing.
 
+    Where the project names a cloud task (`cloud_check.start`), rounds sends its checks
+    itself (`cloud_send`): with `wait_for_result` or `if_due` the check asks where nothing
+    was asked, sends, waits and records, and starts again after an update of the install;
+    `ask_again` records one request and ends, and is refused beside either of them.
+
     `first` puts the run's tickets ahead of every other waiting check, as `moxi rounds
     line --first` does; a check that takes no place here is not changed by it.
 
@@ -1383,6 +1388,15 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
                           f"checked in a cloud session (check_by = \"cloud\"), and the "
                           f"check of {name} {stage} is not: it runs here already",
                           "leave --local out")
+    if in_the_cloud and ask_again and (wait_for_result or if_due):
+        from . import cloud_send
+
+        if cloud_send.starts(settings, cloud_repo):
+            command = f"moxi rounds check {name} {stage}"
+            raise BadArgument(
+                "--again asks for a fresh cloud session and ends, and --wait and --if-due "
+                "send what is asked for, so that a check started again never asks twice",
+                f"run {command} --again, then {command} --wait")
     standing: dict = {}
     where = write.Where(home.project, home.rounds_dir, slug)
     if if_due and step is None:
@@ -1410,8 +1424,7 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
         # An asked-for fresh run looks for no run on record and waits only when told to.
         yields = if_due and not ask_again
         waits = wait_for_result or yields
-        # Asking afresh and waiting too is a check rounds doesn't send.
-        sends = cloud_send.starts(settings, cloud_repo) and not (ask_again and waits)
+        sends = cloud_send.starts(settings, cloud_repo)
         run = cloud_send.check if sends else cloud_check.check
         options = {"repo": cloud_repo, "stamp": gate["stamp"]} if sends else {}
         try:

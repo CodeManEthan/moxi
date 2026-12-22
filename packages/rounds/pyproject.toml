@@ -44,6 +44,11 @@ repo = ["moxi-repo>=0.1.3,<0.2"]
 # system names its test machine in the commission block. rounds reaches it only through
 # moxi.modules.load("machines", interface=1).
 machines = ["moxi-machines>=0.1,<0.2"]
+# cloud: with it, a project's check may be sent to a Claude cloud session: rounds pushes
+# the tip and has cloud start the task cloud_check.start names. rounds reaches it only
+# through moxi.modules.load("cloud", interface=3), and refuses before it pushes where an
+# older cloud is installed.
+cloud = ["moxi-cloud>=0.1,<0.2"]
 # ui: with it, the rounds page shows in the browser UI shell.
 ui = ["moxi-ui>=0.2.9,<0.3"]
 # connector: with it, rounds serves `open_questions`, and the connector's startup tool

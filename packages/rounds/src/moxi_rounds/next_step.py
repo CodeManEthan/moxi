@@ -306,6 +306,13 @@ def _check(found: showing.Shown, step: steps.Step) -> dict:
     if _is_open(found, step):
         said["briefs"] = [_brief_command(found, step, "check")]
     settings = own.load() if found.settings is None else found.settings
+    if (build is not None and checking.by_cloud(settings, build.repo)
+            and own.cloud_check(settings, build.repo)["start"]):
+        said["then"] = [f"moxi rounds check {found.name} {step.stage} --wait, or moxi rounds "
+                        "check --wait in the build's worktree: it sends the check to a "
+                        "cloud session, waits and records the result; with --local, in "
+                        "place of --wait, it runs the scoped check here"]
+        return said
     if build is not None and checking.by_cloud(settings, build.repo):
         said["then"] = [f"{said['then'][0]}: it asks a cloud session for the check, or "
                         "reads its result; with --local it runs the scoped check here"]

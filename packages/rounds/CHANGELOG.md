@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- rounds can send a project's cloud checks itself. With `cloud_check.start` naming a cloud
+  task, `moxi rounds check --wait` and `--if-due` ask for the check, push the tip to the
+  check's branch, start the task, wait for its result and record it; `at_once` bounds the
+  sessions going at once and `push_env` sets variables for that push alone. One request
+  starts at most one session, held by two new records, `check.sending` and `check.sent`.
+  There, `--again` records one request and ends, and is refused beside `--wait` and
+  `--if-due`; an end worth running again exits 75. A waiting check holds no update of the
+  install up and starts itself again after one. It needs the new `cloud` extra and the cloud
+  release that offers interface 3. The README gives the task's contract and a prompt to fill
+  in. With `start` empty, its default, a check does what it did.
 - A check in a cloud session whose result says it didn't run to its end is recorded as a
   new `check.unfinished`, never as red: an exit other than 0 and 1 with no failed test
   named, or an exit of 0 or 1 with nothing named that failed. It ends its request, meets

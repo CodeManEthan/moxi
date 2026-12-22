@@ -63,6 +63,10 @@ request's state and acts on it, again and again until it ends:
 At its first wait a check that is a job of the launcher's queue asks to leave the queue's
 command count (`queue_count`), and never asks to come back.
 
+**Asking afresh** (`Checked.again`) records one new request and ends, whatever the newest
+came to, one still running included; a waiting check then sends it. Where the newest is
+`unsent` or `answered` it records nothing, so asking twice asks once.
+
 **An update of the install** (`quiet`). A check holds a ticket of the quiet gate only
 while it works: for each try, for the record of a request and for the record of a result
 (`at_work`). While it waits, in the line for the turn too, it holds none, so no update
@@ -342,8 +346,8 @@ class Answer:
 
 
 def _line(text: object) -> str:
-    """`text` as one line a record can hold: a character UTF-8 can't is written `?`."""
-    said = " ".join(str(text or "").encode("utf-8", "replace").decode("utf-8").split())
+    """`text` as one line a record can hold (`cloud_check.storable`)."""
+    said = " ".join(cloud_check.storable(str(text or "")).split())
     return said if len(said) <= SAID_CHARS else said[:SAID_CHARS].rstrip() + "..."
 
 
@@ -385,7 +389,7 @@ def push(cwd: Path, *, remote: str, commit: str, branch: str,
     for _n in range(2):
         try:
             done = proc.run(argv, timeout_s=checking.PUSH_TIMEOUT_S,
-                            env={**gitreads.git_env(), **push_env}, cwd=cwd, stdin_data="")
+                            env={**gitreads.git_env(), **push_env}, cwd=cwd, stdin_data=b"")
         except subprocess.TimeoutExpired:
             return Answer(REFUSED, why=f"{shlex.join(argv)} ran past "
                           f"{checking.PUSH_TIMEOUT_S:g} s", later=True)
@@ -394,7 +398,7 @@ def push(cwd: Path, *, remote: str, commit: str, branch: str,
                           fix="install git, or put it on PATH")
         if done.returncode == 0:
             return None
-        said = _line(done.stderr) or f"exit {done.returncode}"
+        said = _line(done.stderr.decode(errors="replace")) or f"exit {done.returncode}"
         try:
             head = remote_head(cwd, remote=remote, branch=branch)
         except cloud_check.ReadFailed as exc:
@@ -963,6 +967,39 @@ class Checked:
                 env=self.env, say=self.say, picked={at}, if_due=False, pinned=at)
         return done if done.ran is not None else None
 
+    # -- asking afresh -----------------------------------------------------------------
+
+    def again(self) -> cloud_check.CloudChecked:
+        """Record one new request and end, whatever the newest one came to, for a person
+        who wants a fresh session. Records nothing where a request is there that a waiting
+        check would send (`unsent`) or record (`answered`), nor where another check asked
+        or recorded a result meanwhile, and says so."""
+        self.begin()
+        try:
+            found, _state = self.see()
+            if found.state not in (UNSENT, ANSWERED):
+                asked = self.ask(found)
+                if asked is not None:
+                    return cloud_check.CloudChecked(
+                        **self._base(), branch=str(asked["branch"]), state=cloud_check.ASKED,
+                        request={**asked, "repo": self.repo})
+                found, _state = self.see()
+        except cloud_check.ReadFailed as exc:
+            raise Refused([Unmet(
+                f"the newest request's branch could not be read: {' '.join(exc.argv)}: "
+                f"{exc.why}, so no other was asked for", "fix what git says (the remote, or "
+                f"its sign-in), then {self.command} --again")]) from None
+        if found.state in (DONE, cloud_check.UNUSABLE):
+            return self._ended(found)
+        n = found.request["n"]
+        why = {UNSENT: f"request {n} is asked for already and not sent yet",
+               ANSWERED: f"the result of request {n} is there already and not on record yet",
+               }.get(found.state, f"request {n} was asked for by another check meanwhile")
+        return cloud_check.CloudChecked(
+            **self._base(), branch=str(found.request["branch"]), state=cloud_check.PENDING,
+            request={**found.request, "repo": self.repo}, read=found.read,
+            why=(f"{why}, so no other was asked for",))
+
 
 def starts(settings, repo: str) -> bool:
     """Whether rounds starts the project `repo`'s cloud checks itself."""
@@ -998,10 +1035,11 @@ def check(name: str, stage: str, *, repo: str, by: str, settings, home: folders.
           env=None, say: Callable[[str], None] | None = None) -> cloud_check.CloudChecked:
     """Check the build of `stage` in the round `name`, of the project `repo`, in a cloud
     session. With `wait`, send it and wait for the result, as the module's docstring says;
-    `if_due` yields at the start to a run on record at the tip. Without `wait` it asks for
-    the check or reads it once, asking afresh with `again` (`cloud_check.check`), and sends
-    nothing. `stamp` is the install's record as the process started (`quiet.record_stamp`),
-    and `wait_s` is how long each write waits for the round's lock.
+    `if_due` yields at the start to a run on record at the tip. Without it nothing is sent:
+    `again` asks for a fresh session and ends (`Checked.again`), and with neither the check
+    asks or reads once (`cloud_check.check`). `stamp` is the install's record as the
+    process started (`quiet.record_stamp`), and `wait_s` is how long each write waits for
+    the round's lock.
 
     Where an update of the install is pending or was made, it gives back what it holds,
     waits until the update is through and starts this process again (`quiet.restart`),
@@ -1014,11 +1052,13 @@ def check(name: str, stage: str, *, repo: str, by: str, settings, home: folders.
     options = {"by": by, "settings": settings, "home": home, "slug": slug,
                "wait_s": wait_s, "at": at, "env": env, "say": say}
     try:
-        if wait:
-            return Checked(name, stage, repo=repo, stamp=stamp, count=count,
-                           **options).wait(if_due=if_due)
-        with at_work(name, stage, stamp, env):
-            return cloud_check.check(name, stage, again=again, **options)
+        if wait or again:
+            one = Checked(name, stage, repo=repo, stamp=stamp, count=count, **options)
+            done = one.wait(if_due=if_due) if wait else one.again()
+        else:
+            with at_work(name, stage, stamp, env):
+                done = cloud_check.check(name, stage, **options)
+        return replace(done, sends=True)
     except quiet.Blocked:
         # All it held was given back on the way here, but for its mark in the count.
         if count is not None:

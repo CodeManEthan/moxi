@@ -329,7 +329,7 @@ def test_a_start_that_breaks_may_have_started_a_session(one_try):
 
     assert one_try.send().outcome == "unclear"
     [sent] = events(one_try.path, cloud_send.SENT)
-    assert "broke halfway ?" in sent["why"]
+    assert "broke halfway \ufffd" in sent["why"]
     with pytest.raises(cloud_send._Moved):
         one_try.send()
 
@@ -352,7 +352,7 @@ def pushes(monkeypatch, instead) -> list[dict]:
 
 
 def failed(said: str = "a hook said no"):
-    return subprocess.CompletedProcess([], 1, "", said)
+    return subprocess.CompletedProcess([], 1, b"", said.encode())
 
 
 def test_a_push_refused_twice_with_a_remote_that_answers_is_a_person_s_to_fix(
@@ -366,6 +366,14 @@ def test_a_push_refused_twice_with_a_remote_that_answers_is_a_person_s_to_fix(
     assert (made_, done.outcome, done.later) == ([1, 2], "refused", False)
     assert "a hook said no" in sent["why"] and "push_env" in done.fix
     assert (one_try.cloud.fires, head(one_try)) == ([], None)
+
+
+def test_a_push_s_words_that_are_no_utf_8_are_kept_as_they_can_be(one_try, monkeypatch):
+    pushes(monkeypatch, lambda n, run: subprocess.CompletedProcess([], 1, b"", b"n\xe3o"))
+
+    one_try.send()
+
+    assert "n\ufffdo" in events(one_try.path, cloud_send.SENT)[0]["why"]
 
 
 def test_a_push_that_fails_once_is_made_again_and_goes_on(one_try, monkeypatch):
@@ -510,7 +518,9 @@ def test_a_send_cut_anywhere_never_starts_a_second_session(one_try, monkeypatch,
 
 def test_a_send_is_left_alone_once_its_request_isn_t_the_newest_or_the_tip_moved(one_try):
     [old] = events(one_try.path, cloud_check.REQUESTED)
-    checking.check(ROUND, "B1", by="coder", ask_again=True)
+    log.append(one_try.path, cloud_check.REQUESTED, {
+        **{key: old[key] for key in ("stage", "commit", "merge_base")},
+        "branch": f"{old['branch']}-r2"}, by="coder")
 
     with pytest.raises(cloud_send._Moved):
         one_try.send(old)
@@ -1229,6 +1239,162 @@ def test_a_check_ended_after_any_step_then_restarted_by_an_install_starts_one_se
     # A push with no start on record may have started one, so none is started after it.
     assert len(waits.cloud.fires) == (0 if cut == "the code pushed, nothing started" else 1)
     assert len(events(waits.path, cloud_check.REQUESTED)) == 1
+
+
+# -- asking afresh ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("beside", ["--wait", "--if-due"])
+def test_again_beside_a_check_that_waits_is_refused_and_names_the_two_commands(
+        waits, capsys, monkeypatch, beside):
+    monkeypatch.setattr(checking, "run_pick", lambda *_a, **_o: pytest.fail("picked"))
+
+    assert main(["check", ROUND, "B1", "--again", beside]) == 2
+
+    said = capsys.readouterr().err
+    check = f"moxi rounds check {ROUND} B1"
+    assert f"{check} --again, then {check} --wait" in said
+    assert waits.kinds() == [] and waits.cloud.fires == []
+
+
+def test_again_run_twice_asks_once_and_one_waiting_check_sends_it(waits, capsys):
+    assert main(["check", ROUND, "B1", "--again"]) == 1
+    first = capsys.readouterr().out
+    assert main(["check", ROUND, "B1", "--again"]) == 1
+    second = capsys.readouterr().out
+
+    assert "asked: request" in first and "not sent yet" in second
+    for said in (first, second):
+        assert f"moxi rounds check {ROUND} B1 --wait sends it" in said and "lane" not in said
+    assert waits.kinds() == ["check.requested"] and waits.cloud.fires == []
+    finish_after(waits)
+    assert waits.run().state == "green" and len(waits.cloud.fires) == 1
+
+
+def test_again_over_a_result_not_recorded_yet_asks_for_nothing(waits, capsys):
+    def answered_and_ended():
+        waits.answer()
+        raise Killed
+
+    waits.on_sleep = at_sleep(1, answered_and_ended)
+    with pytest.raises(Killed):
+        waits.run()
+
+    assert main(["check", ROUND, "B1", "--again"]) == 1
+    assert "is there already and not on record yet" in capsys.readouterr().out
+    assert waits.kinds().count("check.requested") == 1
+    assert waits.run().state == "green" and len(waits.cloud.fires) == 1
+
+
+@pytest.mark.parametrize("fields", [{"exit": 1, "failed_ids": ["t::broken"]},
+                                    {"exit": 124, "packages": {}}, {"tip": "0" * 40}])
+def test_again_after_an_end_that_is_not_green_asks_for_one_fresh_session(waits, fields):
+    waits.on_sleep = at_sleep(1, lambda: waits.answer(**fields))
+    assert not waits.run().passed
+
+    done = waits.run(wait_for_result=False, ask_again=True)
+
+    assert (done.state, done.branch.endswith("-r2")) == (cloud_check.ASKED, True)
+    finish_after(waits)
+    assert waits.run().state == "green" and len(waits.cloud.fires) == 2
+
+
+def test_again_over_a_session_still_going_asks_for_another(waits):
+    waits.on_sleep = at_sleep(1, lambda: waits.run(wait_for_result=False, ask_again=True))
+    with pytest.raises(cloud_send.NoResult):
+        waits.run()
+
+    assert waits.kinds().count("check.requested") == len(waits.cloud.fires) == 2
+
+
+@pytest.mark.parametrize("ended", [False, True])
+def test_again_yields_to_what_another_check_recorded_meanwhile(waits, monkeypatch, ended):
+    def ended_here():
+        raise Killed
+
+    waits.on_sleep = at_sleep(1, ended_here)
+    with pytest.raises(Killed):
+        waits.run()
+    waits.on_sleep = lambda _n: None
+    real = cloud_send.Checked.ask
+
+    def overtaken(self, *args, **options):
+        monkeypatch.setattr(cloud_send.Checked, "ask", real)
+        if ended:
+            waits.answer(exit=1, failed_ids=["t::broken"])
+            waits.run(wait_for_result=False)
+        else:
+            waits.run(wait_for_result=False, ask_again=True)
+        return real(self, *args, **options)
+
+    monkeypatch.setattr(cloud_send.Checked, "ask", overtaken)
+
+    done = waits.run(wait_for_result=False, ask_again=True)
+
+    if ended:
+        assert (done.state, done.already) == ("red", True)
+    else:
+        assert done.state == cloud_check.PENDING and "asked for" in done.why[0]
+    assert waits.kinds().count("check.requested") == (1 if ended else 2)
+
+
+def test_again_with_a_remote_that_can_t_be_read_is_refused_and_asks_for_nothing(
+        waits, monkeypatch):
+    ask()
+
+    def unread(*_args, **_options):
+        raise cloud_check.ReadFailed(["git", "ls-remote"], "no route")
+
+    monkeypatch.setattr(cloud_check, "read_result", unread)
+
+    with pytest.raises(Refused, match="no route"):
+        waits.run(wait_for_result=False, ask_again=True)
+    assert waits.kinds() == ["check.requested"]
+
+
+def test_again_then_a_check_restarted_run_again_and_overtaken_starts_one_session(
+        waits, install):
+    waits.run(wait_for_result=False, ask_again=True)
+    waits.on_sleep = at_sleep(1, install.begin)
+    install.through()
+
+    def overtaken():
+        waits.answer()
+        waits.run(wait_for_result=False)
+
+    waits.on_sleep = at_sleep(len(waits.sleeps) + 1, overtaken)
+    done, again = waits.run(), waits.run()
+
+    assert (done.state, again.state, again.already) == ("green", "green", True)
+    assert waits.kinds().count("check.requested") == len(waits.cloud.fires) == 1
+
+
+@pytest.mark.parametrize("option", ["ask_again", "wait_for_result"])
+def test_a_build_kept_here_runs_here_with_either_flag_and_records_no_request(
+        waits, monkeypatch, option):
+    monkeypatch.setattr(checking, "run_pick", lambda look, *, settings: ([], "{name}", None))
+
+    done = waits.run(**{"wait_for_result": False, option: True})
+
+    assert isinstance(done, checking.Ran) and waits.kinds() == ["check.ran"]
+
+
+# -- what a user reads -------------------------------------------------------------------------
+
+def test_every_way_on_names_the_wait_that_sends(waits, capsys):
+    check = f"moxi rounds check {ROUND} B1"
+    assert main(["check", ROUND, "B1"]) == 1
+    asked = capsys.readouterr().out
+    assert main(["check", ROUND, "B1"]) == 1
+    pending = capsys.readouterr().out
+    waits.on_sleep = at_sleep(1, lambda: waits.answer(exit=1, failed_ids=["t::broken"]))
+    assert main(["check", ROUND, "B1", "--wait"]) == 1
+    red = capsys.readouterr().out
+
+    assert all(f"{check} --wait sends it" in said for said in (asked, pending))
+    assert f"commit, then {check} --wait; or {check} --again, then {check} --wait, for" in red
+    assert not any("lane" in said for said in (asked, pending, red))
+    main(["next", ROUND])
+    assert f"{check} --wait" in capsys.readouterr().out
 
 
 # -- two processes at once ---------------------------------------------------------------------
