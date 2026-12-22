@@ -15,8 +15,8 @@
   the canary. In a sandboxed seat the guard refuses a Write or Edit of a Claude Code
   settings file in the run's clone or in Claude Code's own folder, and `snapshot check`
   flags a sandboxed run's shell calls with no sign of the sandbox, a probe that read the
-  canary, and a shell call that set `dangerouslyDisableSandbox` and got something back,
-  and lists the shell calls, the harness versions, protected places made after launch and
+  canary, and a shell call that set `dangerouslyDisableSandbox` and ran, and
+  lists the shell calls, the harness versions, protected places made after launch and
   settings files changed since it.
 - `moxi memory export` and `moxi memory import` run on Windows too; they no longer
   refuse there.

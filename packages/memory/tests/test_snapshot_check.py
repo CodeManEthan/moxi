@@ -18,8 +18,8 @@ import pytest
 from moxi_dev.testing import short_dir
 from moxi_sessions import api as sessions
 
-from moxi_memory import (cli, index, links, snapshot, snapshot_check, snapshot_sandbox,
-                         snapshot_seat)
+from moxi_memory import (cli, index, links, snapshot, snapshot_check, snapshot_guard,
+                         snapshot_sandbox, snapshot_seat)
 
 T = sessions.testing
 #: When the session the snapshot holds starts, a day before the test runs.
@@ -582,8 +582,20 @@ def test_a_shell_call_that_set_dangerously_disable_sandbox_and_got_a_result_is_f
              "the whole of a file")
     run.call("Bash", {"command": "cat y", "dangerouslyDisableSandbox": True},
              "cat: y: No such file or directory")
+    run.call("Bash", {"command": "echo x >> y", "dangerouslyDisableSandbox": True}, "")
     flags = sandbox_flags(run.check())
-    assert len(flags) == 1 and "dangerouslyDisableSandbox" in flags[0]
+    assert len(flags) == 3 and all("dangerouslyDisableSandbox" in x for x in flags)
+    assert ["nothing back" in x for x in flags] == [False, True, True]
+
+
+def test_a_shell_call_that_never_ran_is_not_flagged_for_the_key(sandboxed_run):
+    run = sandboxed_run
+    probe(run, "launch")
+    probe(run, "seat")
+    given = {"command": "cat x", "dangerouslyDisableSandbox": True}
+    run.call("Bash", given)
+    run.call("Bash", given, f"{snapshot_guard._SAYS} the rest of the refusal.", is_error=True)
+    assert sandbox_flags(run.check()) == []
 
 
 def test_the_versions_beside_each_other_are_listed(tmp_path, monkeypatch):

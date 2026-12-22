@@ -649,10 +649,10 @@ reach and the probe that shows it holds:
   tools run outside the sandbox.
 - `snapshot check` flags a sandboxed run whose sessions made shell calls while its signs
   file holds no `seat` line with the canary refused, any line with the canary read, and a
-  shell call that set `dangerouslyDisableSandbox` and got something back. It lists the
-  shell calls beside the seat lines, the Claude Code version the transcripts record beside
-  the one the launch read, each hidden place that didn't exist at launch and does now, and
-  each settings file that differs from what the launch's probe found.
+  shell call that set `dangerouslyDisableSandbox` and ran, also when it printed nothing.
+  It lists the shell calls beside the seat lines, the Claude Code version the transcripts
+  record beside the one the launch read, each hidden place that didn't exist at launch and
+  does now, and each settings file that differs from what the launch's probe found.
 
 The sandbox fences a test agent's reach; it is no defence against the agent, which can
 write its own signs file.
