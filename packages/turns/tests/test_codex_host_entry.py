@@ -3,6 +3,7 @@ and the host as a process of its own over the stub `codex` binary."""
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -35,6 +36,9 @@ from test_codex_host import FakeAppServer, FakeClient
 LINUX = pytest.mark.skipif(not sys.platform.startswith("linux"),
                            reason="the host's process tests read /proc and use a pty")
 HOST = Path(sys.executable).parent / "moxi-turns-codex-host"
+#: The host below its Windows refusal, which the process tests run there.
+RUN_HOST = Path(__file__).resolve().with_name("run_codex_host.py")
+WINDOWS = sys.platform == "win32"
 #: How long a host gets to come up, or to end once asked.
 WAIT = 30.0
 
@@ -288,7 +292,6 @@ def _checked_host(turns_env, report, *, ran=(), **kwargs):
 OFF = {"type": "workspaceWrite", "networkAccess": False, "writableRoots": []}
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows: Python has no AF_UNIX there, and the Codex host's sockets are Unix sockets")
 def test_a_resume_whose_answer_reports_other_settings_fails_its_load(turns_env):
     options = _options(turns_env)              # asks for the network on
     endpoint, harness, made = _checked_host(turns_env, OFF, options=options,
@@ -304,7 +307,6 @@ def test_a_resume_whose_answer_reports_other_settings_fails_its_load(turns_env):
         endpoint.stop("the test ended")
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows: Python has no AF_UNIX there, and the Codex host's sockets are Unix sockets")
 def test_a_new_threads_other_settings_are_logged_and_the_load_stands(turns_env, caplog):
     options = _options(turns_env)
     with caplog.at_level(logging.WARNING, logger="moxi.turns.codex"):
@@ -318,7 +320,6 @@ def test_a_new_threads_other_settings_are_logged_and_the_load_stands(turns_env, 
         endpoint.stop("the test ended")
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows: Python has no AF_UNIX there, and the Codex host's sockets are Unix sockets")
 def test_a_resume_that_matches_loads_the_named_thread(turns_env):
     options = _options(turns_env)
     report = {"type": "workspaceWrite", "networkAccess": True, "writableRoots": []}
@@ -332,7 +333,6 @@ def test_a_resume_that_matches_loads_the_named_thread(turns_env):
         endpoint.stop("the test ended")
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows: Python has no AF_UNIX there, and the Codex host's sockets are Unix sockets")
 def test_a_given_verify_replaces_the_default_check(turns_env):
     seen = []
 
@@ -449,6 +449,83 @@ def test_the_entry_exits_1_with_the_reason_before_any_endpoint_opens(tmp_path, c
                                        "start here: it doesn't run on Windows yet\n")
     assert launched == []
 
+
+NO_CONSOLE = ("a Codex window needs a console, and standard input is not one: run the "
+              "host in a console window, or give --no-window")
+
+
+def _no_console(monkeypatch):
+    """The host as on Windows with no console on its standard input, and nothing past
+    its refusals allowed to run."""
+    from moxi_turns import codex_window
+
+    asked = []
+
+    def console_mode(fd):
+        asked.append(fd)
+        return None if fd == 0 else 503
+
+    monkeypatch.setattr(codex_host, "codex_host_refusal", lambda env=None: None)
+    monkeypatch.setattr(codex_window, "_windows", lambda: True)
+    monkeypatch.setattr(codex_window, "_console_mode", console_mode)
+    launched = []
+    monkeypatch.setattr(codex_module, "_launch", lambda **kw: launched.append(kw))
+    monkeypatch.setattr(codex_host, "_log_to",
+                        lambda **kw: launched.append(("log", kw)))
+    return asked, launched
+
+
+def test_a_host_with_no_console_for_its_window_exits_1_before_anything_starts(
+        tmp_path, capsys, monkeypatch):
+    asked, launched = _no_console(monkeypatch)
+    assert main(["--cwd", str(tmp_path)]) == 1
+    assert capsys.readouterr().err == f"moxi-turns-codex-host: {NO_CONSOLE}\n"
+    assert asked == [0] and launched == []
+    state_home = Path(os.environ["MOXI_TURNS_STATE_HOME"])
+    assert not list(state_home.rglob(codex_host.LOG_FILE))
+
+
+def test_a_host_with_no_window_is_not_asked_for_a_console(tmp_path, capsys, monkeypatch):
+    asked, launched = _no_console(monkeypatch)
+
+    class Life:
+        reason = None
+        install = disarm = on_lifeline = staticmethod(lambda *args: None)
+
+    def launch(**kwargs):
+        launched.append(kwargs)
+        raise RuntimeError("stopped here")
+
+    monkeypatch.setattr(codex_host, "_Life", Life)
+    monkeypatch.setattr(moxi_proc, "lifeline_kind", lambda: None)
+    monkeypatch.setattr(codex_module, "_launch", launch)
+    assert main(["--cwd", str(tmp_path), "--no-window"]) == 1
+    assert "the Codex launch failed: stopped here" in capsys.readouterr().err
+    assert asked == []
+    assert launched[0] == ("log", {"window": False})
+    assert launched[1]["window"] is False
+
+
+def test_a_bad_flag_still_exits_2_before_the_console_is_asked(tmp_path, capsys,
+                                                             monkeypatch):
+    asked, launched = _no_console(monkeypatch)
+    assert main(["--cwd", str(tmp_path), "--surprise"]) == 2
+    assert asked == [] and launched == []
+
+
+def test_the_systems_refusal_is_said_first_and_the_console_is_not_asked(
+        tmp_path, capsys, monkeypatch):
+    asked, launched = _no_console(monkeypatch)
+    monkeypatch.setattr(codex_host, "codex_host_refusal",
+                        lambda env=None: codex_host.WINDOWS_REFUSAL)
+    assert main(["--cwd", str(tmp_path)]) == 1
+    assert capsys.readouterr().err == ("moxi-turns-codex-host: turns' Codex host can't "
+                                       "start here: it doesn't run on Windows yet\n")
+    assert asked == [] and launched == []
+    monkeypatch.undo()
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert codex_host.codex_host_refusal() == codex_host.WINDOWS_REFUSAL
+
 # -- the host as a process ---------------------------------------------------------------
 
 class Rig:
@@ -469,7 +546,27 @@ class Rig:
         self.started = 0
 
     def argv(self, *flags) -> list[str]:
+        if WINDOWS:
+            # The host is refused on Windows: the script runs it below its refusal.
+            return [sys.executable, str(RUN_HOST), "--cwd", str(self.work), *flags]
         return [str(HOST), "--cwd", str(self.work), *flags]
+
+    def host_pid(self, proc) -> int:
+        """The host's own pid. On Windows a virtual environment's `python.exe` runs the
+        host as its child, so the host's own `host` event names it."""
+        if not WINDOWS:
+            return proc.pid
+        found = _until(lambda: [e for e in events(self.records, "host")
+                                if proc.pid in (e["pid"], e["ppid"])])
+        assert found, proc.out.read_text(encoding="utf-8", errors="replace")
+        return found[0]["pid"]
+
+    def kill(self, proc) -> None:
+        """The host's own process killed outright (TerminateProcess on Windows)."""
+        if WINDOWS:
+            os.kill(self.host_pid(proc), signal.SIGTERM)
+        else:
+            proc.kill()
 
     def log(self) -> Path:
         self.started += 1
@@ -495,15 +592,19 @@ class Rig:
     def close(self) -> None:
         for proc in self.procs:
             if proc.poll() is None:
+                # Windows has no SIGTERM to send: terminating is all there is.
                 proc.send_signal(signal.SIGTERM)
                 try:
                     proc.wait(timeout=WAIT)
                 except subprocess.TimeoutExpired:
                     proc.kill()
                     proc.wait()
+        # SIGTERM is TerminateProcess on Windows, which has no SIGKILL.
+        kill = getattr(signal, "SIGKILL", signal.SIGTERM)
         for found in events(self.records):
             if found["event"] in ("app-server", "window") and not _gone(found["pid"]):
-                os.kill(found["pid"], signal.SIGKILL)
+                with contextlib.suppress(OSError):
+                    os.kill(found["pid"], kill)
 
 
 @pytest.fixture
@@ -535,24 +636,26 @@ def _exit(proc, timeout: float = WAIT) -> int:
         pytest.fail(f"the host did not end: {proc.out.read_text()}")
 
 
-@LINUX
 def test_a_host_spawned_with_a_lifeline_is_found_by_pid_and_ends_with_the_pipe(rig):
     instructions = rig.work.parent / "instructions.md"
-    instructions.write_text("Answer in one line.")
+    instructions.write_text("Answer in one line.", encoding="utf-8")
     env = {**rig.env, "FAKE_CODEX_ECHO": "MOXI_TEST_STAMP", "MOXI_TEST_STAMP": "agent-7"}
     host = rig.spawn("--no-window", "--sandbox", "workspace-write",
                      *_roster_flags([str(rig.work)]), "--model", "gpt-sample",
                      "--instructions-file", str(instructions), lifeline="fd", env=env)
-    session = turns_client.wait_ready(pid=host.pid, timeout_s=WAIT)
+    host_pid = rig.host_pid(host)
+    session = turns_client.wait_ready(pid=host_pid, timeout_s=WAIT)
     try:
-        assert session.pid == session.endpoint_pid == host.pid
+        assert session.pid == session.endpoint_pid == host_pid
         assert session.harness == "codex" and session.session_id
         server = rig.app_server()
         # A watched child: the host's own, in its process group and session, with
         # /dev/null for stdin, and the host's environment passed through.
-        assert (server["ppid"], server["pgid"], server["sid"]) == (
-            host.pid, os.getpgid(host.pid), os.getsid(host.pid))
-        assert server["stdin_tty"] is False and server["echo"] == "agent-7"
+        if not WINDOWS:     # no process groups there, and NUL reads as a terminal
+            assert (server["ppid"], server["pgid"], server["sid"]) == (
+                host.pid, os.getpgid(host.pid), os.getsid(host.pid))
+            assert server["stdin_tty"] is False
+        assert server["echo"] == "agent-7"
         start = next(c for c in calls(rig.records) if c["method"] == "thread/start")
         assert start["params"]["developerInstructions"] == "Answer in one line."
         assert start["params"]["sandbox"] == "workspace-write"
@@ -562,22 +665,25 @@ def test_a_host_spawned_with_a_lifeline_is_found_by_pid_and_ends_with_the_pipe(r
         session.close()
     host.lifeline.close()
     assert _exit(host) == 0
-    assert "the Codex host was stopped (its lifeline closed)" in host.out.read_text()
-    assert _gone(server["pid"]) and events(rig.records, "app-server-exit")
-    assert turns_client.find(pid=host.pid) is None
+    assert "the Codex host was stopped (its lifeline closed)" in host.out.read_text(
+        encoding="utf-8", errors="replace")
+    assert _gone(server["pid"])
+    if not WINDOWS:     # terminated there, the app-server writes nothing as it goes
+        assert events(rig.records, "app-server-exit")
+    assert turns_client.find(pid=host_pid) is None
 
 
-@LINUX
 def test_a_host_spawned_with_a_stdin_lifeline_ends_when_its_stdin_closes(rig):
     host = rig.spawn("--no-window", lifeline="stdin")
-    session = turns_client.wait_ready(pid=host.pid, timeout_s=WAIT)
+    session = turns_client.wait_ready(pid=rig.host_pid(host), timeout_s=WAIT)
     server = rig.app_server()
     session.close()
     time.sleep(0.5)
     assert host.poll() is None              # held open, the stdin lifeline keeps it
     host.lifeline.close()
     assert _exit(host) == 0
-    assert "the Codex host was stopped (its lifeline closed)" in host.out.read_text()
+    assert "the Codex host was stopped (its lifeline closed)" in host.out.read_text(
+        encoding="utf-8", errors="replace")
     assert _until(lambda: _gone(server["pid"]))
 
 
@@ -646,35 +752,33 @@ def test_a_host_without_a_lifeline_ignores_its_stdin_and_resumes_its_thread(rig)
     assert _exit(again) == 0
 
 
-@LINUX
 def test_the_app_server_ends_when_its_host_is_killed(rig):
     host = rig.spawn("--no-window")
-    turns_client.wait_ready(pid=host.pid, timeout_s=WAIT).close()
+    turns_client.wait_ready(pid=rig.host_pid(host), timeout_s=WAIT).close()
     server = rig.app_server()
-    host.kill()
+    rig.kill(host)
     host.wait()
-    # No SIGTERM from the host, no parent-death signal: the watchdog ends it.
+    # No SIGTERM from the host, no parent-death signal: the watchdog ends it (on
+    # Windows, the job the host held).
     assert _until(lambda: _gone(server["pid"]), PROC_WAIT_S)
 
 
-@LINUX
 def test_a_launch_that_fails_exits_1_with_the_reason_on_stderr(rig):
     host = rig.spawn("--no-window", env={**rig.env, "FAKE_CODEX_UNTRUSTED": "1"})
     assert _exit(host) == 1
-    err = host.out.read_text()
+    err = host.out.read_text(encoding="utf-8", errors="replace")
     assert "moxi-turns-codex-host: the Codex launch failed: " in err
     assert "not trusted" in err
     server = rig.app_server()
     assert _until(lambda: _gone(server["pid"]), PROC_WAIT_S)
 
 
-@LINUX
 def test_a_codex_without_inject_exits_1_with_the_line_and_sends_no_turn(rig):
     from moxi_turns.codex import INJECT_MISSING
 
     host = rig.spawn("--no-window", env={**rig.env, "FAKE_CODEX_NO_INJECT": "1"})
     assert _exit(host) == 1
-    err = host.out.read_text()
+    err = host.out.read_text(encoding="utf-8", errors="replace")
     assert f"moxi-turns-codex-host: the Codex launch failed: {INJECT_MISSING}" in err
     made = calls(rig.records)
     assert [c["method"] for c in made].count("thread/start") == 1   # no retry

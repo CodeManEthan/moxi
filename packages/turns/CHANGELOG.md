@@ -23,6 +23,12 @@
   title, its text, calls and permission requests carry its `agent_id` and stay out of the
   main agent's answer, and its requests are judged as a subagent's calls. While OpenCode
   retries a failed model request, the chat shows a `retry` line until the retry is over.
+- On Windows the Codex host's window can open on the console the host has, be ended
+  with its job, and give the console's modes back whatever ended it, a stopped host
+  included. There a host whose standard input or output is not a console refuses a
+  window, with exit 1 and the reason, before it starts anything. The Codex host itself is
+  still refused on Windows. An OpenCode window with no terminal on Windows now says so
+  instead of failing with an AttributeError.
 - On Windows the Codex host's hooks can be answered over a named pipe, by the
   `moxi.ipc` hook server the other hosts use, with the same answers, refusals and
   first-start handling as its Unix socket on Linux and macOS. The Codex host itself is

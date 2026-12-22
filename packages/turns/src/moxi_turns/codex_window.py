@@ -1,12 +1,20 @@
 """The Codex window attached to a hosted thread through ``--remote``.
 
 The window is a foreign binary that keeps the terminal, so it runs under
-``moxi.proc.spawn(lifeline="watch")``: it stays in the host's process group and session
-and has the terminal exactly as the host has it (the terminal's foreground group is
-never moved), and the watchdog ends it and its descendants when the host goes. So the
-host must hold the terminal's foreground when it opens a window. If its app-server
+``moxi.proc.spawn(lifeline="watch")``. On Linux and macOS it stays in the host's process
+group and session and has the terminal exactly as the host has it (the terminal's
+foreground group is never moved), and the watchdog ends it and its descendants when the
+host goes. So there the host must hold the terminal's foreground when it opens a window. If its app-server
 generation ends, the host closes the old window and opens another after the resumed
 thread is ready. If the operator closes a live window, the host ends too.
+
+On Windows the window runs in a kill-on-close job, which ends it and its descendants
+when the job is closed or the host goes, and it is given the console's own handles: none
+are passed, so it draws on the console the host has. A host whose standard input or
+output is not a console opens no window (`window_refusal`). The window is ended there by
+TerminateProcess, which runs nothing in it, so the console's modes, saved before each
+window opens, are put back by the host whatever ended the window, a stopped host
+included.
 """
 
 from __future__ import annotations
@@ -65,11 +73,22 @@ def ready_wait_s(env=None) -> tuple[int, int | None]:
     return written, None
 
 
+def _windows() -> bool:
+    """Whether this is Windows, where the window has the console's handles and is ended
+    by its job."""
+    return os.name == "nt"
+
+
 def terminal_fd():
+    """The first of the three standard descriptors that is a terminal, else, on Linux and
+    macOS, `/dev/tty` opened; None when there is none. Windows has no `/dev/tty`, so there
+    it is one of the three or None."""
     for fd in (0, 1, 2):
         with contextlib.suppress(OSError):
             if os.isatty(fd):
                 return fd
+    if _windows():
+        return None
     with contextlib.suppress(OSError):
         return os.open("/dev/tty", os.O_RDWR | os.O_NOCTTY)
     return None
@@ -82,6 +101,20 @@ def in_terminal_foreground(fd) -> bool:
         return os.tcgetpgrp(fd) == os.getpgrp()
     except OSError:
         return False
+
+
+def window_refusal() -> str | None:
+    """Why no Codex window can open from this process, or None. On Linux and macOS always
+    None. On Windows the window is given the console's own handles, so the host's
+    standard input and output must both be a console; each is read by its console mode,
+    since `isatty` is true for the NUL device there too. Standard error may be anything."""
+    if not _windows():
+        return None
+    for fd, name in ((0, "input"), (1, "output")):
+        if _console_mode(fd) is None:
+            return (f"a Codex window needs a console, and standard {name} is not one: "
+                    "run the host in a console window, or give --no-window")
+    return None
 
 
 def window_argv(binary: str, thread_id: str, socket_path) -> list[str]:
@@ -118,7 +151,7 @@ class Terminal:
         return self._console
 
     def save(self) -> None:
-        if os.name == "nt":
+        if _windows():
             try:
                 conin, conout = self._console_streams()
             except OSError:
@@ -136,7 +169,7 @@ class Terminal:
     def take_back(self) -> None:
         if self.hung_up:
             return
-        if os.name == "nt":
+        if _windows():
             self._take_back_console()
             return
         import termios
@@ -197,19 +230,23 @@ def _set_console_mode(fd, mode: int) -> None:
 
 class Window:
     """One window process, a watched child: `proc.lifeline` closed ends it and its
-    descendants."""
+    descendants (on Windows, its job). Once it has ended, `status` is its wait status on
+    Linux and macOS, and `code` its exit code on Windows, as the system gave it."""
 
     def __init__(self, proc: subprocess.Popen, generation):
         self.proc = proc
         self.generation = generation
         self.status: int | None = None
+        self.code: int | None = None
 
     @property
     def exited(self) -> bool:
-        return self.status is not None
+        return self.status is not None or self.code is not None
 
     @property
     def exit_code(self) -> int | None:
+        if self.code is not None:
+            return self.code
         return None if self.status is None else os.waitstatus_to_exitcode(self.status)
 
 
@@ -225,7 +262,12 @@ class WindowSession:
         #: The wait for the thread, in seconds; None reads `codex.ready_wait_s` at each
         #: wait (`ready_wait_s`).
         self.ready_wait = ready_wait
-        self.fd = terminal_fd() if fd is None else fd
+        if fd is None:
+            reason = window_refusal()
+            if reason is not None:
+                raise RuntimeError(reason)
+            fd = terminal_fd()
+        self.fd = fd
         self.say = say or (lambda message: print(message, file=sys.stderr, flush=True))
         if self.fd is None:
             raise RuntimeError("window=True needs a controlling terminal")
@@ -233,6 +275,10 @@ class WindowSession:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self.windows: list[Window] = []
+        # On Windows the terminal is taken back once for each window that opened, and
+        # a window's exit code is read once, under this lock.
+        self._lock = threading.Lock()
+        self._taken_back = True
 
     def start(self) -> "WindowSession":
         self._thread = threading.Thread(
@@ -242,12 +288,40 @@ class WindowSession:
         return self
 
     def stop(self) -> None:
+        """Stop the thread and end its windows. On Linux and macOS each live window is
+        ended first and the thread then joined; the window puts the terminal back itself
+        on SIGTERM. On Windows the thread is joined first, then every window not yet ended
+        is ended, one the thread opened meanwhile included, and the console is taken back
+        if a window opened since it was last taken back."""
         self._stop.set()
+        if _windows():
+            self._join(POLL + GENERATION_CHECK_WAIT + TERM_GRACE * 2
+                       + moxi_proc.KILL_GRACE)
+            for window in list(self.windows):
+                if not window.exited:
+                    self.end(window)
+            self._take_back()
+            return
         for window in list(self.windows):
             if not window.exited:
                 self.end(window)
+        self._join(TERM_GRACE * 2)
+
+    def _join(self, timeout: float) -> None:
         if self._thread is not None and self._thread is not threading.current_thread():
-            self._thread.join(timeout=TERM_GRACE * 2)
+            self._thread.join(timeout=timeout)
+
+    def _take_back(self) -> None:
+        """Take the terminal back. On Windows only once for each window that opened: a
+        window's end there and a stopping host may both come here."""
+        if not _windows():
+            self.terminal.take_back()
+            return
+        with self._lock:
+            if self._taken_back:
+                return
+            self.terminal.take_back()
+            self._taken_back = True
 
     def run(self) -> None:
         while not self._stop.is_set():
@@ -258,11 +332,11 @@ class WindowSession:
             while not self._stop.is_set():
                 if generation.ended.is_set():
                     self.end(window)
-                    self.terminal.take_back()
+                    self._take_back()
                     break
                 if self.poll(window):
                     self.reap(window)
-                    self.terminal.take_back()
+                    self._take_back()
                     if not generation.ended.is_set() and not self._stop.is_set():
                         if not self.host.generation_answers(
                                 generation, GENERATION_CHECK_WAIT):
@@ -275,7 +349,7 @@ class WindowSession:
                 continue
             if self._stop.is_set():
                 self.end(window)
-                self.terminal.take_back()
+                self._take_back()
                 return
 
     def _wait_ready(self):
@@ -302,15 +376,21 @@ class WindowSession:
         argv = window_argv(self.binary, generation.thread_id,
                            self.host.app_socket)
         line = windows_command_line(argv)
+        if _windows():
+            with self._lock:
+                self._taken_back = False
         self.terminal.save()
-        fd = self.fd
-        if fd != 0:
+        out = fd = self.fd
+        if _windows():
+            # The console's own handles: the window inherits all three.
+            out = None
+        elif fd != 0:
             # The window inherits the host's stdin, which is not this terminal.
             # The interpreter execs `argv`, so the command line is rebuilt there.
             argv = with_stdin(os.ttyname(fd), argv, self.env)
             line = None
         proc = moxi_proc.spawn(argv, lifeline="watch", cwd=self.cwd, env=self.env,
-                               stdout=fd, stderr=fd, windows_command=line)
+                               stdout=out, stderr=out, windows_command=line)
         window = Window(proc, generation)
         self.windows.append(window)
         log.info("window pid %s opened on thread %s", proc.pid, generation.thread_id)
@@ -318,6 +398,14 @@ class WindowSession:
 
     def poll(self, window: Window) -> bool:
         if window.exited:
+            return True
+        if _windows():
+            code = window.proc.poll()
+            if code is None:
+                return False
+            with self._lock:
+                if window.code is None:
+                    window.code = code
             return True
         try:
             pid, status = os.waitpid(window.proc.pid, os.WNOHANG | os.WUNTRACED)
@@ -339,18 +427,24 @@ class WindowSession:
         """SIGTERM to the window (and SIGCONT, should it be stopped), up to `TERM_GRACE`
         for it to end, then its lifeline closed, which ends what is left of it and its
         descendants. Only the window's own pid is signalled here: it shares the host's
-        process group."""
+        process group. On Windows the window is terminated (TerminateProcess, which
+        runs nothing in it), then its job closed. A window already ended is only reaped.
+        The terminal is not taken back here."""
         if not self.poll(window):
-            for sig in (signal.SIGTERM, signal.SIGCONT):
+            if _windows():
                 with contextlib.suppress(OSError):
-                    os.kill(window.proc.pid, sig)
+                    window.proc.terminate()
+            else:
+                for sig in (signal.SIGTERM, signal.SIGCONT):
+                    with contextlib.suppress(OSError):
+                        os.kill(window.proc.pid, sig)
             self._wait(window, TERM_GRACE)
         self.reap(window)
         self._wait(window, TERM_GRACE + moxi_proc.KILL_GRACE)
 
     def reap(self, window: Window) -> None:
         """Close the window's lifeline: the watchdog ends the window, if it still runs,
-        and every descendant it started."""
+        and every descendant it started; on Windows, closing its job does."""
         lifeline = getattr(window.proc, "lifeline", None)
         if lifeline is not None:
             with contextlib.suppress(OSError):
@@ -371,4 +465,5 @@ __all__ = [
     "SHOW_CURSOR",
     "RESTORE_SCREEN", "JOB_CONTROL_SIGNALS", "Terminal", "Window", "WindowSession",
     "in_terminal_foreground", "terminal_fd", "window_argv",
+    "window_refusal",
 ]
