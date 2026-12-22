@@ -3,7 +3,7 @@ place or runs, the other batches are read, built, pushed and landed, and only it
 batch waits for its result. One run of the lander is in the machine's check line at a
 time: a newer batch's check gives way to an older batch's run, and every start gets an
 end on its batch. The check at a red batch's base, each way a batch ends, a lander that
-ended, and an install update are here too."""
+ended, an install update, a run rerun by hand and the critical hold are here too."""
 
 from __future__ import annotations
 
@@ -17,14 +17,15 @@ from pathlib import Path
 import pytest
 from moxi import proc
 from moxi_dev.testing import PROC_WAIT_S, wait_for
+from test_critical_hold import alone_batches, decisions, history, kept_places, raise_alone
 from test_queue_batch import (  # noqa: F401 -- fixtures
     IN_SCOPED, LOCAL_FAILED, OTHER, ROUND, Killed, configure, events, fake, lander_pass,
     queue, ready, repo)
 from test_queue_retest import RETEST_SETTING, configure_retest, install_retest
 from test_queue_stack import pass_obj
 
-from moxi_rounds import (batching, check_line, checking, ci, joining, places, queue_ci,
-                         queue_file, queue_view, rebuilding, settings)
+from moxi_rounds import (batching, check_line, checking, ci, critical_hold, joining, places,
+                         queue_ci, queue_file, queue_view, quiet, rebuilding, settings)
 
 THIRD = "proj-a/c-round"
 LOCAL = 'ci = { workflows = ["ci.yml"], local = { command = "ci-local" } }'
@@ -967,3 +968,269 @@ def test_a_check_that_ends_between_failed_reads_leaves_their_count_as_it_was(
     lander_pass(float(batching.READ_FAILS_MAX))
 
     assert queue().paused is not None and "could not be read" in queue().paused
+
+
+# -- a run rerun by hand -------------------------------------------------------------------------
+
+def test_a_run_rerun_by_hand_while_the_check_waits_is_read_as_itself_and_lands_after_it(
+        repo, ready, fake, lander_pass, configure, monkeypatch):
+    configure(LOCAL)
+    local_gated(fake)
+    ready()
+    lander_pass(0.0)
+    batch = queue().running()
+    now_read = {"word": ci.RED, "going": ("101",), "attempt": 1}
+    monkeypatch.setattr(fake, "read", lambda _place, _commit: queue_ci.Read(
+        now_read["word"], ("101",), going=now_read["going"],
+        attempts=(("101", now_read["attempt"]),)))
+    lander_pass(1.0)
+    assert fake.cancels == [("101",)] and fake.reruns == []
+
+    now_read.update(word=ci.PENDING, attempt=2)
+    asked = [one for one in queue().events if one.get("event") == queue_file.CANCEL][-1]
+    past = float(asked["asked_s"]) + float(asked["bound_s"]) + 1.0
+    lander_pass(past)
+    assert fake.cancels == [("101",)] and not held().handle.ended()
+    read = runs_of(batch.id, batching.READ)[-1]
+    assert (read["reading"], read.get("cancelling")) == (ci.PENDING, None)
+    now_read.update(word=ci.GREEN, going=())
+    lander_pass(past + 1.0)
+    assert queue().member(ROUND, "B1").state == queue_file.IN_BATCH
+
+    let_go(fake)
+    lander_pass(past + 2.0)
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+    assert fake.cancels == [("101",)] and fake.reruns == []
+
+
+# -- the critical hold ---------------------------------------------------------------------------
+
+def alone_joins(ready, name: str = OTHER) -> None:
+    """A build at the level that runs alone joins the queue."""
+    ready(name, branch="alone", file="alone.txt")
+    raise_alone(name)
+
+
+def check_running(ready, fake, lander_pass, configure, *, begun: bool = False,
+                  setting: str = LOCAL) -> queue_file.Batch:
+    """ROUND's batch, pushed at 0 with CI pending, its local check waiting for its place
+    or, with `begun`, running; the repo's batches take five minutes of CI, so a batch
+    with a passed check would be let finish."""
+    configure(setting)
+    history(300, 300, 300, 300, 300)
+    fake.word = ci.PENDING
+    local_gated(fake)
+    fake.local_begun = begun
+    ready()
+    lander_pass(0.0)
+    assert held().batch == queue().running().id
+    return queue().running()
+
+
+@pytest.mark.parametrize("reading", [ci.PENDING, ci.GREEN])
+@pytest.mark.parametrize("begun", [False, True], ids=["waiting", "begun"])
+def test_the_hold_ends_a_batch_whose_check_is_in_the_line_and_the_alone_batchs_starts(
+        repo, ready, fake, lander_pass, configure, tmp_path, begun, reading):
+    batch = check_running(ready, fake, lander_pass, configure, begun=begun)
+    check = held().handle
+    fake.word = reading
+    alone_joins(ready)
+
+    lander_pass(60.0)
+
+    assert decisions(batch.id)[0]["decision"] == critical_hold.END
+    kept_places(tmp_path, batch.id, [ROUND])
+    assert check.ended() and held() is None and batching._IN_LINE == {}
+    assert quiet.live_tickets() == []
+    (ended,) = runs_of(batch.id, batching.LOCAL_ENDED)
+    assert (ended["tag"], ended["why"]) == (
+        check.tag, f"its batch ended: {batching.CRITICAL_WHY}")
+    assert batching.LOCAL not in kinds_of(batch.id)
+
+    lander_pass(120.0)
+    (alone,) = alone_batches()
+    assert held().batch == alone.id and fake.local_starts[-1] == alone.candidate
+    fake.word = ci.GREEN
+    let_go(fake)
+    lander_pass(180.0)
+    assert queue().batch(alone.id).why == batching.LANDED_WHY
+
+
+def test_the_hold_ends_a_batchs_check_at_its_base(
+        repo, ready, fake, lander_pass, configure, tmp_path):
+    configure(LOCAL)
+    history(300, 300, 300, 300, 300)
+    fake.local_code = 1
+    ready()
+    for now in range(4):
+        lander_pass(float(now))
+        if len(fake.local_starts) == 2:
+            local_gated(fake)
+            break
+    batch = queue().running()
+    for now in range(4, 9):
+        lander_pass(float(now))
+    check = held()
+    assert (check.batch, check.head) == (batch.id, True)
+    alone_joins(ready)
+
+    lander_pass(60.0)
+
+    assert decisions(batch.id)[0]["decision"] == critical_hold.END
+    kept_places(tmp_path, batch.id, [ROUND])
+    (ended,) = runs_of(batch.id, batching.LOCAL_ENDED)
+    assert ended["head"] == batch.main and check.handle.ended() and held() is None
+    assert not any(one.get("kind") == batching.LOCAL for one in queue().head_runs)
+
+
+@pytest.mark.parametrize("reading", [ci.PENDING, ci.GREEN])
+def test_a_check_that_passes_in_the_pass_the_hold_starts_counts_in_its_decision(
+        repo, ready, fake, lander_pass, configure, monkeypatch, reading):
+    batch = check_running(ready, fake, lander_pass, configure)
+    check = held().handle
+    fake.word = reading
+    alone_joins(ready)
+    real = batching._Pass.mark_hold
+
+    def mark_hold(self):
+        let_go(fake)
+        real(self)
+
+    monkeypatch.setattr(batching._Pass, "mark_hold", mark_hold)
+
+    lander_pass(60.0)
+
+    assert [one["exit_code"] for one in runs_of(batch.id, batching.LOCAL)] == [0]
+    assert batching.LOCAL_ENDED not in kinds_of(batch.id)
+    assert held() is None and check.tag not in batching._IN_LINE
+    (record,) = decisions(batch.id)
+    assert fake.local_starts == [batch.candidate]
+    assert len([one for one in runs_of(batch.id, batching.READ)
+                if one["reading"] == reading]) == 1
+    if reading == ci.PENDING:
+        assert record["decision"] == critical_hold.FINISH
+        fake.word = ci.GREEN
+        lander_pass(120.0)
+    else:
+        assert record["decision"] == critical_hold.LAND
+    assert queue().batch(batch.id).why == batching.LANDED_WHY
+
+
+def test_an_ended_batchs_check_that_still_stops_keeps_only_the_alone_batchs_check_waiting(
+        repo, ready, fake, lander_pass, configure, tmp_path):
+    batch = check_running(ready, fake, lander_pass, configure, begun=True)
+    stuck = held()
+    stuck.handle.end = lambda **_more: [4321]
+    alone_joins(ready)
+    lander_pass(60.0)
+    kept_places(tmp_path, batch.id, [ROUND])
+    (ended,) = runs_of(batch.id, batching.LOCAL_ENDED)
+    assert ended["left"] == [4321] and held() is stuck
+
+    lander_pass(120.0)
+    lander_pass(180.0)
+
+    (alone,) = alone_batches()
+    assert batching.PUSHED in kinds_of(alone.id) and batching.READ in kinds_of(alone.id)
+    assert batching.LOCAL_STARTED not in kinds_of(alone.id)
+    fake.word = ci.GREEN
+    let_go(fake)
+    lander_pass(240.0)
+    assert held() is None or held().batch == alone.id
+    lander_pass(300.0)
+    assert queue().batch(alone.id).why == batching.LANDED_WHY
+    assert runs_of(batch.id, batching.LOCAL_ENDED) == [ended]
+    assert batching.LOCAL not in kinds_of(batch.id)
+
+
+def test_under_the_hold_a_short_pass_ends_the_batch_that_owes_its_check_and_starts_none(
+        repo, ready, fake, lander_pass, configure, tmp_path):
+    lower, upper, _gate = stack_with_newer_check(ready, fake, lander_pass, configure)
+    repo.commit("hand.txt", "a hand commit on main")
+    fake.check_gate = threading.Event()
+    fake.words[str(lower.candidate)] = ci.GREEN
+    lander_pass(1.0)
+    carrying = fake.started[-1]
+    assert batching.CARRY_CHECK in kinds_of(lower.id) and not carrying.ended()
+    assert "made way" in runs_of(upper.id, batching.LOCAL_ENDED)[0]["why"]
+    starts = list(fake.local_starts)
+    alone_joins(ready, THIRD)
+
+    lander_pass(2.0)
+
+    assert decisions(lower.id)[0]["decision"] == critical_hold.LAND
+    assert decisions(upper.id)[0]["decision"] == critical_hold.END
+    kept_places(tmp_path, upper.id, [OTHER])
+    assert len(runs_of(upper.id, batching.LOCAL_ENDED)) == 1
+    assert fake.local_starts == starts and not queue().batch(lower.id).ended
+    until = decisions(lower.id)[0]["until"]
+    lander_pass(until)
+    kept_places(tmp_path, lower.id, [ROUND])
+
+    lander_pass(until + 1.0)
+
+    assert carrying.ended()
+    (alone,) = alone_batches()
+    assert held().batch == alone.id and set(batching._IN_LINE) == {held().handle.tag}
+
+
+@pytest.mark.parametrize("whose", ["the held batch's", "the alone batch's"])
+def test_a_lander_killed_under_the_hold_leaves_no_check_and_the_next_goes_on(
+        repo, ready, fake, lander_pass, configure, monkeypatch, tmp_path, whose):
+    batch = check_running(ready, fake, lander_pass, configure)
+    alone_joins(ready)
+    if whose == "the held batch's":
+        monkeypatch.setattr(batching._Pass, "end_for_hold", _killed)
+        with pytest.raises(Killed):
+            lander_pass(60.0)
+        monkeypatch.undo()
+    else:
+        lander_pass(60.0)
+        lander_pass(120.0)
+        (batch,) = alone_batches()
+    tag = held().handle.tag
+    let_go(fake)
+    forget()
+    fake.local_gate.clear()
+
+    lander_pass(180.0)
+
+    (swept,) = runs_of(batch.id, batching.LOCAL_ENDED)
+    assert (swept["tag"], swept["why"]) == (tag, batching.LANDER_ENDED_WHY)
+    if whose == "the held batch's":
+        assert len(decisions(batch.id)) == 1 and held() is None
+        kept_places(tmp_path, batch.id, [ROUND])
+        lander_pass(240.0)
+        (batch,) = alone_batches()
+    assert held().batch == batch.id
+    fake.word = ci.GREEN
+    let_go(fake)
+    lander_pass(300.0)
+    assert queue().batch(batch.id).why == batching.LANDED_WHY
+
+
+def _killed(*_args, **_more):
+    raise Killed
+
+
+def test_an_update_under_the_hold_ends_the_alone_batchs_check_and_the_next_lander_starts_it(
+        repo, ready, fake, lander_pass, configure):
+    check_running(ready, fake, lander_pass, configure)
+    alone_joins(ready)
+    lander_pass(60.0)
+    lander_pass(120.0)
+    (alone,) = alone_batches()
+    check = held().handle
+
+    batching.release_local("proj-a", say=lambda _line: None)
+
+    assert check.ended() and held() is None and quiet.live_tickets() == []
+    (ended,) = runs_of(alone.id, batching.LOCAL_ENDED)
+    assert ended["why"] == batching.UPDATE_WHY
+    forget()
+    fake.word = ci.GREEN
+    lander_pass(180.0)
+    assert held().batch == alone.id
+    let_go(fake)
+    lander_pass(240.0)
+    assert queue().batch(alone.id).why == batching.LANDED_WHY

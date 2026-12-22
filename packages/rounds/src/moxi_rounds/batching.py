@@ -338,7 +338,8 @@ rerun). It records `left_s` and `until`; green, it lands; anything else, or stil
 running at `until`, ends it. A green batch with no CI left is landed (`land`), once any
 lower batch lands. Every other batch is ended at once (`end`): built and not pushed, no
 estimate, too long, red past its rerun, or waiting on a comparison, a full run, a
-ranking, a confirmation or the local check. An end (`end_for_hold`) is `end_batch` with
+ranking, a confirmation or the local check, which is stopped with it; one that ended
+since the pass began is read first and counts. An end (`end_for_hold`) is `end_batch` with
 the why `CRITICAL_WHY`, its source groups kept with their roles, so its members wait at
 their own join lines; nothing is ejected or left, and its unfinished runs are cancelled
 as any ended batch's are. While the hold is on a held batch's read neither moves,
@@ -1457,9 +1458,12 @@ class _Pass:
             found = now.batch(batch.id)
             if found is not None and not found.ended:
                 try:
-                    if (self.critical is not None and not found.alone
-                            and self.held_step(now, found)):
-                        continue
+                    if self.critical is not None and not found.alone:
+                        if self.held_step(now, found):
+                            continue
+                        # The decision may have read its CI and its local check.
+                        now = queue_file.read(self.repo, self.env)
+                        found = now.batch(batch.id) or found
                     if self.cascade(now, found):
                         continue
                     self.advance(now, found)
@@ -1794,14 +1798,19 @@ class _Pass:
 
     def decide_held(self, queue: queue_file.Queue, batch: queue_file.Batch) -> dict | None:
         """Decide `batch` for this hold on a fresh read of its CI (one that fails is
-        recorded as any is), and record the decision (`critical_hold.decide`) as its
-        `held` run; the record, None when the read ended the batch."""
+        recorded as any is) and of its local check, when that has ended since the pass
+        began, so a result in hand counts; and record the decision
+        (`critical_hold.decide`) as its `held` run. The record, None when the read ended
+        the batch."""
         if (batch.candidate is not None and not self.waiting_out(batch)
                 and any(one.get("kind") == PUSHED for one in batch.runs)):
             try:
                 self.record_read(batch, self.ci.read(self.place, batch.candidate))
             except ci.ReadFailed as exc:
                 self.read_failed(batch, exc)
+        check = _LOCAL_CHECKS.get(str(self.local_place))
+        if check is not None and check.batch == batch.id:
+            self.resolve_local_check()
         queue = queue_file.read(self.repo, self.env)
         found = queue.batch(batch.id)
         if found is None or found.ended:

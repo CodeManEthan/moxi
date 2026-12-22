@@ -4796,7 +4796,8 @@ push-to-green time of the repo's newest five batches that read green with no rer
 less the time since its newest push or its rerun. It lands if it reads green; read
 otherwise, or still running when its time is up, it is ended. A green batch with no CI
 left lands (behind a lower batch, when that one lands). Every other batch is ended at
-once, with the why `held for a critical build`: its members wait at their own join lines
+once, one whose local check has not passed yet among them (the check is stopped with
+it), with the why `held for a critical build`: its members wait at their own join lines
 with their groups and roles kept, nothing is ejected and nothing left, and each
 member's lead and builder are told it keeps its place. A held batch's jobs are neither
 rerun nor moved; an ended one's unfinished runs are cancelled as any ended batch's are,
