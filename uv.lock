@@ -9,6 +9,7 @@ resolution-markers = [
 [manifest]
 members = [
     "moxi",
+    "moxi-browsers",
     "moxi-cache",
     "moxi-cloud",
     "moxi-comms",
@@ -783,6 +784,29 @@ requires-dist = [
 dev = [
     { name = "moxi-cache", editable = "packages/cache" },
     { name = "moxi-comms", editable = "packages/comms" },
+    { name = "moxi-dev", editable = "packages/moxi-dev" },
+    { name = "pytest" },
+]
+
+[[package]]
+name = "moxi-browsers"
+version = "0.1.0"
+source = { editable = "packages/browsers" }
+dependencies = [
+    { name = "moxi" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "moxi-dev" },
+    { name = "pytest" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "moxi", editable = "packages/moxi" }]
+
+[package.metadata.requires-dev]
+dev = [
     { name = "moxi-dev", editable = "packages/moxi-dev" },
     { name = "pytest" },
 ]

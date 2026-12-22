@@ -14,6 +14,7 @@ repository holds all of them.
 | directory | PyPI name | what it is |
 |---|---|---|
 | `packages/moxi` | `moxi` | The core: names, paths, config, module discovery and the `moxi` command |
+| `packages/browsers` | `moxi-browsers` | Browser profiles your agents may use: register them, open them, and have your rules checked |
 | `packages/cache` | `moxi-cache` | The prompt cache clock: when a session's cache goes cold, with a watcher and a status line segment |
 | `packages/cloud` | `moxi-cloud` | Set up a Claude Code cloud session with your chosen Moxi modules and the project's data |
 | `packages/comms` | `moxi-comms` | Messages between agent sessions, delivered into their turns |
