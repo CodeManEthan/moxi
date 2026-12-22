@@ -639,14 +639,64 @@ def test_a_session_unsettled_holds_until_it_settles(rig, passes):
     assert oldcode.OLD_CODE in rig.kinds(run_id) and rig.own.looks >= 2
 
 
-def test_a_session_that_settles_current_goes_on_without_the_jobs_look(rig):
+def test_a_session_that_settles_current_still_has_the_job_look_at_itself(rig):
     rig.session.code = WRITTEN
     rig.own.after = OLD
     run_id = rig.asked_at_work()
     rig.waiting_on(run_id, oldcode.CODE_UNSETTLED)
-    rig.session.code = CURRENT
-    assert rig.ended(run_id) == ("relaunched", None)
     assert rig.own.looks == 0
+    rig.session.code = CURRENT
+    assert rig.ended(run_id) == ("stopped", oldcode.JOB_OLD)
+    assert rig.session.exits == [] and rig.own.looks == 1
+
+
+@pytest.mark.parametrize("state", TODAY)
+@pytest.mark.parametrize("before", [[], [CURRENT]], ids=["in-the-wait", "before-the-exit"])
+def test_a_job_gone_old_under_a_session_that_is_not_old_exits_nothing_and_says_so_once(
+        rig, state, before):
+    set_code(rig, state)
+    rig.own.answers, rig.own.after = list(before), OLD
+    run_id = rig.asked_at_work()
+    assert rig.ended(run_id) == ("stopped", oldcode.JOB_OLD)
+    rig.job_done(run_id)
+    kinds = rig.kinds(run_id)
+    assert "exit" not in kinds and oldcode.OLD_CODE not in kinds
+    assert kinds.count("hold") == kinds.count("released") == len(before)
+    assert rig.slots.holder is None and rig.session.exits == []
+    [note] = rig.session.notes
+    assert "Moxi was updated while this relaunch's job waited" in note.text
+    assert "the session was not touched" in note.text and "arm it again" in note.text
+    assert rig.comms.sent == []
+
+
+@pytest.mark.parametrize("state", TODAY)
+def test_a_job_unsettled_then_current_under_a_session_that_is_not_old_goes_on_once(
+        rig, state):
+    set_code(rig, state)
+    rig.own.answers, rig.own.after = [COMPARED], CURRENT
+    run_id = rig.asked_at_work()
+    assert rig.ended(run_id) == ("relaunched", None)
+    assert rig.session.exits == [4]
+    assert any(e.kind == "wait" and e.detail["word"] == oldcode.CODE_UNSETTLED
+               for e in rig.events(run_id))
+
+
+@pytest.mark.parametrize("state", TODAY)
+def test_a_job_unsettled_under_a_session_that_is_not_old_ends_by_todays_waiting_time(
+        rig, passes, state):
+    set_code(rig, state)
+    rig.own.after = WRITTEN
+    run_id = rig.asked_at_work()
+    rig.waiting_on(run_id, oldcode.CODE_UNSETTLED)
+    rig.later_s = 14 * MINUTE
+    passes()
+    assert rig.run(run_id).open
+    rig.later_s = 16 * MINUTE
+    assert rig.ended(run_id) == ("expired", oldcode.CODE_UNSETTLED)
+    rig.job_done(run_id)
+    assert rig.session.exits == [] and rig.comms.sent == []
+    [note] = rig.session.notes
+    assert oldcode.CODE_UNSETTLED in note.text and "arm it again" in note.text
 
 
 def editable_own(monkeypatch):
@@ -677,9 +727,10 @@ def raising_own(monkeypatch):
     return own
 
 
+@pytest.mark.parametrize("state", ["old", "current"])
 @pytest.mark.parametrize("make", [editable_own, no_core_own, raising_own])
-def test_a_job_whose_own_look_says_nothing_goes_on_as_today(rig, monkeypatch, make):
-    rig.session.code = OLD
+def test_a_job_whose_own_look_says_nothing_goes_on_as_today(rig, monkeypatch, make, state):
+    set_code(rig, state)
     rig.own = make(monkeypatch)
     run_id = rig.asked_at_work()
     assert rig.ended(run_id) == ("relaunched", None)

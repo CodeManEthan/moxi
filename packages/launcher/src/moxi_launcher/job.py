@@ -42,10 +42,11 @@ started before that, still running, may, and the job ends that run (`CompactJob`
    the run records an `old-code` event and stays old, a move to a new endpoint included:
    a person then holds it `oldcode.OLD_PERSON_S` from the end of their turn, and it waits
    up to `oldcode.OLD_WAIT_S` after the arm, each unless the setting is longer. While the
-   session's answer is `unknown` because an update is being written or compared, or the
-   session is old and the job's own held code (`oldcode.Own`, made as a self run's job
-   starts) is, the run holds `code-unsettled`; the job's own reading `old` ends the run
-   `stopped`, word `job-old`, untouched. A read that fails, or no `code`, says nothing.
+   session's answer is `unknown` because an update is being written or compared, the run
+   holds `code-unsettled`. Whatever else the session says, a quiet one's run then looks at
+   the job's own held code (`oldcode.Own`, made as a self run's job starts): unsettled
+   the same way it holds `code-unsettled`, and `old` ends the run `stopped`, word
+   `job-old`, untouched. A read that fails, or no `code`, says nothing.
    Then, for every run, the model the relaunch comes back on (`pin.choose`), read on each
    pass, a `model` event when it changed.
 2. Hold the slot for the run (`slots.hold`, holder the run id) for 510 s. A hold left by
@@ -55,10 +56,10 @@ started before that, still running, may, and the job ends that run (`CompactJob`
    word `warm`. Then the launch check (`launch_check`): the relaunch's own launch, on its
    pin, would be accepted now, the session's own name and slot not counted against it;
    one that would be refused ends the run `refused`, word the refusal's code, with the
-   session untouched. A self run then reads its session's `code` once more and, for an
-   old session, looks at its own held code (`end_if_old_code`): `old` ends it `stopped`,
-   word `job-old`; unsettled sends it back to step 1 with the hold released, or past its
-   waiting time ends it `expired`, word `code-unsettled`.
+   session untouched. A self run then reads its session's `code` once more and looks at
+   its own held code (`end_if_old_code`): its own `old` ends it `stopped`, word `job-old`;
+   either unsettled sends it back to step 1 with the hold released, or past its waiting
+   time ends it `expired`, word `code-unsettled`.
 3. Exit, through turns, with the turn number the last quiet read saw. turns checks the
    launch's consent, idleness and the number again. `Ran`, any `Failed` and turns' `gone`
    go on to the pane; a refusal that clears by itself (`busy-turn`, `draft`,
@@ -478,8 +479,8 @@ class RelaunchJob:
                  sleep: Callable[[float], None] = time.sleep,
                  own_code: Any | None = None):
         self.conn, self.run_id = conn, run_id
-        #: The job's own held code (`oldcode.Own`), looked at for a self run whose session
-        #: is old; None: no look, as for every other run.
+        #: The job's own held code (`oldcode.Own`), looked at for a self run; None: no
+        #: look, as for every other run.
         self.own_code = own_code
         #: What the session's `code` said once it read old (`oldcode.old_detail`), else
         #: None; never unset.
@@ -919,15 +920,14 @@ class RelaunchJob:
 
     def code_hold(self) -> quiet.Hold | None:
         """What a self run's code holds it by: `code-unsettled` while the session's answer
-        is unsettled; for an old session, the job's own look (`own_hold`); else None."""
+        is unsettled, else the job's own look (`own_hold`), whatever the session says: an
+        update can change the job's code and leave the session's as it was."""
         if self.run.mode != "self":
             return None
         if self.code_unsettled:
             return quiet.Hold(oldcode.CODE_UNSETTLED,
                               "a Moxi update is being written or compared under the "
                               "session, so whether it runs old code is not known yet")
-        if self.code_old is None:
-            return None
         return self.own_hold()
 
     def own_hold(self) -> quiet.Hold | None:
@@ -950,7 +950,7 @@ class RelaunchJob:
 
     def end_if_old_code(self) -> None:
         """A self run's last look before the exit, after its hold and launch check: the
-        session's `code` read again, and the job's own for an old session (`code_hold`).
+        session's `code` read again, and the job's own (`code_hold`).
         A run held there goes back to its wait (`_Again`) with its hold released, or, past
         its waiting time (`wait_bound`), ends `expired` with the hold's word."""
         if self.run.mode != "self":

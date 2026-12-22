@@ -6,11 +6,11 @@
   restart once Moxi is updated while it runs: its launch carries a line turns gives the
   session when part of its code is old, unless `relaunch.after_update` is off. A self
   relaunch of such a session waits 10 minutes past a person's turn and up to an hour for
-  quiet (`old-code`), sends the session no note when it ends before the exit, waits while
-  an update is being written or compared (`code-unsettled`), and ends `job-old` when its
-  own job runs old code. `moxi doctor` warns about an old launched session not set to
-  relaunch (`old-code.<session id>`). The handoff skill gives the update as a reason to
-  recycle.
+  quiet (`old-code`), and sends the session no note when it ends before the exit. Every
+  self relaunch waits while an update is being written or compared (`code-unsettled`),
+  and ends `job-old`, the session untouched, when its own job runs old code. `moxi
+  doctor` warns about an old launched session not set to relaunch (`old-code.<session
+  id>`). The handoff skill gives the update as a reason to recycle.
 - `moxi launcher queue replace JOB --brief-file FILE` (or `--command -- ARGV`) gives a
   waiting, held or continuing job a new brief or argv and new settings in its own row: it
   keeps its place, chain, urgency, rank, runs and state, and the jobs waiting `--after` it
