@@ -13,6 +13,14 @@ The rule, which `acts` and the CLI follow:
   unchanged, is refused with the decline's words.
 - An approval is given at the operator's own terminal (`moxi services approve`) or by a
   message read through comms (`--approved comms:<id>`, `message_refusal`).
+- An off ends an approval in use: the operator's off, the page's, and any off made
+  outside `moxi services` (`ended_by_read`). Only another run's own `moxi services
+  disable` of a row that is on is a pause, and a paused approval turns the unchanged row
+  on again. No write may turn an off that `ended_by_read` would end into a standing
+  approval: an approval of a row that is on is recorded as used (the person's turn-on
+  once it succeeded, an approval of a row that already reads on), and an off by another
+  run settles the end a read works out (`settle`), under the core lock and before it
+  switches, so it pauses only an approval that still stands.
 
 The digest (`read_digest`) covers what a row runs and when: a written row's kind, argv,
 directory, schedule and `launches_session`; an adopted row's unit definition as the
@@ -808,13 +816,18 @@ def ask(row, digest: Digest, *, asked_by: str) -> store.Request:
     return store.write(change)
 
 
-def record(row, digest: str, *, way: str, pointer: str | None, by: str) -> None:
+def record(row, digest: str, *, way: str, pointer: str | None, by: str,
+           used_by: str | None = None) -> None:
     """Record an approval of row `row` (and every row its switch covers) at `digest`,
-    end its waiting request as approved, and take its decline off the record."""
+    end its waiting request as approved, and take its decline off the record. With
+    `used_by`, the approval is recorded as in use by them from now: the row is on (the
+    module doc's rule), so an off made outside `moxi services` ends it."""
     def change(conn):
         for ident in covered(row):
             store.insert_approval(conn, row=ident, digest=digest, way=way,
                                   pointer=pointer, by=by)
+            if used_by is not None:
+                store.mark_used(conn, ident, by=used_by)
         store.end_request(conn, row.id, ENDED_APPROVED)
         store.clear_decline(conn, row.id)
     store.write(change)
@@ -828,7 +841,10 @@ def mark_used(row, *, by: str) -> None:
 
 def turned_off(row, caller: Caller) -> None:
     """After `disable`: an approval of the row ends when the person or the page turned it
-    off, and is paused when any other run did."""
+    off, and is paused when any other run did. For another run the caller has already
+    settled, before the switch and under the same core lock, the end a read works out
+    (`settle`), so only an approval that still stands is paused (the module doc's rule).
+    """
     by = caller.name or (BY_PERSON if caller.kind == PERSON_KIND else NO_SESSION)
     reason = ENDED_OFF_PERSON if caller.kind == PERSON_KIND else ENDED_OFF_PAGE
 

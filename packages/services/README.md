@@ -84,8 +84,9 @@ own terminal. That is one test, the core's `moxi.terminal.person()`: terminals o
 input and output, no agent harness (Claude Code, Codex or OpenCode) above the run, and a
 process walk that finds nothing of Moxi's above it and nothing it can't place. Their
 turn-on acts at once and records an approval of the row as it then stands. Any other run
-(an agent's session, a pipe, a unit, a scheduled run, a run with no terminal) goes through
-only on an approval of the row as it is now. Without one, `add` adds the row off, and
+of `moxi services` (an agent's session, a pipe, a unit, a scheduled run, a run with no
+terminal) goes through only on an approval of the row as it is now; the page is the
+exception, below. Without one, `add` adds the row off, and
 services records a request, prints a block that says what the row runs, where and when,
 with a two-word code, names the ways to approve that work here, and exits 3. Once the
 operator has approved it, the same command goes through. A row has one request at a time;
@@ -121,9 +122,11 @@ adopted row's unit definition as the supervisor holds it (the gate services adds
 a pending daemon-reload read as a change) and `--launches-session`; a module row's
 declaration of every unit its switch turns on here. It ends when the row changes, when the
 operator turns it off with `moxi services disable`, when it was turned off some other way
-than through `moxi services` after it was used, and on `revoke`, `decline` or `remove`. A
-`disable` from any other run is a pause: the unchanged row may be turned on again on the
-same approval. Nothing is turned off by itself: a changed row stays as it is, and `show`,
+than through `moxi services` after it was used (the operator's own turn-on, and an
+approval given while the row is on, are uses), and on `revoke`, `decline` or `remove`. A
+`disable` from any other run of a row that is on is a pause: the unchanged row may be
+turned on again on the same approval. Its `disable` of a row already turned off some other
+way pauses nothing: the approval has ended. Nothing is turned off by itself: a changed row stays as it is, and `show`,
 `list --json` and the doctor read it as changed since approved.
 
 An adopted unit that another run adds with `--enable` while the supervisor reads it fully
@@ -132,7 +135,10 @@ with nothing changed, and reads as running without approval until the operator a
 it or it is turned off; any other is stored off and left as the supervisor has it. `show`
 and `list --json` give each timer's and daemon's approval state: `none`, `waiting`,
 `declined`, `approved`, `running without approval`, `changed since approved` or `ended`.
-The page's own enable, disable and add record no approval; its disable ends one.
+The page asks for no approval yet. Until it has its own mark of the operator, any session
+signed in to the page, an agent's included, can turn a timer or a daemon on from it (its
+Enable, its act enable, or Add with enable on) with no request. The page's own enable,
+disable and add record no approval; its disable ends one.
 
 Exit codes: 0 done; 1 an act failed, or the state read after it doesn't match; 2 asked
 wrongly; 3 refused; 75 busy, try again. Given several ids, a verb acts on each and exits

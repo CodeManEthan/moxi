@@ -596,6 +596,9 @@ class Form:
             fake.foreign["site.service"] = Unit("daemon", enabled=False)
             add(**adopted("site", kind="daemon", unit="site.service"))
             self.name, self.id = "site", "services/site"
+        elif form == "daemon":
+            a_daemon(fake)
+            self.name, self.id = "web", "services/web"
         else:
             self.name = self.id = "jotter/relay"
 
@@ -617,6 +620,9 @@ class Form:
     def off_outside(self):
         if self.form == "written":
             self.fake.written["nightly"].enabled = False
+        elif self.form == "daemon":
+            self.fake.written["web"].enabled = False
+            self.fake.written["web"].active = False
         elif self.form == "adopted":
             self.fake.foreign["site.service"].enabled = False
             self.fake.foreign["site.service"].active = False
@@ -626,12 +632,16 @@ class Form:
     def is_on(self) -> bool:
         if self.form == "written":
             return bool(store.get("nightly").enabled and self.fake.written["nightly"].enabled)
+        if self.form == "daemon":
+            return bool(store.get("web").enabled and self.fake.written["web"].enabled)
         if self.form == "adopted":
             return bool(self.fake.foreign["site.service"].enabled)
         return bool(self.switches["relay.enabled"])
 
 
 FORMS = ["written", "adopted", "module"]
+#: The forms with a written daemon beside them, for the ends that apply to each kind.
+KINDS = ["written", "daemon", "adopted", "module"]
 
 
 @pytest.fixture
@@ -739,7 +749,7 @@ def test_remove_ends_the_approval(on_approved, capsys, fake):
     assert run(capsys, "enable", row.name)[0] == 3
 
 
-@pytest.mark.parametrize("on_approved", FORMS, indirect=True)
+@pytest.mark.parametrize("on_approved", KINDS, indirect=True)
 def test_an_agents_off_is_a_pause_and_the_approval_turns_it_on_again(on_approved,
                                                                      capsys, agent):
     row = on_approved
@@ -773,6 +783,100 @@ def test_the_pages_off_ends_the_approval(fake, capsys, monkeypatch, person):
     assert ledger().last_ended("services/nightly").end_reason == approvals.ENDED_OFF_PAGE
 
 
+# --- no write turns an off outside into a standing approval -------------------------------
+
+@pytest.fixture
+def form_off(request, fake, site):
+    """A row of the form `request.param`, off, with no approval or request."""
+    switches = request.getfixturevalue("jotter") if request.param == "module" else None
+    return Form(request.param, fake, site, switches)
+
+
+def _refused_and_asked(capsys, row) -> None:
+    """An agent's enable of `row` is refused, a new request is recorded, and the row
+    stays off."""
+    before = {r.id for r in ledger().requests}
+    code, _out, err = run(capsys, "enable", row.name)
+    assert code == 3 and "is not approved to turn on from here" in err
+    assert waiting(row.id) is not None and waiting(row.id).id not in before
+    assert not row.is_on() and standing(row.id) is None
+
+
+@pytest.mark.parametrize("form_off", KINDS, indirect=True)
+def test_the_persons_own_turn_on_then_an_off_outside_ends_the_approval(
+        form_off, capsys, person, agent):
+    row = form_off
+    person["answer"] = True
+    assert run(capsys, "enable", row.name)[0] == 0
+    assert row.is_on() and standing(row.id) is not None
+    row.off_outside()
+    person["answer"], agent["harness"] = False, "claude"
+    _refused_and_asked(capsys, row)
+    assert ledger().last_ended(row.id).end_reason == approvals.ENDED_OFF_OUTSIDE
+
+
+@pytest.mark.parametrize("kind", ["timer", "daemon", "adopted"])
+def test_the_persons_add_with_enable_then_an_off_outside_ends_the_approval(
+        fake, capsys, person, agent, kind):
+    if kind == "adopted":
+        fake.foreign["site.service"] = Unit("daemon", enabled=False)
+        argv = ["add", "site", "--unit", "site.service", "--enable"]
+    else:
+        argv = ["add", "nightly", *(["--timer", "--every", "30m"] if kind == "timer" else []),
+                "--enable", "--", PY, "-c", "pass"]
+    code, _out, err = run(capsys, *argv)
+    assert code == 0, err
+    name = argv[1]
+    assert standing(f"services/{name}") is not None
+    if kind == "adopted":
+        fake.foreign["site.service"].enabled = fake.foreign["site.service"].active = False
+    else:
+        fake.written["nightly"].enabled = fake.written["nightly"].active = False
+    person["answer"], agent["harness"] = False, "claude"
+    code, _out, err = run(capsys, "enable", name)
+    assert code == 3 and "is not approved to turn on from here" in err
+    assert waiting(f"services/{name}") is not None and standing(f"services/{name}") is None
+
+
+@pytest.mark.parametrize("form_off", KINDS, indirect=True)
+def test_the_persons_approve_of_a_row_that_is_on_then_an_off_outside_ends_it(
+        form_off, capsys, monkeypatch, person, agent):
+    row = form_off
+    run(capsys, "enable", row.name)  # turned on by the person: on, and approved
+    person["answer"] = True
+    assert run(capsys, "revoke", row.name)[0] == 0  # on without approval now
+    approve_at_terminal(monkeypatch, capsys, row.name)
+    assert row.is_on() and standing(row.id) is not None
+    row.off_outside()
+    person["answer"], agent["harness"] = False, "claude"
+    _refused_and_asked(capsys, row)
+
+
+@pytest.mark.parametrize("on_approved", KINDS, indirect=True)
+def test_an_agents_disable_of_a_row_turned_off_outside_does_not_pause_it(on_approved,
+                                                                       capsys):
+    row = on_approved
+    row.off_outside()
+    assert run(capsys, "disable", row.name)[0] == 0
+    assert standing(row.id) is None
+    assert ledger().last_ended(row.id).end_reason == approvals.ENDED_OFF_OUTSIDE
+    _refused_and_asked(capsys, row)
+
+
+@pytest.mark.parametrize("form_off", KINDS, indirect=True)
+def test_after_the_persons_turn_on_an_agents_off_is_a_pause(form_off, capsys, person,
+                                                            agent):
+    row = form_off
+    person["answer"] = True
+    assert run(capsys, "enable", row.name)[0] == 0
+    person["answer"], agent["harness"] = False, "claude"
+    assert run(capsys, "disable", row.name)[0] == 0
+    assert standing(row.id).paused is not None and not row.is_on()
+    code, _out, err = run(capsys, "enable", row.name)
+    assert code == 0, err
+    assert row.is_on() and ledger().requests == ()
+
+
 # --- a decline ---------------------------------------------------------------------------
 
 def test_a_decline_refuses_the_retry_and_after_remove_and_add_is_only_shown(
@@ -798,7 +902,7 @@ def test_a_decline_refuses_the_retry_and_after_remove_and_add_is_only_shown(
     assert run(capsys, "remove", "nightly")[0] == 0
     assert ledger().decline("services/nightly").live is False
     code, _out, err = run(capsys, "add", "nightly", "--timer", "--every", "30m",
-                          "--enable", "--", "/usr/bin/python3", "-m", "http.server")
+                          "--enable", "--", PY, "-m", "http.server")
     assert code == 3 and "is not approved to turn on from here" in err
     assert waiting().block.split("\n")[-1].startswith("  you declined this on ")
     # The person's approve clears the decline.
