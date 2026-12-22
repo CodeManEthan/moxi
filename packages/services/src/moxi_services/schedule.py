@@ -197,6 +197,7 @@ MATCH_PARTS = (
                           "isolate", "edit", "set-property", "revert"]),
     _word("systemd-run") + _BETWEEN + r"--(?:on-|timer-property)",
     _command_word("at", "batch", "crontab"),
+    _all(["cmd"], ["at", "batch", "crontab"]),          # cmd's /c and /k start a command
     _word("busctl", "dbus-send", "gdbus", "qdbus") + _BETWEEN + "systemd1",
     _pair(["loginctl"], ["enable-linger"]),
     _pair(["launchctl"], ["load", "bootstrap", "enable", "submit"]),

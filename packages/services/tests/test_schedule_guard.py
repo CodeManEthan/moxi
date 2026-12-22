@@ -128,13 +128,16 @@ def test_the_pre_filter_passes_a_scheduler_word_wherever_the_judge_reads_one(bef
 
 @pytest.mark.parametrize("command", [
     "sh -c 'crontab jobs'", 'bash -lc "at now"', "bash <<'EOF'\ncrontab jobs\nEOF",
+    "cmd /c at now", "cmd /k crontab -e", 'cmd.exe /c "at 10:00 x"', "CMD /C AT now",
+    'cmd /d /s /c "at now"', "cmd //c at now", "cmd /v:on /k batch", "cmd /c @at now",
 ])
 def test_the_pre_filter_passes_a_scheduler_word_handed_to_a_shell(command):
     assert judged(command) is not None
 
 
 @pytest.mark.parametrize("piece", [
-    "\n", " ", "sudo ", "A=b ", "> a ", "a/", "cp a b\n", "tmux moxi services xdotool "])
+    "\n", " ", "sudo ", "A=b ", "> a ", "a/", "cp a b\n", "tmux moxi services xdotool ",
+    "cmd /c ", "cmd /c sudo "])
 def test_the_pre_filter_reads_a_long_text_in_time(piece):
     """A pattern whose time grows with the square of the text takes minutes here."""
     long = "sudo " + piece * (40_000 // len(piece))
