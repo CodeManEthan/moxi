@@ -169,6 +169,7 @@ import { PROJECTS_STYLES, ProjectsTab } from "./projects.ts";
 import { PRICES_STYLES, PricesTab } from "./prices.ts";
 import { PRICE_FORM_STYLES, PriceForm } from "./price-form.ts";
 import { fillChoices } from "./price-form-model.ts";
+import { keepPresses } from "./press.ts";
 import {
   agentLabels, agentsHead, ANOTHER_SESSION, cacheWord, CHART_HEAD, COMPARE_WITH, MAIN_ONLY, NO_REQUESTS, RESTART_LABEL,
   sessionHead, sessionsPageRoute, TAB_CHART, tabMap, WENT_TO, wentTo,
@@ -805,7 +806,7 @@ export class UsagePage extends LitElement {
         }
       });
     }
-    this.#stops.push(watchState(update));
+    this.#stops.push(watchState(update), keepPresses(this));
     this.#resize = new ResizeObserver((entries) => {
       const found = Math.floor(entries[0]?.contentRect.width ?? 0);
       if (found > 0 && found !== this.width) this.width = found;

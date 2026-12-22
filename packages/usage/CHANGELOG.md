@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A press on a button or a link of the Usage page counts though the page moves it while the
+  press is down. The line about a window that fills early arrives a moment after the page
+  opens and moves everything under it, and a press on `Add a price for it` just then did
+  nothing.
 - The model table knows Claude Opus 5.6 and Claude Sonnet 5.6: their prices, Opus 5.6's
   fast tier and their 1M-token windows. Before, a session on either had no context
   window and no restart point, so its context warning never came.

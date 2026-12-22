@@ -28,6 +28,8 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
 BOXES = ("Input", "Cache read", "Cache write, 5 min", "Cache write, 1 h", "Output")
 #: Prints the path of usage's config file in the environment it runs in.
 CONFIG_FILE = "from moxi.paths import Layout; print(Layout('usage').config_file())"
+#: How long a test waits for a route it holds to reach its handler.
+HELD_MS = 10_000
 
 
 @pytest.fixture(scope="module")
@@ -85,6 +87,53 @@ def test_add_a_price_opens_the_form_for_the_model_with_no_price(page, shell):
     expect(form).to_have_count(0)
     expect(tab.get_by_role("button", name="Add a price for it")).to_be_focused()
     assert config_text(shell) == before
+
+
+def until_held(page, held: list) -> None:
+    """Waits, inside Playwright's calls so its route handlers run, until `held` holds a route."""
+    for _ in range(HELD_MS // 50):
+        if held:
+            return
+        page.wait_for_timeout(50)
+    raise AssertionError("the limits read was not held")
+
+
+@pytest.mark.parametrize("up", ["where it went down", "dragged off"])
+def test_a_press_on_add_a_price_that_straddles_the_limits_answer(page, up):
+    """The limits answer draws the band above the strip, so the act moves down under a press
+    that went down on it before the answer. Coming up where it went down opens the form, once;
+    dragged off the act's old box first, nothing."""
+    held: list = []
+    limits = re.compile(r".*/m/usage/api/limits$")
+    page.route(limits, lambda route: held.append(route))
+    panel, tab = prices(page)
+    until_held(page, held)
+    act = tab.get_by_role("button", name="Add a price for it")
+    act.evaluate("act => { window.__clicks = 0; act.addEventListener('click', () => { window.__clicks += 1; }); }")
+    box = act.bounding_box()
+    assert box is not None
+    x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+    page.mouse.move(x, y)
+    page.mouse.down()
+
+    for route in held:
+        route.continue_()
+    page.unroute(limits)
+    expect(panel.locator("[data-part=band]")).to_be_visible()
+    moved = act.bounding_box()
+    assert moved is not None and moved["y"] >= box["y"] + box["height"], (box, moved)
+
+    form = panel.get_by_role("dialog", name=f"A price for {UNPRICED}")
+    if up == "dragged off":
+        page.mouse.move(x, box["y"] - box["height"])
+        page.mouse.up()
+        assert page.evaluate("window.__clicks") == 0
+        expect(form).to_have_count(0)
+        return
+    page.mouse.up()
+    expect(form).to_be_visible()
+    expect(boxes(form)[0]).to_be_focused()
+    assert page.evaluate("window.__clicks") == 1
 
 
 def test_fill_puts_a_priced_models_prices_in_the_boxes_and_saves_nothing(page, shell):
