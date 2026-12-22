@@ -1433,7 +1433,7 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
                        env=env, say=say, **options)
             if done.ran is not None:
                 # A result on record ends its session, whoever recorded it.
-                cloud_send.Sessions(cloud_repo, env).remove(done.branch)
+                cloud_send.Sessions(cloud_repo, env, say).remove(done.branch)
             return done
         except _AlreadyChecked as exc:
             return exc.found

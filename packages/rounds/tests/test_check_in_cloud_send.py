@@ -4,6 +4,7 @@ count of sessions and the wait, an install meanwhile, and asking afresh."""
 
 from __future__ import annotations
 
+import errno
 import json
 import shlex
 import shutil
@@ -683,6 +684,18 @@ def test_the_outcome_waits_for_a_round_s_lock_that_is_held(one_try, monkeypatch)
 
 # -- the count of sessions ---------------------------------------------------------------------
 
+def unwritable(monkeypatch):
+    """Have the disk hold no more of any count of sessions."""
+    real = cloud_send.files.update
+
+    def update(path, *args, **options):
+        if cloud_send.SESSIONS_DIR in Path(path).parts:
+            raise OSError(errno.ENOSPC, "no space left", str(path))
+        return real(path, *args, **options)
+
+    monkeypatch.setattr(cloud_send.files, "update", update)
+
+
 def test_a_session_counts_until_it_is_removed_or_its_wait_ends(monkeypatch):
     now = [1000.0]
     monkeypatch.setattr(cloud_send, "_now", lambda: now[0])
@@ -725,6 +738,23 @@ def test_a_session_counted_while_the_clock_was_ahead_counts_no_longer_than_its_w
     counted.add("b", wait_s=100, at_once=2)  # an add writes it down too
     now[0] += 100
     assert counted.others("c", wait_s=100) == 0
+
+
+def test_a_count_that_can_t_be_written_holds_no_place_and_removes_nothing_aloud(monkeypatch):
+    now, said = [1000.0 + 30 * 86400], []
+    monkeypatch.setattr(cloud_send, "_now", lambda: now[0])
+    counted = cloud_send.Sessions("proj-a", say=said.append)
+    counted.add("ahead", wait_s=100, at_once=9)
+    now[0] = 1000.0
+    counted.add("b", wait_s=50, at_once=9)
+    counted.file.write_text(json.dumps({"ahead": 1000.0 + 30 * 86400, "b": 1050.0}))
+    unwritable(monkeypatch)
+
+    assert counted.others("c", wait_s=100) == 1
+    counted.remove("b")
+    assert "no space left" in said[0]
+    with pytest.raises(cloud_send.NoResult, match="no space left"):
+        counted.add("c", wait_s=100, at_once=9)
 
 
 # -- a waiting check ---------------------------------------------------------------------------
@@ -799,6 +829,44 @@ def test_one_waiting_check_asks_sends_waits_and_records(waits, fields, state, ki
 
     again = waits.run()
     assert (again.state, again.already, len(waits.cloud.fires)) == (state, True, 1)
+
+
+def test_a_count_that_can_t_be_written_never_decides_how_a_result_ends(
+        waits, monkeypatch, capsys):
+    waits.on_sleep = at_sleep(1, lambda: (waits.answer(), unwritable(monkeypatch)))
+
+    assert main(["check", ROUND, "B1", "--wait"]) == 0
+
+    assert waits.kinds()[-1] == "check.ran" and "no space left" in capsys.readouterr().err
+
+
+def test_a_count_that_can_t_be_written_sends_nothing_and_is_worth_running_again(
+        waits, monkeypatch, capsys):
+    with monkeypatch.context() as patched:
+        unwritable(patched)
+        assert main(["check", ROUND, "B1", "--wait"]) == 75
+
+    said = capsys.readouterr().err
+    assert "no space left" in said and "Traceback" not in said
+    assert waits.kinds() == ["check.requested"] and waits.cloud.fires == []
+    waits.on_sleep = at_sleep(1, waits.answer)
+    assert waits.run().state == "green" and len(waits.cloud.fires) == 1
+
+
+def test_a_refusal_whose_count_can_t_be_written_is_tried_again(waits, monkeypatch):
+    def refused():
+        unwritable(patched)
+        return answer(status=429, refused="busy")
+
+    waits.cloud.answers = [refused]
+    with monkeypatch.context() as patched:
+        def slept(n):
+            patched.undo() if n == 1 else waits.answer()
+
+        waits.on_sleep = slept
+        assert waits.run().state == "green"
+    assert len(waits.cloud.fires) == 2
+    assert [line for line in waits.said if "no space left" in line]
 
 
 def test_if_due_sends_and_waits_and_yields_to_a_run_on_record(waits):

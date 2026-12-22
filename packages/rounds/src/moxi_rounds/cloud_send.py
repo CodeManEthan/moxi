@@ -292,10 +292,14 @@ class Sessions:
     nothing, and none counts for longer than `wait_s` from now: a row that ends later was
     counted while the clock was ahead, or `wait_s` was longer, and is written down to that.
     A file that can't be read counts none: it is only the bound, and nothing else is
-    decided by it."""
+    decided by it. One that can't be written stops a send, with `NoResult`, and nothing
+    else: any other change it refuses is told to `say` and passed over."""
 
-    def __init__(self, repo: str, env=None) -> None:
+    def __init__(self, repo: str, env=None,
+                 say: Callable[[str], None] | None = None) -> None:
+        self.repo = repo
         self.file = sessions_file(repo, env)
+        self.say = say or (lambda _line: None)
 
     @staticmethod
     def _rows(raw: bytes | None) -> dict[str, float]:
@@ -304,7 +308,7 @@ class Sessions:
         except ValueError:
             return {}
         now_s = _now()
-        return {branch: float(until_s) for branch, until_s in
+        return {branch: until_s for branch, until_s in
                 (rows.items() if isinstance(rows, dict) else ())
                 if isinstance(until_s, int | float) and until_s > now_s}
 
@@ -321,14 +325,20 @@ class Sessions:
         except OSError:
             return 0
         rows = self._rows(raw)
-        if any(until_s > _now() + wait_s for until_s in rows.values()):
-            files.update(self.file, lambda raw: json.dumps(
-                self._bounded(raw, wait_s)).encode())
+        latest_s = _now() + wait_s
+        if any(until_s > latest_s for until_s in rows.values()):
+            try:
+                files.update(self.file, lambda raw: json.dumps(
+                    self._bounded(raw, wait_s)).encode())
+            except OSError:
+                # Not written down, such a row would hold its place for good.
+                rows = {one: until_s for one, until_s in rows.items() if until_s <= latest_s}
         return len(set(rows) - {branch})
 
     def add(self, branch: str, *, wait_s: float, at_once: int) -> bool:
         """Count the session of `branch` for `wait_s` seconds, unless `at_once` others are
-        going; whether it is counted now. A branch has one row at most."""
+        going; whether it is counted now. A branch has one row at most. Raises `NoResult`
+        where the file can't be written, since a session no count holds has no bound."""
         added = False
 
         def change(raw: bytes | None) -> bytes:
@@ -340,20 +350,29 @@ class Sessions:
                 rows[branch] = _now() + wait_s
             return json.dumps(rows).encode()
 
-        files.update(self.file, change)
+        try:
+            files.update(self.file, change)
+        except OSError as exc:
+            raise NoResult(
+                f"the count of {self.repo}'s cloud sessions could not be written, so "
+                f"nothing was sent: {exc}",
+                "make room or let rounds write there, then run the check again") from None
         return added
 
     def remove(self, branch: str) -> None:
-        """Count the session of `branch` no more."""
-        if not self.file.exists():
-            return
-
+        """Count the session of `branch` no more. Never raises for the file: a row that
+        stays ends by itself."""
         def change(raw: bytes | None) -> bytes:
             rows = self._rows(raw)
             rows.pop(branch, None)
             return json.dumps(rows).encode()
 
-        files.update(self.file, change)
+        try:
+            if self.file.exists():
+                files.update(self.file, change)
+        except OSError as exc:
+            self.say(f"the count of {self.repo}'s cloud sessions could not be written: "
+                     f"{exc}; {branch} counts there until its wait ends")
 
 
 # -- one try ---------------------------------------------------------------------------------
@@ -751,7 +770,7 @@ class Checked:
             # read as unsent.
             commit = found.read.head or self._commit(state, request)
             branch = str(request["branch"])
-            counted = Sessions(self.repo, self.env)
+            counted = Sessions(self.repo, self.env, self.say)
             if not counted.add(branch, wait_s=float(table["wait_s"]),
                                at_once=int(table["at_once"])):
                 raise _Full
