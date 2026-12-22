@@ -648,10 +648,16 @@ def test_a_far_command_ends_by_an_interrupt_it_sends_itself(tmp_path, mode, name
     # outright; with the signal ignored it goes on to exit 7.
     words = [sys.executable, "-c",
              f"import os; os.kill(os.getpid(), {int(signum)}); raise SystemExit(7)"]
-    if mode == "line":
-        run = FarRun(tmp_path, work, run_dir, mode="line", line=shlex.join(words))
-    else:
-        run = FarRun(tmp_path, work, run_dir, words)
+    # These tests may have been started with either signal ignored, which a child keeps. A
+    # signal that has a handler here is at its default in the far shell.
+    before = signal.signal(signum, lambda *_: None)
+    try:
+        if mode == "line":
+            run = FarRun(tmp_path, work, run_dir, mode="line", line=shlex.join(words))
+        else:
+            run = FarRun(tmp_path, work, run_dir, words)
+    finally:
+        signal.signal(signum, before)
     run.wait()
     assert run.exit_line() == 128 + signum, run.stderr()
     assert not run_dir.exists()
