@@ -4653,6 +4653,17 @@ is open; a level and an urgent mark are read from the same open build. Once a bu
 a level on record, the level is all that is read, whatever urgent mark it also carries.
 A round that can't be read raises.
 
+Interface 12 adds to interface 4's `check_due` for a queue that waits for a build's
+verdict: `check_due` may answer `check-waits-verdict`, and every answer carries `early`.
+`check-waits-verdict` is read last, after `check-step-owned`: the project's check table
+sets `wait_for_verdict = true` and the stage's verification does not count at the tip
+(its `verify-build` step is neither done nor skipped; a flow with no such step counts
+as verified), so the check would be due but for the verdict. `early` is true with it
+where the table's `precheck_before_verdict` names any part, and false on every other
+answer, a due one included. With `wait_for_verdict` off or left out every answer reads
+as before, `early` false. A launcher reading interface 4 takes the new reason as any
+other that isn't due.
+
 A call never writes, the index included, `make_step_scratch` apart. A round whose log can't be read is returned as
 unreadable, with the file and the line, and is never left out. What a command refuses,
 its call raises as a `moxi_rounds.errors.RoundsError`, with `reason`, `fix` and

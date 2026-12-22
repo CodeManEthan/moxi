@@ -9,7 +9,8 @@ queuing a stage's check.
   table's model per harness for that tier, plus `default_model` when the tier names one
   model for every harness), `role`, `lead` and `work`.
 - `check_due(name, stage)` says whether a stage's check is due to be run now, after a
-  job that builds it ended: due, or the first reason it isn't (`DUE_REASONS`).
+  job that builds it ended: due, or the first reason it isn't (`DUE_REASONS`), and
+  whether the parts of the pre-check that run before a verdict are owed now (`early`).
 - `stage_build(name, stage)` reads one stage's build: its state (`STAGE_STATES`), its
   repo, that repo's `origin` URL, the round's lead and, for an open build, its
   `worktree` and `scratch` folders, reading git for that stage only.
@@ -19,6 +20,7 @@ Nothing here writes: no log, no generated file, and not the index either.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 
 from . import (brake, builds, check_line, checking, drift, flows, folders, index, leads,
@@ -219,8 +221,9 @@ CHECK_FAILED_AT_TIP = "check-failed-at-tip"
 CHECK_NOT_READY = "check-not-ready"
 CHECK_IN_LINE = "check-in-line"
 CHECK_STEP_OWNED = "check-step-owned"
+CHECK_WAITS_VERDICT = "check-waits-verdict"
 DUE_REASONS = (BUILD_ENDED, CHECK_PASSED_AT_TIP, CHECK_FAILED_AT_TIP, CHECK_NOT_READY,
-               CHECK_IN_LINE, CHECK_STEP_OWNED)
+               CHECK_IN_LINE, CHECK_STEP_OWNED, CHECK_WAITS_VERDICT)
 
 
 def check_due(name: str, stage: str, *, settings=None) -> dict:
@@ -236,14 +239,19 @@ def check_due(name: str, stage: str, *, settings=None) -> dict:
     - `check-in-line`: a ticket of the machine's check line, waiting or holding a
       place, names the round, the stage and the check;
     - `check-step-owned`: the stage's check step has an active worker record, a name
-      or `queued`.
+      or `queued`;
+    - `check-waits-verdict`: the project's check table sets `wait_for_verdict` and the
+      stage's verification does not count at the tip: its `verify-build` step reads
+      neither done nor skipped. A flow with no such step counts as verified.
 
     Returns `{"round", "stage", "due", "reason", "detail", "cwd", "lead", "tip",
-    "run"}`: `detail` a line saying why it isn't due (None when due), `cwd` the build's
+    "run", "early"}`: `detail` a line saying why it isn't due (None when due), `cwd` the build's
     worktree, `lead` the round's lead's name and `tip` the branch's tip, each None where
     it can't be read; `run` is the run at the tip a reason names, as `{"n", "exit",
     "log"}` (the run's event number, its exit code, None for a run ended at its time
-    limit, and its output file), else None. Takes no lock and writes nothing.
+    limit, and its output file), else None. `early` is true with `check-waits-verdict`
+    where the table's `precheck_before_verdict` names any part, and false on every
+    other answer. Takes no lock and writes nothing.
     """
     if not isinstance(name, str) or not name.strip():
         raise BadArgument("nothing says which round to read",
@@ -259,7 +267,7 @@ def check_due(name: str, stage: str, *, settings=None) -> dict:
     said = {"round": found.name, "stage": stage, "due": False, "reason": None,
             "detail": None, "cwd": None,
             "lead": None if lead_info is None else lead_info["name"],
-            "tip": None, "run": None}
+            "tip": None, "run": None, "early": False}
 
     def not_due(reason: str, detail: str) -> dict:
         return {**said, "reason": reason, "detail": detail}
@@ -319,6 +327,18 @@ def check_due(name: str, stage: str, *, settings=None) -> dict:
     if owner is not None:
         whose = "queued for the pull" if owner.queued else f"held by {owner.worker}"
         return not_due(CHECK_STEP_OWNED, f"the check step of {stage} is {whose}")
+
+    table = own.build_setting(settings, build.repo, "check")
+    table = table if isinstance(table, Mapping) else {}
+    verified = next((one for one in every
+                     if one.step == steps.VERIFY_BUILD and one.stage == stage), None)
+    if (table.get("wait_for_verdict") is True and verified is not None
+            and not verified.settled):
+        which = "its tip" if tip is None else f"its tip {tip[:12]}"
+        return {**not_due(CHECK_WAITS_VERDICT,
+                          f"the check of {stage} waits for a publishable verdict at "
+                          f"{which}"),
+                "early": bool(table.get("precheck_before_verdict"))}
     return {**said, "due": True}
 
 
