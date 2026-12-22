@@ -23,6 +23,9 @@ services knows, and repeat none of those:
   config that doesn't read, with its own fix), a record that doesn't read, or a ring of
   the last day answered `off` or `failed`; `ok` otherwise, with the last day's alerts
   counted by reader.
+- `schedule guard`: `off` while turns isn't installed (needing turns) or the guard's
+  switch `schedule_guard.enabled` is off, each with its fix; `warn` when turns won't load
+  or the config doesn't read; `ok` while it is on.
 
 They finish inside the doctor's limit whatever the row count: each supervisor read gets
 `STATUS_SECONDS` in a worker thread. A status read that overruns leaves every stored row
@@ -55,6 +58,8 @@ TIMERS_ROW = "timer inventory"
 STATUS_SECONDS = 3.0
 #: The alert pass's row.
 ALERTS_ROW = "alerts"
+#: The schedule guard's row.
+SCHEDULE_GUARD_ROW = "schedule guard"
 #: The row that counts the rows running without approval.
 APPROVALS_ROW = "approvals"
 #: How many of those rows the approvals row names.
@@ -76,6 +81,7 @@ def rows() -> Iterator[Row]:
     yield from _unregistered_timer_rows()
     yield from _approval_rows()
     yield alerts_row()
+    yield schedule_guard_row()
 
 
 def _unregistered_timer_rows() -> Iterator[Row]:
@@ -291,5 +297,37 @@ def alerts_row(*, now: float | None = None, comms=alerts.LOAD) -> Row:
                f"reader: {by}")
 
 
+def schedule_guard_row() -> Row:
+    """The schedule guard's row: `off` without turns or with its switch off, `ok` on."""
+    from moxi import modules
+
+    from .schedule import SWITCH
+
+    turns = modules.load("turns")
+    if turns.state == modules.ABSENT:
+        return Row(MODULE, SCHEDULE_GUARD_ROW, "off",
+                   "turns isn't installed, so a shell command that turns on a timer isn't "
+                   "refused", "moxi install turns", needs="turns")
+    if not turns.ok:
+        why = turns.reason or f"turns is {turns.state}"
+        return Row(MODULE, SCHEDULE_GUARD_ROW, "warn",
+                   f"turns is broken ({why}), so a shell command that turns on a timer "
+                   f"isn't refused", "moxi doctor turns")
+    try:
+        enabled = bool(moxi.config.load(MODULE, state.schema())[SWITCH])
+    except moxi.config.ConfigError as exc:
+        return Row(MODULE, SCHEDULE_GUARD_ROW, "warn",
+                   f"services' config can't be read, so the guard's switch is unknown: "
+                   f"{exc.problem}", exc.fix)
+    if not enabled:
+        return Row(MODULE, SCHEDULE_GUARD_ROW, "off",
+                   f"{SWITCH} is off, so a shell command that turns on a timer isn't "
+                   f"refused", f"moxi config set services {SWITCH} true")
+    return Row(MODULE, SCHEDULE_GUARD_ROW, "ok",
+               "on: a shell command that turns on a timer or a login service is refused "
+               "and sent to moxi services")
+
+
 __all__ = ["ALERTS_ROW", "APPROVALS_NAMED", "APPROVALS_ROW", "RING_FAILED_FIX", "RING_OFF_FIX", "RING_WARN_S",
-           "STATUS_SECONDS", "alerts_row", "rows"]
+           "SCHEDULE_GUARD_ROW", "STATUS_SECONDS", "alerts_row", "rows",
+           "schedule_guard_row"]

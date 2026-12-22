@@ -640,6 +640,13 @@ def waiting_codes(conn: sqlite3.Connection) -> set[str]:
     return {r[0] for r in conn.execute("SELECT code FROM requests WHERE ended IS NULL")}
 
 
+def read_waiting_codes(where: str | None = None) -> set[str]:
+    """The codes of every waiting request. Never writes. A missing store, and one before
+    schema version 5, has none. Raises as `read_rows` does."""
+    return _read(where, lambda conn, version: waiting_codes(conn) if version >= 5 else set(),
+                 set())
+
+
 def insert_request(conn: sqlite3.Connection, request: Request) -> None:
     """Record `request`, waiting."""
     conn.execute(f"INSERT INTO requests ({', '.join(_REQUESTS)}) VALUES "
@@ -711,6 +718,6 @@ __all__ = [
     "read_rows", "read_module_stops", "get", "of_project", "writing", "write",
     "migrate_existing", "fetch", "insert", "set_enabled", "set_removing", "set_stopped",
     "set_module_stop", "delete", "Request", "Approval", "Decline", "Ledger", "ledger_of",
-    "read_ledger", "waiting_codes", "insert_request", "end_request", "insert_approval",
+    "read_ledger", "read_waiting_codes", "waiting_codes", "insert_request", "end_request", "insert_approval",
     "end_approval", "mark_used", "mark_paused", "set_decline", "clear_decline",
     "forget_approvals"]
