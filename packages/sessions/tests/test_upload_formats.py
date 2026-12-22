@@ -22,11 +22,11 @@ def places(own_config, tmp_path):
     live = tmp_path / "live"
     write_config(own_config, textwrap.dedent(f"""\
         [claude]
-        projects = "{live / 'claude'}"
+        projects = "{(live / 'claude').as_posix()}"
         [codex]
-        sessions = "{live / 'codex'}"
+        sessions = "{(live / 'codex').as_posix()}"
         [opencode]
-        database = "{live / 'opencode.db'}"
+        database = "{(live / 'opencode.db').as_posix()}"
         """))
     return SimpleNamespace(live=live, export=tmp_path / "export", config=own_config)
 
@@ -82,7 +82,7 @@ def test_claude_code_claims_transcript_lines_and_not_export_text_or_rollouts(tmp
 def test_a_claude_code_export_text_file_is_refused(places):
     places.export.mkdir(parents=True)
     text = places.export / "conversation.txt"
-    text.write_text("> hi\n\n⏺ hello\n")
+    text.write_text("> hi\n\n⏺ hello\n", encoding="utf-8")
     result = _upload(text)
     assert not result.ok
     assert _refusals(result)["conversation.txt"].startswith("not a file Moxi can read")

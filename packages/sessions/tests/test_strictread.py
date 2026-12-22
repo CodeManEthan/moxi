@@ -192,6 +192,40 @@ def test_up_after_a_wildcard_cant_be_read(spots):
         assert not sh(spots, command), command
 
 
+def test_copilot_and_muse_are_read_by_their_fields(spots):
+    kept = spots["kept"]
+    for harness, tool, form in (
+            ("copilot", "Read", lambda p: {"path": str(p)}),
+            ("copilot", "Grep", lambda p: {"pattern": "x", "path": str(p)}),
+            ("copilot", "Glob", lambda p: {"pattern": "*.md", "path": str(p.parent)}),
+            ("copilot", "Write", lambda p: {"path": str(p), "file_text": "x"}),
+            ("copilot", "Edit", lambda p: {"path": str(p), "old_str": "a", "new_str": "b"}),
+            ("muse", "read_file", lambda p: {"path": str(p)}),
+            ("muse", "search", lambda p: {"pattern": "x", "paths": [str(p)]}),
+            ("muse", "write_file", lambda p: {"path": str(p), "content": "x"}),
+            ("muse", "edit_file", lambda p: {"path": str(p), "find": "a", "replace": "b"}),
+            ("muse", "bash", lambda p: {"command": f"cat {word(p)}",
+                                        "workdir": str(p.parent)})):
+        assert reads(spots, tool, form(kept), harness=harness), (harness, tool)
+        assert not reads(spots, tool, form(spots["work"] / "mine.md"), harness=harness), \
+            (harness, tool)
+    assert reads(spots, "Grep", {"pattern": "x"}, harness="copilot",
+                 cwd=str(spots["home"]))
+    assert reads(spots, "search", {"pattern": "x"}, harness="muse",
+                 cwd=str(spots["home"]))
+    assert not reads(spots, "search", {"pattern": "x", "paths": [str(spots["work"])]},
+                     harness="muse")
+    assert reads(spots, "search", {"pattern": "x", "path": str(kept)}, harness="muse")
+    assert reads(spots, "search", {"pattern": "x", "paths": [str(spots["work"])],
+                                   "path": str(kept)}, harness="muse")
+    with pytest.raises(ValueError, match="can't be read"):
+        reads(spots, "Write", {"path": str(kept)}, harness="copilot")
+    with pytest.raises(ValueError, match="no path that can be read"):
+        reads(spots, "Read", {"file_path": str(kept)}, harness="copilot")
+    with pytest.raises(ValueError, match="no path that can be read"):
+        reads(spots, "search", {"paths": [3]}, harness="muse")
+
+
 def test_a_file_tools_path_is_taken_letter_for_letter(spots):
     make_link(spots["work"] / "[l]", spots["kept"])
     assert reads(spots, "Read", {"file_path": "[l]/x.md"})
@@ -708,6 +742,16 @@ def test_on_windows_every_tool_and_spelling_is_read(windows_rules):
         assert not hit(tool, tool_input), (tool, tool_input)
     with pytest.raises(ValueError, match="after a wildcard"):
         hit("Glob", {"pattern": "sub\\*\\..\\..\\..\\Users\\Some One\\notes\\*"})
+    # Copilot names the shell Bash on Windows too, and that call may be PowerShell.
+    # A quoted path is a path in either dialect; `~\NOTES` is PowerShell's own.
+    assert hit("Bash", {"command": "gc ~\\NOTES\\a.md"}, harness="copilot")
+    assert not hit("Bash", {"command": "gc ~\\NOTES\\a.md"}, harness="claude")
+    got = turns.ToolCall(harness="copilot", session_id="s", agent_id=None, tool="Bash",
+                         input={"command": "$env:KEPT_HOME = 'x'"}, cwd="C:\\work", env={})
+    assert api.changed_env(got, ("KEPT_HOME",)) == "KEPT_HOME"
+    claude = turns.ToolCall(harness="claude", session_id="s", agent_id=None, tool="Bash",
+                           input={"command": "$env:KEPT_HOME = 'x'"}, cwd="C:\\work", env={})
+    assert api.changed_env(claude, ("KEPT_HOME",)) is None
 
 
 def test_on_windows_a_path_with_no_drive_and_git_bashs_drives_are_read(windows_rules):

@@ -651,7 +651,9 @@ A guard's judge that needs to know where a call writes reads it with
 its order. Claude Code's `Write`, `Edit` and `NotebookEdit` and OpenCode's `write` and
 `edit` give one `write` entry, its path from OpenCode 1's `filePath` or OpenCode 2's
 `path`; Claude Code's `MultiEdit` gives one from its `file_path` and each of its `edits`'
-`new_string`, joined by a newline; Pi's `write`
+`new_string`, joined by a newline; Copilot's `Write` and `Edit` give one from `path` and
+`file_text` or `new_str`, and Muse's `write_file` and `edit_file` one from `path` and
+`content` or `replace`; Pi's `write`
 gives one from its `path` and `content`, and Pi's `edit` one from its `path` and each of
 its `edits`' `newText`, joined by a newline; a Codex `apply_patch` gives one per section, `add`, `update` or `delete`,
 and an update with `*** Move to:` gives `moved-from` and `moved-to`. The path is as the

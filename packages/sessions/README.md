@@ -674,6 +674,21 @@ Uploaded rows carry `held_in` `"uploaded"`, the list and the page mark them `upl
 and they carry no resume command. A folder an uploaded session names that isn't on this
 machine is in no folder list. The connector serves them like every session.
 
+**From the page.** At the desk, the sessions list's filter line ends in `Upload`, which
+opens a panel naming the formats installed, with a drop area and two pickers (several
+files, or a folder). One drop or pick is one upload: the page sends each file, with its
+position and its path in what was dropped, to sessions' page server, which keeps them in
+`incoming/<run>/` in sessions' state folder, then starts one child, `moxi sessions upload
+--run RUN`, that reads them as one set, as above, and removes the folder at its end. The
+panel shows each file's bytes sent, then what each file brought; the list reads again when
+the upload is done. `--run` is for that child: it takes a run's id, never a path, and
+reads only that run's folder. The record keeps the run's state and its counts by each
+file's position, never a name; a page reloaded mid-upload shows the files as `file 3`. A
+run left behind (opened and never started, or its child gone) is removed by the page's next
+upload and named by the doctor's `uploads` row until then. The page server takes a file up
+to `uploads.max_file_mib` as it stood when the page server started. The phone has no
+`Upload`.
+
 ## Archive folders
 
 A harness deletes or moves old transcripts, so you may keep copies elsewhere: copied out
@@ -972,9 +987,11 @@ is at or under. It reads a shell command's paths as they are written, and follow
 glob, variable or `cd`; a guard that needs those reads them with turns' `shell_paths`.
 Any call the transcript-read guard doesn't judge is read by turns' `touched_files`, so
 every file a write call touches counts: Claude Code's `Write`, `Edit`, `MultiEdit` and
-`NotebookEdit`, OpenCode's and Pi's `write` and `edit`, and each file of a Codex
-`apply_patch`, both ends of a move. With `reach`, it also gives each root at or under a path the call searches
-below (a `Grep` or `Glob` path, Pi's `grep`, `find` and `ls`, every shell word), and a
+`NotebookEdit`, OpenCode's and Pi's `write` and `edit`, Copilot's `Write` and `Edit`,
+Muse's `write_file` and `edit_file`, and each file of a Codex `apply_patch`, both ends of
+a move. With `reach`, it also gives each root at or under a path the call searches
+below (a `Grep` or `Glob` path, Pi's `grep`, `find` and `ls`, Muse's `search`, every
+shell word), and a
 shell command reaches its working folder too, so a search that starts above a root
 reaches it. Paths and roots are compared as written and by their real paths, and on
 Windows and macOS in any case, since their default volumes name a file in any case. A
@@ -989,8 +1006,12 @@ loopback origin in a text, read as the local-path cut reads one, or None. A Pi p
 can't place raises ValueError, so a guard that must fail closed can, and a call that needs
 turns' reader raises LookupError when turns can't be loaded or is too old to have it.
 
-`strict` is for a guard that must fail closed. It reads a tool neither reader knows by its
-input: a `command` or `cmd` as shell text (PowerShell's where the tool's name says so), a
+`strict` is for a guard that must fail closed. Claude Code's and Copilot's `Read`, `Grep`
+and `Glob`, Pi's path tools, Muse's `read_file` and `search`, and each harness's write
+tools are read by their own fields. Copilot's `Read` takes `path`. Muse's `search` takes
+each of its `paths`, or the working folder when it names none. A Copilot `Bash` on Windows
+is read as `sh` and as PowerShell. Any other tool is read by its input: a `command` or
+`cmd` as shell text (PowerShell's where the tool's name says so), a
 string under a key that names a path (each line of it, and each piece between blanks that
 starts as a path does, as well as the whole), and any other string that is wholly an
 absolute, `~` or `file:` path or a list of them, or that holds a separator and no blank.

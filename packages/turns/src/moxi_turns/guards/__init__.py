@@ -307,12 +307,18 @@ TOUCH_KINDS = ("write", "add", "update", "delete", "moved-from", "moved-to")
 #: Each write tool's path fields, the first its input holds counting, and its text field,
 #: per harness. Antigravity's are the names its ACP profile adds. OpenCode 1 names the path `filePath`, OpenCode 2 `path`. Pi's `edit` and
 #: Claude Code's `MultiEdit`, which hold their new text in a list, are read by
-#: `_pi_edit_text` and `_multi_edit_text`.
+#: `_pi_edit_text` and `_multi_edit_text`. Copilot names the path `path` and the new text
+#: `file_text` or `new_str`. Muse's `write_file` and `edit_file` name the path `path` and
+#: the new text `content` or `replace`.
 _WRITE_FIELDS = {("antigravity", "edit_file"): (("file_path",), "content"),
                  ("antigravity", "write_file"): (("file_path",), "content"),
                  ("claude", "Write"): (("file_path",), "content"),
                  ("claude", "Edit"): (("file_path",), "new_string"),
                  ("claude", "NotebookEdit"): (("notebook_path",), "new_source"),
+                 ("copilot", "Edit"): (("path",), "new_str"),
+                 ("copilot", "Write"): (("path",), "file_text"),
+                 ("muse", "edit_file"): (("path",), "replace"),
+                 ("muse", "write_file"): (("path",), "content"),
                  ("opencode", "write"): (("filePath", "path"), "content"),
                  ("opencode", "edit"): (("filePath", "path"), "newString"),
                  ("pi", "write"): (("path",), "content")}
@@ -340,7 +346,9 @@ def touched_files(call: object) -> tuple[TouchedFile, ...]:
     OpenCode 1's `filePath` or OpenCode 2's `path`. Claude Code's `MultiEdit` gives one
     from `file_path` and its edits' `new_string`, each on its own line. Pi's `write`
     gives one `write` entry from `path` and `content`, and Pi's `edit` one from `path`
-    and its edits' `newText`, each edit's on its own line in the call's order. A Codex
+    and its edits' `newText`, each edit's on its own line in the call's order. Copilot's
+    `Write` and `Edit` give one from `path` and `file_text` or `new_str`, and Muse's
+    `write_file` and `edit_file` one from `path` and `content` or `replace`. A Codex
     `apply_patch` gives one entry per section of its `command`: `add`,
     `update` or `delete`, and an update with `*** Move to:` gives `moved-from` for its old
     path and `moved-to` for the target, each with the section's added lines. A line of a
