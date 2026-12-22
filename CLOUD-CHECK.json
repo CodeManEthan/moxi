@@ -1,0 +1,24 @@
+{
+  "tip": "6489e9a5230f35c7c3f903932d485a2ae3474264",
+  "base": "a6afb15ee7e56193034b90db7648f156ccc40a96",
+  "command": "uv run --locked moxi-dev check --base 'a6afb15ee7e56193034b90db7648f156ccc40a96'",
+  "exit": 1,
+  "packages": {
+    "moxi-dev": "passed",
+    "rounds": "failed"
+  },
+  "failed_ids": [
+    "packages/rounds/tests/test_unfenced.py::test_nothing_in_rounds_places_a_file_past_the_choke_points"
+  ],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "moxi-dev": 16,
+    "rounds": 5
+  },
+  "duration_s": 1236,
+  "failure_text": {
+    "packages/rounds/tests/test_unfenced.py::test_nothing_in_rounds_places_a_file_past_the_choke_points": "    def test_nothing_in_rounds_places_a_file_past_the_choke_points():\n        counted = _source_hits()\n        refused = {hit: count for hit, count in counted.items() if hit not in ALLOWED}\n>       assert refused == {}\nE       AssertionError: assert {('cloud_send...line 750'): 1} == {}\nE         \nE         Left contains 1 more item:\nE         {('cloud_send.py', '_start', 'a broad handler, line 750'): 1}\nE         Use -v to get more diff\n\ntests/test_unfenced.py:347: AssertionError"
+  },
+  "notes": "git 2.43.0 (PPA blocked; older than 2.54). Rerun alone of the unfenced test failed the same way. Chromium 1243 symlinked as 1248."
+}
