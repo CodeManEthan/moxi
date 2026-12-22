@@ -2,7 +2,10 @@
 where turns knows no such name.
 
 Each sample writes rounds' config with the guard's switch on and one project whose
-`watched_paths` watch its `packages/*/pyproject.toml`, and returns a write of a file."""
+`watched_paths` watch its `packages/*/pyproject.toml`, and returns a write of a file. The
+guard reads rounds' settings through a reader that checks the whole config. That check reads
+other keys only to say whether the config is valid, so it is taken out here, and what the
+guard itself reads is left."""
 
 from __future__ import annotations
 
@@ -32,33 +35,6 @@ WATCHED = """\
 #: Why a key the guard reads moves no verdict: it adds a line or none, and never refuses.
 NO_VERDICT = ("the guard never refuses, so what a project's watched_paths match moves no "
               "verdict")
-#: Why a key that only rounds' own check of its config reads moves no verdict: a config the
-#: check refuses has the judge answer None, and the guard never refuses.
-CHECKED = ("read by rounds' config check only; the guard never refuses, so it moves no "
-           "verdict")
-
-
-class KeysRead:
-    """Settings that keep the name of each key read from them, in `keys`."""
-
-    def __init__(self, settings):
-        self._settings, self.keys = settings, set()
-
-    def __getitem__(self, key):
-        self.keys.add(key)
-        return self._settings[key]
-
-    def __getattr__(self, name):
-        return getattr(self._settings, name)
-
-
-def left_out() -> dict[str, str]:
-    """The keys the guard reads that it doesn't name, each with the reason. Those that
-    rounds' check of its config reads are taken from the check itself, so a setting added
-    to it needs no line here."""
-    read = KeysRead(own.load())
-    own.check(read)
-    return {**dict.fromkeys(read.keys - {watching.SWITCH}, CHECKED), "projects": NO_VERDICT}
 
 
 def write(where: str, *, tool: str = "Write", harness: str = "claude"):
@@ -85,7 +61,8 @@ def write(where: str, *, tool: str = "Write", harness: str = "claude"):
     return make
 
 
-def test_the_guard_names_the_settings_it_reads():
+def test_the_guard_names_the_settings_it_reads(monkeypatch):
+    monkeypatch.setattr(own, "check", lambda settings: settings)
     check_setting_keys("rounds", guards, {
         watching.NAME: [
             Sample("line", write("packages/core/pyproject.toml")),
@@ -93,7 +70,7 @@ def test_the_guard_names_the_settings_it_reads():
             Sample("pass", write("packages/core/README.md", tool="Edit")),
             Sample("pass", write("/pyproject.toml")),
         ],
-    }, left_out={watching.NAME: left_out()})
+    }, left_out={watching.NAME: {"projects": NO_VERDICT}})
 
 
 def test_the_guards_load_with_a_loader_that_knows_only_guards():
