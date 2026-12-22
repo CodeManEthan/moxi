@@ -2565,9 +2565,11 @@ and a failed `ci.local` is run again; green then lands. A job that ended cancell
 given no verdict, so while every red gating job ended cancelled in its attempt before,
 each is rerun alone (`gh run rerun --job`), one at a time and at most twice per job, and
 the run read again; a job that failed in one attempt and fails or is cancelled in the
-next has had its tries. Still red, the lander lists its
-failures: each test a failed job's log names in pytest's `FAILED` lines, or the job
-alone. A job with no test id, such as a setup failure or timeout, names no member.
+next has had its tries. One gating job that is red after the rerun and wasn't cancelled in
+its attempt before, such as a summary job that failed because a job it needs was
+cancelled, stops these reruns, and the candidate counts as red. Still red, the lander
+lists its failures: each test a failed job's log names in pytest's `FAILED` lines, or the
+job alone. A job with no test id, such as a setup failure or timeout, names no member.
 
 When the project's `ci` table has a `retest` table, the lander judges those named tests
 locally before it ranks the batch or waits for main's full run. It resolves each pytest
