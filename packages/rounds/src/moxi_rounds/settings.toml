@@ -203,6 +203,14 @@ read = "use"
 label = "Run the trace check"
 line = "A design says where it carries, amends or cuts each ruling in its scope."
 
+[defaults.exists_check]
+type = "bool"
+default = true
+doc = "Ask a design for an [[exists]] row naming every build stage it has still to finish: for each mechanism the design adds, the existing code or command that does the same or nearly the same. Read at each freezing of the design, for the round's home project. A project turns it off with exists_check = false in its own table."
+read = "use"
+label = "Ask for what exists"
+line = "A design names the existing code for each build stage it has still to finish."
+
 [defaults.check_on]
 type = "enum"
 values = ["merged", "tip"]

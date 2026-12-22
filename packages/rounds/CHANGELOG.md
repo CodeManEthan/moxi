@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- The next `moxi rounds fold` of a design needs an `[[exists]]` row naming every build
+  stage it still has to finish: for each mechanism the design adds, the existing code or
+  command that does the same or nearly the same (`found`, paths read at `exists_at`), and
+  whether it is reused, extended or built new and why. A design already verified gains
+  its rows with `fold --records-only --record PTR`. A full design pass over a version
+  with rows says `exists = "searched"` in its report, and a finding of what the rows
+  missed is major with `missed`. A project turns the rows off with `exists_check =
+  false` in its `[projects.<key>]` table.
 - A checker sends each open finding of a build or step report where it goes: `goes =
   "fix"`, `"design"`, `"question"` or `"later"` (never `later` on a blocker or a major).
   A new `fix` step of a stage, after `verify-build`, is ready when a report sent the

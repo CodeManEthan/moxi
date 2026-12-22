@@ -78,7 +78,7 @@ def needing_round(tmp_path) -> Path:
         rows += ["[[stage]]", f'id = "B{n}"', 'repo = "proj-a"', f'branch = "w{n}"',
                  'done_when = "tests"', "after = []", 'why = "it lands"',
                  f'needs = ["{OTHER}:B1", "{OTHER}:B2"]', ""]
-    (where / "design.md").write_text(design_kit.with_round_line(block(rows)), encoding="utf-8")
+    (where / "design.md").write_text(design_kit.with_rows(design_kit.with_round_line(block(rows))), encoding="utf-8")
     freezing.freeze(ROUND, by="scout")
     ruling.rule(ROUND, item="skip:verify-design", record=PTR, by="planner")
     return where

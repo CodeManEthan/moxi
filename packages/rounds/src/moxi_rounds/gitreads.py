@@ -338,6 +338,13 @@ class Git:
             return None
         return body[:-1] if body.endswith("\n") else body
 
+    def is_file_at(self, commit: str, path: str) -> bool:
+        """Whether `commit` holds a file (not a folder) at `path`, read as `text_at`
+        reads it."""
+        out = self._run("cat-file", "--batch-check", stdin_data=f"{commit}:{path}\n")[1]
+        parts = out.split()
+        return len(parts) == 3 and parts[1] == "blob"
+
     def holds_non_merge(self, start: str, end: str) -> bool:
         """Whether a commit that is not a merge is reachable from `end` and not from
         `start`."""

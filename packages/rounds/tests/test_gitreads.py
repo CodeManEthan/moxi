@@ -110,3 +110,11 @@ def test_snapshots_read_each_repo_once(git_repo, counted):
     assert snapshots.git(git_repo.root) is first
     assert snapshots.git(str(git_repo.root)) is first
     assert sum("for-each-ref" in call for call in counted) == 1, counted
+
+
+def test_a_file_at_a_commit_is_told_from_a_tree_and_from_nothing(git_repo):
+    head = git_repo.commit("src/a.txt")
+    git = Git(git_repo.root)
+    assert git.is_file_at(head, "src/a.txt")
+    assert not git.is_file_at(head, "src")
+    assert not git.is_file_at(head, "src/b.txt")

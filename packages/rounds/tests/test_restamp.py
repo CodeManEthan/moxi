@@ -37,7 +37,7 @@ def fold(round_dir, text: str | None = None):
     """Write `design.md`, a new draft when `text` is None, and freeze it."""
     if text is None:
         text = f"# A design\n\nDraft {next(_drafts)}.\n\n```toml rounds\n{PLAN}```\n"
-    (round_dir / "design.md").write_text(design_kit.with_round_line(text), encoding="utf-8")
+    (round_dir / "design.md").write_text(design_kit.with_rows(design_kit.with_round_line(text)), encoding="utf-8")
     return freezing.freeze(ROUND, by="scout")
 
 
@@ -52,7 +52,7 @@ def edit_alike(round_dir, *numbers: int) -> None:
         copy = versions.file(round_dir, n)
         copy.write_text(copy.read_text(encoding="utf-8") + "Moved.\n", encoding="utf-8")
     newest = versions.file(round_dir, max(numbers)).read_text(encoding="utf-8")
-    (round_dir / "design.md").write_text(design_kit.with_round_line(newest), encoding="utf-8")
+    (round_dir / "design.md").write_text(design_kit.with_rows(design_kit.with_round_line(newest)), encoding="utf-8")
 
 
 _reports = iter(range(1, 1000))
@@ -63,7 +63,8 @@ def verdict(round_dir, word: str, design: int):
     path = round_dir / f"report-{count}.md"
     path.write_text("# A report\n\n```toml rounds\n" + "\n".join([
         'kind = "design"', f'verdict = "{word}"', 'pass = "full"', 'by = "critic"',
-        'model = "a-model"', f"design = {design}"]) + "\n```\n", encoding="utf-8")
+        'model = "a-model"', f"design = {design}", 'exists = "searched"'])
+        + "\n```\n", encoding="utf-8")
     return verdicts.record(ROUND, path, by="critic")
 
 

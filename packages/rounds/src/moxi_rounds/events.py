@@ -62,7 +62,8 @@ TYPES = _types(
     # (`declared`), what of that was new to the record and is added by this event
     # (`added`), what the block took away, which waits for a verdict or a ruling
     # (`pending`), and each ruling search of the block as the freezing ran it, with
-    # its hits (`searches`).
+    # its hits (`searches`). `declared` holds the block's `exists_at` and `exists` rows,
+    # and a question's `rebuilds`, each only where the block gives it.
     EventType("design.frozen",
               ("version", "digest", "records_only", "record", "trace", "declared",
                "added", "pending", "searches"),
@@ -79,12 +80,15 @@ TYPES = _types(
     # the report and refuses nothing. A build report's `switches` are its `[[switch]]`
     # rows, each `{id, key, what, how, needs}`. A build or retro report's `done_when` is
     # its answer to the stage's or the round's done-when line, `{answer, ran, saw}` with
-    # `until` and the waiting item's `wait` id for an answer that waits.
+    # `until` and the waiting item's `wait` id for an answer that waits. A design
+    # report's `exists` is its word that the code was searched for what the design
+    # adds, and a finding of one may carry `missed`, the existing feature the design's
+    # `[[exists]]` rows missed.
     EventType("verdict.recorded",
               ("kind", "pass", "verdict", "design", "stage", "stages", "head",
                "merge_base", "step", "model", "by", "report", "sha256", "findings",
                "waits", "decisions", "switches", "applied", "not_applied", "flags",
-               "done_when")),
+               "done_when", "exists")),
     # A question was put: its id, sentence, origin and what it holds up, its state, and
     # who asked it and when, which outlive a move to another log. `record` is the
     # operator's pointer when the question is the operator's own; it is then the origin too.
