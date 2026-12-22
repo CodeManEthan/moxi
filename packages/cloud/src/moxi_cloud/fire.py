@@ -3,32 +3,35 @@ API trigger, from any process on your machine. No agent session is needed, so a 
 a queued command can start a cloud session.
 
 A task is one row of cloud's `tasks` setting: its name, and the Fire URL claude.ai shows
-for the task's API trigger (`https://api.anthropic.com/v1/claude_code/routines/<id>/fire`).
-Its token, shown once when you generate it on the web, is the file `<name>.token` in the
-`tasks` folder of cloud's state folder (`token_path`). It is read at each fire and never
-printed, logged, kept in a setting or passed on a command line, and an answer or error
-that holds it shows `<token>` in its place.
+for the task's API trigger
+(`https://api.anthropic.com/v1/claude_code/routines/<id>/fire`). Its token, shown once
+when you generate it on the web, is the file `<name>.token` in the `tasks` folder of
+cloud's state folder (`token_path`). It is read at each fire and never printed, logged,
+kept in a setting or passed on a command line, and an answer or error that holds it
+shows `<token>` in its place.
 
-`fire(name, text)` POSTs `{"text": text}` to the URL with the token as a bearer token, the
-beta header the endpoint ships under (`BETA`) and the API version (`API_VERSION`), through
-`urllib`, bounded by `FIRE_TIMEOUT_S`. The run gets `text` in a `<routine-fire-payload>`
-block that marks it as data, so the task's own prompt must say what to do with it. A 200
-whose JSON gives an `https://` `claude_code_session_url` gives a `Started` with
-`how="fire"`, `ok` and the session's link in `session`. It refuses, never raising, with
-`code` 1 and one line in `refused`: cloud's settings that don't read, a task the `tasks`
-setting doesn't name, a token file that is missing, empty, unreadable or not one
-header-safe line (each before any request), an answer that isn't 200 (its status and
-the first `SAID_CHARS` characters of its body; a redirect is answered as its 3xx
-status and never followed), a request that failed or ran past the bound, and a 200
-with no session link.
+`fire(name, text)` POSTs `{"text": text}` to the URL with the token as a bearer token,
+the beta header the endpoint ships under (`BETA`) and the API version (`API_VERSION`),
+through `urllib`, bounded by `FIRE_TIMEOUT_S`. The run gets `text` in a
+`<routine-fire-payload>` block that marks it as data, so the task's own prompt must say
+what to do with it. A 200 whose JSON gives an `https://` `claude_code_session_url` gives
+a `Started` with `how="fire"`, `ok` and the session's link in `session`. It refuses,
+never raising, with `code` 1 and one line in `refused`: cloud's settings that don't
+read, a task the `tasks` setting doesn't name, a token file that is missing, empty,
+unreadable or not one header-safe line, a Fire URL no request can be made to (each
+before any request), an answer that isn't 200 (its status and the first `SAID_CHARS`
+characters of its body; a redirect is answered as its 3xx status and never followed), a
+request that failed or ran past the bound, and a 200 with no session link.
 
-Every `Started` it gives says what kind of answer it got. `sent` is false when nothing
-was sent: a refusal before any request, or a connection never made (a name that doesn't
-resolve, a refused connection, a certificate that fails). It is true once the
-request may have reached the service, so a run may have started even where `ok` is
-false. `status` is the HTTP status, None when no answer came, and `retry_after_s` the
-answer's `Retry-After` in whole seconds, None when it is absent or not a whole number of
-seconds (an HTTP date is not read).
+Every `Started` it gives says what kind of answer it got. `ready` is false for a refusal
+before any request (cloud's settings, the task's row, its URL or its token), which a
+person must fix, and true once a request was tried. `sent` is false when nothing was
+sent: not `ready`, or a connection never made (a name that doesn't resolve, a refused
+connection, a certificate that fails). It is true once the request may have reached the
+service, so a run may have started even where `ok` is false. `status` is the HTTP
+status, None when no answer came, and `retry_after_s` the answer's `Retry-After` in
+whole seconds, None when it is absent or not a whole number of seconds (an HTTP date is
+not read).
 """
 
 from __future__ import annotations
@@ -36,6 +39,7 @@ from __future__ import annotations
 import http.client
 import json
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -58,8 +62,8 @@ ROUTINES_URL = "https://claude.ai/code/routines"
 
 #: What `post` is: given the URL, the headers, the body and the bound in seconds, it
 #: returns the answer's status, body text and `Retry-After` header (None when absent). It
-#: raises `NotSent` when no connection was made, and another `OSError` when one was and no
-#: answer came.
+#: raises `Unusable` when no request can be made to the URL, `NotSent` when no connection
+#: was made, and another `OSError` when one was and no answer came.
 Post = Callable[[str, Mapping[str, str], bytes, float], tuple[int, str, str | None]]
 
 
@@ -69,6 +73,10 @@ class NotSent(OSError):
     def __init__(self, reason: Exception):
         super().__init__(str(reason) or type(reason).__name__)
         self.reason = reason
+
+
+class Unusable(NotSent):
+    """No request can be made to the URL, however often it is tried."""
 
 
 def token_path(name: str, env: Mapping[str, str] | None = None) -> Path:
@@ -127,6 +135,10 @@ def _post(url: str, headers: Mapping[str, str], body: bytes,
     keeps its status, with an empty body."""
     connects = _Connects()
     try:
+        parts = urllib.parse.urlsplit(url)
+        # Reading `port` refuses one that is no number from 0 to 65535.
+        if not parts.hostname or parts.port == 0:
+            raise ValueError("it names no host, or port 0")
         request = urllib.request.Request(url, data=body, headers=dict(headers),
                                          method="POST")
         opener = urllib.request.build_opener(_NoRedirect(), *connects.handlers())
@@ -136,7 +148,10 @@ def _post(url: str, headers: Mapping[str, str], body: bytes,
             answer_fh = exc
     except (OSError, ValueError, http.client.HTTPException) as exc:
         if not connects.made:
-            raise NotSent(exc) from exc
+            # A certificate that fails is a ValueError too, and an OSError.
+            unusable = (isinstance(exc, (ValueError, http.client.InvalidURL))
+                        and not isinstance(exc, OSError))
+            raise (Unusable if unusable else NotSent)(exc) from exc
         if isinstance(exc, http.client.HTTPException):
             raise OSError(str(exc) or type(exc).__name__) from exc
         raise
@@ -159,15 +174,16 @@ def _whole_seconds(header: str | None) -> int | None:
         return None
 
 
-def _refused(text: str, token: str = "", *, sent: bool = False,
-             status: int | None = None, retry_after_s: int | None = None) -> Started:
+def _refused(text: str, token: str = "", *, ready: bool = False,
+             sent: bool = False, status: int | None = None,
+             retry_after_s: int | None = None) -> Started:
     if token:
         text = text.replace(token, MASK)
         escaped = repr(token)[1:-1]
         if escaped != token:
             text = text.replace(escaped, MASK)
-    return Started(ok=False, how=FIRE, refused=text, code=1, sent=sent, status=status,
-                   retry_after_s=retry_after_s)
+    return Started(ok=False, how=FIRE, refused=text, code=1, ready=ready, sent=sent,
+                   status=status, retry_after_s=retry_after_s)
 
 
 def _shown(said: str, token: str = "") -> str:
@@ -224,13 +240,18 @@ def fire(name: str, text: str, *, tasks: Mapping[str, str] | None = None,
     body = json.dumps({"text": text}).encode("utf-8")
     try:
         status, said, retry_after = (post or _post)(url, headers, body, FIRE_TIMEOUT_S)
+    except Unusable as exc:
+        return _refused(f"fire: no request can be made to the task {name!r}'s URL in "
+                        f"cloud's tasks setting: {_why(exc)}: copy the Fire URL of the "
+                        f"task's API trigger on {ROUTINES_URL} into it", token)
     except (OSError, ValueError) as exc:
         return _refused(f"fire: the task {name!r} could not be fired: {_why(exc)}", token,
-                        sent=not isinstance(exc, NotSent))
+                        ready=True, sent=not isinstance(exc, NotSent))
     retry_after_s = _whole_seconds(retry_after)
     if status != 200:
         return _refused(f"fire: the task {name!r} answered {status}: {_shown(said, token)}",
-                        token, sent=True, status=status, retry_after_s=retry_after_s)
+                        token, ready=True, sent=True, status=status,
+                        retry_after_s=retry_after_s)
     try:
         data = json.loads(said)
     except ValueError:
@@ -238,11 +259,11 @@ def fire(name: str, text: str, *, tasks: Mapping[str, str] | None = None,
     session = data.get("claude_code_session_url") if isinstance(data, dict) else None
     if not isinstance(session, str) or not session.startswith("https://"):
         return _refused(f"fire: the task {name!r} answered 200 with no session link: "
-                        f"{_shown(said, token)}", token, sent=True, status=status,
-                        retry_after_s=retry_after_s)
-    return Started(ok=True, how=FIRE, session=session, code=0, sent=True,
-                   status=status, retry_after_s=retry_after_s)
+                        f"{_shown(said, token)}", token, ready=True, sent=True,
+                        status=status, retry_after_s=retry_after_s)
+    return Started(ok=True, how=FIRE, session=session, code=0, ready=True,
+                   sent=True, status=status, retry_after_s=retry_after_s)
 
 
 __all__ = ["API_VERSION", "BETA", "FIRE_TIMEOUT_S", "MASK", "NotSent", "Post",
-           "ROUTINES_URL", "SAID_CHARS", "TOKENS_DIR", "fire", "token_path"]
+           "ROUTINES_URL", "SAID_CHARS", "TOKENS_DIR", "Unusable", "fire", "token_path"]

@@ -2,10 +2,13 @@
 
 ## Unreleased
 
-- A fire says what kind of answer it got (interface 3): `Started` gains `sent` (false when
-  no connection was made or nothing was sent), `status` (the HTTP status) and
-  `retry_after_s` (the `Retry-After` header in whole seconds). Each is None on a start
-  that isn't a fire. Interfaces 1 and 2 load as before.
+- A fire says what kind of answer it got (interface 3): `Started` gains `ready` (false
+  when cloud's settings, the task, its URL or its token refused the fire before any
+  request), `sent` (false when no connection was made or nothing was sent), `status` (the
+  HTTP status) and `retry_after_s` (the `Retry-After` header in whole seconds). Each is
+  None on a start that isn't a fire. Interfaces 1 and 2 load as before.
+- A task's URL with a broken `[...]` host is refused as a setting that doesn't read, where
+  it raised an error.
 
 ## 0.1.0 (2026-12-18)
 

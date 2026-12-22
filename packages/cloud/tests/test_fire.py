@@ -315,19 +315,19 @@ def test_the_real_post_wraps_a_bad_answer_as_oserror():
 
 def kind(started):
     """What kind of answer a fire's `Started` says it got."""
-    return started.sent, started.status, started.retry_after_s
+    return started.ready, started.sent, started.status, started.retry_after_s
 
 
 @pytest.mark.parametrize(("status", "body", "headers", "ok", "expected"), [
-    (200, json.dumps({"claude_code_session_url": LINK}), {}, True, (True, 200, None)),
-    (200, "{}", {}, False, (True, 200, None)),
-    (202, json.dumps({"claude_code_session_url": LINK}), {}, False, (True, 202, None)),
-    (302, "", {"Location": "/other"}, False, (True, 302, None)),
-    (401, TOKEN, {}, False, (True, 401, None)),
-    (429, TOKEN, {"Retry-After": "120"}, False, (True, 429, 120)),
-    (429, "", {}, False, (True, 429, None)),
-    (500, TOKEN, {}, False, (True, 500, None)),
-    (503, "", {"Retry-After": "7"}, False, (True, 503, 7)),
+    (200, json.dumps({"claude_code_session_url": LINK}), {}, True, (True, True, 200, None)),
+    (200, "{}", {}, False, (True, True, 200, None)),
+    (202, json.dumps({"claude_code_session_url": LINK}), {}, False, (True, True, 202, None)),
+    (302, "", {"Location": "/other"}, False, (True, True, 302, None)),
+    (401, TOKEN, {}, False, (True, True, 401, None)),
+    (429, TOKEN, {"Retry-After": "120"}, False, (True, True, 429, 120)),
+    (429, "", {}, False, (True, True, 429, None)),
+    (500, TOKEN, {}, False, (True, True, 500, None)),
+    (503, "", {"Retry-After": "7"}, False, (True, True, 503, 7)),
 ])
 def test_a_fire_says_the_status_and_retry_after_it_was_answered(
         status, body, headers, ok, expected):
@@ -351,7 +351,7 @@ def test_retry_after_is_whole_seconds_or_none(header, seconds):
     started = firing.fire("check", "x", tasks={"check": URL},
                           post=Endpoint(429, "slow down", retry_after=header))
 
-    assert kind(started) == (True, 429, seconds)
+    assert kind(started) == (True, True, 429, seconds)
 
 
 def test_a_refusal_before_any_request_says_nothing_was_sent():
@@ -363,7 +363,32 @@ def test_a_refusal_before_any_request_says_nothing_was_sent():
     bad_token = firing.fire("check", "x", tasks={"check": URL})
 
     for started in (unread, unnamed, no_token, bad_token):
-        assert not started.ok and kind(started) == (False, None, None)
+        assert not started.ok and kind(started) == (False, False, None, None)
+
+
+@pytest.mark.parametrize("url", [
+    "https://127.0.0.1:port/fire", "https://127.0.0.1:99999/fire", "https://127.0.0.1:0/fire",
+    "https://:443/fire", "https://a..b/fire", "https://127.0.0.1/\x01/fire",
+    "https://127.0.0.1/\u00e9/fire", "https://[::1/fire",
+])
+def test_a_url_no_request_can_be_made_to_is_not_ready(url):
+    put_token()
+
+    started = firing.fire("check", "x", tasks={"check": url})
+
+    assert not started.ok and kind(started) == (False, False, None, None)
+    assert "no request can be made to the task 'check'" in started.refused
+    assert firing.ROUTINES_URL in started.refused and TOKEN not in started.refused
+
+
+def test_a_url_that_does_not_parse_is_a_setting_that_does_not_read():
+    write_config('tasks = { check = "https://[::1/fire" }\n')
+    put_token()
+
+    started = firing.fire("check", "x")
+
+    assert not started.ok and kind(started) == (False, False, None, None)
+    assert "is no https:// URL" in started.refused
 
 
 def test_a_name_that_does_not_resolve_was_not_sent(monkeypatch):
@@ -375,7 +400,7 @@ def test_a_name_that_does_not_resolve_was_not_sent(monkeypatch):
 
     started = firing.fire("check", "x", tasks={"check": "http://fire.invalid/fire"})
 
-    assert kind(started) == (False, None, None)
+    assert kind(started) == (True, False, None, None)
     assert f"no such name {firing.MASK}" in started.refused and TOKEN not in started.refused
 
 
@@ -392,7 +417,7 @@ def test_a_connection_never_made_was_not_sent(monkeypatch, error, said):
 
     started = firing.fire("check", "x", tasks={"check": "http://127.0.0.1:9/fire"})
 
-    assert kind(started) == (False, None, None)
+    assert kind(started) == (True, False, None, None)
     assert said in started.refused and TOKEN not in started.refused
 
 
@@ -436,7 +461,7 @@ def test_a_certificate_that_fails_was_not_sent(monkeypatch):
     with one_connection() as (port, got):
         started = firing.fire("check", "x", tasks={"check": f"https://127.0.0.1:{port}/fire"})
 
-    assert kind(started) == (False, None, None) and got == b""
+    assert kind(started) == (True, False, None, None) and got == b""
     assert "certificate verify failed" in started.refused and TOKEN not in started.refused
 
 
@@ -446,7 +471,7 @@ def test_a_connection_that_breaks_after_the_request_was_sent(answer):
     with one_connection(answer) as (port, got):
         started = firing.fire("check", "x", tasks={"check": f"http://127.0.0.1:{port}/fire"})
 
-    assert not started.ok and kind(started) == (True, None, None)
+    assert not started.ok and kind(started) == (True, True, None, None)
     assert b'{"text": "x"}' in got
     assert "could not be fired:" in started.refused and TOKEN not in started.refused
 
@@ -458,7 +483,7 @@ def test_an_answer_whose_body_breaks_off_keeps_its_status(status):
     with one_connection(answer.encode()) as (port, _):
         started = firing.fire("check", "x", tasks={"check": f"http://127.0.0.1:{port}/fire"})
 
-    assert not started.ok and kind(started) == (True, status, 9)
+    assert not started.ok and kind(started) == (True, True, status, 9)
 
 
 def test_no_answer_in_time_was_sent(monkeypatch):
@@ -467,11 +492,11 @@ def test_no_answer_in_time_was_sent(monkeypatch):
     with serve({"/fire": (200, "{}", {}, 5.0)}) as base:
         started = firing.fire("check", "x", tasks={"check": base + "/fire"})
 
-    assert kind(started) == (True, None, None) and "no answer in 0.3 s" in started.refused
+    assert kind(started) == (True, True, None, None) and "no answer in 0.3 s" in started.refused
 
 
 def test_a_start_that_is_no_fire_says_nothing_of_an_answer():
-    assert kind(api.Started(ok=True, how=api.LINK)) == (None, None, None)
+    assert kind(api.Started(ok=True, how=api.LINK)) == (None, None, None, None)
 
 
 @pytest.fixture

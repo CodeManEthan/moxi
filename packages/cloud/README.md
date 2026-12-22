@@ -159,17 +159,19 @@ Each request carries the beta header `anthropic-beta: experimental-cc-routine-20
 and `anthropic-version: 2023-06-01`, and may take 60 seconds (`FIRE_TIMEOUT_S`).
 
 It refuses, before any request, a task `tasks` doesn't name and a token file that is
-missing, empty or not one header-safe line, each naming the fix; and after one, an
+missing, empty or not one header-safe line, and a Fire URL no request can be made to (a
+port that is no number, say), each naming the fix; and after one, an
 answer that isn't 200 (with its status and the first 300 characters of its body; a
 redirect is answered as its 3xx status and never followed), a request that failed or
 got no answer in time, and a 200 that gives no `https://` session link.
 
 A caller that must know whether to fire again asks for cloud's interface 3 and reads
-three more fields of the `Started`. Each is None on a start that isn't a fire:
+four more fields of the `Started`. Each is None on a start that isn't a fire:
 
 | Field | What it says |
 |---|---|
-| `sent` | False when nothing was sent: a refusal before any request, a name that doesn't resolve, a refused connection, a certificate that fails. True once the request may have reached the service, so a run may have started even where `ok` is false |
+| `ready` | False when cloud's settings, the task's row, its URL or its token refused the fire before any request: a person must fix that first. True once a request was tried |
+| `sent` | False when nothing was sent: `ready` is false, a name that doesn't resolve, a refused connection, a certificate that fails. True once the request may have reached the service, so a run may have started even where `ok` is false |
 | `status` | the answer's HTTP status, or None when no answer came |
 | `retry_after_s` | the answer's `Retry-After` header in whole seconds, or None when it is absent or isn't a whole number of seconds |
 
