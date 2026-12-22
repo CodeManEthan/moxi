@@ -355,3 +355,198 @@ def test_ci_notes_refuses_when_the_gate_cant_read_the_run(released_repo, fake):
     with pytest.raises(Failure, match="excuses can't be checked") as caught:
         release.ci_notes(str(released_repo), "proj-a-v0.1.0", web=fake_web(fake))
     assert caught.value.code == 3
+
+
+# -- release notes that fit GitHub's limit --------------------------------------------------
+
+CUT = ("*These notes are cut to fit GitHub's limit on a release's text; the version's whole "
+       "CHANGELOG section is in {}.*")
+WHERE = "`packages/a/CHANGELOG.md` at `proj-a-v0.1.0`"
+LINKED = f"[{WHERE}](https://github.com/operator/proj-a/blob/proj-a-v0.1.0/packages/a/CHANGELOG.md)"
+
+
+def measure(lines):
+    """`lines` as printed, in UTF-8 bytes, each line's end counted as a CRLF: never less
+    than the characters or UTF-16 units GitHub might count."""
+    text = "\n".join(lines) + "\n"
+    return len(text.encode("utf-8")) + text.count("\n")
+
+
+def limit(monkeypatch, budget):
+    """Make `budget` what notes may measure, the room left as it is."""
+    monkeypatch.setattr(release, "NOTES_LIMIT_CHARS", budget + release.NOTES_ROOM_CHARS)
+
+
+def tag_section(repo, body, *, tag=True):
+    """Commit `body` as the CHANGELOG section of proj-a 0.1.0, and tag it unless not
+    `tag`."""
+    text = (f"# Changelog\n\n## Unreleased\n\n## 0.1.0 (2026-01-05)\n\n{body}\n\n"
+            "## 0.0.9 (2026-01-01)\n\n- Older.\n")
+    (repo / "packages" / "a" / "CHANGELOG.md").write_bytes(text.encode("utf-8"))
+    git(repo, "commit", "-q", "-am", "A long section")
+    if tag:
+        git(repo, "tag", "-a", "-m", "x", "proj-a-v0.1.0")
+
+
+def notes_of(repo, fake, **kwargs):
+    return release.ci_notes(str(repo), "proj-a-v0.1.0", web=fake_web(fake), **kwargs).lines
+
+
+def test_ci_notes_prints_a_section_just_under_the_limit_whole(released_repo, fake):
+    budget = release.NOTES_LIMIT_CHARS - release.NOTES_ROOM_CHARS
+    assert 0 < budget < 125_000 == release.NOTES_LIMIT_CHARS
+    lines = [f"- Entry {n}: " + "x" * 90 for n in range(budget // 112)]
+    lines.append("- Last: ")
+    lines[-1] += "z" * (budget - measure(lines))
+    assert measure(lines) == budget
+    tag_section(released_repo, "\n".join(lines))
+    assert notes_of(released_repo, fake) == lines
+
+
+def test_ci_notes_cuts_a_section_just_over_the_limit(released_repo, fake):
+    budget = release.NOTES_LIMIT_CHARS - release.NOTES_ROOM_CHARS
+    lines = [f"- Entry {n}: " + "x" * 90 for n in range(budget // 112)]
+    lines.append("- Last: ")
+    lines[-1] += "z" * (budget - measure(lines) + 1)
+    tag_section(released_repo, "\n".join(lines))
+    notes = notes_of(released_repo, fake)
+    assert notes == [*lines[:-1], "", CUT.format(LINKED)]
+    assert measure(notes) <= budget
+
+
+BODY = """\
+- First, with a nested bullet.
+  - Nested, which goes with it,
+    and its continuation.
+- Second, with code:
+
+  ```sh
+  # not a heading
+  - not an entry
+  ```
+
+### Fixed
+
+- Third, """ + "and long " * 50
+
+
+def test_ci_notes_cuts_between_whole_entries(released_repo, fake, monkeypatch):
+    tag_section(released_repo, BODY)
+    lines = BODY.split("\n")
+    closing = ["", CUT.format(LINKED)]
+    first, both = lines[:3], lines[:9]
+    # Room for the first two entries: the subheading with nothing under it goes.
+    limit(monkeypatch, measure(both + closing))
+    assert notes_of(released_repo, fake) == both + closing
+    # A line short: the second entry goes whole, code block and all. Its fenced lines
+    # are neither a heading nor an entry, so no cut falls between them.
+    for short in (1, measure(lines[7:9]), measure(lines[6:9])):
+        limit(monkeypatch, measure(both + closing) - short)
+        assert notes_of(released_repo, fake) == first + closing
+    limit(monkeypatch, measure(lines) - 1)
+    notes = notes_of(released_repo, fake)
+    assert notes[-1] == closing[-1] and measure(notes) < measure(lines)
+    limit(monkeypatch, measure(lines))
+    assert notes_of(released_repo, fake) == lines
+
+
+def test_ci_notes_cuts_one_long_entry_at_a_lines_end(released_repo, fake, monkeypatch):
+    lines = ["- One entry of many lines:", *[f"  line {n}" for n in range(200)]]
+    tag_section(released_repo, "\n".join(lines))
+    closing = ["", CUT.format(LINKED)]
+    limit(monkeypatch, measure(lines[:51] + closing))
+    assert notes_of(released_repo, fake) == lines[:51] + closing
+    # Inside a code fence, which is closed after the cut.
+    fenced = ["### Changed", "", "- One entry of code:", "", "  ~~~~text",
+              *[f"  line {n}" for n in range(200)], "  ~~~~", "", "- Another."]
+    git(released_repo, "tag", "-d", "proj-a-v0.1.0")
+    tag_section(released_repo, "\n".join(fenced))
+    kept = fenced[:15]
+    limit(monkeypatch, measure([*kept, "  ~~~~", *closing]))
+    assert notes_of(released_repo, fake) == [*kept, "  ~~~~", *closing]
+
+
+def test_ci_notes_cuts_one_long_line_inside_it(released_repo, fake, monkeypatch):
+    line = "- " + "word " * 5000
+    tag_section(released_repo, f"### Added\n\n{line}\n\n- Short.")
+    budget = 3000
+    limit(monkeypatch, budget)
+    notes = notes_of(released_repo, fake)
+    assert notes[:2] == ["### Added", ""]
+    assert notes[2].endswith("…") and line.startswith(notes[2][:-1])
+    assert notes[3:] == ["", CUT.format(LINKED)]
+    assert budget - 2 <= measure(notes) <= budget
+
+
+def test_ci_notes_counts_the_largest_measure_outside_ascii(released_repo, fake, monkeypatch):
+    lines = [f"- Entrée {n}: " + "\U0001F600" * 40 + " é" for n in range(20)]
+    tag_section(released_repo, "\n".join(lines))
+    # The whole section's characters, and its UTF-16 units, would fit; its bytes would
+    # not.
+    text = "\n".join(lines) + "\n"
+    units = len(text.encode("utf-16-le")) // 2
+    budget = (units + measure(lines)) // 2
+    assert len(text) < units < budget < measure(lines)
+    limit(monkeypatch, budget)
+    notes = notes_of(released_repo, fake)
+    assert notes[-1] == CUT.format(LINKED)
+    assert 1 < len(notes) - 2 < len(lines) and notes[:-2] == lines[:len(notes) - 2]
+    assert measure(notes) <= budget
+    # One line of characters outside the basic plane, cut between whole characters.
+    git(released_repo, "tag", "-d", "proj-a-v0.1.0")
+    tag_section(released_repo, "- " + "\U0001F600" * 2000)
+    limit(monkeypatch, 1000)
+    notes = notes_of(released_repo, fake)
+    assert notes[0] == "- " + "\U0001F600" * ((1000 - measure(["- …", "", notes[-1]])) // 4) + "…"
+    assert measure(notes) <= 1000
+
+
+def test_ci_notes_keeps_the_excused_jobs_whole_after_a_cut(released_repo, fake, monkeypatch):
+    lines = [f"- Entry {n}." for n in range(100)]
+    tag_section(released_repo, "\n".join(lines), tag=False)
+    excused_tag(released_repo, fake)
+    excused = ["### Excused jobs", "", "- `secrets-windows`: test_store times out"]
+    assert notes_of(released_repo, fake) == [*lines, "", *excused]
+    closing = ["", CUT.format(LINKED)]
+    limit(monkeypatch, measure([*lines[:10], *closing, "", *excused]))
+    assert notes_of(released_repo, fake) == [*lines[:10], *closing, "", *excused]
+    # Room for the excused jobs and the closing line only: the section goes whole.
+    limit(monkeypatch, measure([CUT.format(LINKED), "", *excused]))
+    assert notes_of(released_repo, fake) == [CUT.format(LINKED), "", *excused]
+
+
+def test_ci_notes_cuts_excused_jobs_too_long_by_themselves(released_repo, fake, monkeypatch):
+    red_and_excusable(released_repo, fake, "other (windows-latest)", "secrets-windows")
+    made = release.tag(str(released_repo), "proj-a", web=fake_web(fake), excuses=[
+        "other (windows-latest)=" + "a flake " * 100, "secrets-windows=" + "a timeout " * 100])
+    assert made.code == 0, made.lines
+    whole = notes_of(released_repo, fake)
+    bullets = [line for line in whole if line.startswith("- `")]
+    assert len(bullets) == 2 and whole[-4:-2] == ["### Excused jobs", ""]
+    # The section goes whole, and the excused jobs are cut after a whole bullet.
+    closing = ["", CUT.format(LINKED)]
+    budget = measure(["### Excused jobs", "", bullets[0], *closing])
+    limit(monkeypatch, budget)
+    assert notes_of(released_repo, fake) == ["### Excused jobs", "", bullets[0], *closing]
+    limit(monkeypatch, budget - 1)
+    notes = notes_of(released_repo, fake)
+    assert notes[-1] == CUT.format(LINKED) and measure(notes) <= budget - 1
+    assert notes[2].endswith("…") and bullets[1] not in notes
+
+
+def test_ci_notes_links_the_changelog_on_the_repo_it_learns_without_the_network(
+        released_repo, fake, monkeypatch):
+    tag_section(released_repo, "\n".join(f"- Entry {n}." for n in range(100)))
+    limit(monkeypatch, 600)
+    assert notes_of(released_repo, fake)[-1] == CUT.format(LINKED)
+    assert notes_of(released_repo, fake, github="someone/elsewhere")[-1] == CUT.format(
+        LINKED.replace("operator/proj-a", "someone/elsewhere"))
+    git(released_repo, "config", "--unset", "moxi-publishing.github")
+    assert notes_of(released_repo, fake)[-1] == CUT.format(WHERE)
+    assert fake.asked == []
+
+
+def test_the_cut_notes_link_quotes_the_tag_and_the_path():
+    line = release._cut_note("o/r", "packages/a b/CHANGELOG.md", "a-b-v1.0+local")
+    assert "(https://github.com/o/r/blob/a-b-v1.0%2Blocal/packages/a%20b/CHANGELOG.md)" in line
+    assert "https://" not in release._cut_note("not a repo", "CHANGELOG.md", "a-v1")
