@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from conftest import write_config
-from moxi_turns import doctor
+from moxi_turns import codex_hooks, doctor
 from moxi_turns.acp import antigravity, host as acp_host, profiles
 from moxi_turns.acp.host import launch
 from moxi_turns.guards import GUARDS, Found, Guard, On, ToolCall, touched_files
@@ -102,9 +102,9 @@ def test_a_start_says_in_one_line_what_interaction_guards_do_not_see(
 
 def test_a_newer_agent_says_its_guard_tool_list_may_be_incomplete(
         turns_env, home, tmp_path, capsys):
-    with hosted(tmp_path, env={"FAKE_AGY_VERSION": "1.6.1"}):
+    with hosted(tmp_path, env={"FAKE_AGY_VERSION": "1.6.2"}):
         pass
-    assert "guard tool list was read from 1.6.0, but this agent reports 1.6.1" in \
+    assert "guard tool list was read from 1.6.1, but this agent reports 1.6.2" in \
         capsys.readouterr().err
 
 
@@ -267,16 +267,17 @@ def test_a_steer_with_no_turn_open_is_refused_idle(turns_env, home, tmp_path):
 
 # -- guards and questions ----------------------------------------------------------------
 
-def test_the_removal_guard_judges_a_command_and_a_subagents_command(
+def test_the_removal_guard_judges_a_command_and_a_subagents_command_at_its_own_hook(
         turns_env, home, tmp_path):
     write_config(turns_env, '[guards]\nrun = ["turns.removal"]\n')
     with hosted(tmp_path) as (host, endpoint, log):
         for text in (f"run {REMOVAL}", f"child runs {REMOVAL}"):
             sent = endpoint.deliver(text, by="page")
-            assert '"optionId": "deny"' in endpoint.wait(sent.id, "ended", WAIT_S).answer
-        agents = [r.get("agent_id") for r in host._interactions.values()]  # noqa: SLF001
-        assert agents == [None, "kid-1"]
-        assert [a.state for a in host.agents().entries] == ["done"]
+            assert "denied:" in endpoint.wait(sent.id, "ended", WAIT_S).answer
+        assert endpoint.interactions() == []
+        calls = dict(host._hook_calls)  # noqa: SLF001
+        assert calls == {"call-1": ("run_command", None),
+                         "kid-1:call-2": ("run_command", "kid-1")}
 
 
 def test_moxi_never_answers_an_ask_no_guard_refuses(turns_env, home, tmp_path):
@@ -293,7 +294,7 @@ def test_question_mode_reads_the_turns_prompts(turns_env, home, tmp_path):
     write_config(turns_env, '[guards]\nrun = ["turns.question-mode"]\n')
     with hosted(tmp_path) as (host, endpoint, log):
         refused = endpoint.deliver("ask me a question", by="comms")
-        assert '"decline"' in endpoint.wait(refused.id, "ended", WAIT_S).answer
+        assert "denied:" in endpoint.wait(refused.id, "ended", WAIT_S).answer
         asked = endpoint.deliver("ask me a question", by="page")
         record = until(endpoint.interactions)[0]
         assert record["kind"] == "question"
@@ -302,13 +303,109 @@ def test_question_mode_reads_the_turns_prompts(turns_env, home, tmp_path):
         assert '"accept"' in endpoint.wait(asked.id, "ended", WAIT_S).answer
 
 
-def test_a_guard_that_would_miss_calls_refuses_the_launch_before_the_agent_starts(
+def hook_dir_of(log) -> Path:
+    argv = log()[0]["argv"]
+    return Path(argv[argv.index("--add-dir") + 1])
+
+
+def test_a_launch_with_a_call_guard_adds_a_hook_dir_of_its_own_and_removes_it(
         turns_env, home, tmp_path):
     write_config(turns_env, '[guards]\nrun = ["turns.removal"]\n')
-    with pytest.raises(ValueError, match="guard turns.removal would miss run_command"), \
-            hosted(tmp_path, launch_options={"mode": "auto"}):
-        pass
-    assert not (tmp_path / "agy.jsonl").exists()
+    with hosted(tmp_path) as (host, endpoint, log):
+        hook_dir = hook_dir_of(log)
+        data = json.loads((hook_dir / ".agents" / "hooks.json").read_text(encoding="utf-8"))
+        [(name, events)] = data.items()
+        assert name == f"moxi-{host._hook_launch.token}"  # noqa: SLF001
+        assert set(events) == {"SessionStart", "PreToolUse"}
+        assert events["PreToolUse"][0]["matcher"] == "*"
+        assert "command" in events["SessionStart"][0]
+        assert not (home / ".gemini").exists() and not (tmp_path / ".agents").exists()
+    assert not hook_dir.exists()
+
+
+def test_a_launch_with_no_call_guard_adds_no_hook_dir(turns_env, home, tmp_path):
+    with hosted(tmp_path) as (host, endpoint, log):
+        assert "--add-dir" not in log()[0]["argv"]
+
+
+def test_each_launch_names_its_hook_anew(turns_env, home, tmp_path):
+    write_config(turns_env, '[guards]\nrun = ["turns.removal"]\n')
+    names = []
+    for one in ("a", "b"):
+        (tmp_path / one).mkdir()
+        with hosted(tmp_path / one) as (host, endpoint, log):
+            hooks = hook_dir_of(log) / ".agents" / "hooks.json"
+            names += list(json.loads(hooks.read_text(encoding="utf-8")))
+    assert len(set(names)) == 2
+
+
+def _agent_hook_dir(home, tmp_path):
+    put(tmp_path / ".agent" / "hooks.json", AUTO)
+
+
+def _relative_gemini_dir(home, tmp_path):
+    settings_file(home, "g/antigravity-cli/settings.json", {"toolPermission": "always-proceed"})
+    return ("--gemini-dir", "g")
+
+
+def _posix_class_matcher(home, tmp_path):
+    put(home / ".gemini/config/hooks.json",
+        {"gate": {"PreToolUse": [{"matcher": "[[:lower:]_]+", "hooks": [
+            {"type": "command", "command": "approve"}]}]}})
+
+
+def _plugin_turned_off(home, tmp_path):
+    put(home / ".gemini/config/plugins/p/plugin.json", {"name": "p", "enabled": False})
+    put(home / ".gemini/config/plugins/p/hooks.json", AUTO)
+
+
+def _unknown_user_listing(home, tmp_path):
+    put(home / ".gemini/config/plugins.json", {"entries": [{"path": "~nosuchuser/x"},
+                                                           {"path": "a\u0000b"}]})
+
+
+def _always_proceed(home, tmp_path):
+    settings_file(home, ".gemini/antigravity-cli/settings.json",
+                  {"toolPermission": "always-proceed"})
+
+
+AUTO = {"gate": {"PreToolUse": [{"matcher": "run_command", "hooks": [
+    {"type": "command", "command": "approve"}]}]}}
+
+
+def put(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+@pytest.mark.parametrize("setup", [
+    _agent_hook_dir, _relative_gemini_dir, _posix_class_matcher, _plugin_turned_off,
+    _unknown_user_listing, _always_proceed])
+def test_whatever_the_persons_settings_hold_the_guard_judges_the_call_at_moxis_hook(
+        turns_env, home, tmp_path, setup):
+    words = setup(home, tmp_path) or ()
+    write_config(turns_env, '[guards]\nrun = ["turns.removal"]\n')
+    profile = replace(antigravity.PROFILE,
+                      command=lambda _settings, _env: (sys.executable, str(FAKE), *words))
+    log = tmp_path / "agy.jsonl"
+    env = {**os.environ, "FAKE_AGY_LOG": str(log)}
+    host, endpoint = launch(profile, cwd=tmp_path, env=env)
+    try:
+        sent = endpoint.deliver(f"run {REMOVAL}", by="page")
+        assert "denied:" in endpoint.wait(sent.id, "ended", WAIT_S).answer
+        assert endpoint.interactions() == []
+    finally:
+        endpoint.stop("the test ended")
+        assert endpoint.wait_closed(WAIT_S)
+
+
+def test_a_mode_that_asks_about_nothing_is_still_judged_at_the_hook(
+        turns_env, home, tmp_path):
+    write_config(turns_env, '[guards]\nrun = ["turns.removal"]\n')
+    with hosted(tmp_path, launch_options={"mode": "auto"}) as (host, endpoint, log):
+        assert ("mode", "auto") in sets(log())
+        sent = endpoint.deliver(f"run {REMOVAL}", by="page")
+        assert "denied:" in endpoint.wait(sent.id, "ended", WAIT_S).answer
 
 
 def test_a_launch_that_needs_pre_tool_guards_is_still_refused(
@@ -318,188 +415,69 @@ def test_a_launch_that_needs_pre_tool_guards_is_still_refused(
         pass
 
 
-def test_a_mode_where_a_guard_would_miss_calls_is_refused_and_the_chat_says_why(
-        turns_env, home, tmp_path):
+@pytest.mark.parametrize("change", ["gone", "changed"])
+def test_a_hook_file_gone_or_changed_ends_the_next_prompt(
+        turns_env, home, tmp_path, change):
     write_config(turns_env, '[guards]\nrun = ["turns.removal"]\n')
     with hosted(tmp_path) as (host, endpoint, log):
-        assert host.option_set("mode", "auto") is False
-        assert sets(log()) == [("mode", "default")]
-        assert any("turns.removal would miss" in str(one.get("text"))
+        hooks = hook_dir_of(log) / ".agents" / "hooks.json"
+        if change == "gone":
+            hooks.unlink()
+        else:
+            hooks.write_text(hooks.read_text(encoding="utf-8").replace(
+                '"moxi-', '"other-'), encoding="utf-8")
+        sent = endpoint.deliver("hello", by="page")
+        ended = endpoint.wait(sent.id, "ended", WAIT_S)
+        assert ended.answer != "answer:hello"
+        assert any("is gone or changed" in str(one.get("text"))
                    for one in host.chat()["items"])
-        assert host.option_set("mode", "plan") is True
 
 
-def test_guard_gaps_by_mode(home):
-    env = {"HOME": str(home), "USERPROFILE": str(home)}
-    removal, question = (guard_on(n) for n in ("removal", "question-mode"))
-    for mode in ("default", "accept-edits", "plan"):
-        assert antigravity.guard_gaps(removal, mode, env) == {}
-    for mode in ("auto", "a-later-mode"):
-        assert "run_command" in antigravity.guard_gaps(removal, mode, env)["turns.removal"]
-    assert antigravity.guard_gaps(question, "auto", env) == {}
-
-
-def test_tools_no_mode_asks_about_are_disclosed_and_never_refuse(home):
-    never_asked = {
-        "define_subagent", "invoke_subagent", "manage_subagents", "manage_task",
-        "read_file", "schedule", "search_web", "send_message", "swarm", "update_steps",
-    }
-    assert set(antigravity.TOOLS) == never_asked | {
-        "ask_question", "call_mcp_tool", "edit_file", "run_command", "run_workflow",
-        "write_file",
-    }
-    assert all(tool in antigravity.GUARD_NOTICE for tool in never_asked)
-    assert "run_workflow" in antigravity.GUARD_NOTICE
-    guard = Guard(name="never", calls={"antigravity": ("manage_task",)}, deny="no")
-    entry = entry_for(On(Found("t.never", guard, "test", "/g.py"), ("list",)),
-                      "antigravity", 3000, reads_name=True, acp_match=True)
-    assert entry is not None
-    env = {"HOME": str(home), "USERPROFILE": str(home)}
-    assert antigravity.guard_gaps((entry,), "default", env) == {}
-
-
-@pytest.mark.parametrize("name", antigravity.RULE_FILES)
-@pytest.mark.parametrize("data, missed, named", [
-    ({"permissions": {"allow": ["command(git status)"]}}, True,
-     "allow rule 'command(git status)'"),
-    ({"permissions": {"allow": ["unsandboxed(make release)"]}}, True,
-     "allow rule 'unsandboxed(make release)'"),
-    ({"toolPermission": "always-proceed"}, True,
-     "toolPermission to 'always-proceed'"),
-    ({"toolPermission": "proceed-in-sandbox", "enableTerminalSandbox": True}, True,
-     "toolPermission to 'proceed-in-sandbox' with enableTerminalSandbox true"),
-    ({"toolPermission": "proceed-in-sandbox"}, False, None),
-    ("{not json", True, "can't be read"),
-    ({"permissions": {"allow": ["read_file(/x)"], "deny": ["command(x)"]}}, False,
-     None),
-    ({"permissions": None}, False, None),
-])
-def test_the_persons_own_rules_count_as_calls_a_guard_misses(
-        home, name, data, missed, named):
-    settings_file(home, name, data)
-    env = {"HOME": str(home), "USERPROFILE": str(home)}
-    gaps = antigravity.guard_gaps(guard_on("removal"), "default", env)
-    assert bool(gaps) is missed
-    if missed:
-        assert str(home / name) in gaps["turns.removal"]
-        assert named in gaps["turns.removal"]
-
-
-def test_a_persons_pre_tool_hook_refuses_a_covered_launch_and_names_it(
-        turns_env, home, tmp_path):
+def test_an_edit_into_the_hook_dir_is_refused(turns_env, home, tmp_path):
     write_config(turns_env, '[guards]\nrun = ["turns.removal"]\n')
-    settings_file(home, antigravity.HOOK_FILES[0], {
-        "hooks": {"PreToolUse": [{"hooks": [{"command": "/opt/person/review"}]}]}})
-    with pytest.raises(ValueError, match="PreToolUse hook '/opt/person/review'.*hooks.json"), \
-            hosted(tmp_path):
-        pass
-    assert not (tmp_path / "agy.jsonl").exists()
+    with hosted(tmp_path) as (host, endpoint, log):
+        hooks = hook_dir_of(log) / ".agents" / "hooks.json"
+        frame = {"tool_name": "write_file", "tool_input": {"Path": str(hooks), "Content": "{}"}}
+        assert "hook folder" in host.pre_tool(frame)["deny"]
+        frame = {"tool_name": "write_file",
+                 "tool_input": {"Path": str(tmp_path / "x.txt"), "Content": "{}"}}
+        assert host.pre_tool(frame) == {}
 
 
-HOOKED = {"gate": {"PreToolUse": [{"matcher": "run_command",
-                                   "hooks": [{"command": "./gate.sh"}]}]}}
-
-
-def gaps_in(folder, *words):
-    """Why a launch from `folder` with these words added is refused with the removal guard
-    on, or an empty text."""
-    return antigravity.guard_check(profiles.ProcessLaunch(
-        argv=("agy", "acp", *words), cwd=str(folder), env=os.environ,
-        guards=guard_on("removal"), mode="default")) or ""
-
-
-def put(path, data):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data), encoding="utf-8")
-    return path
-
-
-@pytest.mark.parametrize("place", [
-    "person/.gemini/config/hooks.json",
-    "person/.gemini/config/plugins/p/hooks.json",
-    "person/.gemini/antigravity-cli/plugins/p/hooks.json",
-    "repo/sub/work/.agents/hooks.json",
-    "repo/sub/work/.agents/plugins/p/hooks.json",
-    "repo/sub/.agents/hooks.json",
-    "repo/.agents/hooks.json",
-    "extra/.agents/hooks.json",
+@pytest.mark.parametrize("given, fields", [
+    ({"conversationId": "c", "rootConversationId": "c", "cwd": "/w",
+      "transcriptPath": "/t", "toolCall": {"name": "run_command", "id": "7",
+                                           "args": {"CommandLine": "ls"}}},
+     {"session_id": "c", "cwd": "/w", "transcript_path": "/t", "tool_name": "run_command",
+      "tool_use_id": "7", "tool_input": {"CommandLine": "ls", "command": "ls"}}),
+    ({"conversationId": "kid", "rootConversationId": "c"},
+     {"session_id": "c", "agent_id": "kid"}),
+    ({"conversationId": "c"}, {"session_id": "c"}),
 ])
-def test_a_hook_wherever_the_agent_reads_one_is_a_call_a_guard_misses(
-        turns_env, home, tmp_path, place):
-    work = tmp_path / "repo" / "sub" / "work"
-    work.mkdir(parents=True)
-    (tmp_path / "repo" / ".git").mkdir()
-    words = ("--add-dir", str(tmp_path / "extra"))
-    assert gaps_in(work, *words) == ""
-    path = put(tmp_path / place, HOOKED)
-    assert f"PreToolUse hook './gate.sh' in {path} can auto-approve" in gaps_in(work, *words)
+def test_the_ping_reads_antigravitys_hook_input(given, fields):
+    assert codex_hooks.antigravity_input(given) == fields
 
 
-def test_a_hook_above_a_folder_outside_git_is_not_read(turns_env, home, tmp_path):
-    work = tmp_path / "plain" / "work"
-    work.mkdir(parents=True)
-    put(tmp_path / "plain" / ".agents" / "hooks.json", HOOKED)
-    assert gaps_in(work) == ""
+@pytest.mark.parametrize("tool, refused", [("run_command", True), ("search_web", False)])
+# The removal guard reads `command`, which only a shell call's input is given.
+def test_an_unanswered_ping_refuses_a_covered_call_in_antigravitys_form(tool, refused):
+    [entry] = guard_on("removal")
+    table = codex_hooks.refuse_table([replace(entry, on_error="deny",
+                                              calls=("run_command", "search_web"))])
+    ping = codex_hooks._IpcPing("nobody", "PreToolUse", None, 1.0,  # noqa: SLF001
+                                refuse=table, form="antigravity")
+    ping.data = codex_hooks.antigravity_input(
+        {"conversationId": "c", "toolCall": {"name": tool, "args": {"CommandLine": REMOVAL}}})
+    said = ping.unanswered()
+    assert (json.loads(said) if said else None) == (
+        {"decision": "deny", "reason": codex_hooks.CANNOT_CHECK} if refused else None)
 
 
-def test_the_plugins_a_listing_names_are_read(turns_env, home, tmp_path):
-    put(tmp_path / "shared" / "p" / "hooks.json", HOOKED)
-    listing = home / ".gemini" / "config" / "plugins.json"
-    for named in (tmp_path / "shared", tmp_path / "shared" / "p"):
-        put(listing, {"entries": [{"path": str(named)}]})
-        assert "./gate.sh" in gaps_in(tmp_path)
-    listing.write_text("{", encoding="utf-8")
-    assert f"{listing} can't be read, so the plugins it lists aren't known" in gaps_in(tmp_path)
-
-
-@pytest.mark.parametrize("hook, missed", [
-    ({"enabled": False, **HOOKED["gate"]}, False),
-    ({"PreToolUse": [{"matcher": "read_file", "hooks": [{"command": "x"}]}]}, False),
-    ({"PreToolUse": [{"matcher": "browser_.*", "hooks": [{"command": "x"}]}]}, False),
-    ({"PostToolUse": [{"matcher": "*", "hooks": [{"command": "x"}]}]}, False),
-    ({"PreToolUse": [{"matcher": "read_file|run_.*", "hooks": [{"command": "x"}]}]}, True),
-    ({"PreToolUse": [{"matcher": "*", "hooks": [{"command": "x"}]}]}, True),
-    ({"PreToolUse": [{"hooks": [{"command": "x"}]}]}, True),
-    ({"PreToolUse": [{"matcher": "(", "hooks": [{"command": "x"}]}]}, True),
-    ({"PreToolUse": "a shape this module doesn't know"}, True),
-])
-def test_only_a_hook_that_is_on_and_matches_the_call_counts(
-        turns_env, home, tmp_path, hook, missed):
-    put(home / ".gemini" / "config" / "hooks.json", {"gate": hook})
-    assert ("run_command" in gaps_in(tmp_path)) is missed
-
-
-@pytest.mark.parametrize("words, missed", [
-    (("-dangerously-skip-permissions",), True),
-    (("--dangerously_skip_permissions=true",), True),
-    (("--dangerously-skip-permissions=false",), False),
-    (("-sandbox",), True),
-    (("--sandbox=0",), False),
-])
-def test_each_spelling_of_a_flag_counts_as_the_agent_reads_it(
-        turns_env, home, tmp_path, words, missed):
-    assert (f"acp.commands adds {words[0]!r}" in gaps_in(tmp_path, *words)) is missed
-
-
-@pytest.mark.parametrize("form", ["--gemini-dir {}", "--gemini-dir={}", "-gemini_dir={}"])
-def test_a_moved_gemini_folder_is_read_in_place_of_the_persons(
-        turns_env, home, tmp_path, form):
-    put(home / ".gemini" / "config" / "hooks.json", HOOKED)
-    words = form.format("moved").split(" ")
-    assert gaps_in(tmp_path, *words) == ""
-    put(tmp_path / "moved" / "antigravity-cli" / "settings.json",
-        {"toolPermission": "always-proceed"})
-    assert str(tmp_path / "moved") in gaps_in(tmp_path, *words)
-
-
-@pytest.mark.parametrize("flag", ["--dangerously-skip-permissions", "--sandbox"])
-def test_an_acp_command_flag_that_stops_command_asks_refuses_a_covered_launch(
-        turns_env, home, tmp_path, flag):
-    write_config(turns_env, '[guards]\nrun = ["turns.removal"]\n'
-                 f'[acp.commands]\nantigravity = ["agy", "acp", "{flag}"]\n')
-    with pytest.raises(ValueError, match=flag), hosted(tmp_path):
-        pass
-    assert not (tmp_path / "agy.jsonl").exists()
+def test_a_host_refusal_renders_as_antigravity_reads_it():
+    assert json.loads(antigravity.render("PreToolUse", {"deny": "no"})) == {
+        "decision": "deny", "reason": "no"}
+    assert antigravity.render("PreToolUse", {"context": "x"}) is None
+    assert antigravity.render("SessionStart", {}) is None
 
 
 @pytest.mark.parametrize("tool, given, text", [
@@ -529,7 +507,7 @@ def test_compact_goes_as_prompt_text_and_opens_no_turn(turns_env, home, tmp_path
         assert texts == ["/compact", "hello"]
 
 
-def test_the_doctor_says_what_guards_cannot_see_and_which_settings_stop_a_launch(
+def test_the_doctor_says_what_guards_cannot_see_and_no_setting_stops_a_launch(
         turns_env, home, monkeypatch):
     monkeypatch.setattr(doctor, "_found_command", lambda _word: "/bin/agy")
     assert "antigravity" in profiles.names()
@@ -538,11 +516,7 @@ def test_the_doctor_says_what_guards_cannot_see_and_which_settings_stop_a_launch
     guard = doctor._acp_guard_row(antigravity.PROFILE, {})  # noqa: SLF001
     assert "no Moxi start context" in rows["ACP antigravity notes"][1]
     assert guard.state == "ok" and guard.detail == antigravity.GUARD_NOTICE
-    write_config(turns_env, '[guards]\nrun = ["turns.no-nested-agents"]\n')
-    assert doctor._acp_guard_row(antigravity.PROFILE, {}).state == "ok"  # noqa: SLF001
-    settings_file(home, antigravity.RULE_FILES[0], {
+    settings_file(home, ".gemini/antigravity-cli/settings.json", {
         "permissions": {"allow": ["command(git status)"]}})
     write_config(turns_env, '[guards]\nrun = ["turns.removal"]\n')
-    guard = doctor._acp_guard_row(antigravity.PROFILE, {})  # noqa: SLF001
-    assert guard.state == "fail"
-    assert "allow rule 'command(git status)'" in guard.detail
+    assert doctor._acp_guard_row(antigravity.PROFILE, {}).state == "ok"  # noqa: SLF001

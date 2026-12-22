@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import secrets
 import shutil
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
@@ -79,6 +80,8 @@ class HookLaunch:
     hooks_name: str | None = None
     #: The tools the process's own pre-tool hook judges; None places no such hook.
     pre_matcher: str | None = None
+    #: A value made new for each launch, for a hook path that names its hooks per launch.
+    token: str = field(default_factory=lambda: secrets.token_hex(8))
 
     @property
     def state_dir(self) -> str:
@@ -93,7 +96,9 @@ class HookPath:
     they were proved on, `shell` the shell that runs them (`hookcmd.form_command`), and
     `events` the hooks to place, `check` why the placed hooks would not run now,
     `render` their harness-specific output, and `snapshot`, where present, the placed file
-    the host compares after launch."""
+    the host compares after launch. `remove` takes away what `place` made, when the
+    launch ends; `protects` says why a call is refused for reaching what `place` made,
+    from the call's tool and its input as the guards read it."""
 
     systems: tuple[str, ...]
     place: Callable[[HookLaunch], tuple[str, ...]]
@@ -104,6 +109,8 @@ class HookPath:
     check: Callable[[HookLaunch], str | None] | None = None
     render: Callable[[str, dict], str | None] | None = None
     snapshot: Callable[[HookLaunch], bytes] | None = None
+    remove: Callable[[HookLaunch], None] | None = None
+    protects: Callable[[HookLaunch, str, Mapping[str, object]], str | None] | None = None
 
 
 @dataclass(frozen=True)

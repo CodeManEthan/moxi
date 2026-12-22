@@ -2,13 +2,14 @@
 
 ## Unreleased
 
-- Antigravity can run under the shared ACP host (`agy acp`, tested on 1.6.0). A launch
-  that names no mode runs where commands, file writes and MCP calls ask. turns' removal
-  and question-mode guards cover the calls Antigravity asks about, a subagent's calls
-  included. The host refuses a mode or personal setting that keeps an otherwise askable
-  call from a guard, naming the exact cause, and says which calls Antigravity never asks
-  about without refusing them. A steer goes in as a prompt and reads held, then opens its
-  own turn without being sent twice or marking an active subagent done; `compact` goes as
+- Antigravity can run under the shared ACP host (`agy acp`, tested on 1.6.1). A launch
+  that names no mode runs where commands, file writes and MCP calls ask. While a
+  call-step guard is on, the host adds a folder of its own to the session holding a hook
+  under a name new for each launch, so turns' guards judge every call, a subagent's
+  included, whatever the mode or the person's settings; the folder is removed with the
+  launch, a file edit into it is refused, and a hook file gone or changed is found before
+  the next prompt. A steer goes in as a prompt and reads held, then opens its own turn
+  without being sent twice or marking an active subagent done; `compact` goes as
   `/compact`. The model, thinking level and mode are set again after each load, resume and
   clear. It gets no Moxi start context, instructions or per-prompt context.
 - `moxi-turns-acp-host` takes `--model`, `--effort`, `--mode` and `--add-dir`. A value the

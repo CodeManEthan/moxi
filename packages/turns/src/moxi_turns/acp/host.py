@@ -444,6 +444,7 @@ class AcpHost(Harness):
         path = self.profile.hooks
         if not isinstance(path, HookPath):
             return ()
+        self._remove_hooks()
         try:
             if sys.platform not in path.systems:
                 raise HookUnplaced(f"turns' hooks are not proved on {_system_name(sys.platform)}")
@@ -1501,6 +1502,7 @@ class AcpHost(Harness):
                 self._end_agent(process)
         finally:
             self._stop_hooks()
+            self._remove_hooks()
         if self._conn is not None:
             self._conn.close()
         if self.process_config.plugin_contact is not None:
@@ -1531,6 +1533,16 @@ class AcpHost(Harness):
     def _stop_hooks(self) -> None:
         if self.hook_server is not None:
             self.hook_server.stop()
+
+    def _remove_hooks(self) -> None:
+        """Take away what the last launch's hook path placed, where it says how."""
+        path, launch = self.profile.hooks, self._hook_launch
+        if isinstance(path, HookPath) and path.remove is not None and launch is not None:
+            try:
+                path.remove(launch)
+            except OSError as exc:
+                print(f"moxi-turns-acp-host: turns' hooks were not removed: {exc}",
+                      file=sys.stderr, flush=True)
 
     # -- hooks ------------------------------------------------------------------
 
@@ -1622,6 +1634,10 @@ class AcpHost(Harness):
         if isinstance(self.profile.hooks, HookPath) and self.profile.tool_input is not None:
             # A plugin gives the tool's own input, judged as it is.
             given = dict(self.profile.tool_input(tool, given))
+        path, launch = self.profile.hooks, self._hook_launch
+        if isinstance(path, HookPath) and path.protects is not None and launch is not None \
+                and (why := path.protects(launch, tool, given)) is not None:
+            return {"deny": why}
         kind = None if self.profile.tool_kind is None else self.profile.tool_kind(tool)
         found = decide(self.guards.entries, tool, agent_id, given, step="call", kind=kind)
         if found.deny is not None:
