@@ -293,9 +293,11 @@ CHECK_BY_CI = "ci"
 CHECK_BY_CLOUD = "cloud"
 #: The keys of a queue project's `cloud_check` table, each with what it reads when left
 #: out: the template of the branch a check's code and result are pushed to, how long
-#: `moxi rounds check --wait` reads it for, in seconds, and the remote it is fetched from.
+#: `moxi rounds check --wait` reads it for, in seconds, the remote it is fetched from, and
+#: which builds are checked here instead: one whose pick (`check.pick`) holds more than
+#: `packages_max` packages (0 is no limit), or one of `not_packages`.
 CLOUD_CHECK_KEYS = {"branch": "claude/cloud-check-{slug}-{stage}-{tip8}", "wait_s": 4500,
-                    "remote": "origin"}
+                    "remote": "origin", "packages_max": 0, "not_packages": ()}
 #: What the `cloud_check.branch` template may hold, each filled in for the request: the
 #: round's project and slug, the stage in lower case, and the first 8 characters of the
 #: tip. `{tip8}` is required.
@@ -933,6 +935,20 @@ def _check_cloud_check(file, where, value) -> None:
                               "in seconds: 4500 by default")
     if "remote" in value:
         _check_string(file, f"{where}.remote", value["remote"], "a git remote's name")
+    if "packages_max" in value:
+        found = value["packages_max"]
+        if isinstance(found, bool) or not isinstance(found, int) or found < 0:
+            raise ConfigError(file, f"{where}.packages_max", f"is {found!r}, not a whole "
+                              "number of packages, 0 or more",
+                              "give the most packages a build checked in the cloud may "
+                              "touch, or 0 for no limit")
+    if "not_packages" in value:
+        found = value["not_packages"]
+        if not isinstance(found, list) or not all(
+                isinstance(one, str) and one.strip() for one in found):
+            raise ConfigError(file, f"{where}.not_packages", "is not a list of packages' "
+                              "names", "name each as check.pick prints it: not_packages = "
+                              '["core"]')
 
 
 def _check_cloud_branch(file, where, value) -> None:

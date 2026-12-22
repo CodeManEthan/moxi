@@ -315,6 +315,15 @@ chat once. While comms' config can't be read there is no connector identity: not
 sent and the answer says so. While the chat's recorded address is stale the ring reads
 `off`, and the copy waits in the connector identity's mail.
 
+Comms API interface 8 adds `moxi_comms.api.chat_link(identity=None)`. It reads whether
+the connector can reach that identity's chat now, defaulting to `[connector] identity`.
+Its `ChatLink` result says whether the connector holds the identity, whether an address
+is recorded, the address's wake state and whether the chat is linked. A chat is linked
+only while it reads `works` and the last ring to it was accepted, never before one has
+been: `untried`, `fell-back`, `failing`, `missing`, `no-command` and `stale` are not.
+Each name the connector acts for has its own address, and any other name reads as
+`missing`. The read contains no session id, rings nothing and writes nothing.
+
 Comms API interface 5 adds a generic queue-notice owner. `[policy] queue_owner` is a
 qualified standing comms identity; its shipped default is empty, so Moxi builds in no
 agent name. A teller call with `to_queue_owner=True` always includes the configured
@@ -895,6 +904,12 @@ The settings, in `[connector]`:
   agent's words reach the chat as a turn the chat can't tell from one you typed except by
   comms' framing; turn it off if you'd rather no agent's text arrive that way.
 - `claude` (default empty): the `claude` command or its path.
+- `account` (default empty): the id of the Claude account, in the core's accounts list
+  (`moxi config moxi`), whose claude.ai sign-in owns the chat. The ring runs `claude` with
+  that account's `CLAUDE_CONFIG_DIR`, so moving the default account doesn't move the
+  ring. Empty, it runs as the default Claude account, which with no accounts listed is
+  the connector's own folder. An id the core doesn't list stops every ring until it
+  does: the ring row and `moxi doctor`'s `ring account` row say why.
 - `ring_alert_to` (default empty): comms names told, besides `policy.queue_owner`, when
   mail can no longer wake the chat.
 

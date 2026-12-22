@@ -17,10 +17,14 @@
                         one top-level user child definition written
     POST /api/child-preset-remove
                         one top-level user child definition removed
+    GET  /api/cloud-notes
+                        the notes a cloud start at a project or a folder may pick, as
+                        cloud's `notes_choices` gives them; not the gateway's
     POST /api/cloud-start
                         a cloud session started through cloud's start API, for a link
-                        the user opens on claude.ai: cloud's lines, then the link or
-                        cloud's refusal; nothing goes in the launch log
+                        the user opens on claude.ai, with the notes picked: cloud's
+                        lines, then the link or cloud's refusal; nothing goes in the
+                        launch log
     GET  /api/events    the stream; topics `sessions`, `launches`, `running` and `queue`
     GET  /api/form      the value of each row a launch takes from the shipped defaults,
                         `[defaults]` and at most one preset, for one harness: what the
@@ -585,11 +589,12 @@ SLOT = _table(number=Out("int"), state=_text(), launchable=Out("bool"),
 #: slots could not be read. `default` is the choice a launch starts with: `target` is
 #: `slot` or `terminal`, and `slot` the one a launch naming none takes now, or null to
 #: take a new one. `cloud_offered` is true where cloud is installed and loads, so a
-#: session may be started in the cloud.
+#: session may be started in the cloud; `cloud_notes_offered` where it loads at the
+#: interface that lets a start pick its notes.
 TARGETS = {**STANDING, "slots": Out("list", items=SLOT), "new_slot": Out("bool"),
            "unread": Out("bool"),
            "default": _table(target=_text(), slot=Out("int", nullable=True)),
-           "cloud_offered": Out("bool")}
+           "cloud_offered": Out("bool"), "cloud_notes_offered": Out("bool")}
 
 
 #: The name a launch would take. `name` is the template rendered now, null while
@@ -758,14 +763,37 @@ CHILD_ATTACHMENT_SAVE = {
     "detach": Field("bool", required=False),
 }
 
-#: A cloud start as the page asks for it: one place, a project's key or a folder (`scratch`
-#: is refused, as is two places or none), and the text in the box as the task.
-CLOUD_START = {
+#: The most notes names a cloud start takes.
+NOTES_MAX = 64
+#: The place a cloud start or its notes read names: a project's key or a folder (`scratch`
+#: is refused, as is two places or none).
+CLOUD_PLACE = {
     "project": Field("string", required=False, max=QUERY_MAX),
     "cwd": Field("string", required=False, max=PATH_MAX),
     "scratch": Field("bool", required=False),
-    "task": Field("string", required=False),
 }
+#: A cloud start as the page asks for it: one place, the text in the box as the task, the
+#: other projects' notes picked, in order, and `own_notes` false to leave the project's own
+#: notes out.
+CLOUD_START = {
+    **CLOUD_PLACE,
+    "task": Field("string", required=False),
+    "notes": Field("list", required=False, max=NOTES_MAX,
+                   items=Field("string", max=QUERY_MAX)),
+    "own_notes": Field("bool", required=False),
+}
+#: One notes choice, as cloud gives it: its name and label, whether it is the place's own
+#: project's, whether it may be picked, and why not when it may not.
+NOTES_CHOICE = _table(name=_text(), label=_text(), own=Out("bool"), pickable=Out("bool"),
+                      reason=_text())
+#: The notes a cloud start may pick. `offered` is false, with no choices, where cloud does
+#: not load at the interface that takes a pick. `available`, `reason`, `place_refused` and
+#: `choices` are cloud's, in its order. `refused` is the launcher's refusal of the place,
+#: or of a read that failed (`state` `failed`).
+CLOUD_NOTES = {**STANDING, "offered": Out("bool"), "available": Out("bool"),
+               "reason": _text(), "place_refused": _text(nullable=True),
+               "choices": Out("list", items=NOTES_CHOICE),
+               "refused": Out("table", items=REFUSAL.items, nullable=True)}
 #: One line of a cloud start, as cloud gives it: the piece it is about, its state (`done`,
 #: `skipped`, `not-checked` or `warning`) and its text.
 CLOUD_LINE = _table(piece=_text(), state=_text(), text=_text(mark="redact"))
@@ -809,6 +837,8 @@ PAGE = lb.Page(
                  body=CHILD_PRESET_SAVE, returns=CHILD_PRESET_SAVED),
         lb.Route("/api/child-preset-remove", "act", _target("remove_child_preset"),
                  body=CHILD_PRESET_REMOVE, returns=CHILD_PRESET_REMOVED),
+        lb.Route("/api/cloud-notes", "read", _target("read_cloud_notes"), query=CLOUD_PLACE,
+                 returns=CLOUD_NOTES),
         lb.Route("/api/cloud-start", "act", _target("cloud_start"), body=CLOUD_START,
                  returns=CLOUD_STARTED),
         lb.Route("/api/events", "read", _target("events"), stream=True,
@@ -910,6 +940,8 @@ __all__ = [
     "CACHE",
     "CATALOG",
     "CLOUD_LINE",
+    "CLOUD_NOTES",
+    "CLOUD_PLACE",
     "CLOUD_START",
     "CLOUD_STARTED",
     "FIELD",
@@ -927,6 +959,8 @@ __all__ = [
     "LIMIT_MAX",
     "LISTED",
     "NAME",
+    "NOTES_CHOICE",
+    "NOTES_MAX",
     "PAGE",
     "PAST",
     "PATH_MAX",

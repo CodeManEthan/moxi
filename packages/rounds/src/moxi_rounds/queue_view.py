@@ -82,14 +82,14 @@ def lines(queue: queue_file.Queue, *, lander_runs: bool,
     for position, member in enumerate(members, start=1):
         where = (f", in batch {member.batch}" if member.state == queue_file.IN_BATCH
                  else "")
-        urgent = (f", urgent (by {member.urgent_by or member.by})" if member.urgent
+        urgent = (f", urgent (by {member.urgent_by or member.by})" if member.old_urgent
                    else "")
         waits = _lock_waits(queue, member)
         waiting = "" if not waits else ", " + "; ".join(waits)
         said.append(f"  {position}. {member.name} {member.stage} at {member.tip[:12]}"
                     f"{urgent}{where}{waiting}")
     out = [one for one in queue.members.values()
-           if one.state in (queue_file.EJECTED, queue_file.LEFT) and one.urgent
+           if one.state in (queue_file.EJECTED, queue_file.LEFT) and one.old_urgent
            and (still_urgent is None or still_urgent(one.name, one.stage))]
     if out:
         said.append("urgent, out of the queue:")

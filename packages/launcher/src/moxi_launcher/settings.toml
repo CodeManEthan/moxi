@@ -560,3 +560,49 @@ label = "Session's swap"
 line = "In MiB; 0 starts sessions in no job scope."
 group = "Memory caps"
 unit = "MiB"
+
+[scratch.enabled]
+type = "bool"
+default = true
+doc = "Run the scratch sweep timer to remove ended launches' and queue jobs' scratch folders once their keep and quiet time pass. Off, the timer does nothing; moxi launcher scratch remove still sweeps by hand."
+read = "use"
+label = "Scratch folder sweep"
+line = "Removes ended launches' and queue jobs' scratch folders on its 15-minute timer."
+group = "Scratch"
+
+[scratch.keep_days]
+type = "int"
+default = 3
+doc = "How many days an ended launch's or non-done queue job's scratch folder is kept before the sweep removes it, in days, 0 to 30; a value outside is read as the nearer end."
+read = "use"
+label = "Keep scratch folders for"
+group = "Scratch"
+unit = "days"
+
+[scratch.done_keep_days]
+type = "int"
+default = 0
+doc = "How many days a done queue job's scratch folder is kept before the sweep removes it, in days, 0 to 30; a value outside is read as the nearer end. At 0 it goes once the quiet wait has passed."
+read = "use"
+label = "Keep done queue jobs' scratch for"
+group = "Scratch"
+unit = "days"
+
+[scratch.quiet_hours]
+type = "int"
+default = 1
+doc = "How many hours a scratch folder's marker and every file under it must stay unchanged before the sweep removes it, in hours, 1 to 48; a value outside is read as the nearer end."
+read = "use"
+label = "Scratch folder quiet wait"
+group = "Scratch"
+unit = "hours"
+
+[muse.use_api_key]
+type = "bool"
+default = false
+doc = "Let Muse launches use your own Meta API key: a launch made where META_API_KEY is set leaves it in the run's environment, and Muse bills the key even when it is signed in to an account. Off, the launcher takes the key out of every Muse launch, so a run bills the Muse subscription."
+read = "use"
+label = "Muse runs use my Meta API key"
+line = "Where META_API_KEY is set, Muse runs bill that key, not your Muse subscription."
+group = "Muse"
+hurts = { when = "on", says = "bills your Meta API key for Muse runs", confirm = "Every Muse run launched where META_API_KEY is set, queued runs too, bills that key and not your Muse subscription." }
