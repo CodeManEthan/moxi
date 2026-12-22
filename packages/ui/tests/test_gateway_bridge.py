@@ -14,6 +14,7 @@ import time
 
 import pytest
 
+from moxi import modules
 from moxi_dev.testing import PROC_WAIT_S
 from moxi_ui.testing import phone as phone_module
 from moxi_ui.testing.phone import HOST, PhoneBridge, gateway_shell, hold_port
@@ -30,6 +31,21 @@ def _python(shell, code: str) -> str:
                           text=True, timeout=60, check=False)
     assert done.returncode == 0, done.stderr
     return done.stdout.strip()
+
+
+#: `moxi <args>` with the person test holding in that process alone: no test has a
+#: terminal of a person's own. Every command it starts takes the test as it is.
+_AS_PERSON = ("import sys; from moxi import cli, terminal; terminal.person = lambda: True; "
+              "sys.exit(cli.main(sys.argv[1:]))")
+
+
+def _person_moxi(shell, *args: str) -> subprocess.CompletedProcess:
+    """`shell.moxi(*args)` as the person at their own terminal runs it."""
+    from moxi.paths import python
+
+    return subprocess.run([python(), "-P", "-c", _AS_PERSON, *args], env=shell.env,
+                          cwd=shell.home, stdin=subprocess.DEVNULL, capture_output=True,
+                          text=True, timeout=60, check=False)
 
 
 def _supervisor(shell) -> str:
@@ -81,10 +97,10 @@ def test_on_in_gateway_mode_passes_and_writes_no_unit(tmp_path_factory, fixture_
     try:
         found = _supervisor(shell)
         if found != "None":
-            pytest.skip(f"the core finds {found} under the kit's environment, so `on`'s "
-                        "`moxi config set` would apply the shell's unit there; the kit "
+            pytest.skip(f"the core finds {found} under the kit's environment, so `on` "
+                        "would apply the shell's unit there; the kit "
                         "refuses that call, so `on` isn't run on this system")
-        done = shell.moxi("ui", "gateway", "enable")
+        done = _person_moxi(shell, "ui", "gateway", "enable")
         assert done.returncode == 0, done.stdout + done.stderr
         assert f"the gateway is on at https://{HOST}" in done.stdout
         assert "no supervisor on this system" in done.stdout
@@ -94,6 +110,24 @@ def test_on_in_gateway_mode_passes_and_writes_no_unit(tmp_path_factory, fixture_
         done = shell.moxi("ui", "gateway", "disable")
         assert done.returncode == 0, done.stdout + done.stderr
         assert "moxi tunnel remove ui/gateway" in done.stdout
+    finally:
+        shell.stop()
+
+
+def test_on_from_a_run_that_is_not_the_persons_is_refused_and_turns_nothing_on(
+        tmp_path_factory, fixture_site):
+    shell = gateway_shell(tmp_path_factory.mktemp("gw"), [fixture_site], enabled=False)
+    try:
+        config = shell.config_file("ui")
+        before = config.read_bytes()
+        done = shell.moxi("ui", "gateway", "enable")
+        assert done.returncode == 3, done.stdout + done.stderr
+        # The core's own refusal, then the way that works.
+        way = ("`moxi services enable ui/shell`" if modules.present("services")
+               else "Turning a daemon on is for the operator, at their own terminal.")
+        assert way in done.stderr
+        assert "`moxi ui gateway enable` at their own terminal" in done.stderr
+        assert config.read_bytes() == before
     finally:
         shell.stop()
 

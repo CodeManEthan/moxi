@@ -7511,8 +7511,8 @@ ui	packages/ui/tests/test_gateway_bridge.py	-	name	test_the_usual_test_environme
 ui	packages/ui/tests/test_gateway_cli.py	assert devices.get(here.id).stale	keep	stale	stale
 ui	packages/ui/tests/test_gateway_cli.py	assert devices.get(other.id).stale	keep	stale	stale
 ui	packages/ui/tests/test_gateway_cli.py	assert not devices.get(here.id).stale  # a new port keeps the devices	keep	stale	stale
-ui	packages/ui/tests/test_gateway_cli.py	assert world.words() == [["config", "set", "--", "ui", "gateway.enabled", "true"],	keep	set	set
-ui	packages/ui/tests/test_gateway_cli.py	assert world.words() == [["config", "set", "--", "ui", "gateway.enabled", "true"]]	keep	set	set
+ui	packages/ui/tests/test_gateway_cli.py	SET_CHILD = ["config", "set", "--", "ui", "gateway.enabled", "true"]	keep	set	set
+ui	packages/ui/src/moxi_ui/gateway/verbs.py	words = ("set", "--", MODULE, SWITCH, "true") if enabled else ("unset", "--", MODULE, SWITCH)	keep	set	set
 ui	packages/ui/tests/test_gateway_cli.py	env	name	environ	shell_env
 ui	packages/ui/tests/test_gateway_cli.py	shell_env = {"HOME": str(tmp_path / "h"), "XDG_RUNTIME_DIR": str(tmp_path / "r"),	keep	HOME	HOME
 ui	packages/ui/tests/test_gateway_listener.py	-	name	test_a_shell_whose_environment_moves_its_runtime_dir_takes_no_hold	test_a_shell_whose_env_moves_its_runtime_dir_takes_no_hold
