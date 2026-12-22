@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Every launch and queued job now gets a scratch folder of its own under `<launcher cache
+  dir>/scratch`, made last before its harness or command starts and named in
+  `MOXI_LAUNCHER_SCRATCH`; Claude Code, Codex and Antigravity also get it as an added
+  folder, and Codex keeps the variable through its shell policy. A folder that can't be
+  made fails the launch with `no-scratch`, one already taken with `scratch-taken`. The
+  folder takes its name only once its marker is written, and the sweep removes one a crash
+  left half made. Codex's include-only policy warning, `moxi doctor` row and host
+  `writable_roots` read the profile the launch names and a trusted project's own
+  `.codex/config.toml`, and say a file they can't read.
 - A launch an agent makes itself that types a seat's comms name without `--seat` is
   refused (`seat-name`, exit 3), naming the seat's command; a person's launch, a launch
   asked on Home and one the launcher makes are not. Interface 10 adds `seat_name`, whether

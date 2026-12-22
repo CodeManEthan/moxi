@@ -1818,6 +1818,63 @@ It raises `Busy` (a log held past `timeout_s`, 1 second), `moxi.store.StoreTooNe
 `moxi.config.ConfigError` (the presets file) when it can't read, and writes nothing but
 an older log's schema update.
 
+### A launch's scratch folder
+
+Every launch gets a scratch folder of its own, made the last step before its harness
+starts, after every check that can refuse the launch and after its row is written. The
+session finds its absolute path in `MOXI_LAUNCHER_SCRATCH`. A launch's folder is
+`<launcher cache dir>/scratch/launch-<request id>`; a queued job's is
+`<launcher cache dir>/scratch/job-<seq>-<created_at digits>`, shared by every run of the
+job, agent or command. Each holds a `.moxi-scratch` marker naming its owner, the folder,
+this machine and when it was made, and is made 0700 under a root made 0700. A refused
+launch makes none; a launch whose start fails after the folder was made keeps it, for the
+sweep. This is not the `--scratch` working folder above: that is where a launch works,
+this is a place beside it for what the session makes and needs no longer.
+
+What belongs there: probes, logs, test output, downloads, a one-time rebuild, anything
+the session throws away. What never does: a worktree, tools or scripts you run again, state
+a later run carries on, a handoff, the launch's run files or logs, evidence another note
+cites, a database, or a link to any of them. `TMPDIR`, `TEMP` and `TMP` are left as they
+are.
+
+The folder goes once its owner has ended and both its keep and quiet time have passed:
+`scratch.keep_days` after the end (`scratch.done_keep_days` for a `done` queue job), and
+nothing written under it for `scratch.quiet_hours`, with no process of yours using it, by
+the `scratch` timer while `scratch.enabled` is on. A process the session left running
+carries the variable and keeps the folder while it uses it. `moxi launcher scratch list`
+shows every folder, its owner and what keeps it; `moxi launcher scratch remove` sweeps now
+under the same checks, and `--owner-gone` also removes folders whose owner row is gone. A folder is
+made under a name of its own, `making-<name>-<8 hex>`, holding its marker, and then takes
+its name in one rename that never replaces anything, so a folder under a launch's or
+job's name always has its marker; one a crash left half made, holding nothing but its
+marker, is listed `unfinished` and removed `scratch.keep_days` after its last change.
+
+Two refusals end the launch `failed` with exit 3, its row saying why: `no-scratch` when
+the root or the folder can't be made or its marker can't be written (the folder just made
+is removed, nothing else), and `scratch-taken` when something is already at the place
+that is not this job's own folder: any entry, for a launch; for a queue job, a link, a
+file, or a folder whose marker can't be read or names another job or host. What is there
+is left as it is.
+
+Where a harness offers `add_dir` the launch adds the folder after the launch's own:
+Claude Code, Codex and Antigravity (after its reach folders). A Codex launch also sets
+`shell_environment_policy.set.MOXI_LAUNCHER_SCRATCH`, since Codex may filter the
+variable out of its shell; a policy with an `include_only` list or an include filter
+still keeps it out. The launch reads the settings Codex reads for it: your `config.toml`,
+the profile it names (`<CODEX_HOME>/<name>.config.toml`), then each `.codex/config.toml`
+from the project's root down to its folder where those settings trust that folder (for a
+trust the launch passes itself, Codex reads no project file, and a launch on a memory
+snapshot reads none, since Codex starts in the clone), the nearer winning; and
+its own items. It warns of such a policy, and `moxi doctor` shows one in
+your `config.toml` or a profile as `scratch.codex-policy`; a file of these it can't read
+is said too. A Codex `host` launch's `sandbox_workspace_write.writable_roots` replaces
+your list, so the launch gives the roots those settings give (or the launch's own
+`add_dir`) and then the folder; when one of them can't be read it leaves the folder out
+and warns. A read-only sandbox gets
+no folder added, and the variable still. Harnesses without `add_dir`, and ACP sessions,
+get the variable alone. A launch on another machine through `--machine` makes no folder
+here and sends no path: the launcher there makes the folder on that machine.
+
 ## Handoffs
 
 A handoff is a short file a session writes for the next session of its seat. Its key is
@@ -4553,6 +4610,8 @@ and the `launcher section` row says so.
 | `moxi launcher queue show JOB [--json]` | one queued job: settings, state, walk position, level, runs and events |
 | `moxi launcher queue hold JOB [--reason TEXT]`, `release JOB` | hold a waiting job by hand, and let it go |
 | `moxi launcher queue remove JOB [--end]` | take a job out; `--end` ends a running job's run first |
+| `moxi launcher scratch list [--json]` | every folder under the scratch root, its owner, state and what keeps it, and unfinished trash entries (see "A launch's scratch folder") |
+| `moxi launcher scratch remove [--owner-gone] [--json]` | sweep removable scratch folders now, under the timer's checks; `--owner-gone` also folders whose owner row is gone |
 
 `--dry-run` takes an act's checks and writes nothing. `--json` prints the verb's data, its
 outcome word among it.
