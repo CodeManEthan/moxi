@@ -20,11 +20,10 @@ call whose environment holds the queue-job stamp; it runs where a session's envi
 holds that stamp and the launcher's setting `foreground_guard.enabled` isn't false
 (`queue_foreground.on_for`). A break lets the call run.
 
-`SETTING_KEYS` names, by guard, the launcher's settings that can move its verdict: each
-guard's switch or the setting its `sessions` function reads, and for the wake and
-queue-foreground guards also `relaunch.pass_env` and `relaunch.director_pass_env`, since
-a config whose relaunch environment the launcher refuses leaves their `sessions`
-function on whatever their setting says. No judge reads a setting.
+`SETTING_KEYS` names, by guard, the launcher's setting that can move its verdict: its
+switch, or the one its `sessions` function reads. That function reads it through
+`settings.current`, which checks the relaunch environment's keys too, but only to say
+whether the config is valid; one that isn't leaves the guard on. No judge reads a setting.
 
 turns is reached through `moxi.modules.load`, since the launcher installs it only as an
 extra; turns' loader is the only importer of this module, so turns is there when it runs.
@@ -75,10 +74,9 @@ GUARDS = (
 SETTING_KEYS = {
     # keep-sorted start
     "declare": ("declare_guard.enabled",),
-    "queue-foreground": ("foreground_guard.enabled", "relaunch.director_pass_env",
-                         "relaunch.pass_env"),
+    "queue-foreground": ("foreground_guard.enabled",),
     "scope-leave": ("scope_guard.enabled",),
-    "wake": ("relaunch.director_pass_env", "relaunch.pass_env", "wake_guard.enabled"),
+    "wake": ("wake_guard.enabled",),
     # keep-sorted end
 }
 
