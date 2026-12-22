@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import pytest
 
+import launcher_fake_turns as fake_turns
 import launcher_plain_kit as kit
 from moxi_launcher import catalog, presets, store
 from moxi_launcher.catalog import CatalogError, NeedsModule
@@ -602,11 +603,15 @@ def no_acp_reads(monkeypatch) -> None:
 
 
 @pytest.mark.parametrize("harness", catalog.HARNESSES)
-def test_a_target_whose_mode_names_no_links_answers_as_no_target(harness, monkeypatch):
-    from moxi_launcher import compose
+def test_a_target_whose_mode_names_no_links_answers_as_no_target(harness, tmp_path,
+                                                                 monkeypatch):
+    from moxi_launcher import compose, first
     from moxi_launcher.compose import plain
 
     no_acp_reads(monkeypatch)
+    # turns is optional: a stand-in gives a Claude or Pi context its launch additions.
+    monkeypatch.setenv(first.TURNS_ENV, "launcher_fake_turns")
+    monkeypatch.setenv(fake_turns.DIR, str(tmp_path))
 
     cat = catalog.load(harness)
     own = {target for mode in cat.modes.values() if mode.links is not None
