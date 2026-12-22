@@ -9,6 +9,23 @@
   too whenever turns can't tell what is on, and says nothing in a Codex started by hand.
   turns no longer sets `features.unified_exec_tty`, asks Codex about it or refuses a launch
   that sets it; a guarded ACP launch and the doctor say what no guard sees.
+- `touched_files` reads a Copilot `Write` and `Edit` from `path` and `file_text` or
+  `new_str`, and a Muse `write_file` and `edit_file` from `path` and `content` or
+  `replace`.
+- On Windows the shell-path reader (`shell_paths`) reads a Git Bash drive path in an `sh`
+  command (`/c/Users/...`) as that drive's (`C:\Users\...`), as Git Bash does, so the
+  guards and checks built on it see a call that names a protected folder that way. A
+  bare `/c` is still read as before, since it is far more often `cmd`'s switch.
+- The held-code reading compares the plugin file the harness loaded: Claude Code's runner
+  and Pi's extension name their own file to the endpoint (`moxi-turns-endpoint
+  --plugin-file`), so a session's plugin copy reads as old only when a restart would load
+  a newer one. With no file named, the placed copy counts as before.
+- An ACP profile now says whether tests showed its guards see every call with its prompts
+  off (`prompts_off_proved`) and which launcher modes ask nobody (`no_ask_modes`), and
+  `acp_call_guards` names the call-step guards an ACP host would load for a harness. The
+  launcher reads them, through interface 9, to let an unattended launch run with prompts
+  off. No profile is proved yet, so every harness keeps its prompts; the doctor's guard
+  coverage row says so.
 - Every long-lived turns process now reports whether it holds Moxi code or a placed
   harness plugin from before an update. The socket `session` answer carries `code`, and
   `moxi doctor turns` warns for old sessions with their changed packages and how to

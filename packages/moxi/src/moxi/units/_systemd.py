@@ -69,8 +69,8 @@ from ._backend import (
 from ._fence import Fence, Ran
 from ._home import unit_env, home_tag
 from ._types import (
-    Acted, Definition, PathSource, Program, PutBack, SearchPath, UnitChange, UnitState,
-    Wrapped, Written)
+    Acted, ArmedTimers, Definition, PathSource, Program, PutBack, SearchPath, UnitChange,
+    UnitState, Wrapped, Written)
 
 MARK = "# moxi unit: "
 DISABLED = "# moxi: enabled = false"
@@ -1408,6 +1408,36 @@ class SystemdBackend:
                     elif not (wrapped and _wrap_form(name, value, wrapped)):
                         fields.append((service, name, value))
         return Definition(ref, self.name, tuple(fields))
+
+    def armed_timers(self, fence: Fence) -> ArmedTimers:
+        """Active timers whose file or enable link is in the user unit directory, plus
+        transient timers made in the user manager."""
+        listed = fence.run("timers")
+        if not listed.ok:
+            return ArmedTimers(self.name, problem=listed.failure())
+        refs = sorted({line.split(None, 1)[0] for line in listed.stdout.splitlines()
+                       if line.strip() and line.split(None, 1)[0].endswith(".timer")})
+        if not refs:
+            return ArmedTimers(self.name)
+        shown = fence.run("show", "--property=Id,FragmentPath,Transient", *refs)
+        if not shown.ok:
+            return ArmedTimers(self.name, problem=shown.failure())
+        blocks = _by_id(shown, refs)
+        own = []
+        for ref in refs:
+            block = blocks.get(ref, {})
+            fragment = _one(block, "FragmentPath")
+            if (_one(block, "Transient") == "yes" or self._user_timer_path(ref)
+                    or (fragment and Path(fragment).is_file()
+                        and Path(fragment).is_relative_to(self.root))):
+                own.append(ref)
+        return ArmedTimers(self.name, tuple(own))
+
+    def _user_timer_path(self, ref: str) -> bool:
+        try:
+            return any(path.name == ref for path in self.root.rglob(ref))
+        except OSError:
+            return False
 
     def program(self, ref: str, fence: Fence, written: Written | None) -> Program:
         """The loaded service's one ``ExecStart``, with Moxi's recorded gate removed."""

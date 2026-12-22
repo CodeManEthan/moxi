@@ -363,6 +363,23 @@ def test_the_list_shows_each_mark_once_with_the_stages_it_holds(built, capsys):
     assert "B2 (project" not in shown(capsys, "list")
 
 
+def test_the_page_shows_the_hold_beside_a_member_the_queue_holds(built, capsys):
+    ph = pytest.importorskip("moxi_rounds.pagehandlers")
+    commission("B2")
+    mark("proj-a", "--hold", record=PROJECT_PTR)
+    mark(ROUND, "B1", "--hold")
+    queued_aside(built)
+
+    value = ph.Board().current()
+
+    [one] = value["rounds"]
+    assert [(held["stage"], held["whose"], held["record"], held["said"])
+            for held in one["on_hold"]] == [
+        ("B1", "stage", PTR, f"stage's mark, record {PTR}"),
+        ("B2", "project", PROJECT_PTR, f"project's mark, record {PROJECT_PTR}")]
+    assert value["recent"][0]["act"] == "held aside by the queue"
+
+
 def test_show_says_each_hold_whose_mark_it_is_and_its_pointer(built, capsys):
     assert "on hold" not in shown(capsys, "show", ROUND)
     assert json.loads(shown(capsys, "show", ROUND, "--json"))["on_hold"] == []

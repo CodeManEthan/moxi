@@ -120,7 +120,10 @@ calls and its subagents' through turns' plugin (below, "Under turns' OpenCode ho
 object the host lays into its server.
 
 Each long-lived turns process also records the Moxi code it holds and the harness plugin
-copy placed for it. The socket's `session` answer includes `code`: `current`, `old` or
+copy it was handed: the file the harness loaded, which Claude Code's runner and Pi's
+extension name to their endpoint, else the copy placed for it (OpenCode's host, or a
+runner from before that name). That copy reads as old only when a restart would load a
+newer one. The socket's `session` answer includes `code`: `current`, `old` or
 `unknown`, the packages that changed, the update time, why an answer is unknown, and
 `asked`, which stays empty for now. The answer never waits for installed files to be
 compared, so the first read after an update can be `unknown` while they are, and a read a
@@ -306,6 +309,23 @@ question mode among them, doesn't cover Muse. One that names only ACP kinds of c
 patterns) judges a call only when Muse asks about it, because Muse's hook gives no kind. The
 launch names each such guard that is on. Muse doesn't report its background
 shells and subagents, so a session reads idle once its turn ends.
+
+No ACP harness runs with its permission prompts off by Moxi's word alone yet. A profile's
+`prompts_off_proved` says tests showed, on its pinned version, that the guards see every
+call even where nobody is asked: text sent as from the Sessions page can't drop or bypass
+the guard hook, a call left over from before a clear is judged, a hook or ping program lost
+between turns stops the next prompt, and no covered call runs unjudged when the hook is
+lost in the middle of a turn. With it and `pre_tool_complete`, the launcher lets an
+unattended launch run in one of the profile's `no_ask_modes` without `--off-posture`
+(`acp_call_guards` names the call-step guards it needs), and passes the host
+`--needs-guards`. It is false on every profile turns ships. Muse and Copilot keep their
+prompts because a covered call can still run unjudged when the hook is lost mid-turn: on
+Muse a ping program gone, failing or out of time lets it through, and a ping replaced by a
+broken file that is still there passes the check before a prompt; on Copilot a ping that
+prints nothing before Copilot's own time limit lets it run. Codex keeps its prompts for the
+same reason: a ping lost after the check before a prompt lets a covered call run. Grok's
+mode where nothing asks has no launcher row, and OpenCode has no pre-tool point.
+`moxi doctor turns` says, in its guard coverage row, which harnesses keep their prompts.
 
 The MCP servers other modules add to a launch (comms' tools among them) go on every ACP
 call that carries `mcpServers`: the new session, a load or resume, and the new session a
@@ -645,7 +665,9 @@ A guard's judge that needs to know where a call writes reads it with
 its order. Claude Code's `Write`, `Edit` and `NotebookEdit` and OpenCode's `write` and
 `edit` give one `write` entry, its path from OpenCode 1's `filePath` or OpenCode 2's
 `path`; Claude Code's `MultiEdit` gives one from its `file_path` and each of its `edits`'
-`new_string`, joined by a newline; Pi's `write`
+`new_string`, joined by a newline; Copilot's `Write` and `Edit` give one from `path` and
+`file_text` or `new_str`, and Muse's `write_file` and `edit_file` one from `path` and
+`content` or `replace`; Pi's `write`
 gives one from its `path` and `content`, and Pi's `edit` one from its `path` and each of
 its `edits`' `newText`, joined by a newline; a Codex `apply_patch` gives one per section, `add`, `update` or `delete`,
 and an update with `*** Move to:` gives `moved-from` and `moved-to`. The path is as the

@@ -13,7 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from moxi.units import Acted, Applied, UnitChange, UnitState, Wrapped
+from moxi.units import Acted, Applied, ArmedTimers, UnitChange, UnitState, Wrapped
 
 from moxi_services import units as services_units
 
@@ -83,11 +83,19 @@ class FakeUnits:
     kinds: list = field(default_factory=list)
     #: on systemd, the further socket units a daemon has, by (module, name): a count.
     sockets: dict = field(default_factory=dict)
+    #: the user's timer refs the inventory read returns.
+    armed: tuple[str, ...] = ()
+    #: a failed inventory read, or None.
+    armed_problem: str | None = None
 
     # -- the calls services makes ------------------------------------------------------
 
     def backend(self):
         return self.supervisor
+
+    def armed_timers(self):
+        self.calls.append(("armed_timers",))
+        return ArmedTimers(self.supervisor, self.armed, self.armed_problem)
 
     def ids(self, module, name, kind="daemon"):
         """As the core names a unit here: on systemd a daemon's first socket unit

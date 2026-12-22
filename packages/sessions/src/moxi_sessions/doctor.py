@@ -39,8 +39,10 @@ The `uploads` row is the upload store's (`moxi_sessions.uploads`):
 
 * `off`: nothing was ever uploaded and every format loads.
 * `ok`: the stored sessions per harness, and the last upload's time and counts.
-* `warn`: a format's entry point won't load (named), a stored file can't be opened, or
-  the record disagrees with the store (the next upload writes it again from the store).
+* `warn`: a format's entry point won't load (named), a stored file can't be opened, the
+  record disagrees with the store (the next upload writes it again from the store), or a
+  page's upload run is stale (`moxi_sessions.uploadruns`: the sessions page's next upload
+  removes it).
 
 The `guard` row is the transcript-read guard's (`moxi_sessions.readguard`):
 
@@ -414,7 +416,7 @@ def shell_tails_row() -> Row:
 def uploads_row() -> Row:
     """The upload store: what it holds per harness and the last upload, or what is
     wrong with it."""
-    from . import uploads
+    from . import uploadruns, uploads
     from .formats import installed
 
     try:
@@ -423,6 +425,7 @@ def uploads_row() -> Row:
         record = uploads.read_record()
         unreadable = uploads.unreadable_files()
         disagree = uploads.disagreements()
+        stale = uploadruns.stale_runs()
     except OSError as exc:
         return Row(MODULE, "uploads", "warn", f"the upload store can't be read: {_why(exc)}")
     problems = [f"format {name} {why}" for name, why in broken]
@@ -432,6 +435,9 @@ def uploads_row() -> Row:
     if disagree:
         problems.append("the record disagrees with the store (the next upload writes it "
                         "again): " + "; ".join(disagree[:3]))
+    if stale:
+        problems.append(f"{len(stale)} upload run(s) from the sessions page are stale (the "
+                        "page's next upload removes them): " + ", ".join(stale[:3]))
     if problems:
         return Row(MODULE, "uploads", "warn", "; ".join(problems))
     if not held and not record["uploads"]:
@@ -441,8 +447,9 @@ def uploads_row() -> Row:
         per[harness] = per.get(harness, 0) + 1
     parts = [", ".join(f"{count} {harness}" for harness, count in sorted(per.items()))
              or "no stored session"]
-    if record["uploads"]:
-        last = record["uploads"][-1]
+    last = next((e for e in reversed(record["uploads"]) if e.get("counts") is not None),
+                None)
+    if last is not None:
         from moxi import times
 
         counts = last.get("counts") or {}

@@ -830,6 +830,56 @@ async function fetched(target: string, init: RequestInit): Promise<ApiResult> {
 }
 
 /**
+ * Sends `file` whole as the body of `module`'s upload route at `path` (relative to
+ * `/m/<module>/`, its query included: `"api/files?n=1"`), with the session key and
+ * `Content-Type: application/octet-stream`, which an upload route asks for. `onProgress`
+ * hears the bytes sent so far and the body's size as it goes. Like `api`, it never retries
+ * and never throws for an answer: it resolves with the status and the answer's JSON, and
+ * a network failure is status 0. It throws a TypeError for a path that leaves
+ * `/m/<module>/`.
+ */
+export function upload(module: string, path: string, file: Blob,
+                       onProgress?: (sent: number, total: number) => void): Promise<ApiResult> {
+  const target = apiTarget(module, path, location.origin);
+  const value = key();
+  if (!value) {
+    markSignedOut();
+    return Promise.resolve({ status: 403, data: null });
+  }
+  // fetch reports no upload progress; XMLHttpRequest's upload events do.
+  return new Promise((resolve) => {
+    const request = new XMLHttpRequest();
+    request.open("POST", target);
+    request.setRequestHeader("X-Moxi-Key", value);
+    request.setRequestHeader("Accept", "application/json");
+    request.setRequestHeader("Content-Type", "application/octet-stream");
+    if (onProgress) {
+      request.upload.onprogress = (event) => onProgress(event.loaded, event.lengthComputable ? event.total : file.size);
+    }
+    request.onload = () => {
+      const json = (request.getResponseHeader("Content-Type") ?? "").includes("json");
+      heard(reachOf(request.status, json));
+      const text = request.responseText;
+      if (request.status === 403 && text === "" && !isOldKey(value, key())) markSignedOut();
+      let data: any = null;
+      if (text !== "" && json) {
+        try {
+          data = JSON.parse(text);
+        } catch {
+          data = null;
+        }
+      }
+      resolve({ status: request.status, data });
+    };
+    request.onerror = request.onabort = request.ontimeout = () => {
+      heard("away");
+      resolve({ status: 0, data: null });
+    };
+    request.send(file);
+  });
+}
+
+/**
  * Runs `module`'s confirmed act at `path` (relative to `/m/<module>/`) with `body`, once
  * the user confirms it. It shows `<moxi-ui-confirm>`, a sheet with the module's title,
  * the component's `sheet` lines and the body. On Confirm it mints a key from 32 random

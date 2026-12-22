@@ -187,6 +187,7 @@ def test_every_verb_has_a_handler():
         "restore",
         "resume",
         "run",
+        "scratch",
         "serve",
         "sessions",
         "show",
