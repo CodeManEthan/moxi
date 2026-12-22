@@ -281,7 +281,7 @@ UNJUDGED_FLAGS = {
     },
     "codex": {
         "--dangerously-bypass-hook-trust", "--disable", "--enable", "--ignore-rules",
-        "--ignore-user-config", "--search", "--trust",
+        "--ignore-user-config", "--trust",
     },
     "grok": {
         "--agents", "--tools",
@@ -459,6 +459,7 @@ PASSTHROUGH_FLAG_CLASSES = {
         "--output-schema": "one",
         "--remote": "one",
         "--remote-auth-token-env": "one",
+        "--search": "none",
         "--strict-config": "none",
         "--thread-source": "one",
         "--trust": "none",
@@ -626,7 +627,9 @@ PASSTHROUGH_REASONS = {
         }),
     },
     "codex": {
-        "tried": frozenset(),
+        "tried": frozenset({
+            "--search",
+        }),
         "narrows": frozenset({
             "--color", "--local-provider", "--output-last-message", "--strict-config",
             "-o",
@@ -2686,6 +2689,10 @@ class StopMark(Refused):
 STOP_AT = "stop_at"
 #: usage's interface that has the stop: its stamps' names and `cost_multiple`.
 STOP_USAGE_INTERFACE = 3
+#: The row naming which usage commands a launched agent may run: off, own or all.
+USAGE_CLI = "usage_cli"
+#: usage's interface that has `CLI_ENV`, the name a launch stamps `usage_cli` under.
+CLI_USAGE_INTERFACE = 16
 #: The hint of a `stop_at` on a launch that warns at no mark.
 STOP_WARN_HINT = "set warn_at first (1x, 1.5x or 2x), then a stop_at past it"
 #: The hint of a `stop_at` that is not a multiple `<k>x`.
@@ -3647,7 +3654,10 @@ def _passthrough_classes(harness: str) -> Mapping[str, str]:
     for row_ in load(harness):
         class_ = _row_flag_class(row_)
         for spelling in row_.modes.values():
-            add(spelling.flag, class_)
+            # A switch spelled with a value (the host's `--option web_search=...`) is a
+            # flag that takes that one value.
+            valued = row_.type == "bool" and spelling.value is not None
+            add(spelling.flag, "one" if valued else class_)
             if spelling.flag == row_.flag:
                 for alias in row_.aliases:
                     add(alias, class_)

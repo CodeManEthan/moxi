@@ -61,7 +61,8 @@ def write_turns_config(text: str) -> None:
 class Agent:
     """A Claude session with one subagent whose context the test sets call by call."""
 
-    def __init__(self, agent_id=AGENT, *, first_prompt="look"):
+    def __init__(self, agent_id=AGENT, *, first_prompt="look", model=MODEL):
+        self.model = model
         self.t = ClaudeTranscript(Path(sessions.root("claude")), session_id=SESSION)
         self.t.user("go")
         self.t.assistant("ok", usage=usage(input_tokens=10_000, cache_read=0, cache_write=0),
@@ -74,7 +75,7 @@ class Agent:
         self.child.user(self.first_prompt or "look")
         self.first_prompt = None
         self.child.assistant("found", usage=usage(input_tokens=tokens - 10, cache_read=10,
-                                                  cache_write=0), model=MODEL)
+                                                  cache_write=0), model=self.model)
         self.t.write()
 
     def call(self, tool="Grep", tool_input=None, *, cwd="/work/project", agent_id=None,
@@ -200,9 +201,9 @@ allow_commands = [["make", "handoff"]]
 {switch}{model}'''
 
 
-def scoped(root, *, prompt=None):
+def scoped(root, *, prompt=None, model=MODEL):
     line = prompt or f"Brief for round example, stage N4, role build; round folder {root}"
-    a = Agent(first_prompt=line)
+    a = Agent(first_prompt=line, model=model)
     for _ in range(4):
         a.context(40_000)
     assert ceiling.judge(a.call()) is None
@@ -262,6 +263,71 @@ def test_a_scope_bounds_both_marks_and_uses_the_bound_as_its_hard_mark(tmp_path)
     a.context(90_000)
     assert isinstance(ceiling.judge(a.call()), turns.Deny)
     assert (ceiling.marker_dir(SESSION, AGENT) / "hard-90000").is_file()
+
+
+NOBODY = "claude-nobody-9"
+STANDING = ("The mark for claude-nobody-9 is estimated from standing ratios; for the real "
+            "numbers run moxi usage prices update.")
+
+
+def estimated_scope_at(mark_name):
+    """The least context of the agent's next request at or past its estimated mark, as
+    the scope reads it (the stop mark left uncapped by the assumed window)."""
+    from moxi_usage import mark
+
+    agent = ceiling._agent("claude", SESSION, AGENT)
+
+    def limit(state):
+        point = thresholds.point(state, marks=("1x", "1.5x"))
+        mark.bound_thresholds(point, hard_mark="1.5x", reported_window=None)
+        return point.marks[mark_name].tokens
+
+    candidate = limit(agent.fold)
+    for _ in range(20):
+        future = agent.fold.copy()
+        future.add(thresholds.Call(candidate, cache_read=10, write_5m=0, write_1h=0,
+                                   model=NOBODY))
+        if candidate >= limit(future):
+            return candidate
+        candidate = limit(future)
+    raise AssertionError("the estimated scope threshold did not settle")
+
+
+def test_a_scope_on_an_estimate_warns_and_refuses_with_the_words(tmp_path, monkeypatch):
+    monkeypatch.setattr(thresholds, "STARTING_WEIGHT_CALLS", 10 ** 15)   # g holds still
+    root = tmp_path / "round"
+    root.mkdir()
+    write_config(scope_config())
+    a = scoped(root, model=NOBODY)
+    warn = estimated_scope_at("1x")
+    a.context(warn - 1)
+    assert ceiling.judge(a.call()) is None
+    a.context(warn)
+    warned = ceiling.judge(a.call(turns_call=True))
+    assert isinstance(warned, turns.Allow) and warned.line.endswith(f". {STANDING}")
+    hard = estimated_scope_at("1.5x")
+    a.context(hard - 1)
+    assert ceiling.judge(a.call()) is None
+    a.context(hard)
+    refused = ceiling.judge(a.call())
+    assert isinstance(refused, turns.Deny) and f" {STANDING} (" in refused.reason
+    marker = json.loads((ceiling.marker_dir(SESSION, AGENT) / f"hard-{hard}").read_text())
+    assert marker["estimate"] == {"model": NOBODY, "from": None}
+    ceiling.reset()                              # a fresh endpoint reads the marker
+    assert f" {STANDING} (" in ceiling.judge(a.call()).reason
+
+
+def test_a_scope_on_a_priced_model_keeps_its_words_and_marker(tmp_path, monkeypatch):
+    monkeypatch.setattr(thresholds, "STARTING_WEIGHT_CALLS", 10 ** 15)
+    root = tmp_path / "round"
+    root.mkdir()
+    write_config(scope_config())
+    a = scoped(root)
+    a.context(scope_at("1.5x"))
+    refused = ceiling.judge(a.call())
+    assert "estimated" not in refused.reason
+    found = ceiling.marker_dir(SESSION, AGENT) / f"hard-{scope_at('1.5x')}"
+    assert "estimate" not in json.loads(found.read_text())
 
 
 def test_a_scope_latches_on_a_compaction_past_its_warn_mark(tmp_path):

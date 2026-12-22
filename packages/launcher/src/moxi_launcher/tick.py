@@ -108,7 +108,13 @@ lock, waiting up to `SETTLE_WAIT_S` for it; it leaves the end to the next tick o
 While the run lives it watches the switch (`wrapup.watch`): at the switch-off it asks the
 run to wrap up, or lets it finish, as `queue.on_switch_off` says. A fork-base build is
 never asked and finishes its short run. A slot run's waiter exits the session once its
-first turn has ended, unless the job set `--keep-open`.
+first turn has ended, unless the job set `--keep-open`. A build job's waiter ends its run
+once it is past its stop and makes no hand-in progress for `queue.stop_grace_minutes`,
+writing the run's hand-off for it when it wrote none, and copies `stop_end` and
+`in_hand_in` from the `ended` event to the run as it settles. A build job's run with no
+marks records the marks it would have had (`OUTSIDE_MARKS`), for its waiter to read from
+outside; while `queue.no_notice_text` is on its first turn is told to keep its hand-off
+current (`NO_NOTICE_HANDOFF`).
 Each run has its own hand-off file, `queue/<job id>/<run n>.md` beside the launch log,
 named on its launch as `handoff_to`. A run reads only a hand-off written by that run: the
 tick removes the run's file before it launches (on a job's first run, the job's whole
@@ -126,7 +132,12 @@ first time `continuing` `lost`, the second `failed` `lost`; a hand-off that read
 hand-off reads `state: done`, else `continuing` as a cut-off, reason
 `cut-off (wall-clock)`, told (", from its hand-off" when the run wrote one), and the
 cut-off that makes `queue.wall_clock_cutoffs` (default 3) in a row `failed`
-`wall-clock-loop`; a completed turn whose hand-off reads `state: left`, `continuing`
+`wall-clock-loop`; ended by its waiter past its stop for making no hand-in progress
+(`waiter.STOP_IDLE`), with no completed turn needed and its turn's end not read as a
+failure: by its hand-off as below, `state: left` (or no state, where the queue could not
+write the hand-off it leaves for a run that wrote none) `continuing` `left`, told how
+long after its last hand-in step the queue ended it, the run recording `stop_end`; a
+completed turn whose hand-off reads `state: left`, `continuing`
 `left` (after a wrap-up the queue asked for, with no count; after its context notice or
 queue stop fired inside the run, spending one of `queue.context_handoffs`, and the one
 that reaches it `failed` `context-handoff-loop`), and the third such hand-off in a row
@@ -160,7 +171,9 @@ be read, including a run outside git. A run with one or more known commits recor
 `spent` false on `context_handoff` and spends nothing. Every other job spends on each
 such end. A record with no `spent` key counts as spent. A continuation starts fresh with
 the brief and the last run's hand-off when it wrote one (forking its fork base again
-where one serves it), never resuming the run it follows. A run is ended only by its one
+where one serves it), never resuming the run it follows. The run right after a `queue
+replace --fresh` reads no earlier run's hand-off, launched again with its request id too,
+and while that replace stands no run reads a hand-off the job took over (`queue.FRESH`). A run is ended only by its one
 `ended` event, written by a live process that saw it end; one gone with no such event
 and no live waiter is `lost`, headless or slot. A cut-off writes a `cut-off` event
 naming its reason, `limit` or `wall-clock` (with the bound, where it came from, `job` or
@@ -309,6 +322,9 @@ FIX_SESSIONS = 10
 #: The bounds and default of `queue.held_screen_end_s` above zero.
 HELD_SCREEN_END = (60, 86400)
 HELD_SCREEN_END_DEFAULT = 1800
+#: The bounds and default of `queue.stop_grace_minutes`.
+STOP_GRACE = (1, 120)
+STOP_GRACE_DEFAULT = 10
 #: The bounds and defaults for command-job concurrency and wall-clock time.
 COMMANDS_MAX = (1, 64)
 COMMANDS_MAX_DEFAULT = 4
@@ -401,6 +417,15 @@ CONTEXT_HANDOFF = (
     "`state: left` to this run's hand-off with done, left, and where, then return. The "
     "queue starts a fresh run only for work that remains."
 )
+#: The queue's instruction for a build job's run that gets no context notice, while
+#: `queue.no_notice_text` is on.
+NO_NOTICE_HANDOFF = (
+    "This run gets no context notice. Rewrite your hand-off file (done, left, where) after "
+    "each step of your slice, so the run can end at any point without losing work."
+)
+#: The run record's key for the marks a build job's unmarked run would have had, which
+#: its waiter reads from outside the run; never `marks`, so the run reads as unmarked.
+OUTSIDE_MARKS = "outside_marks"
 #: The notice and default stop for a marked queue run, as multiples of its restart point.
 QUEUE_WARN_AT, QUEUE_STOP_AT = "1x", "1.5x"
 #: A harness whose marked queue runs stop somewhere other than the default.
@@ -480,6 +505,38 @@ def held_screen_end_s(found: Mapping[str, Any] | None = None) -> int:
     if number <= 0:
         return 0
     return max(HELD_SCREEN_END[0], min(HELD_SCREEN_END[1], number))
+
+
+def stop_grace_minutes(found: Mapping[str, Any] | None = None) -> int:
+    """`queue.stop_grace_minutes` from settings `found` (read here when not given): 1 to
+    120, a value outside read as the nearer end, an unreadable one as the default."""
+    source = _settings() if found is None else found
+    return _clamp(_get(source, "queue.stop_grace_minutes", STOP_GRACE_DEFAULT),
+                  STOP_GRACE, STOP_GRACE_DEFAULT)
+
+
+def no_notice_text(found: Mapping[str, Any] | None = None) -> bool:
+    """`queue.no_notice_text` from settings `found` (read here when not given)."""
+    source = _settings() if found is None else found
+    return _get(source, "queue.no_notice_text", default=False) is True
+
+
+def _unmarked_handoff(job: queue_store.Job) -> str | None:
+    """The first-turn words a run of `job` that gets no context notice is given:
+    `NO_NOTICE_HANDOFF` for a build job's run while `queue.no_notice_text` is on, else
+    None."""
+    return NO_NOTICE_HANDOFF if no_notice_text() and round_step.is_build_job(job) else None
+
+
+def outside_marks(job: queue_store.Job, harness: str,
+                  choice: MarkChoice) -> dict[str, Any]:
+    """What a build job's run that carries no marks records for its waiter to read from
+    outside (`OUTSIDE_MARKS`): the 1x mark and `harness`'s queue stop a marked run would
+    have had. Nothing for a marked run or a run of any other job."""
+    if choice.marked or not round_step.is_build_job(job):
+        return {}
+    return {OUTSIDE_MARKS: {presets.WARN_AT: QUEUE_WARN_AT,
+                            catalog.STOP_AT: queue_stop_at(harness)}}
 
 
 def _listing_held_screen_end_s() -> int | None:
@@ -1698,7 +1755,8 @@ class _Tick:
                          "account_source": choice.source,
                          **({"usage_started_at": time.time()} if selected else {}),
                          **git_at(cwd), **baseline, **_reuse_marks(planned, fresh_why),
-                         **marks_choice.as_run(item.harness)})
+                         **marks_choice.as_run(item.harness),
+                         **outside_marks(job, item.harness, marks_choice)})
             launch_detail = {"request_id": request_id, "entry": item.name,
                              "harness": item.harness, "run": len(runs)}
             inherited_handoff = _inherited_handoff(job, len(runs))
@@ -1883,9 +1941,10 @@ _NO_WORK_OUTCOMES = ("rate-limited", "synthetic-error")
 def _inherited_handoff(job: queue_store.Job, run_n: int) -> str | None:
     """The hand-off path a replacement fix job's run `run_n` inherits from the job it
     replaced: its first run's, and a later run's while every run before it ended
-    rate-limited or with only a synthetic error, as none of those carried the work on."""
+    rate-limited or with only a synthetic error, as none of those carried the work on.
+    None while the job stands replaced with `--fresh` (`queue.FRESH`)."""
     found = job.settings.get(queue.HANDOFF_OF)
-    if not isinstance(found, Mapping):
+    if not isinstance(found, Mapping) or queue.fresh_after(job.settings) is not None:
         return None
     if any((run.get("end") or {}).get("outcome") not in _NO_WORK_OUTCOMES
            for run in job.runs[:run_n - 1]):
@@ -1933,9 +1992,12 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
         "target": found.get("target") or item.target,
     }
     inherited_handoff = _inherited_handoff(job, int(run["n"]))
+    # The run right after a `queue replace --fresh` starts from its brief alone, also
+    # when it is launched again with its request id.
+    starts_fresh = queue.fresh_after(found) == int(run["n"]) - 1
     if inherited_handoff is not None and Path(inherited_handoff).is_file():
         typed["handoff"] = inherited_handoff
-    elif not first and run["n"] > 1:
+    elif not first and run["n"] > 1 and not starts_fresh:
         # The run before this one: on a launch made again with its request id, the job's
         # runs already hold this run, so it is not the last of them.
         prior = (job.runs[int(run["n"]) - 2]
@@ -1972,7 +2034,7 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
         wall_clock_s=bound_for(job, item)[0],
         append_flags=((CLAUDE_STABLE_PREFIX_FLAG,) if stable_prefix else ()),
         stable_prefix=stable_prefix,
-        context_handoff=CONTEXT_HANDOFF if marked else None,
+        context_handoff=CONTEXT_HANDOFF if marked else _unmarked_handoff(job),
         queue_stop=str(typed["handoff_to"]) if marked else None,
         queue_job=job.job_id if typed["target"] == "headless" else None,
         stamps=stamps,
@@ -2375,8 +2437,9 @@ def row_refused(job: queue_store.Job, item: rotation.Entry,
         if held is None:
             return "preset"
         own = held.harness or found.defaults.get("harness") or item.harness
-        if own != item.harness or rotation.off_posture_rows(held, found.defaults,
-                                                            str(own)):
+        if own != item.harness or rotation.ungranted_rows(
+                held, found.defaults, str(own),
+                str(job.settings.get("target") or item.target)):
             return "preset"
     return None
 
@@ -2707,13 +2770,31 @@ def waiter_alive(row: store.LaunchRow) -> bool:
             else proc.identity(int(mine["pid"])) is not None)
 
 
-def end_at_bound(conn, row: store.LaunchRow, *, by: str = "tick") -> dict[str, Any]:
+def end_at_bound(conn, row: store.LaunchRow, *, by: str = "tick",
+                 extra: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """End launch `row`'s run at its wall-clock bound with the tree ender and write its
     `ended` event, as a tick does for a run whose waiter is gone (and a slot run's waiter
-    for its own). Returns the event's detail."""
+    for its own, `extra` adding what its watch read: `in_hand_in`). Returns the event's
+    detail."""
     waiter.end_at_bound(row)
     detail: dict[str, Any] = {"status": None, "signal": None,
-                              **waiter.bound_detail(row, by), "at": store.now()}
+                              **waiter.bound_detail(row, by), **(extra or {}),
+                              "at": store.now()}
+    if row.target == "slot":
+        detail["slot"] = True
+    store.add_event(conn, waiter.ENDED, detail, request_id=row.request_id)
+    return detail
+
+
+def end_at_stop(conn, row: store.LaunchRow, stop: Mapping[str, Any]) -> dict[str, Any]:
+    """End a slot run its waiter's watch found idle past its stop (`stop`, the
+    `waiter.stop_due` part): its tree ended with the tree ender, its hand-off written for
+    it when it wrote none, then its `ended` event. Returns the event's detail."""
+    waiter.end_at_bound(row)
+    detail: dict[str, Any] = {"status": None, "signal": None, **stop,
+                              "by": waiter.WAITER}
+    waiter.write_stub(conn, row, detail)
+    detail["at"] = store.now()
     if row.target == "slot":
         detail["slot"] = True
     store.add_event(conn, waiter.ENDED, detail, request_id=row.request_id)
@@ -2774,6 +2855,9 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
     limit_refused = (not job.is_command and _run_limited(job, row)
                      and limit_answer is not False)
     completed = turn_result is not None and turn_result.completed
+    # Ended by its waiter for making no hand-in progress past its stop: a signal ended
+    # it, so no turn finished, and it settles by its hand-off.
+    stop_idle = end.get("cause") == waiter.STOP_IDLE
     plan = limit.get("plan") if isinstance(limit, Mapping) else None
     cross_plan = isinstance(plan, str) and bool(plan) and bool(harness) \
         and plan != harness
@@ -2799,7 +2883,7 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
         state, reason, outcome = "failed", "lost", "lost"
         tell, behind = "failed (lost: its waiter ended without writing an end).", True
     elif (turn_result is not None and not turn_result.completed
-          and turn_result.reported):
+          and turn_result.reported and not stop_idle):
         retry_attempt = 1 + sum(
             1 for prior in runs[:-1]
             if (prior.get("end") or {}).get("outcome") == "rate-limited")
@@ -2853,13 +2937,14 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
             tell = (f"was cut off at its wall-clock limit ({bound} s, from its {source}) on "
                     f"{run.get('entry') or job.entry}; it continues at the next tick with "
                     f"room{carried}.")
-    elif handoff.state == "left" and (
-            turn_result is None or turn_result.completed):
+    elif (handoff.state == "left" or stop_idle and handoff.state is None) and (
+            turn_result is None or turn_result.completed or stop_idle):
         outcome = "left"
         state, reason = "continuing", "left"
         if fired:
             looped, tell = _settle_context_handoff(
                 job, runs, fired, commits,
+                _stop_idle_words(end) if stop_idle else
                 f"handed off after its context {fired.words()}")
             if looped:
                 state, reason, outcome = ("failed", "context-handoff-loop",
@@ -2876,6 +2961,8 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
                 tell, behind = ("failed (hand-off-loop: 3 runs in a row handed off "
                                 "without being asked, none with a known commit). "
                                 f"Read their hand-offs first: {paths}.", True)
+        if stop_idle and tell is None:
+            tell = f"{_stop_idle_words(end)}."
     elif handoff.state == "done" and not job.is_command:
         state, reason, outcome = "done", None, "done"
     elif handoff.state is None and fired.stop is not None:
@@ -3061,6 +3148,9 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
                     env=env)
             except Exception as exc:  # noqa: BLE001 -- settlement itself must continue
                 run["usage_error"] = str(exc)
+    for key in ("stop_end", "in_hand_in"):
+        if run and key in end:
+            run[key] = end[key]
     events = [queue_store.NewEvent("ended", {"state": state, "cause": outcome,
                                              "request_id": request_id})]
     if synthetic_event is not None:
@@ -3325,6 +3415,20 @@ class MarksFired:
         if self.notice is not None and self.stop is not None:
             return "notice and queue stop"
         return "queue stop" if self.stop is not None else "notice"
+
+
+def _stop_idle_words(end: Mapping[str, Any]) -> str:
+    """What a job is told of a run its waiter ended past its stop for making no hand-in
+    progress: how long after its last hand-in step, and that it continues."""
+    found = end.get("stop_end")
+    found = found if isinstance(found, Mapping) else {}
+    idle_s = found.get("idle_s")
+    minutes = (round(float(idle_s) / 60) if isinstance(idle_s, (int, float))
+               and not isinstance(idle_s, bool) else None)
+    after = (f"{minutes} minute{'' if minutes == 1 else 's'} after its last hand-in step"
+             if minutes is not None else "once it made no hand-in progress")
+    stub = ", from the hand-off the queue wrote for it" if found.get("stub") is True else ""
+    return f"was ended by the queue {after}, past its queue stop; it continues{stub}"
 
 
 def marks_fired(row: store.LaunchRow | None, end: Mapping[str, Any]) -> MarksFired:
@@ -4008,8 +4112,10 @@ def follow_slot(request_id: str, *, db: str,
     only from the pane: a run pane dead or replaced while its server answers is an end
     seen, a server gone is not. At the row's wall-clock bound, read at each poll, it ends
     the harness's tree from the pid in the slot (never by `exit-session`) and writes the
-    end with its cause. The end is written before the settling, so a waiter that can't
-    take the lock leaves it for the next tick. `watch(conn, request_id)`, when given, makes
+    end with its cause; once its watch says a build job's run is idle past its stop
+    (`waiter.stop_due`) it ends it the same way (`end_at_stop`). The end is written
+    before the settling, so a waiter that can't take the lock leaves it for the next
+    tick. `watch(conn, request_id)`, when given, makes
     the watch called with the row at each poll while the run lives (`wrapup.watch`)."""
     from moxi import proc
 
@@ -4039,10 +4145,14 @@ def follow_slot(request_id: str, *, db: str,
                     end = _write_slot_end(conn, request_id)
                 break
             if waiter.past_bound(row):
-                end = end_at_bound(conn, row, by=waiter.WAITER)
+                end = end_at_bound(conn, row, by=waiter.WAITER,
+                                   extra=waiter.in_hand_in(watching))
                 break
             if watching is not None:
                 watching(row)
+                if (stop := waiter.stop_due(watching)) is not None:
+                    end = end_at_stop(conn, row, stop)
+                    break
             time.sleep(poll_s)
         if after is not None and end is not None:
             after(conn, request_id, end)

@@ -228,9 +228,20 @@ from the internet through the connector, behind its sign-in.
 - While the connector module is installed, only the connector binds its names: a session
   that asks for one is refused, and mail for it waits in comms until the connector binds
   it. The connector's status still names whoever holds a name.
+- With `[connector] identities` listing names, the tools act for several names, and a
+  call picks one by its Moxi identifier. A call reads only the mail of the name its
+  identifier picks, and sends only as that name. The identifier is a selector, not a
+  lock: the connector can't tell one signed-in chat from another, so any chat signed in
+  to it can pass any listed name's identifier and read and send as that name. A chat
+  that passes no identifier, or one that names no listed name, acts for
+  `[connector] identity`. `startup` with an identifier that names no listed name records
+  the chat's session as `identity`'s chat address; with none it is refused and records
+  nothing. Nothing new is reachable from outside: each listed name is reached through
+  the same connector and its sign-in, and every listed name's mail is open to every
+  signed-in chat.
 - The connector's `startup` tool, which a new chat calls first, carries one line from
-  comms: that name, how many messages wait for it, how old the oldest is and who sent
-  them. It holds no message text and no id, marks nothing read, and passes through
+  comms: the name the chat's identifier picks, how many messages wait for it, how old
+  the oldest is and who sent them. It holds no message text and no id, marks nothing read, and passes through
   secrets' chat redaction first, which the `connector` extra brings; while that
   redaction can't run, comms gives no line.
 - With the connector 0.1.2, comms keeps the session id a chat passes to `startup` as that

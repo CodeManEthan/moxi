@@ -10,7 +10,7 @@
 import type { TimeAt, Times, TimeSpan } from "/m/ui/client.js";
 
 import type {
-  Answered, Board, Cell, Closed, Column, Entry, Happened, Job, Line, PhrasePart, Prepared, Recent, RecordValue, Round,
+  Answered, Board, Cell, Closed, Column, Entry, Happened, Job, Line, OnHold, PhrasePart, Prepared, Recent, RecordValue, Round,
   Since, StartedIn, Unreadable, Worker,
 } from "./feed.ts";
 
@@ -956,6 +956,14 @@ export function workerSections(record: RecordValue, ctx: Context): Section[] {
     ])));
   }
   return made;
+}
+
+/** A round's stages on hold in a line for each mark: the stages it holds, then whose
+ * mark it is and its pointer as the board says them (`said`). */
+export function holdLines(held: readonly OnHold[] | undefined): string[] {
+  const together = new Map<string, string[]>();
+  for (const one of held ?? []) together.set(one.said, [...(together.get(one.said) ?? []), one.stage]);
+  return [...together].map(([said, stages]) => `On hold: ${stages.join(", ")} (${said})`);
 }
 
 /** A step record's sections, in the record's order: build sessions, facts, the step's

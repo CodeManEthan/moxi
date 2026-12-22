@@ -1,4 +1,4 @@
-"""comms' interfaces 2 through 8 (`moxi_comms.api`): the announcement, the pins, and
+"""comms' interfaces 2 through 9 (`moxi_comms.api`): the announcement, the pins, and
 the library's send against a live rig.
 
 The pins hold every public name and the send's signature, so a change to the interface
@@ -41,10 +41,10 @@ def backend():
 
 # --------------------------------------------------------------------------- the pins
 
-def test_the_announcement_offers_interfaces_2_through_8():
-    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8})
+def test_the_announcement_offers_interfaces_2_through_9():
+    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9})
     assert module.API == "moxi_comms.api"
-    assert api.INTERFACE == 8
+    assert api.INTERFACE == 9
 
 
 def test_the_codex_wrapper_takes_a_resume():
@@ -161,7 +161,10 @@ def test_load_finds_comms_and_its_api():
     assert found.api is api and callable(found.api.chat_link)
     assert callable(found.api.operator_words)
     modules.reset()
-    assert not modules.load("comms", interface=9).ok
+    found = modules.load("comms", interface=9)
+    assert found.api is api and callable(found.api.replies_to)
+    modules.reset()
+    assert not modules.load("comms", interface=10).ok
     modules.reset()
     assert not modules.load("comms", interface=1).ok
 
@@ -178,7 +181,8 @@ def test_interface_2_holds_its_names():
         "CODEX_RESUME", "WRAPPERS",
         "ENDS_ON_BIND_TIMEOUT", "BIND_WAIT", "HEADLESS", "parse_exit", "BACKEND_ENV", "CLAIM_SOCKET_ENV",
         "COMMAND_ENV", "DIRECTORS_ENV", "GLOBAL_ENV", "MOCK_BACKEND_ENV", "NAME_ENV",
-        "OPERATOR_ENV", "POLICY_DIRECTORS_ENV", "policy_directors", "queue_owner", "effective", "PROJECT_ENV", "SCOPE_ENV", "SECRET_PREFIX_ENV",
+        "OPERATOR_ENV", "POLICY_DIRECTORS_ENV", "policy_directors", "queue_owner",
+        "replies_to", "effective", "PROJECT_ENV", "SCOPE_ENV", "SECRET_PREFIX_ENV",
         "SHELL_REACH_ENV", "SHIM_SOCKET_ENV", "TOKEN_ENV", "TOKEN_STORE_ENV", "URL_ENV",
         "send_scoped", "scoped_sender", "scoped_state", "ScopedSender", "ScopedState",
         "SCOPED_REASONS", "grant_sender", "claim", "deliver", "revoke_grant", "Claim",
@@ -206,6 +210,13 @@ def test_interface_8_is_the_read_of_the_operators_words():
     assert list(api.OperatorWords.__dataclass_fields__) == [
         "found", "senders", "author", "tier", "attribution", "timestamp", "said", "asked",
         "why"]
+
+
+def test_interface_9_is_the_read_of_the_replies_to_one_message():
+    params = inspect.signature(api.replies_to).parameters
+    assert list(params) == ["identity", "reply_to", "author", "timeout_s"]
+    assert params["timeout_s"].kind is inspect.Parameter.KEYWORD_ONLY
+    assert params["timeout_s"].default == api.READ_DEADLINE
 
 
 def test_interfaces_4_and_5_are_the_teller_and_owner_route():

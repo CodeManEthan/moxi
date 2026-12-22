@@ -1,9 +1,9 @@
-"""comms' interfaces 2 through 8: the module other code reaches (`moxi_comms.api`).
+"""comms' interfaces 2 through 9: the module other code reaches (`moxi_comms.api`).
 Interface 3 is interface 2 plus scoped senders and rings, and interface 4 is interface 3
 plus granted senders and the teller (all below). Interfaces 5 through 7 add the queue
 owner route, alert heads-ups and the operator tell. Interface 8 adds the linked-chat
-read and `operator_words`. A module for which comms is optional loads the interface it
-needs to tell an older comms without it.
+read and `operator_words`, and interface 9 adds `replies_to`. A module for which comms
+is optional loads the interface it needs to tell an older comms without it.
 
 Everything named here is public and pinned by comms' own tests; anything else in
 `moxi_comms` is private. A Moxi module reaches only this module (the contract check
@@ -209,6 +209,15 @@ every other refusal and comms' `unknown` end the send.
   `senders` while nobody holds it counts as that name. A reader that keeps the words
   keeps the message id beside them, so their source can be looked up.
 
+**The replies to one message (interface 9).**
+
+* `replies_to(identity, reply_to, author)` reads the replies `author` sent to `identity`
+  whose `re:` is message `reply_to`, oldest first, at most eight, each with its author
+  as the daemon attributes it (`name`, `tier`, `attribution`), its text and its id. It
+  is the daemon's `replies_to` read: it changes no delivery or ask state, finds only the
+  last day's mail, and reads nothing addressed only to other names. A caller that counts
+  a reply as someone's answer checks its `attribution` and keeps its `message_id`.
+
 **The other surfaces.**
 
 * `ClaimServer`, for a binding held by a module's own process.
@@ -270,6 +279,7 @@ from moxi import modules as _modules
 from .. import attribution as _attribution
 from .. import cache as _cache
 from .. import chat_address as _chat_address
+from .. import checks as _checks
 from .. import delivered as _delivered
 from .. import claimfile as _claimfile
 from .. import config as _config
@@ -304,8 +314,8 @@ from .operator import OperatorTell, tell_operator
 from ..sending import (DELIVERIES, EXIT_CODES, OUTCOMES, DeleteResult, Recipient, Refusal,
                        Sender, SendResult)
 
-#: The newest interface this module is (it offers 2 through 8).
-INTERFACE = 8
+#: The newest interface this module is (it offers 2 through 9).
+INTERFACE = 9
 
 #: The Codex wrapper takes `--resume THREAD_ID` (with `--name`) and reports a resume.
 CODEX_RESUME = True
@@ -760,6 +770,10 @@ def _daemon(deadline: float):
     return _sending.Context(deadline=deadline).daemon()
 
 
+#: The daemon capability that offers the `replies_to` read (`wire.CAPABILITIES`).
+_REPLIES_CAPABILITY = "connector"
+
+
 def attributed(message_id, *, timeout_s: float = READ_DEADLINE) -> dict | None:
     """One message with its author as the daemon attributes it, or None when the record
     holds no such id: `message_id`, `room`, `author` (`name`, `tier`, `attribution`),
@@ -770,6 +784,32 @@ def attributed(message_id, *, timeout_s: float = READ_DEADLINE) -> dict | None:
         return client.attributed_message(message_id)
     finally:
         client.close()
+
+
+def replies_to(identity: str, reply_to, author: str, *,
+               timeout_s: float = READ_DEADLINE) -> tuple[dict, ...]:
+    """The replies to message `reply_to` that `author` sent to `identity`: those above
+    its id whose `re:` is it, oldest first, at most the daemon's `REPLY_QUERY_LIMIT` (8).
+    Each is a dict of `message_id`, `author` (`name`, `tier`, `attribution`), `posture`,
+    `open_mark`, `reply_to`, `text` (line zero removed) and `timestamp`. `identity` and
+    `author` are qualified names.
+
+    The daemon's `replies_to` read, which changes nothing: it finds only mail of its sent
+    index, the last day's, and reads nothing addressed only to other names. Raises
+    `DaemonOffline`, or `DaemonError` for a malformed ask and for a daemon too old to
+    offer the read."""
+    client = _daemon(timeout_s)
+    try:
+        if _REPLIES_CAPABILITY not in client.capabilities:
+            raise DaemonError("comms' daemon doesn't offer the replies read, so it is "
+                              "older than this comms. Restart it "
+                              f"({_checks.restart()}) and ask again.")
+        got = client.call("replies_to", {"identity": str(identity),
+                                         "reply_to": str(reply_to),
+                                         "author": str(author)})
+    finally:
+        client.close()
+    return tuple(got.get("messages") or ())
 
 
 @dataclass(frozen=True)
@@ -1467,6 +1507,7 @@ __all__ = [
     "identity_state", "IdentityState", "Holder", "IDENTITY_STATES", "record_dir",
     "daemon_socket", "GLOBAL", "qualify", "split_tag", "NAME_RE", "policy_directors",
     "queue_owner",
+    "replies_to",
     "effective", "POLICY_DIRECTORS_ENV",
     "DaemonError", "DaemonOffline", "BACKEND_ENV", "CLAIM_SOCKET_ENV", "COMMAND_ENV",
     "DIRECTORS_ENV", "GLOBAL_ENV", "MOCK_BACKEND_ENV", "NAME_ENV", "OPERATOR_ENV",

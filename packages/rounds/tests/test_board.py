@@ -825,6 +825,7 @@ def test_every_type_of_event_rounds_writes_has_a_place_in_the_table():
 
 @pytest.mark.parametrize(("event", "expected"), [
     ({"type": "build.dropped", "stage": "B2"}, ("commission", "B2")),
+    ({"type": "build.level", "stage": "B2", "level": "Plain"}, ("commission", "B2")),
     ({"type": "ruling.recorded", "rules": "B1.M2"}, ("ratify", None)),
     ({"type": "decision.settled", "id": "B1.M2"}, ("ratify", None)),
     ({"type": "decision.raised", "id": "B1.M2"}, ("ratify", None)),
@@ -861,6 +862,7 @@ def test_an_event_belongs_to_the_step_its_fields_say(event, expected):
       "pass": "drift"}, "drift re-check passed"),
     ({"type": "verdict.recorded", "stage": "B1", "verdict": "fold-first"}, "sent back"),
     ({"type": "build.commissioned"}, "commissioned"),
+    ({"type": "build.level", "stage": "B1", "level": "Plain"}, "level set"),
     ({"type": "finding.marked", "id": "B1.L2", "state": "fixed"}, "B1.L2 marked fixed"),
     ({"type": "build.dropped"}, "dropped"),
     ({"type": "verdict.recorded", "stage": "B1", "verdict": "publishable",

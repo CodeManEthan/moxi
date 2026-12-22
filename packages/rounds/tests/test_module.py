@@ -69,7 +69,8 @@ def test_the_announcement_declares_the_queue_run_stamp_and_the_quiet_ticket():
 
 def test_the_stores_are_ci_times_the_index_the_shots_the_logs_and_the_trials():
     found = modules.load("rounds")
-    assert set(found.stores) == {"ci_times", "index", "shots", "sweeps", "notices", "trials"}
+    assert set(found.stores) == {"ci_times", "index", "shots", "stalls", "sweeps",
+                                 "notices", "trials"}
     times = found.stores["ci_times"]
     assert (times["root"], times["path"], times["kind"]) == ("cache", ci_times.CACHE_DIR,
                                                              "dir")
@@ -92,6 +93,10 @@ def test_the_stores_are_ci_times_the_index_the_shots_the_logs_and_the_trials():
     assert (stalled["root"], stalled["path"], stalled["kind"]) == (
         "state", notices.RECORD, "jsonl")
     assert stalled["rebuildable"] is False and stalled["retention"] == "keep"
+    stalls = found.stores["stalls"]
+    assert (stalls["root"], stalls["path"], stalls["kind"]) == (
+        "state", notices.STALLS, "jsonl")
+    assert stalls["rebuildable"] is False and stalls["retention"] == "keep"
     trials = found.stores["trials"]
     assert (trials["root"], trials["path"], trials["kind"]) == ("cache", "trial.jsonl",
                                                                 "jsonl")

@@ -27,6 +27,7 @@
     leave_count(request_id, ...) -> CountAnswer  # interface 8: a queued run waits
     rejoin_count(request_id, ...) -> CountAnswer  # interface 8: it can start its work
     end_count_wait(request_id, ...) -> CountAnswer  # interface 8: its wait ended
+    own_sessions(env) -> frozenset          # interface 9: the caller's launch's session ids
     stuck(session_id) -> bool               # whether the session's stuck mark still holds
     launch_on(machine, words) -> LaunchedOn # a launch on another machine (`remote`)
     machine_launches() -> list[dict]        # every recorded machine's launches, here too
@@ -487,6 +488,11 @@ class LaunchRequest:
     extra: Sequence[str] = ()
     tail: Sequence[str] = ()
     off_posture: bool = False
+    #: Whether the person launches it from the launcher page: set only on the page's
+    #: request-file path (`job.launch_request` and the page's own `launch_request`). Such a
+    #: launch never runs with prompts off by the grant (`presets.prompts_off_refusal`); its
+    #: checkbox, `off_posture`, stays the consent.
+    from_page: bool = False
     cwd: str | None = None
     request_id: str | None = None
     session_id: str | None = None
@@ -1379,14 +1385,14 @@ PASSED_WORDS_LEFT_OUT = "passed-words-left-out"
 #: launcher cannot judge: `words`, each with its reason.
 PASSED_WORDS_UNJUDGED = "passed-words-unjudged"
 #: What a replay does not take from the stored values as values: the composer's own
-#: record of the mode and the rows it left out, `--off-posture`, which goes back on
-#: its own field, a fresh launch's record of what its request gave, a new inbox
+#: record of the mode and the rows it left out, `--off-posture` and the prompts-off
+#: grant's `needs_guards` mark, which each go back on their own field, a fresh launch's record of what its request gave, a new inbox
 #: one-off's slug, whose folder the row's directory already is, a round step's mark,
 #: which belongs to the launch made for the step, the name sequence of a drawn name,
 #: which a replay keeps or replaces but never draws, and the record that a run billed the
 #: person's API key, which each launch works out from its own environment.
-_NOT_REPLAYED = ("mode", "not_applied", "off_posture", "sources", "filled", "stamps",
-                 presets.INBOX, "round_step", NAME_SEQUENCE, own_key.RECORD)
+_NOT_REPLAYED = ("mode", "not_applied", "off_posture", "needs_guards", "sources", "filled",
+                 "stamps", presets.INBOX, "round_step", NAME_SEQUENCE, own_key.RECORD)
 #: What a child's fork does not take from the stored values besides: the children the
 #: session's launch turned on, so a child never fires its parent's children; it takes
 #: the ones its own child preset turns on (`ChildMark.children`) in their place. A fork
@@ -1468,8 +1474,11 @@ _OPTION_ROWS = ("keep_warm", "recycle_on_expiry", "recycle_at_limit")
 
 def _unoffered_option(harness: str, target: str, values: dict, name: str) -> str | None:
     """Set the option row `name` in `values` back to its default when it is set and this
-    install doesn't offer it, or doesn't meet what its value needs; return the warning,
-    or None."""
+    install doesn't offer it, or doesn't meet what its value needs, or, on the `acp`
+    target, when it is a cache-timer row that no ACP launch takes
+    (`compose.acp.cache_row_problem`); return the warning, or None."""
+    from .compose import acp, common
+
     row_ = catalog.row(harness, name)
     value = values.get(name)
     if row_ is None or value in (None, "", row_.default):
@@ -1481,6 +1490,8 @@ def _unoffered_option(harness: str, target: str, values: dict, name: str) -> str
             catalog.refuse_values(harness, {"target": target, name: value})
         except catalog.Refused as exc:
             why = (exc.problem, "")
+    if why is None and target == acp.TARGET and common.cache_rows_set({name: value}):
+        why = acp.cache_row_problem(name, harness)
     if why is None:
         return None
     values[name] = row_.default
@@ -1628,6 +1639,7 @@ def _forked(request: ReplayRequest) -> Replayed:
         project_key=row.project_key, agents=(), identity=identity_, scope=scope, posture="",
         target=target, off_posture=bool(row.values.get("off_posture", False))
         or bool(passed_words_kept),
+        needs_guards=row.values.get("needs_guards") is True,
         links=frozenset(links), warnings=tuple(warnings), hold=request.hold,
         model_pin=model_pin, passed_words_left_out=passed_words_left_out,
         passed_words_kept=passed_words_kept, settings=given)
@@ -1703,6 +1715,7 @@ def _replayed(request: ReplayRequest) -> Replayed:
         scratch=bool(values.get("scratch")), project_key=row.project_key, agents=(),
         identity=identity, scope=scope, posture=str(posture or ""), target=target,
         off_posture=bool(stored.get("off_posture", False)) or bool(passed_words_kept),
+        needs_guards=stored.get("needs_guards") is True,
         links=frozenset(links),
         warnings=tuple(warnings), hold=request.hold, model_pin=model_pin,
         replacing=request.replacing,
@@ -2007,8 +2020,8 @@ def _with_ids(request, harness: str, target: str = ""):
         return dataclasses.replace(request,
                                    request_id=request.request_id or str(uuid.uuid4()),
                                    session_id=session_id)
-    names = ("seat", "project_preset", "typed", "extra", "off_posture", "left_out",
-             "filled", "cwd", "actor", "stamps", "children", "reuse", "append_flags",
+    names = ("seat", "project_preset", "typed", "extra", "off_posture", "from_page",
+             "left_out", "filled", "cwd", "actor", "stamps", "children", "reuse", "append_flags",
              "stable_prefix", "context_handoff", "queue_stop", "queue_job", "child",
              "queue_dirs", "queue_dirs_line")
     given = {name: getattr(request, name, None) for name in names}
@@ -2384,6 +2397,36 @@ def alive(session_id: str, *, timeout_s: float = 1.0) -> bool | None:
     return None if row is None else live.alive(row)
 
 
+def own_sessions(env: Mapping[str, str] | None = None, *,
+                 timeout_s: float = 1.0) -> frozenset[str]:
+    """Interface 9: every session id of the launch a process runs in, named by the
+    `REQUEST_ENV` stamp in the mapping given (this process's environment when none is):
+    each id the launch log holds for that launch (`store.session_ids`: the id minted at
+    launch, a resume's, and each learned later), and, when the launch is a run of a
+    queued job (`queue_store.of_request`), each id of every run of that job. Empty when
+    the stamp is absent or blank, there is no launch log, or no launch holds the request
+    id.
+
+    Reads the launch log, at this process's launcher state, and nothing else. Raises
+    `Busy` when the log is held past `timeout_s` seconds, and `moxi.store.StoreTooNew`
+    when a newer launcher wrote it."""
+    rid = ((os.environ if env is None else env).get(REQUEST_ENV) or "").strip()
+    if not rid:
+        return frozenset()
+    with store.reading(timeout=timeout_s) as conn:
+        if conn is None:
+            return frozenset()
+        requests = {rid}
+        job = queue_store.of_request(conn, rid)
+        if job is not None:
+            requests.update(str(run["request_id"]) for run in job.runs
+                            if isinstance(run, Mapping) and run.get("request_id"))
+            if job.request_id:
+                requests.add(job.request_id)
+        return frozenset(sid for request in sorted(requests)
+                         for sid, _source in store.session_ids(conn, request))
+
+
 def _result(composition: Composition, request_id: str, session_id: str | None,
             started: targets.Started, warnings: tuple[str, ...],
             base: str | None = None) -> LaunchResult:
@@ -2481,6 +2524,7 @@ __all__ = [
     "launch_name",
     "leave_count",
     "open_hold",
+    "own_sessions",
     "prepare",
     "preview",
     "rejoin_count",
