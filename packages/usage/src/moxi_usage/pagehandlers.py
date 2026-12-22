@@ -971,7 +971,18 @@ def _window(row: Mapping[str, Any]) -> dict[str, Any]:
         "dollars": [{"name": name, "value": value} for name, value
                     in dollars(extra if isinstance(extra, Mapping) else {})],
         "unknown": [name for name in _words(row.get("unknown")) if name in _WINDOW_KEYS],
+        "unscheduled_reset": _early(row.get("unscheduled_reset")),
     }
+
+
+def _early(reset: Any) -> dict[str, Any] | None:
+    if not isinstance(reset, Mapping):
+        return None
+    return {"observed_at": str(reset.get("observed_at")),
+            "used_percent": float(reset.get("used_percent") or 0),
+            "before_observed_at": str(reset.get("before_observed_at")),
+            "before_percent": float(reset.get("before_percent") or 0),
+            "scheduled_reset_at": str(reset.get("scheduled_reset_at"))}
 
 
 def _limits_value(answer: Mapping[str, Any]) -> dict[str, Any]:

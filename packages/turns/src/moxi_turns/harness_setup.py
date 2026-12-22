@@ -23,7 +23,8 @@ again once that harness is installed. Each step runs whatever the one before it 
 `on_install` is turns' `moxi.installs` listener: after turns' own install questions it
 brings that line in line again, since the answer may have turned the guard on or off.
 
-`teardown()` takes turns' hook and its terminal-shell line out of the user's Codex config, its
+`teardown()` takes the cloud hook and its seal out of Claude Code's user settings
+(`claude_cloud.disable`), turns' hook and its terminal-shell line out of the user's Codex config, its
 plugin out of the user's OpenCode plugin folder and its extension out of Pi's extensions folder, whether or not that harness is still installed, then runs
 Claude's teardown, which removes the marketplace and every placement of turns'. A step
 that fails stops the uninstall.
@@ -147,6 +148,16 @@ def _pi_step() -> bool:
 
 def teardown() -> int:
     """turns' `TEARDOWN`. Returns 0, or 1 when a step failed, which stops the uninstall."""
+    from . import claude_cloud
+
+    try:
+        for line in claude_cloud.disable():
+            print(f"turns: {line}")
+    except claude_cloud.CloudHookError as exc:
+        print(f"turns: cannot remove the cloud hook: {exc}. Fix that and uninstall again, "
+              "or uninstall without it: moxi uninstall turns --skip-teardown",
+              file=sys.stderr)
+        return 1
     try:
         for line in (*codex_user.remove(), *codex_user.take_switches()):
             print(f"turns: {line}")

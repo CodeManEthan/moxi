@@ -48,6 +48,11 @@ has waited more than a day, when any `owner gone` folder or unfinished trash ent
 present, or when folders cannot be checked because the store is unreadable; `off` when
 `scratch.enabled` is off with nothing waiting, owner gone or unfinished; and `ok` otherwise.
 
+`scratch.codex-policy` is there only while the user's Codex `config.toml` sets an
+include-only `shell_environment_policy` (a non-empty `include_only`, or an include in
+`filters`), which keeps `MOXI_LAUNCHER_SCRATCH` out of every Codex tool shell (`warn`). A
+file that is missing or doesn't parse gives no row.
+
 `muse.api-key` is there only while `muse.use_api_key` is on (`ok`: which runs bill the
 person's Meta API key) or `META_API_KEY` is set with the setting off (`warn`: Muse launches
 don't get it).
@@ -168,6 +173,7 @@ QUEUE = "queue"
 QUEUE_PATH = "queue.path"
 RELAUNCH_FALLBACK = "relaunch.fallback"
 SCRATCH = "scratch"
+SCRATCH_CODEX_POLICY = "scratch.codex-policy"
 #: The restart of cache's watcher: by services where it runs the watcher, else by hand.
 RESTART = ("moxi services restart cache/watch, or without services stop moxi cache watch "
            "and start it again")
@@ -470,6 +476,8 @@ def rows(read: catalog.Reader | None = None) -> Iterator[Row]:
     yield queue_path_row()
     yield relaunch_fallback_row()
     yield scratch_row()
+    if (policy_row := scratch_policy_row()) is not None:
+        yield policy_row
     yield usage_store_row()
     yield from account_conflict_rows()
     if (service_row := account_service_row()) is not None:
@@ -797,6 +805,45 @@ def account_service_row() -> Row | None:
     return Row(MODULE, "account.service-env", "warn", detail,
                "remove CLAUDE_CONFIG_DIR from the launcher or queue service environment, "
                "then reinstall or restart that service")
+
+
+def scratch_policy_row(env: Mapping[str, str] | None = None) -> Row | None:
+    """Warn while Codex's settings set an include-only shell environment policy, which
+    drops `MOXI_LAUNCHER_SCRATCH` from every Codex tool shell: the user's `config.toml`,
+    and each profile in the Codex home layered on it as `--profile` does; or while one of
+    those files can't be read, so it can't be told. None when none sets one. A project's
+    own `.codex/config.toml` is read per launch, and its launch warns of it."""
+    from .compose import codex as codex_compose
+
+    env = os.environ if env is None else env
+    found: list[str] = []
+    problems: dict[str, None] = {}
+    base_from: tuple[str, ...] = ()
+    for profile in (None, *codex_compose.profiles(env)):
+        read = codex_compose.user_config(env, profile=profile)
+        problems.update(dict.fromkeys((read.problem or "").split("; ")))
+        if read.include_only is None or (profile is not None
+                                         and read.include_from == base_from):
+            continue
+        where = ", ".join(read.include_from) or read.path
+        if profile is None:
+            base_from = read.include_from
+            found.append(f"{where} sets {read.include_only}")
+        else:
+            found.append(f"profile {profile} ({where}) sets {read.include_only}")
+    problems.pop("", None)
+    if not found and not problems:
+        return None
+    said = [f"{'; '.join(found)} in Codex's {codex_compose.SHELL_POLICY}, so a Codex "
+            f"session's tool shells don't get {scratch.SCRATCH_ENV}, its scratch folder; "
+            "the launcher leaves the policy as it is"] if found else []
+    if problems:
+        said.append(f"whether Codex's {codex_compose.SHELL_POLICY} lets "
+                    f"{scratch.SCRATCH_ENV} into its tool shells can't be told: "
+                    f"{'; '.join(problems)}")
+    return Row(MODULE, SCRATCH_CODEX_POLICY, "warn", "; ".join(said),
+               f"to let them have it, include {scratch.SCRATCH_ENV} in that policy, "
+               "and fix a file that can't be read")
 
 
 def own_key_row(env: Mapping[str, str] | None = None) -> Row | None:

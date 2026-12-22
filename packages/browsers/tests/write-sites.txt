@@ -1,0 +1,6 @@
+# The places in src/ that write a file themselves rather than through moxi.files or
+# moxi.store. `moxi-dev contract` (check 8) fails on a write site not listed here, and on a line
+# that no longer matches one, so this list only shrinks. One line per site:
+# <path> <enclosing scope> <call>.
+#
+# browsers has none: its settings are read and its records written through moxi.files.

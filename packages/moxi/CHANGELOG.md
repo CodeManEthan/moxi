@@ -6,6 +6,18 @@
   answer `unknown` for a minute. It is no sign of an update until this process loads a
   file of it. A launcher relaunch on an install without comms, projects or notes went
   back to its wait each minute because of it, and never restarted the session.
+- New in `moxi.modules`: `CLAUDE_KEEP`, the `CLAUDE*` names that are the user's own
+  Claude Code configuration and sign-in; `SCRUB_PREFIXES` and `SCRUB_NAMES`; and
+  `scrub_claude(env, *, is_windows=...)`, a copy of an environment without a Claude Code
+  session's stamps: every `CLAUDE*` name but those in `CLAUDE_KEEP`, and `AI_AGENT`, names
+  compared without case on Windows. The launcher's scrub and sessions' cloud pulls use it.
+- A module can keep a change of its settings for the person at the keyboard: its
+  announcement's new `CONFIG_FENCE` (`"package.module:function"`; `moxi modules --json`
+  lists it as `config_fence`) is given the settings as they stand and as the change would
+  leave them, and returns what only the person may do, or None. `moxi config set`,
+  `unset` and `answer` refuse such a change inside an agent's session with exit 3,
+  writing nothing, as they refuse one that turns a timer on. `moxi.config.person_only`
+  asks it. A module with no `CONFIG_FENCE` changes nothing.
 - New `moxi.files.windows_retry(step)`: calls `step`, and on Windows tries it again while
   it raises `PermissionError`, for as long as `replace` does, so a read of a file another
   process replaces waits out the replace there. Elsewhere it calls `step` once.

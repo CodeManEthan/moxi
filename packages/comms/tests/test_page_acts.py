@@ -21,6 +21,7 @@ import warnings
 import pytest
 from claim_kit import World
 from conftest import wait_until
+from moxi import modules
 from moxi.store import transaction
 from moxi_comms import api, machine_line, page, pageacts, pagereads, store, words
 from moxi_comms.paths import comms_db
@@ -186,16 +187,17 @@ BOXES = [
 
 @pytest.fixture
 def verbs(monkeypatch):
-    """The words each act passes to the verb, by the verb's name."""
+    """The words each act passes to the verb, by the verb's name (the page's send is
+    `api._page_send`, `send` with the page's mark)."""
     seen = []
-    for name in ("check", "send"):
-        real = getattr(api, name)
+    for name, attr in (("check", "check"), ("send", "_page_send")):
+        real = getattr(api, attr)
 
         def spy(*args, _real=real, _name=name, **kwargs):
             seen.append((_name, kwargs.get("words"), kwargs.get("asked")))
             return _real(*args, **kwargs)
 
-        monkeypatch.setattr(api, name, spy)
+        monkeypatch.setattr(api, attr, spy)
     return seen
 
 
@@ -301,6 +303,55 @@ def test_a_store_that_cannot_be_read_fails_with_a_code():
 
 # --- inside a session ----------------------------------------------------------------------
 
+# --- the person mark ----------------------------------------------------------------------
+
+@pytest.fixture
+def page_mark(monkeypatch):
+    """ui's mark on the request the act answers, as `held[0]` says."""
+    ui_api = modules.load("ui", interface=4).api
+    held = [True]
+    monkeypatch.setattr(ui_api, "person", lambda: held[0])
+    return held
+
+
+@pytest.mark.parametrize("marked", [True, False])
+def test_a_send_carries_the_pages_mark_only_when_the_request_has_it(rig, page_mark, marked):
+    page_mark[0] = marked
+    answer = send(text="approve amber fox")
+    assert answer["outcome"] == "sent", answer
+    assert api.attributed(answer["message_id"])["person"] is marked
+
+
+def test_a_page_signed_in_without_the_mark_posts_with_none(rig, page_mark):
+    """A page opened from an agent's session (`moxi ui open --print`) has no mark on its
+    requests: it posts on his lane as before, and the message approves nothing."""
+    page_mark[0] = False
+    answer = send(text="approve amber fox")
+    assert answer["outcome"] == "sent"
+    assert api.attributed(answer["message_id"])["person"] is False
+
+
+def test_a_ui_without_the_mark_gives_none(rig, monkeypatch):
+    load = modules.load
+    monkeypatch.setattr(modules, "load", lambda name, interface=None: (
+        type("Missing", (), {"ok": False, "api": None})() if name == "ui" and interface == 4
+        else load(name) if interface is None else load(name, interface=interface)))
+    assert pageacts.page_person() is False
+    answer = send(text="hello")
+    assert answer["outcome"] == "sent"
+    assert api.attributed(answer["message_id"])["person"] is False
+
+
+def test_a_mark_that_cannot_be_read_is_none(monkeypatch):
+    ui_api = modules.load("ui", interface=4).api
+
+    def broken():
+        raise LookupError("no request")
+
+    monkeypatch.setattr(ui_api, "person", broken)
+    assert pageacts.page_person() is False
+
+
 def test_inside_an_agents_session_both_acts_refuse_his_lane(rig):
     world = World()
     try:
@@ -365,14 +416,14 @@ def test_a_blank_to_is_refused_as_a_request_the_page_never_sends(rig, monkeypatc
 
 @pytest.mark.parametrize("err", [ValueError, TypeError])
 def test_a_value_or_type_error_after_the_post_may_have_sent(rig, monkeypatch, err):
-    real = api.send
+    real = api._page_send
     posted = []
 
     def breaks_after_the_post(*a, **kw):
         posted.append(real(*a, **kw).message_id)
         raise err("after the post")
 
-    monkeypatch.setattr(api, "send", breaks_after_the_post)
+    monkeypatch.setattr(api, "_page_send", breaks_after_the_post)
     monkeypatch.setattr(api, "check", lambda *a, **kw: (_ for _ in ()).throw(err("check")))
     assert send() == pageacts.refused("page-error", "unknown")
     assert posted[0] is not None and newest(rig) == str(posted[0])
@@ -388,7 +439,7 @@ def test_a_failure_past_the_verb_answers_a_code_and_logs_no_text(rig, monkeypatc
         raise RuntimeError(f"broke holding {secret}")
 
     monkeypatch.setattr(api, "check", broken)
-    monkeypatch.setattr(api, "send", broken)
+    monkeypatch.setattr(api, "_page_send", broken)
     with caplog.at_level(logging.DEBUG):
         assert check() == pageacts.refused("page-error", "failed")
         assert send() == pageacts.refused("page-error", "unknown")

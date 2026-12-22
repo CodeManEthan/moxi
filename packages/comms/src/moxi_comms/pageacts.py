@@ -29,6 +29,12 @@ once per class with its traceback but not its text, and answers the code `page-e
 `failed` for a check, `unknown` for a send or a take-back, since one that broke may have
 acted.
 
+**The person mark**: a send reads ui's mark on the request it answers (`person()` of ui's
+interface 4) and the message carries it when it is there. A page signed in without the
+mark, from an agent's session among them, posts as before with no mark; a ui that can't
+be loaded at interface 4, or a read that fails, gives no mark. `check` posts nothing and
+reads none.
+
 Inside an agent's session the verb refuses the operator's lane, so `check` and `send`
 answer `operator-in-session`, or `operator-and-claim` when this process also carries an
 agent's claim, and `take_back` answers `no-identity`.
@@ -44,7 +50,10 @@ import sqlite3
 import threading
 import traceback
 from collections.abc import Callable
+from functools import partial
 from typing import Any
+
+from moxi import modules
 
 from . import api, words
 from .constants import OPERATOR_ENV
@@ -155,10 +164,22 @@ def check(call: Any) -> dict[str, Any]:
     return _act(call, api.check, OUTCOME_FAILED)
 
 
+def page_person() -> bool:
+    """Whether the request this thread answers carries ui's person mark. Any failure,
+    a ui without the mark among them, is no mark."""
+    try:
+        found = modules.load("ui", interface=4)
+        return bool(found.ok) and found.api.person() is True
+    except Exception as exc:  # noqa: BLE001 - a mark that can't be read is no mark
+        _log_once(exc, "reading the page's person mark failed")
+        return False
+
+
 def send(call: Any) -> dict[str, Any]:
-    """`POST /api/send`: the message posted as the operator: `sent` with its id and each
-    recipient's delivery, or why nothing was posted."""
-    return _act(call, api.send, OUTCOME_UNKNOWN)
+    """`POST /api/send`: the message posted as the operator, with the page's person mark
+    when the request carries it: `sent` with its id and each recipient's delivery, or
+    why nothing was posted."""
+    return _act(call, partial(api._page_send, person=page_person()), OUTCOME_UNKNOWN)
 
 
 def taken(code: str, outcome: str = OUTCOME_REFUSED) -> dict[str, Any]:
@@ -194,4 +215,5 @@ def take_back(call: Any) -> dict[str, Any]:
 
 __all__ = ["ACT_TIMEOUT_S", "MESSAGE_ID_SHAPE", "OPERATOR_UNKNOWN", "PAGE_ERROR",
            "RECORD_UNREADABLE", "REQUEST_SHAPE", "answered", "check", "operator_id",
+           "page_person",
            "refused", "send", "take_back", "taken"]

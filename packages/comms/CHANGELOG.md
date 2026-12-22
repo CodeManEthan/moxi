@@ -5,6 +5,21 @@
 - A session with a comms name loads comms' wire module in its turns process at its
   `start`, so a later change to that file makes the session read as running old code. A
   session with no comms name loads none of it.
+- While the connector module is installed, only a binding of adapter kind `connector`
+  binds the names `[connector] identity` and `identities` list: the daemon refuses
+  another kind `name-reserved`, reading the names at each bind, and mail for such a name
+  waits until the connector binds it. `identity_state` answers `reserved`, module
+  `connector`, for one that is not bound.
+- A message on the operator's lane can carry the person mark. `moxi comms send` and
+  `reply` there run Moxi's person test (`moxi.terminal.person()`) and mark the message
+  when it holds; the Comms page marks a send when its request carries ui's person mark.
+  The send goes through either way. The daemon keeps the mark for the operator's lane
+  alone (`send`'s `person`; beside any other name it is refused) and lists the
+  capability `person-mark`; `attributed_message` gives `person`. comms.db's step 11
+  adds `messages.person`, so older messages carry no mark. A caller of the API sends
+  none. Comms API interface 11 adds `attributed`'s `person` and
+  `api.keeps_person_mark()`; this version doesn't offer interface 10. The mark is as
+  strong as the operator's credential and no stronger (`docs/security.md`).
 - The connector's `send` tool and a session's comms `send` and `reply` tools take the
   operator's words as `words` (1 to 8 quotes, each exactly as heard) and `asked` (the
   question as it was put), which go on the message's `::words` line after its text and

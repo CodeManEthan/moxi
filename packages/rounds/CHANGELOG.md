@@ -24,6 +24,27 @@
   queue's command count while it waits in the check line and is back in before it runs, as
   the check does; and a check that waits for a cloud session of the project's own lanes
   leaves it at its first wait. A check sent with `--lane` stays in the count, as before.
+- A project can keep its small fixes on a list and have group builds take them:
+  `moxi rounds fix add`, `list`, `group [--open]`, `back` and `off`. A group is one round
+  in the flow `fix` with one build for several fixes of a package. With `small_fixes =
+  "grouped"`, a round in a flow with no design step is opened and commissioned only by a
+  group, or with `open --broken use|data|landings --proof PTR` for something broken now,
+  which `show` and `list` show and the project's lead is told of; the notice timer's pass
+  makes the due groups by itself. Five new keys: `small_fixes`, `small_fixes_files`,
+  `small_fixes_most`, `small_fixes_least` and `small_fixes_days`. A commission goes by
+  the project the build is in, whichever project's round it is made from. `moxi config
+  set` and `unset` refuse an agent that would set `small_fixes` back to `"any"`, or have a
+  group made of each fix alone (`small_fixes_least` 1, `small_fixes_days` 0); the person
+  at the keyboard can. While `notices.timer` is off, `moxi rounds list` and the doctor name each due group with the
+  command that makes it.
+- A ruling with a `comms:<digits>` pointer takes the operator's words from that message:
+  `moxi rounds rule` reads comms' `operator_words` (comms interface 8) before it locks
+  anything and copies them as `said`, and the event records `said_from` (`message`, or
+  `typed` for a `--said` given with any other pointer). A `--said` beside a comms pointer
+  is refused; a ruling given with `--text` whose message carries no words that count is
+  refused with the cure for its cause; a pick, a switch's answer or an act on the process
+  is recorded without them and with a note; a message rounds can't read refuses the
+  ruling. `--answered-by` carries the earlier ruling's `said` and `said_from`.
 - rounds can send a project's cloud checks itself. With `cloud_check.start` naming a cloud
   task, `moxi rounds check --wait` and `--if-due` ask for the check, push the tip to the
   check's branch, start the task, wait for its result and record it; `at_once` bounds the

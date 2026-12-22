@@ -52,6 +52,7 @@ def test_the_launchers_own_stamps_are_named_exactly_so_its_configuration_stays()
                                      "MOXI_LAUNCHER_QUEUE_JOB",
                                      "MOXI_LAUNCHER_KEEP_WARM",
                                      "MOXI_LAUNCHER_RECYCLE_ON_EXPIRY",
+                                     "MOXI_LAUNCHER_SCRATCH",
                                      "MOXI_USAGE_ACCOUNT", "MOXI_USAGE_CLI",
                                      "MOXI_USAGE_CROSSING_AT", "MOXI_USAGE_WARN_AT",
                                      "MOXI_USAGE_STOP_AT", "MOXI_USAGE_STOP_AT_COMMIT",
@@ -88,12 +89,8 @@ def test_the_scrub_keeps_the_users_claude_configuration_and_sign_in():
         "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX",
         "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"}
     assert got["CLAUDE_CONFIG_DIR"] == "/home/u/.claude-work"
-    # Every kept name is a Claude name, and none is one a session stamps.
-    assert all(name.startswith("CLAUDE") for name in common.CLAUDE_KEEP)
-    assert not common.CLAUDE_KEEP & {"CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT",
-                                     "CLAUDE_CODE_SSE_PORT", "CLAUDE_CODE_SESSION_ID",
-                                     "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_PID",
-                                     "CLAUDE_EFFORT", "CLAUDE_ENV_FILE"}
+    # The launcher's scrub is the core's, then the modules' stamps.
+    assert got == modules.scrub_claude(caller, is_windows=False)
 
 
 def test_a_composed_claude_launch_runs_on_the_users_configuration_dir():

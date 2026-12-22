@@ -772,3 +772,28 @@ def test_a_row_made_before_prepared_answers_were_kept_reads_them_from_the_log(ho
 
     [item] = index.read("proj-a", home.rounds_dir, "a-round").items
     assert item.body["prepared"]["recommend"] == "a"
+
+
+# -- what a round opened past the small fixes' list says is broken -------------------------
+
+def test_a_row_made_before_what_is_broken_was_kept_reads_it_from_the_log(home):
+    home.round_dir("a-round").mkdir()
+    write.record(where(home, "a-round"), by="planner", opens=True, at=AT,
+                 event=lambda view, result: write.Entry(
+                     "round.opened", {**OPENED, "broken": "data", "proof": "comms:7"}))
+    assert [(item.kind, item.body) for item in index.read(
+        "proj-a", home.rounds_dir, "a-round").of(index.BROKEN)] == [
+        ("broken", {"broken": "data", "proof": "comms:7"})]
+    # As the version before left the row: no such item, made under the count before.
+    conn = sqlite3.connect(paths.index_file())
+    with conn:
+        conn.execute("DELETE FROM items WHERE kind = ?", (index.BROKEN,))
+        conn.execute("UPDATE logs SET derived = ?", (index.DERIVED - 1,))
+    conn.close()
+
+    found = index.read("proj-a", home.rounds_dir, "a-round")
+
+    assert [item.body for item in found.of(index.BROKEN)] == [
+        {"broken": "data", "proof": "comms:7"}]
+    assert [one.problem for one in index.disagreements([home])] == [
+        "has a log that changed since the index last read it"]

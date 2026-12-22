@@ -537,7 +537,7 @@ directory; Moxi's short socket path for it when that one is too long). Each adap
 claim socket speaks the same wire. Every connection opens with `rpc.hello`: the client
 offers a range of comms wire versions, and the daemon answers the highest common one and
 its capabilities (`connector`, `expiry`, `grant-findings`, `granted-senders`,
-`interrupt`, `mcp`, `remove`, `reserved-names`, `scoped-senders`, `unread`), or refuses with
+`interrupt`, `mcp`, `person-mark`, `remove`, `reserved-names`, `scoped-senders`, `unread`), or refuses with
 -32001 naming both ranges. The wire is version 1. A version is raised only for a
 breaking change; an addition is a new capability, which a client tests by name. A verb
 or adapter refused at its hello says which side is older and the cure: restart the
@@ -591,7 +591,12 @@ invocation id is handed to the recipient with the message and is not part of the
 message text. A client sends under a granted sender only to a daemon whose hello
 lists `granted-senders`. A client posts a finding only when the hello also lists
 `grant-findings`; a daemon that does not list it refuses the finding and posts
-nothing, so the send is not stored as a final report.
+nothing, so the send is not stored as a final report. A send as `operator` may carry
+`person`, true when its sender says the person test held where it sent (the terminal's
+`send` and `reply`, or a page opened by the person); the daemon keeps it with the
+message, and refuses it beside any other name, or when it is not true or false, as a
+bad param. A client sets it only when true; a daemon whose hello doesn't list
+`person-mark` ignores it and keeps no mark.
 
 An adapter's methods, on the connection that holds its binding: `bind` (answers the
 identity, a fresh binding token and `high`, the catch-up boundary), `unread`, `open_digest`,
@@ -842,7 +847,8 @@ text from the answer.
      "room": "#names",
      "author": {"name": "planner@proj-a", "tier": "chosen", "attribution": "verified"},
      "recipients": ["operator"], "resolved": ["operator"],
-     "text": "the body, line zero removed", "timestamp": "2026-01-01T12:00:00Z"}}
+     "text": "the body, line zero removed", "timestamp": "2026-01-01T12:00:00Z",
+     "person": false}}
 ```
 
 `author` is computed by the record and the binding history (see Attribution), the same
@@ -853,7 +859,10 @@ seat when the message was posted, not for whoever holds it now, so it never read
 names, as a delivered payload carries them. `resolved` is each tag as the daemon
 resolves it now by the rule under "Identities", null for a tag that does not resolve. A
 message with no machine line has no recipients, and its `text` is the whole body. Only
-`#names` is routed, so check `room`. An id the record does not hold answers `found:
+`#names` is routed, so check `room`. `person` is the person mark the message was sent
+with: true only for a message on the operator's lane whose sender said the person test
+held. A message from before the mark, or from a daemon without `person-mark`, has none.
+The mark is as strong as the operator's credential and no stronger (`security.md`). An id the record does not hold answers `found:
 false` with every other field null or empty. An id that is not a message id is refused.
 The read changes nothing. Any process that can open the socket may ask it, as for
 `message`, `session` and `owner`: it answers nothing that `message`,

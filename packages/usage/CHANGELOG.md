@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- A session whose context marks are estimated is told so at its first tool call, in one
+  line per model: what the marks go by, how the real numbers get in and the window they
+  are capped to. `moxi doctor usage`'s `models.unpriced` also names a model with no
+  cache-read price of its own and says what each model's marks would go by, and
+  interface 18 adds `session_estimates`, the models a session was told of.
+- Usage records an unscheduled reset, a window whose share fell from 5% or more to 1% or
+  less before its reset time, in a new `unscheduled_resets` table of the readings store,
+  shows it in `moxi usage limits`, its `--json` and the page, and tells it through a new
+  `[[notice]]` kind, `unscheduled-reset`, to the recipients its row names; with no such
+  row nobody is told.
 - A window's rate still turns `changed` when one of its climbs had no use on this machine:
   such a climb among the newest three counts as above any rate. A job whose requests
   reported no token count at all has no recorded tokens, so its cost is unknown, not 0.
@@ -50,6 +60,10 @@
   tools `Agent` and `Task`, so turns sends it their input and result, up to 4 MiB, in
   every Claude Code session, and a new `turn` row notes each main-loop turn's end; no
   mark or stop changes.
+- A press on a button or a link of the Usage page counts though the page moves it while the
+  press is down. The line about a window that fills early arrives a moment after the page
+  opens and moves everything under it, and a press on `Add a price for it` just then did
+  nothing.
 - The model table knows Claude Opus 5.6 and Claude Sonnet 5.6: their prices, Opus 5.6's
   fast tier and their 1M-token windows. Before, a session on either had no context
   window and no restart point, so its context warning never came.

@@ -34,12 +34,16 @@ import textwrap
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from unittest import mock
 
 import design_kit
 from moxi_dev.testing import assert_no_raw_times
 
-from moxi_rounds import asking, freezing, log, opening, paths, pointers, ruling, verdicts
+from moxi_rounds import (
+    asking, freezing, heard, log, opening, paths, pointers, ruling, verdicts,
+)
 
 BUSY = "kestrel/billing-export"
 FRESH = "kestrel/ledger"
@@ -129,6 +133,20 @@ def write_config(text: str) -> Path:
     return config_file
 
 
+def rule_from_message(target: str, said: str, **settings):
+    """Record a ruling whose words `said` rounds copies from its comms message (`PTR`),
+    with comms answered here: a module's shell is seeded before a test's own stand-in for
+    comms is there."""
+    words = SimpleNamespace(
+        found=True, senders=("relay-app",), author="relay-app", tier="standing",
+        attribution="verified", timestamp="2026-01-02T03:04:05Z", said=(said,), asked=None,
+        why=None)
+    comms = SimpleNamespace(operator_words=lambda message_id: words,
+                            DaemonOffline=ConnectionError, DaemonError=RuntimeError)
+    with mock.patch.object(heard, "comms_api", lambda: (comms, "")):
+        return ruling.rule(target, record=PTR, **settings)
+
+
 def seed(notes_root: Path) -> Path:
     """Write the rounds above under `notes_root`, the project's config and its rounds'
     config included; returns the rounds folder."""
@@ -145,8 +163,8 @@ def seed(notes_root: Path) -> Path:
                options=("old=the old name", "new=the new name"))
     asking.ask(BUSY, "Why? " * 900, by="scout", origin=PTR)
     asking.ask("kestrel", "Which repo keeps the ledgers?", by="scout", origin=PTR)
-    ruling.rule(BUSY, text="Exports keep a header row.", said="the operator's words", record=PTR, by="lead",
-                at="2026-01-02T00:00:00Z")
+    rule_from_message(BUSY, "the operator's words", text="Exports keep a header row.",
+                      by="lead", at="2026-01-02T00:00:00Z")
     for one in ("B1", "B2"):
         append(busy, "build.commissioned", stage=one, repo="kestrel",
                branch=f"branch-{one.lower()}", base=BASE, target="main",
@@ -201,8 +219,8 @@ def seed_older_ended_round(rounds_dir: Path) -> str:
     """Make an ended round with a ruling older than the ten-build recent strip."""
     name = "kestrel/older"
     opening.open_round(name, description="an older ended round", by="planner")
-    ruling.rule(name, text="Older rulings stay correctable.",
-                said="the operator's older words", record=PTR, by="lead")
+    rule_from_message(name, "the operator's older words",
+                      text="Older rulings stay correctable.", by="lead")
     append(rounds_dir / "older", "round.closed")
     old_log = log.round_log(rounds_dir / "older")
     os.utime(old_log, (946684800, 946684800))
