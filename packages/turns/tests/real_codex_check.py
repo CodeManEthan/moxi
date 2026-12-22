@@ -7,7 +7,7 @@ and a `MOXI_HOME` in it, finds `codex` on PATH (or takes `--codex PATH`), says i
 version, runs itself on a private terminal of its own (`moxi.proc.run(...,
 terminal=True)`, a pseudo-console on Windows), prints one JSON object and exits 0 when all
 it checks holds, else 1. It never signs in, sends no prompt and starts no turn. The folder
-is removed at the end unless `--keep` is given.
+is removed at the end unless `--keep` is given; one that can't be is named on stderr.
 
 The cases:
 
@@ -31,6 +31,7 @@ import json
 import os
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -101,8 +102,37 @@ def main(argv: list[str]) -> int:
         print(json.dumps(result, indent=2))
         return 0 if result.get("ok") else 1
     finally:
-        if not args.keep:
-            shutil.rmtree(scratch_dir, ignore_errors=True)
+        reason = None if args.keep else remove_dir(scratch_dir, GONE_S)
+        if reason is not None:
+            print(f"{scratch_dir} is still there: {reason}", file=sys.stderr)
+
+
+def long_form(path: Path) -> Path:
+    """`path` as Windows takes it past 260 characters; elsewhere `path`."""
+    return Path(f"\\\\?\\{path.resolve()}") if WINDOWS else path
+
+
+def remove_dir(scratch_dir: Path, wait_s: float) -> str | None:
+    """Remove `scratch_dir` with all it holds, and give the reason when it stays. Codex
+    puts a git clone in its home: git's object files are read-only, which Windows doesn't
+    remove, and lie deep. A file still in use is tried again for up to `wait_s`."""
+    root = long_form(scratch_dir)
+    deadline = time.monotonic() + wait_s
+    while True:
+        try:
+            for parent, dirs, files in os.walk(root):
+                for name in dirs + files:
+                    path = Path(parent, name)
+                    if not path.is_symlink() and not path.is_junction():
+                        path.chmod(stat.S_IRWXU)
+            shutil.rmtree(root)
+            return None
+        except OSError as exc:
+            if not root.exists():
+                return None
+            if time.monotonic() > deadline:
+                return str(exc)
+        time.sleep(0.2)
 
 
 # -- on the private terminal ---------------------------------------------------------------
