@@ -4009,6 +4009,7 @@ rounds	packages/rounds/src/moxi_rounds/checking.py	seen_of	name	error	exc
 rounds	packages/rounds/src/moxi_rounds/checking.py	write.Where(home.project, home.folder, slug), actor=by,	use	actor=	by=
 rounds	packages/rounds/src/moxi_rounds/checking.py	write.Where(home.project, home.folder, slug), actor=by,	use	home.folder	home.rounds_dir
 rounds	packages/rounds/src/moxi_rounds/checking.py	fields = {**check_line.me(), "round": held.name,	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/cloud_send.py	fields = {**check_line.me(), "round": self.name, "stage": self.stage,	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/ci.py	_json	name	error	exc
 rounds	packages/rounds/src/moxi_rounds/cli.py	("--closed", args.closed),	keep	closed	closed
 rounds	packages/rounds/src/moxi_rounds/cli.py	_cleanup_lines	name	folder	removed_dir
@@ -4331,6 +4332,11 @@ rounds	packages/rounds/src/moxi_rounds/next_step.py	said = {"round": found.name,
 rounds	packages/rounds/src/moxi_rounds/next_step.py	lines += [line for one in group.get("changed", ())	keep	changed	changed
 rounds	packages/rounds/src/moxi_rounds/next_step.py	shots_dir = places.expand_home(str(move.run.get("folder")))	keep	folder	folder
 rounds	packages/rounds/src/moxi_rounds/next_step.py	shots_dir = places.expand_home(str(run.get("folder")))	keep	folder	folder
+rounds	packages/rounds/src/moxi_rounds/notice_timer.py	if event.get("round") not in (None, piece.name):	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/notice_timer.py	if one.round == name})	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/notice_timer.py	if stage.round is not None:	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/notice_timer.py	recorded_round = _field(job, "round")	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/notice_timer.py	return event.get("round") == piece.name and not event.get("stage")	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/open_builds.py	"""One open build: `round`, the name of the round that holds it, the `build` as its	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/open_builds.py	"own_commits", "hand_merge")	use	"own_commits"	"has_own_commits"
 rounds	packages/rounds/src/moxi_rounds/open_builds.py	"unreadable": list(self.unreadable), "no_folder": list(self.unplaced)}	keep	no_folder	no_folder
@@ -5699,6 +5705,7 @@ rounds	packages/rounds/tests/test_stages.py	test_the_step_up_a_refusal_names_let
 rounds	packages/rounds/tests/test_stages.py	test_the_work_of_a_stage_that_left_is_planned_again_under_a_new_id	name	folder	round_dir
 rounds	packages/rounds/tests/test_stages.py	test_what_a_stages_build_is_follows_the_log	name	folder	round_dir
 rounds	packages/rounds/tests/test_stages.py	test_why_a_stage_stays_says_what_its_build_is	name	folder	round_dir
+rounds	packages/rounds/tests/test_stall_scan.py	return {"job_id": "job-1", "state": state, "round": name, "stage": stage,	keep	round	round
 rounds	packages/rounds/tests/test_state.py	assert [(one.id, one.repo, one.branch, one.round, one.after, one.why, one.version,	keep	round	round
 rounds	packages/rounds/tests/test_state.py	assert after.ended == state.Ended(how="closed", by=None, record=None,	keep	closed	closed
 rounds	packages/rounds/tests/test_state.py	{"id": "B2", "round": "proj-a/a-child", "after": ["B1"]}],	keep	round	round
@@ -6756,6 +6763,7 @@ turns	packages/turns/src/moxi_turns/codex_hooks.py	command	name	wait_seconds	wai
 turns	packages/turns/src/moxi_turns/codex_hooks.py	compacted = getattr(self.harness, "compacted", None)	use	"compacted"	"on_compacted"
 turns	packages/turns/src/moxi_turns/codex_hooks.py	compacted()	keep	compacted	compacted
 turns	packages/turns/src/moxi_turns/codex_hooks.py	hooks_socket	name	directory	endpoint_dir
+turns	packages/turns/src/moxi_turns/codex_hooks.py	if not conn.closed:	keep	closed	closed
 turns	packages/turns/src/moxi_turns/codex_hooks.py	where.add_argument("--hooks", metavar="NAME")	keep	NAME	NAME
 turns	packages/turns/src/moxi_turns/codex_hooks.py	parser.add_argument("--wait-seconds", type=float, default=PING_TIMEOUT,	use	"--wait-seconds"	"--wait-s"
 turns	packages/turns/src/moxi_turns/codex_hooks.py	reply = self.conn.recv(self.wait_seconds)	use	self.wait_seconds	self.wait_s
@@ -6959,6 +6967,7 @@ turns	packages/turns/tests/test_codex_commands.py	assert s.command("compact", st
 turns	packages/turns/tests/test_codex_commands.py	result = s.command("compact", stop_shells=True, timeout=10)	use	timeout=	timeout_s=
 turns	packages/turns/tests/test_codex_commands.py	result = s.command("compact", stop_shells=True, timeout=15)	use	timeout=	timeout_s=
 turns	packages/turns/tests/test_codex_commands.py	t = threading.Thread(target=lambda: out.append(s.command("compact", timeout=5)),	use	timeout=	timeout_s=
+turns	packages/turns/tests/test_codex_hooks.py	calls=("Boom",), who="any", match=None, match_flags="", on_error="deny")])	keep	any	any
 turns	packages/turns/tests/test_codex_host.py	-	name	test_the_codex_sockets_sit_in_the_endpoint_directory_when_their_paths_are_short	test_the_codex_sockets_sit_in_the_endpoint_dir_when_their_paths_are_short
 turns	packages/turns/tests/test_codex_host.py	test_stopping_the_endpoint_reaps_the_owned_children_and_runtime_dir	name	directory	endpoint_dir
 turns	packages/turns/tests/test_codex_host_entry.py	-	name	test_missing_files_and_folders_are_usage_errors	test_missing_files_and_dirs_are_usage_errors
@@ -8867,6 +8876,10 @@ launcher	packages/launcher/src/moxi_launcher/queue.py	if r.changed and r.positio
 launcher	packages/launcher/src/moxi_launcher/queue.py	if r.changed else	keep	changed	changed
 launcher	packages/launcher/tests/test_queue_first.py	assert all({"first_rank", "position", "walked", "changed"} <= item.keys()	keep	changed	changed
 launcher	packages/launcher/tests/test_queue_store.py	assert [(one.job.job_id, one.changed) for one in ranked] == [("a", True), ("b", False)]	keep	changed	changed
+launcher	packages/launcher/src/moxi_launcher/cli.py	"metavar": "NAME", "help": "the comms name told of its end and a cut-off; "	keep	NAME	NAME
+launcher	packages/launcher/src/moxi_launcher/queue.py	"waiting_after": waiters, "changed": event.detail["settings_changed"],	keep	changed	changed
+launcher	packages/launcher/tests/test_queue_replace.py	assert set(data) == {"outcome", "job", "position", "waiting_after", "changed",	keep	changed	changed
+launcher	packages/launcher/tests/test_queue_replace.py	return data["changed"]	keep	changed	changed
 launcher	packages/launcher/tests/test_browser_home_sheet.py	"rows": [], "changed": False, "preset": None,	keep	changed	changed
 launcher	packages/launcher/tests/test_browser_home_sheet.py	"rows": ["model"], "changed": False, "preset": None, "problems": [],	keep	changed	changed
 launcher	packages/launcher/src/moxi_launcher/pagehandlers.py	return {**data, "stale": row.stale(stale_after, now), "name": names.shown(row),	keep	stale	stale

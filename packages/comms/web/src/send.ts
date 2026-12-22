@@ -8,8 +8,9 @@
 //
 // Placed with `to` alone, it keeps its own box written to `to`: it checks how a message
 // would go when it is connected and when its posture or `Deliver` changes, sends once, and
-// after Send's answer reads `to`'s queue (`/api/queue`) once, so a held message's receipt
-// says how many now wait. It offers no `Take back`, so its receipt doesn't say a message can
+// after Send's answer reads `to`'s queue (`/api/queue`) until it lists the message sent, a
+// few times at most (`readQueueAfterSend`), so a held message's receipt says how many now
+// wait. It offers no `Take back`, so its receipt doesn't say a message can
 // be taken back; the Comms page, which offers it on the queue, says so. With `session`, the
 // session id that holds `to`, and turns installed, each check reads turns' `/api/sessions`
 // too, so the line says when that session is working. A host that keeps the box itself (the Comms page) sets `box`, `view`
@@ -21,10 +22,11 @@
 import { css, html, LitElement, nothing } from "lit";
 import { api, gateway, installed, times } from "/m/ui/client.js";
 
-import { CHECK_AGAIN, DELIVER, FROM, OPERATOR, REPLY_WANTED, SEND, SendBox, TEXT_MAX_CHARS } from "./box-model.ts";
+import {
+  CHECK_AGAIN, DELIVER, FROM, OPERATOR, readQueueAfterSend, REPLY_WANTED, SEND, SendBox, TEXT_MAX_CHARS,
+} from "./box-model.ts";
 import type { BoxView, Choice } from "./box-model.ts";
 import { SHOW_ALL } from "./opened-model.ts";
-import { parseQueue } from "./messages-model.ts";
 import type { Queue } from "./messages-model.ts";
 import { openTurns, TURNS_PATH } from "./turns-model.ts";
 import { whenWords } from "./words.ts";
@@ -161,11 +163,13 @@ export class CommsSend extends LitElement {
     return this.#own;
   }
 
+  /** Reads `box.to`'s queue after its send; a box closed or replaced meanwhile takes no
+   * answer. */
   async #readQueue(box: SendBox): Promise<void> {
-    const result = await api("comms", `api/queue?name=${encodeURIComponent(box.to)}`);
-    if (this.#own !== box) return;
-    this.#queue = result.status === 200 ? parseQueue(result.data) : null;
-    this.requestUpdate();
+    await readQueueAfterSend(
+      () => api("comms", `api/queue?name=${encodeURIComponent(box.to)}`), box.sent?.answer ?? null,
+      (queue) => { this.#queue = queue; this.requestUpdate(); },
+      () => this.#own !== box || box.closed);
   }
 
   async #readTurns(): Promise<void> {

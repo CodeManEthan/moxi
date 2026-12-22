@@ -509,14 +509,17 @@ after_tool_dropped?, code}`.
 - `after_tool_dropped` is absent until an after-tool row that names a tool got a call of
   it without the call's input and result, because they would not fit a message; then it
   maps each such row's id to how many calls came so.
-- `code` is `{state, packages, since, why, asked}`. `state` is `current`, `old` or
+- `code` is `{state, packages, since, why, asked, asks}`. `state` is `current`, `old` or
   `unknown`; `packages` lists the short names of changed packages when old; `since` is
   the update's Unix time when known, and null unless old; `why` explains an unknown
   reading and is null otherwise. The answer never waits for installed files to be
   compared: while they are, `state` is `unknown`, and a later `session` gives what was
-  found. `hello.json` keeps the reading of when it was written. `asked` is a list of Unix
-  times; this version always sends it empty. A core from before held-code readings
-  reports `unknown` with its reason.
+  found. `hello.json` keeps the reading of when it was written. `asks` is true while
+  this process holds an old-code line for its session (`OLD_CODE_LINE_ENV`), which it
+  gives the main agent once its code is old; a caller reads an absent `asks` as false.
+  `asked` lists the Unix times the process counted that line as given, at most two, and
+  is empty while `asks` is false; a process from before `asks` always sends it empty. A
+  core from before held-code readings reports `unknown` with its reason.
 
 `moxi_turns` calls `session` right after `rpc.hello` on every connection it opens.
 
@@ -1054,7 +1057,10 @@ the next read. An item is `{id, kind, at, cursor, ...}`, `kind` being `message` 
 `role` `user` or `agent`, and for a delivery its `delivery` and `state`: `queued`,
 `delivered`, `steered`, `held` or `failed`, with `reason`), `thought`, `plan`, `tool`
 (its `status`, `input`, `content` and `locations`), `interaction` (the whole interaction
-record) or `moxi` (what Moxi did: `event` `stop-held`, `cancel` or `release`). Agent text
+record) or `moxi` (what Moxi did: `event` `stop-held`, `cancel` or `release`; or `retry`,
+one line for a failed model request the harness retries, whose `state` is `retrying`,
+then `retried` once the retry is under way, or `ended` when the prompt's response came
+first, with the `agent_id` of the subagent whose request it is). Agent text
 streams into one item while its chunks come one after another. `chat.items {items,
 cursor}` tells a watcher which items changed.
 
