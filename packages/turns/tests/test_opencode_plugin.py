@@ -607,6 +607,28 @@ def test_it_refuses_opencode_2s_shell_and_subagent_calls(turns_env, tmp_path):
 
 
 @needs_node
+@pytest.mark.parametrize("named", ["bash", "shell"])
+@pytest.mark.parametrize("shape", SHAPES, ids=SHAPE_IDS)
+def test_a_guard_on_one_name_of_a_tool_stops_its_calls_under_either_name(
+        turns_env, tmp_path, shape, named):
+    spawn = "task" if named == "bash" else "subagent"
+    guard = tmp_path / "one-name.toml"
+    guard.write_text(
+        '[[guard]]\nname = "no-rm"\n'
+        f'calls = {{ opencode = ["{named}"] }}\n'
+        'match = { command = "\\\\brm\\\\b" }\ndeny = "no rm"\n'
+        '[[guard]]\nname = "no-spawn"\n'
+        f'calls = {{ opencode = ["{spawn}"] }}\nwho = "agents"\ndeny = "no spawn"\n')
+    write_config(turns_env, f'[guards]\nrun = [{json.dumps(str(guard))}]\n')
+    child_rm = {**SHELL_RM, "session": "child-1"}
+    cases = [SHELL_RM, SHELL_LS, child_rm, SHELL2_RM, SHELL2_LS, {**child_rm, "tool": "shell"},
+             CHILD_TASK, MAIN_TASK, CHILD_SUBAGENT, MAIN_SUBAGENT]
+    out = run_plugin(tmp_path, cases, ping=REAL_PING, shape=shape)
+    assert out["answers"] == ["no rm", None, "no rm", "no rm", None, "no rm",
+                              "no spawn", None, "no spawn", None]
+
+
+@needs_node
 def test_the_first_answer_line_counts_though_the_ping_runs_on_past_the_wall(
         turns_env, tmp_path):
     # It answers at once, then runs on past the 10 s wall, as a ping writing its record on

@@ -24,8 +24,9 @@ Every id here is synthetic.
 
 As an executable (`install`), it answers `opencode serve ...`, `opencode attach URL
 --session ID` and `opencode --version`, driven by `FAKE_OPENCODE_DIR` (records:
-`events.jsonl`, and `sessions.json`, kept across restarts) and `FAKE_OPENCODE_AUTO` ("0"
-leaves turns running until a control call ends them). A control route on the server
+`events.jsonl`, and `sessions.json`, kept across restarts), `FAKE_OPENCODE_AUTO` ("0"
+leaves turns running until a control call ends them) and `FAKE_OPENCODE_VERSION` (what
+`--version` prints in place of `VERSION`). A control route on the server
 itself, `POST /__fake/<op>`, drives it. `attach` records a `window` event and runs until
 `quit-window` appears in the records folder (exit 0, the person closed it) or its server
 stops answering (exit 1). `FAKE_OPENCODE_WINDOW` may name `console-mode=N`, which makes
@@ -652,7 +653,7 @@ def _set_console_mode(fd: int, mode: int) -> None:
 
 def main(argv) -> int:
     if "--version" in argv:
-        print(VERSION)
+        print(os.environ.get("FAKE_OPENCODE_VERSION", VERSION))
         return 0
     if argv[:1] == ["serve"]:
         return serve(argv)

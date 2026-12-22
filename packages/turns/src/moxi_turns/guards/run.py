@@ -17,7 +17,10 @@ loop's), and every `match` regex finds its input field, which must be a string. 
 named `*` instead finds a matching string at any depth of the input, through table values
 and list items. The decision for a call: no covering guard lets it run with no trip; else
 the first covering data-only guard, in table order, refuses it with its `deny`; else the
-covering judge guards are asked, in table order. Only the entries of the step at hand are
+covering judge guards are asked, in table order. On a harness of `TOOL_NAMES`, a row's
+patterns also hold every other name of each tool one of the guard's patterns matches by any
+name, so a guard that names `shell` on OpenCode covers `bash` too, at every point that reads
+the table. Only the entries of the step at hand are
 matched: a call-step entry at a tool call, an ask-step entry at a permission ask.
 
 **The ask step.** An ask is judged the same way, with the call's `permission_mode`. Only a
@@ -88,8 +91,8 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from . import (MAX_WAIT_KEY, MAX_WAIT_MS, ON_KEY, Allow, Deny, Found, Loaded, Prompt,
-               ToolCall, compile_match, judge_of)
+from . import (MAX_WAIT_KEY, MAX_WAIT_MS, ON_KEY, TOOL_NAMES, Allow, Deny, Found, Loaded,
+               Prompt, ToolCall, compile_match, judge_of)
 from .question import GUARD_ID as QUESTION_MODE_ID
 from .seen import FACTS
 
@@ -262,6 +265,18 @@ class Entry:
         return True
 
 
+def with_other_names(harness: str, patterns: Iterable[str]) -> tuple[str, ...]:
+    """`patterns`, then each other name of a tool of `TOOL_NAMES` one of them matches by
+    any of its names, where no pattern matches that name already."""
+    out = list(patterns)
+    rxs = [glob_regex(p) for p in out]
+    for names in TOOL_NAMES.get(harness, ()):
+        if any(rx.fullmatch(name) for rx in rxs for name in names):
+            out.extend(name for name in names
+                       if not any(rx.fullmatch(name) for rx in rxs) and name not in out)
+    return tuple(out)
+
+
 def entry_for(on, harness: str, max_wait_ms: int, *, reads_name: bool = False,
               acp_match: bool = False) -> Entry | None:
     """`on`'s row in `harness`'s table, or None when it names no pattern there. Raises
@@ -273,6 +288,8 @@ def entry_for(on, harness: str, max_wait_ms: int, *, reads_name: bool = False,
         if acp_match and isinstance(getattr(g, "calls", None), Mapping) else ()
     if not patterns and not acp_calls:
         return None
+    if g.patterns(harness):
+        patterns = with_other_names(harness, patterns)
     compile_match(g)                     # the loader checked; this raises if it lied
     return Entry.of(on.id, {
         "calls": patterns, "who": g.who, "match": g.match, "match_flags": g.match_flags,
