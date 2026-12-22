@@ -1,0 +1,25 @@
+{
+  "tip": "62d15f725718a8a1138d56497615997868e569a4",
+  "base": "aa9e2a3e7a1b89456f134c2f94ceb03e9c247532",
+  "command": "timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base aa9e2a3e7a1b89456f134c2f94ceb03e9c247532 (MOXI_TEST_WORKERS=4 MOXI_TEST_SUITE_BOUND_S=1800, as checker under tini)",
+  "exit": 1,
+  "packages": {
+    "turns": "passed",
+    "launcher": "failed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [
+    {
+      "id": "packages/launcher/tests/test_folder_trust.py::test_a_relative_paths_worktree_opened_through_a_symlink_gets_rules",
+      "kind": "old-git",
+      "why": "git 2.43.0 is older than 2.54: `git worktree add --relative-paths` (git >= 2.48) exits 129 as an unknown option",
+      "rerun": "failed"
+    }
+  ],
+  "duration_s": 1692,
+  "notes": "git 2.43.0 (git-core PPA blocked by proxy, 403 api.launchpad.net). All static steps passed; turns 5481 passed/16 skipped; launcher 1 failed/10575 passed, its only failure is the old-git one above (rerun alone: failed). Browser tests ran (Playwright chromium-1248 symlinked to preinstalled /opt/pw-browsers 1243); npm ci ok.",
+  "failure_text": {
+    "packages/launcher/tests/test_folder_trust.py::test_a_relative_paths_worktree_opened_through_a_symlink_gets_rules": "    @POSIX\n    @pytest.mark.usefixtures(\"needs_symlinks\")\n    def test_a_relative_paths_worktree_opened_through_a_symlink_gets_rules(tmp_path):\n        ...\n>       _git(\"worktree\", \"add\", \"-q\", \"--relative-paths\", str(linked), cwd=repo)\n\ntests/test_folder_trust.py:365:\ntests/test_folder_trust.py:325: in _git\n    subprocess.run(\nE               subprocess.CalledProcessError: Command '['git', 'worktree', 'add', '-q', '--relative-paths', '/var/tmp/pytest-of-checker/pytest-1/popen-gw0/test_a_relative_paths_worktree0/with space/wt-rel']' returned non-zero exit status 129."
+  }
+}
