@@ -126,6 +126,12 @@ def test_a_projects_root_is_the_anchor_from_any_dir_inside():
     (beta / "deep" / "er").mkdir(parents=True)
     add_project("beta", beta)
     found = kind_dir("media", beta / "deep" / "er")
+    assert (found.dir, found.rule) == (media() / "code" / "beta", "project")
+    from dirs_kit import moxi_cmd
+
+    code, out, err = moxi_cmd("projects", "set", "beta", "--no-dir", "media")
+    assert code == 0, out + err
+    found = kind_dir("media", beta / "deep" / "er")
     assert (found.dir, found.rule) == (media() / "code" / "beta", "computed")
 
 

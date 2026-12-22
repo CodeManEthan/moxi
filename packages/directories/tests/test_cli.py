@@ -66,7 +66,7 @@ def test_show_gives_settings_with_sources_the_lookup_and_the_last_backup():
     assert code == 0
     assert doc["sources"]["cap_mib"] == "file"
     assert doc["sources"]["root"] == "default"
-    assert doc["lookup"] == {"dir": None, "rule": "none", "warning": None}
+    assert doc["lookup"] == {"dir": None, "rule": "none", "warning": None, "place": []}
     assert doc["last_backup"]["taken_root"] == str(home() / "media")
     assert doc["outside_root"] == [] and doc["old_root"] is None
 

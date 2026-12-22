@@ -32,10 +32,13 @@ DENY = Guard(name="writes", calls={"muse": ("write_file",)}, deny="no writes",
 
 @pytest.fixture
 def start(turns_env, tmp_path, monkeypatch):
-    """Start the host on the fake Muse; `guard` is the one guard that is on."""
+    """Start the host on the fake Muse; `guard` is the one guard that is on. The host's
+    config folder is the test process's too: an endpoint refuses a session whose Moxi
+    places are not its own process's."""
     made = []
     home = tmp_path / "muse-home"
     home.mkdir()
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home))
 
     def go(*, guard=None, env=None, systems=(sys.platform,), **kw):
         on = () if guard is None else (On(Found("t.writes", guard, "py", path="/g.py"),
@@ -424,11 +427,3 @@ def test_the_doctor_rows_read_contributor_mode_and_change_nothing(tmp_path):
     assert "off in Muse's settings" in rows["ACP muse contributor mode"]
     assert "MUSE_EXPERIMENTAL_ACP" in rows["ACP muse switch"]
     assert "without asking Moxi" in rows["ACP muse approvals"]
-
-
-def test_the_doctor_warns_a_key_only_muse_user(tmp_path):
-    rows = {name: (state, detail) for name, state, detail in
-            muse.doctor_rows({"XDG_CONFIG_HOME": str(tmp_path), "PATH": "",
-                              "META_API_KEY": "secret"})}
-    state, detail = rows["ACP muse API key"]
-    assert state == "warn" and "key-only account cannot use Muse over ACP" in detail

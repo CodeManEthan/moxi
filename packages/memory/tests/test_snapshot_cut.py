@@ -66,6 +66,7 @@ def test_the_snapshots_store_is_data_an_uninstall_asks_about():
 def test_the_snapshot_keys_and_their_defaults():
     read = settings.read()
     assert read["snapshot.exclude_notes"] == [] and read["snapshot.notes_dirs"] == []
+    assert read["snapshot.repo_dirs"] == []
     assert read["snapshot.marker_files"] == [] and read["snapshot.marker_min_words"] == 8
     assert read["snapshot.review_days"] == 7 and read["snapshot.review_shown"] == 30
 

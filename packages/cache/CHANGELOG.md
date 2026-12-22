@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A Claude session whose newest requests up to the read's bound are all synthetic reads
+  `unknown`, code `limit-blocked`, since when, not "no request found"; a read that can't
+  finish names the line it couldn't parse.
 - The watcher watches every Claude account the core lists (`moxi.accounts`): it runs
   `claude agents --json` once per account with that account's environment, reads each
   account's sessions folder, and finds a session's transcript under its account's projects
@@ -19,6 +22,8 @@
   `uncovered`. The watcher's doctor row and `moxi cache doctor` warn about them; they no
   longer count as sessions without a clock, so the row doesn't fail for them.
   Interface 2's `api.uncovered()` gives them to other modules, and None while the watcher
+  isn't reading; its `api.uncovered_fix(entries)` and `api.claude_dir_words(claude_dir)` give the
+  fix and folder words cache's own row uses, so another module's row says the same.
   isn't reading.
 - cache's page names each account whose live list the watcher could not read: the
   Watcher row says `Not listing <names>`, and the clocks answer's `reading` carries

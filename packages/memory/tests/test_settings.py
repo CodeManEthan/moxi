@@ -38,7 +38,7 @@ RETIRED = {
 def test_every_key_has_its_default():
     read = settings.read()
     assert read["harnesses"] == ["claude", "codex", "opencode", "pi", "grok",
-                                 "muse"]
+                                 "muse", "antigravity"]
     assert read["index.include_subagents"] is False
     assert read["index.tail_chars"] == 1000
     assert read["redact.sets"] == ["credentials", "broad"]
@@ -91,6 +91,7 @@ def test_every_key_is_read_at_its_use_and_none_from_the_env():
         "snapshot.marker_files",
         "snapshot.marker_min_words",
         "snapshot.notes_dirs",
+        "snapshot.repo_dirs",
         "snapshot.review_days",
         "snapshot.review_shown",
         "weigh.glue",
@@ -126,6 +127,7 @@ def test_an_edit_takes_effect_at_the_next_read():
     ("[prompt_note]\nwait_ms = 1501\n", "prompt_note.wait_ms"),
     ('[snapshot]\nmarker_files = ["prompts.md"]\n', "snapshot.marker_files"),
     ('[snapshot]\nnotes_dirs = ["notes"]\n', "snapshot.notes_dirs"),
+    ('[snapshot]\nrepo_dirs = ["repo"]\n', "snapshot.repo_dirs"),
     ("[snapshot]\nmarker_min_words = 0\n", "snapshot.marker_min_words"),
     ("[snapshot]\nreview_days = 0\n", "snapshot.review_days"),
     ("[snapshot]\nreview_shown = 0\n", "snapshot.review_shown"),

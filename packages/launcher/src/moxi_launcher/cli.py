@@ -54,7 +54,8 @@ launched.
                       [--model M] [--effort E] [--cwd DIR] [--add-dir DIR ...] [--target T]
                       [--work W] [--after ID ...] [--one-per repo|folder] [--chain C]
                       [--notify NAME] [--notify-on failed] [--preset P]
-                      [--max-budget-usd N] [--keep-open]
+                      [--max-budget-usd N] [--hand-in-root DIR] [--stop-at-commit]
+                      [--keep-open]
                       [--wall-clock-s N] [--round R --step S [--stage B<n>]]
                       [--again JOB] [--handoff-of JOB] [--declaration ID]
                       [--no-reuse | --base FILE]
@@ -160,6 +161,7 @@ import sys
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
+import moxi
 from moxi import exit as codes
 from moxi import store as core_store
 from moxi import times
@@ -184,6 +186,9 @@ PRESET_WRITES = ("set", "remove")
 #: carries its own.
 _OTHER_ERRORS = {
     "StoreTooNew": ("store-too-new", "install a newer moxi-launcher"),
+    "StoreUpgradeRefused": ("store-upgrade-refused",
+                            "use or upgrade the installed Moxi, or set "
+                            f"{moxi.CHECKOUT_STORE_UPGRADE_ENV}=1 for this command"),
     "Busy": ("busy", "try again in a moment"),
     "TooLarge": ("too-large", "shorten it"),
     "SessionTaken": ("session-taken", "launch without a session id, and one is minted"),
@@ -1328,6 +1333,8 @@ def _queue(args: argparse.Namespace, prog: str) -> int:
             one_per=args.one_per, chain=args.chain, notify=args.notify,
             notify_on=args.notify_on, preset=args.preset, run_limit_s=args.run_limit_s,
             run_limit_calls=args.run_limit_calls, max_budget_usd=args.max_budget_usd,
+            hand_in_root=args.hand_in_root,
+            stop_at_commit=True if args.stop_at_commit else None,
             keep_open=True if args.keep_open else None,
             wall_clock_s=args.wall_clock_s, again=args.again,
             handoff_of=args.handoff_of, declaration=args.declaration,
@@ -2049,6 +2056,12 @@ def _queue_parsers(verbs) -> None:
                           "0 for no limit")
     add.add_argument("--max-budget-usd", metavar="N", type=float,
                      help="Claude's own dollar stop for a headless run")
+    add.add_argument("--hand-in-root", metavar="DIR",
+                     help="an existing folder a run past its queue stop may still write "
+                          "its .md notes in; only for a build or fix job's rounds brief")
+    add.add_argument("--stop-at-commit", action="store_true",
+                     help="hold a run to wrapping up from its first commit past its "
+                          "context notice; only for a build or fix job's rounds brief")
     add.add_argument("--keep-open", action="store_true",
                      help="a slot run stays open after its first turn, instead of its "
                           "waiter exiting it once the turn has ended")

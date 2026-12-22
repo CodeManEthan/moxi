@@ -8,11 +8,18 @@ what it did with it; `line` turns that into one line per machine.
 
 from __future__ import annotations
 
+import argparse
+import json
+import math
 import subprocess
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 
-from moxi import config
+from moxi import config, files
+from moxi import exit as codes
+from moxi.paths import Layout
 from moxi_machines import api as machines
 
 from . import far, run, settings
@@ -25,6 +32,9 @@ KINDS = ("removed", "would-remove", "live", "failed", "young", "first-seen", "un
 _FAR_PREFIX = "moxi remote run: "
 # What the far guard says of a work_dir no run has made yet: nothing there to sweep.
 _MISSING = "work_dir does not exist: "
+MODULE = "remote"
+RESULT_FILE = "sweep.json"
+RESULT_VERSION = 1
 
 
 @dataclass(frozen=True)
@@ -56,6 +66,70 @@ class Result:
     @property
     def swept(self) -> bool:
         return self.reason is None
+
+
+@dataclass(frozen=True, kw_only=True)
+class TimedMachine:
+    """One machine's line in the last timed sweep record."""
+
+    name: str
+    swept: bool
+    line: str
+
+
+@dataclass(frozen=True)
+class TimedRun:
+    """The last timed sweep, completed at `at`; `problem` stopped the pass before it
+    reached any machine."""
+
+    at: float
+    machines: tuple[TimedMachine, ...] = ()
+    problem: str | None = None
+
+
+def result_path(env: Mapping[str, str] | None = None) -> Path:
+    """The last timed sweep's record."""
+    return Layout(MODULE).state_dir(env) / RESULT_FILE
+
+
+def _timed_dict(found: TimedRun) -> dict:
+    return {"v": RESULT_VERSION, "at": found.at,
+            "machines": [{"name": machine.name, "swept": machine.swept,
+                          "line": machine.line} for machine in found.machines],
+            "problem": found.problem}
+
+
+def write_timed(found: TimedRun, env: Mapping[str, str] | None = None) -> None:
+    """Replace the last timed sweep record."""
+    files.atomic_write(result_path(env), json.dumps(_timed_dict(found), indent=2) + "\n")
+
+
+def read_timed(env: Mapping[str, str] | None = None) -> TimedRun | None:
+    """Read the last timed sweep, or None before one exists.
+
+    Raises `ValueError` when the file does not have this version's shape.
+    """
+    try:
+        value = json.loads(result_path(env).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    if (not isinstance(value, dict) or value.get("v") != RESULT_VERSION
+            or isinstance(value.get("at"), bool)
+            or not isinstance(value.get("at"), (int, float))
+            or not math.isfinite(value["at"])
+            or not isinstance(value.get("machines"), list)
+            or value.get("problem") is not None
+            and not isinstance(value.get("problem"), str)):
+        raise ValueError(f"{RESULT_FILE} has a shape this remote can't read")
+    found = []
+    for entry in value["machines"]:
+        if (not isinstance(entry, dict) or not isinstance(entry.get("name"), str)
+                or not isinstance(entry.get("swept"), bool)
+                or not isinstance(entry.get("line"), str)):
+            raise ValueError(f"{RESULT_FILE} has a shape this remote can't read")
+        found.append(TimedMachine(name=entry["name"], swept=entry["swept"],
+                                  line=entry["line"]))
+    return TimedRun(float(value["at"]), tuple(found), value.get("problem"))
 
 
 def _refusal(exc: config.ConfigError, what: str) -> run.RemoteError:
@@ -192,5 +266,42 @@ def line(result: Result, *, dry_run: bool = False) -> str:
     return f"{lead}: " + "; ".join(parts)
 
 
-__all__ = ["KINDS", "SWEEP_TIMEOUT_S", "Child", "Result", "line", "parse", "sweep",
-           "sweep_machine", "targets"]
+def timed(*, env: Mapping[str, str] | None = None, now: float | None = None,
+          say=print) -> TimedRun:
+    """One timed pass. It records every machine's line and treats an unreached machine as
+    a result, not a failure of the local timer process."""
+    try:
+        machine_list = targets([], env)
+    except run.RemoteError as exc:
+        problem = exc.reason + (f"; fix: {exc.fix}" if exc.fix else "")
+        found = TimedRun(time.time() if now is None else now, problem=problem)
+        write_timed(found, env)
+        say(f"moxi-remote-sweep: not run: {problem}")
+        return found
+    results = sweep(machine_list, env=env)
+    entries = tuple(TimedMachine(name=result.machine, swept=result.swept,
+                                 line=line(result))
+                    for result in results)
+    found = TimedRun(time.time() if now is None else now, entries)
+    write_timed(found, env)
+    for entry in entries:
+        say(entry.line)
+    return found
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """`moxi-remote-sweep`: one recorded pass for the hourly timer."""
+    parser = argparse.ArgumentParser(
+        prog="moxi-remote-sweep",
+        description="Sweep stale marked work directories on the configured machines.")
+    try:
+        parser.parse_args(argv)
+    except SystemExit as exc:
+        return exc.code if isinstance(exc.code, int) else codes.USAGE
+    found = timed()
+    return codes.ERROR if found.problem else codes.OK
+
+
+__all__ = ["KINDS", "RESULT_FILE", "RESULT_VERSION", "SWEEP_TIMEOUT_S", "Child",
+           "Result", "TimedMachine", "TimedRun", "line", "main", "parse", "read_timed",
+           "result_path", "sweep", "sweep_machine", "targets", "timed", "write_timed"]

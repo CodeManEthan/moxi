@@ -5,25 +5,26 @@ the first, and a user adds more with settings alone. The kinds are a table of th
 `kinds.toml`, which `moxi config directories` shows and changes as `kinds.<kind>.<setting>`.
 
 It offers interface 1, the API in `moxi_directories.api`: the kinds' settings and each
-session's folder of them. Its verb is `moxi directories`.
+session's folder of them. Interface 2 adds `find_item`. Its verb is `moxi directories`.
 """
 
 ANNOUNCES = 1
-INTERFACES = frozenset({1})
+INTERFACES = frozenset({1, 2})
 API = "moxi_directories.api"
 #: What `moxi directories` runs, in process, as `main(argv, prog="moxi directories")`.
 CLI = "moxi_directories.cli:main"
 SUMMARY = ("Named directory kinds for every project, such as media: found for each "
            "session, named in its start context and backed up by a command you set.")
 OPTIONAL = {
-    "projects": "A project's root anchors each kind's folder for every session inside "
-                "it, whichever subfolder or worktree it starts in.",
+    "projects": "A project's root anchors each kind's folder, project rows can store "
+                "their own folder per directory kind (filled at add), and removing a "
+                "project refuses while a kind's folder that would move holds files.",
     "notes": "A kind's root is refused when it nests with notes' root, so no file falls "
              "under two backups.",
 }
 GATED = {}
 INTERNAL_ENV = {}
-#: The config schema: the two backup switches. Every key is read at its use.
+#: The config schema: the backup switches and the archive waits. Every key is read at its use.
 SETTINGS = "settings.toml"
 #: The kinds, in a file of their own; `moxi config` shows and changes their rows.
 CONFIG_TABLES = {"kinds": "moxi_directories.kinds:TABLE"}

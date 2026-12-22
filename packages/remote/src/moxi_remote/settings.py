@@ -16,6 +16,7 @@ AGE_HOURS = "sweep.age_hours"
 AGE_MIN_HOURS = 1
 AGE_MAX_HOURS = 8760
 ROLES = "sweep.roles"
+ENABLED = "sweep.enabled"
 DEFAULT_WORK_DIR = "~/moxi-work"
 _SEPARATORS = re.compile(r"[\\/]+")
 _DRIVE = re.compile(r"^[A-Za-z]:[\\/]")
@@ -120,6 +121,12 @@ def sweep_roles(env: Mapping[str, str] | None = None) -> tuple[str, ...]:
     return _roles(settings[ROLES], settings.file)
 
 
+def sweep_enabled(env: Mapping[str, str] | None = None) -> bool:
+    """Whether the hourly sweep timer is on."""
+    settings = config.load(MODULE, schema(), env=env)
+    return bool(settings[ENABLED])
+
+
 def read(machine, env: Mapping[str, str] | None = None) -> MachineSettings:
     """Settings for a machine already resolved through machines' record."""
     settings = config.load(MODULE, schema(), env=env)
@@ -130,6 +137,6 @@ def read(machine, env: Mapping[str, str] | None = None) -> MachineSettings:
                            age_hours=_age(settings[AGE_HOURS], settings.file))
 
 
-__all__ = ["AGE_HOURS", "AGE_MAX_HOURS", "AGE_MIN_HOURS", "DEFAULT_WORK_DIR",
+__all__ = ["AGE_HOURS", "AGE_MAX_HOURS", "AGE_MIN_HOURS", "DEFAULT_WORK_DIR", "ENABLED",
            "MACHINES", "MODULE", "MachineSettings", "ROLES", "check_text", "read", "schema",
-           "sweep_roles"]
+           "sweep_enabled", "sweep_roles"]

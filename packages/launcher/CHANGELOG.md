@@ -6,6 +6,45 @@
   tick and its job settles done; such a job is never launched again, after a wall-clock
   cut or any other end. One that ends without that result ends no-result (failed), and
   the jobs after it stay held.
+- `moxi doctor` has a row `session.clock`, with cache installed: it fails when a live launch
+  with keep-warm on or a clear or compact at expiry set has a session cache's watcher
+  doesn't cover, naming the launch, the setting and the folder. It warns when the launch log
+  can't be read, when the watcher isn't reading, and beside a moxi-cache without cache's
+  interface 2.
+- `keep_warm` and `recycle_on_expiry` are offered on each harness cache names in its
+  `TIMED_HEADLESS_HARNESSES` too. On Codex they need turns' Codex host, Unix sockets and no
+  window: a Codex launch without the host, with a window, or on Windows refuses them
+  (`not-carried`), by the same rule OpenCode's composer now shares.
+- A `keep_warm` or `recycle_on_expiry` from `[defaults]` that a Codex or OpenCode launch
+  would refuse is left out of that launch with a warning, so `[defaults] keep_warm = "on"`
+  no longer stops a windowed OpenCode launch.
+- A queued run whose only reply is a synthetic API error, with no model turn (a credit
+  balance or a usage limit), ends `synthetic-error`, never done. It leaves a hand-off
+  line naming the error and its reset, and runs once more after its lane's backoff or the
+  stated reset; a second such run in a row fails the job.
+- On Codex, the expiry and keep-warm asks, the watch's unread keep-warm cache check,
+  `moxi launcher show` and Home's Sessions row read a session's cache with a read-only drift
+  store, so `gpt-5.6-sol` and other models on a measured row read warm or cold instead of
+  unknown. The reads that guard a kill or a relaunch, and the cold-lead notice, are
+  unchanged.
+- The expiry ask ends `blocked`, `draft`, for a Codex launch with a window, and a Codex clear
+  no longer acts on a cold read whose code is `changed`. The stuck count reads a Codex
+  session's requests under its launch's sessions directory.
+- The `keep-warm.timer` doctor row says, while it times a launched Codex session, that on
+  `gpt-5.6-sol` and `gpt-5.6-terra` a session that has started a subagent is no longer
+  nudged for it or recycled on expiry.
+- A queued job skips a harness that cannot take one of its settings and runs on the next
+  of its list; the add is refused only when none can. Grok's catalog no longer offers
+  `add_dir`, which Grok refuses.
+- `muse.use_api_key` (off by default) lets Muse runs use your own Meta API key. While it is
+  on, a Muse launch on any target keeps `META_API_KEY` where you set it, warns that the run
+  bills the key and records it, and a queue lane whose runs bill the key isn't held to
+  Muse's plan limits. Off, the key is still taken out of every Muse launch. `moxi doctor
+  launcher` has a `muse.api-key` row while the setting is on or a key is set.
+- A check the tick queues after a build no longer holds jobs bound `--after` it when it
+  fails or is removed: those jobs go on (each told once), the failure notice says none is
+  held and that a landing released this way is refused at the finish gate, and an `--again`
+  copy still holds its waiters.
 - `queue.commands_max` takes up to 64.
 - A queued command job's run carries its request id in `MOXI_LAUNCHER_QUEUE_RUN`, and
   interface 8 (`leave_count`, `rejoin_count`, `end_count_wait`) lets a process of that run
@@ -15,6 +54,13 @@
   holds no folder place. Both new caps ship at 0, which keeps today's count.
 - `queue list`'s `running:` line gives the command count, and `queue show` gains a
   `count:` line for a command job.
+- A launch log at the launcher's own version gets the core's store claim when an installed
+  launcher opens it, without waiting for its lock. A log this code may not upgrade is refused
+  with the core's own words, `[store-upgrade-refused]`, a hint and exit 3, and a crossing that
+  meets it logs those words and gives no line, where it said a newer launcher wrote the log.
+- Home's `Options` panel shows the `Account` row as a picker of the harness's accounts by
+  name when it has more than one, preselecting the account the launch gets without it and
+  sending `--account` only when another is picked. `/api/form` gains `accounts` for it.
 - A Muse launch over ACP refuses `identity`, `scope`, `director` and `skills`, as Muse's other
   targets do. It took them and carried them nowhere.
 - Grok has an `acp` mode for turns' shared ACP host. It takes the launch's folder, keeps an
@@ -58,6 +104,14 @@
   (`background_stop_line`); Muse's does.
 - A queued job that amends or rebases commits it made itself is no longer failed
   `off-branch`. Only losing a commit that was there when the job began is.
+- Where turns says its Codex host can't start on this system (on Windows, with a turns that
+  gives `codex_host_refusal`), a Codex launch with a comms identity, any Codex resume or
+  fork, and a Codex launch in a terminal or slot with turns' `codex` extra installed are
+  refused (`not-yet`, exit 3) before anything starts, with turns' reason. Until now such a
+  launch failed inside the host, and a headless one with an identity said it had started.
+  A headless launch without an identity stays `codex exec`, with the reason in its
+  warning; a window without the extra still opens plain Codex. Beside an older turns
+  nothing changes.
 - Codex launches on the `acp` target. The new `access_mode` posture row selects read-only,
   workspace-write, agent or full-access mode through turns' shared ACP host.
 - `moxi launcher queue add` now refuses `fixer-in-queue` when a rounds fix job for the
@@ -133,6 +187,11 @@
   rest of a brief and the deliveries `own-and-deliveries` admits do neither, and a prompt
   that starts a new child has no such line. With a turns older than interface
   8 prompts are steered as before, and the feeder's log says so once a run.
+- Two launch rows for a session with a stop mark, also `queue add` flags. `stop_at_commit`
+  holds it to wrapping up from its first commit past its context notice; `hand_in_root`
+  names an existing folder it may still write its `.md` notes in, over the one a queued
+  round job gets by itself. `queue add` takes either only for a rounds brief with role
+  build or fix, and a run on a harness that doesn't offer one goes without it.
 - `declare.names`, a new setting, holds the name patterns `moxi launcher declare`
   admits, with the placeholders `<lane>`, `<lane:new>` and `<n>`. While it holds any, a
   name none matches is refused (`no-name-pattern`), naming the patterns tried, and a name
@@ -151,6 +210,11 @@
   run. Your own terminal and the launcher's own launches (the queue's tick, relaunch,
   keep-warm, recycle) are never refused, and the setting no longer needs turns. Library:
   `declare_guard.refuse_undeclared`, `declare.Undeclared`.
+- A queued Antigravity run that stops at agy's quota card asks usage once for agy's own
+  reading, and holds the lane to the used-up window's reset when it agrees with the
+  card's, or when the card's reset can't be parsed. Otherwise the card's reset holds, then
+  24 hours, as before. The notice and the `quota-card` event's `reset_from` say which.
+  The waiter needs usage with its Antigravity reader for this.
 
 ## 0.1.5 (2026-12-18)
 

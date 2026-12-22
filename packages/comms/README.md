@@ -315,6 +315,15 @@ chat once. While comms' config can't be read there is no connector identity: not
 sent and the answer says so. While the chat's recorded address is stale the ring reads
 `off`, and the copy waits in the connector identity's mail.
 
+Comms API interface 8 adds `moxi_comms.api.chat_link(identity=None)`. It reads whether
+the connector can reach that identity's chat now, defaulting to `[connector] identity`.
+Its `ChatLink` result says whether the connector holds the identity, whether an address
+is recorded, the address's wake state and whether the chat is linked. A chat is linked
+only while it reads `works` and the last ring to it was accepted, never before one has
+been: `untried`, `fell-back`, `failing`, `missing`, `no-command` and `stale` are not.
+Each name the connector acts for has its own address, and any other name reads as
+`missing`. The read contains no session id, rings nothing and writes nothing.
+
 Comms API interface 5 adds a generic queue-notice owner. `[policy] queue_owner` is a
 qualified standing comms identity; its shipped default is empty, so Moxi builds in no
 agent name. A teller call with `to_queue_owner=True` always includes the configured
@@ -393,7 +402,9 @@ price. A send to an agent whose cache has expired,
 on any adapter, is posted and held: it exits 0, prints a `held:` line for that
 recipient, and the agent reads the message at its next session start, `/clear`,
 compaction or turn (when you type into it, say). Nothing wakes it for that message
-alone. A `--held` send to a cold agent prints its `held:` line too. A send to an agent
+alone. A `--held` send to a cold agent prints its `held:` line too. A send to a session a
+usage limit has stopped (cache reads it `limit-blocked`) is held the same way, until the
+session makes a real request. Any other send to an agent
 whose cache comms cannot read is refused with exit 75, and the output says "Nothing was
 sent." first and last; send it again in a moment. An agent comms has no cache clock for
 (the cache module missing, an agent kind or a harness with no clock, a model with no
@@ -960,6 +971,45 @@ token. A sandbox that denies an agent the token store but lets it read comms'
   from the shell. That process can already read your comms token from the keychain or
   the token store and post with it, so the send box gives it nothing new while the rule
   above holds.
+
+## The operator's words in a message
+
+When an agent passes on what you said, a reader can't tell your words from the agent's
+account of them. A message can carry your exact words apart from its text, on its last
+line:
+
+```text
+::words {"said": ["Yes, B first."], "asked": "Which lands first, A or B?"}
+```
+
+`said` is 1 to 8 quotes, each exactly as you said it, and `asked`, optional, is the
+question as it was put to you. None holds a line break, and together they are at most
+1,800 characters. Only the message's last non-empty line counts, and a line that isn't
+exactly this shape is ordinary text. The reader sees the line as it is.
+
+Comms API interface 8 reads it: `moxi_comms.api.operator_words(message_id)` answers the
+quotes and the question when the message's sender may carry your words, and otherwise why
+they don't count. They count from:
+
+- the connector's names (`[connector] identity` and `identities`), and the names in
+  `[words] from`, which is empty by default. The message has to be verified, and the name has to have been bound
+  as a standing identity when it was sent. Making a name standing later changes no older
+  message.
+- you, from a message sent under the operator's name.
+
+No command, tool or page of comms writes the line in this version, and every send refuses
+a message whose own text ends in one.
+
+**What it doesn't prove.** The line is text, and comms knows only who sent the message.
+
+- Any process running as you can read your comms token, so it can post a message under
+  your name with a words line you never said.
+- A standing name isn't held for its usual session. While nobody holds it, any session
+  launched under it sends as that name, and its words lines count.
+- A relay can put its own account in `said`. comms can't tell that from a quote.
+
+So a program that keeps the words should keep the message's id beside them, which lets you
+look up where they came from.
 
 ## Configuration and files
 

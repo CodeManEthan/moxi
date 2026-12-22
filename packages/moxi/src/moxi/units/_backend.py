@@ -70,7 +70,8 @@ from typing import Protocol, runtime_checkable
 
 from ._fence import Fence, Ran
 from ._types import (
-    Acted, Applied, Definition, PathSource, SearchPath, UnitChange, UnitState, Wrapped)
+    Acted, Applied, Definition, PathSource, Program, PutBack, SearchPath, UnitChange,
+    UnitState, Wrapped, Written)
 
 # The paths `backend()` reads. Tests point them into their tmp.
 _SYSTEMD_INIT = "/run/systemd/system"
@@ -392,11 +393,15 @@ class ApplyIO:
     """
 
     def __init__(self, fence: Fence, *, say: Callable[[str], object] = print,
-                 replace: bool = False, on_displaced: Callable[[Path], Path] | None = None):
+                 replace: bool = False, on_displaced: Callable[[Path], Path] | None = None,
+                 on_written: Callable[[UnitChange], None] | None = None,
+                 on_deleted: Callable[[UnitChange], None] | None = None):
         self.fence = fence
         self._say = say
         self.replace = replace
         self._on_displaced = on_displaced
+        self._on_written = on_written
+        self._on_deleted = on_deleted
         self.lines: dict[int, list[str]] = {}
         self.failed: set[int] = set()
         self.written: list[Path] = []
@@ -417,6 +422,8 @@ class ApplyIO:
         for path, text in zip(change.paths, change.texts):
             files.atomic_write(path, text.encode(self.encoding_of(change)), mode=0o644)
             self.written.append(path)
+        if self._on_written is not None:
+            self._on_written(change)
 
     def delete(self, change: UnitChange) -> None:
         for path in change.paths:
@@ -424,6 +431,8 @@ class ApplyIO:
                 os.unlink(path)
             except FileNotFoundError:
                 pass
+        if self._on_deleted is not None:
+            self._on_deleted(change)
 
     def drop(self, change: UnitChange) -> None:
         for path in change.dropped:
@@ -461,7 +470,7 @@ class Backend(Protocol):
 
     A method that runs supervisor calls takes the `Fence` (or `ApplyIO`) to run them
     through. None of them takes the core lock: the core holds it around `apply`, the acts,
-    `wrap` and `unwrap`.
+    `hold`, `release`, `wrap` and `unwrap`.
     """
 
     #: `"systemd"`, `"launchd"`, `"schtasks"` (or a test backend's own name).
@@ -679,6 +688,27 @@ class Backend(Protocol):
         systemd what the manager has loaded, with a pending reload kept and a wrap's
         gate left out; on launchd the plist; on Task Scheduler the task's XML. A unit it
         can't read gives a `Definition` with `problem` set, never an error."""
+        ...
+
+    def program(self, ref: str, fence: Fence, written: Written | None) -> Program:
+        """The program and arguments ``ref`` would start now.
+
+        A Moxi run gate is removed only when it is byte-for-word the gate in ``written``.
+        A failed or missing read gives a ``Program`` with ``problem`` set.
+        """
+        ...
+
+    def put_back(self, written: Written, keep: Path, fence: Fence) -> PutBack:
+        """Copy every file before changing it, then restore ``written.program``."""
+        ...
+
+    def hold(self, ref: str, fence: Fence) -> Acted:
+        """Keep a foreign daemon's changed definition from its next start, without
+        stopping the process that runs now."""
+        ...
+
+    def release(self, ref: str, fence: Fence) -> Acted:
+        """Remove `hold` from a foreign daemon, without starting it now."""
         ...
 
     def log(self, unit: UnitRef) -> str | None:

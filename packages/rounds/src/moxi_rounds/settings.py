@@ -72,6 +72,7 @@ differ only in case are refused, since both would be the one project's.
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Mapping
 
@@ -188,6 +189,16 @@ def check(settings):
                        settings["check_lock.workers_max"])
     _check_disk_need(settings.file, "check_lock.disk_need_mib",
                      settings["check_lock.disk_need_mib"])
+    _check_start_spacing(settings.file, "check_lock.start_spacing_s",
+                         settings["check_lock.start_spacing_s"])
+    _check_load_wait(settings.file, "check_lock.load_wait_max_s",
+                     settings["check_lock.load_wait_max_s"])
+    _check_start_free(settings.file, "check_lock.start_free_mib",
+                      settings["check_lock.start_free_mib"])
+    _check_hold_spacing(settings.file, "check_lock.hold_spacing_max_s",
+                        settings["check_lock.hold_spacing_max_s"])
+    _check_between_checks(settings.file, "check_lock.between_checks_s",
+                          settings["check_lock.between_checks_s"])
     _check_stall_notice(settings.file, "check_lock.stall_notice_minutes",
                         settings["check_lock.stall_notice_minutes"])
     _check_director(settings.file, "defaults.director", settings["defaults.director"])
@@ -488,9 +499,22 @@ def workers(table) -> int | None:
     """The `workers` a check's table (the project's `check`, `ci.local`, `ci.retest`, or a
     project's lane table) declares: how many test workers one run of its command uses; None when it
     declares none. It is read whatever the `check_lock` settings say."""
+    return _whole(table, "workers")
+
+
+def precheck_workers(table) -> int | None:
+    """How many test workers one part of the pre-check of a project's check `table` uses:
+    its `precheck_workers`, else its `workers`; None when it declares neither. It fills
+    `{workers}` in `precheck_run` and is what a part declares to the check line."""
+    found = _whole(table, "precheck_workers")
+    return workers(table) if found is None else found
+
+
+def _whole(table, key: str) -> int | None:
+    """The whole number a check's `table` holds under `key`; None for anything else."""
     if not isinstance(table, Mapping):
         return None
-    value = table.get("workers")
+    value = table.get(key)
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
@@ -504,7 +528,16 @@ def alone(table) -> bool:
 def fill_figures(words, table) -> list[str]:
     """`words` with `{memory_mib}` and `{workers}` filled in from `table`, the table the
     words come from (`fill_memory`); each kept as written where it declares none."""
-    found = workers(table)
+    return _fill_figures(words, table, workers(table))
+
+
+def fill_precheck(words, table) -> list[str]:
+    """The words of a check table's `precheck_run`, filled as `fill_figures` fills a
+    command's, with `{workers}` the figure a part declares (`precheck_workers`)."""
+    return _fill_figures(words, table, precheck_workers(table))
+
+
+def _fill_figures(words, table, found: int | None) -> list[str]:
     filled = fill_memory(words, table)
     if found is None:
         return filled
@@ -1201,6 +1234,63 @@ def _check_disk_need(file, where, value) -> None:
                           "runs, or 0 to read no disk")
 
 
+def start_spacing(value) -> tuple[tuple[float, float], ...]:
+    """`check_lock.start_spacing_s` as pairs of a 1-minute load average and the seconds
+    between two starts while the load is under it, the lowest load first."""
+    return tuple(sorted((float(load), float(seconds)) for load, seconds in value.items()))
+
+
+def _check_start_spacing(file, where, value) -> None:
+    """The check line's spacing: a table, each key a load average above 0 written as a
+    number, named once, and each value the seconds between two starts under it."""
+    fix = ('give the seconds between two starts for each 1-minute load average, such as '
+           'start_spacing_s = { "10" = 15, "15" = 30 }, or leave it out for none')
+    seen: dict[float, str] = {}
+    for load, seconds in value.items():
+        try:
+            found = float(load)
+        except ValueError:
+            found = math.nan
+        if not math.isfinite(found) or found <= 0:
+            raise ConfigError(file, where, f"holds {load!r}, not a load average above 0", fix)
+        if found in seen:
+            raise ConfigError(file, where,
+                              f"holds {seen[found]!r} and {load!r}, the same load", fix)
+        seen[found] = load
+        if (isinstance(seconds, bool) or not isinstance(seconds, (int, float))
+                or not math.isfinite(seconds) or seconds < 0):
+            raise ConfigError(file, where, f"gives {seconds!r} for {load!r}, not a number "
+                              "of seconds of at least 0", fix)
+
+
+def _check_load_wait(file, where, value) -> None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ConfigError(file, where, f"is {value!r}, not a whole number of at least 0",
+                          "give the seconds a run may wait in the check line before the "
+                          "first in line may start whatever the load, or 0 for never")
+
+
+def _check_start_free(file, where, value) -> None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ConfigError(file, where, f"is {value!r}, not a whole number of at least 0",
+                          "give the free memory, in MiB, the machine must have before "
+                          "any check starts, or 0 to read none")
+
+
+def _check_hold_spacing(file, where, value) -> None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ConfigError(file, where, f"is {value!r}, not a whole number of at least 0",
+                          "give the most seconds a moxi rounds line --hold run waits "
+                          "after the last start, or 0 for what start_spacing_s gives")
+
+
+def _check_between_checks(file, where, value) -> None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ConfigError(file, where, f"is {value!r}, not a whole number of at least 0",
+                          "give the seconds after a whole check ends in which other runs "
+                          "may start ahead of a waiting one, or 0 for none")
+
+
 def _check_stall_notice(file, where, value) -> None:
     if (isinstance(value, bool) or not isinstance(value, int)
             or not STALL_NOTICE_MINUTES[0] <= value <= STALL_NOTICE_MINUTES[1]):
@@ -1693,13 +1783,16 @@ PROJECT_CHECK_KEYS = (
     "memory_mib",
     "pick",
     "precheck",
+    "precheck_before_verdict",
     "precheck_from",
     "precheck_run",
     "precheck_timeout_s",
+    "precheck_workers",
     "scoped",
     "settings",
     "skip_passed",
     "timeout_s",
+    "wait_for_verdict",
     "workers",
 )
 #: The keys of a project's check table that turn the pre-check and its gate on, which
@@ -1712,8 +1805,10 @@ def _check_project_check(file, where, value) -> None:
     scoped check's `pick`, and the pre-check's command lines, `precheck`, `precheck_run`
     and `settings`, which come together, with `precheck_from`, the commit of the repo
     the pre-check applies from, `precheck_timeout_s`, the limit on the gate's and
-    the settings command, and `skip_passed`, a bool that hands a check the build's line
-    passes, which need them."""
+    the settings command, `skip_passed`, a bool that hands a check the build's line
+    passes, `precheck_before_verdict`, globs over the ids of the parts that run before
+    the build's verdict, and `precheck_workers`, the test workers one part uses, which
+    need them. `wait_for_verdict`, a bool, needs no pre-check."""
     _check_check(file, where, value, keys=PROJECT_CHECK_KEYS)
     if "pick" in value:
         _check_reach(file, f"{where}.pick", value["pick"], name="pick",
@@ -1748,6 +1843,29 @@ def _check_project_check(file, where, value) -> None:
             raise ConfigError(file, f"{where}.skip_passed",
                               "hands on passes recorded under the settings fingerprint, "
                               "which the table doesn't read",
+                              "name precheck, precheck_run and settings too, or remove "
+                              "it")
+    if "wait_for_verdict" in value and not isinstance(value["wait_for_verdict"], bool):
+        raise ConfigError(file, f"{where}.wait_for_verdict",
+                          f"is {flows.kind_of(value['wait_for_verdict'])}, not true or false",
+                          "write wait_for_verdict = true, or remove it")
+    if "precheck_before_verdict" in value:
+        _check_strings(file, f"{where}.precheck_before_verdict",
+                       value["precheck_before_verdict"])
+        if not all(value["precheck_before_verdict"]):
+            raise ConfigError(file, f"{where}.precheck_before_verdict",
+                              "holds an empty string, which names no part",
+                              "give each part's id, or a glob over them such as static:*")
+        if not named:
+            raise ConfigError(file, f"{where}.precheck_before_verdict",
+                              "names parts of a pre-check the table doesn't run",
+                              "name precheck, precheck_run and settings too, or remove "
+                              "it")
+    if "precheck_workers" in value:
+        _check_workers(file, f"{where}.precheck_workers", value["precheck_workers"])
+        if not named:
+            raise ConfigError(file, f"{where}.precheck_workers",
+                              "gives the workers of a pre-check the table doesn't run",
                               "name precheck, precheck_run and settings too, or remove "
                               "it")
     if "precheck_from" in value:
@@ -2506,6 +2624,7 @@ __all__ = [
     "core_pressure_max",
     "fill_figures",
     "fill_memory",
+    "fill_precheck",
     "finish_actions",
     "generated_files",
     "has_notes_dir",
@@ -2519,6 +2638,7 @@ __all__ = [
     "memory_mib",
     "move_fix",
     "page_problem",
+    "precheck_workers",
     "project_lanes",
     "project_setting",
     "project_table",
@@ -2526,6 +2646,7 @@ __all__ = [
     "render_settings",
     "round_setting",
     "schema",
+    "start_spacing",
     "system_problem",
     "target_machine",
     "workers",

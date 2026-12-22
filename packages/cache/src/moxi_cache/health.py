@@ -122,9 +122,7 @@ def uncovered_words(reading: Mapping | None) -> str | None:
     uncovered = (reading or {}).get(records.UNCOVERED) or ()
     if not uncovered:
         return None
-    named = [f"{entry['session']} ("
-             + ("its folder can't be read" if entry["folder"] is None
-                else f"folder {_from_home(entry['folder'])}") + ")"
+    named = [f"{entry['session']} ({claude_dir_words(entry['folder'])})"
              for entry in uncovered[:NAMED_MAX]]
     if len(uncovered) > NAMED_MAX:
         named.append(f"and {len(uncovered) - NAMED_MAX} more")
@@ -135,7 +133,12 @@ def uncovered_words(reading: Mapping | None) -> str | None:
 def uncovered_fix(reading: Mapping | None) -> str | None:
     """The fix for the sessions the reading names as uncovered, for one with a folder,
     one without, or both; None when it names none."""
-    uncovered = (reading or {}).get(records.UNCOVERED) or ()
+    return entries_fix((reading or {}).get(records.UNCOVERED) or ())
+
+
+def entries_fix(uncovered: Sequence[Mapping]) -> str | None:
+    """The fix for the uncovered entries `uncovered` (`{"session", "pid", "folder"}`
+    each), for one with a folder, one without, or both; None for none."""
     fixes = []
     if any(entry["folder"] is not None for entry in uncovered):
         fixes.append(UNLISTED_FIX)
@@ -144,6 +147,14 @@ def uncovered_fix(reading: Mapping | None) -> str | None:
         fixes.append("for a session whose folder can't be read, restart it with turns' "
                      f"doctor clean, or read its record: moxi cache read {unplaced[0]}")
     return "; ".join(fixes) or None
+
+
+def claude_dir_words(claude_dir: str | None) -> str:
+    """An uncovered session's Claude folder as the rows name it: `folder ~/...` with the
+    home written `~`, or that it can't be read for None."""
+    if claude_dir is None:
+        return "its folder can't be read"
+    return f"folder {_from_home(claude_dir)}"
 
 
 def _from_home(claude_dir: str) -> str:
@@ -330,6 +341,8 @@ __all__ = [
     "has_clock",
     "judged",
     "load_records",
+    "entries_fix",
+    "claude_dir_words",
     "uncovered_fix",
     "uncovered_words",
     "unread_words",

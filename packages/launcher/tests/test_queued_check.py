@@ -1,13 +1,14 @@
 """The check that follows a stage's build: a build job that ends `done` is read once by
 the tick, which queues one `moxi rounds check ... --if-due` command job when rounds reads
 the check due and no job of the queue arranges it already; each reason none is queued;
-the failed run at the tip told to the lead once; the build's own end told as before; and
-the queued check's ends told by `notify_on`."""
+the failed run at the tip told to the lead once; the build's own end told as before; the
+queued check's ends told by `notify_on`; and the jobs after it going on whatever its
+end."""
 
 from __future__ import annotations
 
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -456,21 +457,96 @@ def test_the_queued_checks_end_is_told_by_notify_on(brief, tmp_path, rounds, che
     assert [to for _, to, text in teller.sent if added.job_id in text] == told
 
 
-@pytest.mark.parametrize(("status", "then"), [
-    (0, ("running", None)),
-    (1, ("waiting", "after-failed {job}")),
-])
-def test_a_job_after_the_queued_check_runs_or_is_held_as_after_that_run(
-        brief, tmp_path, rounds, check, status, then):
+def command(tmp_path, job_id: str, *after: str) -> None:
+    """Queue a command job in a folder of its own; the `started` fixture runs none."""
+    work_dir = tmp_path / "work" / job_id
+    work_dir.mkdir(parents=True)
+    queue.add(queue.Asked(command=True, argv=("true",), caller_cwd=str(tmp_path),
+                          cwd=str(work_dir), job_id=job_id, after=after))
+
+
+def end_job(job_id: str, state: str) -> None:
+    conn = store.connect()
+    try:
+        assert queue_store.update(conn, find(job_id).seq, state=state) is not None
+    finally:
+        conn.close()
+
+
+def released(job_id: str) -> list[str]:
+    return [e.detail["text"] for e in events(job_id, "notice")
+            if e.once_key.startswith("after-released:")]
+
+
+@pytest.mark.parametrize("end", ["done", "failed", "removed"])
+def test_a_job_after_the_queued_check_waits_for_its_end_and_goes_on_whatever_it_is(
+        brief, tmp_path, rounds, check, end):
     added = queued_check_job(brief, tmp_path, rounds, check)
     add_plain(brief, tmp_path, "next", after=(added.job_id,))
     run_tick(rounds, check)
     assert (find("next").state, find("next").reason) == ("waiting", f"after {added.job_id}")
-    settle_check(added, status, Teller())
+    teller = Teller()
+    if end == "removed":
+        queue.remove(added.job_id)
+    else:
+        settle_check(added, 0 if end == "done" else 1, teller)
     run_tick(rounds, check)
-    state, reason = then
-    assert (find("next").state, find("next").reason) == (
-        state, None if reason is None else reason.format(job=added.job_id))
+    assert (find("next").state, find("next").reason) == ("running", None)
+    finish_gate = ("A landing released this way is refused at the finish gate, because no "
+                   "check has passed at the tip.")
+    assert released("next") == ([] if end == "done" else [
+        f"queue: next: next waited on {added.job_id}, the check the tick queued for p/r B2, "
+        f"which ended {end}; a check the tick queued holds no job, so next goes on. "
+        f"{finish_gate}"])
+    if end == "failed":
+        [failed] = {text for _, _, text in teller.sent if added.job_id in text}
+        assert ("Waiting on it: 1 job(s), first next; a check the tick queued holds none of "
+                f"them. {finish_gate}") in failed
+        assert "Held behind it" not in failed
+
+
+def test_a_released_job_stays_released_once_the_check_is_swept(brief, tmp_path, rounds,
+                                                               check):
+    added = queued_check_job(brief, tmp_path, rounds, check)
+    add_plain(brief, tmp_path, "other")
+    add_plain(brief, tmp_path, "next", after=(added.job_id, "other"))
+    settle_check(added, 1, Teller())
+    run_tick(rounds, check)
+    assert find("next").reason == "after other"
+    [check_binding, other_binding] = find("next").settings["after"]
+    assert check_binding["released"] == "failed" and "released" not in other_binding
+    conn = store.connect()
+    try:
+        with conn:
+            conn.execute("DELETE FROM queue_events WHERE job_seq = ?", (added.seq,))
+            conn.execute("UPDATE queue_jobs SET ended_at = ? WHERE seq = ?",
+                         (store.stamp(datetime.now(timezone.utc) - timedelta(days=400)),
+                          added.seq))
+        queue_store.sweep(conn, 90)
+        assert queue_store.get(conn, added.seq) is None
+    finally:
+        conn.close()
+    end_job("other", "done")
+    run_tick(rounds, check)
+    assert find("next").state == "running"
+    assert len(released("next")) == 1
+
+
+@pytest.mark.parametrize("kind", ["again-copy", "other-job"])
+def test_a_job_after_any_other_failed_job_is_held(brief, tmp_path, rounds, check, kind):
+    added = queued_check_job(brief, tmp_path, rounds, check)
+    if kind == "again-copy":
+        settle_check(added, 1, Teller())
+        queue.add(queue.Asked(caller_cwd=str(tmp_path), job_id="dep", command=True,
+                              again=added.job_id), rounds=rounds)
+        assert find("dep").settings[round_step.ROUND_STEP]["step"] == "check"
+    else:
+        command(tmp_path, "dep")
+    add_plain(brief, tmp_path, "next", after=("dep",))
+    end_job("dep", "failed")
+    run_tick(rounds, check)
+    assert (find("next").state, find("next").reason) == ("waiting", "after-failed dep")
+    assert released("next") == []
 
 
 def test_the_launchers_words_for_rounds_say_a_check_follows_a_build():

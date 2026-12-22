@@ -28,6 +28,9 @@ from moxi_launcher.compose import common
 from moxi_launcher.presets import Request
 # keep-sorted end
 
+#: The launcher's read of turns' reason, before conftest stands in for it.
+REAL_CODEX_HOST_REFUSAL = presets.codex_host_refusal
+
 
 #: Absolute paths as a presets file spells them (TOML strings) and as a launch reads them.
 WORK = rooted("/work")
@@ -618,6 +621,27 @@ def test_unreadable_projects_refuse_with_reason_and_fix(projects):
     assert "corrupt" in caught.value.problem and caught.value.hint == "moxi projects doctor"
 
 
+def test_projects_refusal_of_an_upgrade_keeps_its_whole_text(projects):
+    # A stand-in for projects' own error for the core's refusal: a kind of its `TooNew`
+    # whose reason carries the refusal's words whole.
+    words = ("/s/projects.db is at schema version 3; this loose copy of Moxi knows "
+             "version 4, but the store has no store owner claim. Nothing was changed.")
+
+    class UpgradeRefused(TooNew):
+        def __init__(self):
+            super().__init__()
+            self.reason = words
+            self.fix = "set MOXI_CHECKOUT_STORE_UPGRADE=1 for this command"
+
+    projects.fail = UpgradeRefused()
+    with pytest.raises(presets.ProjectsUnreadable) as caught:
+        resolve('[project.p]\nproject = "moxi"\n', available=WITH_PROJECTS,
+                project_preset="p")
+    assert caught.value.exit_code == codes.REFUSED
+    assert words in caught.value.problem and "newer" not in caught.value.problem
+    assert caught.value.hint == "set MOXI_CHECKOUT_STORE_UPGRADE=1 for this command"
+
+
 def test_a_projects_store_too_new_to_read_refuses_like_an_unreadable_one(projects):
     projects.fail = TooNew()
     with pytest.raises(presets.ProjectsUnreadable) as caught:
@@ -995,6 +1019,89 @@ def test_a_headless_codex_launch_without_an_identity_runs_under_the_host_where_i
     assert "no steer reaches its turn" in warned[0]
 
 
+WINDOWS = "it doesn't run on Windows yet"
+
+
+def refusing(monkeypatch, *, extra=True):
+    monkeypatch.setattr(presets, "codex_host_refusal", lambda: WINDOWS)
+    monkeypatch.setattr(presets, "_codex_extra_installed", lambda: extra)
+    monkeypatch.setattr(presets, "_host_installed", lambda: False)
+    monkeypatch.setattr(presets, "comms_api", lambda: headless_comms("codex"))
+
+
+@pytest.mark.parametrize("target", ["terminal", "slot", "headless"])
+def test_turns_reason_refuses_a_named_codex_launch_before_anything_starts(monkeypatch,
+                                                                          target):
+    refusing(monkeypatch)
+    with pytest.raises(presets.NotYet) as caught:
+        resolve(typed={"harness": "codex", "target": target, "identity": "x"},
+                available=only("comms", "turns"))
+    assert caught.value.exit_code == codes.REFUSED
+    assert caught.value.problem.endswith(
+        "runs under turns' Codex host, which can't start here: it doesn't run on Windows "
+        "yet")
+    assert "launch headless without an identity" in caught.value.hint
+
+
+@pytest.mark.parametrize("target", ["terminal", "slot"])
+def test_turns_reason_refuses_an_unnamed_codex_window_only_with_the_extra(monkeypatch,
+                                                                         target):
+    refusing(monkeypatch)
+    with pytest.raises(presets.NotYet) as caught:
+        presets.mode_of("codex", target, available=only("turns"))
+    assert caught.value.exit_code == codes.REFUSED
+    assert caught.value.problem == ("a Codex launch in a window runs under turns' Codex "
+                                    "host, which can't start here: it doesn't run on "
+                                    "Windows yet")
+    assert caught.value.hint.endswith("or launch headless, which runs codex exec")
+    refusing(monkeypatch, extra=False)
+    mode, turns, warned = presets.mode_of("codex", target, available=only("turns"))
+    assert (mode, turns) == ("interactive", False) and "codex extra" in warned[0]
+
+
+def test_turns_reason_leaves_an_unnamed_headless_codex_launch_codex_exec(monkeypatch):
+    refusing(monkeypatch)
+    assert presets.mode_of("codex", "headless", available=only("turns")) == (
+        "exec", False, ["turns' Codex host can't start here: it doesn't run on Windows "
+                        "yet. Launching codex exec without turns, so no steer reaches "
+                        "its turn"])
+    # Without turns the reason isn't asked, and the launch is plain as before.
+    assert presets.mode_of("codex", "terminal", available=only()) == (
+        "interactive", False, [])
+
+
+@pytest.mark.parametrize("api, reason", [
+    (None, None),
+    (SimpleNamespace(), None),
+    (SimpleNamespace(codex_host_refusal=lambda: None), None),
+    (SimpleNamespace(codex_host_refusal=lambda: WINDOWS), WINDOWS),
+], ids=["no-turns", "older-turns", "no-reason", "reason"])
+def test_the_launcher_reads_turns_reason_only_where_turns_gives_one(monkeypatch, api,
+                                                                    reason):
+    from moxi_launcher import first
+
+    monkeypatch.setattr(first, "turns_api", lambda quiet=False: api)
+    assert REAL_CODEX_HOST_REFUSAL() == reason
+
+
+@pytest.mark.parametrize("api, found", [
+    (SimpleNamespace(codex_extra_installed=lambda: True,
+                     codex_host_available=lambda: False), True),
+    (SimpleNamespace(codex_extra_installed=lambda: False), False),
+    (SimpleNamespace(codex_host_available=lambda: True), True),
+    (None, False),
+], ids=["extra", "no-extra", "older-turns", "no-turns"])
+def test_the_extra_counts_whether_or_not_the_host_can_start(monkeypatch, tmp_path, api,
+                                                            found):
+    from moxi import paths
+
+    from moxi_launcher import first
+
+    monkeypatch.setattr(paths, "script", lambda name: tmp_path / name)
+    monkeypatch.setattr(first, "turns_api", lambda quiet=False: api)
+    assert presets._codex_extra_installed() is found
+
+
 def test_a_headless_codex_launch_where_python_has_no_unix_sockets_is_exec(monkeypatch):
     """On Windows Python has no Unix sockets, which turns' Codex host reaches Codex's
     app-server by, so a headless launch stays codex exec; a terminal one is left as it
@@ -1212,9 +1319,84 @@ def test_presets_check_takes_keep_warm_off_and_on_on_any_seat(warm_rows):
     assert not [p for p in errors(text, WARM) if p.key == "keep_warm"]
 
 
-def test_keep_warm_is_left_alone_on_a_codex_launch_and_where_it_is_not_offered(warm_rows):
+def test_keep_warm_is_left_alone_on_a_codex_launch_and_where_it_is_not_offered(
+        warm_rows, monkeypatch):
+    """A cache that names Codex in neither of its lists offers no row on Codex."""
+    monkeypatch.setattr(catalog, "cache_timed", lambda: ("claude", "opencode"))
     assert "keep_warm" not in resolve(typed={"harness": "codex"}, available=WARM).values
     assert "keep_warm" not in resolve(available=only("turns")).values
+
+
+@pytest.fixture
+def timed_hosts(warm_rows, monkeypatch):
+    """cache times Codex too, and turns' Codex and OpenCode hosts can start here."""
+    monkeypatch.setattr(catalog, "cache_timed", lambda: ("claude", "opencode", "codex"))
+    monkeypatch.setattr(presets, "_host_installed", lambda: True)
+    monkeypatch.setattr(presets, "_opencode_host_installed", lambda: True)
+    monkeypatch.setattr(presets, "unix_sockets", lambda: True)
+
+
+@pytest.mark.parametrize("harness", ["codex", "opencode"])
+@pytest.mark.parametrize("target", ["terminal", "slot"])
+@pytest.mark.parametrize("row, value", [("keep_warm", "on"), ("recycle_on_expiry", "clear")])
+def test_a_cache_row_from_defaults_is_left_out_of_a_launch_with_a_window(
+        timed_hosts, harness, target, row, value):
+    """`[defaults]` serves every launch: a value there that the composer would refuse
+    goes back to off, with one warning, and the launch goes on."""
+    got = resolve(f'[defaults]\n{row} = "{value}"\n',
+                  typed={"harness": harness, "target": target}, available=WARM)
+    assert got.mode == "host"
+    assert got.values[row] == "off" and got.sources[row] == presets.LEFT_OUT
+    left = [w for w in got.warnings if w.startswith(f"{row} {value} is left out: ")]
+    assert len(left) == 1 and "with a window can't take" in left[0]
+    assert "half-typed prompt" in left[0]
+
+
+@pytest.mark.parametrize("harness", ["codex", "opencode"])
+def test_a_cache_row_from_defaults_stays_on_a_headless_host_launch(timed_hosts, harness):
+    got = resolve('[defaults]\nkeep_warm = "on"\nrecycle_on_expiry = "clear"\n',
+                  typed={"harness": harness, "target": "headless", "brief": "b"},
+                  available=WARM)
+    assert got.mode == "host"
+    assert got.values["keep_warm"] == "on" and got.values["recycle_on_expiry"] == "clear"
+    assert not any("is left out" in w for w in got.warnings)
+
+
+@pytest.mark.parametrize("harness", ["codex", "opencode"])
+@pytest.mark.parametrize("where", ["typed", "preset"])
+def test_a_cache_row_chosen_for_a_windowed_launch_is_kept_for_the_composer_to_refuse(
+        timed_hosts, harness, where):
+    text, request_ = {
+        "typed": ("", {"typed": {"harness": harness, "keep_warm": "on"}}),
+        "preset": (f'[seat.s]\nharness = "{harness}"\nkeep_warm = "on"\n',
+                   {"seat": "s"}),
+    }[where]
+    got = resolve(text, available=WARM, **request_)
+    assert got.values["keep_warm"] == "on"
+    assert not any("keep_warm" in w for w in got.warnings)
+
+
+def test_a_codex_cache_row_from_defaults_is_left_out_outside_the_host(timed_hosts,
+                                                                      monkeypatch):
+    monkeypatch.setattr(presets, "_host_installed", lambda: False)
+    got = resolve('[defaults]\nkeep_warm = "on"\n',
+                  typed={"harness": "codex", "target": "headless", "brief": "b"},
+                  available=WARM)
+    assert got.mode == "exec" and got.values["keep_warm"] == "off"
+    assert any(w.startswith("keep_warm on is left out: a Codex launch in exec mode")
+               for w in got.warnings)
+
+
+def test_a_codex_cache_row_from_defaults_is_left_out_where_python_has_no_unix_sockets(
+        timed_hosts, monkeypatch):
+    monkeypatch.setattr(presets, "unix_sockets", lambda: False)
+    monkeypatch.setattr(presets, "comms_api", lambda: headless_comms("claude", "codex"))
+    named = resolve('[defaults]\nkeep_warm = "on"\n',
+                    typed={"harness": "codex", "target": "headless", "identity": "x",
+                           "brief": "b"}, available=only("comms", "turns", "cache"))
+    assert named.mode == "host" and named.values["keep_warm"] == "off"
+    assert any("over Unix sockets, which Python has none of here" in w
+               for w in named.warnings)
 
 
 @pytest.mark.parametrize("target", ["terminal", "slot"])

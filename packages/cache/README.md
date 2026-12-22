@@ -59,7 +59,9 @@ and runs in a folder no watched account has, so nothing keeps it warm and nothin
 or compacts it at expiry: `moxi cache doctor` and `moxi doctor` warn with the session and
 its folder. Add the folder to the accounts list to cover it. A session whose folder can't
 be read is named once its process is 30 minutes old. `api.uncovered()` gives the same
-sessions to other modules, and None while the watcher isn't reading. A Claude session in an
+sessions to other modules, and None while the watcher isn't reading; `api.uncovered_fix`
+and `api.claude_dir_words` give the fix and folder words for them, so a row that names some
+says what cache's does. A Claude session in an
 unlisted folder that turns doesn't list either is one the watcher can't know of.
 
 The watcher also writes its reading, `watch.json` beside the clock records, after every
@@ -155,6 +157,13 @@ time of the main conversation's newest request and of each subagent's, or `unkno
 reason when a transcript or the subagents' folder can't be read, or a file holds lines
 that will not parse and no request. A session with no subagents reads with none. It
 writes nothing.
+
+A read goes back at most 64 MB (and one 64 KB block) from a transcript's end. Where every
+request of the main conversation in that stretch is one Claude Code made up itself, as it
+does for each turn of a session a usage limit has stopped, the session reads `unknown`,
+code `limit-blocked`, with since when. Where the stretch holds no request, the code is
+`scan-limit` and the reason says how much was read. A reason also names a line that would
+not parse, by its byte offset, size and kind.
 
 Its settings are `claude.ttl_s`, `lifetime` (your own lifetime table rows),
 `watch.tick_s`, `segment.warn_before_s` and `timer.subscriber`; `moxi config cache` shows

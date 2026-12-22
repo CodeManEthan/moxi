@@ -12,7 +12,7 @@ RemoteTrigger result shows, which `moxi cloud triggers check` joins with the gat
 admissions and tells, once each, through comms (optional).
 """
 
-INTERFACES = frozenset({1, 2})
+INTERFACES = frozenset({1, 2, 3})
 API = "moxi_cloud.api"
 #: The verb `moxi cloud`: script, start, setup and triggers check.
 CLI = "moxi_cloud.cli:main"

@@ -435,6 +435,8 @@ The lanes, in the order a copy of the same request is claimed when two files hol
   session;
 - `muse`, `grok`, `antigravity` and `pi`: those harnesses' session files. A Pi fork's file
   copies its parent's requests: each is counted once, and kept apart from the fork's own.
+  An Antigravity request is one request of one conversation: two conversations at the
+  same step and line both count, and two copies of one conversation's record count once.
   An Antigravity conversation another one names is filed as that one's subagent, under
   its parent, from the listing's parent where its own header names none;
 - `archive:<id>`: each archive root in the config, in config order: a directory holding a
@@ -488,7 +490,8 @@ is removed. A directory that no longer exists is never looked up.
 
 Each report runs the token index's pass first, so it counts what the harnesses have
 written up to now; `--no-pass` reads the index as it is. A request that sits in several
-files (an archive copy, a resumed session) is counted once. `daily` and `monthly` group by
+files (an archive copy, a resumed session, two copies of one Antigravity conversation)
+is counted once. Two Antigravity conversations never share a count. `daily` and `monthly` group by
 day or month and model, cut in the shown zone (the time settings' `time.zone`), or UTC
 with `--utc`; `sessions` puts a session and its subagents together; `models` shows where
 each price came from; `projects` groups by the project each session was recorded under,
@@ -851,7 +854,7 @@ first: its loads, the sessions that loaded it and its last load. Then, when the 
 not read every transcript in the window, a line for each thing it did not read. It runs
 the pass first, waits for another pass up to `index.wait_s` and exits 75 past it;
 `--no-pass` reads the index as it is. `--json` prints the answer as one object: `{tz,
-days, rows, sessions, complete, missing, last_pass}` (also `api.report("skills")`).
+days, rows, sessions, harnesses, complete, missing, last_pass}` (also `api.report("skills")`).
 
 **What a load is.** A load is one of a harness's skill mechanisms firing for one skill:
 Claude Code's `Skill` tool, a typed `/NAME` and a subagent's preloaded skill; Codex
@@ -885,6 +888,11 @@ from. A transcript that names no session counts as a session of its own, listed 
 the folder the harness loaded the skill from, spelled one way: `\` read as `/`, no
 trailing `/`, and lower-cased when it starts with a drive letter. It is null for a skill
 with no files, such as one an MCP server serves.
+
+**Which harnesses are counted.** `harnesses` names the harnesses whose skill loads the count
+reads. A harness the index holds requests of and this list leaves out (Pi) has no loads
+counted, and neither `complete` nor `missing` speaks of it, so a page draws no zero for a
+skill placed there.
 
 **Whether every transcript was read.** A count can only miss loads, never add them, so
 `complete` is true only when the count read every transcript in the window, and
@@ -1404,7 +1412,7 @@ The page server's reads and acts, each a route under `/api`:
 | `model-price` | POST body: `id` and every price (`input`, `cache_read`, `cache_write_5m`, `cache_write_1h`, `output`), each a string | `{model, saved}`: writes one exact `[[model]]` row to your usage config (replacing the prices of the exact row in effect today that the model's price comes from, a dated one before an undated one, and else adding an undated row), prices in dollars per million tokens; a 422 `{refused}` with the reason for a box left empty, a price that is not a number of 0 or more or a config that can't be read, and a 409 `{conflict}` when the config changed between its read and its write; a refusal writes nothing |
 | `restart-point` | `harness`, `session`, `agent` | `{harness, session, model, marks, reason}`: the session's restart point (or its agent's), worked out from its own requests in the index, each of `marks` a `{mark, tokens, reason}` for `1x`, `1.5x` and `2x`, with `reason` when there is none |
 | `status` | none | the index: its lanes, held rows and last pass |
-| `skill-loads` | `tz` | `{tz, days, rows, sessions, complete, missing, last_pass, running}`: each skill's loads in the last 30 days, cut in `tz` (the shown zone when none is given; a zone this system doesn't know is a 400), as `moxi usage skills --json` gives them, with `running`, whether a pass this server started runs now. `dir` carries the mark `path`; names, counts, times, session ids and the `missing` codes carry none |
+| `skill-loads` | `tz` | `{tz, days, rows, sessions, harnesses, complete, missing, last_pass, running}`: each skill's loads in the last 30 days, cut in `tz` (the shown zone when none is given; a zone this system doesn't know is a 400), as `moxi usage skills --json` gives them, with `running`, whether a pass this server started runs now. `harnesses` are those whose skill loads are counted. `dir` carries the mark `path`; names, harnesses, counts, times, session ids and the `missing` codes carry none |
 | `cost` | none | today and the six days before it, by day and model |
 | `summary` | none | Home's row: `{now, limits, plans, cost}`: `limits` the main windows of the harness reported last (`harness`, `observed_at` the first read, `seen_at` the last report, `windows` of `window`, `used_percent`, `resets_at`, `full_at`, `opened`), `plans` every harness's in the same shape, in the order the limits list harnesses, and today's cost (`day`, `dollars`, `complete`); `limits` and `cost` are null and `plans` empty when there is none |
 
@@ -1667,7 +1675,7 @@ api.STOP_HANDOFF_ENV, api.STOP_WAY_OUT_ENV, api.QUEUE_STOP_WAY_OUT
 
 # interface 10: modules.load("usage", interface=10)
 found = api.report("skills", tz="UTC")         # the last 30 days of skill loads
-api.skills_answer(found)                       # {tz, days, rows, sessions, complete, ...}
+api.skills_answer(found)                       # {tz, days, rows, sessions, harnesses, ...}
 
 # interface 11: modules.load("usage", interface=11)
 api.STOP_ROOT_ENV                              # "MOXI_USAGE_STOP_ROOT"
