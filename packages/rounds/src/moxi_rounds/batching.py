@@ -4732,7 +4732,7 @@ def main_owed(queue: queue_file.Queue) -> bool:
 
 def _main_red(queue: queue_file.Queue) -> bool:
     """Whether main is known red: the newest full run read on the target is `red`."""
-    return bool(queue.mains) and queue.mains[-1].get("event") == queue_file.RED
+    return queue.is_target_red()
 
 
 def _given_up(runs: list[dict]) -> bool:
