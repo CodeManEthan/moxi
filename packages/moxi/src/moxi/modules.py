@@ -49,6 +49,11 @@ is checked. A failed check makes the module `broken`, with the reason.
                     lower-case name and the "package.module:NAME" of its hook, which
                     `moxi config` shows and changes as keys `<table>.<row>` (see
                     `moxi.config`); imported only there
+    CONFIG_FENCE    target, `fn(now, after) -> str | None`: given the module's `Settings`
+                    as they stand and as a change would leave them, what the change does
+                    that only the person at the keyboard may, in words, or None; asked by
+                    `moxi config set` and `unset` run inside an agent's session (see
+                    `moxi.config.person_only`)
     QUESTIONS       {settings key: one line}: install questions
     QUESTIONS_YES   [settings key]: the `QUESTIONS` keys whose question suggests yes
 
@@ -140,6 +145,7 @@ KNOWN: Mapping[str, object] = MappingProxyType({
     "SESSION_ENV": _EMPTY,
     "CONFIG_CHECK": None,
     "CONFIG_TABLES": _EMPTY,
+    "CONFIG_FENCE": None,
     "QUESTIONS": _EMPTY,
     "QUESTIONS_YES": (),
 })
@@ -331,7 +337,7 @@ class Found(_Frozen):
         "internal_env", "settings", "setup", "segment", "daemons", "timers", "units_from",
         "health", "doctor", "stores", "budgets", "skills", "page", "components",
         "reserved_names", "teardown", "session_env", "config_check", "config_tables",
-        "questions", "questions_yes")
+        "config_fence", "questions", "questions_yes")
     _defaults = MappingProxyType({
         "reason": "", "distribution": None, "version": None, "target": None,
         "package": None, "api": None,
@@ -379,6 +385,8 @@ class Found(_Frozen):
     #: `CONFIG_TABLES`: each table's name and its hook's target; imported only by
     #: `moxi.config`.
     config_tables: Mapping[str, str]
+    #: The `CONFIG_FENCE` target; imported only by `moxi.config`.
+    config_fence: str | None
     questions: Mapping[str, str]
     #: The `QUESTIONS` keys asked `[Y/n]`, an empty answer meaning yes.
     questions_yes: tuple[str, ...]
@@ -1504,6 +1512,7 @@ _CHECKS = {
     "SESSION_ENV": _session_env,
     "CONFIG_CHECK": _target,
     "CONFIG_TABLES": _config_tables,
+    "CONFIG_FENCE": _target,
     "QUESTIONS": _questions,
     "QUESTIONS_YES": _questions_yes,
 }

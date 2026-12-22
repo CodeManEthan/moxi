@@ -129,7 +129,10 @@ commands:
   that turn it off, write it and turn it on again), printed after the change, or added
   to `units` under `--json`; the change and its exit are the same.
   Run inside an agent's session, a `set` or `unset` that would turn a module's timer on
-  is refused (exit 3): turning a timer on is for the person at the keyboard.
+  is refused (exit 3): turning a timer on is for the person at the keyboard. So is any
+  other change a module keeps for that person, which its announcement's `CONFIG_FENCE`
+  names: a function given the module's settings as they stand and as the change would
+  leave them, which returns what only the person may do, in words, or None.
 - Each key that is one of the module's install questions carries `install` in `show
   --json`: the question, whether it is answered and whether it is suggested on. A key
   counts as answered when an install recorded it or the config file sets it, the same
