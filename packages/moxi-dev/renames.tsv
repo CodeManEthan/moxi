@@ -9320,3 +9320,4 @@ comms	packages/comms/tests/test_unseen.py	assert (answer["state"], answer["refus
 comms	packages/comms/tests/test_unseen.py	code, out = rig.send(RECIPIENT, "take it back", sender=dict(name="planner"))	keep	fail	fail
 comms	packages/comms/tests/test_unseen.py	@pytest.mark.parametrize("outcome", ["refused", "offline"])	keep	refused	refused
 usage	packages/usage/tests/test_signin.py	assert core_cli.main(["config", "set", "moxi", "accounts", "--add", row[1]]) == 0	keep	set	set
+rounds	packages/rounds/tests/test_fix_step.py	assert cli.main(["projects", "set", "proj-a", "--notes-root",	keep	set	set

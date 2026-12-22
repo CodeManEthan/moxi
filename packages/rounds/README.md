@@ -132,7 +132,7 @@ lower-case letters, digits and `-`.
 | `moxi rounds mark ROUND --restamp --record PTR` | re-stamp the design's current version with the digest of its frozen copy, when an edit outside the round rewrote the copy and `design.md` alike; changes no standing, and an ended round takes it too |
 | `moxi rounds commission ROUND --repo KEY --branch NAME --builder NAME [--slice ID=TEXT --minutes N]... [--render-page PAGE]... [--system SYSTEM]...` | in a flow that does not verify its design: declare a stage under the lowest `B<n>` not used, with the pages its build's shots always take in and the systems its fix targets (see Stages), and commission it as below; each `--render-page`, `<module>` or `<module>:<route>`, is a page its build's shots always take in, as a `[[stage]]`'s `render_pages` |
 | `moxi rounds commission ROUND B<n> --builder NAME [--record PTR] [--existing]` | build a stage: cut its branch from the target, add its worktree under `worktree_dir` as `<repo>/<branch>` and its scratch folder in rounds' cache directory, each with a marker naming the build, copy the repo's `private_files` into the worktree (see Config), and record the build with the project's render settings as they stand (`render.enabled`, `paths`, `widths`, `dark_widths`, `pages` and `max_pages`, and whether it sets `render.command`), which the build keeps whatever the config says later; `--existing` builds on a branch that is there, one strictly inside or around another open build's branch included, and refuses one that overlaps another open build's or that a recorded landing already brought onto the target. It prints the commission block, which goes first in the builder's brief and names `moxi rounds claim` as the builder's first command, then tells you which of the block's rulings the operator has not been shown. Where turns finds the session the command runs in (see Who works on a build), it records it as the build's `started_in` and prints the act's line last |
-| `moxi rounds brief ROUND B<n> --role build\|fix\|merge\|check [--slices FILE] [--report FILE] [--base-read PATH]... [--note TEXT] [--out FILE]` | write the briefs a worker of a stage's open build is handed, each sized as `mark --brief` sizes one, and print their paths one a line, in order (see Briefs) |
+| `moxi rounds brief ROUND B<n> --role build\|fix\|merge\|check [--slices FILE] [--report FILE] [--goes fix] [--base-read PATH]... [--note TEXT] [--out FILE]` | write the briefs a worker of a stage's open build is handed, each sized as `mark --brief` sizes one, and print their paths one a line, in order (see Briefs); `--goes fix`, with `--role fix` only, holds only the findings the checker sent to a fixer |
 | `moxi rounds claim [ROUND B<n>] [--role ROLE]` | record that you work on a stage's open build, in a role: run it first, from the build's worktree, where ROUND and B<n> may be left out. `--role` takes a role the round's flow gives one of a stage's steps from `build` on (`builder`, the default, or `checker` in the shipped flows; any `by` of a step of your own); another is refused, naming the roles there are. It records the session turns finds above the command and prints `claimed B<n> of ROUND as ROLE; act <id>` last; with no session found it says so and records the claim with none. With `--step STEP` for a round's own step it makes that step's scratch folder and prints `scratch folder for STEP: <path>` (or `no scratch folder for STEP: <why>`) before the act line |
 | `moxi rounds check [ROUND B<n>] [--step NAME \| --full] [--timeout-s N] [--no-wait] [--urgent \| --lane NAME] [--if-due [--early]] [--first] [--again] [--wait] [--local] [--systems]` | run the repo's declared check for a build at its tip, in its worktree, and record the run: its commit, that commit's merge-base with the target, the argv, its exit code and duration. The worktree must be clean on the build's branch and the build must have work. Its output goes to `check-<n>.log` in the build's scratch folder; at the check's `timeout_s`, or `--timeout-s`, else 3600 s, its whole process group and every process carrying its tag get SIGINT and 30 s later SIGKILL, and an interrupt does the same. Each run holds a place of the machine's check lock while anything it started runs (see The machine's check lock): one run at a time by default, the runs taking places in the order they asked, a lander's first. A run that must wait takes a ticket in the lock's line (`check.line/` beside `check.lock` in rounds' folder of lock files) and says why, once for each reason: the places held and how many are ahead of it, memory short with the reading and the need, the test-worker budget spent, memory pressure above the core's figure, the free disk short, a run that must run alone, or a run with no `memory_mib`; then which place it got. A waiter that dies loses its place at the next poll, on every system. With `--no-wait` it is refused while no place can be taken now, naming each holder, how many wait and, when memory is short, the reading and the need. The run holding a place names its round, stage, step, repo, output file, the place, its `memory_mib`, `workers` and `alone`, and its command's tag and first process in the place's holder record (`check.holder.json` for the first place), which the doctor's `check lock` row reads; the run's record names the place it held (`check_lock`), the test workers its table declares (`workers`), and, for a run started beside others, the reading and the need it met (`available_mib`, `need_mib`), how many places were held then (`places_held`), the room it kept for the running checks to grow (`reserved_mib`) when `check_lock.reserve_growth` or `check_lock.by_memory` is on, and its estimate (`estimate_mib`) when `check_lock.by_package` gave it its own need. Nothing is recorded when the tip or the worktree changed while it ran. With no round, in a build's worktree, it checks that build; it exits 1 when the check failed. With `--step NAME` it runs the command step `NAME` of the round's flow, a step of your own, the same way, and records the run under that name. In a repo that declares `ci` it checks by CI instead: it pushes the tip to `ci.remote` when set (forced, to the branch `ci.ref` gives, when that is set), runs the local part (recorded under `check.local`) unless it passed at the tip, and reads CI, recording the reading; `--full` runs the full check there. In a project checked in a cloud session (`check_by = "cloud"`) it asks for the check and reads its result instead, `--again` asking afresh and `--wait` or `--if-due` waiting for the result (and sending the check to a cloud session where `cloud_check.start` is set), and `--local` runs the build's scoped check here in place of the cloud's (see The check in a cloud session, under The merge queue). In a project that names lanes, a check that may go to one keeps polling every eligible lane it heads while it waits here; `--urgent` keeps it here and `--lane NAME` sends it to that lane (see Lanes). In a project whose check names `precheck`, a run of the repo's check first runs the pre-check's gate, and is refused, with nothing run or recorded, unless it says the tip passed (see The pre-check, under Config). With `--if-due` it runs nothing and records nothing when a run of it is recorded at the tip, of any result, or the build is finished, read before it takes its place in the line and again once it holds a place of the check lock (or a lane it chose has placed it), so a check that ran while it waited is not run again; it prints `not run: ROUND B<n> already checked at TIP (run N, exit E)`, or that the build is finished, and exits with that run's exit code, 0 for a finished build with no run at the tip. In a project with a pre-check it first runs every part the build owes, one after another, then the check; `--early` runs only the parts that may run before the build's verification and never the check (see The pre-check, under Config). `--first` puts the run's tickets ahead of every check waiting in the line, a lander's aside. For a stage that names target systems, a check that finds the tip checked also prints the commands that push the tip to its proof ref and remove it, and `--systems` runs no check: it reads that proof run on each target system and records the read (see Target systems) |
 | `moxi rounds precheck [ROUND B<n>] [--part ID \| --wait]` | in a project whose check table names `precheck_run` and `settings`: run one part of the build's pre-check at its tip, in its worktree, and record the part's result in the round's log as `precheck.ran` (see The pre-check, under Config). It waits for one place of the machine's check lock and holds it for its run; a part it leaves running detached holds none, `--wait` takes none, and inside a place already held it runs at once. With no round, in a build's worktree, it runs a part of that build; it exits as the part's command did |
@@ -142,7 +142,7 @@ lower-case letters, digits and `-`.
 | `moxi rounds serve [--probe]` | the far side of a lane, which a lane's machine runs when another machine sends it a check over ssh; not typed by hand. With `--probe` it answers the doctor's round trip (see Lanes) |
 | `moxi rounds switch ROUND (--key MODULE:KEY \| --what TEXT) --how TEXT --needs lead\|operator [--stage B<n>]`, `switch ROUND N<n> [--stage B<n>] [--how TEXT] [--needs lead\|operator]` | record a switch, something that must be done after landing before the work runs as built, and print its id; with `N<n>`, attach a stage or say `how` or `needs` again (see Switches) |
 | `moxi rounds installed` | close the install steps this environment carries: when its source record's state is done, mark done each open install step of every open round whose prefix and host are this environment's and whose landing the record carries; prints each step closed, or `nothing closed` (see Switches) |
-| `moxi rounds show ROUND [--json]` | one round: status, lead, flow, the step it is at, what its close waits for, its design and stages, its switches, its builds (for a build not finished, where it was started, its workers and the newest record of each finish action at its head, with its state and landing; for every build, what its finish left behind, each as `kept worktree`, `kept scratch`, `kept shots`, `kept branch` or `kept merge checkout` with where it is, why and its line, and in `--json` under the build's `kept`), questions by state, rulings, verdicts and history |
+| `moxi rounds show ROUND [--json]` | one round: status, lead, flow, the step it is at, what its close waits for, its design and stages, its switches, its builds (for a build not finished, where it was started, its workers and the newest record of each finish action at its head, with its state and landing; for every build, what its finish left behind, each as `kept worktree`, `kept scratch`, `kept shots`, `kept branch` or `kept merge checkout` with where it is, why and its line, and in `--json` under the build's `kept`; and its open findings the checker left for later, under `left for later`, in `--json` the build's `later`), questions by state, rulings, verdicts and history |
 | `moxi rounds list [PROJECT] [--closed] [--json]` | the open rounds, each with its step and its counts, or with `--closed` the ended ones, each with how and when it ended; each row of `--json` also has the round's `lead` |
 | `moxi rounds list [PROJECT] --waiting [--json]` | what waits on the operator, the operator's own items first, then agents' work (see What waits on the operator) |
 | `moxi rounds list [PROJECT] --waiting --summary [--json]` | one line that counts the operator's own items, by kind and by project, or `Nothing waits on you.`; reads no git |
@@ -313,8 +313,9 @@ A flow is the named list of steps a round follows. Three are built in:
 
 A flow with a `verify-design` step also has the questions step, `docket`, after it: the
 step is ready while a question of the round is open. A flow with a `build` step also has
-`commission`, `check`, `render` and `ratify`. A round that builds nothing follows a flow
-of your own with no `build` step:
+`commission`, `check`, `render` and `ratify`, and one with `verify-build` has `fix`
+right after it. A round that builds nothing follows a flow of your own with no `build`
+step:
 
 ```toml
 [flows.design]
@@ -361,6 +362,25 @@ fixed as any. Where a build changes a path
 warns: `B<n> changes web files and <key> sets no render.command, so no agent looks at
 its pages`. The command and its index are in The render index.
 
+`fix` comes right after `verify-build`: the fixer's pass over the findings a build
+report sent back to a fixer (see Verifying a build). It reads the stage's newest build
+verdict. It is not due until the build has one; it is ready when that verdict is
+`fold-first`, the tip is still the head it read, at least one of its open findings goes
+`fix` and every one goes `fix` or `later`; it waits on the lead when one goes `design`
+or `question` or says nowhere it goes, when all go `later`, and when none is open; and
+it is done once the tip moves past that head, once a `publishable` verdict is recorded,
+once the build is finished, and where `verify-build` is skipped for the stage. At a
+ready `fix`, `next` prints `then:  moxi rounds brief ROUND B<n> --role fix --report R
+--goes fix`, R the recorded report as a path that works from any folder; for a stage
+that declared its slices at its commission, the `mark --brief` that sizes a brief
+written by hand instead. While the step is ready or waiting, `next` gives it a group of
+its own beside the stage's first step. Its default entry is the builder's, at the tier
+of the flow's `build` entry; a flow that lists `{ step = "fix", by = "...", model =
+"..." }` gives its own `by`, tier and `reads`, it stands where it is listed, and it
+needs `verify-build`. A step of your own called `fix` (one with `does`) stays your step,
+with its own row and column, and that flow has no built-in `fix` step. The built-in
+flow named `fix` is another thing.
+
 `open` records the flow's steps in the round, and the round follows what was recorded,
 whatever the config says since. `mark ROUND --flow NAME` moves a round up: to a flow
 later in `tiers` that has every step the round follows, or to its own flow's steps as
@@ -369,8 +389,9 @@ the config has them now when those keep every step. Any other move is the operat
 
 The operator skips a step with `rule ROUND skip:STEP --record PTR`, or
 `skip:STEP:B<n>` for a step of one stage. `verify-design`, `ratify` and `retro` are
-skipped for the round; `check`, `render`, `verify-build` and a step of your own for one
-stage.
+skipped for the round; `check`, `render`, `verify-build`, `fix` and a step of your own
+for one stage. A skip of `fix` for a stage leaves `verify-build` waiting for nothing on
+its account.
 `design`, `commission`, `build` and `finish` are never skipped. `skip:docket:B<n>`
 lets one stage past the questions that hold it at that moment; a question asked or
 widened onto the stage later holds it again.
@@ -877,6 +898,17 @@ base: /home/you/notes/rounds/search/base-b1-1.md
   lead asks for: one brief per line, each line starting with the ids of the findings
   in it (`<id> <id>: what they share`), every open finding in one line. The number
   `<n>` is shared by that one brief and the split briefs.
+- `--role fix --report FILE --goes fix` holds only the open findings the checker tagged
+  `goes = "fix"`, in the report's order, the brief `next` names at a ready `fix` step.
+  One line after them names those left for later (`left for later by the checker:
+  <ids>; do not fix them`), and where the report also holds findings that go to a design
+  change, a question or the lead, one more line names them with where they go (`not
+  yours: ...`). Its stop line says it holds the findings sent to a fixer. With
+  `--slices` it splits that smaller list: every finding tagged `fix` in one line, and a
+  line that names another open finding is refused, saying where that one goes. A report
+  with no open finding tagged `fix` is refused; where its findings are untagged, the
+  refusal says to leave `--goes` off. `--goes` takes the one word `fix`, and only with
+  `--role fix`.
 - `--role merge` and `--role check` write one brief, in the round folder as
   `brief-<b>-<role>-<n>.md` or the file `--out` names there. A check's `--report` is the
   earlier report a re-check restates.
@@ -920,6 +952,34 @@ finding of the build, `B<n>.L<n>` outside the report, and the newest report that
 finding sets its state: `open`, `fixed` or `no-action`. A report lists every finding
 the build holds as open, so none is dropped by being left out, and a finding new to the
 build takes an id no earlier report of the stage used, a dropped build's included.
+**Where a finding goes.** Each open finding of a build or step report, a render
+report's included, carries `goes`, the checker's word for who takes it next:
+
+- `fix`: a code fix. It goes to a fixer with nobody deciding it again: the `fix` step
+  (Flows and steps) hands the fixer one brief with every finding sent to it, in the
+  report's order.
+- `design`: a change to the design, the lead's.
+- `question`: a question for the operator, the lead's to ask.
+- `later`: work for after the build. It stays on the build's record, open and tagged,
+  and `show` lists it for its build under "left for later"; nothing files it anywhere,
+  the lead does that by hand. A `blocker` or a `major` never goes `later`: an open one
+  keeps a build report from `publishable`, so it would hold the build for ever.
+
+`verdict` refuses a new report's open finding without `goes`, naming the finding, its
+line and the four words; `later` on a blocker or a major; `goes` on a `fixed` or
+`no-action` finding; and `goes` in a design report. A report recorded before the key was
+asked for is read again without it: its open findings go to the lead (`lead`, a word no
+report may write). The newest report that lists a finding decides where it goes, as it
+decides its state.
+
+**What waits.** Where a report also holds a finding that goes `design` or `question`,
+or one that says nowhere it goes, the fix waits on the lead until the whole report is
+settled, so one brief holds all the fixer gets. While a fix of the newest `fold-first`
+verdict is owed, ready or waiting on the lead, no re-check is asked for: `verify-build`
+waits, its wait of kind `fix`. Once a commit moves the tip it is ready again. A wait no
+commit settles (a question answered "leave it") ends with a checker's new report at the
+same head, with a new `goes` or state: `verdict` records it, and it decides.
+
 `verdict` refuses a publishable build report with an open `note`, naming each one: the
 checker marks it `no-action` and gives the reason in the report, marks it `fixed`, or
 raises its severity. Before it runs any command, `check` refuses every open finding of
@@ -1054,7 +1114,8 @@ it reads, at the step's re-check tier.
 A report step of your own (`does = "report"` in the flow) takes a report of `kind =
 "step"` that names the step in `step`, and reads one build by the same rules of
 `stage`, `head` and author. Its findings are findings of the build, each kept with the
-step that raised it, and hold the finish like any other. A step's report lists every
+step that raised it, and hold the finish like any other; each open one says where it
+`goes`, as a report of the build's does. A step's report lists every
 open finding its own step raised and none another report raised; the build's own
 report lists and sets every open finding, a step's included. The step is done once its
 newest report is `publishable` and counts at the tip by the rule above, read on that
@@ -1065,6 +1126,9 @@ The judge's report on a build's pages is a step report with `step = "render"`, r
 the same rules of `stage`, `head` and author; its tier is the flow's `render` entry. It
 differs from a report step's in what it carries and what it may set:
 
+- each open `[[finding]]` says where it `goes`, as a report of the build's does (see
+  Where a finding goes); the `fix` step reads the build's own reports only, and the
+  render step asks for its fixes as it always does;
 - each `[[finding]]` names `page`, the page it was seen on (`<module>` or
   `<module>:<route>`), and may give `before = true` when the judge thinks the page had
   the defect before the build. `verdict` refuses a render finding with no `page`, and

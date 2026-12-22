@@ -125,10 +125,10 @@ def at(round_dir, **how):
 
 @pytest.mark.parametrize("flow, expected", [
     ("full", ["design", "verify-design", "docket", "commission", "build", "check",
-              "render", "verify-build", "finish", "ratify", "retro"]),
+              "render", "verify-build", "fix", "finish", "ratify", "retro"]),
     ("small", ["design", "commission", "build", "check", "render", "verify-build",
-               "finish", "ratify", "retro"]),
-    ("fix", ["commission", "build", "check", "render", "verify-build", "finish",
+               "fix", "finish", "ratify", "retro"]),
+    ("fix", ["commission", "build", "check", "render", "verify-build", "fix", "finish",
              "ratify"]),
     ("paper", ["design", "verify-design", "docket"]),
 ])
@@ -143,7 +143,7 @@ def test_render_sits_after_check_with_its_default_entry():
     listed = [{"step": "build"}, {"step": "verify-build"}, {"step": "finish"}]
     found = dict(steps.order(listed))
     assert list(found) == ["commission", "build", "check", "render", "verify-build",
-                           "finish", "ratify"]
+                           "fix", "finish", "ratify"]
     assert found["render"] == {"step": "render", "by": "judge", "model": "second",
                                "recheck_model": "third"}
     assert found["check"] is None
@@ -475,7 +475,7 @@ def test_a_flow_with_no_questions_step_shows_the_hold_on_the_stage_it_stops(open
     assert [(one.step, bool(one.waits)) for one in steps.of(folded(round_dir))
             if one.stage == "B1"] == [
         ("commission", True), ("build", False), ("check", False), ("render", False),
-        ("verify-build", False), ("finish", True)]
+        ("verify-build", False), ("fix", False), ("finish", True)]
     rule("Q1", text="They do.", said="the operator's words")
     assert steps.current(folded(round_dir), name=ROUND).waits == ()
 
