@@ -2390,3 +2390,564 @@ def test_a_crossings_line_past_the_cap_is_logged_as_lost(monkeypatch, caplog):
         session.wait(["z" * 3999])
     assert "a crossing's line of 7 characters is lost" in caplog.text
     assert "recycle" not in caplog.text                           # never the line's own words
+
+
+# --- a reminder when a subagent ends while the crossing stands --------------------------
+
+PLUGIN_CALL = "toolu_plugin_e3db16098bc14c429422deec8488290b"
+SECOND = "a0190b00000004b2"
+#: The call that started a subagent, as its sidecar names it, and the one a notice names.
+CALL = "toolu_01Kf3qVb7d2"
+
+
+def notified(*task_ids, call=CALL):
+    """A prompt as Claude Code submits it with one task notification per id."""
+    return "".join(
+        f"<task-notification>\n<task-id>{task_id}</task-id>\n"
+        f"<tool-use-id>{call}</tool-use-id>\n<status>completed</status>\n"
+        f"<summary>Agent \"look\" completed</summary>\n<result>found it</result>\n"
+        "</task-notification>\n" for task_id in task_ids)
+
+
+def told(s, *task_ids, opens=False, call=CALL, env=ONLY_CROSSING):
+    """The prompt that tells the end of `task_ids`, as turns hands it: no record path."""
+    e = prompt(s, env)
+    e.text, e.opens, e.record_path = notified(*task_ids, call=call), opens, None
+    return e
+
+
+def spawned(s, agent_id=AGENT, *, call=CALL, plugin=None):
+    """A subagent of the main session that `call` started; `plugin` is its sidecar's
+    `pluginSteered`, left out when None."""
+    child = s.t.subagent(agent_id, tool_use_id=call)
+    if plugin is not None:
+        child.sidecar["pluginSteered"] = plugin
+    child.user("look")
+    child.flush()
+    return child
+
+
+def agent_call(s, response=None, *, tool="Agent", is_error=False, dropped=None,
+               env=ONLY_CROSSING):
+    """The after-tool event of a main-session `Agent` call, its result handed in."""
+    e = s.event(env=env)
+    e.tool, e.tool_use_id, e.tool_input = tool, "toolu_01Ag", {"prompt": "look"}
+    e.tool_response, e.is_error, e.tool_io_dropped = response, is_error, dropped
+    return e
+
+
+def finished(agent_id=AGENT):
+    return {"status": "completed", "agentId": agent_id,
+            "content": [{"type": "text", "text": "found it"}]}
+
+
+def turn_ended(outcome="answer", env=ONLY_CROSSING, session_id=SESSION):
+    return SimpleNamespace(event="turn", harness="claude", session_id=session_id, env=env,
+                           agent_id=None, turn_id="turn-1", outcome=outcome, own=False)
+
+
+def first_line(monkeypatch, *answers):
+    """A session past the crossing mark whose first line went out on a tool call, its
+    handler answering `answers` after it."""
+    handler = Handler(monkeypatch, "recycle", *answers)
+    s = crossed()
+    assert mark.on_tool(s.event(env=ONLY_CROSSING)) == "recycle"
+    return s, handler
+
+
+def a_sign(s):
+    """A later tool call of the main session, which shows a new request."""
+    assert mark.on_tool(s.event(env=ONLY_CROSSING)) is None
+
+
+def reminded(handler):
+    return [c for c in handler.got if c.is_reminder]
+
+
+def test_a_background_end_mid_turn_asks_again_with_the_crossings_own_mark_and_time(
+        monkeypatch):
+    s, handler = first_line(monkeypatch, "remind")
+    spawned(s)
+    a_sign(s)
+    assert mark.on_prompt(told(s, AGENT)) == "remind"
+    first, again = handler.got
+    assert not first.is_reminder and again.is_reminder
+    assert ((again.mark, again.at, again.tokens, again.threshold, again.model)
+            == (first.mark, first.at, first.tokens, first.threshold, first.model))
+    a_sign(s)
+    assert len(handler.got) == 2
+
+
+def test_a_background_end_while_idle_asks_again(monkeypatch):
+    s, handler = first_line(monkeypatch, "remind")
+    spawned(s)
+    assert mark.on_turn(turn_ended()) is None
+    assert mark.on_prompt(told(s, AGENT, opens=True)) == "remind"
+    assert len(reminded(handler)) == 1
+
+
+@pytest.mark.parametrize("tool", ["Agent", "Task"])
+@pytest.mark.parametrize("how", ["finished", "failed", "dropped"])
+def test_a_foreground_end_asks_again(monkeypatch, tool, how):
+    s, handler = first_line(monkeypatch, "remind")
+    e = {"finished": agent_call(s, finished(), tool=tool),
+         "failed": agent_call(s, "Agent type 'look' not found", tool=tool, is_error=True),
+         "dropped": agent_call(s, None, tool=tool, dropped=True)}[how]
+    assert mark.on_tool(e) == "remind"
+    [again] = reminded(handler)
+    assert (again.mark, again.at) == (handler.got[0].mark, handler.got[0].at)
+    a_sign(s)
+    assert len(handler.got) == 2
+
+
+def test_no_reminder_under_the_limit(monkeypatch):
+    handler = Handler(monkeypatch)
+    s = Session()
+    s.settle(ONLY_CROSSING)
+    spawned(s)
+    s.context(60_000)
+    a_sign(s)
+    assert mark.on_prompt(told(s, AGENT)) is None
+    assert mark.on_tool(agent_call(s, finished())) is None
+    assert handler.got == []
+
+
+def test_no_reminder_after_a_compaction_brought_the_context_under_the_mark(monkeypatch):
+    s, handler = first_line(monkeypatch, "remind")
+    spawned(s)
+    below(s)
+    a_sign(s)                                     # the reading under the mark re-arms it
+    assert mark.on_prompt(told(s, AGENT)) is None
+    assert mark.on_tool(agent_call(s, finished())) is None
+    assert len(handler.got) == 1
+
+
+@pytest.mark.parametrize("env", [ONLY_CROSSING, BOTH])
+def test_no_reminder_for_a_subagents_own_event(monkeypatch, env):
+    s, handler = first_line(monkeypatch, "remind")
+    spawned(s)
+    spawned(s, SECOND)
+    a_sign(s)
+    e = told(s, SECOND, env=env)
+    e.agent_id = AGENT
+    assert mark.on_prompt(e) is None
+    e = agent_call(s, finished(SECOND), env=env)
+    e.agent_id = AGENT
+    mark.on_tool(e)
+    assert len(handler.got) == 1
+
+
+def test_no_reminder_with_no_crossing_mark(monkeypatch):
+    handler = Handler(monkeypatch, "remind")
+    warn = {"MOXI_USAGE_WARN_AT": "1x"}
+    s = Session()
+    s.settle(warn)
+    s.context(110_000)
+    assert mark.on_tool(s.event(env=warn)) == notice(110_000)
+    spawned(s)
+    assert mark.on_tool(s.event(env=warn)) is None
+    assert mark.on_prompt(told(s, AGENT, env=warn)) is None
+    assert mark.on_tool(agent_call(s, finished(), env=warn)) is None
+    assert mark.on_turn(turn_ended(env=warn)) is None
+    assert handler.got == []
+
+
+@pytest.mark.parametrize("agents", [True, False])
+def test_no_reminder_for_a_background_shell(monkeypatch, agents):
+    s, handler = first_line(monkeypatch, "remind")
+    if agents:
+        spawned(s)
+    a_sign(s)
+    assert mark.on_prompt(told(s, "bq3x9k2m1")) is None
+    assert len(handler.got) == 1
+
+
+@pytest.mark.parametrize("response", [
+    {"status": "async_launched", "agentId": AGENT, "description": "look"}, None])
+def test_no_reminder_for_a_background_start_or_a_call_with_no_result(monkeypatch, response):
+    s, handler = first_line(monkeypatch, "remind")
+    assert mark.on_tool(agent_call(s, response)) is None
+    assert mark.on_tool(agent_call(s, response, tool="Bash")) is None
+    assert len(handler.got) == 1
+
+
+@pytest.mark.parametrize("call", ["toolu_01Zq9fork", PLUGIN_CALL])
+def test_no_reminder_for_a_plugins_fork_or_fresh_helper(monkeypatch, call):
+    s, handler = first_line(monkeypatch, "remind")
+    spawned(s, call=PLUGIN_CALL, plugin=True)
+    a_sign(s)
+    assert mark.on_prompt(told(s, AGENT, call=call)) is None
+    assert len(handler.got) == 1
+
+
+@pytest.mark.parametrize("entry", ["steered later", "no field", "plugin id named twice"])
+def test_a_subagent_the_main_session_started_asks_again(monkeypatch, entry):
+    s, handler = first_line(monkeypatch, "remind")
+    spawned(s, call={"plugin id named twice": "toolu_plugin_toolu_01Kf3"}.get(entry, CALL),
+            plugin={"no field": None}.get(entry, True))
+    a_sign(s)
+    assert mark.on_prompt(told(s, AGENT, call=PLUGIN_CALL)) == "remind"
+
+
+@pytest.mark.parametrize("listing", [
+    "unreadable", "raises", "part unreadable", "no source"])
+def test_a_listing_that_cannot_be_read_asks_again(monkeypatch, listing):
+    s, handler = first_line(monkeypatch, "remind")
+    spawned(s, call=PLUGIN_CALL, plugin=True)
+    a_sign(s)
+    if listing == "no source":
+        monkeypatch.setattr(mark, "_main_source", lambda session, event: None)
+    else:
+        def broken(source):
+            if listing == "raises":
+                raise OSError("denied")
+            if listing == "unreadable":
+                return sessions.SubagentListing(source, "unreadable", reason="denied")
+            return sessions.SubagentListing(source, "listed", unreadable_parts=(
+                ("subagents/workflows", "denied"),))
+
+        monkeypatch.setattr(sessions, "subagents", broken)
+    assert mark.on_prompt(told(s, AGENT, call=PLUGIN_CALL)) == "remind"
+
+
+# The orders the main session's events can come in.
+
+def test_two_ends_in_one_step_mid_turn_give_one_line(monkeypatch):
+    s, handler = first_line(monkeypatch, "remind", "too many")
+    spawned(s)
+    spawned(s, SECOND)
+    a_sign(s)
+    assert mark.on_prompt(told(s, AGENT)) == "remind"
+    assert mark.on_prompt(told(s, SECOND)) is None
+    assert len(reminded(handler)) == 1
+
+
+def test_two_ends_in_one_prompt_give_one_line(monkeypatch):
+    s, handler = first_line(monkeypatch, "remind", "too many")
+    spawned(s)
+    spawned(s, SECOND)
+    a_sign(s)
+    assert mark.on_prompt(told(s, AGENT, SECOND)) == "remind"
+    assert len(reminded(handler)) == 1
+
+
+def test_an_end_after_a_tool_call_gets_its_line_with_the_record_a_request_behind(
+        monkeypatch):
+    s, handler = first_line(monkeypatch, "remind", "again")
+    spawned(s)
+    spawned(s, SECOND)
+    a_sign(s)
+    assert mark.on_prompt(told(s, AGENT)) == "remind"
+    a_sign(s)                                     # its request is not in the record yet
+    assert mark.on_prompt(told(s, SECOND)) == "again"
+
+
+@pytest.mark.parametrize("how", ["reading failed", "lock held"])
+def test_the_last_end_after_a_call_that_read_nothing_gets_its_line(monkeypatch, how):
+    s, handler = first_line(monkeypatch, "remind", "again", "foreground")
+    spawned(s)
+    spawned(s, SECOND)
+    a_sign(s)
+    assert mark.on_prompt(told(s, AGENT)) == "remind"
+    if how == "reading failed":
+        real = mark._read
+
+        def broken(*args, **kwargs):
+            raise OSError("the disk went away")
+
+        monkeypatch.setattr(mark, "_read", broken)
+        a_sign(s)
+        monkeypatch.setattr(mark, "_read", real)
+    else:
+        lock = reader_of().lock
+        assert lock.acquire(blocking=False)
+        try:
+            a_sign(s)
+        finally:
+            lock.release()
+    assert mark.on_prompt(told(s, SECOND)) == "again"
+    if how == "lock held":                        # a foreground end on such a call too
+        lock.acquire()
+        try:
+            assert mark.on_tool(agent_call(s, finished())) == "foreground"
+        finally:
+            lock.release()
+
+
+@pytest.mark.parametrize("opens", [True, False])
+@pytest.mark.parametrize("outcome", ["answer", "aborted", "error"])
+def test_an_end_after_a_turn_answered_with_text_only_gets_its_line(monkeypatch, outcome,
+                                                                    opens):
+    s, handler = first_line(monkeypatch, "remind", "again")
+    spawned(s)
+    spawned(s, SECOND)
+    a_sign(s)
+    assert mark.on_prompt(told(s, AGENT)) == "remind"
+    assert mark.on_turn(turn_ended(outcome)) is None
+    assert mark.on_prompt(told(s, SECOND, opens=opens)) == "again"
+
+
+@pytest.mark.parametrize("order", ["queued", "late turn row", "turn between"])
+def test_two_ends_that_each_open_a_turn_each_get_a_line(monkeypatch, order):
+    """Two prompts queued before one turn and two prompts with a turn between whose row
+    comes late hand the listener the same events: each end gets a line."""
+    s, handler = first_line(monkeypatch, "remind", "again", "harmless")
+    spawned(s)
+    spawned(s, SECOND)
+    spawned(s, "a0190b00000004b3")
+    a_sign(s)
+    assert mark.on_prompt(told(s, AGENT, opens=True)) == "remind"
+    if order == "turn between":
+        mark.on_turn(turn_ended())
+    assert mark.on_prompt(told(s, SECOND, opens=True)) == "again"
+    if order == "late turn row":
+        mark.on_turn(turn_ended())
+        # The late row is a sign after the second line: a third end gets one more.
+        assert mark.on_prompt(told(s, "a0190b00000004b3")) == "harmless"
+    else:
+        assert mark.on_prompt(told(s, "a0190b00000004b3")) is None
+
+
+def test_two_idle_ends_that_make_two_turns_each_get_a_line(monkeypatch):
+    s, handler = first_line(monkeypatch, "remind", "again")
+    spawned(s)
+    spawned(s, SECOND)
+    assert mark.on_turn(turn_ended()) is None
+    assert mark.on_prompt(told(s, AGENT, opens=True)) == "remind"
+    assert mark.on_turn(turn_ended()) is None
+    assert mark.on_prompt(told(s, SECOND, opens=True)) == "again"
+
+
+def test_an_end_after_a_request_whose_calls_were_all_refused_gets_its_line(monkeypatch):
+    import time
+
+    s, handler = first_line(monkeypatch, "remind", "again")
+    spawned(s)
+    spawned(s, SECOND)
+    spawned(s, "a0190b00000004b3")
+    a_sign(s)
+    at = reader_of().at
+    monkeypatch.setattr(time, "time", lambda: at + 0.5)
+    assert mark.on_prompt(told(s, AGENT)) == "remind"
+    assert mark.on_prompt(told(s, SECOND)) is None     # nothing new in the record yet
+    s.context(111_000)                            # a request after the line, no tool call
+    assert mark.on_prompt(told(s, "a0190b00000004b3")) == "again"
+
+
+def test_parallel_foreground_ends_get_a_line_each(monkeypatch):
+    s, handler = first_line(monkeypatch, "remind", "again")
+    assert mark.on_tool(agent_call(s, finished())) == "remind"
+    assert mark.on_tool(agent_call(s, finished(SECOND))) == "again"
+
+
+def test_an_end_in_the_step_of_the_first_line_gets_none_and_after_a_parallel_call_one(
+        monkeypatch):
+    s, handler = first_line(monkeypatch, "one too many")
+    spawned(s)
+    spawned(s, SECOND)
+    assert mark.on_prompt(told(s, AGENT)) is None
+    a_sign(s)                                     # a call that ran beside the first
+    assert mark.on_prompt(told(s, SECOND)) == "one too many"
+
+
+def test_an_end_after_the_endpoint_was_replaced_gets_a_line(monkeypatch):
+    s, handler = first_line(monkeypatch, "remind")
+    spawned(s)
+    mark.reset()                                  # a new endpoint process
+    assert mark.on_tool(s.event(env=ONLY_CROSSING)) is None      # its first read catches up
+    assert mark.on_tool(s.event(env=ONLY_CROSSING)) is None
+    assert mark.on_prompt(told(s, AGENT)) == "remind"
+
+
+# The first line, and an end beside it.
+
+def test_an_end_on_the_call_that_crosses_adds_nothing(monkeypatch):
+    handler = Handler(monkeypatch, "recycle", "too many")
+    s = Session()
+    s.settle(ONLY_CROSSING)
+    s.context(110_000)
+    assert mark.on_tool(agent_call(s, finished())) == "recycle"
+    a_sign(s)
+    assert len(handler.got) == 1
+
+
+def test_an_end_while_the_first_line_is_owed_adds_nothing(monkeypatch):
+    handler = Handler(monkeypatch, RuntimeError("busy"), "recycle", "too many")
+    s = crossed()
+    spawned(s)
+    assert mark.on_tool(s.event(env=ONLY_CROSSING)) is None
+    assert mark.on_prompt(told(s, AGENT)) == "recycle"
+    assert reminded(handler) == [] and len(handler.got) == 2
+
+
+def test_a_crossing_passed_by_the_turns_last_request_gives_its_first_line_at_the_end(
+        monkeypatch):
+    handler = Handler(monkeypatch, "recycle", "too many")
+    s = Session()
+    s.settle(ONLY_CROSSING)
+    spawned(s)
+    s.context(110_000)                            # the turn's last request: no tool call
+    assert mark.on_prompt(prompt(s)) is None      # a prompt that tells no end reads nothing
+    assert mark.on_prompt(told(s, AGENT)) == "recycle"
+    [first] = handler.got
+    assert not first.is_reminder and first.tokens == 110_000
+    assert on_disk()["readers"]["main"]["crossing"]["tokens"] == 110_000
+    assert mark.on_prompt(told(s, AGENT)) is None
+
+
+# A reminder's line comes once, whatever went wrong the first time.
+
+def test_a_reminder_whose_handler_raised_is_given_once(monkeypatch):
+    s, handler = first_line(monkeypatch, RuntimeError("busy"), "remind")
+    spawned(s)
+    a_sign(s)
+    assert mark.on_prompt(told(s, AGENT)) is None
+    assert mark.on_tool(s.event(env=ONLY_CROSSING)) == "remind"
+    a_sign(s)
+    assert len(handler.got) == 3 and handler.got[1] == handler.got[2]
+
+
+def test_a_reminder_answered_late_is_given_once(monkeypatch):
+    s, handler = first_line(monkeypatch, "remind")
+    spawned(s)
+    a_sign(s)
+    short_wait(monkeypatch)
+    handler.go.clear()
+    assert mark.on_prompt(told(s, AGENT)) is None
+    handler.finish()
+    assert on_disk()["waiting"]["lines"] == ["remind"]
+    assert mark.on_tool(s.event(env=ONLY_CROSSING)) == "remind"
+    assert mark.on_prompt(told(s, AGENT)) is None   # no new request since it went out
+    assert len(handler.got) == 2
+
+
+def test_an_endpoint_replaced_with_a_reminder_open_gives_it_once(monkeypatch):
+    s, handler = first_line(monkeypatch, RuntimeError("busy"), "remind")
+    spawned(s)
+    a_sign(s)
+    assert mark.on_prompt(told(s, AGENT)) is None
+    assert on_disk()["owed"]["crossing"]["is_reminder"] is True
+    mark.reset()                                  # a new endpoint process
+    said = [mark.on_tool(s.event(env=ONLY_CROSSING)) for _ in range(3)]
+    assert said == [None, "remind", None]         # its first read catches up
+    assert len(reminded(handler)) == 2 and "owed" not in on_disk()
+
+
+def test_an_endpoint_replaced_after_a_reminder_gives_none_until_the_next_end(monkeypatch):
+    s, handler = first_line(monkeypatch, "remind", "again")
+    spawned(s)
+    spawned(s, SECOND)
+    a_sign(s)
+    assert mark.on_prompt(told(s, AGENT)) == "remind"
+    mark.reset()
+    assert [mark.on_tool(s.event(env=ONLY_CROSSING)) for _ in range(3)] == [None] * 3
+    assert len(handler.got) == 2
+    assert mark.on_prompt(told(s, SECOND)) == "again"
+
+
+def test_an_endpoint_replaced_while_idle_gives_the_reminder_at_the_ends_prompt(monkeypatch):
+    s, handler = first_line(monkeypatch, "remind")
+    spawned(s)
+    mark.reset()
+    assert mark.on_turn(turn_ended()) is None     # not held: nothing made, nothing read
+    assert mark._sessions == {}
+    assert mark.on_prompt(told(s, AGENT, opens=True)) == "remind"
+    assert [c.is_reminder for c in handler.got] == [False, True]
+
+
+def test_a_first_read_from_before_a_compaction_does_not_count(monkeypatch):
+    import time
+
+    s, handler = first_line(monkeypatch, "remind")
+    spawned(s)
+    at = reader_of().at                           # the newest request's time
+    mark.reset()
+    monkeypatch.setattr(time, "time", lambda: at + 0.001)
+    mark.floor(_ready("compact", ONLY_CROSSING))
+    assert mark.on_prompt(told(s, AGENT, opens=True)) is None
+    s.context(111_000)
+    assert mark.on_tool(s.event(env=ONLY_CROSSING)) == "remind"
+
+
+@pytest.mark.parametrize("past", [True, False])
+def test_after_a_compaction_a_reminder_waits_for_a_reading(monkeypatch, past):
+    import time
+
+    s, handler = first_line(monkeypatch, "remind")
+    spawned(s)
+    a_sign(s)
+    at = reader_of().at
+    monkeypatch.setattr(time, "time", lambda: at + 0.001)
+    mark.floor(_ready("compact", ONLY_CROSSING))
+    assert mark.on_prompt(told(s, AGENT)) is None
+    assert mark.on_prompt(prompt(s)) is None
+    if past:
+        s.context(111_000)
+        assert mark.on_tool(s.event(env=ONLY_CROSSING)) == "remind"
+        assert len(reminded(handler)) == 1
+    else:
+        below(s)
+        assert mark.on_tool(s.event(env=ONLY_CROSSING)) is None
+        assert mark.on_tool(s.event(env=ONLY_CROSSING)) is None
+        assert reminded(handler) == [] and "owed" not in on_disk()
+
+
+def test_a_fault_in_a_reminder_costs_only_the_reminder(monkeypatch, caplog):
+    s, handler = first_line(monkeypatch, "remind")
+    spawned(s)
+    a_sign(s)
+
+    def broken(text):
+        raise RuntimeError("no catalog")
+
+    monkeypatch.setattr(sessions, "ended_tasks", broken)
+    session = mark._session("claude", SESSION)
+    with session.lock:
+        session.wait(["a line that waits"])
+    assert mark.on_prompt(told(s, AGENT)) == "a line that waits"
+    assert reminded(handler) == [] and "reminder" in caplog.text
+
+
+def test_a_marks_file_without_a_reminder_is_as_it_was(monkeypatch):
+    Handler(monkeypatch, RuntimeError("busy"), "recycle")
+    s = crossed()
+    assert mark.on_tool(s.event(env=ONLY_CROSSING)) is None
+    text = mark.state_file("claude", SESSION).read_text()
+    assert "is_reminder" not in text
+    assert sorted(json.loads(text)["owed"]["crossing"]) == [
+        "at", "harness", "mark", "model", "session_id", "threshold", "tokens"]
+
+
+def test_a_crossing_names_a_reminder_only_when_it_is_one():
+    plain = mark.Crossing("claude", SESSION, "1x", 110_000, 100_000, MODEL, NOW)
+    again = mark.Crossing("claude", SESSION, "1x", 110_000, 100_000, MODEL, NOW,
+                          is_reminder=True)
+    assert "is_reminder" not in plain.as_dict() and not plain.is_reminder
+    assert again.as_dict() == {**plain.as_dict(), "is_reminder": True}
+    assert mark.Crossing(**plain.as_dict()) == plain
+    assert mark.Crossing(**again.as_dict()) == again != plain
+    with pytest.raises(TypeError):
+        mark.Crossing("claude", SESSION, "1x", 110_000, 100_000, MODEL, NOW,
+                      True)  # noqa: FBT003 -- is_reminder must refuse a position
+
+
+def test_a_turns_end_makes_no_session_and_answers_none():
+    assert mark.on_turn(turn_ended()) is None
+    assert mark.on_turn(turn_ended(env={})) is None
+    assert mark.on_turn(SimpleNamespace()) is None
+    assert mark._sessions == {}
+
+
+def test_an_endpoint_replaced_while_idle_gives_a_waiting_reminder_at_the_ends_prompt(
+        monkeypatch):
+    s, handler = first_line(monkeypatch, "remind", "too many")
+    spawned(s)
+    spawned(s, SECOND)
+    a_sign(s)
+    short_wait(monkeypatch)
+    handler.go.clear()
+    assert mark.on_prompt(told(s, AGENT)) is None
+    handler.finish()                              # its line waits, on disk
+    mark.reset()
+    assert mark.on_prompt(told(s, SECOND, opens=True)) == "remind"
+    assert len(reminded(handler)) == 1
