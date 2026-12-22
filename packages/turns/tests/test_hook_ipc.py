@@ -16,10 +16,6 @@ from moxi_turns.endpoint import Endpoint
 from moxi_turns.results import StopFacts
 from conftest import end_endpoint
 
-needs_endpoint = pytest.mark.skipif(sys.platform == "win32",
-                                    reason="moxi.ipc's named pipe server comes later")
-
-
 class IpcHarness(FakeHarness):
     name = "claude"
     can = frozenset({"deliver", "only-if-idle", "stop-handler", "after-tool"})
@@ -93,7 +89,6 @@ def served(turns_env):
         end_endpoint(endpoint)
 
 
-@needs_endpoint
 def test_session_hooks_answer_in_claude_codes_form_over_ipc(monkeypatch, served):
     harness, endpoint, server = served
     output = _ping(monkeypatch, server.name, "SessionStart",
@@ -117,7 +112,6 @@ def test_session_hooks_answer_in_claude_codes_form_over_ipc(monkeypatch, served)
     assert len(harness.placed) == 1
 
 
-@needs_endpoint
 def test_a_tool_hook_and_a_foreign_session_over_ipc(monkeypatch, served):
     harness, endpoint, server = served
     output = _ping(monkeypatch, server.name, "PostToolUse",
@@ -136,7 +130,6 @@ def _io(frame):
     return {k: frame[k] for k in codex_hooks.IO_FIELDS if k in frame}
 
 
-@needs_endpoint
 def test_a_named_tools_input_and_response_come_whole_over_ipc(monkeypatch, served):
     harness, endpoint, server = served
     response = {"status": 200, "json": "t" * 150_000, "summary": "12 triggers"}
@@ -151,7 +144,6 @@ def test_a_named_tools_input_and_response_come_whole_over_ipc(monkeypatch, serve
         {"tool_input": {"action": "list"}, "tool_response": response}, {}, {}]
 
 
-@needs_endpoint
 def test_a_pair_past_the_message_cap_is_dropped_and_the_call_still_asked(monkeypatch,
                                                                        served):
     harness, endpoint, server = served
@@ -199,7 +191,6 @@ def test_a_codex_ping_forwards_no_input_or_response():
         == {"tool_name": "RemoteTrigger", "tool_input": {"a": 1}, "tool_response": "r"}
 
 
-@needs_endpoint
 def test_a_stop_block_over_ipc_is_acknowledged_once_printed(monkeypatch, served):
     harness, endpoint, server = served
     session = Session(endpoint.address, endpoint.session(), endpoint_dir=endpoint.dir)
@@ -268,3 +259,93 @@ def test_the_command_form_refuses_a_word_no_shell_reads_alike(char):
         return
     with pytest.raises(codex_hooks.CommandFormError):
         codex_hooks.hook_command(ping, codex_hooks.EVENTS[0], "h", 1)
+
+
+# -- what is a pipe -------------------------------------------------------------------------
+
+@pytest.mark.parametrize("address", [
+    "\\\\.\\pipe\\moxi-turns-codex-0123456789ab-hooks-01234567-89abcdef",
+    "\\\\?\\pipe\\x", "\\\\.\\PIPE\\x", "\\\\?\\Pipe\\x", "\\\\.\\pipe\\"])
+def test_a_pipes_address_is_a_pipe(address):
+    assert codex_hooks.is_pipe(address)
+
+
+@pytest.mark.parametrize("address", [
+    "/run/user/1000/moxi/turns/codex-0123456789ab-hooks.sock", "", "\\\\.\\pipe",
+    "\\\\.\\pipes\\x", "\\\\.\\pip\\x", "\\.\\pipe\\x", "\\\\\\pipe\\x",
+    "//./pipe/x", "\\\\x\\pipe\\x", " \\\\.\\pipe\\x", "C:\\pipe\\x", None, 7])
+def test_anything_else_is_no_pipe(address):
+    assert not codex_hooks.is_pipe(address)
+
+
+def test_the_codex_host_answers_over_ipc_on_windows_alone(monkeypatch):
+    import socket
+
+    from moxi_turns import codex_host
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert not codex_hooks.answers_over_ipc()
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert codex_hooks.answers_over_ipc()
+    # Whether or not this Python has Unix sockets, and the host is still refused there.
+    monkeypatch.delattr(socket, "AF_UNIX", raising=False)
+    assert codex_hooks.answers_over_ipc()
+    assert codex_host.codex_host_refusal() == codex_host.WINDOWS_REFUSAL
+
+
+# -- a Python with no Unix sockets ----------------------------------------------------------
+
+def test_without_af_unix_the_raw_socket_is_nobody(monkeypatch, tmp_path):
+    import socket
+
+    from moxi_turns import protocol
+
+    monkeypatch.delattr(socket, "AF_UNIX", raising=False)
+    with pytest.raises(OSError, match="AF_UNIX"):
+        protocol.connect(tmp_path / "h.sock")
+    verdict, error = protocol.probe(tmp_path / "h.sock")
+    assert verdict == protocol.UNKNOWN and "AF_UNIX" in str(error)
+    assert protocol.v1_hello(tmp_path) is None
+    assert not codex_hooks.host_answers(
+        {"session_id": "s", "tool_name": "Bash"},
+        {codex_hooks.HOST_ENV: str(tmp_path / "h.sock")})
+
+
+# -- the other hosts make the calls they make today ---------------------------------------
+
+class _Counted(codex_hooks.IpcHookServer):
+    """A hook server that keeps the methods it was asked, in order."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.methods = []
+
+    async def _handle(self, conn, method, params):
+        self.methods.append(method)
+        return await super()._handle(conn, method, params)
+
+
+@pytest.mark.parametrize("form", ["claude", "opencode", "acp"])
+def test_the_other_hosts_pings_make_no_new_call(monkeypatch, turns_env, form):
+    harness = IpcHarness()
+    harness.name = form
+    endpoint = Endpoint(harness, registry=_registry(), session_id=harness.session_id).open()
+    render = codex_hooks.render_opencode if form == "opencode" else None
+    server = _Counted(harness, codex_hooks.hooks_name(endpoint.name), render=render).start()
+    session = Session(endpoint.address, endpoint.session(), endpoint_dir=endpoint.dir)
+    hold = session.handle_stops(lambda facts: "reply before stopping")
+    harness.start_turn()
+    try:
+        _ping(monkeypatch, server.name, "SessionStart",
+              {"session_id": "sess-1", "source": "startup"})
+        _ping(monkeypatch, server.name, "UserPromptSubmit",
+              {"session_id": "sess-1", "prompt_id": "p-1", "prompt": "hello"})
+        _ping(monkeypatch, server.name, "PostToolUse",
+              {"session_id": "sess-1", "tool_name": "Bash", "tool_use_id": "u1"})
+        _ping(monkeypatch, server.name, "Stop", {"session_id": "sess-1", "prompt_id": "p-1"})
+        # The server answers each hello itself; the handler sees the rest.
+        assert server.methods == [codex_hooks.HOOK_METHOD] * 4 + [codex_hooks.PRINTED_METHOD]
+    finally:
+        hold.close()
+        server.stop()
+        end_endpoint(endpoint)

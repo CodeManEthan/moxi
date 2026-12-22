@@ -30,7 +30,7 @@ from . import settings as own
 from . import state as states
 
 #: The event that records a build's level.
-LEVEL = "build.level"
+LEVEL = queue_log.LEVEL
 #: Where a level stands against the plain level, by order.
 BEFORE, PLAIN, AFTER = "before", "plain", "after"
 #: The `unanswered` a level that asks and sets none reads.

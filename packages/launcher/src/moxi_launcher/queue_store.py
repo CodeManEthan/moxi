@@ -44,7 +44,10 @@ transaction; `displace` ends a building base for an ordinary job in one.
 (`CHECK_OWED`) and writes its decision, the check job it adds and their notices in one.
 `add` may take a decision that reads every job not ended and changes jobs beside the new
 one in the same transaction. The fix-job guard uses it to refuse a second fixer or replace
-one with its hand-off without a race between the check and insert.
+one with its hand-off without a race between the check and insert. `replace` gives a job
+a new brief and settings in its own row the same way: its decision reads every other job
+not ended, and the row is written only while its state, brief, settings and runs are
+still those that were checked (a rank from `write_first_ranks` aside, which it keeps).
 
 Every write is one transaction. `sweep` deletes ended jobs and their events older than
 `queue.keep_days` only after every notice obligation is resolved, and base builds that
@@ -757,8 +760,10 @@ def update(conn: sqlite3.Connection, seq: int, *, expect: Iterable[str] | None =
            **changes: Any) -> Job | None:
     """Change one job and add `events`, in one transaction. With `expect`, only while the
     job's state is one of those; returns None and changes nothing otherwise. `changes`
-    names columns (`settings` and `runs` as values, written as JSON); a change of `state`
-    to an end state sets `ended_at`. A settings change cannot set or remove `first_rank`,
+    names columns (`settings` and `runs` as values, written as JSON); `settings` may be a
+    function, given the settings on the row read in this transaction and returning the new
+    ones, so a write made since the caller's read is not undone. A change of `state` to an
+    end state sets `ended_at`. A settings change cannot set or remove `first_rank`,
     `count_wait` or `count_apart`: it always keeps the values on the row read in this
     transaction. Only `counting`'s writes change the last two: `admit`, run after the
     job is read, returns them for a command job's first write (or raises, writing
@@ -777,7 +782,8 @@ def update(conn: sqlite3.Connection, seq: int, *, expect: Iterable[str] | None =
         for name, value in changes.items():
             if name in ("settings", "runs"):
                 if name == "settings":
-                    settings = {k: v for k, v in dict(value).items() if k not in KEPT}
+                    given = value(job.settings) if callable(value) else value
+                    settings = {k: v for k, v in dict(given).items() if k not in KEPT}
                     settings.update({k: job.settings[k] for k in KEPT if k in job.settings})
                     for key in COUNT_KEYS:
                         if key in counted:
@@ -799,6 +805,38 @@ def update(conn: sqlite3.Connection, seq: int, *, expect: Iterable[str] | None =
         for event in events:
             _add_event(conn, new, event, when)
         return new
+
+
+def _as_checked(job: Job) -> tuple[Any, ...]:
+    """What a replace checked of a row: all but its rank and its times."""
+    return (job.state, job.brief, {k: v for k, v in job.settings.items() if k != FIRST_RANK},
+            list(job.runs), job.work, job.harness, job.chain, job.notify, job.cwd,
+            job.request_id)
+
+
+def replace(conn: sqlite3.Connection, was: Job, *, brief: str, settings: Mapping[str, Any],
+            columns: Mapping[str, Any], event: NewEvent,
+            decide: Callable[[Job, list[Job]], None] | None = None,
+            at: str | None = None) -> Job | None:
+    """Give job `was` a new `brief` and `settings`, the columns that mirror them
+    (`columns`: `harness`, `work`, `notify`, `cwd`) and `event`, in one transaction, on
+    the row as it is then. `decide`, given the row and every other job not ended, raises
+    to refuse, and its refusal rolls the whole write back. None, writing nothing, when
+    the row's state, brief, settings or runs are no longer `was`'s (a rank aside, which
+    the write keeps, as `update` keeps it). Raises `store.TooLarge` for a brief past the
+    store's cap. The row keeps its `seq`, id, chain, state, runs and times."""
+    store._check_size("brief", brief)
+    when = at or store.now()
+    with store._writing(conn):
+        job = get(conn, was.seq)
+        if job is None or _as_checked(job) != _as_checked(was):
+            return None
+        if decide is not None:
+            decide(job, [_job(v) for v in conn.execute(
+                _SELECT + " WHERE state NOT IN ('done','failed','removed') AND seq != ? "
+                "ORDER BY seq", (was.seq,))])
+        return update(conn, was.seq, events=(event,), at=when, brief=brief,
+                      settings=settings, **dict(columns))
 
 
 @dataclass(frozen=True)
@@ -1175,6 +1213,7 @@ __all__ = [
     "owed_checks",
     "positions",
     "pull_refused",
+    "replace",
     "set_told",
     "stage_jobs",
     "sweep",

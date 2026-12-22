@@ -77,14 +77,13 @@ modes = ["interactive", "exec"]
 [search]
 type = "bool"
 default = false
-posture = true
-doc = "Turn on live web search. Moxi can't judge what it does to asking, so it is a posture row."
+doc = "Turn on live web search; Codex searches the web without asking."
 fork = "copy"
 group = "tools"
 sub = "Web & browser"
 label = "Web search"
 flag = "--search"
-modes = ["interactive"]
+modes = { interactive = "--search", host = { flag = "--option", value = "web_search=\"live\"" } }
 
 [add_dir]
 type = "list"

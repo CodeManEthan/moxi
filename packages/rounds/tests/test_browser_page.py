@@ -1104,15 +1104,19 @@ def test_stalls_and_unresolved_queue_notices_are_visible(
     own = ui_shells(**ui_shell_options)
     with page_kit.under(own):
         page_kit.seed(page_kit.shell_home(own) / "notes")
-        key = [BUSY, "B1", "check"]
-        notices.append({"event": notices.SEEN, "obligation": key,
-                        "revision": "browser-stall"}, now=0)
-        notices.append({"event": notices.DUE, "obligation": key,
-                        "revision": "browser-stall"}, now=3600)
-        notices.append({"event": notices.SENT, "obligation": key,
-                        "revision": "browser-stall", "delivery": [{
+        notices.append({"event": notices.FREE, "id": "browser-free", "name": BUSY,
+                        "scope": "B1", "step": "check"}, now=0)
+        notices.append({"event": notices.TOLD, "id": "browser-told",
+                        "recipient": "owner-a", "owner": True, "text": "stuck",
+                        "stalls": [{"name": BUSY, "scope": "B1", "step": "check",
+                                    "free": "browser-free",
+                                    "since": "1970-01-01T00:00:00Z"}],
+                        "key": ["stalls", "owner-a", "browser-told"]}, now=3600)
+        notices.append({"event": notices.SENT, "told": "browser-told", "delivery": [{
                             "to": "owner-a", "delivery": telling.ERROR, "owner": True,
                             "why": "socket broke", "message_id": None}]}, now=3600)
+        (notices.record_file().with_name(notices.RECORD)).write_text(
+            "{\"event\": \"seen\", \"obligation\": [\"" + BUSY + "\", \"B9\", \"build\"]}\n")
         queue_file.append("kestrel", {
             "event": queue_file.TOLD, "key": "landed:lead", "to": "lead-a",
             "about": "B1 landed", "text": "B1 landed on main.",

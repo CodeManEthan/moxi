@@ -179,8 +179,11 @@ class Round:
     #: Its lead, as `leads.of` gives it: `{"name", "from"}`, or None with neither its
     #: own nor its project's.
     lead: Mapping | None = None
-    #: Each round obligation whose unchanged threshold was reached.
+    #: Each stall that was told and has not ended.
     stalls: tuple[Mapping, ...] = ()
+    #: Stages whose only open jobs have been held long enough to mark, each
+    #: `{"name", "scope", "since"}`.
+    held_jobs: tuple[Mapping, ...] = ()
     #: Each stage of it on hold whose build has not finished, as `on_hold.listed` gives
     #: them.
     on_hold: tuple[Mapping, ...] = ()
@@ -196,6 +199,7 @@ class Round:
                 "counts": dict(self.counts),
                 "standing": self.standing,
                 "stalls": [dict(one) for one in self.stalls],
+                "held_jobs": [dict(one) for one in self.held_jobs],
                 "on_hold": [dict(one) for one in self.on_hold],
                 "ended": None if self.ended is None else dict(self.ended)}
 
@@ -258,8 +262,17 @@ def rounds(project: str | None = None, *, ended: bool = False, settings=None,
                 settings=found[0].settings if found else settings, now=now))
         return looked[0]
 
+    record: list[notices.Book] = []
+
+    def stall_record() -> notices.Book:
+        # Fold the stall record once for the whole list, the first time it is asked.
+        if not record:
+            record.append(notices.book())
+        return record[0]
+
     listed = []
     for one in found:
+        stalls_on = one.settings is None or bool(one.settings["notices.tell_stalls"])
         own_log = index.read(one.home.project, one.home.rounds_dir)
         for summary in one.rounds:
             if summary.unreadable is not None:
@@ -270,8 +283,12 @@ def rounds(project: str | None = None, *, ended: bool = False, settings=None,
                     summary.name, summary.project, str(summary.log_dir),
                     status=summary.status, flow=summary.flow, ended=summary.ended,
                     lead=leads.chosen(summary.lead, one.home.lead),
-                    stalls=tuple(notices.stalled_rows(summary.name,
-                                                      settings=one.settings)),
+                    stalls=tuple(notices.stalled_rows(
+                        summary.name, settings=one.settings,
+                        folded=stall_record() if stalls_on else None)),
+                    held_jobs=tuple(notices.held_job_rows(
+                        summary.name, now=now, settings=one.settings,
+                        folded=stall_record() if stalls_on else None)),
                     on_hold=() if ended else on_hold.listed(summary, own_log),
                     step=_step(summary, one, opened, seen=seen.get(summary.name),
                                on_closed=on_closed, read_git=read_git),
@@ -306,10 +323,15 @@ def rounds_as_text(listing: Rounds) -> str:
         design = "" if one.standing is None else f"   design: {one.standing}"
         step = "" if one.ended is not None else f"   step {steps.said(one.step)}"
         stalled = "" if not one.stalls else f"   stalled: {len(one.stalls)}"
+        held = ""
+        if one.held_jobs:
+            held = "   " + ", ".join(
+                f"{row['scope']} job held since {times.moment(row['since'])}"
+                for row in one.held_jobs)
         waits = ("" if not one.on_hold
                  else f"   {on_hold.WORDS}: {on_hold.listed_said(one.on_hold)}")
-        lines.append(f"{one.name}   {how}   flow {one.flow}{step}{design}{stalled}{waits}   "
-                     f"{counts}")
+        lines.append(f"{one.name}   {how}   flow {one.flow}{step}{design}{stalled}{held}"
+                     f"{waits}   {counts}")
     if not listing.rounds:
         kind = "has ended" if listing.ended else "is open"
         where = "" if listing.project is None else f" of {listing.project}"

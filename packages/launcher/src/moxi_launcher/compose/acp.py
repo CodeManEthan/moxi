@@ -13,7 +13,9 @@ the session is ready (`Composition.first`), as a Codex or OpenCode host launch's
 The ACP adapter mints the session id, so a fresh launch carries none; a resume
 (`Context.resume`) passes the stored one on `--resume`. What the host takes no flag
 for is refused, never dropped: a `model` row the harness's ACP mode doesn't take, flags passed on, a fork, and a comms
-name. Where the harness's catalog has an `acp` mode, its other rows are checked against
+name. So are `keep_warm` on and `recycle_on_expiry` set (`refuse_cache_rows`), since the
+host doesn't tell cache where the session is kept.
+Where the harness's catalog has an `acp` mode, its other rows are checked against
 it: a row the mode takes goes to the host (`--mode`) or, by `--agent-arg`, to the agent's
 own command line; one it does not take is refused when it was chosen for this launch, and
 left out and recorded when it is only a default (`catalog.fit`).
@@ -75,6 +77,24 @@ class NotCarried(catalog.Refused):
     code = "not-carried"
 
 
+def cache_row_problem(row: str, harness: str) -> tuple[str, str]:
+    """Why an ACP launch of `harness` can't take the cache-timer row `row` set: its
+    problem and hint. Both rows hang on cache's timer, which reads a session's clock where
+    its host reports the session's cache source, and turns' ACP host reports none. The
+    composer refuses by this rule, the resolver leaves a `[defaults]` value out by it, and
+    a replay leaves out a value its row holds by it."""
+    return (f"{harness}'s ACP launch can't take {row}: turns' ACP host doesn't tell "
+            "cache where the session is kept, so nothing would keep it warm or recycle it",
+            f"leave {row} out, or launch with another target")
+
+
+def refuse_cache_rows(values: Mapping[str, object], harness: str) -> None:
+    """Refuse (`NotCarried`) `keep_warm` on or `recycle_on_expiry` set for an ACP launch
+    of `harness` (`cache_row_problem`)."""
+    for row in common.cache_rows_set(values):
+        raise NotCarried(row, *cache_row_problem(row, harness))
+
+
 def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     """Compose one launch on the `acp` target. Pure: reads only `values` and `ctx`."""
     harness = str(values.get("harness") or "claude")
@@ -94,6 +114,7 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
         why = plain.not_carried(harness, name)
         if why is not None and catalog.is_set(values.get(name)):
             raise NotCarried(name, *why)
+    refuse_cache_rows(values, harness)
     extra = [str(token) for token in values.get(catalog.EXTRA) or ()]
     if extra:
         raise NotCarried(catalog.EXTRA, "turns' ACP host takes no flags passed on",
@@ -180,4 +201,11 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
                                  *(() if ctx.own_key is None else (own_key.LINE,))))
 
 
-__all__ = ["MODE", "NotCarried", "TARGET", "compose"]
+__all__ = [
+    "MODE",
+    "NotCarried",
+    "TARGET",
+    "cache_row_problem",
+    "compose",
+    "refuse_cache_rows",
+]

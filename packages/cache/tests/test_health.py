@@ -91,7 +91,7 @@ def test_a_watcher_not_reading_fails_with_the_doctors_words(unit_states):
                        "isn't used the watcher has nothing to list: stop it with moxi "
                        "services stop cache/watch until the next login, or turn it off for "
                        "good with moxi uninstall cache; either one also stops keep-warm "
-                       "and recycle on expiry for OpenCode launches")
+                       "and recycle on expiry for OpenCode and Codex launches")
 
 
 def test_a_watcher_that_never_listed_fails():
@@ -143,6 +143,9 @@ def test_two_old_records_with_no_clock_fail():
                                                   ("opencode", "no-cache", "free"),
                                                   ("opencode", "unknown", "no-source"),
                                                   ("opencode", "unknown", "no-pair"),
+                                                  ("codex", "unknown", "no-source"),
+                                                  ("codex", "unknown", "not-whole"),
+                                                  ("codex", "unknown", "no-drift-record"),
                                                   ("claude", "no-cache", "unknown-harness")])
 def test_records_whose_verdict_is_the_models_or_the_hosts_take_no_part(harness, kind, code):
     _reading(NOW - 2, NOW - 2)
@@ -160,9 +163,35 @@ def test_an_unknown_claude_record_still_takes_part_beside_an_opencode_one():
     assert row.state == "warn" and row.detail.endswith(f": {SIDS[0]}")
 
 
+def test_unknown_codex_records_take_no_part_beside_an_old_claude_one_that_does():
+    _reading(NOW - 2, NOW - 2)
+    _record(SIDS[0], clock=False)
+    _record(SIDS[1], clock=False, harness="codex", code="not-whole")
+    _record(SIDS[2], clock=False, harness="codex", code="no-source")
+    row = health.check(NOW)
+    assert row.state == "warn" and row.detail.endswith(f": {SIDS[0]}")
+
+
+@pytest.mark.parametrize("live", [True, False], ids=["a live codex session", "none"])
+def test_with_no_claude_code_a_live_hosted_codex_session_keeps_the_row_passing(live):
+    """With no Claude Code no account is ever listed: the watcher's live record of a
+    hosted Codex session shows it reads; with none, it reads nothing."""
+    _reading(NOW - 2, None)
+    if live:
+        _record(SIDS[0], harness="codex", started=YOUNG)
+    row = health.check(NOW)
+    if live:
+        assert (row.state, row.detail) == ("ok", "1 live clock record(s), 1 with a clock")
+    else:
+        assert row.state == "fail" and "has never listed Claude's sessions" in row.detail
+        assert records.watching(records.reading(), health.load_records(),
+                                NOW).outcome == records.NOT_READING
+
+
 def test_the_not_reading_fix_says_what_stopping_the_watcher_turns_off():
     assert health.NO_CLAUDE_CODE.endswith(
-        "either one also stops keep-warm and recycle on expiry for OpenCode launches")
+        "either one also stops keep-warm and recycle on expiry for OpenCode and Codex "
+        "launches")
 
 
 def test_one_old_record_with_no_clock_warns():

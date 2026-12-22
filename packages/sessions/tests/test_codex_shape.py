@@ -292,6 +292,91 @@ def test_a_whole_line_one_lists_no_keys_and_says_no_fork(rollout):
     assert meta.unlisted_keys == () and meta.forked_from_id is UNKNOWN
 
 
+# --- Codex 0.172.0's lines -----------------------------------------------------------------
+
+#: Line 1's keys Codex 0.172.0 adds when it is signed in to a ChatGPT account.
+CREATOR_KEYS = {"creator_user_id": "user-made-up-1", "creator_account_id": "acct-made-up-1"}
+
+#: Line-1 keys that stay off `META_KEYS`, each with a made-up value.
+OFF_THE_LIST = {"forked_from_id": "0190c000-0000-7000-8000-0000000c0d00",
+                "forked_from_ordinal_exclusive": 4, "attached_thread": True,
+                "parent_thread_id": "0190c000-0000-7000-8000-0000000c0d00",
+                "agent_nickname": "Hopper", "agent_role": "explorer",
+                "agent_path": "/root/look", "history_base": {"end_ordinal_exclusive": 3},
+                "subagent_history_start_ordinal": 21, "dynamic_tools": [],
+                "selected_capability_roots": ["/work/caps"], "memory_mode": "disabled"}
+
+
+def test_the_new_lines_of_0_172_0_are_recognised_with_their_metadata(sessions):
+    r = CodexRollout(sessions, cli_version="0.172.0", meta_fields=CREATOR_KEYS)
+    r.turn()
+    r.additional_tools()
+    r.item("configuration_update", reasoning={"effort": "high"})
+    r.line("retained_context", {"type": "verified_answer", "question_id": "q-1"})
+    records = read(r.write())
+    [meta] = markers(records, "session_meta")
+    assert meta.cli_version == "0.172.0" and meta.unlisted_keys == ()
+    others = {rec.raw_kind: rec for rec in of(records, Other)}
+    for kind in ("response_item/additional_tools", "response_item/configuration_update",
+                 "retained_context"):
+        assert others[kind].recognised is True, kind
+    tools = others["response_item/additional_tools"]
+    assert tools.extra["metadata"]["history_sequence"] == 1
+    assert tools.extra["role"] == "developer" and tools.extra["tools"]
+    assert others["response_item/configuration_update"].extra["metadata"]
+    assert "metadata" not in others["retained_context"].extra
+
+
+def test_a_dynamic_tools_update_stays_unrecognised(sessions):
+    r = CodexRollout(sessions, cli_version="0.172.0")
+    r.line("dynamic_tools_updated", {"thread_id": r.thread_id, "tools": []})
+    [other] = of(read(r.write()), Other)
+    assert other.raw_kind == "dynamic_tools_updated" and other.recognised is False
+
+
+def test_the_new_line_1_keys_are_listed_and_the_ones_off_the_list_are_not(sessions):
+    r = CodexRollout(sessions, cli_version="0.172.0",
+                     meta_fields={**CREATOR_KEYS, **OFF_THE_LIST})
+    [meta] = markers(read(r.write()), "session_meta")
+    assert meta.unlisted_keys == tuple(OFF_THE_LIST)
+    for key in ("account_scoped", "runtime_workspace_roots", *CREATOR_KEYS):
+        assert key not in meta.unlisted_keys
+    # The creator ids stay in the marker's `extra`, where any unnamed key's value is.
+    assert meta.extra["creator_account_id"] == "acct-made-up-1"
+
+
+#: What every_kind_rollout's lines map to in a 0.153.0 rollout: (kind, raw_kind).
+EVERY_KIND_RECORDS = [
+    ("marker", "session_meta"), ("other", "world_state"), ("marker", "event_msg/task_started"),
+    ("marker", "turn_context"), ("message", "response_item/message"),
+    ("message", "response_item/reasoning"), ("tool_call", "response_item/custom_tool_call"),
+    ("tool_result", "response_item/custom_tool_call_output"),
+    ("request", "token_usage_record"), ("limits", "event_msg/token_count"),
+    ("marker", "event_msg/thread_settings_applied"), ("request", "token_usage_record"),
+    ("other", "event_msg/token_count"), ("limits", "event_msg/token_count"),
+    ("limits", "event_msg/token_count"), ("malformed", ""),
+    ("other", "event_msg/item_completed"), ("marker", "compacted"),
+    ("marker", "event_msg/context_compacted"), ("marker", "event_msg/task_complete"),
+    ("marker", "event_msg/task_started"), ("marker", "turn_context"),
+    ("request", "token_usage_record"), ("limits", "event_msg/token_count"),
+    ("marker", "event_msg/turn_aborted"), ("marker", "event_msg/thread_rolled_back"),
+    ("marker", "response_item/compaction"), ("marker", "event_msg/task_started"),
+    ("marker", "turn_context"), ("request", "token_usage_record"),
+    ("limits", "event_msg/token_count"), ("message", "response_item/message"),
+    ("marker", "event_msg/task_complete")]
+
+
+def test_a_0_153_0_rollout_maps_as_it_always_has(sessions):
+    records = read(every_kind_rollout(sessions).write())
+    assert [(rec.kind, rec.raw_kind) for rec in records] == EVERY_KIND_RECORDS
+    assert all(rec.recognised for rec in of(records, Other))
+    assert markers(records, "session_meta")[0].unlisted_keys == ()
+    # The keys 0.153.0 writes on a spawned or forked thread's line 1 are named as before.
+    r = CodexRollout(sessions / "spawned", meta_fields=OFF_THE_LIST)
+    [meta] = markers(read(r.write()), "session_meta")
+    assert meta.unlisted_keys == tuple(OFF_THE_LIST)
+
+
 def test_settings_turn_and_rollback_markers(rollout):
     turn = rollout.turn("model-a", service_tier="fast")
     rollout.settings("model-b", provider="other", service_tier="flex")

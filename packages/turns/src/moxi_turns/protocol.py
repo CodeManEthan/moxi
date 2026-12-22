@@ -41,7 +41,8 @@ V2_ROOT = "v2"
 HELLO = "hello.json"
 #: A Claude endpoint's internal socket, its runner's leg; no caller uses it.
 MOD_SOCK = "mod.sock"
-#: A Codex endpoint's internal sockets: its app-server's, and its hooks'.
+#: A Codex endpoint's internal sockets: its app-server's, and its hooks' (on Linux and
+#: macOS; on Windows its hooks are answered at a pipe, `codex_hooks.answers_over_ipc`).
 CODEX_APP_SOCK = "codex-app.sock"
 CODEX_HOOKS_SOCK = "codex-hooks.sock"
 #: The internal sockets an endpoint may move to a short path (`endpoint_socket`).
@@ -338,8 +339,12 @@ def probe(path: Path | str, timeout: float = 0.5) -> tuple[str, OSError | None]:
     Only ECONNREFUSED and ENOENT are `STALE`. Anything else (a full backlog, a foreign
     owner, a path too long, a timeout) is `UNKNOWN` with its error. A host's internal leg
     uses it on its own socket; a version 2 endpoint's address is never judged by it.
+    Where this Python has no Unix sockets (Windows) it is `UNKNOWN` with that error.
     """
-    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        sock = _unix_socket()
+    except OSError as exc:
+        return UNKNOWN, exc
     sock.settimeout(timeout)
     try:
         sock.connect(str(path))
@@ -354,8 +359,9 @@ def probe(path: Path | str, timeout: float = 0.5) -> tuple[str, OSError | None]:
 
 
 def connect(path: Path | str, timeout: float = CONNECT_TIMEOUT) -> "LineConn":
-    """A line connection to the Unix socket at `path`. Raises `OSError`."""
-    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    """A line connection to the Unix socket at `path`. Raises `OSError`, which says so
+    where this Python has no Unix sockets (Windows)."""
+    sock = _unix_socket()
     sock.settimeout(timeout)
     try:
         sock.connect(str(path))
@@ -364,6 +370,15 @@ def connect(path: Path | str, timeout: float = CONNECT_TIMEOUT) -> "LineConn":
         raise
     sock.settimeout(None)
     return LineConn(sock)
+
+
+def _unix_socket() -> socket.socket:
+    """A new Unix stream socket. Raises `OSError` where this Python has none."""
+    family = getattr(socket, "AF_UNIX", None)
+    if family is None:
+        raise OSError("this Python has no Unix sockets (AF_UNIX), so nothing can be "
+                      "reached at a socket path here")
+    return socket.socket(family, socket.SOCK_STREAM)
 
 
 class LineConn:

@@ -1952,7 +1952,12 @@ the round's log, with who passed it) and joins it ahead of every member that is 
 urgent; urgent members are batched only with each other, and even while the queue is
 paused. The mark belongs to the build, not to one join: every later finish of it joins
 urgent, with `--urgent` or without, through an ejection, a move of its branch, a split, a
-pause and every check again, until it lands or is dropped. `finish --urgent` on a build
+pause and every check again, until it lands or is dropped. The mark counts only while
+the build has no level on record (see Urgency levels and kinds): once a `build.level` of
+its stage stands after its commission, whether written before the mark or after it, the
+round's log no longer reads the build as urgent, so its next finish joins urgent only
+with `--urgent`, and `show`, `next` and `queue` no longer say it stays urgent.
+`finish --urgent` on a build
 already waiting at its tip and not urgent makes that member urgent where it stands, so it
 is taken ahead of every member that is not. While the mark holds, `show` gives the
 build's queue line with who marked it, `next` and `queue` say it stays urgent when it is
@@ -2434,37 +2439,78 @@ appends a dropped row for every listed source without deleting history. After a 
 a result that reached someone is still recorded, so a later refusal doesn't list the
 notice again.
 
-The 15-minute rounds notice timer also watches the read-only result of `moxi
-rounds next`. Each round or stage obligation has its own semantic clock. After
-`defaults.stall_notice_minutes` (60 by default, project-overridable from 10 through
-1440), the owner and current round lead receive one notice for that unchanged revision.
+The 15-minute rounds notice timer tells work that started and then sat free. A stage
+has started when it has an open build, or when its lead recorded a start and its
+commission is ready. A round's own step (`design`, `verify-design`, a step of the
+user's own) has started when the round has a claim of it, or a frozen design; `retro`
+is never told. A switch the lead owes has started once its build has landed. A stage
+nobody commissioned or gave a start is not a stall.
+
+Started work is not told while a queue job of it is open, a launch runs in its
+worktree (a round's own step: in the round's folder), the merge queue has it waiting
+or in a batch, it was commissioned on another machine, it waits on another stage or
+round, it is marked held, or it waits for the operator. A member the lander handed
+back is not in hand.
+
+The wait starts when a pass first finds the work free, and only ever starts later.
+After `defaults.stall_notice_minutes` (60 by default, project-overridable from 10
+through 1440) with nothing touching it, the queue owner is told every stall of that
+pass in one message, and each round's lead is told its own, once. A lead who is the
+owner is told once. A touch is an event in the round's log that names the work
+(`act.agent` does not), a commit on the build's branch, the end of a queue job of it,
+or a new row about it in the merge queue's file. Touched work starts its wait over.
+Every message of a pass is written down before the first is sent, and a later pass
+sends one again only when comms holds nothing for it and no result was recorded. A
+stall counts as told for each recipient apart: a pass that stops after the owner's
+message and before a lead's tells that lead on the next pass, and the owner nothing
+more. A pass confirms the stalls it found still free in its own `pass` row; a stall
+gets a row of its own again only when its step changes. A stall no pass has confirmed
+for 45 minutes, as when its round can't be read, starts its wait over. The stalls and
+held jobs of a round that ended, or that its project no longer lists, end; those of a
+round or project that can't be listed stay.
+
 Where comms offers the heads-up (its interface 6), the tell names the stall's subject,
-`<round> <stage> <step> ready, not started`, and comms sends one heads-up to its
-heads-up name when the lead's copy is held because the lead's session is cold or no
-session holds the name.
-Durable operator work is exempt, a switch step that is the operator's or waits on the
-operator's answer among it. Open stalls appear in `moxi rounds list`, `moxi rounds
-next --json` and the Rounds page even when comms is unavailable. The timer is off until
-`notices.timer = true` is set in rounds' config. While it is off, a failed notice waits
-for a later lander to retry it, and no stall is found or told.
+`<round> <stage> stuck at <step>`, or `N stages stuck` for several, and comms sends
+one heads-up to its heads-up name when the lead's copy is held because the lead's
+session is cold or no session holds the name. Each stall names what to do next.
 
-An install step is not operator work. The timer keeps one clock for each install prefix
-and host that is behind, from its oldest open install step. Its one notice names every
-round and stage that install does not carry and both the recorded update line and `moxi
-rounds installed`. A later landing adds another step to `next` and `show` but sends no
-second notice. Once an installed run closes all of that install's steps, its next
-landing starts a new clock. Each step is owed by its project's director, or by its
-round's lead when no director is set, and every owner of a step there gets the notice
-once, as its named copy, with the queue owner. When the steps have more than one owner,
-the notice names each step's (`owed by <name>`). An owner whose first step there lands
-while the install is still behind starts its own clock and is told once; a later step
-for an owner already told sends nothing.
+```text
+2 stages are stuck: work started, and no job, session or queue has it now.
+- proj/accounts-list B4: put out of the merge queue, untouched since Dec 14, 3:25 AM. Next: moxi rounds finish proj/accounts-list B4
+```
 
-`notices.tell_stalls` (true by default) is the switch of the stall part alone. Set it to
-false and the timer still closes install steps, retries lander notices, Landed lines and
-the stall notices comms already accepted, and starts ready stages, but it reads no round
-for stalls and records none. `moxi rounds list`, `moxi rounds next` and the Rounds page
-then show no stall, those found before included.
+A stage whose only jobs have been held for over 3 days is marked in `moxi rounds
+list` as `job held since DATE`. No message is sent for it. Open stalls appear in
+`moxi rounds list`, `moxi rounds next --json` and the Rounds page even when comms is
+unavailable. The record is `stalls.jsonl` in rounds' state folder. `notices.jsonl` is
+an old store: nothing reads or writes it, and it may be deleted. The timer is off
+until `notices.timer = true` is set in rounds' config. While it is off, a failed
+notice waits for a later lander to retry it, and no stall is found or told.
+
+When the launcher, a repo's merge queue, a round's log or git can't be read, the pass
+neither tells nor ends a row that depends on it, and says so on its error output. No
+launcher installed means there are no jobs to read, and the rest of the rule holds.
+A launcher older than interface 7 is treated as unreadable. A job's folder or a
+session's folder is the work's place by the core's path rule: symlinks resolved, and
+case folded on macOS and Windows.
+
+An install step is not operator work, and it is not a stall. The timer keeps one wait
+for each install prefix and host that is behind, from its oldest open install step.
+Its one notice names every round and stage that install does not carry and both the
+recorded update line and `moxi rounds installed`. A later landing adds another step to
+`next` and `show` but sends no second notice. Once an installed run closes all of that
+install's steps, its next landing starts a new wait. Each step is owed by its project's
+director, or by its round's lead when no director is set, and every owner of a step
+there gets the notice once, as its named copy, with the queue owner. When the steps
+have more than one owner, the notice names each step's (`owed by <name>`). An owner
+whose first step there lands while the install is still behind starts its own wait and
+is told once; a later step for an owner already told sends nothing.
+
+`notices.tell_stalls` (true by default) is the switch of the stall part alone. Set it
+to false and the timer still closes install steps, retries lander notices, Landed
+lines and the stall notices comms already accepted, and starts ready stages, but it
+reads no round for stalls and records none. `moxi rounds list`, `moxi rounds next`
+and the Rounds page then show no stall, those found before included.
 
 ### Throughput
 
@@ -4258,6 +4304,19 @@ every group that the pass could take (none that runs alone while a batch runs, a
 while paused only one the paused take gives) only when it holds a member at that
 member's level or a higher one, an old urgent member counting at the plain level. With
 no member at a level, every order and take is what it was before levels.
+
+A build's level is on record as a `build.level` line in its round's log, the newest of
+its stage after its commission. It holds the build's `kind`, the `level`'s name, `as_set`
+(what that level declared when it was set: `runs`, `lands_while_paused` and `side`,
+where it stands against the plain level, and `keeps_urgent_place` for a build marked
+urgent before levels raised to a level that asks, which keeps its place in the queue
+while the operator's answer is out), its `rank` within the level, what it unblocks
+(`unblocks`), why (`reason`), the pointer to where that was said (`record`), the ruling
+that agreed to a level that asks (`agreed`) and who set it (`by`). A `queue.join` of a
+build with a level on record may name the `level` it joined at, with its `as_set` and
+`rank`, and a `stage.start_set` the `kind` given ahead for a stage's self-start. No
+command writes any of these yet; the log accepts them, and the reads take a level as
+it stands on record.
 
 The shipped levels, in order: `critical` (runs alone through CI, first; lands while the
 queue is paused; asks the operator first), `priority`, `normal` (the plain level),
