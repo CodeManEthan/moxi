@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import json
 
+from conftest import write_config
 from moxi import cli
 from moxi.config import COMMON_MAX, Schema
+from moxi_sessions import settings
 
 #: The keys the settings page shows before More, in schema order.
 COMMON = ["claude.projects", "codex.sessions", "opencode.database", "muse.sessions",
@@ -24,8 +26,17 @@ def test_the_schema_passes_the_cores_check_with_its_page_fields():
     assert sum(1 for key in parsed.live() if key.common) <= COMMON_MAX
 
 
+def test_the_retired_account_dirs_key_is_left_out_with_its_migration_fix(own_config):
+    write_config(own_config, '[claude]\naccount_dirs = ["/old-account"]\n')
+    found = settings.current()
+    assert "claude.account_dirs" not in found
+    assert dict(found.left_out) == {
+        "claude.account_dirs": "move these folders to the core accounts list"}
+
+
 def test_show_json_gives_every_key_a_label_and_common_first(capsys):
     keys = show_json(capsys)
+    assert "claude.account_dirs" not in keys
     assert all(key["label"] for key in keys.values())
     assert [name for name, key in keys.items() if key["common"]] == COMMON
     assert keys["claude.projects"]["label"] == "Claude Code transcripts"

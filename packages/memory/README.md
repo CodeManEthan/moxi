@@ -498,7 +498,9 @@ and this run's `work/`; each live repo the snapshot cloned (`repo`), and, where 
 outside it, each linked worktree and the common git folder (`worktree`, `git`); each
 harness's transcript roots, account roots and archive folders, and the folders the cut
 list reads (`transcripts`); and Claude Code's `history.jsonl` and `file-history/` and
-Codex's `history.jsonl` (`history`). Each is kept as written and as its real path.
+Codex's `history.jsonl` (`history`). Each is kept as written and as its real path. A seat
+is refused while the core `accounts` setting is refused, since the listed accounts'
+folders can't be named then.
 
 **The snapshot-read guard** (`memory.snapshot-read`, through turns) runs in every seat
 session while `guard.snapshot_read` is on, which it is by default and in every
@@ -722,8 +724,8 @@ runs that work doesn't run it again; a killed rebuild shows in the doctor's `ind
 
 ### Archive folders
 
-Claude Code account folders come from sessions' `claude.account_dirs`; memory reads the
-same ordered roots through sessions' `corpus()` and keeps no account list of its own.
+Each harness's configured account folders come from the core `accounts` list. Memory
+receives the same ordered roots through sessions' `corpus()` and keeps no account list of its own.
 
 Older transcripts can be kept outside a harness's own root, copied out before its cleanup
 deletes them or kept on another disk. They are sessions' feature: name them in sessions'
