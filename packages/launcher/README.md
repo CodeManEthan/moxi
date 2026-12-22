@@ -923,8 +923,8 @@ so a Pi child's composed set keeps `bash` and a limit never stops it reporting.
 ### Usage commands
 
 `usage_cli` says which `moxi usage` commands an agent the launcher starts may run: `off`
-(none, the default), `own` (only those naming its own session or queued job) or `all`
-(every one). It resolves as any row does: the default `off`, then `[defaults]`, then the
+(none, the default), `own` (only those naming a session of its own launch, or of its
+queued job's runs) or `all` (every one). It resolves as any row does: the default `off`, then `[defaults]`, then the
 named preset, then a typed `--usage-cli`, so `usage_cli = "own"` in `[defaults]` sets it
 for every launch. A fork keeps its parent's level. Like every launch setting it applies
 at launch; a session already running keeps the level it started with.
