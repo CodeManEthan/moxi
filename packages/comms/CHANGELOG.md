@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Comms API interface 8 adds `api.chat_link(identity=None)`, a read of whether the
+  connector holds the identity, an address is recorded and a ring to that chat has
+  worked. Its result contains no session id, rings nothing and writes nothing.
+- `[connector] account` names the Claude account, by its id in the core's accounts list
+  (`moxi.accounts`), that the ring runs `claude -p --cloud` as: the ring runs with that
+  account's environment, or the default Claude account's when it is empty, which with no
+  accounts listed is the process's own, as before. An id the core doesn't list rings
+  nothing; the ring row, `ring_chat`'s answer and the doctor's new `ring account` row say
+  why. comms' config refuses an id that isn't written as one (`ring.ring_env` makes the
+  listing check each time a ring reads the list).
 - Home's Comms row sends the count of messages waiting as its figure `waiting`, in the
   shape ui's `docs/home.md` sets out, and no items.
 - `moxi comms acp` (also `moxi-comms-acp`) starts an ACP session with a comms name,

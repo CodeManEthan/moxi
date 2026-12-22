@@ -26,6 +26,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 from .. import brief_text, catalog
+from .. import own_key
 from . import common, plain
 from .common import Composition, Context, NotYet, PromptFile
 
@@ -124,18 +125,21 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     if off is not None:
         env = {**env, **off.env}
     recorded = common.recorded(harness, values, MODE, not_applied)
+    if ctx.own_key is not None:
+        recorded[own_key.RECORD] = own_key.record(ctx.own_key)
     common.check_sizes(argv, values=recorded, brief=ctx.brief, env=env, prompt=None,
                        is_windows=ctx.windows)
     kept_env = OPENCODE_CONFIG_ENV if harness == "opencode" \
         else KEPT_ENV.get(harness, frozenset())
     unset = tuple(name for name in cat.env_remove
-                  if name not in env and name not in kept_env)
+                  if name not in env and name not in kept_env and name != ctx.own_key)
     return Composition(harness=harness, mode=MODE, target=TARGET, argv=tuple(argv),
                        env=env, values=recorded, prompt=None, first=text,
                        brief=ctx.brief, instructions_file=instructions_file,
                        not_applied=not_applied, unset_env=unset,
                        compaction_controlled=off is not None,
-                       warnings=ctx.acp_warnings)
+                       warnings=(*ctx.acp_warnings,
+                                 *(() if ctx.own_key is None else (own_key.LINE,))))
 
 
 __all__ = ["MODE", "NotCarried", "TARGET", "compose"]

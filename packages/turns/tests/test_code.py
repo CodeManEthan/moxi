@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import io
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -15,17 +17,25 @@ from fake_harness import FakeHarness
 from moxi import code as core_code
 from moxi import modules
 from moxi import terminal
+from moxi.config import ConfigError
 from moxi_dev.testing import PROC_WAIT_S
+from moxi_turns import claude_endpoint
 from moxi_turns import code as turns_code
-from moxi_turns import doctor, module
+from moxi_turns import doctor, listeners, module
 from moxi_turns import endpoint as endpoint_mod
+from moxi_turns import endpoint as turns_endpoint
 from moxi_turns import old_code as turns_old_code
+from moxi_turns import pi_endpoint
 from moxi_turns.endpoint import OLD_CODE_FLOOR_ROW
+
+#: A plugin copy's file name with a space and a letter outside ASCII in it.
+ODD_NAME = "plugin copé.ts"
 
 
 class Reading:
-    def __init__(self, harness, env):
+    def __init__(self, harness, env, *, plugin_file=None):
         self.harness = harness
+        self.plugin_file = plugin_file
         self.was_closed = False
 
     def look(self):
@@ -90,6 +100,138 @@ def test_with_no_plugin_file_named_the_placed_copy_is_part_of_the_reading(
             "old", ["turns"], None)
     finally:
         held.close()
+
+
+def _wait_compared(held):
+    """Look once, then wait for the comparison that look started, if any."""
+    held.look()
+    comparison = held.core._comparison
+    if comparison is not None:
+        comparison.join(10)
+        assert not comparison.is_alive()
+
+
+@pytest.fixture
+def placed_only(monkeypatch):
+    """Readings that see only the plugin copies, at once: a RECORD the test run's own sync
+    wrote moments before this process started would read as an update."""
+    monkeypatch.setattr(core_code, "SETTLE_S", 0.0)
+    monkeypatch.setattr(turns_code, "LOOK_EVERY_S", 0.0)
+    monkeypatch.setattr(core_code, "_all_distributions", lambda: [])
+
+
+def test_a_named_plugin_file_is_part_of_the_reading(tmp_path, placed_only):
+    plugin = tmp_path / "a dir é" / ODD_NAME
+    plugin.parent.mkdir()
+    plugin.write_text("first\n", "utf-8")
+    held = turns_code.Held("pi", {"XDG_CONFIG_HOME": str(tmp_path / "config")},
+                           plugin_file=str(plugin))
+    try:
+        assert held.look()["state"] == "current"
+        plugin.write_text("second\n", "utf-8")
+        _wait_compared(held)
+        answer = held.look()
+        assert (answer["state"], answer["packages"], answer["why"]) == (
+            "old", ["turns"], None)
+    finally:
+        held.close()
+
+
+def test_a_named_plugin_file_wins_over_the_placed_copy(tmp_path, placed_only):
+    env = {"XDG_CONFIG_HOME": str(tmp_path / "config home")}
+    placed = turns_code._plugin_file("opencode", env)
+    placed.parent.mkdir(parents=True)
+    placed.write_text("first\n")
+    named = tmp_path / ODD_NAME
+    named.write_text("first\n", "utf-8")
+    held = turns_code.Held("opencode", env, plugin_file=named)
+    try:
+        assert held.look()["state"] == "current"
+        placed.write_text("second\n")
+        _wait_compared(held)
+        assert held.look()["state"] == "current"
+    finally:
+        held.close()
+
+
+@pytest.mark.parametrize("kind", ["missing", "a folder"])
+def test_a_named_plugin_file_that_cannot_be_read_stops_nothing(tmp_path, placed_only, kind):
+    named = tmp_path / ODD_NAME
+    if kind == "a folder":
+        named.mkdir()
+    held = turns_code.Held("claude", {}, plugin_file=named)
+    try:
+        assert held.look()["state"] in ("current", "unknown")
+    finally:
+        held.close()
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_an_endpoint_hands_its_plugin_file_to_its_reading(tmp_path, turns_env, monkeypatch,
+                                                          named):
+    made = []
+
+    def reading(*args, **kwargs):
+        made.append(Reading(*args, **kwargs))
+        return made[-1]
+
+    monkeypatch.setattr(turns_code, "Held", reading)
+    plugin = tmp_path / ODD_NAME if named else None
+    ep = turns_endpoint.Endpoint(FakeHarness(), registry=listeners.Registry(),
+                                 session_id="s-1", plugin_file=plugin).open()
+    try:
+        assert [(r.harness, r.plugin_file) for r in made] == [("fake", plugin)]
+    finally:
+        ep.stop("test")
+        assert ep.wait_closed(10)
+    assert made[0].was_closed
+
+
+@pytest.fixture
+def made_endpoints(monkeypatch):
+    """Each `Endpoint` an entry point makes, by its arguments; it refuses to start, so the
+    entry point ends there. The process's own streams and signals stay as they were."""
+    made = []
+
+    def endpoint(harness, **kwargs):
+        made.append((harness.name, kwargs))
+        raise ConfigError(None, "test", "this test stops here", "none")
+
+    monkeypatch.setattr(turns_endpoint, "Endpoint", endpoint)
+    monkeypatch.setattr(os, "dup", lambda fd: fd)
+    monkeypatch.setattr(os, "dup2", lambda fd, fd2: None)
+    monkeypatch.setattr(os, "fdopen", lambda *a, **kw: io.BytesIO())
+    monkeypatch.setattr(sys, "stdout", sys.stdout)
+    monkeypatch.setattr(signal, "signal", lambda *a: None)
+    monkeypatch.setattr("logging.basicConfig", lambda **kw: None)
+    return made
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_the_endpoint_command_passes_its_plugin_file_on(tmp_path, made_endpoints, named):
+    plugin = str(tmp_path / ODD_NAME)
+    extra = ["--plugin-file", plugin] if named else []
+    assert claude_endpoint.main(extra) == 2
+    assert made_endpoints == [("claude", {"plugin_file": plugin if named else None})]
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_the_pi_endpoint_passes_its_plugin_file_on(tmp_path, made_endpoints, monkeypatch,
+                                                    named):
+    plugin = str(tmp_path / ODD_NAME)
+    extra = ["--plugin-file", plugin] if named else []
+    ran = []
+    real_run = pi_endpoint.run
+
+    def run(**kwargs):
+        ran.append(kwargs)
+        return real_run(**kwargs)
+
+    monkeypatch.setattr(pi_endpoint, "run", run)
+    assert claude_endpoint.main(["--harness", "pi", *extra, "--headless"]) == 2
+    expected = plugin if named else None
+    assert ran == [{"headless": True, "plugin_file": expected}]
+    assert made_endpoints == [("pi", {"plugin_file": expected})]
 
 
 @pytest.mark.parametrize(("harness", "fix"), [

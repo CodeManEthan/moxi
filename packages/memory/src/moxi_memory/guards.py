@@ -1,8 +1,9 @@
 """memory's guard for turns: the snapshot-read guard (`moxi_memory.snapshot_guard`).
 
 turns reads `GUARDS` from the `moxi.turns.guards` entry `memory`, so the guard's id is
-`memory.snapshot-read`. It covers every call of Claude Code and Pi, and Codex's and
-OpenCode's shell and write calls only, the main loop's and every subagent's, and runs only in a
+`memory.snapshot-read`. It covers every call of Claude Code and Pi, Codex's and
+OpenCode's shell and write calls, Copilot's shell, reads, searches and writes, and Muse's
+shells, reads, searches and writes, the main loop's and every subagent's, and runs only in a
 snapshot seat: its `sessions` function, `snapshot_guard.in_seat`, turns it on in a session
 whose launch set `MOXI_MEMORY_SNAPSHOT` while memory's `guard.snapshot_read` reads true
 there. It fails closed, as the judge itself does: a break refuses the call.

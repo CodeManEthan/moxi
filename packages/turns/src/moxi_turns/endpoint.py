@@ -410,12 +410,13 @@ class Endpoint:
 
     def __init__(self, harness: Harness, *, env: Mapping[str, str] | None = None,
                  registry: turns_listeners.Registry | None = None,
-                 session_id: str | None = None):
+                 session_id: str | None = None,
+                 plugin_file: os.PathLike[str] | str | None = None):
         self.harness = harness
         #: The session's environment: the endpoint inherits it, and listeners get it.
         self.env: dict[str, str] = dict(os.environ if env is None else env)
         #: Whether the files already held by this process still match its install.
-        self._code = turns_code.Held(harness.name, self.env)
+        self._code = turns_code.Held(harness.name, self.env, plugin_file=plugin_file)
         #: The line this process may owe its main agent once that code is old.
         self._old_code = turns_old_code.Line(turns_old_code.read_line(self.env, harness.pid))
         #: Whether the line is lent to a prompt answer `detach_wake_loan` hands on.

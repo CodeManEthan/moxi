@@ -88,6 +88,33 @@ tiers.fast = { speed = "fast", input = 16.0, output = 80.0, cache_read = 0.4, ca
 source = "Anthropic API pricing (platform.claude.com/docs/en/about-claude/pricing) and models overview: Claude Mythos 5.2 (limited availability) at $8 / $40 per million tokens, cache hits $0.20 (0.025x input), 5-minute cache writes $10, 1-hour $16; fast mode $16 / $80, with the same cache multipliers over the fast input price; 1M-token window, 128K max output"
 as_of = "2026-11-20"
 
+[[model]]
+id = "claude-opus-5-6"
+provider = "anthropic"
+input = 4.0
+output = 20.0
+cache_read = 0.2
+cache_write_5m = 5.0
+cache_write_1h = 8.0
+window = 1000000
+max_output = 128000
+tiers.fast = { speed = "fast", input = 8.0, output = 40.0, cache_read = 0.4, cache_write_5m = 10.0, cache_write_1h = 16.0 }
+source = "Anthropic API pricing (platform.claude.com/docs/en/about-claude/pricing) and models overview: Claude Opus 5.6 at $4 / $20 per million tokens, cache hits $0.20 (0.05x input), 5-minute cache writes $5, 1-hour $8; fast mode $8 / $40, with the same cache multipliers over the fast input price; 1M-token window, 128K max output"
+as_of = "2026-12-21"
+
+[[model]]
+id = "claude-sonnet-5-6"
+provider = "anthropic"
+input = 2.0
+output = 10.0
+cache_read = 0.1
+cache_write_5m = 2.5
+cache_write_1h = 4.0
+window = 1000000
+max_output = 128000
+source = "Anthropic API pricing (platform.claude.com/docs/en/about-claude/pricing) and models overview: Claude Sonnet 5.6 at $2 / $10 per million tokens, cache hits $0.10 (0.05x input), 5-minute cache writes $2.50, 1-hour $4; 1M-token window, 128K max output"
+as_of = "2026-12-21"
+
 # OpenCode's free models. A model with an input price of 0 has no write multiplier, so it
 # carries input and output only.
 

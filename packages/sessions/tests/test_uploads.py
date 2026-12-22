@@ -28,11 +28,11 @@ def places(own_config, tmp_path):
     live = tmp_path / "live"
     write_config(own_config, textwrap.dedent(f"""\
         [claude]
-        projects = "{live / 'claude'}"
+        projects = "{(live / 'claude').as_posix()}"
         [codex]
-        sessions = "{live / 'codex'}"
+        sessions = "{(live / 'codex').as_posix()}"
         [opencode]
-        database = "{live / 'opencode.db'}"
+        database = "{(live / 'opencode.db').as_posix()}"
         """))
     return SimpleNamespace(live=live, export=tmp_path / "export", config=own_config)
 
@@ -283,7 +283,7 @@ def test_a_session_a_cowork_root_holds_is_here(places, tmp_path):
     t.assistant("hello")
     t.write()
     with open(places.config / "sessions" / "config.toml", "a", encoding="utf-8") as fh:
-        fh.write(f'[cowork]\nenabled = true\ndesktop_dirs = ["{desktop}"]\n')
+        fh.write(f'[cowork]\nenabled = true\ndesktop_dirs = ["{desktop.as_posix()}"]\n')
     _transcript(places.export, turns=2)
     result = _upload(places.export)
     assert [s.outcome for s in result.sessions] == ["here"]
@@ -292,7 +292,7 @@ def test_a_session_a_cowork_root_holds_is_here(places, tmp_path):
 def _archive(places, archive: Path) -> None:
     config = places.config / "sessions" / "config.toml"
     config.write_text(config.read_text().replace(
-        "[claude]\n", f'[claude]\narchives = ["{archive}"]\n'), encoding="utf-8")
+        "[claude]\n", f'[claude]\narchives = ["{archive.as_posix()}"]\n'), encoding="utf-8")
 
 
 def test_an_archive_dir_older_copy_is_shadowed_and_a_newer_one_is_here(places, tmp_path):
@@ -361,6 +361,7 @@ def test_a_session_id_that_could_name_a_path_is_refused(places):
     t.assistant("ok")
     t.write()
     bad = places.export / "x.jsonl"
+    places.export.mkdir(parents=True, exist_ok=True)
     bad.write_bytes(t.path.read_bytes())
     result = _upload(bad)
     assert [(s.outcome, s.why) for s in result.sessions] == [

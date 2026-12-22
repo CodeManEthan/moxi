@@ -12,6 +12,17 @@
   The `session` answer's `code` gains `asks`, and `asked` lists the times it was given;
   `moxi doctor turns` says whether an old session holding a line will be asked, was
   asked, or was asked twice.
+- `touched_files` reads a Copilot `Write` and `Edit` from `path` and `file_text` or
+  `new_str`, and a Muse `write_file` and `edit_file` from `path` and `content` or
+  `replace`.
+- On Windows the shell-path reader (`shell_paths`) reads a Git Bash drive path in an `sh`
+  command (`/c/Users/...`) as that drive's (`C:\Users\...`), as Git Bash does, so the
+  guards and checks built on it see a call that names a protected folder that way. A
+  bare `/c` is still read as before, since it is far more often `cmd`'s switch.
+- The held-code reading compares the plugin file the harness loaded: Claude Code's runner
+  and Pi's extension name their own file to the endpoint (`moxi-turns-endpoint
+  --plugin-file`), so a session's plugin copy reads as old only when a restart would load
+  a newer one. With no file named, the placed copy counts as before.
 - Every long-lived turns process now reports whether it holds Moxi code or a placed
   harness plugin from before an update. The socket `session` answer carries `code`, and
   `moxi doctor turns` warns for old sessions with their changed packages and how to
@@ -23,6 +34,9 @@
   it. The doctor can ask Codex about its hook there, and the short Codex rate-limit pull
   works there. The Codex host itself remains unavailable on Windows while its hook server
   still needs Python's Unix-socket server.
+- The doctor's warning about a set `META_API_KEY` moved from turns' Muse rows to the
+  launcher's `muse.api-key` row: the launcher takes the key out and has the setting that
+  keeps it.
 - An endpoint that loads the registered modules' listeners refuses to start when the
   session's environment puts one of Moxi's places elsewhere than its own process's
   environment does, before any listener is imported. The listeners, their threads and

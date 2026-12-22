@@ -9,6 +9,8 @@ import {
   chipFace, chipMenu, firstOpen, folderFace, formValues, harnessName, hasEffort, HOME, openWhere, parsePlaces, pickOf, pickValues, placed,
   formUnread, NO_PLACE, notLaunched, placeTime, samePick, SCRATCH_PICK, takesInbox, takesScratch, tilde, typedFolder, valueOf, whereFace,
   withProjects,
+  CLOUD_NOTES_NOTE, NOTES_DEFAULT, NOTES_NONE, notesFace, notesKept, notesMenu, notesMoved, notesQuery, notesSent,
+  notesToggled, OWN_NOTES_WORDS, parseNotesChoices,
 } from "../src/prompt-model.ts";
 import { timesFor } from "../../../ui/web/src/times.ts";
 const TIMES = timesFor({ zone: "UTC", clock: "24-hour" });
@@ -1198,4 +1200,104 @@ test("a cloud answer with no https link, or no answer, is a failure line", () =>
   assert.match(cloudStarted({ status: 0, data: null }).lines[0].text, /^The cloud start failed: no answer from the shell/);
   const ready = cloudStarted({ status: 200, data: { refused: null, lines: [], link: LINK, project: null } });
   assert.match(ready.lines[0].text, /^Ready\. Open it/);
+});
+
+// --- the notes a cloud session gets ---------------------------------------------------------
+
+const choice = (name, fields = {}) => ({ name, label: name, own: false, pickable: true, reason: "", ...fields });
+const NOTES_ANSWER = {
+  state: "up", detail: null, offered: true, available: true, reason: "", place_refused: null, refused: null,
+  choices: [choice("shop", { own: true }), choice("books"), choice("cards"), choice("docs", { pickable: false, reason: "never exported" }),
+            choice("maps")],
+};
+const notesOk = (data = NOTES_ANSWER) => parseNotesChoices({ status: 200, data });
+const READ = notesOk();
+
+test("the listing offers a notes pick only where it says so", () => {
+  assert.equal(parseTargets({ ...WITH_CLOUD, cloud_notes_offered: true }).cloudNotes, true);
+  assert.equal(parseTargets(WITH_CLOUD).cloudNotes, false);
+  assert.equal(parseTargets({ ...WITH_CLOUD, cloud_notes_offered: "yes" }).cloudNotes, false);
+  assert.equal(parseTargets(null).cloudNotes, false);
+  assert.equal(NO_TARGETS.cloudNotes, false);
+});
+
+test("the notes choices are read in cloud's order, and a failed or refused read is none", () => {
+  assert.deepEqual(READ.choices.map((row) => row.name), ["shop", "books", "cards", "docs", "maps"]);
+  assert.deepEqual(READ.choices[3], { name: "docs", label: "docs", own: false, pickable: false, reason: "never exported" });
+  assert.deepEqual(notesOk({ ...NOTES_ANSWER, choices: [{ name: "x", own: "yes" }, { label: "no name" }] }).choices,
+                   [{ name: "x", label: "x", own: false, pickable: false, reason: "" }]);
+  const away = notesOk({ ...NOTES_ANSWER, available: false, reason: "notes is not installed", choices: [] });
+  assert.deepEqual([away.available, away.reason], [false, "notes is not installed"]);
+  assert.equal(notesOk({ ...NOTES_ANSWER, place_refused: "the notes repo" }).placeRefused, "the notes repo");
+  assert.equal(READ.placeRefused, null);
+  assert.equal(parseNotesChoices({ status: 500, data: NOTES_ANSWER }), null);
+  assert.equal(notesOk({ ...NOTES_ANSWER, state: "failed" }), null);
+  assert.equal(notesOk({ ...NOTES_ANSWER, refused: { code: "bad-value", problem: "p", hint: "h", row: null } }), null);
+});
+
+test("the notes read names a project or a folder, and nothing else", () => {
+  assert.equal(notesQuery(SHOP), "project=shop");
+  assert.equal(notesQuery({ kind: "folder", path: "~/my shop" }), "cwd=~%2Fmy%20shop");
+  assert.equal(notesQuery(SCRATCH_PICK), null);
+  assert.equal(notesQuery(null), null);
+});
+
+test("the notes face names the own row first, then the others, past two as +N", () => {
+  assert.equal(notesFace(READ, NOTES_DEFAULT), "shop");
+  assert.equal(notesFace(READ, { own: true, others: ["cards"] }), "shop, cards");
+  assert.equal(notesFace(READ, { own: false, others: ["cards", "books"] }), "books, cards");
+  assert.equal(notesFace(READ, { own: true, others: ["maps", "books", "cards"] }), "shop, books +2");
+  assert.equal(notesFace(READ, { own: false, others: [] }), NOTES_NONE);
+  // A pick the answer can't give is not named.
+  assert.equal(notesFace(READ, { own: false, others: ["docs"] }), NOTES_NONE);
+});
+
+test("the notes menu gives the own row its words and dims a row cloud can't give", () => {
+  const rows = notesMenu(READ, { own: true, others: ["books"] });
+  assert.deepEqual(rows.map((row) => [row.name, row.checked, row.dim, row.words]), [
+    ["shop", true, false, OWN_NOTES_WORDS], ["books", true, false, ""], ["cards", false, false, ""],
+    ["docs", false, true, "never exported"], ["maps", false, false, ""]]);
+});
+
+test("a click picks and unpicks a row, the own row included", () => {
+  let picks = notesToggled(NOTES_DEFAULT, { name: "books", own: false });
+  assert.deepEqual(picks, { own: true, others: ["books"] });
+  picks = notesToggled(picks, { name: "shop", own: true });
+  assert.deepEqual(picks, { own: false, others: ["books"] });
+  assert.deepEqual(notesToggled(picks, { name: "books", own: false }), { own: false, others: [] });
+});
+
+test("nothing is sent at cloud's default, and only what differs from it otherwise", () => {
+  assert.deepEqual(notesSent(READ, NOTES_DEFAULT), {});
+  assert.deepEqual(notesSent(READ, { own: true, others: ["maps", "books"] }), { notes: ["books", "maps"] });
+  assert.deepEqual(notesSent(READ, { own: false, others: [] }), { own_notes: false });
+  assert.deepEqual(notesSent(READ, { own: true, others: ["docs", "gone"] }), {});
+  // An own row cloud doesn't list, or can't give, is never left out by the press.
+  const noOwn = notesOk({ ...NOTES_ANSWER, choices: NOTES_ANSWER.choices.slice(1) });
+  assert.deepEqual(notesSent(noOwn, { own: false, others: [] }), {});
+  const ownAway = notesOk({ ...NOTES_ANSWER, choices: [choice("shop", { own: true, pickable: false, reason: "never exported" })] });
+  assert.deepEqual(notesSent(ownAway, { own: false, others: [] }), {});
+});
+
+test("a cloud start carries the notes sent, and the same body as before at the default", () => {
+  const set = { brief: "fix the cart" };
+  assert.deepEqual(cloudRequest(SHOP, set, {}), cloudRequest(SHOP, set));
+  assert.deepEqual(cloudRequest(SHOP, set, { notes: ["books"], own_notes: false }),
+                   { project: "shop", task: "fix the cart", notes: ["books"], own_notes: false });
+  assert.deepEqual(cloudRequest(SHOP, set, { notes: [] }), { project: "shop", task: "fix the cart" });
+});
+
+test("a place change picks the own row again and keeps only the picks the new answer gives", () => {
+  const moved = notesMoved({ own: false, others: ["books", "cards", "docs"] });
+  assert.deepEqual(moved, { own: true, others: ["books", "cards", "docs"] });
+  const there = notesOk({ ...NOTES_ANSWER, choices: [choice("home", { own: true }), choice("cards"),
+                                                     choice("books", { pickable: false, reason: "no session can reach it" })] });
+  assert.deepEqual(notesKept(there, moved), { own: true, others: ["cards"] });
+  // A held name that is the new place's own row is let go too.
+  const own = notesOk({ ...NOTES_ANSWER, choices: [choice("cards", { own: true })] });
+  assert.deepEqual(notesKept(own, { own: true, others: ["cards"] }), { own: true, others: [] });
+});
+
+test("the dim line names the notes picked while they can be", () => {
+  assert.match(CLOUD_NOTES_NOTE, /the notes picked here/);
 });

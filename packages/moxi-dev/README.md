@@ -486,7 +486,9 @@ holds them:
   reads with `prose.prose_lines`, as the release step reads links.
 - `unguarded(repo_root)` names each package under `packages/` that holds a marked block
   and no `tests/test_keep_sorted.py`.
-- `check(package_dir)` is both.
+- `check(package_dir)` is both. In a copy of the files that is in no git repository it
+  raises `unittest.SkipTest`, which pytest reports as a skip; where there is a repository
+  and git fails, it fails.
 
 A package opts in with its own `tests/test_keep_sorted.py`, of the same shape as its
 contract test:
