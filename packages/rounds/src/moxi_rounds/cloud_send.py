@@ -33,15 +33,32 @@ first of these that fits:
    runs on; a request sent before keeps the commit of its first send.
 3. The session is counted (`Sessions`), and `check.sending` appended.
 4. The commit is pushed to the request's branch, never forced, with `cloud_check.push_env`
-   set for that push alone. A branch already there at that commit is not pushed again.
+   set for that push alone; no tag and no submodule goes with it, whatever git's config
+   says. A branch already there at that commit is not pushed again.
    After a push git ended with a failure the remote says what it holds: that commit, so
    the push arrived; another commit, so someone else sent it and nothing is started; or no
    branch, so the push is made once more, and its second failure is a refusal by git or a
    hook. A push cut at `checking.PUSH_TIMEOUT_S`, or a remote that gives no answer, is
    worth trying again.
-5. The cloud module starts the task `cloud_check.start` names, with the round, the stage,
+5. The log is read once more, under the round's lock (`_still_mine`): the request is still
+   the newest, and its sends on record are the ones step 1 read and then this one, with no
+   outcome. Else nothing is started and the state is read again.
+6. The cloud module starts the task `cloud_check.start` names, with the round, the stage,
    the tip, the base and the branch as its text, and `judge` reads its answer.
-6. `check.sent` is appended with the outcome, and a refused session is counted no more.
+7. `check.sent` is appended with the outcome, and a refused session is counted no more.
+
+**What keeps a second session from starting** is the log, not the locks of the turn and the
+request: those spare two processes the work, and may be lost while one holds them (their
+files removed, a file system that keeps no locks). A process that starts a session has read,
+after its push, that no other send came after its own; one that comes later finds that send
+on record, and its branch on the remote. Where step 1 found the newest send with no outcome
+and no branch, whoever made it may be in its push still, so the remote is asked again once
+the new send is on record: a branch there by then is that other's, who may have started a
+session, and nothing is started here.
+What is left needs the round's own lock to fail too, so that two processes read and append
+to the log at once: both can then pass the look of step 5 within the same moment, each
+before the other's send is on record. The log and the start are two things, so no look
+closes that.
 
 **A waiting check** (`check`), after the build's gates and its pick, reads the newest
 request's state and acts on it, again and again until it ends:
@@ -120,8 +137,8 @@ LOCKS_DIR = "cloud-sends"
 SESSIONS_DIR = "cloud-sessions"
 #: How long a try waits for the request's lock, in seconds.
 REQUEST_LOCK_S = 5.0
-#: How often what became of a send is written again while the round's lock is held.
-SENT_TRIES = 10
+#: How often a send that is pushed or started asks for the round's lock while it is held.
+LOCK_TRIES = 10
 #: The HTTP statuses that say to try again later.
 LATER = (429, 503)
 #: The most characters of git's words, or of a start's, a record keeps.
@@ -184,7 +201,8 @@ class Clock:
 
 def sends(state: states.State, stage: str, request: Mapping) -> list[tuple[dict, dict | None]]:
     """Every send of `request` on record, oldest first: each `check.sending` with the
-    `check.sent` that says what became of it, None while nothing does."""
+    `check.sent` that says what became of it, None while nothing does. A refusal never
+    hides a later record that a session was started, or may have been."""
     build = builds.current(state, stage)
     if build is None:
         return []
@@ -195,8 +213,11 @@ def sends(state: states.State, stage: str, request: Mapping) -> list[tuple[dict,
             continue
         if event["type"] == SENDING:
             found.append((event, None))
-        elif event["type"] == SENT and found and found[-1][1] is None:
-            found[-1] = (found[-1][0], event)
+        elif event["type"] == SENT and found:
+            sending, sent = found[-1]
+            if sent is None or (sent.get("outcome") == REFUSED
+                                and event.get("outcome") != REFUSED):
+                found[-1] = (sending, event)
     return found
 
 
@@ -381,10 +402,11 @@ def remote_head(cwd: Path, *, remote: str, branch: str) -> str | None:
 
 def push(cwd: Path, *, remote: str, commit: str, branch: str,
          push_env: Mapping[str, str]) -> Answer | None:
-    """Push `commit` to `branch` on `remote` from the repo at `cwd`, never forced and
-    through the repo's hooks, `push_env` set for the push alone. None when the remote's
-    branch is at `commit`, else the refusal."""
-    argv = ["git", "push", remote, f"{commit}:refs/heads/{branch}"]
+    """Push `commit` to `branch` on `remote` from the repo at `cwd`, and nothing else
+    whatever git's config says, never forced and through the repo's hooks, `push_env` set
+    for the push alone. None when the remote's branch is at `commit`, else the refusal."""
+    argv = ["git", "push", "--no-follow-tags", "--no-recurse-submodules", remote,
+            f"{commit}:refs/heads/{branch}"]
     said = ""
     for _n in range(2):
         try:
@@ -451,6 +473,10 @@ def at_work(name: str, stage: str, stamp: quiet.RecordStamp | None,
 class _Moved(Exception):
     """The request a waiting check was about to send is not there to send any more: a newer
     one is, or it is sent, answered or done."""
+
+
+class _Taken(_Moved):
+    """Another process is sending the request too, and the start is left to it."""
 
 
 class _Full(Exception):
@@ -604,9 +630,19 @@ class Checked:
                                  f"pushed: {exc.why}",
                                  f"fix what git says, then {self.command} --wait")]) from None
 
-    def _record_sending(self, request: Mapping, sent_before: int, commit: str) -> dict:
-        """Append the `check.sending` of `request` and return it; `_Moved` where it is no
-        longer the newest, or a send or a result of it came since."""
+    def _still_mine(self, state: states.State, request: Mapping, made: list) -> None:
+        """Raise `_Moved` where `request` is no longer the newest or its result is on
+        record, and `_Taken` where its sends on record are not `made`."""
+        newest = self.newest(state)
+        if (newest is None or newest["n"] != request["n"]
+                or cloud_check.result_of(state, self.stage, newest) is not None):
+            raise _Moved
+        if sends(state, self.stage, request) != made:
+            raise _Taken
+
+    def _record_sending(self, request: Mapping, before: list, commit: str) -> dict:
+        """Append the `check.sending` of `request` and return it. Raises what `_still_mine`
+        does where its sends on record are not `before` any more."""
         fields = {"stage": self.stage, "commit": self.look.tip,
                   "merge_base": self.look.merge_base, "branch": request["branch"],
                   "push_commit": commit}
@@ -615,33 +651,51 @@ class Checked:
             self.read_build(view)
 
         def event(view, _result):
-            newest = self.newest(view.state)
-            if (newest is None or newest["n"] != request["n"]
-                    or cloud_check.result_of(view.state, self.stage, newest) is not None
-                    or len(sends(view.state, self.stage, newest)) != sent_before):
-                raise _Moved
+            self._still_mine(view.state, request, before)
             return write.Entry(SENDING, fields)
 
         return write.record(self.where, by=self.by, gates=[gate], event=event,
                             wait_s=self.lock_wait_s, at=self.at, env=self.env).events[0]
 
+    def _look_before_start(self, request: Mapping, made: list) -> None:
+        """The last look before a session is started: raise what `_still_mine` does unless
+        this process's send, the last of `made`, is the newest on record. A round's lock
+        that is held is waited for again and again, since the push is made."""
+        for n in range(LOCK_TRIES):
+            try:
+                view = write.look(self.where, wait_s=self.lock_wait_s, env=self.env)
+                break
+            except Locked as exc:
+                self.say(f"{exc.reason}; the check is pushed and not started yet")
+                if n + 1 == LOCK_TRIES:
+                    raise
+        self._still_mine(view.state, request, made)
+
     def _record_sent(self, sending: Mapping, answer: Answer) -> None:
         """Append what became of the send `sending`. No gate holds it back, and a round's
-        lock that is held is waited for again and again: what was started must be said."""
+        lock that is held is waited for again and again: what was started must be said. A
+        refusal is not recorded, and `_Taken` raised, once another send came after this
+        one, since it would read as that one's."""
         fields = {key: sending[key] for key in ("stage", "commit", "merge_base", "branch",
                                                 "push_commit")}
         entry = write.Entry(SENT, {**fields, "outcome": answer.outcome,
                                    "session": answer.session, "why": answer.why,
                                    "retry": answer.retry})
-        for n in range(SENT_TRIES):
+
+        def event(view, _result):
+            if answer.outcome == REFUSED and sends(view.state, self.stage, sending):
+                raise _Taken
+            return entry
+
+        for n in range(LOCK_TRIES):
             try:
-                write.record(self.where, by=self.by, event=lambda _view, _result: entry,
+                write.record(self.where, by=self.by, event=event,
                              wait_s=self.lock_wait_s, at=self.at, env=self.env)
                 return
             except Locked as exc:
                 self.say(f"{exc.reason}; what became of the send is not on record yet"
                          + (f" (session {answer.session})" if answer.session else ""))
-                if n + 1 == SENT_TRIES:
+                if n + 1 == LOCK_TRIES:
                     raise
 
     def _start(self, api, task: str, branch: str) -> Answer:
@@ -679,20 +733,29 @@ class Checked:
             if not counted.add(branch, wait_s=float(table["wait_s"]),
                                at_once=int(table["at_once"])):
                 raise _Full
-            # Until the start is asked for, whatever ends this try leaves nothing going.
+            before = sends(state, self.stage, request)
+            # Until the start is asked for, whatever ends this try leaves nothing going,
+            # unless another process is sending the request too.
             going = False
             try:
-                sending = self._record_sending(
-                    request, len(sends(state, self.stage, request)), commit)
+                sending = self._record_sending(request, before, commit)
+                if (before and before[-1][1] is None and remote_head(
+                        self.look.worktree, remote=remote, branch=branch) is not None):
+                    raise _Taken
                 answer = (None if found.read.head == commit else
                           push(self.look.worktree, remote=remote, commit=commit,
                                branch=branch, push_env=table["push_env"]))
                 if answer is None:
+                    self._look_before_start(request, [*before, (sending, None)])
+                    # Nothing slow may come between that look and the start.
                     going = True
                     self._mine.add(request["n"])
                     answer = self._start(api, task, branch)
                     going = answer.outcome != REFUSED
                 self._record_sent(sending, answer)
+            except _Taken:
+                going = True
+                raise
             finally:
                 if not going:
                     counted.remove(branch)

@@ -5,6 +5,7 @@ count of sessions and the wait, an install meanwhile, and asking afresh."""
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 import time
@@ -16,8 +17,8 @@ from test_check_in_cloud import ROUND, ask, configure, events, lane_push, result
 from test_queue_join import no_lander_process, repo  # noqa: F401 -- fixtures
 
 from moxi import files, proc
-from moxi_rounds import (check_line, checking, cloud_check, cloud_send, folders, log, quiet,
-                         settings, write)
+from moxi_rounds import (check_line, checking, cloud_check, cloud_send, folders, log, paths,
+                         quiet, settings, write)
 from moxi_rounds import state as states
 from moxi_rounds.cli import main
 from moxi_rounds.errors import Locked, Refused
@@ -447,6 +448,93 @@ def test_a_branch_someone_else_pushed_meanwhile_starts_nothing(one_try, monkeypa
     assert len(events(one_try.path, cloud_send.SENDING)) == 1
 
 
+def test_a_push_sends_the_check_s_branch_and_nothing_else_whatever_git_s_config_says(
+        one_try):
+    git = one_try.tree.git
+    git("config", "push.followTags", "true")
+    git("config", "push.recurseSubmodules", "on-demand")
+    git("tag", "-a", "v9-unpublished", "-m", "not published")
+    before = set(git("ls-remote", "origin").splitlines())
+
+    assert one_try.send().outcome == "started"
+
+    new = set(git("ls-remote", "origin").splitlines()) - before
+    assert [line.split()[1] for line in new] == [f"refs/heads/{one_try.branch}"]
+
+
+def another_s_send(one) -> None:
+    """Put a send of the newest request on record, as another process makes one."""
+    on_record(one.path, events(one.path, cloud_check.REQUESTED)[-1], CUT)
+
+
+def test_a_send_that_is_not_the_newest_after_its_push_starts_nothing(one_try, monkeypatch):
+    pushes(monkeypatch, lambda n, run: (run(), another_s_send(one_try))[0])
+
+    with pytest.raises(cloud_send._Taken):
+        one_try.send()
+
+    assert one_try.cloud.fires == [] and events(one_try.path, cloud_send.SENT) == []
+    # The row in the count is the other's now.
+    assert list(json.loads(cloud_send.sessions_file("proj-a").read_text())) == [one_try.branch]
+
+
+def test_a_branch_that_came_after_the_state_was_read_is_another_s_to_start(
+        one_try, monkeypatch):
+    another_s_send(one_try)
+    real = cloud_send.Checked._record_sending
+
+    def pushed_meanwhile(self, *args):
+        lane_push(one_try.tree, one_try.branch)
+        return real(self, *args)
+
+    monkeypatch.setattr(cloud_send.Checked, "_record_sending", pushed_meanwhile)
+    seen = pushes(monkeypatch, lambda n, run: run())
+
+    with pytest.raises(cloud_send._Taken):
+        one_try.send()
+
+    assert one_try.cloud.fires == [] and "push" not in [one["verb"] for one in seen]
+
+
+def test_a_refusal_is_never_recorded_as_another_send_s(one_try, monkeypatch):
+    monkeypatch.setattr(cloud_send, "push", lambda *_a, **_o: (
+        another_s_send(one_try), cloud_send.Answer(REFUSED, why="a hook", fix="fix it"))[1])
+
+    with pytest.raises(cloud_send._Taken):
+        one_try.send()
+
+    assert events(one_try.path, cloud_send.SENT) == [] and one_try.cloud.fires == []
+
+
+def test_a_refusal_never_hides_a_start_recorded_after_it(one_try):
+    [request] = events(one_try.path, cloud_check.REQUESTED)
+    on_record(one_try.path, request, CUT, REFUSED)
+    sent = events(one_try.path, cloud_send.SENT)[0]
+    log.append(one_try.path, cloud_send.SENT, {
+        **{key: sent[key] for key in ("stage", "commit", "merge_base", "branch",
+                                      "push_commit", "retry")},
+        "outcome": STARTED, "session": LINK}, by="coder")
+
+    with pytest.raises(cloud_send._Moved):
+        one_try.send()
+    assert one_try.cloud.fires == []
+
+
+def test_the_last_look_waits_for_a_round_s_lock_that_is_held(one_try, monkeypatch):
+    real, held = write.look, [0]
+    pushes(monkeypatch, lambda n, run: (held.__setitem__(0, 2), run())[1])
+
+    def look(where, **options):
+        if held[0]:
+            held[0] -= 1
+            raise Locked(one_try.path, 1, 30)
+        return real(where, **options)
+
+    monkeypatch.setattr(write, "look", look)
+
+    assert one_try.send().outcome == "started" and held == [0]
+
+
 def test_push_env_reaches_the_push_and_no_other_git_call(one_try, start_set, monkeypatch):
     start_set(push_env={"PUSH_WORD": "said"})
     seen = pushes(monkeypatch, lambda n, run: run())
@@ -491,10 +579,15 @@ CUTS = {
         cloud_send.Checked, "_record_sending", True, True),
     "the send on record, the push not made": (cloud_send, "push", True, True),
     "the code pushed, nothing started": (cloud_send, "push", False, False),
+    "the last look made, nothing started": (
+        cloud_send.Checked, "_look_before_start", False, False),
     "a session started, its outcome not on record": (
         cloud_send.Checked, "_record_sent", True, False),
     "the outcome on record": (cloud_send.Checked, "_record_sent", False, False),
 }
+#: The cuts after which no session was started and none is, since one may have been.
+NEVER_STARTED = {cut for cut in CUTS if cut.endswith("pushed, nothing started")
+                 or cut.endswith("look made, nothing started")}
 
 
 @pytest.mark.parametrize("cut", CUTS)
@@ -826,6 +919,20 @@ def test_a_request_asked_afresh_meanwhile_is_the_one_waited_for(waits):
     assert [branch.endswith("-r2") for branch in waits.cloud.branches] == [False, True]
 
 
+def test_a_request_asked_afresh_during_the_push_is_the_one_started(waits, monkeypatch):
+    def push_then_ask(n, run):
+        done = run()
+        if n == 1:
+            checking.check(ROUND, "B1", by="coder", ask_again=True)
+        return done
+
+    pushes(monkeypatch, push_then_ask)
+    waits.on_sleep = at_sleep(1, waits.answer)
+
+    assert waits.run().state == "green"
+    assert [branch.endswith("-r2") for branch in waits.cloud.branches] == [True]
+
+
 def test_a_result_a_plain_check_recorded_meanwhile_ends_the_wait(waits):
     def overtaken():
         waits.answer(exit=1, failed_ids=["t::broken"])
@@ -877,7 +984,7 @@ def test_a_check_ended_after_any_step_and_run_again_starts_one_session(
     fired = len(waits.cloud.fires)
     slept = len(waits.sleeps)
 
-    if cut == "the code pushed, nothing started":
+    if cut in NEVER_STARTED:
         # Whether a session started can't be known: it is waited for, and dies.
         with pytest.raises(cloud_send.NoResult):
             waits.run()
@@ -1237,7 +1344,7 @@ def test_a_check_ended_after_any_step_then_restarted_by_an_install_starts_one_se
 
     assert waits.run().state == "green"
     # A push with no start on record may have started one, so none is started after it.
-    assert len(waits.cloud.fires) == (0 if cut == "the code pushed, nothing started" else 1)
+    assert len(waits.cloud.fires) == (0 if cut in NEVER_STARTED else 1)
     assert len(events(waits.path, cloud_check.REQUESTED)) == 1
 
 
@@ -1424,6 +1531,23 @@ def fire(task, text):
                            refused=None, ready=True, sent=True, status=200,
                            retry_after_s=None)
 
+def held_at(step, where, name, *, after=False):
+    real = getattr(where, name)
+    def held(*args, **options):
+        done = real(*args, **options) if after else None
+        if (shared / f"hold-{me}-{step}").exists():
+            (shared / f"at-{me}-{step}").write_text("")
+            until(f"go-{me}-{step}")
+        return done if after else real(*args, **options)
+    setattr(where, name, held)
+
+held_at("read", cloud_send.Checked, "_record_sending")
+held_at("recorded", cloud_send, "push")
+held_at("pushed", cloud_send, "push", after=True)
+held_at("looked", cloud_send.Checked, "_start")
+held_at("answered", cloud_send.Checked, "_record_sent")
+held_at("ended", cloud_send.Checked, "_record_sent", after=True)
+
 cloud_send.modules.load = lambda name, *, interface=None: (
     SimpleNamespace(ok=True, api=SimpleNamespace(fire=fire), state="ok", reason="")
     if name == "cloud" else load(name, interface=interface))
@@ -1505,6 +1629,84 @@ def test_a_second_check_joins_one_between_its_push_and_its_start(two):
     two.answer()
 
     assert (first.wait(60), second.wait(60), len(two.fired())) == (0, 0, 1)
+
+
+def lose_locks() -> None:
+    """Remove every lock file of rounds, those a process holds included."""
+    shutil.rmtree(paths.locks_dir())
+
+
+#: A lock file that is open can't be removed there.
+keeps_open_files = pytest.mark.skipif(sys.platform == "win32",
+                                      reason="Windows removes no file that is open")
+
+
+def hold(two, me: str, step: str):
+    """Hold the process `me` at `step` of its try; what is returned lets it go on."""
+    (two.shared / f"hold-{me}-{step}").write_text("")
+    return lambda: (two.shared / f"go-{me}-{step}").write_text("")
+
+
+def reached(two, me: str, step: str) -> None:
+    two.until((two.shared / f"at-{me}-{step}").exists)
+
+
+def one_start(two, *processes) -> None:
+    """See every process wait for the one session, and end green on its result."""
+    two.until(lambda: all("waiting for the result" in two.said(me) for me in "ab"))
+    two.answer()
+    assert [one.wait(60) for one in processes] == [0] * len(processes)
+    assert len(two.fired()) == len(events(two.path, cloud_check.REQUESTED)) == 1
+
+
+@keeps_open_files
+@pytest.mark.parametrize("step", ["read", "recorded", "pushed", "looked", "answered", "ended"])
+def test_the_locks_lost_at_any_step_of_a_try_start_no_second_session(two, step):
+    go_on = hold(two, "a", step)
+    first = two.start("a")
+    reached(two, "a", step)
+    lose_locks()
+    second = two.start("b")
+    two.until(lambda: "waiting for the result" in two.said("b"))
+    go_on()
+
+    one_start(two, first, second)
+
+
+@keeps_open_files
+@pytest.mark.parametrize("on_record_first", [False, True])
+def test_a_check_that_read_before_another_s_push_starts_nothing_after_it(
+        two, on_record_first):
+    push_a, record_b = hold(two, "a", "recorded"), hold(two, "b", "read")
+    answer_a = hold(two, "a", "answered")
+    first = two.start("a")
+    reached(two, "a", "recorded")
+    lose_locks()
+    second = two.start("b")
+    reached(two, "b", "read")
+    push_a()
+    reached(two, "a", "answered")  # its session is started, and not on record
+    if on_record_first:
+        answer_a()
+        two.until(lambda: events(two.path, cloud_send.SENT))
+    record_b()
+    two.until(lambda: "waiting for the result" in two.said("b"))
+    answer_a()
+
+    one_start(two, first, second)
+
+
+@keeps_open_files
+def test_two_checks_with_their_sends_on_record_before_either_push_start_one_session(two):
+    push_a, push_b = hold(two, "a", "recorded"), hold(two, "b", "recorded")
+    first = two.start("a")
+    reached(two, "a", "recorded")
+    lose_locks()
+    second = two.start("b")
+    reached(two, "b", "recorded")
+    push_a(), push_b()
+
+    one_start(two, first, second)
 
 
 def test_a_second_check_goes_on_when_the_first_one_s_start_is_refused(two):
