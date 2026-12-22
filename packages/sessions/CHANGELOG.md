@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The transcript-read guard covers Copilot and Muse. On Copilot it judges `Read` by its
+  `path`, `Grep`, `Glob` and `Bash` as on Claude Code, and on Windows reads `Bash` as
+  PowerShell too. On Muse it judges `read_file` by its `path`, `search` by its `paths`
+  (or the working directory), and `bash`, `bash_input`, `monitor`, `powershell` and
+  `powershell_input` by their command, in the folder `workdir` names. `named_under` reads
+  these calls the same way.
 - The API offers interface 17: `check_cut_list(path)` says how the entries of a cut list
   check out now, as a read through the list checks them (`CutListCheck`: the entries, how
   many are changed, gone or in an archive folder that doesn't answer, the sessions, and

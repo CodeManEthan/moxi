@@ -540,6 +540,10 @@ class Queue:
         """The newest `red` or `green` event of the target's full run at `head`."""
         return next((one for one in reversed(self.mains) if one.get("head") == head), None)
 
+    def is_target_red(self) -> bool:
+        """Whether the target is known red: the newest full run read on it is `red`."""
+        return bool(self.mains) and self.mains[-1].get("event") == RED
+
     def batch(self, batch_id: str) -> Batch | None:
         """The first batch of `batch_id`, as the file built it."""
         return (self._batches_of(batch_id) or [None])[0]

@@ -181,10 +181,6 @@ def doctor_rows(env: Mapping[str, str]) -> Iterator[tuple[str, str, str]]:
            "in \"on request\" Muse's own reviewer can approve a call, one outside the "
            "sandbox included, without asking Moxi; an approval open when a session was "
            "closed is not asked again over ACP, and may wait in Muse's own screen")
-    if env.get("META_API_KEY"):
-        yield ("ACP muse API key", "warn",
-               "META_API_KEY is set, but Moxi removes it from Muse launches; an account "
-               "sign-in is required, so a key-only account cannot use Muse over ACP")
     try:
         path = settings_path(env)
         given = _object(path, "Muse's settings file") if path.exists() else {}

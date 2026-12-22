@@ -864,6 +864,13 @@ def loaded(api, *, ok=True):
 
 @pytest.mark.parametrize("api, ok, want", [
     (SimpleNamespace(TIMED_HARNESSES=("claude", "opencode")), True, ("claude", "opencode")),
+    (SimpleNamespace(TIMED_HARNESSES=("claude", "opencode"), TIMED_HEADLESS_HARNESSES=(
+        "codex",)), True, ("claude", "opencode", "codex")),
+    (SimpleNamespace(TIMED_HARNESSES=("claude",), TIMED_HEADLESS_HARNESSES=(
+        "codex", "claude")), True, ("claude", "codex")),
+    (SimpleNamespace(TIMED_HARNESSES=("claude",), TIMED_HEADLESS_HARNESSES="codex"), True,
+     ("claude",)),
+    (SimpleNamespace(TIMED_HEADLESS_HARNESSES=("codex",)), True, ("claude",)),
     (SimpleNamespace(), True, ("claude",)),
     (SimpleNamespace(TIMED_HARNESSES="claude"), True, ("claude",)),
     (None, False, ("claude",)),
@@ -884,3 +891,8 @@ def test_the_cache_rows_are_offered_on_opencode_only_where_cache_times_it(monkey
     assert catalog.CONDITIONS["cache-timer"]("opencode") == (
         "needs cache to time opencode sessions, and cache times only claude sessions")
     assert catalog.CONDITIONS["cache-timer"](None) is None
+
+
+def test_the_cache_rows_are_offered_on_codex_where_cache_times_it_headless(monkeypatch):
+    monkeypatch.setattr(catalog, "cache_timed", lambda: ("claude", "opencode", "codex"))
+    assert catalog.CONDITIONS["cache-timer"]("codex") is None

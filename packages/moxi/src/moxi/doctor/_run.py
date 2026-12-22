@@ -31,7 +31,10 @@
         (`moxi.source`), whether its sources are level with their branches, behind
         them, built from uncommitted changes, or in an update that is running or
         didn't finish; no record, no row;
-    11. records left by `moxi.doctor.record`;
+    11. records left by `moxi.doctor.record`, then one `fail` row per store whose
+        upgrade by loose code was refused and still matters, on the module whose code
+        asked, with the refused command again and `MOXI_CHECKOUT_STORE_UPGRADE=1` as the
+        fix (`refusal_rows`);
     12. placements: each placement `moxi.place` holds that is `stale`, `modified` or
         `missing` (a gone source reads "source missing: <path>"), and, on module `moxi`,
         each harness row and `skills.harnesses` name the placer skips, each row or key the
@@ -69,9 +72,10 @@ another type is a `fail` row naming it, and a thread that overran is left to fin
 its own (a daemon thread, its result dropped).
 
 The checks only read (the placements too: the doctor never places or removes one), with
-three exceptions: `--costs` appends one sample per measured
-daemon to `STATE/moxi/costs.jsonl`, the history its idle CPU rate is taken against,
-`--fix` ends each Moxi memory scope whose waiter is gone, and the settings check
+four exceptions: the refusal rows remove each note of a refused store upgrade that no
+longer needs showing (`moxi._store_claim.kept_notes`), `--costs` appends one sample per
+measured daemon to `STATE/moxi/costs.jsonl`, the history its idle CPU rate is taken
+against, `--fix` ends each Moxi memory scope whose waiter is gone, and the settings check
 records each present module's declared keys in `STATE/moxi/keys.json`
 (`moxi._keys`), so an older copy elsewhere can leave out a key it does not know.
 """
@@ -130,7 +134,7 @@ def run(modules: Iterable[str] | None = None, *, costs: bool = False,
     checks = [_check_modules, _check_settings, _check_extensions, _check_units,
               _check_stores, _check_home, _check_strays, _check_dependents, _check_setup,
               _check_source,
-              _check_records, _check_placements, _check_terminal, _check_units_path,
+              _check_records, _check_refusals, _check_placements, _check_terminal, _check_units_path,
               _check_time, _check_memory_cap, _check_entries, _check_doctors]
     if costs:
         checks.append(_check_costs)
@@ -1012,6 +1016,45 @@ def _check_records(ctx: _Context) -> list[Row]:
                str(record.get("text", "")) + (f" (at {at})" if at else ""),  # noqa: MX7 -- at is shared-formatter output
                             f"{fix}, then: {clear}" if fix else clear))
     return rows
+
+
+def _check_refusals(ctx: _Context) -> list[Row]:
+    return [row for row in refusal_rows() if ctx.wanted(row.module)]
+
+
+def refusal_rows(now: float | None = None) -> list[Row]:
+    """One `fail` row per refused store upgrade that `moxi._store_claim.kept_notes` keeps:
+    the refusal's own words and when it last happened, and the refused command to run
+    again with the answer set."""
+    from .. import _store_claim, names, times
+
+    rows = []
+    for entry in _store_claim.kept_notes(now):
+        module = entry.get("module")
+        if not isinstance(module, str) or not names.is_module_name(module):
+            module = names.HARNESS
+        detail = f"{entry['text']} (last refused {times.moment(entry['at'])})"
+        rows.append(Row(module, f"store refused {entry['path']}", "fail", detail,
+                        _refusal_fix(entry)))
+    return rows
+
+
+def _refusal_fix(entry: Mapping) -> str:
+    """The refused command, from the folder it ran in, with the answer set for it alone."""
+    from .. import CHECKOUT_STORE_UPGRADE_ENV
+
+    command = entry.get("command")
+    cwd = entry.get("cwd")
+    if (not isinstance(command, list) or not command
+            or not all(isinstance(word, str) for word in command)):
+        return f"run the refused command again with {CHECKOUT_STORE_UPGRADE_ENV}=1 set"
+    words = " ".join(_command_word(word) for word in command)
+    if _WINDOWS:  # PowerShell, which cmd.exe's quoting suits too
+        line = (f"$env:{CHECKOUT_STORE_UPGRADE_ENV}='1'; & {words}; "
+                f"Remove-Item Env:{CHECKOUT_STORE_UPGRADE_ENV}")
+        return f"cd {_command_word(cwd)}; {line}" if isinstance(cwd, str) else line
+    line = f"{CHECKOUT_STORE_UPGRADE_ENV}=1 {words}"
+    return f"cd {_command_word(cwd)} && {line}" if isinstance(cwd, str) else line
 
 
 # -- 12. placements -------------------------------------------------------------------------------

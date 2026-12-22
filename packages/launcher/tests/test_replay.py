@@ -266,7 +266,8 @@ def test_a_name_whose_value_can_grant_access_is_a_credential(name):
                                   "CLAUDE_CODE_CLIENT_KEY_PASSPHRASE", "CODEX_API_KEY",
                                   "CODEX_ACCESS_TOKEN", "OPENAI_API_KEY", "ANTHROPIC_API_KEY",
                                   "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
-                                  "AWS_SECRET_ACCESS_KEY", "AWS_BEARER_TOKEN_BEDROCK"])
+                                  "AWS_SECRET_ACCESS_KEY", "AWS_BEARER_TOKEN_BEDROCK",
+                                  "META_API_KEY"])
 def test_the_credentials(name):
     assert common.env_class(name) == common.CREDENTIAL
 

@@ -168,17 +168,19 @@ def test_a_wrong_typed_live_row_keeps_its_control_with_the_refusal(conditions):
 
 def test_a_name_both_harnesses_have_is_one_row_with_each_doc():
     for name in ("model", "add_dir"):
-        claude, codex, grok = (catalog.load(h)[name] for h in ("claude", "codex", "grok"))
+        claude, codex = (catalog.load(h)[name] for h in ("claude", "codex"))
         assert (claude.type, claude.default) == (codex.type, codex.default)
-        assert (claude.type, claude.default) == (grok.type, grok.default)
+    claude, grok = (catalog.load(h)["model"] for h in ("claude", "grok"))
+    assert (claude.type, claude.default) == (grok.type, grok.default)
+    # Grok Build refuses --add-dir when a session starts, so its catalog has no row.
+    assert "add_dir" not in catalog.load("grok")
     listed = rows()
     assert listed["add_dir"]["line"] == (
-        "Antigravity, Claude Code, Codex and Grok Build launches all read it. Antigravity: "
+        "Antigravity, Claude Code and Codex launches all read it. Antigravity: "
         "Another directory the session's tools may reach; may be given more than once. "
         "Claude Code: Another directory the "
         "session's tools may reach; may be given more than once. Codex: Another directory "
-        "the session may write to; may be given more than once. Grok Build: Another "
-        "directory the session's tools may reach; may be given more than once.")
+        "the session may write to; may be given more than once.")
     # Each harness is named as a person knows it, OpenCode and Pi included.
     assert listed["model"]["line"].startswith(
         "Antigravity, Claude Code, Codex, Copilot CLI, Grok Build, Muse Code, OpenCode "

@@ -1319,9 +1319,84 @@ def test_presets_check_takes_keep_warm_off_and_on_on_any_seat(warm_rows):
     assert not [p for p in errors(text, WARM) if p.key == "keep_warm"]
 
 
-def test_keep_warm_is_left_alone_on_a_codex_launch_and_where_it_is_not_offered(warm_rows):
+def test_keep_warm_is_left_alone_on_a_codex_launch_and_where_it_is_not_offered(
+        warm_rows, monkeypatch):
+    """A cache that names Codex in neither of its lists offers no row on Codex."""
+    monkeypatch.setattr(catalog, "cache_timed", lambda: ("claude", "opencode"))
     assert "keep_warm" not in resolve(typed={"harness": "codex"}, available=WARM).values
     assert "keep_warm" not in resolve(available=only("turns")).values
+
+
+@pytest.fixture
+def timed_hosts(warm_rows, monkeypatch):
+    """cache times Codex too, and turns' Codex and OpenCode hosts can start here."""
+    monkeypatch.setattr(catalog, "cache_timed", lambda: ("claude", "opencode", "codex"))
+    monkeypatch.setattr(presets, "_host_installed", lambda: True)
+    monkeypatch.setattr(presets, "_opencode_host_installed", lambda: True)
+    monkeypatch.setattr(presets, "unix_sockets", lambda: True)
+
+
+@pytest.mark.parametrize("harness", ["codex", "opencode"])
+@pytest.mark.parametrize("target", ["terminal", "slot"])
+@pytest.mark.parametrize("row, value", [("keep_warm", "on"), ("recycle_on_expiry", "clear")])
+def test_a_cache_row_from_defaults_is_left_out_of_a_launch_with_a_window(
+        timed_hosts, harness, target, row, value):
+    """`[defaults]` serves every launch: a value there that the composer would refuse
+    goes back to off, with one warning, and the launch goes on."""
+    got = resolve(f'[defaults]\n{row} = "{value}"\n',
+                  typed={"harness": harness, "target": target}, available=WARM)
+    assert got.mode == "host"
+    assert got.values[row] == "off" and got.sources[row] == presets.LEFT_OUT
+    left = [w for w in got.warnings if w.startswith(f"{row} {value} is left out: ")]
+    assert len(left) == 1 and "with a window can't take" in left[0]
+    assert "half-typed prompt" in left[0]
+
+
+@pytest.mark.parametrize("harness", ["codex", "opencode"])
+def test_a_cache_row_from_defaults_stays_on_a_headless_host_launch(timed_hosts, harness):
+    got = resolve('[defaults]\nkeep_warm = "on"\nrecycle_on_expiry = "clear"\n',
+                  typed={"harness": harness, "target": "headless", "brief": "b"},
+                  available=WARM)
+    assert got.mode == "host"
+    assert got.values["keep_warm"] == "on" and got.values["recycle_on_expiry"] == "clear"
+    assert not any("is left out" in w for w in got.warnings)
+
+
+@pytest.mark.parametrize("harness", ["codex", "opencode"])
+@pytest.mark.parametrize("where", ["typed", "preset"])
+def test_a_cache_row_chosen_for_a_windowed_launch_is_kept_for_the_composer_to_refuse(
+        timed_hosts, harness, where):
+    text, request_ = {
+        "typed": ("", {"typed": {"harness": harness, "keep_warm": "on"}}),
+        "preset": (f'[seat.s]\nharness = "{harness}"\nkeep_warm = "on"\n',
+                   {"seat": "s"}),
+    }[where]
+    got = resolve(text, available=WARM, **request_)
+    assert got.values["keep_warm"] == "on"
+    assert not any("keep_warm" in w for w in got.warnings)
+
+
+def test_a_codex_cache_row_from_defaults_is_left_out_outside_the_host(timed_hosts,
+                                                                      monkeypatch):
+    monkeypatch.setattr(presets, "_host_installed", lambda: False)
+    got = resolve('[defaults]\nkeep_warm = "on"\n',
+                  typed={"harness": "codex", "target": "headless", "brief": "b"},
+                  available=WARM)
+    assert got.mode == "exec" and got.values["keep_warm"] == "off"
+    assert any(w.startswith("keep_warm on is left out: a Codex launch in exec mode")
+               for w in got.warnings)
+
+
+def test_a_codex_cache_row_from_defaults_is_left_out_where_python_has_no_unix_sockets(
+        timed_hosts, monkeypatch):
+    monkeypatch.setattr(presets, "unix_sockets", lambda: False)
+    monkeypatch.setattr(presets, "comms_api", lambda: headless_comms("claude", "codex"))
+    named = resolve('[defaults]\nkeep_warm = "on"\n',
+                    typed={"harness": "codex", "target": "headless", "identity": "x",
+                           "brief": "b"}, available=only("comms", "turns", "cache"))
+    assert named.mode == "host" and named.values["keep_warm"] == "off"
+    assert any("over Unix sockets, which Python has none of here" in w
+               for w in named.warnings)
 
 
 @pytest.mark.parametrize("target", ["terminal", "slot"])

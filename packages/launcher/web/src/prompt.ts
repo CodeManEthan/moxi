@@ -106,7 +106,18 @@
 // While it is picked the chip, `Options`, `Preset` and the `+` are off, and the lines under
 // the box that name what a launch sets (changed rows, the fill, the preset's permission
 // rows, the handoff, the brief file) and `Run again` are hidden, their state held; a dim
-// line says what a cloud session gets. A press sends the place and the box's text only.
+// line says what a cloud session gets. Where `/api/targets` says `cloud_notes_offered` and a
+// project or a folder is on the line, a `Notes` line above it names the notes the session
+// gets, read from `/api/cloud-notes` for that place each time Cloud is picked and each time
+// the place changes, only the latest read drawn: its menu lists cloud's choices in cloud's
+// order, the project's own first and picked, and a row cloud says can't be picked is dim
+// with cloud's reason. Notes cloud can't give reads as its reason, and a place in the notes
+// repo as cloud's refusal in the problem tone, each with no menu. The button is off until the
+// read for the place answers; a read that fails gives it back, and the press then sends no
+// notes. A place change picks the own row again and keeps another pick only where the new
+// answer lists it pickable; another choice on the caret hides the line and holds the picks.
+// Nothing is kept between visits. A press sends the place, the box's text and the notes
+// picks that differ from cloud's default.
 // Every line cloud gives is drawn in its order, then `Open the session`, a link the user
 // clicks (never opened by the page), with its address under it, or cloud's refusal. The
 // box keeps its text, a value that can do harm stays turned on, and nothing is written to
@@ -512,9 +523,14 @@ import type {
 import {
   // keep-sorted start
   CLOUD_NOTE,
+  CLOUD_NOTES_NOTE,
   CLOUD_PRESSED,
   IDLE,
   LAUNCHES_LIST,
+  NOTES_DEFAULT,
+  NOTES_READING,
+  NOTES_UNREAD,
+  NOTES_WORD,
   NO_PLACE,
   OPEN_SESSION,
   PRESSED,
@@ -547,9 +563,17 @@ import {
   launched,
   nextAgentName,
   notLaunched,
+  notesFace,
+  notesKept,
+  notesMenu,
+  notesMoved,
   notesOf,
+  notesQuery,
+  notesSent,
+  notesToggled,
   openWhere,
   parseAgentNames,
+  parseNotesChoices,
   parsePlaces,
   parseTargets,
   pickValues,
@@ -625,6 +649,9 @@ import type {
   LaunchRun,
   Line,
   NameRelabel,
+  NotesChoices,
+  NotesPicks,
+  NotesSent,
   Pick,
   Place,
   Places,
@@ -1007,6 +1034,12 @@ const STYLES = css`
   .run .row .d { min-width: 0; color: var(--moxi-text-dim); overflow-wrap: anywhere; }
   .run .row.taken { color: var(--moxi-text-dim); cursor: default; }
   .run .row.taken:hover { background: none; }
+  .menu.notesm { width: 440px; max-width: calc(100vw - 32px); padding: 6px 0; }
+  .notesm .row { grid-template-columns: 20px minmax(0, 160px) 1fr; }
+  .notesm .row .d { min-width: 0; padding-left: 10px; color: var(--moxi-text-dim); overflow-wrap: anywhere; }
+  .notesm .row.taken { color: var(--moxi-text-dim); cursor: default; }
+  .notesm .row.taken:hover { background: none; }
+  .changed.notes .problem { color: var(--moxi-error); }
   .run hr { margin: 6px 0; border: 0; border-top: 1px solid var(--moxi-border); }
   .opt { padding: 8px 6px; border: 0; background: none; color: var(--moxi-text-dim); font: 14px/1 var(--moxi-font-sans);
          font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -1317,6 +1350,8 @@ export class LauncherPrompt extends LitElement {
     agentNames: { state: true },
     heldPlaces: { state: true },
     relabel: { state: true },
+    notesRead: { state: true },
+    notesPicks: { state: true },
   };
 
   /** The box's text. */
@@ -1326,7 +1361,8 @@ export class LauncherPrompt extends LitElement {
   places: Place[] = [];
   /** The menu that is open: the line's (`where`), the chip's (`chip`), the button's
    * (`run`), or none. */
-  menu: "" | "where" | "chip" | "run" | "projects" | "seats" | "children" | "fill" | "name-add" | "name-date" | "plus" = "";
+  menu: "" | "where" | "chip" | "run" | "projects" | "seats" | "children" | "fill" | "name-add" | "name-date" | "plus"
+    | "notes" = "";
   /** The place menu's open tab. */
   placeTab: Tab = "oneoff";
   /** The form's fields for the harness, filled from `/api/form`; empty until both are read. */
@@ -1459,6 +1495,16 @@ export class LauncherPrompt extends LitElement {
    * one after it connects. */
   #lastQuery: string | null | undefined = undefined;
   #lastAsked = 0;
+  /** The Notes line's choices for its place: undefined while they are read, null when the
+   * read failed. */
+  notesRead: NotesChoices | null | undefined = undefined;
+  /** The picks on the Notes line, held for this visit. */
+  notesPicks: NotesPicks = NOTES_DEFAULT;
+  /** The place the latest read of the notes choices was for; null while there is no line. */
+  #notesQuery: string | null = null;
+  /** The place the picks were last read for, so a move picks the own row again. */
+  #notesPlace: string | null = null;
+  #notesAsked = 0;
   /** The read of the last launch for the line's key has answered. */
   #lastRead = false;
   /** The last launch read, waiting for the form for the applied preset to fill over. */
@@ -1622,6 +1668,8 @@ export class LauncherPrompt extends LitElement {
       this.#readLast(query);
       this.#readRecents(query);
     }
+    const notesAt = this.#notesAt;
+    if (notesAt !== this.#notesQuery) this.#readNotes(notesAt);
     if (!["fields", "targets", "picked", "options"].some((name) => changed.has(name))) return;
     const mode = this.#mode;
     if (mode === undefined || this.fields.length === 0) return;
@@ -1756,6 +1804,44 @@ export class LauncherPrompt extends LitElement {
    * are off or hidden. */
   get #cloud(): boolean {
     return this.targets !== null && runOf(this.targets, this.picked, this.#cloudWhy).target === "cloud";
+  }
+
+  /** The read the Notes line makes now: its place, while Cloud is picked, cloud takes a notes
+   * pick, and a project or a folder is on the line; null while there is no line. */
+  get #notesAt(): string | null {
+    return this.#cloud && this.targets?.cloudNotes === true ? notesQuery(this.pick) : null;
+  }
+
+  /** Whether the Notes line is shown and its choices for the place are still being read. */
+  get #notesReading(): boolean {
+    return this.#notesAt !== null && this.notesRead === undefined;
+  }
+
+  /** What a press sends of the notes: nothing unless the line shows choices it has read. */
+  get #notesSent(): NotesSent {
+    const read = this.#notesAt === null ? null : this.notesRead;
+    return read === null || read === undefined || !read.offered ? {} : notesSent(read, this.notesPicks);
+  }
+
+  /** Reads the notes choices for the place `at`, the latest read's answer alone drawn; null
+   * hides the line and holds the picks. A move to another place picks the own row again,
+   * and an answer lets go of each held name it doesn't list pickable. */
+  #readNotes(at: string | null): void {
+    const asked = (this.#notesAsked += 1);
+    this.#notesQuery = at;
+    if (at === null) {
+      if (this.menu === "notes") this.menu = "";
+      return;
+    }
+    if (this.#notesPlace !== null && at !== this.#notesPlace) this.notesPicks = notesMoved(this.notesPicks);
+    this.#notesPlace = at;
+    this.notesRead = undefined;
+    void api("launcher", `api/cloud-notes?${at}`).then((answer) => {
+      if (asked !== this.#notesAsked) return;
+      const read = parseNotesChoices(answer);
+      this.notesRead = read;
+      if (read !== null) this.notesPicks = notesKept(read, this.notesPicks);
+    });
   }
 
   /** Whether a launch has all it needs from this piece: a place. */
@@ -2354,7 +2440,8 @@ export class LauncherPrompt extends LitElement {
       </div>
       ${this.#resumeNote()}
       ${this.#placeLine()}
-      ${this.#cloud ? html`<p class="cloudnote" data-line="cloud-note">${CLOUD_NOTE}</p>` : html`
+      ${this.#cloud ? html`${this.#notesLine()}<p class="cloudnote" data-line="cloud-note">${
+        this.#notesAt === null ? CLOUD_NOTE : CLOUD_NOTES_NOTE}</p>` : html`
       ${this.#namesLine()}
       ${this.#seatLine()}
       ${this.#fileLine()}
@@ -2667,6 +2754,50 @@ export class LauncherPrompt extends LitElement {
         words.before === "" ? "" : `${words.before} `}${entry.state === "next" ? html`<b>${entry.name}</b>` : entry.name}${
         words.after === "" ? "" : ` ${words.after}`}</span>`;
     })}</span></div>`;
+  }
+
+  /** The Notes line while Cloud is picked and its notes can be picked: the face naming the
+   * notes picked, with its menu, or `reading…` while the choices are read, or what stands
+   * in for the menu (a failed read, notes cloud can't give, a place cloud refuses). */
+  #notesLine() {
+    if (this.#notesAt === null) return nothing;
+    const read = this.notesRead;
+    if (read === null) return this.#notesSaid(NOTES_UNREAD, "unread");
+    if (read !== undefined) {
+      if (!read.offered) return nothing;
+      if (read.placeRefused !== null) return this.#notesSaid(read.placeRefused, "refused");
+      if (!read.available) return this.#notesSaid(read.reason, "unavailable");
+    }
+    const open = this.menu === "notes" && read !== undefined;
+    const face = read === undefined ? NOTES_READING : notesFace(read, this.notesPicks);
+    return html`<div class="changed notes" data-line="notes"><span><span class="k">${NOTES_WORD}</span><span
+      class=${open ? "anchor open" : "anchor"}><button type="button" class="pre" aria-haspopup="true"
+        aria-expanded=${open ? "true" : "false"} aria-label=${`${NOTES_WORD} ${face}`} data-face ?disabled=${read === undefined}
+        @click=${() => { this.menu = open ? "" : "notes"; }}>${face}<span class="v" aria-hidden="true">▾</span></button>${
+        open && read !== undefined ? this.#notesMenu(read) : nothing}</span></span></div>`;
+  }
+
+  /** The Notes line with words in place of its menu: a read that failed, notes cloud can't
+   * give, or cloud's refusal of the place, the last in the problem tone. */
+  #notesSaid(said: string, why: "unread" | "unavailable" | "refused") {
+    return html`<div class="changed notes" data-line="notes"><span><span class="k">${NOTES_WORD}</span><span
+      class=${why === "refused" ? "problem" : ""} data-said=${why}>${said}</span></span></div>`;
+  }
+
+  /** The Notes menu: a row per choice in cloud's order, each pickable one a check to click,
+   * and each other dim with cloud's reason. */
+  #notesMenu(read: NotesChoices) {
+    return html`<div class="menu notesm" data-menu="notes" role="menu" aria-label=${NOTES_WORD}>${
+      notesMenu(read, this.notesPicks).map((row) => {
+        const inner = html`<span aria-hidden="true">${row.checked ? "✓" : ""}</span><span class="name">${row.label}</span><span
+          class="d">${row.words}</span>`;
+        if (row.dim) {
+          return html`<div class="row taken" role="menuitemcheckbox" aria-checked="false" aria-disabled="true"
+            data-notes=${row.name}>${inner}</div>`;
+        }
+        return html`<button type="button" class="row" role="menuitemcheckbox" aria-checked=${row.checked ? "true" : "false"}
+          data-notes=${row.name} @click=${() => { this.notesPicks = notesToggled(this.notesPicks, row); }}>${inner}</button>`;
+      })}</div>`;
   }
 
   /** The line under the box for the place picked: a new inbox folder's slug, following the
@@ -4221,9 +4352,10 @@ export class LauncherPrompt extends LitElement {
 
   /** Whether the button can start a launch: a place, the form for the applied preset, a
    * listing, and the last launch read and filled from are there. Set to Cloud, a place and
-   * the listing are enough, since a cloud start sends neither the form nor the fill. */
+   * the listing are enough, since a cloud start sends neither the form nor the fill, once
+   * the Notes line, where there is one, has read its choices. */
   get #able(): boolean {
-    if (this.#cloud) return this.ready;
+    if (this.#cloud) return this.ready && !this.#notesReading;
     return this.ready && this.fields.length > 0 && this.targets !== null && sameChoice(this.#formChoice, this.preset)
       && this.#lastRead && this.#waiting === null;
   }
@@ -4306,11 +4438,12 @@ export class LauncherPrompt extends LitElement {
     await this.#send(mine, body, said, expected);
   }
 
-  /** A press set to Cloud: the place and the box's text sent to `/api/cloud-start`, and its
-   * lines drawn. Nothing else the piece holds is sent or let go of, and the box keeps its text. */
+  /** A press set to Cloud: the place, the box's text and the notes picks that differ from
+   * cloud's default sent to `/api/cloud-start`, and its lines drawn. Nothing else the piece
+   * holds is sent or let go of, and the box keeps its text. */
   async #startCloud(mine: number): Promise<void> {
     if (this.pick === null) return;
-    const body = cloudRequest(this.pick, this.set);
+    const body = cloudRequest(this.pick, this.set, this.#notesSent);
     this.menu = "";
     this.flight = CLOUD_PRESSED;
     const answer = await api("launcher", "api/cloud-start", body);

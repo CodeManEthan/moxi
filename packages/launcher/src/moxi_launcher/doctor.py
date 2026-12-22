@@ -43,6 +43,10 @@ file, and `ok` when they agree. Its fix is the system's from `moxi.units.search_
 observed. It is `off` without usage or before the first queue tick, `warn` when they
 differ, and `ok` when they agree.
 
+`muse.api-key` is there only while `muse.use_api_key` is on (`ok`: which runs bill the
+person's Meta API key) or `META_API_KEY` is set with the setting off (`warn`: Muse launches
+don't get it).
+
 With cache installed it adds `keep-warm.timer`: whether cache's watcher asks about the
 launched sessions, without which a session launched with keep-warm is not kept warm. The
 keep-warm subscription asks about every session cache times and needs nothing of a
@@ -65,6 +69,27 @@ holds:
   stops acting on it.
 
 A record is fresh when its `seen_at` is no older than its own `stale_after`.
+
+With cache installed it also adds `session.clock`, after `keep-warm.timer`: whether a live
+launch has a setting that acts only through cache's clock while cache's watcher doesn't
+cover its session. The settings are `keep_warm` on (`keepwarm.launch_on`) and
+`recycle_on_expiry` at `clear` or `compact` (`recycle.EXPIRY`), each only where its row is
+offered for the launch's harness here. It reads cache's interface 2 (`uncovered` and
+`clock_records`) and the launch log, starts nothing and writes nothing. An uncovered entry
+is a launch's when its session id is one the launch holds (`store.session_ids`), or its
+process is the launch's own by pid and start time (`store.is_launch_parent`); two live
+launches holding one id are both named. The first of these that holds:
+
+* `warn`: the launch log can't be read.
+* no row: no live launch has either setting, and cache doesn't say what it covers.
+* `ok`: no live launch has either setting.
+* `warn`: the installed cache has no `uncovered` (it offers no interface 2), so whether
+  its watcher covers these launches isn't known. cache is upgraded first.
+* `warn`: `uncovered` answers None, since the watcher isn't reading; cache's own row says
+  why.
+* `fail`: a live launch with either setting has an uncovered session: each launch by name
+  or session id, its settings and its folder, `NAMED_MAX` at most. The fix is cache's.
+* `ok`: none of these.
 """
 
 from __future__ import annotations
@@ -83,7 +108,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from moxi import harnesses as harness_table, modules, paths, units
+from moxi import harnesses as harness_table, modules, paths, proc, units
 from moxi.doctor import Row
 from moxi.store import StoreError
 
@@ -93,9 +118,12 @@ from . import cachetimers
 from . import catalog
 from . import firing
 from . import joiner
+from . import keepwarm
 from . import live
 from . import notices
+from . import own_key
 from . import presets
+from . import recycle
 from . import rotation
 from . import settings
 from . import store
@@ -113,6 +141,10 @@ CODEX_SUBAGENT_LIMIT = ("on Codex's gpt-5.6-sol and gpt-5.6-terra, once a sessio
                         "subagent and recycle on expiry no longer clears or compacts it, "
                         "because turns can't list that subagent; open holds and directed "
                         "agents still keep it warm")
+#: The clock row's name.
+SESSION_CLOCK = "session.clock"
+#: How many launches the clock row names before it says how many more.
+NAMED_MAX = 5
 #: The queue's switch row name, and its timer's PATH row name.
 QUEUE = "queue"
 QUEUE_PATH = "queue.path"
@@ -359,9 +391,13 @@ def rows(read: catalog.Reader | None = None) -> Iterator[Row]:
         yield service_row
     if (pass_env_row := account_pass_env_row()) is not None:
         yield pass_env_row
+    if (key_row := own_key_row()) is not None:
+        yield key_row
     cache = joiner.cache_api()
     if cache is not None:
         yield keep_warm_row(cache)
+        if (clock_row := session_clock_row(cache_api_2())) is not None:
+            yield clock_row
     yield from child_rows()
 
 
@@ -548,6 +584,31 @@ def account_service_row() -> Row | None:
     return Row(MODULE, "account.service-env", "warn", detail,
                "remove CLAUDE_CONFIG_DIR from the launcher or queue service environment, "
                "then reinstall or restart that service")
+
+
+def own_key_row(env: Mapping[str, str] | None = None) -> Row | None:
+    """Who pays for Muse runs, while `muse.use_api_key` is on or a Meta API key is set
+    here; None with neither. It never shows the key."""
+    from moxi.config import ConfigError
+
+    try:
+        is_on = bool(settings.current()[own_key.SETTING])
+    except (ConfigError, OSError):
+        return None
+    is_set = own_key.has_key(os.environ if env is None else env)
+    if is_on:
+        where = "is set here" if is_set else "is not set here"
+        return Row(MODULE, "muse.api-key", "ok",
+                   f"{own_key.SETTING} is on: a Muse run bills your Meta API key when "
+                   f"{own_key.KEY_NAME} is set where it is launched, even with Muse signed "
+                   f"in to an account, and the account otherwise; {own_key.KEY_NAME} {where}")
+    if is_set:
+        return Row(MODULE, "muse.api-key", "warn",
+                   f"{own_key.KEY_NAME} is set, but the launcher takes it out of every Muse "
+                   "launch, so Muse must be signed in to an account",
+                   f"to have Muse runs bill the key: moxi config set launcher "
+                   f"{own_key.SETTING} true")
+    return None
 
 
 def child_rows() -> Iterator[Row]:
@@ -808,6 +869,129 @@ def keep_warm_row(cache: Any, *, now: float | None = None) -> Row:
         return Row(MODULE, KEEP_WARM, "ok", detail)
     return Row(MODULE, KEEP_WARM, "ok",
                "cache takes the keep-warm subscription; no launched session is being timed")
+
+
+def cache_api_2() -> Any | None:
+    """cache's interface 2, or None when the installed cache doesn't offer it."""
+    found = modules.load("cache", interface=2)
+    return found.api if found.ok else None
+
+
+def session_clock_row(cache: Any | None) -> Row | None:
+    """The `session.clock` row, from cache's interface 2 `cache` (None when the installed
+    cache doesn't offer it) and the launch log; None where it adds no row."""
+    try:
+        waiting = _waiting()
+    except (StoreError, sqlite3.Error, OSError) as exc:
+        return Row(MODULE, SESSION_CLOCK, "warn",
+                   f"the launch log could not be read ({exc}), so whether a live launch's "
+                   "keep-warm or clear or compact at expiry waits on a session cache's "
+                   "watcher doesn't cover is not known")
+    uncovered = getattr(cache, "uncovered", None)
+    entries = uncovered() if uncovered is not None else None
+    if not waiting:
+        if entries is None:
+            return None
+        return Row(MODULE, SESSION_CLOCK, "ok",
+                   "no live launch has keep-warm on or a clear or compact at expiry set")
+    count = len(waiting)
+    launches = "launch has" if count == 1 else "launches have"
+    if uncovered is None:
+        return Row(MODULE, SESSION_CLOCK, "warn",
+                   f"{count} live {launches} keep-warm on or a clear or compact at expiry "
+                   "set, and the installed moxi-cache is too old to say which sessions its "
+                   "watcher doesn't cover, so whether these act is not known; upgrade "
+                   "moxi-cache")
+    if entries is None:
+        return Row(MODULE, SESSION_CLOCK, "warn",
+                   f"{count} live {launches} keep-warm on or a clear or compact at expiry "
+                   "set, and cache's watcher isn't reading, so whether it covers their "
+                   "sessions is not known; cache's own row says why", "moxi cache doctor")
+    named = [(launch, own) for launch in waiting
+             if (own := _own_entries(launch, entries, cache))]
+    if not named:
+        return Row(MODULE, SESSION_CLOCK, "ok",
+                   "cache's watcher covers the session of every live launch with keep-warm "
+                   "on or a clear or compact at expiry set")
+    return Row(MODULE, SESSION_CLOCK, "fail", _uncovered_words(named, cache),
+               cache.uncovered_fix([entry for _, own in named for entry in own]))
+
+
+def _waiting() -> list[tuple[store.LaunchRow, list[str], set[str]]]:
+    """Each live launch with a setting that acts only through cache's clock, newest
+    first: its row, the settings, and every session id it holds; `[]` with no launch log.
+    Raises what reading the launch log raises."""
+    found = []
+    with store.reading() as conn:
+        if conn is None:
+            return []
+        for row in live.live(conn):
+            settings = _clock_settings(row)
+            if settings:
+                ids = {sid for sid, _ in store.session_ids(conn, row.request_id)}
+                ids.update(sid for sid in (row.session_id, row.newest_session_id) if sid)
+                found.append((row, settings, ids))
+    return found
+
+
+def _clock_settings(row: store.LaunchRow) -> list[str]:
+    """The settings of the launch `row` that act only through cache's clock, as words."""
+    settings = []
+    if keepwarm.launch_on(row) and keepwarm.can_act(row):
+        settings.append("keep-warm")
+    expiry = row.values.get("recycle_on_expiry")
+    if (expiry in recycle.EXPIRY
+            and catalog.launcher()["recycle_on_expiry"].offered(harness=row.harness)):
+        settings.append(f"{expiry} at expiry")
+    return settings
+
+
+def _own_entries(launch: tuple[store.LaunchRow, list[str], set[str]],
+                 entries: Sequence[Mapping[str, Any]], cache: Any) -> list[Mapping[str, Any]]:
+    """The entries of cache's `uncovered` that are the launch's: by a session id it holds,
+    or by its own process, the pid and start time it recorded."""
+    row, _, ids = launch
+    own = []
+    for entry in entries:
+        if entry["session"] in ids:
+            own.append(entry)
+        elif row.pid is not None and entry["pid"] == row.pid:
+            started = _process_started(cache, entry)
+            if store.is_launch_parent(row, started):
+                own.append(entry)
+    return own
+
+
+def _process_started(cache: Any, entry: Mapping[str, Any]) -> proc.ProcId | None:
+    """The process an uncovered entry names: its pid with the start time its clock record
+    keeps, or the start time of the process with that pid now when no record keeps one."""
+    for record in cache.clock_records():
+        started = record.get("process_started")
+        if (record.get("session") == entry["session"] and record.get("pid") == entry["pid"]
+                and isinstance(started, (int, float)) and not isinstance(started, bool)):
+            return proc.ProcId(entry["pid"], float(started))
+    return proc.identity(entry["pid"])
+
+
+def _uncovered_words(named, cache: Any) -> str:
+    count = len(named)
+    launches = "launch has" if count == 1 else "launches have"
+    shown = [f"{_launch_name(row, own)} ({' and '.join(settings)}; "
+             + cache.claude_dir_words(own[0]["folder"]) + ")"
+             for (row, settings, _), own in named[:NAMED_MAX]]
+    if count > NAMED_MAX:
+        shown.append(f"and {count - NAMED_MAX} more")
+    return (f"{count} live {launches} a setting that acts only on a session with a clock, "
+            "and cache's watcher doesn't cover the session: " + ", ".join(shown)
+            + "; until the watcher covers the folder no keep-warm nudge is sent and no "
+            "clear or compact happens by itself at expiry (a hand-run moxi launcher "
+            "clear-expired still works)")
+
+
+def _launch_name(row: store.LaunchRow, own: Sequence[Mapping[str, Any]]) -> str:
+    if row.identity:
+        return f"{row.identity}@{row.scope}" if row.scope else row.identity
+    return str(own[0]["session"])
 
 
 def _fresh(record: Mapping[str, Any], now: float) -> bool:

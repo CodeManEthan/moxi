@@ -10,10 +10,13 @@ project's, `leads.of`), the name of the flow it follows now and the steps record
 it, the checklist marks it made and where they come from (the opening or a frozen
 version, `checklist.marks_of`) when it marked any or a project it is weighed against has
 a checklist (`checklist.is_said`), the skips that stand, the newest frozen version of its
-design with what that version took away, and its stages; then its records, a section
-for each kind: its questions by state, each with who asked it and when; its own rulings,
-each with its pointer, the operator's words kept with it, the question or decision it
-answers with the option it chose, and its tags; and its history, every event, oldest first.
+design with what that version took away, and its stages, with each one on hold
+(`on_hold.of`: whose mark holds it and its pointer, the stage's own or its project's;
+none of a finished stage, and none at all once the round has ended); then its records,
+a section for each kind: its questions by state, each with who asked it and when; its
+own rulings, each with its pointer, the operator's words kept with it, the question or
+decision it answers with the option it chose, and its tags; and its history, every
+event, oldest first.
 
 A round that is open is shown with what its close waits for, since no verb closes a
 round: it closes on the write that leaves nothing waited for. A round that has ended
@@ -73,7 +76,7 @@ from moxi import store, times
 
 from . import (answering, builds, checking, checklist, ci, closing, decisions, drift,
                findings, finish_actions, folders,
-               index, leads, log, numbers,
+               index, leads, log, numbers, on_hold,
                open_builds, places, queue_log, questions, sizing, skips, step_workers,
                steps, switches, tracing, versions, waits, workers)
 from . import settings as own
@@ -342,6 +345,8 @@ def history_of(event: dict, *, here: bool = False) -> str | None:
         needed = event.get("needs")
         if isinstance(needed, list) and needed:
             of += f", also needs {', '.join(map(str, needed))}"
+    if event.get("type") == "hold.marked":
+        of = f"{event.get('stage')}: {event.get('state')}, record {event.get('record')}"
     if event.get("type") == "design.frozen":
         of = f"v{event.get('version')}"
     if event.get("type") == "thread.decided":
@@ -1145,6 +1150,7 @@ def _head(found: Shown) -> dict:
                           state, on_closed=found.on_closed,
                           ratify=closing.ratify_of(settings, found.name), seen=seen))}),
             "skips": _skips(state), "stages": _stages(state),
+            "on_hold": _on_hold(found),
             "step_workers": [one.data() for one in step_workers.of_round(state)],
             "step_claims": workers.step_claims(state.history),
             "versions": _versions(state), "standing": str(versions.standing(state)),
@@ -1204,6 +1210,25 @@ def _stages(state: states.State) -> list[dict]:
                      "install_steps": [{"id": one.id, "how": one.how}
                                        for one in of_stage
                                        if one.kind == switches.INSTALL]})
+    return rows
+
+
+def _on_hold(found: Shown) -> list[dict]:
+    """Each stage on hold, in the plan's order, as `Hold.data` with its `stage`, as the
+    list gives them: a stage whose build finished waits for nothing and is left out,
+    and a round that has ended shows none. With the project's log unreadable only a
+    stage's own mark is known."""
+    state = found.state
+    if state.status != states.OPEN:
+        return []
+    rows = []
+    for stage_id, _ in versions.stages(state):
+        build = builds.current(state, stage_id)
+        if build is not None and build.ended == builds.FINISHED:
+            continue
+        hold = on_hold.of(state, found.register, stage_id)
+        if hold is not None:
+            rows.append({"stage": stage_id, **hold.data()})
     return rows
 
 
@@ -1439,6 +1464,8 @@ def as_text(found: Shown) -> str:
     lines += version_lines(shown_as["versions"], shown_as["standing"],
                            shown_as["threads"], shown_as["trace"], format_times=True)
     lines += [f"stage {stage_line(one)}" for one in shown_as["stages"]]
+    if shown_as["on_hold"]:
+        lines.append(f"{on_hold.WORDS}: {on_hold.listed_said(shown_as['on_hold'])}")
     lines += [f"step worker {step_worker_line(one)}"
               for one in shown_as["step_workers"]]
     lines += [f"step claim {step_claim_line(one, format_times=True)}"
