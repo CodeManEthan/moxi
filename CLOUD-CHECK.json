@@ -1,0 +1,17 @@
+{
+  "tip": "9723abef05baa803c121dc742a44140519ccfffd",
+  "base": "b61d8436b2f2576c421b2834a49bcc87244ddc7f",
+  "command": "uv run --locked moxi-dev check --base b61d8436b2f2576c421b2834a49bcc87244ddc7f",
+  "exit": 0,
+  "packages": {
+    "usage": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "usage": 3
+  },
+  "duration_s": 793,
+  "notes": "All static steps and usage suite passed (2631 passed, 3 skipped). Sandbox git 2.43.0 (PPA blocked); Chromium 1243 symlinked as 1248."
+}
