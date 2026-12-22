@@ -1288,6 +1288,9 @@ CHECK_HELP = ("run every check this send makes before posting and then stop: pos
               "and records nothing. Prints \"would send N message(s) to NAMES\", any "
               "held: lines and every NOTE the post would print, exit 0; or the send's own "
               "refusal, with its exit code")
+TEXT_HELP = ("the message, in your own words. It never carries the operator's words: a "
+             "relay of what the operator said goes in the structured words field of the "
+             "session's comms send or reply tool, never on this command line")
 
 def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog=prog, description="agent-to-agent comms")
@@ -1325,7 +1328,7 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
 
     s = sub.add_parser("send", help="message an identity by name")
     s.add_argument("to", help="name, or a comma-separated list (one post, one thread)")
-    s.add_argument("text")
+    s.add_argument("text", help=TEXT_HELP)
     s.add_argument("--reply-to", dest="reply_to",
                    help="correlate with this message id (rides the machine line as "
                         "re:<id>; digits only)")
@@ -1367,7 +1370,7 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
 
     r = sub.add_parser("reply", help="answer a message")
     r.add_argument("message_id")
-    r.add_argument("text")
+    r.add_argument("text", help=TEXT_HELP)
     r.add_argument("--standing", action="store_true",
                    help="declare that every recipient is a STANDING identity (the "
                         "message's author, or for your own message its recipients); "

@@ -773,12 +773,14 @@ comms	packages/comms/tests/test_adapter_seam.py	assert wait_until(lambda: fake.d
 comms	packages/comms/tests/test_adapter_seam.py	assert wait_until(lambda: len(fake.delivered) >= 2)	keep	delivered	delivered
 comms	packages/comms/tests/test_api.py	"audience", "held", "cap", "no_cap", "deadline",	use	"deadline"	"timeout_s"
 comms	packages/comms/tests/test_api.py	"identity_state": ["name", "scope", "deadline"],	use	"deadline"	"timeout_s"
+comms	packages/comms/tests/test_api.py	"refused", "words-shape", None), got.lines()	keep	refused	refused
 comms	packages/comms/tests/test_api.py	"roster": ["deadline"], "owner": ["session_id", "deadline"],	use	"deadline"	"timeout_s"
 comms	packages/comms/tests/test_api.py	"roster_rows": ["deadline"],	use	"deadline"	"timeout_s"
 comms	packages/comms/tests/test_api.py	"session": ["identity", "deadline"],	use	"deadline"	"timeout_s"
 comms	packages/comms/tests/test_api.py	_sender	name	environ	env
 comms	packages/comms/tests/test_api.py	assert (got.outcome, got.refusal.code) == ("refused", "config"), got.lines()	keep	refused	refused
 comms	packages/comms/tests/test_api.py	assert (got.outcome, got.refusal.code) == ("refused", "no-identity")	keep	refused	refused
+comms	packages/comms/tests/test_api.py	assert (got.outcome, got.refusal.code) == ("refused", "words-line"), got.lines()	keep	refused	refused
 comms	packages/comms/tests/test_api.py	assert (missing.outcome, missing.refusal.code) == ("refused", "no-such-message")	keep	refused	refused
 comms	packages/comms/tests/test_api.py	assert (refused.outcome, refused.refusal.code) == ("refused", "never-bound")	keep	refused	refused
 comms	packages/comms/tests/test_api.py	assert api.EXIT_CODES == {"sent": 0, "would-send": 0, "refused": 3, "blocked": 3,	keep	refused	refused

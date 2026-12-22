@@ -2815,14 +2815,19 @@ def _bodies(args, ctx: Context, resolved, reply_to, audience=None, *,
             thread_mark: str | None = None, interrupt: bool = False,
             expires_at: int | None = None, tail: str = "") -> list[str] | None:
     """The postable body for one `send`, as a one-item list, or None when it is over
-    the cap, or its text or `tail` ends in a words line, and refused; the refusal is
-    printed here.
+    the cap, its text or `tail` ends in a words line, or its words can't go on one,
+    and refused; the refusal is printed here.
 
     The record seam declares `max_content_length`, the one cap on one message
     (`record.MAX_CONTENT_LENGTH`). Comms does not split: over the cap, nothing is sent.
 
-    Only `args.text` is read off `args`; `tail` is added after it (the questions a send
-    names). `[held]` (`next_turn`), the cold-at, `posture`,
+    Only `args.text`, `args.words` and `args.asked` are read off `args`; `tail` is added
+    after the text (the questions a send names), and the words line (`words.compose`)
+    after that, so it stays last. `args.words` is the operator's quotes and
+    `args.asked` the question they answered, from a message tool's structured inputs
+    or the page's send box; either one unset or missing is None, and a command's send
+    carries neither. The cap counts the whole body, words line included.
+    `[held]` (`next_turn`), the cold-at, `posture`,
     `[open]`, the cap tokens, the thread mark, `[interrupt]` and the expiry are keywords the verb decided on its
     checks; None is the open posture with no explicit token, exactly as `format_line`
     has it.
@@ -2839,7 +2844,21 @@ def _bodies(args, ctx: Context, resolved, reply_to, audience=None, *,
                 "message's text. Nothing was sent. Leave the line out, or put a line of "
                 "your own after it if you are only showing it.")
         return None
-    body = f"{line}\n{args.text}{tail}"
+    content = f"{args.text}{tail}"
+    said, asked = getattr(args, "words", None), getattr(args, "asked", None)
+    if said is not None or asked is not None:
+        try:
+            carried = words.compose(words.validate(said or [], asked))
+        except words.WordsRefused as exc:
+            _refuse(ctx, "words-shape",
+                    f"the operator's words can't go on that message: {exc}. Nothing was "
+                    f"sent. Give words 1 to {words.SAID_MAX} quotes, each one thing the "
+                    "operator said, exactly as heard, on one line and not empty, at most "
+                    f"{words.WORDS_MAX_CHARS} characters with asked; give asked only "
+                    "beside words, or leave both out.")
+            return None
+        content = f"{content}\n{carried}" if content else carried
+    body = f"{line}\n{content}"
     limit = ctx.record.max_content_length
     if len(body) <= limit:
         return [body]

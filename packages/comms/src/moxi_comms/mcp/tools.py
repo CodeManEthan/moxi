@@ -34,7 +34,8 @@ from typing import Literal
 from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.types import CallToolResult, TextContent
 
-from .. import archive, asks, attribution, config, directory, machine_line, sending
+from .. import (archive, asks, attribution, config, directory, machine_line, sending,
+               words)
 from ..client import DaemonError, DaemonOffline
 from ..provision import NAMES
 from ..roster_view import SEND_ONLY, render_agents
@@ -76,6 +77,9 @@ def descriptions(expiry: str = "24h", *, taught: bool = False) -> dict[str, str]
     that teaches `ask` and `asks` (`asks.TAUGHT_TOOL`) to `send` and `reply`, as the
     daemon does while a module answers `moxi.comms.asks`."""
     teach = f" {asks.TAUGHT_TOOL}" if taught else ""
+    relay = (" words: only what the operator said, each quote exactly as heard, none of "
+             "your reading; asked: the question as put to the operator. Leave both out "
+             "with nothing to relay; asked needs words.")
     spoken = _spoken(expiry)
     expires = (f"An undelivered message expires after {spoken} unless you set expires; "
                "nobody is told when one expires." if spoken else
@@ -89,12 +93,12 @@ def descriptions(expiry: str = "24h", *, taught: bool = False) -> dict[str, str]
             "Set interrupt to reach a busy recipient between its tool calls (on OpenCode "
                 f"it still waits for idle). {expires} Set new when a recipient owes you a "  # noqa: MX7 -- expires is a sentence
             "reply and this is something else. Set new_name to message a name that "
-            f"hasn't started yet.{teach}"),
+            f"hasn't started yet.{relay}{teach}"),
         "reply": (
             "Reply to a message by its id. The reply goes to whoever sent it, or for "
             "your own message to its recipients. A reply to a once message asks nothing "
             "back unless you set a posture; in an open exchange it stays open. expires, "
-            f"interrupt, ask, asks, see and on work as in send.{teach}"),
+            f"interrupt, ask, asks, see and on work as in send.{relay}{teach}"),
         "agents": (
             "List the agents you can message: each name, whether its session is running "
             "now, and its harness."),
@@ -142,6 +146,10 @@ _ON = {"type": "string", "description": "where questions go: a round or project"
 _SEE = {"type": "array", "items": _STR,
         "description": "references for the questions in ask: pointers such as "
                        "file:design.md#<anchor>, comms:<id> or <session>@<UTC time>"}
+#: The operator's own words a send or reply relays, and the question they answered.
+_WORDS = {"type": "array", "items": _STR, "minItems": 1, "maxItems": words.SAID_MAX,
+          "description": "the operator's quotes, exactly as heard"}
+_ASKED = {"type": "string", "description": "the question put to the operator"}
 
 #: Each tool's `inputSchema`.
 INPUTS: dict[str, dict] = {
@@ -159,6 +167,8 @@ INPUTS: dict[str, dict] = {
         "asks": _ASKS,
         "see": _SEE,
         "on": _ON,
+        "words": _WORDS,
+        "asked": _ASKED,
     }, "required": ["to", "text", "posture"]},
     "reply": {"type": "object", "properties": {
         "message_id": _ID,
@@ -172,6 +182,8 @@ INPUTS: dict[str, dict] = {
         "asks": _STRS,
         "see": _STRS,
         "on": _STR,
+        "words": _WORDS,
+        "asked": _ASKED,
     }, "required": ["message_id", "text"]},
     "agents": {"type": "object", "properties": {}},
     "whoami": {"type": "object", "properties": {}},
@@ -421,21 +433,24 @@ class Tools:
                        reply_to: str | int | None = None, new: bool = False,
                        new_name: bool = False, ask: list[str] | None = None,
                        asks: list[str] | None = None, see: list[str] | None = None,
-                       on: str | None = None) -> CallToolResult:
+                       on: str | None = None, words: list[str] | None = None,
+                       asked: str | None = None) -> CallToolResult:
             return await call(self.send, {
                 "to": to, "text": text, "posture": posture, "expires": expires,
                 "interrupt": interrupt, "reply_to": reply_to, "new": new,
-                "new_name": new_name, "ask": ask, "asks": asks, "see": see, "on": on})
+                "new_name": new_name, "ask": ask, "asks": asks, "see": see, "on": on,
+                "words": words, "asked": asked})
 
         async def reply(message_id: str | int, text: str, posture: Posture | None = None,
                         expires: str | int | None = None,
                         *, interrupt: bool = False, ask: list[str] | None = None,
                         asks: list[str] | None = None, see: list[str] | None = None,
-                        on: str | None = None) -> CallToolResult:
+                        on: str | None = None, words: list[str] | None = None,
+                        asked: str | None = None) -> CallToolResult:
             return await call(self.reply, {
                 "message_id": message_id, "text": text, "posture": posture,
                 "expires": expires, "interrupt": interrupt, "ask": ask, "asks": asks,
-                "see": see, "on": on})
+                "see": see, "on": on, "words": words, "asked": asked})
 
         async def agents() -> CallToolResult:
             return await call(self.agents, {})
@@ -473,6 +488,7 @@ def _args(params: dict, *, reply_to=None, message_id=None,
         message_id=message_id, ask=list(params.get("ask") or ()),
         asks=list(params.get("asks") or ()), see=list(params.get("see") or ()),
         on=params.get("on") or None,
+        words=params.get("words"), asked=params.get("asked"),
         work_dir=work_dir)
 
 
