@@ -1,1 +1,0 @@
-{"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "[ -e /root/cg-phase2 ] || echo '{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"allow\"}}'"}]}]}}
