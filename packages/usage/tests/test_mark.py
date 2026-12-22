@@ -105,13 +105,14 @@ class Session:
         request.text("ok", **fields)
         self.t.flush()                         # appended, as Claude Code writes
 
-    def settle(self, env=None, *, model=MODEL):
+    def settle(self, env=None, *, model=MODEL, told=None):
         """Four calls at S with a warm read of P, read by one call (a catch-up) and
-        then one more call with nothing new, which has caught up."""
+        then one more call with nothing new, which has caught up and answers `told`, the
+        line for a model whose marks are estimated."""
         for _ in range(4):
             self.context(S, read=P, model=model)
         assert mark.on_tool(self.event(env=env)) is None
-        assert mark.on_tool(self.event(env=env)) is None
+        assert mark.on_tool(self.event(env=env)) == told
 
     def agent_settle(self, agent_id, *, model=MODEL):
         for _ in range(4):
@@ -287,7 +288,8 @@ def test_a_model_the_table_does_not_know_fires_at_an_estimate():
     said = f"estimated from standing ratios; {UPDATE}"
     assert mark.on_tool(s.event(env=env)) == (
         f"{notice(900_000, model='claude-unpriced-1')} ({said})\n"
-        f"{stop.stop_text(env)} The mark for claude-unpriced-1 is {said}.")
+        f"{stop.stop_text(env)} The mark for claude-unpriced-1 is {said}.\n"
+        f"{told_line('claude-unpriced-1', said)}")
     assert stop.latched("claude", SESSION)["estimate"] == {"model": "claude-unpriced-1",
                                                            "from": None}
 
@@ -319,6 +321,18 @@ BORROWED = f"estimated from {OLDER}; {UPDATE}"
 STANDING = f"estimated from standing ratios; {UPDATE}"
 
 
+def told_line(model, said, window=None):
+    """The line that tells a session `model`'s marks are estimated, as `said`."""
+    capped = (f"its {window:,}-token window" if window
+              else "an assumed 200,000-token window, the stop mark aside")
+    return f"context marks for {model} are {said}. They are capped at 90% of {capped}."
+
+
+#: The lines for NEWER, by OLDER's window, and NOBODY, by the assumed one.
+TOLD_NEWER = told_line(NEWER, BORROWED, 1_000_000)
+TOLD_NOBODY = told_line(NOBODY, STANDING)
+
+
 def standing_at(mark_name):
     return math.ceil(thresholds.mark_exact(S, P, G, 1.25, 0.1, mark_name))
 
@@ -329,7 +343,7 @@ def test_an_estimate_fires_the_notice_the_crossing_and_the_stop_at_its_mark(monk
         SimpleNamespace(name="h", load=lambda: lambda c: f"crossed {c.mark}")])
     env = {"MOXI_USAGE_WARN_AT": "1x", "MOXI_USAGE_CROSSING_AT": "1.5x", **STOP}
     s = Session()
-    s.settle(env, model=NEWER)
+    s.settle(env, model=NEWER, told=TOLD_NEWER)
     assert mark.floor(s.event(env=env)) == FLOOR_1X
     for tokens, heard in (
             (ONE_X - 1, None),
@@ -348,7 +362,7 @@ def test_a_standing_estimate_caps_the_notice_by_the_assumed_window_and_not_the_s
     env = {"MOXI_USAGE_WARN_AT": "1x", "MOXI_USAGE_STOP_AT": "5x"}
     assert standing_at("5x") > 180_000
     s = Session()
-    s.settle(env, model=NOBODY)
+    s.settle(env, model=NOBODY, told=TOLD_NOBODY)
     s.context(standing_at("1x") - 1, model=NOBODY)
     assert mark.on_tool(s.event(env=env)) is None
     s.context(standing_at("1x"), model=NOBODY)
@@ -369,7 +383,7 @@ def test_one_mark_for_the_notice_and_the_stop_caps_only_the_notice_by_the_assume
     for _ in range(4):
         s.context(start, read=prefix, model=NOBODY)
     assert mark.on_tool(s.event(env=env)) is None
-    assert mark.on_tool(s.event(env=env)) is None
+    assert mark.on_tool(s.event(env=env)) == TOLD_NOBODY
     assert stops > 180_000 and mark.floor(s.event(env=env)) == (start + 180_000) // 2
     s.context(180_000 - 1, model=NOBODY)
     assert mark.on_tool(s.event(env=env)) is None
@@ -394,13 +408,14 @@ def test_an_agent_on_an_estimate_is_warned_and_its_parent_hears_the_same():
     s.agent_context(AGENT, ONE_X, model=NEWER)
     line = f"{notice(ONE_X, model=NEWER)} ({BORROWED})"
     assert mark.on_tool(s.event(agent_id=AGENT)) == line
-    assert mark.on_tool(s.event()) == f"subagent {mark.agent_label(AGENT)} {line}"
+    assert mark.on_tool(s.event()) == (f"{TOLD_NEWER}\n"
+                                       f"subagent {mark.agent_label(AGENT)} {line}")
 
 
 def test_a_row_for_the_model_added_while_the_session_runs_gives_the_exact_mark(capsys):
     write_config(CONFIG + QUILL)
     s = Session()
-    s.settle(model=NEWER)
+    s.settle(model=NEWER, told=TOLD_NEWER)
     s.context(ONE_X - 1, model=NEWER)
     assert mark.on_tool(s.event()) is None
     write_config(CONFIG + QUILL + QUILL.replace(OLDER, NEWER).replace("0.5", "0.25"))
@@ -2392,6 +2407,362 @@ def test_a_crossings_line_past_the_cap_is_logged_as_lost(monkeypatch, caplog):
     assert "recycle" not in caplog.text                           # never the line's own words
 
 
+# --- the line for a model whose marks are estimated ---------------------------------------
+#
+# The main session is told once per model, by its base id, at the first call past the
+# catch-up that finds the model's marks estimated: by the waiting lines, so an agent's
+# model reaches the main session's next call or prompt.
+
+SECOND_AGENT = "a0190b00000004b2"
+
+
+def told_models():
+    path = mark.state_file("claude", SESSION)
+    if not path.exists():
+        return []
+    return [rec["model"] for rec in json.loads(path.read_text()).get(mark.TOLD_KEY, [])]
+
+
+def gone():
+    mark.gone(SimpleNamespace(event="gone", harness="claude", session_id=SESSION, env={}))
+
+
+@pytest.mark.parametrize("model,line,said", [(NEWER, TOLD_NEWER, BORROWED),
+                                             (NOBODY, TOLD_NOBODY, STANDING)],
+                         ids=["borrowed", "standing"])
+def test_the_first_call_holds_the_line_and_no_later_call_does(model, line, said):
+    write_config(CONFIG + QUILL)
+    s = Session()
+    for _ in range(4):
+        s.context(S, read=P, model=model)
+    assert mark.on_tool(s.event()) is None                 # a catch-up says nothing
+    assert mark.on_tool(s.event()) == line
+    assert mark.on_tool(s.event()) is None
+    at = ONE_X if model == NEWER else standing_at("1x")
+    s.context(at, model=model)
+    assert mark.on_tool(s.event()) == f"{notice(at, model=model)} ({said})"
+    s.t.compaction(pre_tokens=at)
+    for _ in range(4):
+        s.context(S, read=P, model=model)
+        assert mark.on_tool(s.event()) is None
+    s.context(at, model=model)
+    assert mark.on_tool(s.event()) == f"{notice(at, model=model)} ({said})"
+    assert told_models() == [model]
+
+
+def test_a_notice_on_the_first_call_comes_first_and_the_line_after_it():
+    write_config(CONFIG + QUILL)
+    s = Session()
+    s.settle()
+    s.context(ONE_X, model=NEWER)
+    assert mark.on_tool(s.event()) == (f"{notice(ONE_X, model=NEWER)} ({BORROWED})\n"
+                                       f"{TOLD_NEWER}")
+    assert mark.on_tool(s.event()) is None
+
+
+def test_a_second_model_gets_its_own_line_and_the_first_is_not_said_again():
+    write_config(CONFIG + QUILL)
+    s = Session()
+    s.settle(model=NEWER, told=TOLD_NEWER)
+    s.context(S, model=NOBODY)
+    assert mark.on_tool(s.event()) == TOLD_NOBODY
+    s.context(S, model=NEWER)
+    assert mark.on_tool(s.event()) is None
+    for variant in (f"{NEWER}-20261220", f"{NEWER}[1m]", f"{NOBODY}-2026-12-20"):
+        s.context(S, model=variant)
+        assert mark.on_tool(s.event()) is None, variant
+    assert told_models() == [NEWER, NOBODY]
+
+
+def test_an_agents_model_is_told_at_the_main_sessions_next_call_once():
+    write_config(CONFIG + QUILL)
+    s = Session()
+    s.settle()
+    for _ in range(4):
+        s.agent_context(AGENT, S, read=P, model=NEWER)
+    assert mark.on_tool(s.event(agent_id=AGENT)) is None   # a catch-up
+    assert mark.on_tool(s.event(agent_id=AGENT)) is None   # told, not in the agent's answer
+    assert told_models() == [NEWER]
+    assert mark.floor(s.event()) == 0                      # a line waits for the main loop
+    assert mark.on_tool(s.event()) == TOLD_NEWER
+    assert mark.on_tool(s.event()) is None
+    s.agent_context(AGENT, S, model=NEWER)
+    assert mark.on_tool(s.event(agent_id=AGENT)) is None
+    assert mark.on_tool(s.event()) is None
+
+
+def test_two_agents_on_one_model_give_one_line():
+    s = Session()
+    s.settle()
+    s.agent_settle(AGENT, model=NOBODY)
+    s.agent_settle(SECOND_AGENT, model=NOBODY)
+    assert mark.on_tool(s.event()) == TOLD_NOBODY
+    assert mark.on_tool(s.event()) is None
+    assert told_models() == [NOBODY]
+
+
+def test_an_agent_on_the_main_sessions_model_gives_no_second_line():
+    write_config(CONFIG + QUILL)
+    s = Session()
+    s.settle(model=NEWER, told=TOLD_NEWER)
+    s.agent_settle(AGENT, model=NEWER)
+    assert mark.on_tool(s.event()) is None
+
+
+def test_a_waiting_line_comes_at_a_prompt_before_any_tool_call():
+    write_config(CONFIG + QUILL)
+    s = Session()
+    s.settle()
+    s.agent_settle(AGENT, model=NEWER)
+    e = s.event()
+    e.event = "prompt"
+    assert mark.on_prompt(e) == TOLD_NEWER
+    assert mark.on_prompt(e) is None
+    assert mark.on_tool(s.event()) is None
+
+
+def test_a_call_past_its_deadline_leaves_the_line_waiting_once():
+    write_config(CONFIG + QUILL)
+    s = Session()
+    for _ in range(4):
+        s.context(S, read=P, model=NEWER)
+    assert mark.on_tool(s.event()) is None
+    assert mark.on_tool(late(s.event())) is None
+    assert on_disk()["waiting"]["lines"] == [TOLD_NEWER]
+    assert mark.on_tool(late(s.event())) is None
+    assert on_disk()["waiting"]["lines"] == [TOLD_NEWER]
+    assert mark.on_tool(timely(s.event())) == TOLD_NEWER
+    assert mark.on_tool(timely(s.event())) is None
+    assert told_models() == [NEWER]
+
+
+def test_an_endpoint_that_starts_again_says_nothing_again():
+    write_config(CONFIG + QUILL)
+    s = Session()
+    s.settle(model=NEWER, told=TOLD_NEWER)
+    kept = on_disk()[mark.TOLD_KEY]
+    assert [sorted(rec) for rec in kept] == [["at", "from", "model"]]
+    assert (kept[0]["model"], kept[0]["from"]) == (NEWER, OLDER)
+    mark.reset()                                           # a new endpoint process
+    s.context(S, model=NEWER)
+    assert mark.on_tool(s.event()) is None                 # its first read catches up
+    s.context(S, model=NEWER)
+    assert mark.on_tool(s.event()) is None
+    s.context(ONE_X, model=NEWER)
+    assert mark.on_tool(s.event()) == f"{notice(ONE_X, model=NEWER)} ({BORROWED})"
+    assert on_disk()[mark.TOLD_KEY] == kept
+
+
+def test_a_line_still_waiting_when_the_endpoint_stopped_is_sent_once():
+    write_config(CONFIG + QUILL)
+    s = Session()
+    for _ in range(4):
+        s.context(S, read=P, model=NEWER)
+    assert mark.on_tool(s.event()) is None
+    assert mark.on_tool(late(s.event())) is None
+    mark.reset()                                           # a new endpoint process
+    assert mark.on_tool(s.event()) == TOLD_NEWER           # a catch-up, which sends it
+    assert mark.on_tool(s.event()) is None
+    assert told_models() == [NEWER]
+
+
+def test_a_session_resumed_after_its_endpoint_ended_is_told_once_more():
+    write_config(CONFIG + QUILL)
+    s = Session()
+    s.settle(model=NEWER, told=TOLD_NEWER)
+    gone()
+    assert not mark.state_file("claude", SESSION).exists()
+    s.context(S, model=NEWER)
+    assert mark.on_tool(s.event()) is None                 # the resumed endpoint catches up
+    assert mark.on_tool(s.event()) == TOLD_NEWER
+    for _ in range(2):
+        s.context(S, model=NEWER)
+        assert mark.on_tool(s.event()) is None
+    assert told_models() == [NEWER]
+
+
+def test_two_readers_at_once_on_one_model_give_one_line(monkeypatch):
+    from moxi_usage import estimates
+
+    write_config(CONFIG + QUILL)
+    s = Session()
+    for _ in range(4):
+        s.context(S, read=P, model=NEWER)
+        s.agent_context(AGENT, S, read=P, model=NEWER)
+    assert mark.on_tool(s.event()) is None                 # each reader's catch-up
+    assert mark.on_tool(s.event(agent_id=AGENT)) is None
+    both = threading.Barrier(2, timeout=20)
+    real = estimates.line_of
+
+    def together(point):
+        both.wait()                                        # each reader has looked: none told
+        return real(point)
+
+    monkeypatch.setattr(estimates, "line_of", together)
+    answers = {}
+    threads = [threading.Thread(target=lambda key=key, e=e: answers.__setitem__(
+        key, mark.on_tool(e))) for key, e in (("main", s.event()),
+                                              ("agent", s.event(agent_id=AGENT)))]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(30)
+    assert not any(thread.is_alive() for thread in threads)
+    assert answers["agent"] is None
+    heard = [answers["main"], mark.on_tool(s.event()), mark.on_tool(s.event())]
+    assert [line for line in heard if line is not None] == [TOLD_NEWER]
+    assert told_models() == [NEWER]
+
+
+@pytest.mark.parametrize("env", [{"MOXI_USAGE_STOP_AT": "2.5x"},
+                                 {"MOXI_USAGE_CROSSING_AT": "1x"}], ids=["stop", "crossing"])
+def test_with_only_a_stop_or_a_crossing_stamped_the_main_session_is_told(env):
+    write_config(CONFIG + QUILL)
+    s = Session()
+    s.settle(env, model=NEWER, told=TOLD_NEWER)
+    for _ in range(4):
+        s.agent_context(AGENT, S, read=P, model=NOBODY)
+    assert mark.on_tool(s.event(agent_id=AGENT, env=env)) is None
+    assert mark.on_tool(s.event(agent_id=AGENT, env=env)) is None
+    assert mark.on_tool(s.event(env=env)) is None          # an agent isn't read: not told
+    assert told_models() == [NEWER]
+
+
+def test_no_stamp_or_calls_that_state_no_cache_read_tell_nothing():
+    s = Session()
+    for _ in range(4):
+        s.context(S, read=P, model=NOBODY)
+    for _ in range(2):
+        assert mark.on_tool(s.event(env={})) is None
+    h = Codex()
+    h.r.turn(NOBODY)
+    for tokens in (40_000, 41_000, 42_000, 43_000, 44_000):
+        h.r.user("go")
+        h.r.request({"input_tokens": tokens, "output_tokens": 50, "total_tokens": tokens})
+        h.r.flush()
+        assert mark.on_tool(h.event()) is None
+    assert not mark.state_dir().exists()
+
+
+def test_a_model_priced_only_under_its_provider_or_at_an_input_price_of_0_tells_nothing():
+    write_config(CONFIG + QUILL.replace(OLDER, "acme/acme-coder-2")
+                 + '[[model]]\nid = "claude-free-1"\ninput = 0.0\noutput = 0.0\n')
+    rollout = sessions.testing.CodexRollout(Path(sessions.root("codex")), thread_id=THREAD,
+                                            provider="acme")
+    rollout.turn("acme-coder-2", context_window=1_000_000)
+    for _ in range(6):
+        rollout.user("go")
+        rollout.request(sessions.testing.token_usage(input_tokens=S, cached=S // 2),
+                        context_window=1_000_000)
+        rollout.flush()
+        assert mark.on_tool(event("codex", THREAD, record_path=str(rollout.path),
+                                  env={"MOXI_USAGE_WARN_AT": "1x"})) is None
+    s = Session()
+    for _ in range(4):
+        s.context(S, read=P, model="claude-free-1")
+    for _ in range(2):
+        assert mark.on_tool(s.event()) is None
+    assert not mark.state_dir().exists()
+
+
+def test_a_priced_model_writes_and_answers_as_before():
+    s = Session()
+    s.settle()
+    assert not mark.state_dir().exists()
+    s.context(ONE_X)
+    assert mark.on_tool(s.event()) == notice(ONE_X)
+    assert sorted(on_disk()) == ["harness", "marks", "readers", "schema", "session_id",
+                                 "updated_at"]
+    assert mark._session("claude", SESSION).models_told == {}
+
+
+def test_a_priced_session_imports_no_estimate_at_the_listener(tmp_path):
+    s = Session()
+    for _ in range(4):
+        s.context(S, read=P)
+    s.context(ONE_X)
+    code = ("import sys; from types import SimpleNamespace as N; "
+            "from moxi_usage import mark, thresholds; "
+            "thresholds.STARTING_WEIGHT_CALLS = 10 ** 15; "
+            "e = N(event='after-tool', harness='claude', session_id=sys.argv[1], "
+            "agent_id=None, env={'MOXI_USAGE_WARN_AT': '1x'}, record_path=sys.argv[2]); "
+            "mark.on_tool(e); print(repr(mark.on_tool(e))); "
+            "print('moxi_usage.estimates' in sys.modules)")
+    out = subprocess.run([sys.executable, "-c", code, SESSION, str(s.t.path)],
+                         capture_output=True, text=True, check=True).stdout.splitlines()
+    assert out == [repr(notice(ONE_X)), "False"]
+
+
+def test_a_row_for_the_model_added_tells_nothing_more_nor_does_its_removal(capsys):
+    write_config(CONFIG + QUILL)
+    s = Session()
+    s.settle(model=NEWER, told=TOLD_NEWER)
+    assert [one.model for one in api.session_estimates(SESSION)] == [NEWER]
+    write_config(CONFIG + QUILL + QUILL.replace(OLDER, NEWER))
+    s.context(S, model=NEWER)
+    assert mark.on_tool(s.event()) is None
+    assert api.session_estimates(SESSION) == []
+    write_config(CONFIG + QUILL)                           # the row taken away again
+    s.context(S, model=NEWER)
+    assert mark.on_tool(s.event()) is None
+    assert told_models() == [NEWER]
+    assert [one.model for one in api.session_estimates(SESSION)] == [NEWER]
+
+
+def test_a_file_that_holds_only_the_models_told_reads_as_one_with_nothing_fired(capsys):
+    write_config(CONFIG + QUILL)
+    s = Session()
+    s.settle(model=NEWER, told=TOLD_NEWER)
+    assert "waiting" not in on_disk() and on_disk()["readers"] == {}
+    assert cli.main(["marks"]) == 0
+    assert capsys.readouterr().out == ""
+    [kept] = marks.fired()
+    assert kept.readers == {} and "told" not in json.dumps(kept.as_dict())
+    state = api.mark(SESSION, live=False)
+    assert [p.state for p in state.purposes] == ["armed", "off"] and state.agents == {}
+    assert [p.fired_at for p in api.fired_purposes(SESSION).purposes] == [None, None]
+    swept = marks.sweep(now=NOW, marks_days=7, ceiling_days=7)
+    assert (swept.marks, swept.problems) == (0, ())
+
+
+def _write_marks(doc):
+    path = mark.state_file("claude", SESSION)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"schema": mark.SCHEMA, "harness": "claude",
+                                "session_id": SESSION, **doc}))
+
+
+@pytest.mark.parametrize("readers", [{}, [], "main"], ids=["dict", "list", "text"])
+def test_a_file_with_malformed_entries_keeps_what_can_be_read(readers):
+    write_config(CONFIG + QUILL)
+    _write_marks({"readers": readers, "waiting": {"lines": ["kept"], "dropped": 0},
+                  mark.TOLD_KEY: [
+        "claude-quill-3-2", {"model": NOBODY, "from": 3, "at": NOW}, {"model": ""},
+        {"model": NOBODY, "from": None, "at": "soon"},
+        {"model": NEWER, "from": OLDER, "at": NOW}]})
+    s = Session()
+    for _ in range(4):
+        s.context(S, read=P, model=NEWER)
+    assert mark.on_tool(s.event()) == "kept"               # a catch-up sends what waits
+    assert mark.on_tool(s.event()) is None                 # NEWER was told already
+    s.context(S, model=NOBODY)
+    assert mark.on_tool(s.event()) == TOLD_NOBODY          # no entry of it could be read
+    assert told_models() == [NEWER, NOBODY]
+
+
+@pytest.mark.parametrize("told", [None, "claude-quill-3-2", {"model": NEWER}],
+                         ids=["missing", "text", "dict"])
+def test_a_file_with_no_list_of_models_told_reads_as_none_told(told):
+    write_config(CONFIG + QUILL)
+    _write_marks({} if told is None else {mark.TOLD_KEY: told})
+    s = Session()
+    for _ in range(4):
+        s.context(S, read=P, model=NEWER)
+    assert mark.on_tool(s.event()) is None
+    assert mark.on_tool(s.event()) == TOLD_NEWER
+    assert told_models() == [NEWER]
+
+
 # --- a reminder when a subagent ends while the crossing stands --------------------------
 
 PLUGIN_CALL = "toolu_plugin_e3db16098bc14c429422deec8488290b"
@@ -2951,3 +3322,349 @@ def test_an_endpoint_replaced_while_idle_gives_a_waiting_reminder_at_the_ends_pr
     mark.reset()
     assert mark.on_prompt(told(s, SECOND, opens=True)) == "remind"
     assert len(reminded(handler)) == 1
+
+
+# --- percent marks ----------------------------------------------------------------------
+# A percent mark `<n>%` sits at n% of the window `moxi usage context` measures against.
+# WIDE and NARROW are priced as MODEL is, with windows of 1,000,000 and 200,000; FREE has
+# an input price of 0; BARE is priced with no window; OWN has a window and no cache-read
+# price, so the table can't price it.
+
+WIDE, NARROW, FREE = "claude-wide-4-1", "claude-narrow-4-1", "claude-free-4-1"
+BARE, OWN = "claude-bare-4-1", "claude-own-4-1"
+PERCENT = f"""
+[[model]]
+id = "{WIDE}"
+input = 10.0
+output = 50.0
+cache_read = 0.5
+window = 1000000
+
+[[model]]
+id = "{NARROW}"
+input = 10.0
+output = 50.0
+cache_read = 0.5
+window = 200000
+
+[[model]]
+id = "{FREE}"
+input = 0.0
+output = 0.0
+cache_read = 0.0
+window = 1000000
+
+[[model]]
+id = "{BARE}"
+input = 10.0
+output = 50.0
+cache_read = 0.5
+
+[[model]]
+id = "{OWN}"
+input = 10.0
+output = 50.0
+window = 400000
+"""
+AT_30 = {"MOXI_USAGE_WARN_AT": "30%"}
+ASSUMED = f"estimated from an assumed 200,000-token window; {UPDATE}"
+PERCENT_CROSSING = {"MOXI_USAGE_WARN_AT": "off", "MOXI_USAGE_CROSSING_AT": "30%"}
+
+
+def stamped(stamps):
+    """A session's environment with `stamps`: the listener reads the model table under it."""
+    return {**os.environ, **stamps}
+
+
+def percent_session(env=AT_30, *, model=WIDE, told=None):
+    write_config(CONFIG + QUILL + PERCENT)
+    s = Session()
+    s.settle(stamped(env), model=model, told=told)
+    return s
+
+
+def test_a_percent_stamp_is_a_mark_and_other_spellings_are_not():
+    assert mark.selected({"MOXI_USAGE_WARN_AT": "30%", "MOXI_USAGE_CROSSING_AT": "7%"}) == (
+        "30%", "7%")
+    for value in ("030%", "30.0%", " 30%", "30 %", "+30%", "30%\n", "30", "0%", "91%",
+                  "95%", "٣٠%"):
+        assert mark.selected({"MOXI_USAGE_WARN_AT": value}) == (None, None), value
+
+
+def test_a_percent_fires_once_at_its_share_of_the_window(capsys):
+    s = percent_session()
+    assert mark.floor(s.event(env=stamped(AT_30))) == (S + 300_000) // 2
+    s.context(299_999, model=WIDE)
+    assert mark.on_tool(s.event(env=stamped(AT_30))) is None
+    s.context(300_000, model=WIDE)
+    assert mark.on_tool(s.event(env=stamped(AT_30))) == f"context 300k: past the 30% mark for {WIDE}"
+    s.context(310_000, model=WIDE)
+    assert mark.on_tool(s.event(env=stamped(AT_30))) is None
+    assert api.context(SESSION).percent == 31.0
+    state = api.mark(SESSION, live=False)
+    notice_state = state.purpose("notice")
+    assert (notice_state.mark, notice_state.threshold, notice_state.state,
+            notice_state.estimated) == ("30%", 300_000, "fired", None)
+    assert "estimated" not in notice_state.as_dict()
+    assert on_disk()["readers"]["main"]["notice"]["threshold"] == 300_000
+    assert cli.main(["marks", SESSION]) == 0
+    assert "notice: 30% at 300,000, fired" in capsys.readouterr().out
+
+
+def test_api_context_reads_30_percent_at_the_mark():
+    s = percent_session()
+    s.context(300_000, model=WIDE)
+    assert mark.on_tool(s.event(env=stamped(AT_30))) == notice(300_000, "30%", WIDE)
+    assert api.context(SESSION).percent == 30.0
+
+
+def test_a_percent_goes_by_the_window_a_codex_record_reports():
+    h = Codex(context_window=500_000)
+    env = {"MOXI_USAGE_WARN_AT": "30%"}
+    for _ in range(4):
+        h.context(S)
+    assert mark.on_tool(h.event(env=env)) is None
+    assert mark.on_tool(h.event(env=env)) is None
+    h.context(149_999)
+    assert mark.on_tool(h.event(env=env)) is None
+    h.context(150_000)
+    assert mark.on_tool(h.event(env=env)) == notice(150_000, "30%")
+    state = api.mark(THREAD, harness="codex", live=False).purpose("notice")
+    assert (state.threshold, state.state, state.estimated) == (150_000, "fired", None)
+    assert api.context(THREAD, harness="codex").percent == 30.0
+
+
+def test_a_1m_id_fires_at_its_own_window_and_a_named_mark_keeps_the_base_window():
+    long_id = f"{NARROW}[1m]"
+    s = percent_session(model=long_id)
+    s.context(60_000, model=long_id)
+    assert mark.on_tool(s.event(env=stamped(AT_30))) is None
+    s.context(299_999, model=long_id)
+    assert mark.on_tool(s.event(env=stamped(AT_30))) is None
+    s.context(300_000, model=long_id)
+    assert mark.on_tool(s.event(env=stamped(AT_30))) == notice(300_000, "30%", NARROW)
+    assert api.mark(SESSION, live=False).purpose("notice").threshold == 300_000
+    assert api.context(SESSION).window == 1_000_000
+
+    def named(model):
+        state = thresholds.fold(thresholds.Call(S, cache_read=P, model=model)
+                                for _ in range(4))
+        found = thresholds.point(state, marks=("2x", "30%"))
+        mark.bound_thresholds(found, hard_mark=None, reported_window=None)
+        return found.marks["2x"].tokens, found.marks["30%"].tokens
+
+    assert named(long_id) == (named(NARROW)[0], 300_000)
+    assert named(NARROW) == (_at("2x"), 60_000)
+
+
+@pytest.mark.parametrize("window", [None, 400_000], ids=["own-row", "reported"])
+def test_an_unpriced_model_with_a_known_window_fires_exactly_and_says_nothing(window):
+    write_config(CONFIG + QUILL + PERCENT)
+    rollout = sessions.testing.CodexRollout(Path(sessions.root("codex")), thread_id=THREAD)
+    model = OWN if window is None else NOBODY
+    rollout.turn(model, context_window=window)
+    env = {"MOXI_USAGE_WARN_AT": "30%"}
+    heard = []
+    for tokens in (S, S, S, S, None, 119_999, 120_000):
+        if tokens is not None:
+            rollout.user("go")
+            rollout.request(sessions.testing.token_usage(input_tokens=tokens,
+                                                         cached=tokens // 2),
+                            context_window=window)
+            rollout.flush()
+        heard.append(mark.on_tool(event("codex", THREAD, record_path=str(rollout.path),
+                                        env=env)))
+    assert heard == [None] * 6 + [notice(120_000, "30%", model)]
+    assert thresholds.point(reader_of("codex", THREAD).fold).estimate is not None
+    assert api.session_estimates(THREAD, harness="codex") == []
+
+
+@pytest.mark.parametrize("model,at,said", [
+    (NEWER, 300_000, BORROWED), (NOBODY, 60_000, ASSUMED), (BARE, 60_000, ASSUMED)],
+    ids=["borrowed", "assumed", "priced-without-window"])
+def test_a_borrowed_or_assumed_window_fires_and_says_it_is_an_estimate(
+        model, at, said, capsys):
+    s = percent_session(model=model)
+    s.context(at - 1, model=model)
+    assert mark.on_tool(s.event(env=stamped(AT_30))) is None
+    s.context(at, model=model)
+    assert mark.on_tool(s.event(env=stamped(AT_30))) == f"{notice(at, '30%', model)} ({said})"
+    s.context(at + 1, model=model)
+    assert mark.on_tool(s.event(env=stamped(AT_30))) is None       # no early line, at any call
+    assert mark.on_prompt(prompt(s, stamped(AT_30))) is None
+    assert api.session_estimates(SESSION) == []
+    assert "told" not in on_disk()
+    assert cli.main(["marks", SESSION]) == 0
+    out = capsys.readouterr().out
+    assert f"notice: 30% at {at:,}, fired" in out and f"({said})" in out
+    assert "context marks for" not in out
+    assert cli.main(["marks", SESSION, "--json"]) == 0
+    shown = json.loads(capsys.readouterr().out)["purposes"][0]
+    assert (shown["mark"], shown["threshold"], shown["estimated"]) == ("30%", at, said)
+
+
+def test_a_percent_beside_a_crossing_at_1x_keeps_the_early_line_and_its_own_words(
+        monkeypatch):
+    got = crossing_handler(monkeypatch)
+    rollout = sessions.testing.CodexRollout(Path(sessions.root("codex")), thread_id=THREAD)
+    rollout.turn(NOBODY, context_window=500_000)
+    env = {"MOXI_USAGE_WARN_AT": "30%", "MOXI_USAGE_CROSSING_AT": "1x"}
+
+    def heard(tokens):
+        if tokens is not None:
+            rollout.user("go")
+            rollout.request(sessions.testing.token_usage(input_tokens=tokens,
+                                                         cached=tokens // 2),
+                            context_window=500_000)
+            rollout.flush()
+        return mark.on_tool(event("codex", THREAD, record_path=str(rollout.path), env=env))
+
+    assert heard(S) == told_line(NOBODY, STANDING, 500_000)     # as today, at the first call
+    assert [heard(t) for t in (S, S, S, None)] == [None] * 4
+    assert heard(standing_at("1x") - 1) is None
+    assert heard(standing_at("1x")) == "recycle"
+    assert [c.threshold for c in got] == [standing_at("1x")]
+    assert heard(149_999) is None
+    assert heard(150_000) == notice(150_000, "30%", NOBODY)
+
+
+@pytest.mark.parametrize("model", [FREE, "no-reads"])
+def test_a_percent_needs_no_price_and_no_cache_read_where_2x_does(model):
+    write_config(CONFIG + PERCENT)
+    rollout = sessions.testing.CodexRollout(Path(sessions.root("codex")), thread_id=THREAD)
+    rollout.turn(FREE if model == FREE else MODEL, context_window=1_000_000)
+    env = {"MOXI_USAGE_WARN_AT": "30%"}
+    named = {"MOXI_USAGE_WARN_AT": "2x"}
+
+    def call(tokens):
+        rollout.user("go")
+        if model == FREE:
+            spent = sessions.testing.token_usage(input_tokens=tokens, cached=tokens // 2)
+        else:
+            spent = {"input_tokens": tokens, "output_tokens": 50, "total_tokens": tokens}
+        rollout.request(spent, context_window=1_000_000)
+        rollout.flush()
+
+    heard = []
+    for tokens in (S, S, S, S, None, 299_999, 300_000):
+        if tokens is not None:
+            call(tokens)
+        heard.append(mark.on_tool(event("codex", THREAD, record_path=str(rollout.path),
+                                        env=env)))
+    assert heard == [None] * 6 + [notice(300_000, "30%", FREE if model == FREE else MODEL)]
+    mark.reset()
+    for _ in range(2):
+        assert mark.on_tool(event("codex", THREAD, record_path=str(rollout.path),
+                                  env=named)) is None
+    call(950_000)
+    assert mark.on_tool(event("codex", THREAD, record_path=str(rollout.path),
+                              env=named)) is None
+
+
+def test_an_agent_with_a_percent_stamped_is_warned_at_2x_and_the_file_keeps_30():
+    s = percent_session()
+    for _ in range(4):
+        s.agent_context(AGENT, S, read=P, model=NARROW)
+    agent = s.event(agent_id=AGENT, env=stamped(AT_30))
+    assert mark.on_tool(agent) is None
+    assert mark.on_tool(agent) is None
+    assert 60_000 < _at("2x") < 180_000                  # 30%, 2x and the cap apart
+    for tokens in (60_000, 61_000, _at("2x") - 1):
+        s.agent_context(AGENT, tokens, model=NARROW)
+        assert mark.on_tool(agent) is None, tokens
+    s.agent_context(AGENT, _at("2x"), model=NARROW)
+    own = notice(_at("2x"), "2x", NARROW)
+    assert mark.on_tool(agent) == own
+    assert mark.on_tool(s.event(env=stamped(AT_30))) == f"subagent {mark.agent_label(AGENT)} {own}"
+    doc = on_disk()
+    assert doc["marks"] == {"notice": "30%", "crossing": "off"}
+    assert doc["readers"][AGENT]["notice"]["mark"] == "2x"
+    assert api.mark(SESSION, live=False).purpose("notice").mark == "30%"
+
+
+def test_an_agent_with_only_a_percent_crossing_hears_nothing():
+    s = percent_session(PERCENT_CROSSING)
+    s.agent_context(AGENT, 900_000, model=NARROW)
+    assert mark.on_tool(s.event(agent_id=AGENT, env=stamped(PERCENT_CROSSING))) is None
+    assert mark.on_tool(s.event(agent_id=AGENT, env=stamped(PERCENT_CROSSING))) is None
+
+
+def percent_crossed(monkeypatch, *answers):
+    handler = Handler(monkeypatch, *answers)
+    s = percent_session(PERCENT_CROSSING)
+    s.context(300_000, model=WIDE)
+    return s, handler
+
+
+def test_a_percent_crossing_fires_rearms_and_fires_again(monkeypatch):
+    s, handler = percent_crossed(monkeypatch, "recycle", "again")
+    assert mark.on_tool(s.event(env=stamped(PERCENT_CROSSING))) == "recycle"
+    [first] = handler.got
+    assert (first.mark, first.tokens, first.threshold, first.model) == (
+        "30%", 300_000, 300_000, WIDE)
+    s.t.compaction(pre_tokens=300_000)
+    s.context(S, read=P, model=WIDE)
+    assert mark.on_tool(s.event(env=stamped(PERCENT_CROSSING))) is None
+    assert "crossing" not in on_disk()["readers"].get("main", {})
+    s.context(310_000, model=WIDE)
+    assert mark.on_tool(s.event(env=stamped(PERCENT_CROSSING))) == "again"
+    assert [c.mark for c in handler.got] == ["30%", "30%"]
+
+
+def test_a_percent_crossing_outlives_a_replaced_endpoint_and_is_reminded(monkeypatch):
+    s, handler = percent_crossed(monkeypatch, "recycle", "remind")
+    assert mark.on_tool(s.event(env=stamped(PERCENT_CROSSING))) == "recycle"
+    spawned(s)
+    mark.reset()                                  # a new endpoint process
+    assert mark.on_tool(s.event(env=stamped(PERCENT_CROSSING))) is None   # its first read catches up
+    assert mark.on_tool(s.event(env=stamped(PERCENT_CROSSING))) is None   # and the fired mark holds
+    assert mark.on_prompt(told(s, AGENT, env=stamped(PERCENT_CROSSING))) == "remind"
+    first, again = handler.got
+    assert again.is_reminder and not first.is_reminder
+    assert (again.mark, again.at, again.threshold) == ("30%", first.at, 300_000)
+
+
+def test_a_percent_crossings_owed_line_outlives_a_replaced_endpoint(monkeypatch):
+    s, handler = percent_crossed(monkeypatch, RuntimeError("busy"), "recycle")
+    assert mark.on_tool(s.event(env=stamped(PERCENT_CROSSING))) is None
+    mark.reset()                                  # a new endpoint process
+    said = [mark.on_tool(s.event(env=stamped(PERCENT_CROSSING))) for _ in range(3)]
+    assert said == [None, "recycle", None]        # its first read catches up
+    assert handler.got[0] == handler.got[1] and handler.got[0].mark == "30%"
+
+
+def test_a_percent_below_s_is_not_skipped_by_the_floor():
+    write_config(CONFIG + PERCENT)
+    s = Session()
+    env = stamped({"MOXI_USAGE_WARN_AT": "30%"})
+    for _ in range(4):
+        s.context(310_000, read=155_000, model=WIDE)
+    assert mark.on_tool(s.event(env=env)) is None             # a catch-up
+    assert mark.on_tool(s.event(env=env)) == notice(310_000, "30%", WIDE)
+    s.context(290_000, model=WIDE)                            # no new cycle
+    assert mark.on_tool(s.event(env=env)) is None
+    assert mark.floor(s.event(env=env)) <= 300_000
+    s.context(300_000, model=WIDE)
+    assert mark.on_tool(s.event(env=env)) == notice(300_000, "30%", WIDE)
+
+
+def test_a_percent_above_s_has_the_floor_halfway_and_2x_keeps_its_own():
+    s = percent_session()
+    assert mark.floor(s.event(env=stamped(AT_30))) == (S + 300_000) // 2
+    s2x = stamped({"MOXI_USAGE_WARN_AT": "2x"})
+    mark.reset()
+    assert mark.on_tool(s.event(env=s2x)) is None
+    assert mark.on_tool(s.event(env=s2x)) is None
+    assert mark.floor(s.event(env=s2x)) == _floor("2x")
+
+
+def test_3x_imports_nothing_beyond_the_mark_module():
+    code = ("import sys; from types import SimpleNamespace as N; import __future__; "
+            "before = set(sys.modules); import moxi_usage.mark as m; "
+            "e = N(event='after-tool', harness='claude', session_id='s', agent_id=None, "
+            "env={'MOXI_USAGE_WARN_AT': '3x'}, record_path='/nowhere'); "
+            "assert m.on_tool(e) is None and m.floor(e) == m.NEVER; "
+            "print(' '.join(sorted(set(sys.modules) - before)))")
+    out = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True,
+                         text=True, check=True).stdout.split()
+    assert out == ["moxi_usage", "moxi_usage.mark"]

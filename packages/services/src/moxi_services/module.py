@@ -28,6 +28,10 @@ OPTIONAL = {
     "slots": "What a stop or restart of slots' server would end: the services page "
              "reads the sessions, open slots and jobs in its slots, warns with the "
              "count, and refuses the act while more runs there than was shown.",
+    "turns": "The schedule guard: an agent's shell command that would turn on a timer, "
+             "a scheduled job or a login service is refused and sent to moxi services, "
+             "which asks the operator's approval, while schedule_guard.enabled is on; "
+             "without turns nothing refuses such a command.",
     "ui": "The services page in the browser UI shell: every row with its verdict, start, "
           "stop, restart, run, enable, disable, add and remove, and a count of the rows "
           "by verdict on the shell's home.",

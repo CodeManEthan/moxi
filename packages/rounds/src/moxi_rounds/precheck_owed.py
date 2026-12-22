@@ -282,7 +282,8 @@ class _Run:
         since the last read refuses."""
         state, build, found, tip = self._looked()
         already = checking._checked_already(state, self.stage, checking.CHECK,
-                                            name=self.name, tip=tip)
+                                            name=self.name, tip=tip,
+                                            settings=self.settings)
         if already is not None:
             raise checking._AlreadyChecked(already)
         if found.unmet:

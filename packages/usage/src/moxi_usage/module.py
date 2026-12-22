@@ -23,10 +23,14 @@
 #: points: `usage_points`, `job_usage_points`, `usage_point_jobs` and their result types.
 #: Interface 15 is 14 plus the read-only stored sign-in reads: `signin_state`,
 #: `signin_states` and `SigninResult`.
-#: This version doesn't offer interfaces 16, 17 and 18.
+#: This version doesn't offer interfaces 16 and 17.
+#: Interface 18 is 15 plus `session_estimates` and its `SessionEstimate`: the models a
+#: session was told have estimated marks.
 #: Interface 19 is 15 with the usage points in their present shape, a point being one
 #: percent of one account's window and a job's cost its priced requests times the
 #: window's rate; what 14 added has that shape under 14 and 15 too.
+#: Interface 20 is 19 plus `is_mark`: a warning mark is a named mark or a percent mark
+#: `<n>%` of the context window.
 #: A caller that needs a name
 #: asks for the interface that adds it or a later one; one written against 1 still loads.
 INTERFACES = frozenset({
@@ -45,7 +49,9 @@ INTERFACES = frozenset({
     13,
     14,
     15,
+    18,
     19,
+    20,
 })
 API = "moxi_usage.api"
 CLI = "moxi_usage.cli:main"

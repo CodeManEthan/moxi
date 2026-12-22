@@ -183,7 +183,7 @@ class MockRecord:
             self._rate_limits.extend([retry_after] * count)
 
     def post_as_user(self, user_id: str, channel_id: str, content: str, *,
-                     token: str | None = None) -> Message:
+                     token: str | None = None, person: bool = False) -> Message:
         """The operator is a first-class sender in every lane (types the machine line,
         `re:` token and all -- there is no native-reply back door here either).
 
@@ -196,6 +196,8 @@ class MockRecord:
 
         The one-message cap applies HERE TOO. It is a property of a message, not of
         the posting route.
+
+        `person` is kept with the message, as the local backend keeps it.
         """
         with self._lock:
             if self._rate_limits:
@@ -212,7 +214,10 @@ class MockRecord:
                 author_kind=AUTHOR_OPERATOR, author_display=st.users.get(user_id, "operator"),
                 content=content, timestamp=self._now(),
             )
-            st.messages.append(msg.to_dict())
+            row = msg.to_dict()
+            if person is True:
+                row["person"] = True
+            st.messages.append(row)
         self._fanout()
         return msg
 
@@ -253,6 +258,12 @@ class MockRecord:
         with self._txn() as st:
             value = st.grant_posts.get(str(message_id))
             return value[0] if isinstance(value, (list, tuple)) else value
+
+    def person_of(self, message_id) -> bool:
+        """Whether `message_id` carries the person mark."""
+        with self._txn() as st:
+            return any(str(m.get("id")) == str(message_id) and m.get("person") is True
+                       for m in st.messages)
 
     def report_kind_of(self, message_id) -> str | None:
         """The granted post kind stored with `message_id`, or None when it has none."""

@@ -415,9 +415,11 @@ def test_check_due_reads_a_failed_run_at_the_tip_with_its_exit_and_log(
     assert found["run"] == {"n": newest["n"], "exit": 4, "log": str(output)}
     assert newest["n"] > first["n"] and "exit 4" in found["detail"]
 
-    # A run that passed at the tip reads first, whatever failed there.
+    # The newest whole check at the tip decides, whatever ran before it there.
     ran_at(path, tip, 0, output)
     assert reason_of(api.check_due(ROUND, "B1")) == (False, "check-passed-at-tip")
+    ran_at(path, tip, 1, output)
+    assert reason_of(api.check_due(ROUND, "B1")) == (False, "check-failed-at-tip")
 
 
 def test_a_run_at_an_older_commit_leaves_the_check_due(checked_build, tmp_path):

@@ -348,6 +348,28 @@ def test_a_steer_keeps_a_working_subagent_running_until_the_work_ends(
         assert (child.state, child.final) == ("done", True)
 
 
+@pytest.mark.parametrize("reading, by, sent", [
+    (None, "comms", "look at @notes.txt"),
+    ("grok", "comms", "look at `@notes.txt`"),
+    ("grok", "page", "look at @notes.txt"),
+])
+def test_a_steer_sent_as_a_prompt_names_a_file_by_the_profiles_reading(
+        turns_env, home, tmp_path, monkeypatch, reading, by, sent):
+    # Antigravity has no reading of its own, so its texts go as given.
+    assert antigravity.PROFILE.mentions is None
+    monkeypatch.setattr(antigravity, "PROFILE",
+                        replace(antigravity.PROFILE, mentions=reading))
+    (tmp_path / "notes.txt").write_text("notes", encoding="utf-8")
+    with hosted(tmp_path) as (host, endpoint, log):
+        endpoint.deliver("work", by="page")
+        until(lambda: host._pending is not None)  # noqa: SLF001
+        endpoint.steer("look at @notes.txt", by=by)
+        texts = until(lambda: [f["params"]["prompt"][0]["text"] for f in log()
+                               if f.get("method") == "session/prompt"][1:])
+        assert texts == [sent]
+        host.cancel()
+
+
 def test_a_steer_with_no_turn_open_is_refused_idle(turns_env, home, tmp_path):
     with hosted(tmp_path) as (host, endpoint, log):
         steer = endpoint.steer("finish", by="page")

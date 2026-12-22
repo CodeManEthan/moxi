@@ -187,6 +187,51 @@ the page and the pass read the timer in its place, `moxi doctor services` warns 
 and `moxi services remove alerts` removes it, leaving the timer and its switch as they
 are.
 
+## The schedule guard
+
+With turns installed (the `turns` extra) and its switch on (`moxi config set services
+schedule_guard.enabled true`; it ships off), services gives turns two guards that work as
+one, `services.schedule` and `services.schedule-scripts`. Before an agent's shell call runs (Claude Code's `Bash`, `Monitor`
+and `PowerShell`, Codex's `Bash`, OpenCode's `bash` and `shell`, Pi's `bash` and
+`powershell`), it refuses a command that would make something run later, again, or at
+login without the agent there, and names the `moxi services` command that does the same
+as a registered service, which asks the operator's approval:
+
+- a timer or a scheduled job: `systemctl enable`, `start` and the other turn-on verbs on a
+  `.timer` or a `.target`, `systemctl edit` of a timer, `systemd-run --on-calendar` and
+  the other `--on-*` options, a D-Bus call to `systemd1` that starts or enables,
+  `crontab -e`, `crontab -` and `crontab FILE`, `at` and `batch`, `launchctl load`,
+  `bootstrap`, `enable` and `submit` of a scheduled job, `schtasks /create` and
+  `/change`, and `Register-ScheduledTask` and its kin;
+- something that starts at login: `systemctl enable` of any other unit, `loginctl
+  enable-linger`, a launchd job with `RunAtLoad` or `KeepAlive`, `brew services start`,
+  a `Run` or `RunOnce` registry key, and a Windows service set to start on its own.
+
+Where services can't hold the thing (the system instance, another machine or account, a
+registry key, `at`), the refusal says to ask the operator to run it. It also refuses a
+shell call that would answer an approval request: `moxi services approve` or `decline`
+handed on by `script`, `setsid`, `ssh`, `tmux` and the like, or a waiting request's code
+typed into a terminal (`tmux send-keys`, `screen -X stuff`, `xdotool type`, `SendKeys`).
+Stopping, disabling, listing and reading pass, and so does every plain `moxi` command.
+
+A call that names such a command itself is read by `services.schedule`; one it can't check
+is refused. A call that only runs a script file (`bash setup.sh`, `./setup.sh`, `source
+x.sh`, `pwsh x.ps1`) is read by `services.schedule-scripts`, which opens the script, and the
+scripts that one runs, three levels deep; one it can't check runs.
+
+Not read: a unit file's enable link made with `ln -s` or a file write; a plist or a
+Startup-folder shortcut copied into place; `crontab` fed through `eval`, an alias or a
+function; a scheduler called from another language (`python -c`); and a script the guard
+doesn't open: past its depth, written in the same call, on `PATH`, named relative to a
+folder the call changes to first (`cd x && ./setup.sh`), over 256 KB, or run by a path that
+ends in neither `.sh` nor `.ps1` with no shell named.
+
+With turns but without services, there is no schedule guard: such a command runs with no
+refusal and no line about it. With services but without turns, `moxi services` still asks
+for approval and nothing refuses a shell command; `moxi doctor services` shows it in its
+`schedule guard` row, `off` with `moxi install turns` as the fix, and `off` naming the
+switch while it is off.
+
 ## One verdict per row
 
 Every row reads `ok`, `warn`, `fail` or `off`, with a reason and the command that fixes
@@ -380,7 +425,8 @@ lists the other modules.
 CPU time, and when the machine booted. The `comms` extra (`moxi-comms`) carries the alert
 pass's messages, copies and rings. The `projects` extra (`moxi-projects`) files rows
 under projects, the `slots` extra (`moxi-slots`) says what stopping slots' server ends,
-and the `ui` extra (`moxi-ui`, the browser UI shell) adds the page.
+the `turns` extra (`moxi-turns`) runs the schedule guard, and the `ui` extra (`moxi-ui`,
+the browser UI shell) adds the page.
 
 ## License
 

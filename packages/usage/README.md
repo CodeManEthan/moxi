@@ -310,6 +310,20 @@ for the newest period whose reset passed since the previous check, provided the 
 was used and its readings establish when it opened. That leaves out unused windows and
 Codex's moving zero-percent reset.
 
+An `unscheduled-reset` row tells a window that reset ahead of schedule: two consecutive
+readings of one account's window, both filed under it, the earlier at 5% used or more and
+the later at 1% or less, seen before the earlier one's reset time. The readings store
+records each such reset when the later reading is stored (readings already stored are
+never checked), and `moxi usage limits`, its `--json` and the page show the reset of a
+window's current period: when it was seen, the percent before and the reset it came ahead
+of. The row takes no `percent` and an optional `usage_account` (without it, every account
+of the harness); its `text` may use `{account}`, `{window}`, `{percent}` (used before the
+reset), `{seen}` and `{reset}`. It fires once for each reset seen after the row's first
+check, as long as it was seen within the eight days a firing is kept. Before telling, the
+timer reads at once the sign-in of an account with a reset seen since its last read, so a
+reading filed under the wrong account, which can look like a reset, is taken off it with
+its reset and nobody is told. With no such row nobody is told.
+
 `to` names comms recipients. `tell_live_agents` adds every live agent holding a session,
 `tell_directors` adds comms' policy directors, and `tell_queue_owner` adds comms' queue
 owner (`[policy] queue_owner`, the one name set to handle the queue); at least one of the
@@ -694,7 +708,8 @@ model table can't price the model (it doesn't know it, or has no input price or 
 cache-read price of the row's own), when no call names a model or states its cache read
 (a harness that never says it may not cache at all), or when the numbers give no restart
 point. A model with an input price of 0 is priced: OpenCode's free models never get a
-warn-at mark, since restarting a free session saves nothing.
+`1x`, `1.5x` or `2x` warn-at mark, since restarting a free session saves nothing (a
+percent mark, which rests on the window alone, still fires on them; see The warn-at mark).
 
 A model the table can't price still gets marks to fire on, estimated from its reader's own
 S, P and g. The ratios r and w come from the model's own row looked up with the request's
@@ -727,8 +742,9 @@ nothing is written.
 With turns installed, usage's after-tool listener tells the model when a context passes
 its mark: `context 120k: past the 1x mark for <model>` (the context in thousands,
 halves up). The
-mark is the launch's `MOXI_USAGE_WARN_AT` (`1x`, `1.5x`, `2x`, `off`); a session with no
-stamp gets no notice, and no config setting stands in for one. The launcher stamps its
+mark is the launch's `MOXI_USAGE_WARN_AT` (`1x`, `1.5x`, `2x`, a percent such as `30%`,
+or `off`); a session with no stamp gets no notice, and no config setting stands in for
+one, and a stamp that names no mark (`3x`, `95%`) is off too. The launcher stamps its
 `warn_at` row, `2x` unless the launch sets another; a seat launch or a Codex launch is
 stamped only with a mark it sets, so set `warn_at` on such a launch, its preset or
 `[defaults]` to be warned. The main session and each of its agents are measured against
@@ -738,6 +754,23 @@ call. Each threshold is capped at 90% of the context window the session reports,
 model table's window when the session reports none. If the calls do not give a restart
 point yet, a hard mark uses that window bound while the warn mark stays unavailable. A
 reader with neither a restart point (nor an estimate) nor a known window has no mark.
+
+A percent mark, `<n>%` with n a whole number from 1 to 90 written plainly (`30%`, never
+`030%`, `30.0%` or `30 %`), sits at that share of the context window `moxi usage
+context` measures the session against, so `30%` fires once that command's percent
+reaches 30: `context 300k: past the 30% mark for <model>`. The window is the one the
+harness reported, else the model table's row for the model id as the request names it, so
+a `[1m]` id goes by its 1,000,000-token window, while the restart-point marks keep the
+base id's window for their cap. It needs no price and no restart point, so it also fires
+on a free model and on calls that state no cache read, and no 90% cap applies to it. A
+percent mark holds for the main session only, as notice and as crossing; an agent of a
+session stamped with a percent notice is warned at its own `2x` instead, and the session's
+marks still show the percent. When neither the harness nor the model's own row gives a
+window, the percent goes by the window of the model's previous version, else by an
+assumed 200,000 tokens, and the line says it is an estimate: `(estimated from
+claude-opus-5-5; for the real numbers run moxi usage prices update)`, or `(estimated from
+an assumed 200,000-token window; ...)`. `moxi usage marks SESSION` shows the same words.
+A percent mark brings no early line of its own (below); the notice's words say it.
 
 On a model the table can't price, the notice, the crossing and an agent's notice fire at
 the estimated mark (see "Context and the restart point"), and the line says so:
@@ -755,9 +788,27 @@ lowest armed mark, which a run of skipped calls can't bring the mark under until
 nearly stopped growing; it is 0 (every call runs the listener) while the session is
 catching up on a long file, before its cycle's fourth call, and from a compaction or a
 clear until the next read after it. The mark reads Claude Code,
-Codex and OpenCode sessions alike, and a Codex or OpenCode subagent's own record; on
-OpenCode, turns hears tool calls but has no way to hand the model a line, so there the
-notice reaches only turns' log.
+Codex and OpenCode sessions alike, and a Codex or OpenCode subagent's own record. On
+OpenCode, turns' plugin adds the after-tool text to the tool's output on OpenCode 1 runs
+of turns' OpenCode host, so the model reads the line there; OpenCode 2 has the plugin
+register only its before-call hook, so there no after-tool text reaches the model.
+
+A session whose marks are estimated is told so early, in one line, at the first tool call
+the listener reads it at (a call that catches up on a long record leaves it to the next):
+`context marks for claude-opus-5-6 are estimated from claude-opus-5-5; for the real
+numbers run moxi usage prices update. They are capped at 90% of its 1,000,000-token
+window.` With no window known it says `of an assumed 200,000-token window, the stop mark
+aside`, and with a fetched price table of today or yesterday the `[[model]]` row to add,
+as the notice does. It comes once per session and model (by its base id, so a dated or
+`[1m]` id is the same model): a second model gets a line of its own, and a model whose
+marks are exact gets none. An agent's model is told to the main session, at its next
+tool call or prompt, and only where the launch stamped a notice mark, since an agent is
+read only then; the main session is told under any of the notice, crossing or stop
+stamps. The line waits with the other waiting lines, so it comes after a notice that
+fires on the same call, and the waiting lines' cap and deadline hold for it. An endpoint
+that starts again within the session says nothing again, since the session's marks file
+keeps the models told; a session resumed after its endpoint ended (which deletes that
+file) is told once more.
 
 A launcher that recycles at a limit stamps `MOXI_USAGE_CROSSING_AT`; each rise of the
 main session past that mark calls every handler registered on the entry-point group
@@ -1253,7 +1304,9 @@ limits' own pieces.
 - The head names the leading window, `38% left of Claude's week`, then `Resets today at
   11:00 PM, in 16 h 51 m. Fills at 6:20 PM at the last hour's pace. Read today 6:06 AM from
   <session>.` (the fill clause only when its row has a fill time before the reset; `Read`
-  is when those figures were last reported), and
+  is when those figures were last reported; before it, in a period that began with an
+  unscheduled reset, `Reset early Fri 10:01 PM from 88% used, ahead of Tue 12:52 AM.`,
+  which another window's line says too), and
   `how this is worked out`, which opens the window's working under it: its start and
   reset, its readings and the session the last one came from, why it has no fill time,
   and, on a harness's main limit, this machine's sessions that used it (the ten dearest,
@@ -1522,8 +1575,9 @@ whose folder was never on the machine; and the `daily`, `terms` and `session/<id
 addresses of the page before it.
 
 Two blocks go under usage's Components on the shell's Modules page: the limits, one
-meter per window, and the cost of today and the last 7 days, with how old the index
-behind it is, flagged once its last pass is over 10 minutes old. Without the extra, nothing of usage changes.
+meter per window (with its reset ahead of schedule, when its period began with one), and
+the cost of today and the last 7 days, with how old the index behind it is, flagged once
+its last pass is over 10 minutes old. Without the extra, nothing of usage changes.
 
 **On the Projects page.** With projects' page in the shell too, usage places a
 `project-facts` component on the Projects page. A project's closed row says what it cost
@@ -1751,7 +1805,8 @@ write and readable only by you: the token index `STATE/usage/index.db` and the l
 `STATE/usage/index.lock`, the limits readings and passive job observations in
 `STATE/usage/readings.db` (raw limits kept 8 days and ended job observations 90 days), the model
 snapshot `DATA/usage/models-snapshot.json`, and the fired warn-at marks
-`STATE/usage/marks/`, the worker ceiling's markers `STATE/usage/ceiling/`, and notice
+`STATE/usage/marks/` (each session's file also keeps its waiting lines and the models it
+was told have estimated marks), the worker ceiling's markers `STATE/usage/ceiling/`, and notice
 firings `STATE/usage/notices.json` (kept 8 days).
 `moxi paths usage` lists them all. An older usage kept a measure of past sessions in
 `STATE/usage/restart-point.json`; nothing reads or writes it now, you may delete it, and
@@ -1763,7 +1818,14 @@ firings `STATE/usage/notices.json` (kept 8 days).
   observed the same one.
 - `models.snapshot`: the model table in effect is older than `prices.max_age_days` (120),
   or a snapshot on disk can't be read; the fix is `moxi usage prices update`.
-- `models.unpriced`: each model the index saw in the last 30 days with no price or no window.
+- `models.unpriced`: each model the index saw in the last 30 days with no price, no
+  cache-read price of its row's own or no window, looked up with its provider. A model
+  whose marks would be estimates says what they would go by (`marks estimated from
+  claude-opus-5-5`, or `from standing ratios`); the row says what each lack does to a
+  cost, and once how the real numbers get in, with `moxi usage prices update` as its fix,
+  or `moxi config usage` when the fetched table is of today or yesterday and the words
+  name the `[[model]]` row to add. A model with an input price of 0 is priced, and left
+  out.
 - `index`: the last pass and the counts; a warning for an offline archive lane, held rows
   (each lane's reasons) or a last pass more than 7 days old.
 - `codex.imports`: a warning when the last pass couldn't read Codex's imports file, or
@@ -1875,15 +1937,23 @@ api.room("claude", rule, usage_account=account.usage_account_id)
 # interface 13: modules.load("usage", interface=13)
 api.STOP_AT_COMMIT_ENV                         # "MOXI_USAGE_STOP_AT_COMMIT"
 
+# interface 18: modules.load("usage", interface=18)
+for told in api.session_estimates(session_id):   # harness="claude"
+    told.model, told.row, told.provider, told.at, told.words
+
 # interface 19: modules.load("usage", interface=19)
 api.usage_points(fresh=False, pull=False)      # used and left points, burn, fill
 api.job_usage_points(rows=[{"model": "example-model", "input": 12000,
                             "cache_read": 10000, "cache_write": 800,
                             "cache_write_1h": 0, "output": 200}])  # its cost per window
 api.usage_point_jobs(work="check")             # work profiles by label and harness
+
+# interface 20: modules.load("usage", interface=20)
+api.is_mark("30%"), api.is_mark("2x")          # True, True
+api.is_mark("95%"), api.is_mark("3x")          # False, False
 ```
 
-usage offers interfaces 1 to 15 and 19. Interface 2 is interface 1 plus those four: a limits
+usage offers interfaces 1 to 15 and 18 to 20. Interface 2 is interface 1 plus those four: a limits
 row's `opened`, `report`'s `folder` filter, the `projects` report by folder, and `saving`
 on a `terms` total. Interface 3 adds the multiple marks (`<k>x`, read by `cost_multiple`)
 and the stop's stamp names. Interface 4 adds `session_restart_point`, a session's own
@@ -1911,7 +1981,10 @@ Interface 13 adds `STOP_AT_COMMIT_ENV`, the stamp of the commit switch (see The 
 Interface 14 adds usage points: `usage_points`, `job_usage_points`, `usage_point_jobs`
 and their result types.
 Interface 15 adds the sign-in reads: `signin_state`, `signin_states` and `SigninResult`.
-This version doesn't offer interfaces 16, 17 and 18.
+This version doesn't offer interfaces 16 and 17.
+Interface 18 adds `session_estimates`, the models a session was told have estimated
+marks, oldest first, from its marks file, each a `SessionEstimate` (see The warn-at mark);
+a model the table prices now is left out.
 Interface 19 gives usage points their present shape (see Usage points): a point is one
 percent of one account's window and a job's cost its priced requests times the window's
 rate. `job_usage_points` takes a job's request `rows` (token classes by the index's names,
@@ -1920,6 +1993,9 @@ fill, `PointBounds` costs per window (`WindowCost`, `ProfileCost`) and the rate'
 `Calibration`. Interface 14's fixed token bundle, its constants, its class rates and
 `NormalizedTokenVector` are retired: what 14 added has 19's shape under 14 and 15 too,
 and nothing outside usage loaded them.
+Interface 20 adds `is_mark`, the one test of a warning mark: one of `MARKS` or a percent
+mark `<n>%` of the context window (see The warn-at mark). `MARKS` stays the three named
+marks.
 Interface 1's `threshold(model, mark, population)` and `restart_point()`
 answered from the measure of past sessions, which is retired: `threshold` is always
 unavailable with that reason, and `restart_point()` has no measure and no rows. A module

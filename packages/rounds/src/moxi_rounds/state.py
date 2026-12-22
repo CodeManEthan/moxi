@@ -148,9 +148,12 @@ class Ruling:
     #: while it stands. A ruling with either is read by nothing but a listing.
     replaced_by: str | None = None
     revoked_by: str | None = None
-    #: The operator's words, and the ask they answered, as whoever heard them wrote
-    #: them down; None when none were kept.
+    #: The operator's words, and the ask they answered; None when none were kept.
     said: str | None = None
+    #: Where `said` came from: `message`, copied from the comms message the ruling
+    #: points at, or `typed` by whoever recorded it; None when it keeps no words, or
+    #: was recorded before rounds said where they came from.
+    said_from: str | None = None
     #: Its tags, in order: the newest `ruling.tagged` event's for it, else its
     #: recording's; empty when it carries none.
     tags: tuple[str, ...] = ()
@@ -634,7 +637,8 @@ def _ruling_recorded(state: State, event: dict) -> None:
         actor=event["actor"], at=event["at"], chose=event.get("chose"),
         question=event.get("question"), covers=tuple(event.get("covers") or ()),
         supersedes=event.get("supersedes"), revokes=event.get("revokes"),
-        said=event.get("said"), tags=tagging.of(event)))
+        said=event.get("said"), said_from=event.get("said_from"),
+        tags=tagging.of(event)))
     # A ruling of a question is the whole of its change: nothing else is written for
     # it, so a verb stopped after this event has left the question ruled.
     if event.get("question") is not None:
@@ -1261,6 +1265,10 @@ _HANDLERS: dict[str, Callable[[State, dict], None]] = {
     "stage.changed": _stage_changed,
     "stage.start_set": _kept,
     "hold.marked": _hold_marked,
+    "fix.added": _kept,
+    "fix.back": _kept,
+    "fix.grouped": _kept,
+    "fix.off": _kept,
     "ruling.recorded": _ruling_recorded,
     "ruling.shown": _kept,
     "ruling.tagged": _ruling_tagged,

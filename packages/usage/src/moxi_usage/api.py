@@ -1,4 +1,4 @@
-"""usage's interfaces 1 to 15 and 19, the module other Moxi modules import (`moxi_usage.api`).
+"""usage's interfaces 1 to 15 and 18 to 20, the module other Moxi modules import (`moxi_usage.api`).
 
 Interface 2 is interface 1 plus four things, each marked below: `report`'s `work_dir`
 filter, the `projects` kind by folder, `saving` on a `terms` total, and `opened` on a
@@ -40,13 +40,20 @@ and their result types, which now have interface 19's shape.
 Interface 15 is interface 14 plus the read-only stored sign-in reads,
 marked below: `signin_state`, `signin_states` and `SigninResult`. A caller that reads
 account sign-in state loads usage with `interface=15`.
-This version doesn't offer interfaces 16, 17 and 18.
+This version doesn't offer interfaces 16 and 17.
+Interface 18 is interface 15 plus `session_estimates` and its `SessionEstimate`, marked
+below. A caller that reads which models a session was told have estimated marks loads
+usage with `interface=18`.
 Interface 19 is interface 15 with the usage points in their present shape: a point is one
 percent of one account's window, and a job's cost is the cost tracker's price of its
 requests times the window's percent per price. `job_usage_points` takes a job's request
 rows, and the results carry used and left points, burn, fill and costs per window. The
 fixed token bundle, its constants, the class rates and `NormalizedTokenVector` are gone,
 under 14 and 15 as well. A caller that reads usage points loads usage with `interface=19`.
+Interface 20 is interface 19 plus `is_mark`, marked below: whether a value is a warning
+mark, one of the named marks or a percent mark `<n>%` of the context window, which the
+notice's and the crossing's stamps may hold. A caller that reads or stamps a percent mark
+loads usage with `interface=20`.
 
 Model facts (`moxi_usage.models`):
 
@@ -233,6 +240,22 @@ The warn-at mark (`moxi_usage.marks`; the listener is `moxi_usage.mark`):
   write its `.md` notes in. Under interface 13, `STOP_AT_COMMIT_ENV`: the commit switch;
   stamped `1` on a marked launch, the stop latches at the run's first commit after its
   stop mark (`MOXI_USAGE_WARN_AT`).
+* Under interface 20, `is_mark(value)`: true for one of `MARKS` and for a percent mark
+  `<n>%`, n a whole number from 1 to 90 written in ASCII digits with no leading zero,
+  false for anything else (`off`, None, a multiple such as `3x`, a number). A percent mark
+  in `WARN_AT_ENV` or `CROSSING_AT_ENV` fires at n% of the main session's context window,
+  as `context` measures it; an agent's notice then fires at `2x`. `MARKS` stays the three
+  named marks.
+
+Estimated marks (`moxi_usage.estimates`), under interface 18:
+
+* `session_estimates(session_id, *, harness=None, env=None)`: the models the warn-at
+  listener told the session have estimated marks, oldest first, from the session's marks
+  file, found as `mark` finds it, each a `SessionEstimate`: `model` (its base id), `row`,
+  the table row its marks went by (None for the standing ratios), `provider` (None when
+  not known), `at`, when it was told, and `words`, `estimated from <row>; <how the real
+  numbers get in>` as they stand now. A model the table in effect prices now is left
+  out. No file, or none told, is an empty list. It creates and changes nothing.
 
 The stop's hand-in (`moxi_usage.stop`), under interface 11:
 
@@ -351,7 +374,7 @@ _HOMES: dict[str, str] = {
         "STOP_WAY_OUT_ENV",
         "WARN_AT_ENV",
     ), "mark"),
-    **dict.fromkeys(("cost_multiple",), "thresholds"),
+    **dict.fromkeys(("cost_multiple", "is_mark"), "thresholds"),
     **dict.fromkeys(("begin_job", "finish_job", "JobStart", "JobResult"), "jobs"),
     **dict.fromkeys((
         "Calibration",
@@ -372,6 +395,7 @@ _HOMES: dict[str, str] = {
     **dict.fromkeys(("account_home", "state_home", "AccountHome", "ACCOUNT_ENV",
                      "STATE_HOME_ENV"), "client"),
     **dict.fromkeys(("signin_state", "signin_states", "SigninResult"), "signin"),
+    **dict.fromkeys(("session_estimates", "SessionEstimate"), "estimates"),
     **dict.fromkeys((
         "HandIn",
         "HandInStep",

@@ -48,8 +48,9 @@ a program is named with or without its `.exe`.
 
 The roots are each harness's roots in `source.roots()` over the launch's environment
 (`transcript_roots`) but its archive folders and Cowork roots: the reading process's live
-root, every configured account in the core `accounts` list, and any other root that is not one of
-those, compared by path text and by real path. Each archive folder
+root, every configured account in the core `accounts` list, the store of pulled cloud
+Claude Code sessions (`cloud.store_root()`, whether or not it exists yet), and any other
+root that is not one of those, compared by path text and by real path. Each archive folder
 sessions' config names (`claude.archives`, `codex.archives`) is a transcript root too. An
 archive folder is compared by its path as written (normalized by its text alone, as
 `archives.archive_dirs` gives it), never resolved, and a path under it is
@@ -653,9 +654,10 @@ def _matched(name: str, path, tops: list[str]) -> Iterator[tuple[str, str, bool]
 def transcript_roots(env: Mapping[str, str] | None = None) -> tuple[tuple[str, str], ...]:
     """Each harness's whole-folder non-archive transcript roots as `(harness, root)`:
     configured roots, every `live`, `cloud` or `uploaded` root from `source.roots()` over
-    `env` (this process's environment when None), and each folder of the configured cut
-    list not listed from an archive folder (a list that can't be read adds none). Raises
-    `moxi.config.ConfigError` when the config file cannot be read."""
+    `env` (this process's environment when None), the cloud store whether or not it
+    exists, and each folder of the configured cut list not listed from an archive folder
+    (a list that can't be read adds none). Raises `moxi.config.ConfigError` when the
+    config file cannot be read."""
     from .shape import HARNESSES
     from .source import ARCHIVE, COWORK, _roots_of
 
