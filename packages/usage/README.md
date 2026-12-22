@@ -1712,7 +1712,7 @@ api.usage_point_jobs(work="check")             # past job-cost profiles
 api.BUNDLE_VERSION, api.BUNDLE_FINGERPRINT
 
 # interface 17: modules.load("usage", interface=17)
-child_env = {**os.environ, "CODEX_HOME": "/home/you/.codex-spare"}
+child_env = {**os.environ, "CODEX_HOME": str(Path.home() / ".codex-spare")}
 api.observed_account("codex", launch_env=child_env)  # AccountHome, or None
 ```
 
