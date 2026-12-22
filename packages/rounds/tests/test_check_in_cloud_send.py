@@ -1617,6 +1617,20 @@ def test_a_module_an_install_left_half_done_refuses_nothing(waits, install, monk
     assert waits.kinds() == ["check.requested"]
 
 
+def test_an_install_while_a_check_waits_for_the_round_s_lock_goes_first(
+        waits, install, monkeypatch):
+    def locked(where, **options):
+        raise Locked(waits.path, 1, 30)
+
+    # The lock stays held, so only a look between two tries of it finds the install.
+    monkeypatch.setattr(write, "look", locked)
+    waits.on_sleep = at_sleep(2, install.begin)
+
+    install.through()
+
+    assert waits.kinds() == [] and waits.sleeps == [cloud_send.POLL_S] * 2
+
+
 def test_a_check_inside_another_s_live_ticket_waits_for_no_install(
         waits, install, monkeypatch):
     outer = quiet.write_ticket("finish", round_name=ROUND, stage="B1")

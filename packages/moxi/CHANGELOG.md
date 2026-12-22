@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- New in `moxi.modules`: `CLAUDE_KEEP`, the `CLAUDE*` names that are the user's own
+  Claude Code configuration and sign-in; `SCRUB_PREFIXES` and `SCRUB_NAMES`; and
+  `scrub_claude(env, *, is_windows=...)`, a copy of an environment without a Claude Code
+  session's stamps: every `CLAUDE*` name but those in `CLAUDE_KEEP`, and `AI_AGENT`, names
+  compared without case on Windows. The launcher's scrub and sessions' cloud pulls use it.
+- A module can keep a change of its settings for the person at the keyboard: its
+  announcement's new `CONFIG_FENCE` (`"package.module:function"`; `moxi modules --json`
+  lists it as `config_fence`) is given the settings as they stand and as the change would
+  leave them, and returns what only the person may do, or None. `moxi config set`,
+  `unset` and `answer` refuse such a change inside an agent's session with exit 3,
+  writing nothing, as they refuse one that turns a timer on. `moxi.config.person_only`
+  asks it. A module with no `CONFIG_FENCE` changes nothing.
 - New `moxi.files.windows_retry(step)`: calls `step`, and on Windows tries it again while
   it raises `PermissionError`, for as long as `replace` does, so a read of a file another
   process replaces waits out the replace there. Elsewhere it calls `step` once.
@@ -14,6 +26,17 @@
   `cwd` finds on disk, with an optional second lookup for paths the disk doesn't hold
   yet. `FINDERS` holds one reader per harness; a harness not listed keeps its text
   unchanged. The launcher's first-turn preparation uses it.
+- On Windows, a read of the placer's ledger that meets another process renaming a new
+  ledger into place is tried again for as long as `moxi.files.replace` tries, so `plan`,
+  `status`, `targets`, `placed_targets` and the doctor no longer fail on it, nor show
+  a false "cannot be read" row. Elsewhere a read error is raised at once, as before.
+- `python -m moxi.source write` takes `--run ID`, and `moxi.source.build` a `run`
+  keyword: the id of the run that writes, kept in the record as `run`. An updating
+  record keeps `since` only from one updating by the same run, so an update started
+  after one that was killed starts its own clock, and the doctor no longer calls it
+  stalled at once. Without `--run` the record is as before.
+- `moxi.harnesses.SigninStatus` gains `who`, the field of a sign-in answer that names the
+  signed-in account (Claude's `email`), None for a row whose answer names nobody.
 - New `moxi.units.armed_timers()`: a read-only inventory of this account's armed timers,
   with supervisor refs, and a problem when the inventory cannot be read in full (one
   LaunchAgents plist that can't be parsed, for example). It covers user
@@ -39,6 +62,8 @@
   read) may still set the program. `unit-writes.json` carries a schema version; one that
   can't be read or a newer Moxi wrote raises `moxi.units.WriteRecordError` from
   `written` and is never written over by install, uninstall or the record.
+- The catalogue lists browsers, the module for the browser profiles your agents may
+  use. The module is marked `unreleased`, and the catalogue's version is 14.
 - `moxi.paths.PYTEST_DEBUG_TEMPROOT_ENV` names pytest's temp-root variable, and
   `moxi.paths.TEST_TREE_MAX_BYTES` the room a test run's tree takes below its temp root,
   sockets included.

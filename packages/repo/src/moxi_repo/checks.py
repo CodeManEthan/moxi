@@ -10,8 +10,10 @@ each. The rows here, in order:
   runner, a shim a hook manager moved, the chain line, a registered piece no installed
   module declares, and one `ok` row with the mode when nothing is wrong;
 - per spec in a repo: the last commit against its interval while changed paths wait, the
-  commits not pushed, the paths left out longer than an hour, and the two push records no
-  pass will clear by itself (a spec that isn't saved, a branch no pass pushes);
+  commits not pushed, the paths left out longer than an hour, each folder now a link
+  whose tracked paths a commit removed (at once, while it is still a link), and the two
+  push records no pass will clear by itself (a spec that isn't saved, a branch no pass
+  pushes);
 - uncovered files: in a repo with a saved spec, changed or untracked files that are not
   ignored and that no saved spec's paths cover;
 - the ledger: a `warn` row for each open key the sweep would clear, and each open piece
@@ -225,6 +227,7 @@ def _spec_rows(repo: gitconf.Repo) -> list[Row]:
             out += _cadence_rows(repo, label, name, spec, item, changed, now)
             out += _push_rows(repo, label, name, spec, item, head)
         out += _left_rows(label, item, now)
+        out += _link_rows(label, item)
         out += _stray_push_rows(repo, label, item, head, ledger)
     if saved:
         out += _uncovered_rows(repo, saved, changed)
@@ -324,6 +327,24 @@ def _left_rows(label: str, item: dict, now: float) -> list[Row]:
                 f"{named}{more}",
                 "commit or unstage a path someone else staged; ignore a file that is too "
                 "big, or raise the spec's max_bytes")]
+
+
+def _link_rows(label: str, item: dict) -> list[Row]:
+    """A row for each folder now a link whose tracked paths a commit removed, named from
+    the state's first few and their count."""
+    out = []
+    for link_dir, held in sorted((item.get("behind_link") or {}).items()):
+        count = int(held.get("count") or 0)
+        named = list(held.get("paths") or [])
+        more = f" and {count - len(named)} more" if count > len(named) else ""
+        out.append(Row(MODULE, f"{label} behind a link", "warn",
+                       f"{link_dir} is now a link: {count} tracked "
+                       f"{'path' if count == 1 else 'paths'} under it left the index and "
+                       f"were committed as removed ({', '.join(named)}{more}), since "
+                       f"{_shown(held.get('since'))}",
+                       f"make {link_dir} a folder again to commit them back, or remove the "
+                       "link if they were meant to go"))
+    return out
 
 
 def _stray_push_rows(repo, label: str, item: dict, head: str | None,

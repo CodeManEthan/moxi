@@ -281,6 +281,51 @@ label = "Suggest a sitting at"
 line = "0 never suggests one."
 unit = "open questions"
 
+[defaults.small_fixes]
+type = "enum"
+values = ["any", "grouped"]
+default = "any"
+doc = "How a project takes small fixes. any: a fix may have a round of its own. grouped: opening or commissioning a round in a flow with no design step is refused unless moxi rounds fix group makes it, or the opening says with --broken and --proof that something is broken now; the notice timer's pass makes each due group of the small fixes' list and tells the project's lead. A commission goes by the project the build is in. Setting it back to any, or having it grouped with small_fixes_least 1 or small_fixes_days 0, is for the person at the keyboard: moxi config set refuses it inside an agent's session."
+read = "use"
+label = "Small fixes"
+choices = { any = "may each have a round of their own", grouped = "go on the list, and group builds take them" }
+
+[defaults.small_fixes_days]
+type = "int"
+default = 7
+doc = "The days the oldest waiting small fix of a package waits before a group of fewer than small_fixes_least is made of what waits. 0 makes a group of what waits at once."
+read = "use"
+label = "Group fewer small fixes after"
+line = "The oldest fix's wait. 0: at once."
+unit = "days"
+
+[defaults.small_fixes_files]
+type = "int"
+default = 15
+doc = "The most different files the small fixes of one group name. A whole number, at least 1."
+read = "use"
+label = "Most files in a group of small fixes"
+line = "At least 1."
+unit = "files"
+
+[defaults.small_fixes_least]
+type = "int"
+default = 3
+doc = "The least small fixes a group is made with, until its oldest has waited small_fixes_days. A whole number, at least 1, and no more than small_fixes_most."
+read = "use"
+label = "Least small fixes in a group"
+line = "At least 1, no more than the most."
+unit = "fixes"
+
+[defaults.small_fixes_most]
+type = "int"
+default = 10
+doc = "The most small fixes one group holds. A whole number, at least 1."
+read = "use"
+label = "Most small fixes in a group"
+line = "At least 1."
+unit = "fixes"
+
 [defaults.stage_files]
 type = "int"
 default = 0
@@ -332,6 +377,14 @@ read = "use"
 label = "Minutes a lander waits out a CI server error"
 line = "At least 0. At 0, a server error counts as any other failed read."
 
+[defaults.let_finish_minutes]
+type = "int"
+default = 10
+doc = "How many minutes of CI left, as the lander estimates it, a running batch built of others may have to finish when the critical hold starts: while a member at a level that runs alone is in the queue, no other batch runs CI, and a running batch whose candidate's run is pending, or whose one red rerun runs, is let finish only while its estimate of CI left is under this. A batch let finish that is still running this many minutes after the hold started is ended, and so is every other running batch, its members waiting again in their places. The estimate is the median run time of the repo's newest 5 batches that read green with no rerun. A whole number of minutes from 0 to 240. At 0, every running batch is ended at once."
+read = "use"
+label = "Minutes a running batch may finish in under a critical hold"
+line = "0 to 240. At 0, every running batch is ended when the hold starts."
+
 [defaults.brief]
 type = "list"
 items = "str"
@@ -377,7 +430,7 @@ unit = "hours"
 [notices.timer]
 type = "bool"
 default = false
-doc = "Run the 15-minute pass that retries lander notices and detects stalled round obligations. Off until set to true in rounds' config."
+doc = "Run the 15-minute pass that retries lander notices, makes the due groups of small fixes in each project whose small_fixes is grouped, and detects stalled round obligations. Off until set to true in rounds' config."
 read = "use"
 label = "Round notice timer"
 line = "Retries queue notices and tells the queue owner about stalled rounds."

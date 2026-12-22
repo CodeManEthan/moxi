@@ -39,7 +39,8 @@ from moxi import modules
 
 #: The entry-point group formats are installed under.
 GROUP = "moxi.sessions.formats"
-#: The entry-point group called with each harness and the session ids an upload wrote.
+#: The entry-point group called with a harness and the session ids an upload, or a pull of
+#: cloud sessions, wrote.
 STORED_GROUP = "moxi.sessions.stored"
 #: How much of a member `claims` sees.
 HEAD_BYTES = 65536

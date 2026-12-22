@@ -421,9 +421,12 @@ class Estimate:
     fold's `s`, `p`, `g` and `share_1h` (its 1-hour share of cache writes, None when no
     call stated it), and `table`, the model table the point read. Once a mark is
     estimated from it (`moxi_usage.estimates`), `words` say so and `row` names the table
-    row its ratios came from, None for the standing ratios; both are None until then."""
+    row its ratios came from, None for the standing ratios; both are None until then.
+    `window` is then the window, in tokens, the marks are capped to, and `assumed`
+    whether that is the assumed one (`ASSUMED_WINDOW_TOKENS`); None and False until
+    then."""
 
-    __slots__ = ("s", "p", "g", "share_1h", "table", "row", "words")
+    __slots__ = ("s", "p", "g", "share_1h", "table", "row", "words", "window", "assumed")
 
     def __init__(self, s: float, p: float, g: float, share_1h: float | None, table: Any):
         self.s = s
@@ -433,6 +436,8 @@ class Estimate:
         self.table = table
         self.row: str | None = None
         self.words: str | None = None
+        self.window: int | None = None
+        self.assumed = False
 
     def __repr__(self) -> str:
         return "Estimate(" + ", ".join(f"{name}={getattr(self, name)!r}"

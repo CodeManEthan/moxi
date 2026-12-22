@@ -19,9 +19,18 @@ def test_the_no_ask_modes_are_the_profiles_own_loosest_modes():
     assert asked["codex"] == ("agent-full-access",)
     assert asked["copilot"] == ("autopilot", "allow-all")
     assert asked["muse"] == ("allow-all",)
-    assert asked["grok"] == () and asked["opencode"] == ()
+    assert asked["grok"] == ("bypassPermissions", "auto") and asked["opencode"] == ()
     for name, modes in asked.items():
         assert set(modes) <= set(profiles.get(name).modes), name
+
+
+def test_groks_modes_where_nothing_asks_are_named_and_say_why_they_are_not_proved():
+    grok = profiles.get("grok")
+    assert grok.no_ask_modes == ("bypassPermissions", "auto")
+    assert grok.prompts_off_proved is False
+    assert "attached without a tool call" in grok.prompts_off_gap
+    assert [name for name in profiles.names()
+            if profiles.get(name).prompts_off_gap is not None] == ["grok"]
 
 
 def test_the_doctor_says_every_harness_keeps_its_prompts():

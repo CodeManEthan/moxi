@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- The committer no longer stops on a tracked folder replaced by a link, or on a pass with
+  tens of thousands of new files. Tracked paths under a folder that is now a link (or a
+  junction) leave the pass's index, with nothing on disk touched or followed, so the
+  commit holds them as removed; each is named in `CommitResult.left`, and the spec's
+  state keeps the folder (`behind_link`, in `moxi repo specs --json` too) while it is
+  still a link, shown at once by a new doctor row, `spec ROOT NAME behind a link`. Paths
+  are staged in batches (`ADD_BATCH_PATHS`, `ADD_BATCH_BYTES`), each `git add` under its
+  own limit; a batch that runs out of time is left out and named while the others are
+  committed, a batch git refuses is cut down to the paths it refuses, and a pass stages
+  at most `ADD_PASS_PATHS` paths, the rest waiting for the next pass.
 - Three more facts for the git hooks page. A piece left behind by a module's uninstall
   says when that module went (`inkwell was uninstalled at 16:10 and left its piece`):
   the install listener keeps one time per module and forgets it on a reinstall. A spec
