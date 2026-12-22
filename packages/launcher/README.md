@@ -1738,8 +1738,9 @@ Claude Code, Codex and Antigravity (after its reach folders). A Codex launch als
 variable out of its shell; a policy with an `include_only` list or an include filter
 still keeps it out. The launch reads the settings Codex reads for it: your `config.toml`,
 the profile it names (`<CODEX_HOME>/<name>.config.toml`), then each `.codex/config.toml`
-from the project's root down to its folder where Codex trusts that folder, the nearer
-winning; and its own items. It warns of such a policy, and `moxi doctor` shows one in
+from the project's root down to its folder where those settings trust that folder (for a
+trust the launch passes itself, Codex reads no project file), the nearer winning; and
+its own items. It warns of such a policy, and `moxi doctor` shows one in
 your `config.toml` or a profile as `scratch.codex-policy`; a file of these it can't read
 is said too. A Codex `host` launch's `sandbox_workspace_write.writable_roots` replaces
 your list, so the launch gives the roots those settings give (or the launch's own

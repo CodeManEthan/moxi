@@ -223,10 +223,9 @@ def test_a_trusted_projects_own_config_is_read_and_an_untrusted_ones_is_not(tmp_
     found_in = project(work, POLICY)
     plain = codex_home(tmp_path, "")
     assert codex.user_config(plain, cwd=str(work)).include_only is None
-    by_launch = codex.user_config(plain, cwd=str(work), cwd_trusted=True)
-    assert by_launch.include_from == (str(found_in),)
     by_entry = codex.user_config(trusting(tmp_path, work), cwd=str(work))
     assert by_entry.include_only == "include_only"
+    assert by_entry.include_from == (str(found_in),)
     untrusted = codex.user_config(trusting(tmp_path, work, level="untrusted"), cwd=str(work))
     assert untrusted.include_only is None
 
@@ -245,13 +244,15 @@ def test_a_repos_configs_are_read_from_its_root_down_the_nearer_winning(tmp_path
 
 
 def test_codex_host_keeps_the_profiles_and_projects_writable_roots(tmp_path, work):
-    env = codex_home(tmp_path, '[sandbox_workspace_write]\nwritable_roots = ["/srv/own"]\n')
+    own = '[sandbox_workspace_write]\nwritable_roots = ["/srv/own"]\n'
+    env = codex_home(tmp_path, own)
     (Path(env["CODEX_HOME"]) / "work.config.toml").write_text(
         '[sandbox_workspace_write]\nwritable_roots = ["/srv/work"]\n', encoding="utf-8")
     project(work, '[sandbox_workspace_write]\nwritable_roots = ["/srv/project"]\n')
     found = codex.user_config(env, cwd=str(work), profile="work")
     assert found.writable_roots == ("/srv/work",)
-    found = codex.user_config(env, cwd=str(work), profile="work", cwd_trusted=True)
+    env = trusting(tmp_path, work, head=own)
+    found = codex.user_config(env, cwd=str(work), profile="work")
     got = codex.compose(codex_values(cwd=str(work), profile="work"),
                         ctx(mode="host", host=HOST, modules=frozenset({"turns"}),
                             codex_config=found))
@@ -260,12 +261,13 @@ def test_codex_host_keeps_the_profiles_and_projects_writable_roots(tmp_path, wor
 
 @pytest.mark.parametrize("broken", ["config", "profile", "project"])
 def test_a_layer_that_cant_be_read_is_said_never_taken_as_empty(tmp_path, work, broken):
-    env = codex_home(tmp_path, "this is [not toml" if broken == "config" else "")
+    env = (codex_home(tmp_path, "this is [not toml") if broken == "config"
+           else trusting(tmp_path, work))
     if broken == "profile":
         (Path(env["CODEX_HOME"]) / "work.config.toml").write_text("x = [", encoding="utf-8")
     if broken == "project":
         project(work, "x = [")
-    found = codex.user_config(env, cwd=str(work), profile="work", cwd_trusted=True)
+    found = codex.user_config(env, cwd=str(work), profile="work")
     assert found.problem is not None and "can't be read" in found.problem
     got = codex.compose(codex_values(cwd=str(work), profile="work"),
                         ctx(mode="interactive", codex_config=found))
@@ -276,14 +278,17 @@ def test_a_layer_that_cant_be_read_is_said_never_taken_as_empty(tmp_path, work, 
         assert row is not None and "can't be told" in row.detail
 
 
-def test_a_launchs_composition_reads_its_trusted_projects_policy(work, monkeypatch, tmp_path):
-    env = codex_home(tmp_path, "")
+@pytest.mark.parametrize("entry", [True, False], ids=["in config.toml", "on its command line"])
+def test_a_launchs_composition_reads_a_projects_policy_only_for_a_trust_codex_has_on_file(
+        work, monkeypatch, tmp_path, entry):
+    env = trusting(tmp_path, work) if entry else codex_home(tmp_path, "")
     monkeypatch.setenv("CODEX_HOME", env["CODEX_HOME"])
     project(work, POLICY)
     shown = api.preview(LaunchRequest(
         typed={"harness": "codex", "target": "terminal", "trust_cwd": True},
         cwd=str(work), request_id="r1", session_id=SID))
-    assert any(str(work / ".codex" / "config.toml") in w for w in policy_warnings(shown))
+    named = any(str(work / ".codex" / "config.toml") in w for w in policy_warnings(shown))
+    assert named is entry
 
 
 # -- add_dir -------------------------------------------------------------------------------

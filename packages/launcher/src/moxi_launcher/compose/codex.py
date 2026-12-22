@@ -602,16 +602,16 @@ def profiles(env: Mapping[str, str]) -> tuple[str, ...]:
 
 
 def user_config(env: Mapping[str, str], *, cwd: str | None = None,
-                profile: str | None = None, cwd_trusted: bool = False) -> UserConfig:
+                profile: str | None = None) -> UserConfig:
     """Read the settings Codex itself uses for a launch in `cwd` with environment `env`,
     as codex-cli lays them, each later layer winning key by key: the user's
     `config.toml`; the launch's `profile`, `<CODEX_HOME>/<profile>.config.toml`; then each
     `.codex/config.toml` from the project's root (the nearest folder at or above `cwd`
     holding one of `project_root_markers`, `.git` by default, else `cwd`) down to `cwd`,
-    each only where Codex trusts its folder (`codex_trust.level_of`, and `cwd` itself
-    when the launch passes it `trusted`, `cwd_trusted`). A layer that is missing adds
-    nothing; one that can't be read or doesn't parse is named in `problem`, and the
-    layers after it are still read."""
+    each only where those settings trust its folder (`codex_trust.level_of`): for a trust
+    the launch passes on its command line Codex reads no project file. A layer that is
+    missing adds nothing; one that can't be read or doesn't parse is named in `problem`,
+    and the layers after it are still read."""
     base = codex_trust.config_file(env)
     problems: list[str] = []
     layers: list[tuple[str, dict]] = []
@@ -635,8 +635,7 @@ def user_config(env: Mapping[str, str], *, cwd: str | None = None,
         projects = projects if isinstance(projects, Mapping) else {}
         here = Path(os.path.abspath(cwd))
         for folder in _project_folders(here, known.get("project_root_markers")):
-            if (folder == here and cwd_trusted) or (
-                    codex_trust.level_of(projects, str(folder))[0] == codex_trust.TRUSTED):
+            if codex_trust.level_of(projects, str(folder))[0] == codex_trust.TRUSTED:
                 read(folder / PROJECT_DIR / codex_trust.CONFIG_FILE)
     merged = _merged(config for _, config in layers)
     found = include_only(merged.get(SHELL_POLICY))
