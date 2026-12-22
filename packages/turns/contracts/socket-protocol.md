@@ -1054,7 +1054,10 @@ the next read. An item is `{id, kind, at, cursor, ...}`, `kind` being `message` 
 `role` `user` or `agent`, and for a delivery its `delivery` and `state`: `queued`,
 `delivered`, `steered`, `held` or `failed`, with `reason`), `thought`, `plan`, `tool`
 (its `status`, `input`, `content` and `locations`), `interaction` (the whole interaction
-record) or `moxi` (what Moxi did: `event` `stop-held`, `cancel` or `release`). Agent text
+record) or `moxi` (what Moxi did: `event` `stop-held`, `cancel` or `release`; or `retry`,
+one line for a failed model request the harness retries, whose `state` is `retrying`,
+then `retried` once the retry is under way, or `ended` when the prompt's response came
+first, with the `agent_id` of the subagent whose request it is). Agent text
 streams into one item while its chunks come one after another. `chat.items {items,
 cursor}` tells a watcher which items changed.
 
