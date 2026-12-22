@@ -1782,8 +1782,9 @@ then the question carries a mark, and holds what it held:
   the operator's words, the words themselves when no message carries them, and who was
   told. The question leaves the operator's count and is listed as agents' work,
   `answered, to word` (or `answered, nobody told`). The agent told records it with
-  `moxi rounds rule ROUND Q<n> --text TEXT --said SAID --record <that pointer>`, which closes it; if
-  the answer missed the question, `mark ROUND Q<n> --reopen` takes the mark back.
+  `moxi rounds rule ROUND Q<n> --text TEXT [--said SAID unless PTR is comms:<digits>] --record PTR`,
+  where PTR is that pointer, which closes it; if the answer missed the question,
+  `mark ROUND Q<n> --reopen` takes the mark back.
 - **replied**: the operator replied to a message that put several questions, so the
   reply may answer this one. The question stays in the operator's count, with the line
   `you replied (comms:<id>); not yet paired` under it, until an agent pairs each answer
