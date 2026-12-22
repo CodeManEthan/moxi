@@ -143,6 +143,20 @@ takes mail into it. Claude Code's headless host is that
    transaction. A digest whose turn can't be identified is reported unhandled and
    replays. Replay is the safe direction; a cursor that moved too far is not. No adapter
    writes comms state of its own but its thread or session ids.
+   - **What is in hand stays with the launch.** A message belongs to the launch it was
+     handed to. When the daemon restarts or the connection drops while a digest's turn
+     runs, the new binding is handed the message again. The adapter keeps that as a
+     copy, not as mail, and a step before every flush (`reopen`; the Claude adapter's
+     tick, or a shim boundary) settles each copy, one message at a time: it opens a
+     digest of the new binding for it and acts on where the message stands now. Still
+     in its turn, that digest is the one the turn's end reports. Its turn already
+     answered, `turn_ended` acks it at once, marked `hand_in_failed`. Its turn failed,
+     it goes in as new mail. Left out by the daemon (withdrawn or expired), it is
+     forgotten. A refusal or no answer keeps the copy and tries again after
+     `REOPEN_RETRY_S` (1 s); a refused `turn_ended` is sent again the same way, with
+     the marks it was owed. A reopened copy is reported `injected` with no text, only
+     above every id reported on the binding, so `explain` keeps the text that went in.
+     The base's `InHand` keeps these books; an adapter built on it gets this whole.
    An adapter binds only a turns endpoint of its own harness (`claude` for Claude
    Code's, `codex` for Codex's): an endpoint of any other name, one comms has no note
    for included, is closed and never taken, and its mail waits. What the adapter does
@@ -223,7 +237,9 @@ The flush path, in order:
    `can_inject()` is false, or the port holds one delivery at a time and one is running.
    Otherwise take the queue sorted by message id, and the catch-up notice.
 2. Open a digest with the daemon for those ids, keep the ids its answer keeps (a
-   withdrawn or expired one is dropped), render the digest and call `deliver`.
+   withdrawn or expired one is dropped), render the digest and call `deliver`. A batch
+   taken before a bind is dropped instead of opened or recorded: the new binding hands
+   its messages again. A `deliver` that raises puts nothing in hand.
 3. On `REQUEUE`, put the batch back ahead of the queue with its notice, wait
    `retry_delay()`, and wake the flush loop.
 4. On any other value, record the digest and call `delivered` with the receipt. The base never
@@ -327,7 +343,13 @@ runs as a systemd service starts the new adapter in a scope of its own
 (`moxi-comms-adapter-<session id>.scope`, through `systemd-run --user --scope`), so a
 restart of the daemon's service doesn't kill it. When `systemd-run` fails, the daemon logs
 why and starts the adapter in its own cgroup instead: a restart of the daemon then ends
-that adapter, and the restarted daemon replaces it. On Linux and macOS, the daemon
+that adapter, and the restarted daemon replaces it. A daemon restart in the middle of a
+turn does not put that turn's mail in again: the adapter still has it in hand and
+settles it by the turn (see "The adapter reports completion"). The new adapter that
+replaces one that ended has nothing in hand, so mail the old one had put in a turn
+whose end it never reported goes in again, and the agent may see it twice. A session
+already running when this version is installed keeps its old adapter, which puts such
+mail in again after a daemon restart, until the session is launched again. On Linux and macOS, the daemon
 replaces one session's adapter at most 3 times in 10 minutes; past that it logs once and
 leaves the session to its next start or prompt, which starts a new adapter itself. On
 Windows the session's wrapper replaces a lost adapter at once, at most 3 times in 10

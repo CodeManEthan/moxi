@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A daemon restart, or a dropped connection, in the middle of a turn no longer puts that
+  turn's mail into the session a second time. The adapter keeps what it put in as the
+  launch's, takes the copy the new binding is handed into a digest of its own, and acks it
+  by that turn's end; a turn that did not answer still gets the mail again. Sessions
+  already running when this is installed repeat as before until launched again.
 - The `send` block reads the address's queue again after a send when the read is refused,
   gets no answer, can't be read, or comes before comms has queued the message: a second
   apart and three times more at most, as the Comms page reads a 503 again. A held

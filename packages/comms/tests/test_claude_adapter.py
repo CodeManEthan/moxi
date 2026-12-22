@@ -1563,3 +1563,69 @@ def test_a_session_without_a_stop_handler_is_bound_and_takes_mail_at_its_boundar
     assert code == 0, out
     assert wait_until(lambda: len(ep.texts) == 1)
     assert ep.calls[0][0] == "deliver"
+
+
+# --------------------------------------------------------------------------- in hand
+#
+# A digest handed to the session belongs to the launch, not to its connection with the
+# daemon: a restart inside its turn hands the row again, the shim reopens it on the new
+# binding, and the turn's end acks it there.
+
+@pytest.fixture
+def restartable(rig, warm):
+    """An adapter whose shim binds again after the daemon restarts."""
+    import itertools
+
+    made: list[ClaudeAdapter] = []
+
+    def make() -> ClaudeAdapter:
+        shim = rig.shim(name="reviewer", scope="proj-a", session_id=None, start=False,
+                        autoreconnect=True, backoff=itertools.repeat(0.05))
+        shim.session_id = SESSION
+        a = ClaudeAdapter(shim, os.getpid(), look_interval=0.05, idle_poll=0.02,
+                          idle_settle=0.05)
+        a.start(tolerate_offline=False)
+        made.append(a)
+        return a
+
+    yield make
+    for a in made:
+        a.stop()
+
+
+def _restart(rig):
+    rig.daemon.stop()
+    rig.daemon = daemon_mod.Daemon(rig.record, clock=rig.clock,
+                                   start_trim_thread=False).start()
+    return rig.daemon
+
+
+def _rows(rig, qualified=REVIEWER) -> set:
+    with rig.daemon._lock:
+        return set(rig.daemon.queue.get(qualified, {}))
+
+
+def test_a_restart_inside_a_turn_hands_the_digest_to_the_session_once(
+        rig, restartable, endpoints):
+    """The digest's turn runs when the daemon stops and starts. The new binding hands
+    the row again; the session gets the text once, and after the turn's answer the row
+    is gone and the cursor has moved to it."""
+    ep = endpoints()
+    a = restartable()
+    assert found(a, ep)
+    code, out = send(rig, "in hand at the restart")
+    assert code == 0, out
+    assert wait_until(lambda: len(ep.texts) == 1 and ep.turn is not None)
+    (mid,) = awaiting(a)
+
+    _restart(rig)
+    assert wait_until(lambda: binding(rig) is not None and not a.shim.offline)
+    assert wait_until(lambda: mid in binding(rig).delivered), \
+        "the new binding handed the row again"
+    ep.end_turn("answer")
+    assert wait_until(lambda: not _rows(rig) or len(ep.texts) > 1)
+    assert sum("in hand at the restart" in t for t in ep.texts) == 1, ep.texts
+    time.sleep(0.3)                       # a few idle ticks: nothing more goes in
+    assert sum("in hand at the restart" in t for t in ep.texts) == 1, ep.texts
+    assert _rows(rig) == set(), "the row is gone"
+    assert wait_until(lambda: cursor_of(REVIEWER) == mid)
