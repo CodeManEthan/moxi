@@ -23,6 +23,13 @@
   `moxi install turns` writes the line in your Codex config where your Codex lists the
   feature and the file doesn't name it, says so, and takes it out again when run with the
   guard off. A Codex without the feature (0.153.0) runs as before.
+- A Codex that Moxi started keeps its live terminal with a guard on. With a shell-command
+  guard on, Codex's guard table ends with the plain-shell check (`turns.plain-shell`),
+  which refuses a call that opens a plain shell and tells the agent to run each command
+  directly, over ACP, under turns' Codex host and through the guards-only ping. It is there
+  too whenever turns can't tell what is on, and says nothing in a Codex started by hand.
+  turns no longer sets `features.unified_exec_tty`, asks Codex about it or refuses a launch
+  that sets it; a guarded ACP launch and the doctor say what no guard sees.
 - `touched_files` reads a Copilot `Write` and `Edit` from `path` and `file_text` or
   `new_str`, and a Muse `write_file` and `edit_file` from `path` and `content` or
   `replace`.
@@ -104,8 +111,7 @@
 - turns runs Codex over ACP (`codex-acp`, tested on 2.12.1), defaulting to the person's
   installed Codex or the bundled CLI by setting. Its merged `CODEX_CONFIG` carries AIR,
   block-form instructions, token-referenced MCP servers and process-wide trusted hooks.
-  A guarded launch turns terminal shells off only when that Codex confirms the switch,
-  and otherwise reports the uncovered input and offers interaction-point guards only.
+  A guarded launch keeps Codex's live terminal and offers guards at the pre-tool point.
 - A Codex, Claude, OpenCode or ACP host keeps a stop ask that lands during launch, in a
   weak-reference callback or in a Python finalizer, and repeated asks leave cleanup whole.
 - The Codex host offers `clear` on a session with no window: it opens a new thread on the
