@@ -4,12 +4,12 @@ import {
   api, confirm, gateway, gatewayActs, installed, navigate, subscribe,
 } from "/m/ui/client.js";
 import {
-  actVisibility, closedWords, hasUndrawableRequired, mergeChat, object, parseChat,
+  actVisibility, agentName, closedWords, hasUndrawableRequired, mergeChat, object, parseChat,
   parseInteractions, parseLiveSessions, parseOptions, planEntries, prettyJson,
-  questionErrors, questionFields, toolBlocks,
+  questionErrors, questionFields, requestAgentName, toolBlocks,
 } from "./acp-model.ts";
 import type {
-  Chat, ChatItem, Interaction, Json, LiveSession, Picker, QuestionField, RecordLike,
+  AgentTitle, Chat, ChatItem, Interaction, Json, LiveSession, Picker, QuestionField, RecordLike,
 } from "./acp-model.ts";
 
 const BASE = css`
@@ -27,6 +27,11 @@ const BASE = css`
 
 const interactionTitle = (one: Interaction): string => one.detail.title || one.title ||
   (one.kind === "permission" ? "Permission request" : "Question");
+
+/** ` · <name>` after a label, as text, for an item or request a subagent sent; nothing
+ * for the main agent's. */
+const byAgent = (name: string | null) =>
+  name === null ? nothing : html`<span class="agent"> · ${name}</span>`;
 
 abstract class InteractionsElement extends LitElement {
   #acting = new Set<string>();
@@ -61,13 +66,14 @@ abstract class InteractionsElement extends LitElement {
     }
   }
 
-  protected interaction(one: Interaction, { inline = false } = {}) {
+  protected interaction(one: Interaction, { inline = false, agent = null as string | null } = {}) {
     const open = one.closed_at === null;
     const acts = !gateway() || gatewayActs();
     const fields = questionFields(one.schema);
     const details = [one.detail.kind, ...one.detail.locations].filter(Boolean).join(" · ");
-    return html`<article class=${inline ? "interaction inline" : "interaction"} aria-label=${interactionTitle(one)}>
-      <h3>${interactionTitle(one)}</h3>
+    const title = interactionTitle(one);
+    return html`<article class=${inline ? "interaction inline" : "interaction"} aria-label=${agent === null ? title : `${title} · ${agent}`}>
+      <h3>${title}${byAgent(agent)}</h3>
       ${details ? html`<p class="dim">${details}</p>` : nothing}
       ${one.detail.rawInput !== null ? html`<pre>${one.detail.rawInput}</pre>` : nothing}
       ${!open ? html`<p class="dim">${closedWords(one)}</p>`
@@ -143,6 +149,8 @@ abstract class InteractionsElement extends LitElement {
 const INTERACTION_STYLES = [BASE, css`
   .interaction { border: 1px solid var(--moxi-border); border-radius: var(--moxi-radius); padding: 10px; background: var(--moxi-bg); }
   .interaction h3, .interaction p, .interaction pre { margin: 0 0 6px; }
+  .agent { overflow-wrap: anywhere; }
+  .interaction h3 .agent { color: var(--moxi-text-dim); font-weight: normal; }
   .answers { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 8px; }
   .fields { display: grid; gap: 8px; }
   .fields label:not(.check) { display: grid; gap: 3px; }
@@ -206,7 +214,7 @@ export class SessionsWaiting extends InteractionsElement {
           ? html`<a href=${`/m/sessions/${route}`} @click=${(event: MouseEvent) => {
               if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
               event.preventDefault(); navigate("sessions", route);
-            }}>${one.session_id}</a>` : one.session_id ?? "Unknown session"}</p>${this.interaction(one)}</li>`;
+            }}>${one.session_id}</a>` : one.session_id ?? "Unknown session"}${byAgent(requestAgentName(this.#sessions, one))}</p>${this.interaction(one)}</li>`;
       })}</ol>${this.message ? html`<p class="status" role="status">${this.message}</p>` : nothing}</section>`;
   }
 }
@@ -348,20 +356,24 @@ export class SessionsChat extends InteractionsElement {
     this.requestUpdate();
   }
 
-  #item(item: ChatItem) {
-    if (item.interaction !== null) return this.interaction(item.interaction, { inline: true });
+  #item(item: ChatItem, agents: readonly AgentTitle[]) {
+    if (item.interaction !== null) {
+      return this.interaction(item.interaction,
+        { inline: true, agent: agentName(agents, item.interaction.agent_id) });
+    }
+    const by = byAgent(agentName(agents, item.agent_id));
     const label = item.kind === "message" ? item.role ?? "message" : item.title ?? item.kind;
     const state = [item.state, item.status, item.delivery].filter(Boolean).join(" · ");
     if (item.kind === "thought" || item.collapsed === true) {
       return html`<li class="item" data-role=${item.role ?? nothing} data-kind=${item.kind}>
-        <details><summary>${label === "message" ? "Thought" : label}</summary>
+        <details><summary>${label === "message" ? "Thought" : label}${by}</summary>
         <pre>${item.text ?? ""}</pre></details>
         ${state ? html`<p class="meta">${state}</p>` : nothing}</li>`;
     }
     const plan = item.plan !== null ? planEntries(item.plan) : null;
     if (item.kind === "plan" || plan !== null) {
       return html`<li class="item" data-role=${item.role ?? nothing} data-kind=${item.kind}>
-        <p class="dim">${label}</p>
+        <p class="dim">${label}${by}</p>
         ${plan !== null ? html`<ol class="plan">${plan.map((entry) => html`<li>${entry.content}
           ${entry.status ? html`<span class="dim"> · ${entry.status}</span>` : nothing}</li>`)}</ol>`
           : html`<pre>${item.plan ?? ""}</pre>`}
@@ -371,7 +383,7 @@ export class SessionsChat extends InteractionsElement {
     const plain = item.text ?? item.content
       ?? (item.input !== null ? prettyJson(item.input) : null) ?? item.reason ?? "";
     return html`<li class="item" data-role=${item.role ?? nothing} data-kind=${item.kind}>
-      <p class="dim">${label}</p>
+      <p class="dim">${label}${by}</p>
       ${blocks !== null ? blocks.map((block) => block.kind === "diff"
         ? html`<div class="diff">${block.path ? html`<p class="dim">${block.path}</p>` : nothing}
             ${block.oldText ? html`<pre class="old">${block.oldText}</pre>` : nothing}
@@ -394,7 +406,7 @@ export class SessionsChat extends InteractionsElement {
     const noPhoneActs = gateway() && !gatewayActs() && openInteractions > 0;
     return html`<section aria-labelledby="live-chat"><h2 id="live-chat">Live chat</h2>
       <ol class="chat" aria-label="Live chat, oldest first">${items.length
-        ? repeat(items, (item) => item.id, (item) => this.#item(item))
+        ? repeat(items, (item) => item.id, (item) => this.#item(item, live?.agents ?? []))
         : html`<li class="dim">No live chat yet.</li>`}</ol>
       ${noPhoneActs ? html`<p class="phone-note dim">Requests can be shown here, but you can answer them only at the desk.</p>` : nothing}
       ${acts.release ? html`<p class="dim">The agent started work on its own, and Moxi can't see that work end.</p>` : nothing}

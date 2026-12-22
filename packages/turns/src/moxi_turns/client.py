@@ -77,6 +77,7 @@ from .results import (COMMAND_WAIT_S, COMMANDS, ERROR_CAPABILITY, ERROR_GONE, FA
                       LOST_UNANSWERED, LOST_UNKNOWN, MCP_SETTLE_S, REFUSED_GONE, STOP_SHELLS_WAIT_S, Agents, Ended,
                       Facts, Failed, Gone, Lost, Passed, Ran, Refused, Started, StopFacts,
                       check_ref, from_notification, from_wire)
+from .results import PutIn, Shown
 
 log = logging.getLogger("moxi.turns.client")
 
@@ -575,6 +576,38 @@ class Session:
                                  "something turns cannot read")
         return {"entries": [dict(entry) for entry in entries], "complete": complete,
                 "at": at}
+
+    def put_in(self, text: str | None = None, *, ref: str | None = None,
+               sender: str | None = None) -> PutIn:
+        """Put `text` into the conversation a terminal host's tool shows, by the tool's
+        own way in, under the caller's `ref` (at most 256 bytes as UTF-8). `taken`, or
+        `refused` with its code and reason. With no text (and no ref) nothing goes in:
+        `can`, or `refused` with the reason. `sender` names who the text is from, kept
+        with the ref. Nothing is held and nothing runs out; `shown(ref)` says what became
+        of it. Raises `TurnsError`: the `capability` error on a session without
+        `put-in`."""
+        if (text is None) != (ref is None):
+            raise ValueError("put_in takes a text with its ref, or neither")
+        params: dict[str, Any] = {}
+        if text is not None:
+            _check_text(text)
+            params.update(text=text, ref=check_ref(ref))
+        if sender is not None:
+            if not isinstance(sender, str) or not sender:
+                raise ValueError("sender is a non-empty string")
+            params["sender"] = sender
+        return self._value(self._read(self._short, "put_in", READ_S, params), "put_in",
+                           PutIn)
+
+    def shown(self, ref: str) -> Shown:
+        """Whether the text put in under `ref` showed in the tool's conversation:
+        `shown`, `refused` with its code and reason, `not-yet`, or `never-had-it` (the
+        host then refuses `ref` for good). Raises `TurnsError`: the `capability` error on
+        a session without `put-in`."""
+        if check_ref(ref) is None:
+            raise ValueError("ref is the put-in text's ref, a string")
+        return self._value(self._read(self._short, "shown", READ_S, {"ref": ref}),
+                           "shown", Shown)
 
     def env(self, names: Iterable[str]) -> dict[str, str | None]:
         """The values of the named variables in the session's own environment, None for

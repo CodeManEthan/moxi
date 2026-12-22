@@ -10,10 +10,11 @@ environment every `CLAUDE*` name but the user's own Claude configuration and sig
 session carries none of that session's stamps. Then the launch's own
 stamps go in: `MOXI_LAUNCHER_REQUEST` always, `MOXI_TURNS_COMMANDS=exit` when turns is
 installed, the launch additions' environment, usage's warning mark and notes' directory
-when those rows are set, and `MOXI_LAUNCHER_SCRATCH`, the launch's own scratch folder
-(`Context.launch_scratch_dir`), for every harness and target. `TMPDIR`, `TEMP` and `TMP` stay as
-the launch's environment has them. The stamps alone are what a launch records and
-`preview` shows; the whole environment goes to the child only.
+when those rows are set, a memory snapshot seat's variables (`memory_seat`), and
+`MOXI_LAUNCHER_SCRATCH`, the launch's own scratch folder (`Context.launch_scratch_dir`),
+for every harness and target. `TMPDIR`, `TEMP` and `TMP` stay as the launch's environment
+has them. The stamps alone are what a launch records and `preview` shows; the whole
+environment goes to the child only.
 
 **A value is never cut to fit.** A command line past the system's limit (on Windows the
 whole line, elsewhere one word), or a brief, `values_json` or `argv_json` past the launch
@@ -392,6 +393,9 @@ class Context:
     queue_stop: str | None = None
     #: A headless queued run's job id, stamped under `QUEUE_JOB_ENV` whatever its rows.
     queue_job: str | None = None
+    #: A launch on a memory snapshot's seat (`memory_seat.Seat`), whose stamps the option
+    #: rows' carry; None for a launch on none.
+    seat: Any = None
 
     def posture_of(self, values: Mapping[str, object]) -> str:
         """The start posture the launch shows: the replay's, else the values' own."""
@@ -401,11 +405,13 @@ class Context:
 
     def options(self, values: Mapping[str, object]) -> dict[str, str]:
         """The stamps beyond the request's own: the option rows', then the replay's, then
-        a queued run's job id, then the launch's scratch folder (`SCRATCH_ENV`)."""
+        a memory snapshot seat's (`memory_seat.Seat.stamps`), then a queued run's job
+        id, then the launch's scratch folder (`SCRATCH_ENV`)."""
         job = {QUEUE_JOB_ENV: self.queue_job} if self.queue_job else {}
+        seat = dict(self.seat.stamps) if self.seat is not None else {}
         scratch = {SCRATCH_ENV: self.launch_scratch_dir} if self.launch_scratch_dir else {}
         return {**option_stamps(values, queue_stop=self.queue_stop), **self.extra_stamps,
-                **job, **scratch}
+                **seat, **job, **scratch}
 
 
 @dataclass(frozen=True)
@@ -475,6 +481,8 @@ class Composition:
     skills_hash: str | None = None
     start_plan: Any = None
     start_kept: Mapping[str, int] = field(default_factory=dict)
+    #: The memory snapshot seat the launch runs in (`memory_seat.Seat`), None for none.
+    seat: Any = None
 
 
 # -- values -----------------------------------------------------------------------------

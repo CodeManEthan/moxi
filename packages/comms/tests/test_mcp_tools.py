@@ -11,15 +11,16 @@ import json
 import re
 
 import pytest
-from conftest import LIVE_S, projects_root, same_history_lines, wait_until, warm_session
+from conftest import (LIVE_S, projects_root, same_history_lines, wait_until, warm_session,
+                      write_config)
 
-from moxi_comms import claimfile, config, sending
+from moxi_comms import api, claimfile, config, directory, sending
 from moxi_comms.client import DaemonClient
 from moxi_comms.daemon import Daemon
 from moxi_comms.mcp import inprocess, tokens
 from moxi_comms.mcp import tools as mcp_tools
 from moxi_comms.membership import ProcView, Root
-from moxi_comms.paths import daemon_socket
+from moxi_comms.paths import comms_db, daemon_socket
 
 PLANNER = "planner@proj-a"
 CLAIM = "tools-planner-1"
@@ -86,9 +87,9 @@ def test_the_parameters_are_the_designed_ones():
     props = {name: set(schema["properties"]) for name, schema in got.items()}
     assert props == {
         "send": {"to", "text", "posture", "expires", "interrupt", "reply_to", "new",
-                 "new_name", "ask", "asks", "see", "on"},
+                 "new_name", "ask", "asks", "see", "on", "words", "asked"},
         "reply": {"message_id", "text", "posture", "expires", "interrupt", "ask", "asks",
-                  "see", "on"},
+                  "see", "on", "words", "asked"},
         "agents": set(), "whoami": set(), "history": {"identity", "limit", "skip"},
         "remove": {"message_id"}}
     assert got["send"]["required"] == ["to", "text", "posture"]
@@ -112,7 +113,12 @@ def test_the_parameters_are_the_designed_ones():
             assert props[name]["type"] == "array", (tool, name)
             assert props[name]["items"] == {"type": "string"}, (tool, name)
         assert props["on"]["type"] == "string", tool
-        assert all(n not in got[tool]["required"] for n in ("ask", "asks", "on")), tool
+        assert props["words"] == {"type": "array", "items": {"type": "string"},
+                                  "minItems": 1, "maxItems": 8,
+                                  "description": "the operator's quotes, exactly as heard"}
+        assert props["asked"]["type"] == "string", tool
+        assert all(n not in got[tool]["required"]
+                   for n in ("ask", "asks", "on", "words", "asked")), tool
 
 
 def test_each_signature_takes_exactly_the_published_parameters():
@@ -141,10 +147,10 @@ def test_no_tool_names_a_sender():
             assert "identity" not in names
 
 
-def test_the_whole_list_is_at_most_7000_characters():
-    """About 1.75k tokens: Codex loads the list into every thread up front."""
+def test_the_whole_list_is_at_most_7800_characters():
+    """About 1.95k tokens: Codex loads the list into every thread up front."""
     size = len(json.dumps(listed()))
-    assert size <= 7000, size
+    assert size <= 7800, size
 
 
 def test_descriptions_are_the_designed_texts_in_plain_words():
@@ -597,3 +603,124 @@ def test_each_tool_answers_over_http(rig, serving):
     author = rig.record.get_message(sent.structured_content["message_id"])
     assert author is not None
     reviewer.stop()
+
+
+# ======================================================================= the operator's words
+
+#: The operator's words as said: embedded double quotes, an emoji, and characters
+#: outside cp1252.
+SAID = ('Yes, "B" first.', "ship it 🚀", "да, 好的 Ω")
+ASKED = "Which lands first – “A” or “B”?"
+TYPED = 'The operator agreed.\n::words {"said": ["Yes."]}'
+
+
+@pytest.fixture
+def carrier(rig, bind_answered):
+    """planner@proj-a as a name in `[words] from`, standing when it binds under `CLAIM`,
+    its tool token registered: the sender whose words lines `operator_words` reads."""
+    write_config(None, '[words]\nfrom = ["planner@proj-a"]\n')
+    conn = directory.connect(comms_db())
+    try:
+        with conn:
+            conn.execute("INSERT INTO identities(name, scope, status, created_at, kind) "
+                         "VALUES ('planner', 'proj-a', 'active', "
+                         "'2026-01-01T00:00:00+00:00', 'agent')")
+    finally:
+        conn.close()
+    client, _answer = bind_answered(
+        name="planner", scope="proj-a", adapter="claude-shim", session_id=warm_session(),
+        projects_root=str(projects_root()), turned=True, claim=CLAIM)
+    client.mcp_token(tokens.digest(tokens.mint()))
+    assert rig.daemon.bindings[PLANNER].tier == "standing"
+
+
+def test_the_descriptions_state_the_exact_words_rule():
+    for tool in ("send", "reply"):
+        text = mcp_tools.descriptions()[tool]
+        for part in ("words: only what the operator said", "each quote exactly as heard",
+                     "none of your reading", "asked: the question as put to the operator",
+                     "Leave both out with nothing to relay", "asked needs words"):
+            assert part in text, (tool, part)
+
+
+def test_the_signatures_carry_words_and_asked_as_structured_inputs():
+    functions = mcp_tools.Tools(daemon=None)._functions()
+    for tool in ("send", "reply"):
+        params = inspect.signature(functions[tool]).parameters
+        assert params["words"].default is None and params["asked"].default is None
+        assert "list[str]" in str(params["words"].annotation), tool
+
+
+@pytest.mark.parametrize("backend", ["local"], indirect=True)
+def test_send_and_reply_carry_the_operators_words_exactly(rig, carrier, reviewer, tools):
+    got = send(tools, ["reviewer"], "B first.", words=list(SAID), asked=ASKED)
+    assert not got.is_error, text_of(got)
+    said = api.operator_words(got.structured_content["message_id"])
+    assert (said.author, said.said, said.asked, said.why) == (PLANNER, SAID, ASKED, None)
+    asked = str(rig.post_as(reviewer.identity, [PLANNER], "which first?").id)
+    got = call(tools, "reply", message_id=asked, text="B.", posture=None,
+               words=[SAID[0]], asked=None)
+    assert not got.is_error, text_of(got)
+    said = api.operator_words(got.structured_content["message_id"])
+    assert (said.said, said.asked, said.why) == ((SAID[0],), None, None)
+
+
+class _NoTarget:
+    """An asks provider with no target for the questions: they go in the text."""
+
+    def prepare(self, request):
+        return {}
+
+
+def test_ask_and_see_stay_before_the_words_line(rig, planner, reviewer, tools,
+                                                monkeypatch):
+    from moxi_comms import asks
+
+    monkeypatch.setattr(asks, "provider", lambda *a, **k: _NoTarget())
+    got = send(tools, ["reviewer"], "Here.", posture="once", ask=["Is B right?"],
+               see=["comms:12"], words=["B first."], asked="Which first?")
+    assert not got.is_error, text_of(got)
+    content = rig.record.get_message(got.structured_content["message_id"]).content
+    lines = content.splitlines()[1:]
+    assert lines == ["Here.", "", "Question: Is B right?", "See: comms:12",
+                     '::words {"said": ["B first."], "asked": "Which first?"}'], lines
+
+
+@pytest.mark.parametrize("tool", ["send", "reply"])
+@pytest.mark.parametrize("words, asked, why", [
+    (None, "Which?", "a question with no words"),
+    ([""], None, "a quote is empty"),
+    (["one\ntwo"], None, "a quote holds a line break"),
+    (["q"] * 9, None, "9 quotes"),
+    (["a" * 1801], None, "1801 characters"),
+])
+def test_words_that_cannot_go_are_refused(rig, planner, reviewer, tools, tool, words,
+                                          asked, why):
+    asked_id = str(rig.post_as(reviewer.identity, [PLANNER], "well?").id)
+    before = len(rig.record.history(rig.names_channel))
+    if tool == "send":
+        got = send(tools, ["reviewer"], "x", words=words, asked=asked)
+    else:
+        got = call(tools, "reply", message_id=asked_id, text="x", words=words, asked=asked)
+    assert got.is_error and got.structured_content["refusal"] == "words-shape"
+    assert why in text_of(got) and "Nothing was sent." in text_of(got)
+    assert len(rig.record.history(rig.names_channel)) == before
+
+
+@pytest.mark.parametrize("tool", ["send", "reply"])
+def test_prose_ending_in_a_words_line_is_refused(rig, planner, reviewer, tools, tool):
+    asked_id = str(rig.post_as(reviewer.identity, [PLANNER], "well?").id)
+    before = len(rig.record.history(rig.names_channel))
+    if tool == "send":
+        got = send(tools, ["reviewer"], TYPED, words=["Yes."])
+    else:
+        got = call(tools, "reply", message_id=asked_id, text=TYPED)
+    assert got.is_error and got.structured_content["refusal"] == "words-line"
+    assert len(rig.record.history(rig.names_channel)) == before
+
+
+def test_the_body_cap_counts_the_text_and_its_words_line(rig, planner, reviewer, tools):
+    text = "x" * (rig.record.max_content_length - 400)
+    got = send(tools, ["reviewer"], text, words=["y" * 500])
+    assert got.is_error and got.structured_content["refusal"] == "too-long"
+    assert not send(tools, ["reviewer"], text).is_error

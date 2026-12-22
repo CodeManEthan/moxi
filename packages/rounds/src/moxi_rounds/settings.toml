@@ -324,6 +324,14 @@ read = "use"
 label = "Minutes a lander waits out a CI server error"
 line = "At least 0. At 0, a server error counts as any other failed read."
 
+[defaults.let_finish_minutes]
+type = "int"
+default = 10
+doc = "How many minutes of CI left, as the lander estimates it, a running batch built of others may have to finish when the critical hold starts: while a member at a level that runs alone is in the queue, no other batch runs CI, and a running batch whose candidate's run is pending, or whose one red rerun runs, is let finish only while its estimate of CI left is under this. A batch let finish that is still running this many minutes after the hold started is ended, and so is every other running batch, its members waiting again in their places. The estimate is the median run time of the repo's newest 5 batches that read green with no rerun. A whole number of minutes from 0 to 240. At 0, every running batch is ended at once."
+read = "use"
+label = "Minutes a running batch may finish in under a critical hold"
+line = "0 to 240. At 0, every running batch is ended when the hold starts."
+
 [defaults.brief]
 type = "list"
 items = "str"

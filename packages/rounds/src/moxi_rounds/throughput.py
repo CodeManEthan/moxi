@@ -207,12 +207,24 @@ def _runs_of(event: Mapping) -> list[str]:
     return [str(one) for one in found if one not in (None, "")]
 
 
-def round_events(name: str, settings=None) -> list[dict]:
-    """The events of the round `name`'s log, empty when it can't be read."""
+def round_events(name: str, settings=None, *, home: folders.Home | None = None,
+                 unread: list[RoundsError] | None = None) -> list[dict]:
+    """The events of the round `name`'s log, empty when it can't be read.
+
+    `home` is the round's project as `folders.home` or `folders.homes` gave it, for a
+    caller that has worked it out already; left out, it is worked out here. With
+    `unread`, a list, the log is read as a round's log (`log.read_round`), so a log that
+    holds no event, or that does not start with the round's opening, can't be read
+    either, and the error of a log that can't be read is appended to `unread` beside the
+    empty list given back."""
     try:
         project, slug = folders.split(name)
-        return log.read(log.round_log(folders.home(project, settings).round_dir(slug)))
-    except RoundsError:
+        where = folders.home(project, settings) if home is None else home
+        path = log.round_log(where.round_dir(slug))
+        return log.read(path) if unread is None else log.read_round(path)
+    except RoundsError as exc:
+        if unread is not None:
+            unread.append(exc)
         return []
 
 
