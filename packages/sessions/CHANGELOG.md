@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A turn of an Antigravity session runs from one user message to just before the next,
+  the steps before the first being a turn of their own; it was one step. `moxi sessions
+  read`, the Sessions page, `window`, `turns_last` and `turns_around` count it so, and
+  the catalogue and the lists read a session's model, its newest words and the model's
+  last reply from that whole last turn, where a last step with none of them gave none.
+  Records' `turn_id` stays the step number.
 - The strict reading of a call reads Copilot's `Read`, `Grep` and `Glob` and Muse's
   `read_file` and `search` by their own fields, and both harnesses' writes through
   `touched_files`. Copilot's `Read` takes `path`. Muse's `search` takes each of its

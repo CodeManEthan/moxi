@@ -199,7 +199,8 @@ so a counter cleared before its reset shows its new number. Codex's takes the ne
 reading. When a window has three or more
 readings of its current period in the last `limits.projection_minutes` (60), a straight
 line through them says when it reaches 100%, given only when that comes after now and
-before the reset. Of what else a reading says, the line prints only a spend limit's
+before the reset. The line names that basis: `full by 7:40 PM on a straight line over the
+last 60 minutes`. Of what else a reading says, the line prints only a spend limit's
 dollars; `--json` keeps all of it.
 
 After a window resets, it reads `not reported` when a newer reading of the same harness
