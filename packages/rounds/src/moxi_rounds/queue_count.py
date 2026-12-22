@@ -9,8 +9,9 @@ can start its run (`rejoin_count`) and when its wait ended, however it ended
 (`end_count_wait`). The launcher decides whether the job goes out of the count while it
 waits, by its own caps; rounds only asks and prints the words each answer gives.
 
-A check that waits on a cloud session (`cloud_send`) leaves the count at its first wait
-with words of its own (`leave`) and never rejoins it, since it runs nothing heavy here.
+A check that waits on a cloud session (`cloud_send`, `cloud_check`) leaves the count at its
+first wait with words of its own (`leave`) and never rejoins it, since it runs nothing
+heavy here.
 
 `found` gives a `Count` when the launcher loads at interface 8, the stamp is set and
 the check waits for the lock; otherwise None, and the check asks nothing. A `Count`
@@ -108,10 +109,11 @@ class Count:
         self.asked = answer.outcome in (_OUT, _COUNTED)
         self._say(answer)
 
-    def rejoin(self) -> None:
+    def rejoin(self, look: Callable[[], None] | None = None) -> None:
         """With the check's place held, ask to rejoin the count every `REJOIN_POLL_S`
         until the queue lets it, saying the first refusal's words once. Asks nothing
-        when no `leave` marked the job."""
+        when no `leave` marked the job. `look` is called after each pause; what it raises
+        ends the asking, and the caller lets the place go and calls `end`."""
         said = False
         while self.asked:
             answer = self._ask(self.api.rejoin_count, holding=True)
@@ -123,6 +125,8 @@ class Count:
                 self._say(answer)
                 said = True
             _sleep(REJOIN_POLL_S)
+            if look is not None:
+                look()
 
     def rejoin_for_lane(self, lane: str, reconnect_s: float) -> bool:
         """Whether the run may take the place `lane` offers it: asked once, not holding

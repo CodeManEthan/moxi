@@ -218,7 +218,9 @@ The warn-at mark (`moxi_usage.marks`; the listener is `moxi_usage.mark`):
 
 * `mark(session_id, *, harness=None)`: the marks in force for the session's notice (a
   line to the model) and its crossing (a call of each `moxi.usage.crossings` handler
-  with a `Crossing`), each mark's live threshold for the session, its current
+  with a `Crossing`, asked again with `is_reminder` true and the crossing's own fields
+  when one of the main session's subagents ends while it stands), each mark's live
+  threshold for the session, its current
   context and each purpose's state, `armed`, `fired` with when, or `off`, as a
   `MarkState`; its agents' fired notices in `agents`.
 * Under interface 9, `fired_purposes(session_id, *, harness=None, env=None)`: the notice

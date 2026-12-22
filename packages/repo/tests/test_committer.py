@@ -17,6 +17,7 @@ import pytest
 
 import moxi_repo
 from moxi import files
+from moxi_dev.testing import need_symlinks
 from moxi_repo import api, catchup, cli, committer, gitrun
 from tests.conftest import POSIX_ONLY, git, head
 
@@ -521,6 +522,283 @@ def test_a_candidate_deleted_between_status_and_add_retries_once(demo, monkeypat
     result = moxi_repo.commit(spec(repo))
     assert len(seen) == 2
     assert result.status == "committed" and result.files == ("notes/a.md",)
+
+
+def test_a_lone_candidate_deleted_between_status_and_add_reads_clean(demo, monkeypatch):
+    repo = demo.repo()
+    vanish = write(repo, "notes/vanish.md")
+    real = committer._dirty
+    seen = []
+
+    def dirty(p, paths):
+        out = real(p, paths)
+        seen.append(out)
+        if len(seen) == 1:
+            vanish.unlink()
+        return out
+
+    monkeypatch.setattr(committer, "_dirty", dirty)
+    result = moxi_repo.commit(spec(repo))
+    assert len(seen) == 2 and result.status == "clean" and result.left == ()
+
+
+# -- a folder replaced by a link ------------------------------------------------------------
+
+def on_disk(*roots: Path) -> dict[str, tuple]:
+    """Every file, folder and link under `roots`, `.git` aside, each with a file's bytes or
+    a link's target; a link is never followed."""
+    out: dict[str, tuple] = {}
+    for root in roots:
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = [x for x in dirnames if x != ".git"]
+            for name in dirnames + filenames:
+                path = Path(dirpath, name)
+                if path.is_symlink():
+                    out[str(path)] = ("link", os.readlink(path))
+                elif path.is_dir():
+                    out[str(path)] = ("folder",)
+                else:
+                    out[str(path)] = ("file", path.read_bytes())
+    return out
+
+
+def linked(demo, tracked_dir: str = "notes/dir", names=("a.md", "b.md", "c.md"), *,
+           link: str | None = None) -> tuple[Path, Path]:
+    """A repo whose tracked `tracked_dir` of `names` is replaced by a link (at `link`,
+    `tracked_dir` or a folder above it) to a far folder that holds files of the same
+    names, with an edit of `notes/other.md` beside it; the repo and the far folder."""
+    need_symlinks()
+    repo = demo.repo()
+    for name in names:
+        write(repo, f"{tracked_dir}/{name}", f"tracked {name}\n")
+    write(repo, "notes/other.md", "one\n")
+    assert moxi_repo.commit(spec(repo)).status == "committed"
+    link = link or tracked_dir
+    far = demo.tmp / "far"
+    for name in names:
+        write(far / Path(tracked_dir).relative_to(link), name, f"far {name}\n")
+    shutil.rmtree(repo / link)
+    (repo / link).symlink_to(far, target_is_directory=True)
+    write(repo, "notes/other.md", "two\n")
+    return repo, far
+
+
+def link_reason(link_dir: str) -> str:
+    return f"removed from the index: its folder {link_dir} is now a link"
+
+
+def test_tracked_paths_behind_a_link_leave_the_index_and_nothing_on_disk_changes(demo):
+    repo, far = linked(demo)
+    before = on_disk(repo, far)
+    result = moxi_repo.commit(spec(repo))
+    assert result.status == "committed", result.line()
+    gone = ["notes/dir/a.md", "notes/dir/b.md", "notes/dir/c.md"]
+    assert last_files(repo) == ["notes/dir", *gone, "notes/other.md"]
+    assert in_head(repo) == ["README.md", "notes/dir", "notes/other.md"]
+    assert git(repo, "ls-tree", "HEAD", "notes/dir").stdout.startswith("120000 ")
+    index = git(repo, "ls-files", "-z").stdout.split("\0")
+    assert not set(gone) & set(index) and "notes/dir" in index
+    assert result.left == tuple((x, link_reason("notes/dir")) for x in gone)
+    assert "left out 3: notes/dir/a.md (removed from the index: its folder" in result.line()
+    assert on_disk(repo, far) == before
+    assert git(repo, "status", "--porcelain").stdout == ""
+
+
+def test_a_link_above_the_direct_parent_counts(demo):
+    repo, far = linked(demo, "notes/top/sub", ("x.md",), link="notes/top")
+    before = on_disk(repo, far)
+    result = moxi_repo.commit(spec(repo))
+    assert result.status == "committed"
+    assert result.left == (("notes/top/sub/x.md", link_reason("notes/top")),)
+    assert in_head(repo) == ["README.md", "notes/other.md", "notes/top"]
+    assert on_disk(repo, far) == before
+
+
+def test_a_tracked_dir_merely_missing_is_a_plain_deletion(demo):
+    repo = demo.repo()
+    write(repo, "notes/dir/a.md")
+    write(repo, "notes/dir/b.md")
+    assert moxi_repo.commit(spec(repo)).status == "committed"
+    shutil.rmtree(repo / "notes/dir")
+    result = moxi_repo.commit(spec(repo))
+    assert result.status == "committed" and result.left == ()
+    assert result.files == ("notes/dir/a.md", "notes/dir/b.md")
+    assert in_head(repo) == ["README.md"]
+
+
+def test_a_parent_that_cannot_be_read_is_never_taken_for_a_link(demo, monkeypatch):
+    repo, far = linked(demo)
+    before = on_disk(repo, far)
+    real, asked = committer._lstat, []
+
+    def lstat(path):
+        asked.append(Path(path))
+        if Path(path) == repo / "notes" / "dir":
+            raise PermissionError(13, "Permission denied")
+        return real(path)
+
+    monkeypatch.setattr(committer, "_lstat", lstat)
+    result = moxi_repo.commit(spec(repo))
+    assert repo / "notes" / "dir" in asked
+    assert not [x for x in result.left if "is now a link" in x[1]]
+    # git refuses each of them itself; they are named with its refusal.
+    assert {x for x, _ in result.left} == {"notes/dir/a.md", "notes/dir/b.md",
+                                           "notes/dir/c.md"}
+    assert all(why.startswith("git add refused it: ") for _, why in result.left)
+    assert result.status == "committed" and "notes/other.md" in result.files
+    assert on_disk(repo, far) == before
+
+
+def test_paths_behind_a_link_stay_named_until_it_is_a_dir_again(demo):
+    repo, far = linked(demo)
+    assert moxi_repo.commit(spec(repo)).status == "committed"
+    held = committer.read_state(repo / ".git")["specs"]["demo/snap"]["behind_link"]
+    assert set(held) == {"notes/dir"}
+    assert held["notes/dir"]["count"] == 3
+    assert held["notes/dir"]["paths"] == ["notes/dir/a.md", "notes/dir/b.md",
+                                          "notes/dir/c.md"]
+    assert moxi_repo.commit(spec(repo)).status == "clean"
+    entry = committer.read_state(repo / ".git")["specs"]["demo/snap"]
+    assert entry["behind_link"] == held and entry["left"] == {}
+    (repo / "notes/dir").unlink()
+    for name in ("a.md", "b.md", "c.md"):
+        write(repo, f"notes/dir/{name}", f"tracked {name}\n")
+    result = moxi_repo.commit(spec(repo))
+    assert result.status == "committed" and result.left == ()
+    assert result.files == ("notes/dir", "notes/dir/a.md", "notes/dir/b.md",
+                            "notes/dir/c.md")
+    assert "behind_link" not in committer.read_state(repo / ".git")["specs"]["demo/snap"]
+
+
+def test_the_state_of_many_paths_behind_a_link_names_a_few_and_counts(demo):
+    names = [f"n{i:02d}.md" for i in range(12)]
+    repo, _ = linked(demo, names=names)
+    result = moxi_repo.commit(spec(repo))
+    assert result.status == "committed" and len(result.left) == 12
+    held = committer.read_state(repo / ".git")["specs"]["demo/snap"]["behind_link"]
+    assert held["notes/dir"]["count"] == 12
+    assert held["notes/dir"]["paths"] == [f"notes/dir/{x}" for x in names[:committer.NAMED]]
+
+
+def test_a_dropped_added_file_holds_back_the_paths_behind_a_link_with_the_link(demo):
+    repo, far = linked(demo)
+    write(repo, "notes/fresh.md", "an unrelated new file\n")
+    before = on_disk(repo, far)
+    result = moxi_repo.commit(spec(repo, prepare=lambda ctx: moxi_repo.Prepared(
+        drop=[("notes/fresh.md", "no")])))
+    assert result.status == "committed" and result.files == ("notes/other.md",)
+    held = "held back: an added file was dropped"
+    assert dict(result.left) == {
+        "notes/fresh.md": "dropped: no", "notes/dir/a.md": held, "notes/dir/b.md": held,
+        "notes/dir/c.md": held,
+        "notes/dir": "held back: the tracked paths it replaced were held back"}
+    assert in_head(repo) == ["README.md", "notes/dir/a.md", "notes/dir/b.md",
+                             "notes/dir/c.md", "notes/other.md"]
+    assert "behind_link" not in committer.read_state(repo / ".git")["specs"]["demo/snap"]
+    assert on_disk(repo, far) == before
+
+
+# -- adding in batches ----------------------------------------------------------------------
+
+def many(repo: Path, n: int = 6) -> list[str]:
+    names = [f"notes/n{i}.md" for i in range(n)]
+    for name in names:
+        write(repo, name, f"{name}\n")
+    return names
+
+
+def add_stand_in(monkeypatch, *, timeout_on=(), refuse=(), every=False):
+    """Put a stand-in before the committer's git: an `add` whose paths hold one of
+    `timeout_on` runs out of time (leaving its index's lock behind, as a git that is
+    stopped can), one holding one of `refuse` exits 128; with `every`, each add runs out of
+    time. No real time passes. The adds it saw, as lists of paths."""
+    real, seen = committer._g, []
+
+    def g(p, *args, **kw):
+        if args and args[0] == "add":
+            paths = [os.fsdecode(x).removeprefix(":(literal)")
+                     for x in kw["stdin_data"].split(b"\0") if x]
+            seen.append(paths)
+            if every or set(paths) & set(timeout_on):
+                index = kw["extra_env"]["GIT_INDEX_FILE"]
+                Path(index + ".lock").write_bytes(b"")
+                raise subprocess.TimeoutExpired(["git", "add"], kw.get("timeout_s"))
+            if set(paths) & set(refuse):
+                return subprocess.CompletedProcess(["git", *args], 128, "",
+                                                   "fatal: a path git refuses\n")
+        return real(p, *args, **kw)
+
+    monkeypatch.setattr(committer, "_g", g)
+    return seen
+
+
+def test_a_batch_that_runs_out_of_time_is_named_and_the_others_commit(demo, monkeypatch):
+    repo = demo.repo()
+    names = many(repo)
+    monkeypatch.setattr(committer, "ADD_BATCH_PATHS", 2)
+    real = committer._g
+    seen = add_stand_in(monkeypatch, timeout_on=("notes/n2.md",))
+    result = moxi_repo.commit(spec(repo))
+    assert seen == [names[0:2], names[2:4], names[4:6]]
+    assert result.status == "committed"
+    assert result.files == tuple(names[0:2] + names[4:6])
+    why = f"git add ran past {committer.ADD_BATCH_TIMEOUT_S:g} s"
+    assert result.left == ((names[2], why), (names[3], why))
+    assert staged(repo) == []
+    monkeypatch.setattr(committer, "_g", real)
+    again = moxi_repo.commit(spec(repo))
+    assert again.status == "committed" and again.files == tuple(names[2:4])
+    assert again.left == ()
+
+
+def test_a_path_git_refuses_costs_only_itself_not_its_batch(demo, monkeypatch):
+    repo = demo.repo()
+    names = many(repo, 8)
+    monkeypatch.setattr(committer, "ADD_BATCH_PATHS", 4)
+    seen = add_stand_in(monkeypatch, refuse=("notes/n5.md",))
+    result = moxi_repo.commit(spec(repo))
+    assert result.status == "committed"
+    assert result.files == tuple(x for x in names if x != "notes/n5.md")
+    assert result.left == (("notes/n5.md", "git add refused it: fatal: a path git refuses"),)
+    # The first try refuses the batch; the second reads status again and splits it.
+    assert seen[:2] == [names[0:4], names[4:8]]
+    assert len(seen) <= 2 + 1 + 2 * 2
+
+
+def test_every_batch_failing_is_an_error(demo, monkeypatch):
+    repo = demo.repo()
+    many(repo)
+    monkeypatch.setattr(committer, "ADD_BATCH_PATHS", 2)
+    start = head(repo)
+    add_stand_in(monkeypatch, every=True)
+    result = moxi_repo.commit(spec(repo))
+    assert result.status == "error" and result.detail.startswith("git add failed for every")
+    assert head(repo) == start and len(result.left) == 6
+
+
+def test_a_pass_adds_up_to_its_bound_and_the_next_takes_the_rest(demo, monkeypatch):
+    repo = demo.repo()
+    names = many(repo)
+    monkeypatch.setattr(committer, "ADD_BATCH_PATHS", 2)
+    monkeypatch.setattr(committer, "ADD_PASS_PATHS", 4)
+    result = moxi_repo.commit(spec(repo))
+    assert result.status == "committed" and result.files == tuple(names[:4])
+    assert result.detail == "2 more paths wait for the next pass"
+    assert result.left == ()
+    rest = moxi_repo.commit(spec(repo))
+    assert rest.status == "committed" and rest.files == tuple(names[4:])
+    assert rest.detail == ""
+
+
+def test_a_batch_is_cut_by_bytes_too(demo, monkeypatch):
+    repo = demo.repo()
+    for n in range(4):
+        write(repo, f"notes/b{n}.md", "x" * 40)
+    monkeypatch.setattr(committer, "ADD_BATCH_BYTES", 100)
+    seen = add_stand_in(monkeypatch)
+    result = moxi_repo.commit(spec(repo))
+    assert result.status == "committed" and len(result.files) == 4
+    assert [len(x) for x in seen] == [2, 2]
 
 
 def test_changes_reads_staged_and_ranged_changes(demo):

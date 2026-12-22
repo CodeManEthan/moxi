@@ -7,6 +7,7 @@ it came from, or raises `BadBlock` with every problem, each with its line and it
 
 ```toml
 checklist = ["public-surface"]   # the checklist items the work touches; [] for none
+done_when = "a search for an archived note finds it on the page"   # the round's line
 
 [[question]]
 id = "Q4"
@@ -24,6 +25,9 @@ files = 6                  # optional: the files it adds or changes, as the desi
 packages = ["search"]      # optional: the packages it changes, as the design names them
 render_pages = ["search"]  # optional: pages its build's shots always take in
 systems = ["macos"]        # optional: the systems the fix targets, macos and windows
+done_when = "the index of a fresh install answers a search"   # what can be run or seen
+touches = ["harness"]      # optional: fleet, harness or outside, what else it touches
+done_run = ["moxi", "search", "{round}"]   # optional: the command that answers the line
 
   [[stage.slice]]
   id = "1a"
@@ -79,6 +83,17 @@ each system's test machine and the lead's push of the tip's proof ref,
 `ci-full/<B12>-<branch>` (`system_check`). An empty list, another word and a system
 named twice are refused.
 
+A build stage says when it is done: `done_when`, one line of what can be run or seen
+once the stage does what it is for. `done_when = "tests"` is the plain form, "the tests
+pass". A stage that touches the running fleet, a real harness or an outside program
+names them in `touches` (`fleet`, `harness`, `outside`; each once); one that names
+`touches` or `systems` names a real check there, and the freezing refuses the tests
+form for it (`done_when.tests_problems`). `done_run` is the command that answers the
+line, an argv with a command step's placeholders, run at the build's tip by the step
+`done-when`. A round of two or more build stages has one line of its own, the block's
+top `done_when`, which its retrospective answers. Which of these the freezing asks for
+of an open round is `done_when.missing`'s to say.
+
 A question may also carry `[question.prepared]`, an answer prepared for it, with one
 `[[question.prepared.option]]` for each of its options.
 
@@ -130,6 +145,10 @@ TRACED = (CARRIED, AMENDED, CUT)
 #: The build-throughput figures an expected effect may name, and the ways it may move.
 METRICS = ("landed", "check-to-land", "red-rate", "runner-wait", "run-length")
 WAYS = ("up", "down")
+
+#: What outside its package a build stage may touch, beside the systems it targets: the
+#: running fleet, a real harness, an outside program.
+TOUCHES = ("fleet", "harness", "outside")
 
 #: How sure a prepared answer is of what it recommends.
 SURE = ("low", "medium", "high")
@@ -230,6 +249,12 @@ class Stage(Entry):
     systems: tuple[str, ...] = ()
     #: The builds of other rounds finished before it starts, `<project>/<slug>:B<n>`.
     needs: tuple[str, ...] = ()
+    #: What can be run or seen once it does what it is for; None when not declared.
+    done_when: str | None = None
+    #: What outside the package it touches, each of `TOUCHES`; empty for none.
+    touches: tuple[str, ...] = ()
+    #: The command that answers its done-when line; None when it names none.
+    done_run: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -293,6 +318,10 @@ class DesignBlock:
     expects: tuple[Expect, ...] = ()
     #: The ruling searches, in the block's order.
     searches: tuple[Search, ...] = ()
+    #: The round's done-when line, None when the block carries none.
+    done_when: str | None = None
+    #: The line the round's `done_when` key is on, the block's own when it has none.
+    done_when_line: int = 0
 
 
 # The schema.
@@ -402,6 +431,29 @@ def _render_pages(value: object) -> str | None:
     return f"names {twice[0]} twice" if twice else None
 
 
+def _touches(value: object) -> str | None:
+    if not isinstance(value, list):
+        return f"is {datablock.shown(value)}, not a list"
+    if not value:
+        return "is empty; a stage that touches nothing outside leaves the key out"
+    for one in value:
+        if one not in TOUCHES or not isinstance(one, str):
+            return f"holds {datablock.shown(one)}, which is not {' or '.join(TOUCHES)}"
+    twice = [one for one in dict.fromkeys(value) if value.count(one) > 1]
+    return f"names {twice[0]} twice" if twice else None
+
+
+def _done_run(value: object) -> str | None:
+    if not isinstance(value, list):
+        return f"is {datablock.shown(value)}, not a list of words"
+    if not value:
+        return "is empty; a stage whose line no command answers leaves the key out"
+    for one in value:
+        if not isinstance(one, str) or not one.strip():
+            return f"holds {datablock.shown(one)}, which is not a word of a command"
+    return None
+
+
 def _systems(value: object) -> str | None:
     if not isinstance(value, list):
         return f"is {datablock.shown(value)}, not a list"
@@ -478,6 +530,16 @@ STAGE = Table("stage", "one for each planned build, or round in place of a build
     datablock.Key("systems", _systems,
                   f'a list of systems, each {" or ".join(own.SYSTEMS)}, as ["macos"]',
                   "the systems its fix targets", blank="[]", required=False),
+    line("done_when", 'what can be run or seen once it does what it is for; "tests" '
+                      "for the tests pass, on a stage that touches nothing outside",
+         required=False),
+    datablock.Key("touches", _touches,
+                  f'a list, each {" or ".join(TOUCHES)}, as ["harness"]',
+                  "what outside the package it touches; macos and windows come from "
+                  "systems", blank="[]", required=False),
+    datablock.Key("done_run", _done_run, 'a list of words, as ["moxi", "rounds", "show", '
+                  '"{round}"]', "the command that answers its done-when line, run at "
+                  "the build's tip", blank="[]", required=False),
 ), (SLICE,))
 
 TRACE = Table("trace", "one for each ruling or commitment the design follows", (
@@ -528,19 +590,24 @@ CHECKLIST = datablock.Key(
     "checklist", _marks, '["<item id>", "<key>:<item id>"], or [] for none',
     "the checklist items this work touches; [] for none", blank="[]", required=False)
 
-SCHEMA = Table("", keys=(CHECKLIST,),
+#: The round's own done-when line, at the block's top.
+DONE_WHEN = line("done_when", "the round's done-when line, which its retrospective "
+                              "answers; asked for with two or more build stages",
+                 required=False)
+
+SCHEMA = Table("", keys=(CHECKLIST, DONE_WHEN),
                tables=(QUESTION, STAGE, TRACE, SEARCH, COMMITMENT, EXPECT))
 
 #: A stage's keys in each of its two forms: a build, and a round in place of one.
 _BUILD = ("id", "repo", "branch", "after", "needs", "why", "files", "packages",
-          "render_pages", "systems", "slice")
+          "render_pages", "systems", "done_when", "touches", "done_run", "slice")
 _CHILD = ("id", "round", "after")
 
 
 def empty() -> str:
     """The empty block of a design: every table once, a stage in each of its two
     forms, each key with an empty value and its comment."""
-    return datablock.empty(Table("", keys=(CHECKLIST,), tables=(
+    return datablock.empty(Table("", keys=(CHECKLIST, DONE_WHEN), tables=(
         QUESTION, _form_of(_BUILD, "one for each planned build"),
         _form_of(_CHILD, "one for each round planned in place of a build"),
         TRACE, SEARCH, COMMITMENT)))
@@ -583,6 +650,7 @@ def read(file: Path | str) -> DesignBlock:
             for number, one in enumerate(data.get("commitment", ()))),
         checklist=None if "checklist" not in data else tuple(data["checklist"]),
         checklist_line=found.line_of("checklist"),
+        done_when=data.get("done_when"), done_when_line=found.line_of("done_when"),
         expects=tuple(Expect(metric=one["metric"], way=one["way"],
                              **_placed(found, ("expect", number), one))
                       for number, one in enumerate(data.get("expect", ()))),
@@ -653,15 +721,16 @@ def _form(found: Found, at: tuple, stage: dict) -> list[Problem]:
     line_of = found.line_of
     if "round" in stage:
         extra = [name for name in ("repo", "branch", "why", "files", "packages",
-                                   "render_pages", "systems", "slice")
+                                   "render_pages", "systems", "done_when", "touches",
+                                   "done_run", "slice")
                  if name in stage]
         if not extra:
             return []
         return [Problem(
             line_of(*at, extra[0]),
             f"the stage {stage['id']} names a round and has `{'`, `'.join(extra)}` "
-            "too: a round in place of a build has no repo, branch, size, pages, systems "
-            "or slices of its own",
+            "too: a round in place of a build has no repo, branch, size, pages, "
+            "systems, done-when line or slices of its own",
             f"keep id, round and after for a round in place of a build, or take "
             "`round` out for a build")]
     missing = [name for name in ("repo", "branch") if name not in stage]
@@ -734,6 +803,8 @@ def _stage(found: Found, number: int, one: dict) -> Stage:
         packages=None if "packages" not in one else tuple(one["packages"]),
         render_pages=tuple(one.get("render_pages", ())),
         systems=tuple(one.get("systems", ())),
+        done_when=one.get("done_when"), touches=tuple(one.get("touches", ())),
+        done_run=tuple(one["done_run"]) if "done_run" in one else None,
         slices=tuple(Slice(id=part["id"], what=part["what"], minutes=part["minutes"],
                            **_placed(found, at + ("slice", index), part))
                      for index, part in enumerate(one.get("slice", ()))),
@@ -757,6 +828,7 @@ __all__ = [
     "COMMITMENT_ID",
     "CUT",
     "Commitment",
+    "DONE_WHEN",
     "DesignBlock",
     "EXPECT",
     "Expect",
@@ -778,6 +850,7 @@ __all__ = [
     "Search",
     "Slice",
     "Stage",
+    "TOUCHES",
     "TRACE",
     "TRACED",
     "TRACE_ID",

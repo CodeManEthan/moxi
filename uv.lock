@@ -9,6 +9,7 @@ resolution-markers = [
 [manifest]
 members = [
     "moxi",
+    "moxi-browsers",
     "moxi-cache",
     "moxi-cloud",
     "moxi-comms",
@@ -788,6 +789,29 @@ dev = [
 ]
 
 [[package]]
+name = "moxi-browsers"
+version = "0.1.0"
+source = { editable = "packages/browsers" }
+dependencies = [
+    { name = "moxi" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "moxi-dev" },
+    { name = "pytest" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "moxi", editable = "packages/moxi" }]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "moxi-dev", editable = "packages/moxi-dev" },
+    { name = "pytest" },
+]
+
+[[package]]
 name = "moxi-cache"
 version = "0.1.8"
 source = { editable = "packages/cache" }
@@ -1227,6 +1251,9 @@ fleet = [
 machines = [
     { name = "moxi-machines" },
 ]
+memory = [
+    { name = "moxi-memory" },
+]
 notes = [
     { name = "moxi-notes" },
 ]
@@ -1273,6 +1300,7 @@ requires-dist = [
     { name = "moxi-fleet", marker = "extra == 'fleet'", editable = "packages/fleet" },
     { name = "moxi-launcher", extras = ["secrets"], marker = "extra == 'connector'", editable = "packages/launcher" },
     { name = "moxi-machines", marker = "extra == 'machines'", editable = "packages/machines" },
+    { name = "moxi-memory", marker = "extra == 'memory'", editable = "packages/memory" },
     { name = "moxi-notes", marker = "extra == 'notes'", editable = "packages/notes" },
     { name = "moxi-projects", marker = "extra == 'projects'", editable = "packages/projects" },
     { name = "moxi-rounds", marker = "extra == 'rounds'", editable = "packages/rounds" },
@@ -1285,7 +1313,7 @@ requires-dist = [
     { name = "psutil", specifier = ">=5.9" },
     { name = "python-stdnum", marker = "extra == 'connector'", specifier = ">=2.2" },
 ]
-provides-extras = ["turns", "comms", "projects", "slots", "ui", "notes", "cache", "usage", "sessions", "cloud", "connector", "secrets", "fleet", "rounds", "machines"]
+provides-extras = ["turns", "comms", "projects", "slots", "ui", "notes", "memory", "cache", "usage", "sessions", "cloud", "connector", "secrets", "fleet", "rounds", "machines"]
 
 [package.metadata.requires-dev]
 dev = [

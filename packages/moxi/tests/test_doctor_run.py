@@ -984,7 +984,10 @@ def downgraded():
     ("downgraded", "fail", "raised ValueError: only an off row carries needs, not a warn"),
 ])
 def test_health_runs_one_target_in_a_worker_thread(d, monkeypatch, target, state, words):
-    monkeypatch.setattr(_run, "HEALTH_SECONDS", 0.2)
+    # Only the case about the bound gets a short one; the others keep the module's own,
+    # so a slow machine's start of the target never reads as running past it.
+    if target == "slow":
+        monkeypatch.setattr(_run, "HEALTH_SECONDS", 0.2)
     d.module(DAEMONS=DAEMON, HEALTH=f"{{'relay': 'moxi_demo.health:{target}'}}",
              files_={"health.py": HEALTHS})
     row = doctor.health("demo", "relay")
@@ -1639,7 +1642,10 @@ def mixed():
     ("mixed", "returned a str among its rows"),
 ])
 def test_a_doctor_target_that_fails_is_one_fail_row(d, monkeypatch, target, words):
-    monkeypatch.setattr(_run, "DOCTOR_SECONDS", 0.2)
+    # Only the case about the bound gets a short one; the others keep the module's own,
+    # so a slow machine's start of the target never reads as running past it.
+    if target == "slow":
+        monkeypatch.setattr(_run, "DOCTOR_SECONDS", 0.2)
     d.module(settings=None, DOCTOR=f"'moxi_demo.checks:{target}'",
              files_={"checks.py": CHECKS})
     row = d.rows("demo")[("demo", "DOCTOR")]
