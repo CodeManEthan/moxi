@@ -63,6 +63,11 @@ OPTIONAL = {
              "directory (or its notes_dir), where the handoff pointer looks and a "
              "relaunch's handoff must be; a launch with no notes directory has no "
              "handoff folder. Without it the launcher keeps its own folder.",
+    "memory": "Memory snapshot seats: the memory_snapshot row runs a launch on a memory "
+              "snapshot, its memory, sessions and notes reading what stood before the "
+              "snapshot's moment, in its own clone of the repo, and every launch from "
+              "inside such a seat runs on the same snapshot. Without it, or with a memory "
+              "that doesn't publish the seat calls, the row isn't offered.",
     "cache": "Prompt cache timing: keep_warm nudges a waiting session before its cache "
              "expires, as Keep warm on a running session's row does from the press on, "
              "and recycle_on_expiry clears an idle session once it has, or compacts it "

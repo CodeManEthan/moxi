@@ -84,6 +84,17 @@ group = "config"
 sub = "Roots"
 label = "Usage state root"
 
+[memory_snapshot]
+type = "string"
+default = ""
+requires = "memory"
+condition = "memory-snapshot"
+doc = "The memory snapshot the session runs on, a seat: memory, sessions and notes read what stood before its moment, in the run's clone of the repo."
+fork = "copy"
+group = "config"
+sub = "Roots"
+label = "Memory snapshot"
+
 [identity]
 type = "string"
 default = ""
