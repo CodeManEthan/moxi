@@ -68,6 +68,19 @@ passed on (`-c`, `--config`, `--option`) or as a `config` item (`catalog.POSTURE
 switches off, by its `SKILL.md`'s path, every skill the session would see that the row
 does not keep. The launch records the override's SHA-256 as `skills_hash`.
 
+**The scratch folder** (`Context.launch_scratch_dir`, `scratch_rows`). Codex builds each tool
+shell's environment from its `shell_environment_policy`, so a launch adds one `config`
+item after its own and the skills override, `shell_environment_policy.set.
+MOXI_LAUNCHER_SCRATCH='<path>'` (a TOML literal string; a basic one for a path holding a
+single quote), never a whole table. A policy that is include-only (`include_only`, or an
+include in `filters`) still drops it: one in the user's `config.toml` or in the launch's
+own `config` items gives a warning, and is left as it is. The folder also goes after the
+launch's own `add_dir` entries, except under a `read-only` sandbox, where `codex
+--add-dir` exits at once. In host mode that row is `writable_roots`, which replaces the
+user's own list: with no `add_dir` asked for, the list from `config.toml` comes first; a
+`config.toml` that can't be read leaves the folder out, with a warning. Nothing of it is
+in the launch's values.
+
 A resume (`Context.resume`, the session id the Codex thread's) is the host's own
 `--resume THREAD_ID`, after the rows. Only the host resumes a thread: a resume in another
 mode is refused. An explicit resume of a launch with a comms name continues its thread
@@ -99,11 +112,13 @@ before it gets here. A host launch grants turns `clear` or `compact` as
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+import tomllib
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 
 from moxi import harnesses as harness_table
 
-from .. import catalog, skills
+from .. import catalog, codex_trust, skills
 from . import common
 from .common import Composition, Context, NoBrief, NotYet
 
@@ -354,6 +369,9 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
         if override is not None:
             applied["config"] = [*(applied.get("config") or ()), override]
         skills_hash = skills.digest(override or "")
+    if ctx.launch_scratch_dir:
+        warnings += scratch_rows(applied, ctx, mode_, host=host,
+                                 read_only=values.get("sandbox") == "read-only")
     trust = ctx.codex_trust
     if trust is not None:
         if trust.level is not None:
@@ -433,6 +451,142 @@ def _resumable(mode_: str, identity: str | None, ctx: Context) -> None:
                      "install moxi-turns with its codex extra, or use codex resume")
 
 
+# -- the launch's scratch folder ----------------------------------------------------------
+
+#: The config key Codex builds each tool shell's environment from.
+SHELL_POLICY = "shell_environment_policy"
+#: The `add_dir` row's host-mode key, which replaces the user's own list.
+WRITABLE_ROOTS = ("sandbox_workspace_write", "writable_roots")
+
+
+@dataclass(frozen=True)
+class UserConfig:
+    """What a Codex launch reads of the user's `config.toml` (`codex_trust.config_file`)
+    for its scratch folder: the file's path, its `writable_roots` (empty when it sets
+    none or is missing), `problem` when it is there and can't be read, and `include_only`,
+    a line naming an include-only shell environment policy it sets (None for none)."""
+
+    path: str
+    writable_roots: tuple[str, ...] = ()
+    problem: str | None = None
+    include_only: str | None = None
+
+
+def user_config(env: Mapping[str, str]) -> UserConfig:
+    """Read the user's Codex `config.toml` for a session with environment `env`. A file
+    that is missing reads as empty; one that can't be read or doesn't parse gives its
+    `problem` and no policy."""
+    path = codex_trust.config_file(env)
+    try:
+        config = tomllib.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return UserConfig(str(path))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        return UserConfig(str(path), problem=f"{path} can't be read: {exc}")
+    table = config.get(WRITABLE_ROOTS[0])
+    roots = table.get(WRITABLE_ROOTS[1], []) if isinstance(table, Mapping) else []
+    if not isinstance(roots, list) or not all(isinstance(item, str) for item in roots):
+        return UserConfig(str(path), problem=f"{path} sets {'.'.join(WRITABLE_ROOTS)} "
+                                             "to something other than a list of paths",
+                          include_only=include_only(config.get(SHELL_POLICY)))
+    return UserConfig(str(path), tuple(roots),
+                      include_only=include_only(config.get(SHELL_POLICY)))
+
+
+def include_only(policy: object) -> str | None:
+    """What makes Codex's `shell_environment_policy` table `policy` include-only, or None:
+    a non-empty `include_only`, or any `filters` entry that includes."""
+    if not isinstance(policy, Mapping):
+        return None
+    found = []
+    if policy.get("include_only"):
+        found.append("include_only")
+    filters = policy.get("filters")
+    entries = (list(filters.values()) if isinstance(filters, Mapping)
+               else list(filters) if isinstance(filters, list) else [])
+    if any(entry == "include" or (isinstance(entry, Mapping)
+                                  and ("include" in entry or "include" in entry.values()))
+           for entry in entries):
+        found.append("an include in filters")
+    return " and ".join(found) or None
+
+
+def items_policy(items: Sequence[object]) -> object:
+    """The `shell_environment_policy` table a launch's own `config` items set, as Codex
+    reads them in order (a key split at each dot, the value as TOML); items that don't
+    read are passed over."""
+    config: dict[str, object] = {}
+    for item in items:
+        key, sep, raw = str(item).partition("=")
+        if not sep:
+            continue
+        parts = [part.strip() for part in key.split(".")]
+        try:
+            value = tomllib.loads(f"v = {raw}")["v"]
+        except tomllib.TOMLDecodeError:
+            continue
+        node = config
+        for part in parts[:-1]:
+            inner = node.get(part)
+            if not isinstance(inner, dict):
+                inner = node[part] = {}
+            node = inner
+        node[parts[-1]] = value
+    return config.get(SHELL_POLICY)
+
+
+def toml_string(text: str) -> str:
+    """`text` as a TOML literal string, so a Windows path's backslashes stay as they are;
+    a text a literal string can't hold (a single quote, a control character) as a basic
+    string with its escapes."""
+    if "'" in text or any((ord(ch) < 0x20 and ch != "\t") or ord(ch) == 0x7F for ch in text):
+        return catalog.toml_literal(text)
+    return f"'{text}'"
+
+
+def scratch_item(path: str) -> str:
+    """The `config` item that sets the scratch variable in every tool shell Codex runs,
+    beside whatever the user's own `shell_environment_policy` keeps."""
+    from ..scratch import SCRATCH_ENV
+
+    return f"{SHELL_POLICY}.set.{SCRATCH_ENV}={toml_string(path)}"
+
+
+def scratch_rows(applied: dict[str, object], ctx: Context, mode_: str, *, host: bool,
+                 read_only: bool) -> list[str]:
+    """Add the launch's scratch folder (`ctx.launch_scratch_dir`) to `applied`: one
+    `scratch_item` after its `config` items, and the folder after its `add_dir` entries.
+    Under a read-only sandbox `add_dir` gets nothing (`codex --add-dir` there exits at
+    once). In host mode the row becomes `writable_roots`, which replaces the user's own:
+    with no `add_dir` asked for, the user's list from `config.toml` comes first, and when
+    that file can't be read the folder is left out, with a warning. Returns the warnings,
+    with one naming an include-only shell environment policy the variable won't pass."""
+    path = str(ctx.launch_scratch_dir)
+    warnings: list[str] = []
+    own_items = list(applied.get("config") or ())
+    applied["config"] = [*own_items, scratch_item(path)]
+    user = ctx.codex_config
+    policies = [(user.path, user.include_only)] if user is not None else []
+    policies.append(("this launch's config items", include_only(items_policy(own_items))))
+    for where, found in policies:
+        if found:
+            warnings.append(f"Codex's {SHELL_POLICY} in {where} sets {found}, so its tool "
+                            f"shells don't get MOXI_LAUNCHER_SCRATCH ({path}); the "
+                            "launcher leaves your policy as it is")
+    if read_only or mode_ not in catalog.load(HARNESS).rows["add_dir"].modes:
+        return warnings
+    given = list(applied.get("add_dir") or ())
+    if host and not given:
+        if user is not None and user.problem is not None:
+            warnings.append(f"the scratch folder {path} is not added to "
+                            f"{'.'.join(WRITABLE_ROOTS)}: {user.problem}, and the list "
+                            "would replace yours")
+            return warnings
+        given = list(user.writable_roots) if user is not None else []
+    applied["add_dir"] = [*given, path]
+    return warnings
+
+
 __all__ = [
     "CACHE_WORDS",
     "COMPACTION_LIMIT",
@@ -443,15 +597,24 @@ __all__ = [
     "ORDER",
     "REFUSED_HINT",
     "REFUSED_HINT_UNNAMED",
+    "SHELL_POLICY",
     "TRUST",
     "TRUST_ROW",
+    "WRITABLE_ROOTS",
     "NotCarried",
+    "UserConfig",
     "cache_row_problem",
     "comms_identity",
     "compose",
     "context_window",
+    "include_only",
+    "items_policy",
     "mode",
     "refuse_cache_rows",
     "refused",
     "refused_warning",
+    "scratch_item",
+    "scratch_rows",
+    "toml_string",
+    "user_config",
 ]

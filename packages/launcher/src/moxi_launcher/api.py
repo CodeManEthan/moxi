@@ -55,6 +55,15 @@ in its target (`targets`), which records the process and moves the row on. The s
 readiness and its first turn come after, from the ready recorder and the first-turn
 sender.
 
+**A launch's scratch folder** (`scratch.make`) is made last, after every step that can
+refuse or fail the launch and just before its target starts: its queue job's
+(`LaunchRequest.scratch_job`), shared by the job's runs, else `launch-<request id>`,
+under the root the launcher's own environment names. Its path is stamped as
+`MOXI_LAUNCHER_SCRATCH` (`scratch.SCRATCH_ENV`) when the launch is composed, never kept
+in its values. A folder that can't be made ends the row `failed` with `no-scratch`, and
+something else at its place with `scratch-taken`, exit 3, nothing started. `preview`,
+`check`, `prepare` and `child_env` make none.
+
 **A declared launch** (`LaunchRequest.declaration`, `run --declaration ID`) checks its
 declaration after the live checks and again in the transaction that writes its row,
 which marks it used by this launch: one declaration, one launch. It is refused, exit 3
@@ -251,6 +260,7 @@ from . import parks
 from . import presets
 from . import queue_store
 from . import recycle
+from . import scratch
 from . import signin as signin_mod
 from . import slots
 from . import store
@@ -517,6 +527,10 @@ class LaunchRequest:
     #: not: its session is stamped with it (`queue_foreground.QUEUE_JOB_ENV`). None for
     #: every other launch.
     queue_job: str | None = None
+    #: The queue job a queued agent run runs for, set only by the queue on every run:
+    #: the launch's scratch folder is then the job's (`scratch.JobOwner`). None for every
+    #: other launch, whose folder is its own.
+    scratch_job: scratch.JobOwner | None = None
     #: A fresh child launch's mark (`ChildMark`): its row records it, its stamps go on
     #: the launch, and its kind reads `child`. None for a launch no child firing made.
     child: ChildMark | None = None
@@ -818,6 +832,11 @@ def launch(request, *, env: Mapping[str, str] | None = None,
             log.warning("the run-file sweep stopped: %s", exc)
         for line in warnings if warn is not None else ():
             warn(line)
+        try:
+            scratch.make(rid, getattr(request, "scratch_job", None), env=env)
+        except scratch.NotMade as exc:
+            failed = targets.fail(conn, rid, exc.code, exc.problem)
+            return _result(composition, rid, session_id, failed, warnings)
         started = target.start(targets.Launch(
             conn=conn, request_id=rid, composition=composition, argv=composition.argv,
             command=command, env=launch_env, cwd=str(values["cwd"]), deliverer_env=caller,
@@ -2011,6 +2030,7 @@ def _with_ids(request, harness: str, target: str = ""):
              "filled", "cwd", "actor", "stamps", "children", "reuse", "append_flags",
              "stable_prefix", "context_handoff", "queue_stop", "queue_job", "child",
              "queue_dirs", "queue_dirs_line")
+    names += ("scratch_job",)
     given = {name: getattr(request, name, None) for name in names}
     request_id = getattr(request, "request_id", None) or str(uuid.uuid4())
     session_id = getattr(request, "session_id", None)

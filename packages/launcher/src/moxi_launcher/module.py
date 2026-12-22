@@ -120,6 +120,8 @@ INTERNAL_ENV = {
                                "belongs to, read by the queue-foreground guard",
     "MOXI_LAUNCHER_RELAUNCH": "launcher stamp: the session is a relaunch, whose handoff "
                               "comes in its first turn",
+    "MOXI_LAUNCHER_SCRATCH": "launcher stamp: the absolute path of the launch's own "
+                             "scratch folder, for its probes, logs and test output",
     "MOXI_LAUNCHER_KEEP_WARM": "launcher stamp: the launch keeps its session warm; "
                                "cache's timer asks without it, by the launch log, and "
                                "only a user's own subscription may filter by it",
@@ -268,6 +270,7 @@ SESSION_ENV = {
     "MOXI_LAUNCHER_QUEUE_JOB": "the job id of a headless queue run",
     "MOXI_LAUNCHER_RELAUNCH": "set on a relaunch, so the session's start shows no handoff "
                               "pointer",
+    "MOXI_LAUNCHER_SCRATCH": "the absolute path of the launch's own scratch folder",
     "MOXI_LAUNCHER_KEEP_WARM": "set when the launch keeps its session warm",
     "MOXI_LAUNCHER_RECYCLE_ON_EXPIRY": "set to clear or compact when the launch recycles its "
                                        "session around its cache's expiry",

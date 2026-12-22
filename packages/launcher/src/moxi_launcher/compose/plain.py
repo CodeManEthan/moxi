@@ -336,6 +336,7 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
                 reach_record = {"dirs": wanted, "line": line}
             else:
                 reach_record = {"dirs": [], "line": str(ctx.queue_dirs_line)}
+    applied = common.with_launch_scratch(harness, mode.name, applied, ctx)
     config = applied.get(CONFIG) or ()
     catalog.refuse_held_keys(harness, config)
     catalog.refuse_posture_keys(harness, config, mode.name)
