@@ -2,7 +2,7 @@
 profile for, runs turns' shared ACP host.
 
     acp  moxi-turns-acp-host --harness H --cwd DIR [--instructions-file F]
-         [--resume SESSION] [--off-posture]
+         [--resume SESSION] [--off-posture] [--needs-guards]
 
 The host spawns the profile's command, speaks ACP to it and serves the session's
 endpoint, so the launcher composes only the host's own flags. The standing
@@ -18,7 +18,10 @@ it: a row the mode takes goes to the host (`--mode`) or, by `--agent-arg`, to th
 own command line; one it does not take is refused when it was chosen for this launch, and
 left out and recorded when it is only a default (`catalog.fit`).
 `--off-posture` goes to the host where the harness's profile reads files for its posture,
-since the host reads them again before each session it opens.
+since the host reads them again before each session it opens. `--needs-guards` goes to the
+host for a launch the prompts-off grant let run in a mode where nothing asks, and for a
+resume or relaunch of one (its row's `needs_guards`), so the host ends it before any
+prompt when its session would read `interaction-guards`.
 """
 
 from __future__ import annotations
@@ -26,6 +29,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 from .. import brief_text, catalog
+from .. import own_key
 from . import common, plain
 from .common import Composition, Context, NotYet, PromptFile
 
@@ -111,6 +115,8 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
         argv += ["--resume", str(ctx.session_id)]
     if ctx.acp_off_posture:
         argv.append("--off-posture")
+    if ctx.acp_needs_guards:
+        argv.append("--needs-guards")
     for name, value in () if fit is None else fit.applied.items():
         if cat[name].owned:
             continue                          # the directory, on the host's own --cwd
@@ -124,18 +130,21 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     if off is not None:
         env = {**env, **off.env}
     recorded = common.recorded(harness, values, MODE, not_applied)
+    if ctx.own_key is not None:
+        recorded[own_key.RECORD] = own_key.record(ctx.own_key)
     common.check_sizes(argv, values=recorded, brief=ctx.brief, env=env, prompt=None,
                        is_windows=ctx.windows)
     kept_env = OPENCODE_CONFIG_ENV if harness == "opencode" \
         else KEPT_ENV.get(harness, frozenset())
     unset = tuple(name for name in cat.env_remove
-                  if name not in env and name not in kept_env)
+                  if name not in env and name not in kept_env and name != ctx.own_key)
     return Composition(harness=harness, mode=MODE, target=TARGET, argv=tuple(argv),
                        env=env, values=recorded, prompt=None, first=text,
                        brief=ctx.brief, instructions_file=instructions_file,
                        not_applied=not_applied, unset_env=unset,
                        compaction_controlled=off is not None,
-                       warnings=ctx.acp_warnings)
+                       warnings=(*ctx.acp_warnings,
+                                 *(() if ctx.own_key is None else (own_key.LINE,))))
 
 
 __all__ = ["MODE", "NotCarried", "TARGET", "compose"]

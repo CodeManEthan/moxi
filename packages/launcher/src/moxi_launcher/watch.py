@@ -1,5 +1,6 @@
 """The launcher's watch: a pass every five minutes, apart from the queue's tick, that tells
-when the queue stops and when a round's lead goes cold with work out.
+when the queue stops, when a round's lead goes cold with work out, and when keep-warm
+can't read a session's cache.
 
     declared()          the watch's timer, as the run-time declaration `UNITS_FROM` names
     run(dry_run=...)    one pass (`moxi-launcher-watch`, `moxi launcher watch`)
@@ -15,8 +16,9 @@ this one. Each pass reads its settings itself:
   `watch.enabled` off it skips the queue-stop and cold-lead checks, but still checks
   stale and overdue outside relaunches when `relaunch.stuck = restart`;
 - with the config unreadable (it won't parse, can't be read, or holds a value of the
-  wrong type), it acts on the settings it copied at its last good read, and does nothing
-  when it has none or both the watch and stuck-session restart were off.
+  wrong type), it acts on the settings it copied at its last good read. With none, or
+  with both the watch and stuck-session restart off, it still checks unread keep-warm
+  caches and does none of the settings-driven work.
 
 **The queue stop.** The watch never takes the queue's lock. It reads the gate's run lines
 of `launcher/queue` (`moxi.units.last_runs`) and the stamp a tick that took the lock
@@ -68,6 +70,15 @@ session (cache reads none) and a lead started by hand (no launch) are never read
 half reads the launch log through the modules the tick shares; when it fails (one of them
 won't import), the pass says so, keeps the spells it had, and the queue's half stands; the
 pass still writes its record, then exits non-zero, so its own run line reads as failed.
+
+**An unread keep-warm cache.** Every pass also reads the newest session of each live
+launch keep-warm is on for. An unknown read, or cache's API not loading, opens and tells
+the unread spell that `keepwarm.unread` keeps in the launch log. A successful read closes
+the spell. A Codex session is read with a read-only drift store, as the keep-warm ask
+reads it, so a model on a measured row reads warm or cold here too. A plain harness and a
+launch keep-warm is off for are not read. comms is
+looked up at its operator interface when a fault is to be told, whatever the watch's
+settings. A dry run says the tells the fault would make (`keepwarm.unread_tells`).
 
 **The record.** `watch.json` beside the launch log: the settings copied, `queue_seen_on`,
 the open stop and the open cold spells, each with its key and whether it was told. It is
@@ -159,11 +170,17 @@ class WatchBusy(Exception):
 
 
 def declared() -> dict[str, dict[str, dict[str, object]]]:
-    """The watch's timer as a run-time declaration: no switch, so its gate runs with no
-    `--if` and a launcher config it can't read doesn't stop it."""
-    return {"timers": {TIMER: {"command": COMMAND, "every": EVERY,
-                               "doc": "tell when the queue stops or a round's lead goes "
-                                      "cold with work out"}}}
+    """The launcher's unswitched timers as a run-time declaration: `watch` and `scratch`,
+    neither behind a switch, so a launcher config the gate can't read doesn't stop
+    either."""
+    from . import scratch
+
+    return {"timers": {
+        TIMER: {"command": COMMAND, "every": EVERY,
+                "doc": "tell when the queue stops, a round's lead goes cold with work "
+                       "out, or keep-warm can't read a session's cache"},
+        **scratch.declared()["timers"],
+    }}
 
 
 # -- settings ----------------------------------------------------------------------------
@@ -843,9 +860,10 @@ def tell(comms: Comms | None, key: tuple[str, ...], text: str, *, to: Sequence[s
 class Watched:
     """What a pass found: whether it acted (`enabled`), where its settings came from
     (`config`, `copied`, or None when it had none), the stop reading now (None for
-    none), the open stop and cold spells after the pass, what it told, and why its
-    cold-lead half failed (`cold_failed`, None when it didn't), which makes the pass exit
-    non-zero."""
+    none), the open stop and cold spells after the pass, what it told of them (in a dry
+    run, what it would tell, unread keep-warm caches included; a live pass's unread
+    spells are in the launch log), and why its cold-lead half failed (`cold_failed`, None
+    when it didn't), which makes the pass exit non-zero."""
 
     enabled: bool
     source: str | None
@@ -906,6 +924,7 @@ def _pass(*, dry_run: bool, now: float | None, env: Mapping[str, str] | None, co
     except (OSError, ValueError, KeyError, TypeError) as exc:
         say(f"launcher watch: {path(env)} doesn't read ({exc}); the watch starts over")
         record = Record()
+    settings_driven = True
     try:
         current, source = read_settings(env), "config"
     except (ConfigError, OSError) as exc:
@@ -914,28 +933,36 @@ def _pass(*, dry_run: bool, now: float | None, env: Mapping[str, str] | None, co
                     and record.settings.relaunch_stuck != "restart")):
             say(f"launcher watch: the launcher's config can't be read ({exc}), and the "
                 "watch and stuck-session restart were not on at its last good read: "
-                "nothing done")
-            return Watched(enabled=False, source=None)
-        say(f"launcher watch: the launcher's config can't be read ({exc}); acting on "
-            "the settings read last")
-        current, source = record.settings, "copied"
+                "only unread keep-warm caches checked")
+            current, source, settings_driven = record.settings or Settings(), None, False
+        else:
+            say(f"launcher watch: the launcher's config can't be read ({exc}); acting on "
+                "the settings read last")
+            current, source = record.settings, "copied"
     if source == "config":
         record = replace(record, settings=current)
     needs_comms = current.enabled or current.relaunch_stuck == "restart"
     found_comms = comms_of() if comms is LOOK and needs_comms else comms
     if current.relaunch_stuck == "restart" and not dry_run:
         _run_outside(current, now=now, env=env, comms=found_comms, cache=cache, say=say)
+    notice_comms = found_comms.api if isinstance(found_comms, Comms) else found_comms
+    told: list[Told] = []
+    _keep_warm(current, now=now, env=env, comms=notice_comms, cache=cache,
+               dry_run=dry_run, told=told, say=say)
+    if not settings_driven:
+        return Watched(enabled=False, source=None, stop=record.stop, cold=record.cold,
+                       told=tuple(told))
     if not current.enabled:
         if not dry_run:
             _write_record(record, env)
-        return Watched(enabled=False, source=source, stop=record.stop, cold=record.cold)
+        return Watched(enabled=False, source=source, stop=record.stop, cold=record.cold,
+                       told=tuple(told))
     if found_comms is not None and not dry_run:
         for prefix in (STOP_KEY, RUNS_KEY, COLD_KEY):
             try:
                 found_comms.api.retry_told(MODULE, prefix=(prefix,))
             except Exception:  # noqa: BLE001 -- the teller's record unread: next pass
                 pass
-    told: list[Told] = []
     record, reading = _queue(record, current, now=now, env=env, comms=found_comms,
                              config_broken=source == "copied", dry_run=dry_run, told=told,
                              say=say)
@@ -952,6 +979,67 @@ def _pass(*, dry_run: bool, now: float | None, env: Mapping[str, str] | None, co
         _write_record(record, env)
     return Watched(enabled=True, source=source, reading=reading, stop=record.stop,
                    cold=record.cold, told=tuple(told), cold_failed=cold_failed)
+
+
+def _keep_warm(current: Settings, *, now: float, env: Mapping[str, str] | None,
+               comms: Any, cache: Any, dry_run: bool, told: list[Told],
+               say: Callable[[str], None]) -> None:
+    """Read and keep the unread-cache spell of every live keep-warm launch. A dry run
+    says each tell it would make and adds it to `told`."""
+    from . import catalog, keepwarm, live, recycle, store
+
+    settings = {"relaunch.fallback": current.relaunch_fallback,
+                "relaunch.stuck": current.relaunch_stuck}
+    options = {"comms": keepwarm.LOOK if comms is LOOK else comms, "settings": settings}
+    read_env = dict(os.environ if env is None else env)
+    try:
+        conn = store.connect(create=False, env=env)
+    except store.NoLaunchLog:
+        return
+    try:
+        for row in live.live(conn):
+            session_id = row.newest_session_id
+            if (not session_id or not keepwarm.launch_on(row)
+                    or not catalog.traits(row.harness).cache):
+                continue
+            word = code = reason = None
+            try:
+                clock = recycle.cache_read(recycle.LOOK if cache is LOOK else cache, row,
+                                           session_id, read_env, now=now, strict=True,
+                                           store=recycle.LOOK)
+            except recycle.CacheUnloadable as exc:
+                word = code = "cache-unloadable"
+                reason = str(exc)
+            except Exception as exc:  # noqa: BLE001 -- one unread launch leaves the rest
+                say(f"launcher watch: launch {row.request_id}'s cache can't be read "
+                    f"({_words(exc)})")
+                continue
+            else:
+                if str(getattr(clock, "kind", None) or "unknown") == "unknown":
+                    word = "unknown"
+                    code = str(getattr(clock, "code", None) or word)
+                    reason = str(getattr(clock, "reason", None) or
+                                 "the session's cache is unknown, with no age and lifetime "
+                                 "to time a nudge by")
+            if not dry_run:
+                keepwarm.unread(conn, row, session_id, word, code, reason, **options)
+            elif word is not None:
+                for each in keepwarm.unread_tells(conn, row, session_id, word, code,
+                                                  reason, **options):
+                    told.append(_would_tell(each, say))
+    except Exception as exc:  # noqa: BLE001 -- the pass's other checks still run
+        say(f"launcher watch: the keep-warm launches can't be read ({_words(exc)})")
+    finally:
+        conn.close()
+
+
+def _would_tell(each: Any, say: Callable[[str], None]) -> Told:
+    """Say one `keepwarm.UnreadTell` of a dry run, and give it as a `Told`."""
+    who = ", ".join(each.to) or "the operator"
+    lacks = "" if each.sendable else ", but comms is not available"
+    say(f"would tell {who}{lacks}: {each.text}")
+    return Told(each.key, each.to, owner=False, text=each.text,
+                state="would-tell" if each.sendable else "not-sent")
 
 
 def _run_outside(current: Settings, *, now: float, env: Mapping[str, str] | None,
@@ -1104,7 +1192,7 @@ def lines(found: Watched) -> list[str]:
     if not found.enabled:
         why = ("the launcher's config can't be read and the watch has no settings to act "
                "on" if found.source is None else "watch.enabled is off")
-        return [f"the watch did nothing: {why}"]
+        return [f"the queue and the leads were not checked: {why}"]
     out = []
     if found.source == "copied":
         out.append("acting on the settings read last: the launcher's config can't be read")
@@ -1124,8 +1212,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     """`moxi-launcher-watch`: one pass of the watch."""
     parser = argparse.ArgumentParser(
         prog=COMMAND,
-        description="Read whether the queue has stopped and whether a round's lead went "
-                    "cold with work out, and tell each once.")
+        description="Read whether the queue has stopped, whether a round's lead went "
+                    "cold with work out, and whether keep-warm can't read a session's "
+                    "cache, and tell each once.")
     parser.add_argument("--dry-run", action="store_true",
                         help="read and print what would be told; write and send nothing")
     args = parser.parse_args(argv)

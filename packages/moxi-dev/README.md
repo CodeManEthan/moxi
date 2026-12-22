@@ -486,7 +486,9 @@ holds them:
   reads with `prose.prose_lines`, as the release step reads links.
 - `unguarded(repo_root)` names each package under `packages/` that holds a marked block
   and no `tests/test_keep_sorted.py`.
-- `check(package_dir)` is both.
+- `check(package_dir)` is both. In a copy of the files that is in no git repository it
+  raises `unittest.SkipTest`, which pytest reports as a skip; where there is a repository
+  and git fails, it fails.
 
 A package opts in with its own `tests/test_keep_sorted.py`, of the same shape as its
 contract test:
@@ -526,11 +528,9 @@ publishing needs on every package, whatever the change touched:
   where a build writes its lines; the first version heading after it is dated
   (`## 0.1.4 (2026-11-08)`), and the headings below that are history. The package's
   version is the newest dated version, or an undated one above it, which the next
-  release takes. A version heading between `## Unreleased` and the newest dated one, a
-  second `## Unreleased`, one below a version heading, and a version below the newest
-  dated one each fail, with the fix. A `CHANGELOG.md` with no `## Unreleased` is still
-  read the old way for now: its first version heading must be the package's version, and
-  a build adds no version heading to match;
+  release takes. No `## Unreleased`, a second one, one below a version heading, a version
+  heading between it and the newest dated one, and a version below the newest dated one
+  each fail, with the fix;
 - where the check reads changed paths (a scoped check, `--base REV` or the default
   `main`), a change may not alter a package's version or raise its floor on another
   package, in its dependencies or any extra. The fork point (`git merge-base`) is
@@ -762,8 +762,9 @@ the record along REV's first-parent line (`main`) back N days (7) from REV's tim
 machine on its own, the machine it runs on first. It prints each machine's set factor, its
 newest measured commit and how many commits behind REV it is, its newest tick, and each
 test's newest counted outcome with its reading and budget, a failure's range of commits,
-and the tests with no counted outcome. A line before the machines says how many tests this
-machine's own strict reading covers; `--machine` naming another machine leaves it out.
+and the tests with no counted outcome. A result with no reading shows its failure, skip
+or xfail cause when the record has one. A line before the machines says how many tests
+this machine's own strict reading covers; `--machine` naming another machine leaves it out.
 Exit 1 when a test's newest counted outcome failed on any machine; 3 when some test of a
 machine's set has no counted outcome, or no machine has a complete run in the window; 0
 otherwise. A machine with no complete run and no counted failure is listed and stays out

@@ -38,9 +38,11 @@ Claude Code, Codex, OpenCode and Pi sessions take part through adapters. A Claud
 session `moxi comms claude` launches gets an adapter process of its own, which binds the
 session's name and delivers mail into the session through Moxi turns, the one way into a
 harness session: `moxi comms claude` loads turns' Claude plugins into the session it
-starts. Codex and OpenCode work through experimental adapters. Each digest comms hands
-turns names comms as the module that asked and the senders of its messages, so a
-session's `prompt` listeners can tell a comms delivery from a prompt the user typed.
+starts. Codex and OpenCode work through experimental adapters. `moxi comms acp` gives a
+name to a session turns runs over ACP, which you sit in from the Sessions page. Each
+digest comms hands turns names comms as the module that asked and the senders of its
+messages, so a session's `prompt` listeners can tell a comms delivery from a prompt the
+user typed.
 
 Two words come up throughout. The **operator** is the human running this system: you,
 sending from your own terminal as the `operator` identity; the operator's messages are
@@ -313,6 +315,15 @@ chat once. While comms' config can't be read there is no connector identity: not
 sent and the answer says so. While the chat's recorded address is stale the ring reads
 `off`, and the copy waits in the connector identity's mail.
 
+Comms API interface 8 adds `moxi_comms.api.chat_link(identity=None)`. It reads whether
+the connector can reach that identity's chat now, defaulting to `[connector] identity`.
+Its `ChatLink` result says whether the connector holds the identity, whether an address
+is recorded, the address's wake state and whether the chat is linked. A chat is linked
+only while it reads `works` and the last ring to it was accepted, never before one has
+been: `untried`, `fell-back`, `failing`, `missing`, `no-command` and `stale` are not.
+Each name the connector acts for has its own address, and any other name reads as
+`missing`. The read contains no session id, rings nothing and writes nothing.
+
 Comms API interface 5 adds a generic queue-notice owner. `[policy] queue_owner` is a
 qualified standing comms identity; its shipped default is empty, so Moxi builds in no
 agent name. A teller call with `to_queue_owner=True` always includes the configured
@@ -391,7 +402,9 @@ price. A send to an agent whose cache has expired,
 on any adapter, is posted and held: it exits 0, prints a `held:` line for that
 recipient, and the agent reads the message at its next session start, `/clear`,
 compaction or turn (when you type into it, say). Nothing wakes it for that message
-alone. A `--held` send to a cold agent prints its `held:` line too. A send to an agent
+alone. A `--held` send to a cold agent prints its `held:` line too. A send to a session a
+usage limit has stopped (cache reads it `limit-blocked`) is held the same way, until the
+session makes a real request. Any other send to an agent
 whose cache comms cannot read is refused with exit 75, and the output says "Nothing was
 sent." first and last; send it again in a moment. An agent comms has no cache clock for
 (the cache module missing, an agent kind or a harness with no clock, a model with no
@@ -725,6 +738,10 @@ weekday when it came on an earlier day this week, its date before that. The row 
 shows a message's text. `/api/mail` is the one route of comms the phone's gateway serves,
 so the row shows on the phone too, and nothing else of the page does.
 
+Its report to Home (ui's `docs/home.md`, "Items and figures") also carries one count
+figure while mail waits: `label` `waiting`, `value` the number of messages. It sends no
+items: the line itself is what needs you.
+
 ## In the Claude apps
 
 With its `connector` extra, comms serves four tools to the Claude apps
@@ -750,8 +767,9 @@ whether it may repeat because an earlier answer was cut before the connector wro
 range, the total still waiting and an exact `clear_upto` message id. Set `clear_upto`
 only when you ask the app to clear older mail, and only to the bound from its last
 written `check_messages` answer. A clear marks ordinary mail at or below that id read
-after the clear answer is written. It keeps urgent mail and replies to the name's asks,
-and every cleared message remains in `moxi comms history`.
+after the clear answer is written. It keeps urgent mail, replies to the name's asks and
+ordinary mail that the check counted but could not list yet. Every cleared message
+remains in `moxi comms history`.
 
 comms also gives the connector's `startup` tool, which a new chat calls first, its
 `mail` section, titled `Mail for you`: one line naming that name, how many messages wait
@@ -886,6 +904,12 @@ The settings, in `[connector]`:
   agent's words reach the chat as a turn the chat can't tell from one you typed except by
   comms' framing; turn it off if you'd rather no agent's text arrive that way.
 - `claude` (default empty): the `claude` command or its path.
+- `account` (default empty): the id of the Claude account, in the core's accounts list
+  (`moxi config moxi`), whose claude.ai sign-in owns the chat. The ring runs `claude` with
+  that account's `CLAUDE_CONFIG_DIR`, so moving the default account doesn't move the
+  ring. Empty, it runs as the default Claude account, which with no accounts listed is
+  the connector's own folder. An id the core doesn't list stops every ring until it
+  does: the ring row and `moxi doctor`'s `ring account` row say why.
 - `ring_alert_to` (default empty): comms names told, besides `policy.queue_owner`, when
   mail can no longer wake the chat.
 
@@ -953,6 +977,52 @@ token. A sandbox that denies an agent the token store but lets it read comms'
   from the shell. That process can already read your comms token from the keychain or
   the token store and post with it, so the send box gives it nothing new while the rule
   above holds.
+
+## The operator's words in a message
+
+When an agent passes on what you said, a reader can't tell your words from the agent's
+account of them. A message can carry your exact words apart from its text, on its last
+line:
+
+```text
+::words {"said": ["Yes, B first."], "asked": "Which lands first, A or B?"}
+```
+
+`said` is 1 to 8 quotes, each exactly as you said it, and `asked`, optional, is the
+question as it was put to you. None holds a line break, and together they are at most
+1,800 characters. Only the message's last non-empty line counts, and a line that isn't
+exactly this shape is ordinary text. The reader sees the line as it is.
+
+Comms API interface 8 reads it: `moxi_comms.api.operator_words(message_id)` answers the
+quotes and the question when the message's sender may carry your words, and otherwise why
+they don't count. They count from:
+
+- the connector's names (`[connector] identity` and `identities`), and the names in
+  `[words] from`, which is empty by default. The message has to be verified, and the name has to have been bound
+  as a standing identity when it was sent. Making a name standing later changes no older
+  message.
+- you, from a message sent under the operator's name.
+
+No command, tool or page of comms writes the line in this version, and every send refuses
+a message whose own text ends in one.
+
+**What it doesn't prove.** The line is text, and comms knows only who sent the message.
+
+- Any process running as you can read your comms token, so it can post a message under
+  your name with a words line you never said.
+- A standing name isn't held for its usual session. While nobody holds it, any session
+  launched under it sends as that name, and its words lines count.
+- A relay can put its own account in `said`. comms can't tell that from a quote.
+
+So a program that keeps the words should keep the message's id beside them, which lets you
+look up where they came from.
+
+Comms API interface 9 reads the replies to one message:
+`moxi_comms.api.replies_to(identity, reply_to, author)` gives those that `author` sent to
+`identity`, oldest first and at most 8, each with its id, author and how that author is
+attributed, posture and text. It finds mail of the last day alone and changes nothing. A
+caller that acts on a reply checks that its author is `verified`. A daemon from before
+this read is refused with how to restart it.
 
 ## Configuration and files
 

@@ -40,6 +40,24 @@ def test_claude_multiedit_and_notebookedit_give_one_write_entry():
                                    {"file_path": "/w/x.py", "edits": edits})) == ()
 
 
+def test_copilot_and_muse_writes_read_their_own_fields():
+    assert touched_files(_call("copilot", "Write", {"path": "a.txt", "file_text": "hi"})) \
+        == (TouchedFile("a.txt", "write", "hi"),)
+    edit = {"path": "/w/x.py", "old_str": "a", "new_str": "b"}
+    assert touched_files(_call("copilot", "Edit", edit)) == (
+        TouchedFile("/w/x.py", "write", "b"),)
+    assert touched_files(_call("muse", "write_file", {"path": "a.txt", "content": "hi"})) \
+        == (TouchedFile("a.txt", "write", "hi"),)
+    assert touched_files(_call("muse", "edit_file",
+                               {"path": "a.txt", "find": "a", "replace": "b"})) == (
+        TouchedFile("a.txt", "write", "b"),)
+    # Claude Code's field names, and a write with no new text, give nothing.
+    assert touched_files(_call("copilot", "Write", {"file_path": "a", "content": "c"})) == ()
+    assert touched_files(_call("copilot", "Write", {"path": "a"})) == ()
+    assert touched_files(_call("muse", "edit_file", {"path": "a", "find": "a"})) == ()
+    assert touched_files(_call("claude", "Write", {"path": "a", "file_text": "c"})) == ()
+
+
 def test_opencode_write_and_edit_read_their_own_fields():
     assert touched_files(_call("opencode", "write", {"filePath": "p", "content": "c"})) \
         == (TouchedFile("p", "write", "c"),)

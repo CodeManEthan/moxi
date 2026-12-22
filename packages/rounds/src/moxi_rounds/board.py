@@ -84,6 +84,8 @@ from . import (answering, builds, checking, ci, closing, corrections, decisions,
                findings, finish_actions, flows, holds, leads, needs, next_step, pointers,
                questions, report_block, showing, skips, stages, step_workers, steps, switches,
                timing, versions, waits, workers)
+from . import on_hold as held_marks
+from . import settings as own
 from . import state as states
 
 # -- the columns -------------------------------------------------------------------------
@@ -274,6 +276,17 @@ def _lead_owes_only_marks(state: states.State, items: Items) -> bool:
                 if one.id not in items.switches]
     return bool(owed) and all(one is not None and one.what == switches.MARK_OWED
                               for one in owed)
+
+
+def _switches_by(part_: Part, items: Items) -> str:
+    """Who the close cell names for its non-operator switch steps."""
+    owed = [switches.obligation(one) for one in switches.steps_of(part_.state)
+            if one.id not in items.switches]
+    if owed and all(one is not None and one.by == switches.DIRECTOR for one in owed):
+        settings = own.load() if part_.found.settings is None else part_.found.settings
+        director = own.build_setting(settings, part_.found.project, "director")
+        return director or (part_.lead or {}).get("name") or switches.DIRECTOR
+    return LEAD
 
 
 def fixes_owed(state: states.State) -> tuple[waits.Wait, ...]:
@@ -469,7 +482,7 @@ def close_cell(part_: Part, items: Items) -> dict:
                      count=len(items.jobs) + len(items.switches), by=OPERATOR)
     if switch_steps_owed(part_.state, items):
         return _cell(OWED, word="mark" if _lead_owes_only_marks(part_.state, items)
-                     else "switch", by=LEAD)
+                     else "switch", by=_switches_by(part_, items))
     if fixes_owed(part_.state):
         return _cell(OWED, word="fix", by=LEAD)
     return _cell(TODO)
@@ -818,13 +831,15 @@ def opened_at(state: states.State) -> str | None:
 
 def round_value(part_: Part, columns_: Sequence[Mapping], items: Items, *,
                 step: Mapping | None, counts: Mapping, stalls: Sequence[Mapping] = (),
+                on_hold: Sequence[Mapping] = (),
                 known: workers.Workers | None = None,
                 reader: needs.Reader | None = None) -> dict:
     """The round as the board shows it: what its show says of it, its lead, `step` and
-    `counts` as the rounds listing gives them, its group, phrase, lines and folds,
-    where its newest build was started (`started_in`), when it opened (`opened_at`)
-    and its frozen versions, each `{n, at}`, oldest first. `known` is as `staffed`
-    takes it, and `reader` as `stage_facts` does."""
+    `counts` as the rounds listing gives them, and its stages `on_hold`, each with the
+    words the list says it in (`said`), its group, phrase, lines and folds, where its
+    newest build was started (`started_in`), when it opened (`opened_at`) and its frozen
+    versions, each `{n, at}`, oldest first. `known` is as `staffed` takes it, and
+    `reader` as `stage_facts` does."""
     state = part_.state
     found = cells(part_, items)
     made_lines, folds = lines(part_, columns_, items, found, known, reader)
@@ -835,6 +850,7 @@ def round_value(part_: Part, columns_: Sequence[Mapping], items: Items, *,
              "version": None if version is None else version.n,
              "step": None if step is None else dict(step), "counts": dict(counts),
              "stalls": [dict(one) for one in stalls],
+             "on_hold": [{**one, "said": held_marks.said(one)} for one in on_hold],
              "lead": part_.lead, "group": group(part_, found, items),
              "phrase": phrase(part_, found, items), "mine": items.count,
              "last_at": last_at(part_), "lines": made_lines, "folds": folds,
@@ -900,12 +916,14 @@ ACT_WORDS: dict[str, str] = {
     "question.put": "question put by a message",
     "stage.declared": "stage declared", "stage.changed": "stage changed",
     "stage.start_set": "self-start set",
+    "hold.marked": "hold marked",
     "ruling.recorded": "ruling recorded", "ruling.shown": "rulings shown",
     "ruling.tagged": "ruling tagged",
     "build.commissioned": "commissioned", "build.claimed": "claimed",
     "step.claimed": "step claimed", "step.worker": "step worker set",
     "act.agent": "worker's agent settled", "check.ran": "check ran",
     "check.requested": "check asked of a cloud session", "ci.read": "CI read",
+    "check.unfinished": "check in a cloud session not finished",
     "precheck.ran": "pre-check part recorded",
     "precheck.started": "pre-check part started",
     "render.ran": "render command ran",
@@ -1032,11 +1050,13 @@ EVENT_STEPS: dict[str, str | None] = {
     "question.put": steps.QUESTIONS,
     "stage.declared": steps.COMMISSION, "stage.changed": steps.COMMISSION,
     "stage.start_set": steps.COMMISSION,
+    "hold.marked": steps.COMMISSION,
     "build.commissioned": steps.COMMISSION, "build.dropped": steps.COMMISSION,
     "build.claimed": None, "step.claimed": None, "step.worker": None,
     "act.agent": None,
     "ci.read": steps.CHECK, "finding.marked": steps.VERIFY_BUILD,
     "check.requested": steps.CHECK,
+    "check.unfinished": steps.CHECK,
     "precheck.ran": steps.CHECK,
     "precheck.started": steps.CHECK,
     "systems.read": steps.CHECK,

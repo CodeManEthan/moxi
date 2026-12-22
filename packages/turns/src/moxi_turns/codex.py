@@ -2343,7 +2343,8 @@ def launch_args(argv) -> dict:
 
 def rows() -> list[moxi_doctor.Row]:
     """The Codex rows. The host is optional: a missing extra or binary is `off`; a
-    missing extra needs `turns[codex]`; a
+    missing extra needs `turns[codex]`; a system that can't run the host
+    (`codex_host_refusal`) adds a `Codex host` row, `off`, with the reason; a
     missing hook command in an installed turns is a fault, and so is a `codex.program`
     that names no program here. With Codex not installed (`codex_user.installed`) the hook
     command row reads `off` in the words of the hook's row. Last, the guards hook in the
@@ -2351,14 +2352,18 @@ def rows() -> list[moxi_doctor.Row]:
     then the run of the hook's command through Codex's hook shell
     (`codex_user.run_row`), then terminal shells in runs that use that config, when there
     is something to say (`codex_user.switch_row`)."""
-    from .codex_host import EXTRA_IMPORT, codex_host_available
+    from .codex_host import EXTRA_IMPORT, codex_extra_installed, codex_host_refusal
 
-    installed = codex_host_available()
+    installed = codex_extra_installed()
     output = [moxi_doctor.Row(
         MODULE, "Codex extra", "ok" if installed else "off",
         f"{EXTRA_IMPORT} is installed" if installed else "the Codex host is not installed",
         None if installed else "moxi install turns --with codex",
         needs=None if installed else "turns[codex]")]
+    refusal = codex_host_refusal()
+    if refusal is not None:
+        output.append(moxi_doctor.Row(MODULE, "Codex host", "off",
+                                      f"the Codex host can't start here: {refusal}"))
     from .codex_appserver import program
 
     try:

@@ -23,6 +23,14 @@ session's start or at a prompt. A prompt says whether the person typed it, which
 delivery it is when turns handed it in, and whether it opens a turn or joins one already
 running.
 
+The registered modules' listeners run in the endpoint's own process and read that
+process's environment, their threads and children too. So an endpoint that loads them
+refuses to start when the session's environment puts one of Moxi's places (a root of the
+core's layout, or of a module that registers listeners) elsewhere than its process's own
+environment does. The refusal names the place both ways; start the whole process with the
+session's environment. A difference outside Moxi's places, such as an account's own
+folder, starts as before.
+
 A caller can also fork a Claude Code session's main loop: `fork` starts an agent that
 holds the conversation so far and runs a task beside the main loop's turns, and
 `fork_continue` gives that agent its next round once it has answered. Each round is a
@@ -110,6 +118,18 @@ environment, and its `session` answer carries them as `cache_source` and
 calls and its subagents' through turns' plugin (below, "Under turns' OpenCode host").
 `moxi_turns.opencode.launch_config(options, instructions_path)` gives the config
 object the host lays into its server.
+
+Each long-lived turns process also records the Moxi code it holds and the harness plugin
+copy it was handed: the file the harness loaded, which Claude Code's runner and Pi's
+extension name to their endpoint, else the copy placed for it (OpenCode's host, or a
+runner from before that name). That copy reads as old only when a restart would load a
+newer one. The socket's `session` answer includes `code`: `current`, `old` or
+`unknown`, the packages that changed, the update time, why an answer is unknown, and
+`asked`, which stays empty for now. The answer never waits for installed files to be
+compared, so the first read after an update can be `unknown` while they are, and a read a
+moment later settles it. `moxi doctor turns` warns only for old code, or for an endpoint
+from before this reading existed that started before the last update, and says how to
+restart the session; an unknown reading stays healthy and says why it cannot be judged.
 
 ACP sessions run under `moxi-turns-acp-host`. The host starts one agent process per
 session, speaks newline-framed JSON-RPC over its standard input and output, and serves the
@@ -284,12 +304,31 @@ agent works though no hook was heard is ended; that cancellation is a last resor
 guarantee that a call has not already run. Muse's own reviewer can approve a call, one
 outside its sandbox included, without asking Moxi; the hooks still see it. An approval
 left open before a session is reopened is not asked again over ACP and may still wait in
-Muse's own screen. Muse
+Muse's own screen. Muse signs in with your Muse account (`muse login`); the launcher takes
+`META_API_KEY` out of a Muse launch unless its `muse.use_api_key` setting is on, and then
+the run bills that key. Muse
 starts Moxi's MCP servers only in a trusted folder. A guard that names no Muse tool,
 question mode among them, doesn't cover Muse. One that names only ACP kinds of call (`acp`
 patterns) judges a call only when Muse asks about it, because Muse's hook gives no kind. The
 launch names each such guard that is on. Muse doesn't report its background
 shells and subagents, so a session reads idle once its turn ends.
+
+No ACP harness runs with its permission prompts off by Moxi's word alone yet. A profile's
+`prompts_off_proved` says tests showed, on its pinned version, that the guards see every
+call even where nobody is asked: text sent as from the Sessions page can't drop or bypass
+the guard hook, a call left over from before a clear is judged, a hook or ping program lost
+between turns stops the next prompt, and no covered call runs unjudged when the hook is
+lost in the middle of a turn. With it and `pre_tool_complete`, the launcher lets an
+unattended launch run in one of the profile's `no_ask_modes` without `--off-posture`
+(`acp_call_guards` names the call-step guards it needs), and passes the host
+`--needs-guards`. It is false on every profile turns ships. Muse and Copilot keep their
+prompts because a covered call can still run unjudged when the hook is lost mid-turn: on
+Muse a ping program gone, failing or out of time lets it through, and a ping replaced by a
+broken file that is still there passes the check before a prompt; on Copilot a ping that
+prints nothing before Copilot's own time limit lets it run. Codex keeps its prompts for the
+same reason: a ping lost after the check before a prompt lets a covered call run. Grok's
+mode where nothing asks has no launcher row, and OpenCode has no pre-tool point.
+`moxi doctor turns` says, in its guard coverage row, which harnesses keep their prompts.
 
 The MCP servers other modules add to a launch (comms' tools among them) go on every ACP
 call that carries `mcpServers`: the new session, a load or resume, and the new session a
@@ -607,7 +646,9 @@ A guard's judge that needs to know where a call writes reads it with
 its order. Claude Code's `Write`, `Edit` and `NotebookEdit` and OpenCode's `write` and
 `edit` give one `write` entry, its path from OpenCode 1's `filePath` or OpenCode 2's
 `path`; Claude Code's `MultiEdit` gives one from its `file_path` and each of its `edits`'
-`new_string`, joined by a newline; Pi's `write`
+`new_string`, joined by a newline; Copilot's `Write` and `Edit` give one from `path` and
+`file_text` or `new_str`, and Muse's `write_file` and `edit_file` one from `path` and
+`content` or `replace`; Pi's `write`
 gives one from its `path` and `content`, and Pi's `edit` one from its `path` and each of
 its `edits`' `newText`, joined by a newline; a Codex `apply_patch` gives one per section, `add`, `update` or `delete`,
 and an update with `*** Move to:` gives `moved-from` and `moved-to`. The path is as the
@@ -621,6 +662,31 @@ for the word that names what a command runs (past a wrapper's options, short or 
 in PowerShell past an assignment's `$x =`) and `shell_scripts` for the text it hands
 another shell. What needs evaluating to know what runs (a variable, `eval`, `printf`'s
 escapes, a script file) is not read; each guard decides that itself.
+
+A judge that guards a folder reads the paths a shell command names with
+`shell_paths(text, dialect="sh", cwd=, home=)`. Its `written` paths are the words, option
+values and redirects that look like paths, as they stand, cut at the first wildcard or
+substitution. Its `resolved` paths follow what the same text settles: a variable it assigns
+(`X=...`, a `for` loop's words, PowerShell's `$x = ...`, cmd's `set`), the folder a literal
+`cd` goes to, and a glob, kept whole as a `pattern`. Each says in `via` what settled it,
+and a word that doesn't look like a path is marked `bare`. `unresolved` holds the words
+whose start the text doesn't settle. `path.near(root)` gives the path at or under `root`,
+or the folder above it, that a path or pattern can name. It compares text alone, so a glob
+that can match a protected folder meets it whether or not a file is there.
+`glob_links(paths, untouched=)` then looks on the disk for matches a symbolic link carries
+elsewhere, opens nothing under the folders in `untouched`, and lists at most 64 folders in
+about a tenth of a second.
+
+Resolving has limits: 64 KiB of text, 10,000 characters of path work and 16 values for one
+variable. A path is charged its length, a folder a `cd` joins stays within 4,096 characters,
+and a settled path is charged that length again for the realpath a guard takes of it. Past
+a limit the paths as written are still all there, and `truncated` is true. Nothing is run,
+so these get past it: a variable set outside the text, a command's output, `${x%y}`, arrays,
+brace expansion, `eval`, a script file, and a link made in the same command. In PowerShell a
+variable in single quotes is put in too, since the reader doesn't tell those quotes apart
+there. In `sh` a wildcard in double quotes or after a backslash is read as a glob, so
+`git add "*"` is refused where the shell expands nothing. In `sh` a wildcard matches no
+leading dot, so `~/*/x` doesn't reach `~/.config/x`; in PowerShell and cmd it does.
 
 The shell reader reads nesting only as deep as its Python process can nest readers. Text
 past that depth reads as no commands with an `unclosed` mark. A guard that allows a call
@@ -749,10 +815,9 @@ turns' hook; when Codex can't be asked it reads the files and warns. A Codex hoo
 can't start lets the call run: Codex decides that, and turns can't change it. So `moxi
 doctor turns` runs the hook's command through that shell on every run (the "Codex hook
 runs" row), and `moxi install turns` runs it after writing the hook and exits 1 when the
-ping doesn't answer; the hook stays written. On Windows the doctor
-can't ask Codex yet (it reaches Codex's app-server by a Unix socket), so there the row
-reads the files and warns at best; the "Codex hook runs" row still runs the hook's
-command there. The row also fails when the ping the hook names is
+ping doesn't answer; the hook stays written. The doctor reaches Codex's app-server
+through the same Unix-socket link on Linux, macOS and Windows. The "Codex hook runs"
+row also runs the hook's command there. The row fails when the ping the hook names is
 gone, as after the environment that wrote it moved. If you turn turns' hook off in Codex's
 hook review, `moxi install turns` turns it back on; it leaves your own hooks' settings as
 they are. Code mode's `wait` reaches no hook.
@@ -1114,6 +1179,12 @@ harness names it (Pi's, such as `anthropic-messages`), and a `ready` event carri
 `record_path`, the file the harness writes the session's records to as turns knows it at
 the event (Claude Code's transcript, Pi's session file).
 
+An `interaction` listener row hears of an ACP session's permission prompts and questions,
+each with its record as `interaction`. An open record comes only once the guards have
+judged the request and left it open, so it is one that waits for an answer; the closed
+record comes for every request, with `how` and `by` saying who answered. The session's
+watchers, its chat and its list of open requests show a request from the moment it opens.
+
 ## After a tool call
 
 A registered module's `after-tool` listener row hears each tool call once it ran, and the
@@ -1386,16 +1457,42 @@ reads nothing. A read that fails, is refused (the route is not the phone gateway
 comes before the first scan has finished reports nothing, and the page draws its lines as
 the other modules give them.
 
+### On Home
+
+turns' `session-facts` component (`home_as: "facts"`, `about: "session"`, `order` 20)
+tells Home which sessions are working. It draws nothing. It sends what ui's
+`docs/home.md` asks of a facts component, a `moxi-home-facts` event: one fact for each
+session in the Projects page's `live` (above, so the same sessions, by the same rules),
+keyed by the session's claim, `<harness>/<session id>`, with `mark` and `words` both
+`working` while a turn is open and `idle` otherwise:
+
+```json
+{"facts": [{"key": "claude/<session id>", "mark": "working", "words": "working"}]}
+```
+
+Home hands these facts to the row components that draw sessions, such as launcher's
+running sessions, which show the mark and count the working ones. turns sends no count
+and no name. The component reads only turns' own `/api/sessions`, as `project-facts` does:
+when it is placed, on the `sessions` topic and every 30 seconds, and nothing while the
+page is hidden. A read that fails or is refused, or the list before its first scan, reports
+null, and the rows draw as they do without turns. On the phone it reads nothing and
+reports nothing, since turns' route is not the gateway's.
+
 ## Requirements
 
 - Linux and Python 3.12 or later.
 - `moxi`, Moxi's core, 0.1.12 or later.
 - The `ui` extra adds `moxi-ui`, the browser UI shell, for the panel.
 - The `codex` extra adds `websockets`, which the Codex host needs; it also needs the
-  Codex program, `codex` on PATH or the one `codex.program` names. The host's entry is installed either way; `turns.codex_host_available()` says
-  whether the extra is there. The Codex host runs on Linux and macOS; on Windows it can't
-  start yet, because it reaches Codex's app-server by a Unix socket, and
-  `codex_host_available()` doesn't check for that.
+  Codex program, `codex` on PATH or the one `codex.program` names. The host's entry is
+  installed either way; `turns.codex_extra_installed()` says whether the extra is there,
+  and `turns.codex_host_available()` whether the host can start: the extra is there and
+  `turns.codex_host_refusal()` gives no reason. The Codex host runs on Linux and macOS. On
+  Windows it doesn't run yet: there `codex_host_available()` answers False and
+  `codex_host_refusal()` says why, `moxi-turns-codex-host` exits 1 with that reason before
+  it opens anything, and `moxi doctor turns` shows a `Codex host` row, `off`, with it. The
+  app-server client link itself runs there, so the doctor and the short rate-limit pull
+  can reach Codex.
 - Claude Code sessions need Claude Code with the two plugins loaded. The plugins are
   TypeScript hook modules (`hooks/register.ts`) that Claude Code loads itself. They have
   been run against Claude Code 2.1.296; `moxi doctor turns` says `ok` for that version

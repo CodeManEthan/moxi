@@ -33,11 +33,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
-from conftest import wait_until, write_config, write_transcript
+from conftest import send_turn, wait_for_queue, wait_until, write_config, write_transcript
 from moxi_dev.testing import PROC_WAIT_S
 
 from moxi_comms import chat_address as address
-from moxi_comms import cli, provision, reserved, secrets, sending
+from moxi_comms import cache, cli, provision, reserved, secrets, sending
 from moxi_comms.client import DaemonClient, DaemonOffline
 from moxi_comms.daemon import Daemon, Refusal
 from moxi_comms.record import RecordError
@@ -612,6 +612,12 @@ def s_over_the_cap(rig, mp):
     return Case(["send", "reviewer", text, "--posture", "none"], PLANNER, 3)
 
 
+def s_words_line(rig, mp):
+    pair(rig)
+    return Case(["send", "reviewer", 'so\n::words {"said": ["Yes."]}', "--posture", "none"],
+                PLANNER, 3)
+
+
 # ---- before the checks: who is sending (`_send`)
 
 def s_stamp_only(rig, mp):
@@ -690,7 +696,9 @@ ROWS = [
         (("_send_checks", "code = _question_checks("),)),
     # after the checks: the bodies
     Row("over-the-cap", s_over_the_cap, 3,
-        (("_bodies", "cap on one message"),)),
+        (("_bodies", "-character cap on one message"),)),
+    Row("words-line", s_words_line, 3,
+        (("_bodies", "words.parse("),)),
     # before the checks: who is sending (`_send`, not guarded)
     Row("stamp-without-a-session", s_stamp_only, 3),
 ]
@@ -748,7 +756,7 @@ def test_the_site_reader_finds_send_checks_refusals():
     assert by_func["_send_checks"] >= 20
     assert by_func["_claim_token"] == 4
     assert by_func["_reply_checks"] >= 7
-    assert by_func["_bodies"] == 1
+    assert by_func["_bodies"] == 2
 
 
 @pytest.mark.parametrize("row", ROWS, ids=[r.id for r in ROWS])
@@ -799,7 +807,7 @@ CODES = {
     "cap-not-the-opener": "cap-not-opener", "cap-below-the-count": "cap-below",
     "cold-not-held": "cache-unread", "reply-changes-the-audience": "audience-differs",
     "over-the-cap": "too-long", "ask-with-nothing-recording": "asks-off",
-    "stamp-without-a-session": "no-claim-socket",
+    "stamp-without-a-session": "no-claim-socket", "words-line": "words-line",
 }
 
 
@@ -934,6 +942,84 @@ def test_a_check_held_for_a_cold_recipient_prints_the_held_lines_send_prints(rig
     assert code == 0, sent
     held = [ln for ln in sent.splitlines() if ln.startswith("held: ")]
     assert lines[1:] == held
+
+
+BLOCKED = "limit-blocked since 06:50: the newest requests in the last 64 MB are all synthetic"
+
+
+@pytest.fixture
+def unread(monkeypatch):
+    """The reviewer's cache reads `unknown` with the code and reason set here; None gives
+    the real read back."""
+    said = {"code": "limit-blocked", "reason": BLOCKED}
+    real = cache.clock_state
+
+    def clock_state(*args, name=None, **kw):
+        if name == R and said["code"] is not None:
+            return cache.Clock(cache.UNKNOWN, **said)
+        return real(*args, name=name, **kw)
+
+    monkeypatch.setattr(cache, "clock_state", clock_state)
+    return said
+
+
+def waiting(rig) -> set:
+    with rig.daemon._lock:
+        return set(rig.daemon.queue.get(R, {}))
+
+
+@pytest.mark.parametrize("flags,delivery", [((), "held-cold"), (("--held",), "held-flag")],
+                         ids=["plain", "held"])
+def test_a_send_to_a_limit_blocked_session_is_held_until_a_read_passes(rig, unread, flags,
+                                                                       delivery):
+    """Posted, exit 0, with a line that says why and since when. A turn end whose read is
+    the same `unknown` keeps the row, and one whose read passes hands it over. The verb
+    runs on the daemon's clock, as on one machine: the send's cold-at is then reached."""
+    _planner, reviewer = pair(rig)
+    argv = ["send", "reviewer", "for later", "--posture", "none", *flags]
+    code, checked = rig.cli(with_check(argv), **PLANNER, clock=rig.clock)
+    assert code == 0 and checked.startswith("would send 1 message(s)"), checked
+    code, out = rig.cli(argv, **PLANNER, clock=rig.clock)
+    assert code == 0, out
+    (mid,) = sent_ids(out)
+    (line,) = [ln for ln in out.splitlines() if ln.startswith("held: ")]
+    assert line == (f"held: {R}'s session is taking no requests ({BLOCKED}). The message goes "
+                    "once the session makes a real request, so there is no need to send it "
+                    "again.")
+    assert line in checked.splitlines()
+    assert wait_until(lambda: mid in waiting(rig))
+    settle(rig)
+    send_turn(reviewer)
+    settle(rig)
+    assert waiting(rig) == {mid} and reviewer.queue == []
+    unread["code"] = None
+    send_turn(reviewer)
+    assert [p["message_id"] for p in wait_for_queue(reviewer, 1)] == [mid]
+
+
+def test_a_limit_blocked_hold_is_data(rig, monkeypatch, unread):
+    pair(rig)
+    seen = []
+    real = cli._render
+    monkeypatch.setattr(cli, "_render",
+                        lambda ctx, result: (seen.append(result), real(ctx, result))[1])
+    code, out = rig.cli(["send", "reviewer", "for later", "--posture", "none"], **PLANNER)
+    assert code == 0, out
+    (result,) = seen
+    assert result.outcome == "sent"
+    (recipient,) = result.recipients
+    assert recipient.delivery == "held-cold" and BLOCKED in recipient.reason
+    assert isinstance(recipient.cold_at, int)
+
+
+@pytest.mark.parametrize("other", ["scan-limit", "malformed", "read-failed", "drift-held"])
+def test_any_other_unknown_read_still_refuses_the_send(rig, unread, other):
+    pair(rig)
+    unread.update(code=other, reason="why it can't be read")
+    code, out = rig.cli(["send", "reviewer", "for later", "--posture", "none"], **PLANNER)
+    assert code == 75, out
+    assert f"comms could not read {R}'s cache (why it can't be read)" in out
+    assert waiting(rig) == set()
 
 
 def test_a_check_to_several_names_names_them_all(rig):

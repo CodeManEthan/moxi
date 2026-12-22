@@ -161,6 +161,8 @@ MAX_SLOW = 4
 MAX_PUSH_TIMEOUT = PUSH_TIMEOUT * 2 ** MAX_SLOW
 #: How many left-out or unjudged paths a result's line names before "and N more".
 NAMED = 5
+#: The longest `Spec.doc`.
+DOC_MAX_CHARS = 200
 
 _NAME = re.compile(r"[a-z0-9][a-z0-9_-]*/[A-Za-z0-9][A-Za-z0-9._-]*")
 _TARGET = re.compile(r"[A-Za-z_][\w.]*:[A-Za-z_][\w.]*")
@@ -188,6 +190,11 @@ class Spec:
     Prepared. Either callable may be given as a `"pkg.mod:fn"` string. `push` names the
     remote to push to (None: no push); `push_backoff_s` is the seconds after a failed push
     before the next attempt; `max_bytes` caps each file's size (None: no cap).
+
+    Two fields say what runs it, for a reader such as repo's page, and change nothing in a
+    pass: `doc` is one line saying what the spec does for its user (`commits and pushes
+    your notes on its own`), and `timer` the `<module>/<name>` of the timer that runs it
+    (its row id on the Services page). Each is None when its module says nothing.
     """
 
     name: str
@@ -201,6 +208,8 @@ class Spec:
     push: str | None = None
     push_backoff_s: float = 300
     max_bytes: int | None = 10 * 1024 * 1024
+    doc: str | None = None
+    timer: str | None = None
 
 
 @dataclass(frozen=True)
@@ -349,6 +358,13 @@ def spec_problem(spec: Spec) -> str | None:
     if spec.push is not None and (not isinstance(spec.push, str)
                                   or not _REMOTE.fullmatch(spec.push)):
         return "push names a remote, or is None"
+    if spec.doc is not None and (not isinstance(spec.doc, str) or not spec.doc.strip()
+                                 or "\n" in spec.doc or "\0" in spec.doc
+                                 or len(spec.doc) > DOC_MAX_CHARS):
+        return f"doc is one line of at most {DOC_MAX_CHARS} characters, or None"
+    if spec.timer is not None and (not isinstance(spec.timer, str)
+                                   or not _NAME.fullmatch(spec.timer)):
+        return "timer is the <module>/<name> of a timer, or None"
     return None
 
 
@@ -596,7 +612,8 @@ def _from_section(top: Path, name: str, section: dict[str, list[str]]) -> Spec:
                 message=_one(section, "message"), trailers=_one(section, "trailers"),
                 prepare=_one(section, "prepare"), push=_one(section, "push") or None,
                 push_backoff_s=_number(section, "push-backoff-s", 300),
-                max_bytes=_number(section, "max-bytes", 10 * 1024 * 1024, int))
+                max_bytes=_number(section, "max-bytes", 10 * 1024 * 1024, int),
+                doc=_one(section, "doc"), timer=_one(section, "timer"))
     problem = spec_problem(spec)
     if problem:
         raise SpecError(f"the saved spec: {problem}")
@@ -624,7 +641,8 @@ def _fields(spec: Spec) -> list[tuple[str, str]]:
     out.append(("author", f"{spec.author[0]} <{spec.author[1]}>"))
     out.append(("min-interval-s", _plain(spec.min_interval_s)))
     for var, value in (("message", spec.message), ("trailers", spec.trailers),
-                       ("prepare", spec.prepare), ("push", spec.push)):
+                       ("prepare", spec.prepare), ("push", spec.push), ("doc", spec.doc),
+                       ("timer", spec.timer)):
         if value is not None:
             out.append((var, value))
     out.append(("push-backoff-s", _plain(spec.push_backoff_s)))
@@ -735,6 +753,8 @@ class _Pass:
         self.push_lines: list[str] = []
         #: branch -> the sha a push of it sent, or None to forget it
         self.pushed_sha: dict[str, str | None] = {}
+        #: branch -> when a push of it went out
+        self.pushed_at: dict[str, float] = {}
         #: branch -> its piece size entry (`{"step": n, "slow": k}`), or None to drop it
         self.push_step: dict[str, dict | None] = {}
         #: (branch, sent, left) of each piece short of its branch's tip that went up
@@ -1703,6 +1723,7 @@ def _landed(p: _Pass, piece: _Piece, reached: str, said: list[str], *,
             step *= 2
     if reached == piece.tip:
         p.pushed.append(branch)
+        p.pushed_at[branch] = _now()
         if piece.tip:
             p.pushed_sha[branch] = piece.tip
         step = None
@@ -1886,10 +1907,21 @@ def _record_part(p: _Pass, spec: Spec | None, old: dict) -> None:
     for branch, value in p.push_state.items():
         if value is None:
             push.pop(branch, None)
-        else:
-            if "failed_at" not in value and branch in push:
-                value = {**push[branch], **value}
-            push[branch] = value
+            continue
+        # A branch's push failing keeps one `since`, when its first failure in a row was
+        # seen, beside its latest; the entry goes once a push of it clears, so the state
+        # holds one entry per failing branch however long it fails. An entry an older repo
+        # wrote has no `since`, and gets none until it clears: when it began isn't known.
+        # A run begins at its first failure's own time, which a slow push leaves well
+        # before the pass ends; a failure with no time of its own begins it now.
+        before = push.get(branch)
+        if before is None:
+            value = {**value, "since": value.get("failed_at", now)}
+        elif "failed_at" not in value:
+            value = {**before, **value}
+        elif "since" in before:
+            value = {**value, "since": before["since"]}
+        push[branch] = value
     entry["push"] = push
     steps = dict(entry.get("push_step") or {})
     for branch, value in p.push_step.items():
@@ -1902,15 +1934,19 @@ def _record_part(p: _Pass, spec: Spec | None, old: dict) -> None:
     else:
         entry.pop("push_step", None)
     pushed_sha = dict(entry.get("pushed_sha") or {})
+    pushed_at = dict(entry.get("pushed_at") or {})
     for branch, sha in p.pushed_sha.items():
         if sha is None:
             pushed_sha.pop(branch, None)
+            pushed_at.pop(branch, None)
         else:
             pushed_sha[branch] = sha
-    if pushed_sha:
-        entry["pushed_sha"] = pushed_sha
-    else:
-        entry.pop("pushed_sha", None)
+    pushed_at.update(p.pushed_at)
+    for name, value in (("pushed_sha", pushed_sha), ("pushed_at", pushed_at)):  # noqa: MX7 -- state keys, not shown text
+        if value:
+            entry[name] = value
+        else:
+            entry.pop(name, None)
     _change_state(p.where.cgd, lambda specs: specs.__setitem__(p.name, entry))
 
     ledger = _records.ledger()
@@ -2058,8 +2094,10 @@ def _clear_gone(cgd: Path) -> list:
 def listing(root) -> list[dict]:
     """The repo's saved specs and the specs that ran without being saved, each with its
     last result, as `moxi repo specs --json` prints them. `push` holds each branch whose
-    last push failed, `push_step` each branch's piece size (`{"step": n, "slow": k}`, each
-    key only when set), and `pushed` each branch's last pushed commit.
+    last push failed, with that failure's `failed_at` and `error` and the `since` of the
+    run of failures it ends (absent when not known); `push_step` each branch's piece size
+    (`{"step": n, "slow": k}`, each key only when set); `pushed` each branch's last pushed
+    commit, and `pushed_at` when the committer last pushed each branch.
 
     Three runs of passes outlast the passes after them that aren't conclusive, each as
     when it began and how many passes it has lasted, both None when it isn't running:
@@ -2087,7 +2125,9 @@ def listing(root) -> list[dict]:
                       >= STALE_INDEX_PASSES,
                       "push": entry.get("push") or {},
                       "push_step": entry.get("push_step") or {},
-                      "pushed": entry.get("pushed_sha") or {}, "left": entry.get("left") or {},
+                      "pushed": entry.get("pushed_sha") or {},
+                      "pushed_at": entry.get("pushed_at") or {},
+                      "left": entry.get("left") or {},
                       "records": sorted(k for k, v in keys.items() if v.get("cgd") == want
                                         and (v.get("subject") or {}).get("spec") == name
                                         and v.get("kind") in ("commit", "push"))}
@@ -2098,7 +2138,8 @@ def listing(root) -> list[dict]:
                                 "min_interval_s": spec.min_interval_s, "message": spec.message,
                                 "trailers": spec.trailers, "prepare": spec.prepare,
                                 "push": spec.push, "push_backoff_s": spec.push_backoff_s,
-                                "max_bytes": spec.max_bytes}
+                                "max_bytes": spec.max_bytes, "doc": spec.doc,
+                                "timer": spec.timer}
             except SpecError as exc:
                 item["problem"] = str(exc)
         out.append(item)

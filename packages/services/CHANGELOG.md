@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- `moxi doctor services` warns once for each armed timer this account owns that no
+  services row or Moxi unit holds. Each row names the timer and gives a
+  `moxi services add NAME --unit REF --timer --enable` command that keeps it running
+  while it is registered. When the armed timers can't all be read, one `timer inventory`
+  warning says why. This calls the core's timer inventory, so the services release
+  needs a core release that includes it.
+- A migration the core refuses is shown with that refusal's own words, and exit 3, by
+  `moxi services`, by `moxi install services` and by the page. A store a newer services
+  wrote still says to upgrade it with `moxi install services`.
+
 - An open row keeps its place while its state changes, then rises when it is closed.
 
 ## 0.1.3 (2026-12-18)

@@ -33,17 +33,18 @@ MODULE = "memory"
 SCHEMA_RESOURCE = "settings.toml"
 
 #: The harnesses memory can index, by sessions' names for them.
-HARNESSES = ("claude", "codex", "opencode", "pi", "grok", "muse")
+HARNESSES = ("claude", "codex", "opencode", "pi", "grok", "muse", "antigravity")
 #: The least each of these counts may be.
 FLOORS = {
     "recall.max_points": 1,
     "recall.prefetch_hits": 0,
     "snapshot.marker_min_words": 1,
+    "snapshot.near_hours": 1,
     "snapshot.review_days": 1,
     "snapshot.review_shown": 1,
 }
 #: The list keys whose every item is a path: absolute, or starting with `~`.
-PATH_LISTS = ("snapshot.marker_files", "snapshot.notes_dirs")
+PATH_LISTS = ("snapshot.marker_files", "snapshot.notes_dirs", "snapshot.repo_dirs")
 
 #: The inclusive range each bounded setting may take.
 RANGES = {"prompt_note.wait_ms": (100, 1500),
@@ -118,6 +119,10 @@ def _check(settings, file) -> None:
         if not low <= settings[key] <= high:
             raise ConfigError(file, key, f"is {settings[key]}, outside {low} to {high}",
                               f"give a whole number from {low} to {high}")
+    share = settings["snapshot.flag_share"]
+    if not 0 < share <= 1:
+        raise ConfigError(file, "snapshot.flag_share", f"is {share}, outside 0 to 1",
+                          "give a share above 0 and at most 1, such as 0.5")
 
 
 def _absolute(text: str) -> bool:

@@ -4,10 +4,12 @@
 says whether a call's shell text may set or unset a variable the caller names. The
 transcript-read guard asks for neither, so this module changes nothing it refuses.
 
-**Every tool.** Claude Code's `Read`, `Grep`, `Glob` and `Bash`, Pi's path tools, `bash`
-and `powershell`, and each harness's write tools are read by their own fields. Any other
-tool is read by its input, whatever its name: a `command` or `cmd` (`COMMAND_KEYS`) is
-shell text, in PowerShell's dialect when the tool's name says PowerShell; a string under a
+**Every tool.** Claude Code's `Read`, `Grep`, `Glob` and `Bash`, Copilot's `Read` (its
+`path`), `Grep` and `Glob`, Pi's path tools, `bash` and `powershell`, Muse's `read_file`
+and `search`, and each harness's write tools are read by their own fields.
+Any other tool is read by its input, whatever its name: a `command` or `cmd`
+(`COMMAND_KEYS`) is shell text, in PowerShell's dialect when the tool's name says
+PowerShell, and in both dialects for Copilot's `Bash` on Windows; a string under a
 key that names a path (`path`, `filePath`, `cwd`, ...) is one, and so are each line of it
 and each blank-separated piece of it that starts as a path does, so a list of paths is read
 whole; and any other string, at any depth, a mapping's keys included, is one when the whole
@@ -85,6 +87,8 @@ _PATH_KEY = re.compile(r"(?i)(?:path|file|dir|directory|folder|cwd|workdir)s?\Z"
 #: Each harness's write tools.
 WRITES = {"claude": frozenset({"Edit", "MultiEdit", "NotebookEdit", "Write"}),
           "codex": frozenset({"apply_patch"}),
+          "copilot": frozenset({"Edit", "Write"}),
+          "muse": frozenset({"edit_file", "write_file"}),
           "opencode": frozenset({"edit", "write"}),
           "pi": frozenset({"edit", "write"})}
 #: The most words, and characters in all, a word's brace lists are written out as; past
@@ -320,10 +324,17 @@ class _Reading:
             self.pi_path(given.get("path"), below=tool != "read")
         elif self.harness == "claude" and tool == "Read":
             self.exact(given.get("file_path"), self.cwd, below=False)
-        elif self.harness == "claude" and tool in ("Glob", "Grep"):
+        elif self.harness == "copilot" and tool == "Read":
+            self.exact(given.get("path"), self.cwd, below=False)
+        elif self.harness in ("claude", "copilot") and tool in ("Glob", "Grep"):
             self.search()
-        elif tool in readguard.CALLS.get(self.harness, ()):
-            self.shell(given.get("command"), _dialects(tool), _base(self, given))
+        elif self.harness == "muse" and tool == "read_file":
+            self.exact(given.get("path"), self.cwd, below=False)
+        elif self.harness == "muse" and tool == "search":
+            self.muse_search()
+        elif tool in readguard.SHELLS.get(self.harness, ()):
+            self.shell(given.get("command"), _command_dialects(self.harness, tool),
+                       _base(self, given))
         else:
             self.any_input(given, key="")
 
@@ -456,6 +467,25 @@ class _Reading:
             raise ValueError("it searches its working directory and the call has none")
         self.put(at, below=True)
 
+    def muse_search(self) -> None:
+        """Muse's `search`: each folder its `paths` and its `path` name, or the working
+        folder when it names none. Both keys are read, as the transcript-read guard reads
+        them, so a search a guard is shown as one of the working folder names no other."""
+        named: list = []
+        for key in ("paths", "path"):
+            value = self.input.get(key)
+            if value is None or value in ("", []):
+                continue
+            if isinstance(value, str):
+                value = [value]
+            if not isinstance(value, (list, tuple)):
+                raise ValueError(f"its {key} can't be read")
+            named.extend(value)
+        if not named:
+            return self.search_below(self.cwd)
+        for path in named:
+            self.exact(path, self.cwd, below=True)
+
     def search(self) -> None:
         path, pattern = self.input.get("path"), self.input.get("pattern")
         base = self.cwd
@@ -494,7 +524,8 @@ class _Reading:
                 self.any_input(name, key="", depth=depth + 1)
                 if isinstance(name, str) and name.lower() in COMMAND_KEYS \
                         and _is_command(item):
-                    self.shell(item, _dialects(self.tool), _base(self, value))
+                    self.shell(item, _command_dialects(self.harness, self.tool),
+                               _base(self, value))
                 else:
                     self.any_input(item, key=name if isinstance(name, str) else "",
                                    depth=depth + 1)
@@ -593,6 +624,14 @@ def _dialects(tool: str) -> tuple[str, ...]:
     if readguard._WINDOWS and name != "bash":
         return ("sh", "powershell")
     return ("sh",)
+
+
+def _command_dialects(harness: object, tool: str) -> tuple[str, ...]:
+    """The dialects a command is read in. Copilot names its shell `Bash` on Windows too,
+    and that call may be either shell, so both are read there."""
+    if harness == "copilot" and tool == "Bash" and readguard._WINDOWS:
+        return ("sh", "powershell")
+    return _dialects(tool)
 
 
 # --- the spellings of a path in a word -------------------------------------------------
@@ -792,9 +831,9 @@ def _leads(word: str, lists: dict[int, list[int]]) -> Iterator[str]:
 # --- the shell --------------------------------------------------------------------------
 
 def simple_commands(text: object, dialect: str) -> list[Simple]:
-    """The simple commands of shell `text`, as `readguard.commands` reads them, each with
-    its redirects' words apart, and those of an `eval`'s or an `env -S`'s text. Raises
-    ValueError for text that can't be read: not text, nested too deep, or past a bound."""
+    """The simple commands of shell `text`, each with its redirects' words apart, and those
+    of an `eval`'s or an `env -S`'s text. Raises ValueError for text that can't be read:
+    not text, nested too deep, or past a bound."""
     return list(_commands(text, (dialect,), _Budget()))
 
 
@@ -1043,11 +1082,12 @@ def changed_env(call, names: Iterable[str]) -> str | None:
         return None
     if tool in WRITES.get(getattr(call, "harness", None), ()):
         return None
-    return _changed_in(given, tool, wanted, _Budget())
+    return _changed_in(given, tool, wanted, _Budget(),
+                       harness=getattr(call, "harness", None))
 
 
 def _changed_in(value: object, tool: str, names: tuple[str, ...], budget: _Budget,
-                depth: int = 0) -> str | None:
+                depth: int = 0, *, harness: object = None) -> str | None:
     _check_nested(depth)
     if isinstance(value, (list, tuple)):
         items = [(None, item) for item in value]
@@ -1065,12 +1105,12 @@ def _changed_in(value: object, tool: str, names: tuple[str, ...], budget: _Budge
                 hit = _set_by_dotnet(text, names)
                 if hit is not None:
                     return hit
-                for command in _commands(item, _dialects(tool), budget):
+                for command in _commands(item, _command_dialects(harness, tool), budget):
                     hit = _changes(command, names, budget)
                     if hit is not None:
                         return hit
                 continue
-        hit = _changed_in(item, tool, names, budget, depth + 1)
+        hit = _changed_in(item, tool, names, budget, depth + 1, harness=harness)
         if hit is not None:
             return hit
     return None

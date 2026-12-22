@@ -62,8 +62,11 @@ log = logging.getLogger(__name__)
 NAME = "watched-paths"
 #: The guard's switch, a setting of rounds' config.
 SWITCH = own.GUARD_SWITCH
-#: What the guard covers: each harness's file-writing tools.
+#: What the guard covers: each harness's file-writing tools. Copilot's `Write` and
+#: `Edit` and Muse's `write_file` and `edit_file` are read by turns' `touched_files`
+#: from `path`.
 CALLS = {"claude": ("Write", "Edit"), "codex": ("apply_patch",),
+         "copilot": ("Edit", "Write"), "muse": ("edit_file", "write_file"),
          "opencode": ("write", "edit"), "pi": ("write", "edit")}
 #: The kinds of `touched_files` entry that leave a file at a path.
 WRITES = ("write", "add", "update", "moved-to")

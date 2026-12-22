@@ -608,7 +608,9 @@ function spawnEndpoint(ctx: ExtensionContext): void {
     return
   }
   const headless = ctx.mode === 'print' || ctx.mode === 'json'
-  const args = [...argv.slice(1), '--harness', HARNESS, ...(headless ? [HEADLESS] : [])]
+  // The endpoint compares the extension file Pi loaded, named as its own argument.
+  const args = [...argv.slice(1), '--harness', HARNESS, '--plugin-file',
+    fileURLToPath(import.meta.url), ...(headless ? [HEADLESS] : [])]
   let child: ChildProcess
   try {
     child = spawn(argv[0] as string, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })

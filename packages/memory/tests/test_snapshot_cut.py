@@ -5,6 +5,7 @@ with no word made at or after the moment left in any byte of the snapshot."""
 
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -18,8 +19,6 @@ from moxi_sessions import api
 from moxi_memory import (cli, index, ingest, links, module, recalls, roots, settings, snapshot,
                          snapshot_index, state)
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32",
-                                reason="Windows: memory's index locks with fcntl, so memory doesn't run there")
 
 
 @pytest.fixture(autouse=True)
@@ -67,6 +66,7 @@ def test_the_snapshots_store_is_data_an_uninstall_asks_about():
 def test_the_snapshot_keys_and_their_defaults():
     read = settings.read()
     assert read["snapshot.exclude_notes"] == [] and read["snapshot.notes_dirs"] == []
+    assert read["snapshot.repo_dirs"] == []
     assert read["snapshot.marker_files"] == [] and read["snapshot.marker_min_words"] == 8
     assert read["snapshot.review_days"] == 7 and read["snapshot.review_shown"] == 30
 
@@ -173,7 +173,7 @@ def test_the_config_copies_keep_the_operators_keys_and_set_the_snapshots():
     memory = read("memory")
     assert memory["recall"]["max_points"] == 3 and memory["ingest"]["timer"]["enabled"] is False
     sessions = read("sessions")
-    assert sessions["claude"]["archives"] == [] and sessions["claude"]["account_dirs"] == []
+    assert sessions["claude"]["archives"] == []
     assert sessions["codex"]["archives"] == [] and sessions["cowork"]["enabled"] is False
     assert sessions["guard"]["transcript_read"] is True
     assert sessions["cut_list"] == str(added.path / snapshot.CUT_LIST)
@@ -548,7 +548,7 @@ def test_a_root_not_caught_up_refuses_the_cut_and_names_it(change):
                     record.retry = (f"{root_path}/-work-project/s.jsonl",)
             roots.write(conn, "claude", records)
             conn.close()
-    with pytest.raises(snapshot.Refused, match=root_path) as refused:
+    with pytest.raises(snapshot.Refused, match=re.escape(root_path)) as refused:
         snapshot.add(ask("p5", at=AT))
     assert "moxi memory ingest" in refused.value.fix
     assert not snapshot.snapshots_dir().exists()

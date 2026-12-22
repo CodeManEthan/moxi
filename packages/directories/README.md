@@ -28,12 +28,18 @@ so and doctor stops warning.
 - `moxi directories show KIND [--path DIR] [--json]`: one kind's settings with where each
   comes from (the kinds file or the default), its folder for DIR and the rule that gave
   it, its last backup, and every project folder of the kind outside its root.
+- `moxi directories find KIND ITEM [--path DIR] [--json]`: where ITEM is, in the kind's
+  root and then each archive folder. ITEM is a relative path. Exit 0 when it is found, 1
+  when every place answered and it is not there, 75 when an archive or the root was
+  offline and it might still be there, 3 when the session has no folder, 2 for a bad
+  item or an unknown kind.
 - `moxi directories backup [KIND] [--json]`: back up now. With no KIND, every enabled
   kind with a backup command. It runs the command whether or not anything changed, makes
   no retries, waits for the run and prints each result. It exits 0 when every run worked,
-  1 when one failed or was refused, 75 when a backup of a kind is already running (it
-  names that process's pid), and 2 for a kind there is none of or one turned off. A kind
-  backed up elsewhere runs nothing and says so.
+  1 when one failed or was refused, 3 when a kind is held or its command names an
+  archive, 75 when a backup of a kind is already running (it names that process's pid),
+  and 2 for a kind there is none of or one turned off. A kind backed up elsewhere runs
+  nothing and says so.
 
 `moxi-directories-backup` is the pass the timer and the session trigger run; you never
 type it.
@@ -61,6 +67,7 @@ is checked by the setting's rule, and a refused set writes nothing.
 | `enabled` | `true` | whether the kind is in use: its lookup, start line and backup |
 | `root` | `~/<kind>` | where the kind's folders live, one per project; `~` is your home folder on every OS |
 | `exclude` | `[]` | folders whose sessions get no folder of this kind |
+| `archives` | `[]` | folders read after the root, in order, for items you moved off it; read only |
 | `versioning` | `none` | how the folders are versioned; `git` is refused for now |
 | `cap_mib` | `0` | the most the root should hold, in MiB; 0 is no cap |
 | `backup` | `[]` | the backup command, as a list of program and arguments; empty is no backup |
@@ -107,9 +114,11 @@ edits the rows of kinds that exist, so make a new kind with `moxi config set`.
 
 For a session in a folder, each kind's folder is the first of these that answers:
 
-1. **project**: with projects installed, a folder the session's project row names for
-   the kind. projects' rows name no such folder yet, so today this rule only finds the
-   project for rule 4.
+1. **project**: with projects installed, the folder the session's project row names for
+   the directory kind (an absolute path as stored, or a relative path joined to the
+   kind's current root). Adding a project with `moxi projects add` fills each enabled
+   kind's computed path relative to its root, so moving the project's code keeps its
+   folder and moving the kind's root takes the folder with it.
 2. **excluded**: the session is under one of the kind's `exclude` folders: none.
 3. **inside**: the session is under the kind's root: its own folder.
 4. **computed**: the anchor is the session's project root (with projects), else the top
@@ -124,6 +133,56 @@ worktree a session starts in, and every session anywhere inside one git reposito
 that repository's folder: every session under a notes repository at `~/notes` gets
 `~/media/notes`. When projects is installed but can't be read, the rules go on without it
 and the line says so in brackets.
+
+### Archive folders
+
+`archives` is a list of folders Moxi reads after the root. A cloud folder counts when it
+is a normal folder on this machine, such as a OneDrive, Dropbox or iCloud Drive folder,
+or an rclone or SMB mount. The first folder that holds an item wins. The root is always
+where new items go. Moxi never moves an item from one folder to another. You do that
+with your own tools.
+
+```sh
+moxi config set directories kinds.media.archives '["/mnt/media-archive"]'
+```
+
+On Windows an archive is a drive path or a UNC share. In PowerShell, TOML's single-quoted
+strings keep each backslash as written:
+
+```powershell
+moxi config set directories kinds.media.archives '[''E:\media-archive'', ''\\nas\media'']'
+```
+
+An archive has to be an absolute path. It is refused when it is your home folder or
+holds it, or when it nests with a root, an exclude folder, another archive or notes'
+root. A folder below home, including a cloud folder, is accepted. A hand-edited clash
+holds the kind: `list` prints it, and `show`, `backup` and `find` refuse it until the
+clash is fixed.
+
+The lookup still names one place, the folder names below the root. In an archive that
+place is the same names. `moxi directories find KIND ITEM` looks in the root first and
+tests the archives only when the root doesn't hold the item. It does not open the file.
+A missing folder under an archive that answered is not there, and so is a project's
+folder that was never made under a root that is there. These are "may be there" (exit
+75): an archive that does not answer; a project's folder that held files and is now
+missing; and, when the project's folder is missing, a root that lacks the marker of its
+last backup or that used to hold files and is now missing. An empty root that is still
+there is simply empty: moving every item into an archive leaves it that way on purpose.
+A project whose row names a folder outside the root has no place in the archives, so
+`find` looks only in that folder.
+
+Backup and the size cap cover the root only. Doctor's `<kind>: archives` row says the
+archives are not backed up, and the size row says they are not counted. A backup command
+whose argument is a local absolute path that overlaps an archive is refused. A
+destination that is not a path, such as a remote name inside a tool's own config, is not
+checked. Do not point that at an archive: a sync that deletes at the destination would
+delete the copy you moved.
+
+These cases stay open. A different disk mounted at the same path looks like the archive.
+An empty mount that was never recorded holding files, or a missing root that was never
+recorded either, can answer "not there" rather than "may be there". A symlink whose
+spelling is not the archive's configured path is not treated as the archive. After an
+archive has answered, a mount that hangs on the later read can still hang that read.
 
 ## Backup
 
@@ -144,6 +203,8 @@ moxi config set directories kinds.media.backup '["restic", "backup", "{root}"]'
 - The program is an absolute path or a name found on the PATH. A timer's PATH can differ
   from your shell's, so an absolute path is the safe choice; doctor warns when the
   program isn't found.
+- An argument that is a local absolute path must not be an archive folder or lie inside
+  or above one. `~` in an argument is not expanded, so write the path in full.
 - One command covers the whole root: every project's folder of the kind is under it.
 - It runs in directories' state directory, not in the root. Its output goes to
   `backup-<kind>.log` there, which holds the last run only.
@@ -191,11 +252,18 @@ your word. A kind has a command or this setting, never both, so the set is refus
 ### Project folders outside the root
 
 The command and the cap cover the root, and rules 2 to 4 above only answer folders under
-it. Rule 1 can answer one outside it, from a project row's own folder for the kind; such
+it. Rule 1 can answer one outside it, from a project row's own folder set with
+`moxi projects set KEY --dir <kind>=PATH` or stored absolute before the root moved; such
 a folder is not backed up and not counted in the cap, and doctor's `<kind>: outside root`
-row and `moxi directories show KIND` name each one with what it misses. After you change a
-kind's root, the same row names the old root while it still holds files, so you can move
-them into the new one.
+row and `moxi directories show KIND` name each one with what it misses and the fix
+(`moxi projects set KEY --no-dir <kind>`). After you change a kind's root, the same row
+names the old root while it still holds files, so you can move them into the new one.
+Removing a project with `moxi projects remove KEY` is refused when it would move where
+an enabled directory kind's folder is found while that folder still holds files. With
+archives, it is also refused while the project's place in an archive holds files, while
+an archive does not answer, and while any enabled kind is held. Adding a project whose
+root is at, below or above an archive is refused before that root is read; projects
+names directories as the cause and exits 1.
 
 ## The size cap
 
@@ -223,7 +291,8 @@ lock.
 | `<kind>: root` | the root, made or not yet | |
 | `<kind>: backup` | backed up outside Moxi, by the setting; or a walk of the root matches the last backup that worked, with the same root and command; or nothing saved yet | `warn` for no command and no setting, a program not found, changes not backed up yet, a new root or command not run yet, no backup that has worked, or a root missing the file its last backup left |
 | `<kind>: outside root` | for a kind with a command, a cap or the setting: every folder is under the root | `warn` naming each folder outside it and what it misses, or that projects can't be read |
-| `<kind>: size` | with a cap: the size, under the cap | `warn` past the cap, with the three largest folders |
+| `<kind>: archives` | when the kind has archives: each one answered; they are not backed up | `warn` when one did not answer, with the reason |
+| `<kind>: size` | with a cap: the size, under the cap; archives are not counted | `warn` past the cap, with the three largest folders |
 | `<kind>: names` | | `warn`, after a walk, with how many names under the root are not valid Unicode, which a backup program can skip or refuse |
 | `<kind>: export` | | `warn` when `export` is on |
 | `backup timer` | when a kind has a command: `backup.timer` is on | `off` when it is off, saying when passes run |
@@ -240,6 +309,8 @@ where it is used, so an edit takes effect at the next read.
 |---|---|---|
 | `backup.session_end` | `true` | start a backup pass when an agent session's turn or the session ends |
 | `backup.timer` | `false` | also run a pass every 15 minutes, outside sessions |
+| `archives.answer_wait_s` | `5.0` | seconds a command, doctor or show waits for archive folders |
+| `archives.start_wait_ms` | `500` | milliseconds the start row waits for archive folders |
 
 directories asks nothing at install or at a session start.
 
@@ -247,8 +318,10 @@ directories asks nothing at install or at a session start.
 
 Interface 1, `moxi_directories.api`, through `moxi.modules.load("directories",
 interface=1)`: `kind_settings()` (every kind's settings as read), `kind_dir(name, path)`
-and `kind_dirs(path)` (a `Resolution(dir, rule, warning)` per enabled kind for a session
-in `path`, from one read of projects).
+and `kind_dirs(path)` (a `Resolution(dir, rule, warning, place)` per enabled kind for a
+session in `path`, from one read of projects). `place` is the folder names below the
+root. Interface 2 adds `find_item(name, path, item)`, a `Find(outcome, path, reason)`.
+Load interface 2 when you call it.
 
 ## Install
 

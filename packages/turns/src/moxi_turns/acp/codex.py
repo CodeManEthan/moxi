@@ -308,6 +308,7 @@ PROFILE = Profile(
                "a subagent's call on Linux",
     reject_fallback="cancel",
     pre_tool_complete=True,
+    no_ask_modes=("agent-full-access",),
     prompt_guard=prompt_guard,
     idle_question_prompt=True,
     agents=("shell",),

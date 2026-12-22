@@ -1,7 +1,8 @@
 """sessions' doctor checks, `rows()`, which the announcement's `DOCTOR` names: one row per
 harness root, then `cowork`, Claude Desktop's local Cowork roots, then `archives`,
 whether each archive folder answers, then `retention`, each harness's transcript
-retention as set, `shell tails`, the bounded kept output, then `guard`, then `cut list`.
+retention as set, `shell tails`, the bounded kept output, `uploads`, the upload store,
+then `guard`, then `cut list`.
 
 * `ok`: the root is readable. For Codex the imports file beside the sessions root is
   readable too, or absent (an absent one means the user never imported). For OpenCode the
@@ -34,14 +35,24 @@ switch is on, or a setting holds a value that isn't one. It never changes a sett
 The `shell tails` row is `off` before an ended Claude Code shell tail has been kept, and
 otherwise reports the bytes in the current and older generations of `shell-tails.jsonl`.
 
+The `uploads` row is the upload store's (`moxi_sessions.uploads`):
+
+* `off`: nothing was ever uploaded and every format loads.
+* `ok`: the stored sessions per harness, and the last upload's time and counts.
+* `warn`: a format's entry point won't load (named), a stored file can't be opened, the
+  record disagrees with the store (the next upload writes it again from the store), or a
+  page's upload run is stale (`moxi_sessions.uploadruns`: the sessions page's next upload
+  removes it).
+
 The `guard` row is the transcript-read guard's (`moxi_sessions.readguard`):
 
 * `off`: neither `guard.transcript_read` nor turns' `guards.run` turns it on.
-* `ok`: it is on and turns is installed to enforce it; the detail names what turned it on
-  and the roots it keeps agents out of.
-* `warn`: it is on and turns is absent, so nothing enforces it; or turns' guard loader
-  reports a problem with it; or the switch or the roots can't be read. The guard lets
-  every call through on a fault, so a fault shows here, not as a refusal.
+* `ok`: it is on, turns is installed to enforce it and turns offers the shell interface;
+  the detail names what turned it on and the roots it keeps agents out of.
+* `warn`: it is on and turns is absent, so nothing enforces it; turns is installed but
+  offers no shell interface, so shell commands aren't judged until turns is updated; or
+  turns' guard loader reports a problem with it; or the switch or the roots can't be read.
+  The guard lets every call through on a fault, so a fault shows here, not as a refusal.
 
 The `cut list` row is the cut list sessions' config names (`cut_list`,
 `moxi_sessions.cutlist`):
@@ -248,11 +259,12 @@ GUARD_FIX = "moxi install sessions --with turns"
 
 def guard_row(env=None) -> Row:
     """The transcript-read guard: `off`, `ok` when on and turns enforces it, `warn` when
-    on and nothing does, while the configured cut list can't be loaded, or on a fault."""
+    on and nothing does, when turns offers no shell interface, while the configured cut
+    list can't be loaded, or on a fault."""
     import moxi.modules
 
-    from .readguard import (GUARD_ID, SWITCH, _cut_fault, archive_roots, guard_cowork_roots,
-                            transcript_roots)
+    from .readguard import (GUARD_ID, SHELL_INTERFACE, SWITCH, _cut_fault, archive_roots,
+                            guard_cowork_roots, transcript_roots)
     from .settings import current
 
     try:
@@ -279,6 +291,11 @@ def guard_row(env=None) -> Row:
         return Row(MODULE, "guard", "warn",
                    f"the transcript-read guard is on ({on}) but turns' guard loader "
                    f"reports: {problem}")
+    if SHELL_INTERFACE not in moxi.modules.load("turns").interfaces:
+        return Row(MODULE, "guard", "warn",
+                   f"the transcript-read guard is on ({on}) but turns offers no shell "
+                   "interface, so shell commands aren't judged until turns is updated",
+                   "moxi install turns")
     try:
         roots = sorted({r for _, r in transcript_roots(env)})
         roots += [croot for _, croot in guard_cowork_roots(env) if croot not in roots]
@@ -317,13 +334,14 @@ def _in_turns(guard_id: str, env) -> tuple[object | None, str | None]:
 
 def rows() -> Iterator[Row]:
     """One row per harness root, in the order Claude Code, Codex, OpenCode, then
-    `cowork`, `archives`, `retention`, `shell tails`, `guard` and `cut list`."""
+    `cowork`, `archives`, `retention`, `shell tails`, `uploads`, `guard` and `cut list`."""
     for harness in HARNESSES:
         yield check(harness)
     yield cowork_row()
     yield archives_row()
     yield retention_row()
     yield shell_tails_row()
+    yield uploads_row()
     yield guard_row()
     yield cut_list_row()
 
@@ -395,6 +413,51 @@ def shell_tails_row() -> Row:
                f"{total:,} bytes in {STORE_NAME}{generations}")
 
 
+def uploads_row() -> Row:
+    """The upload store: what it holds per harness and the last upload, or what is
+    wrong with it."""
+    from . import uploadruns, uploads
+    from .formats import installed
+
+    try:
+        broken = installed().broken
+        held = uploads.store_sessions()
+        record = uploads.read_record()
+        unreadable = uploads.unreadable_files()
+        disagree = uploads.disagreements()
+        stale = uploadruns.stale_runs()
+    except OSError as exc:
+        return Row(MODULE, "uploads", "warn", f"the upload store can't be read: {_why(exc)}")
+    problems = [f"format {name} {why}" for name, why in broken]
+    if unreadable:
+        problems.append(f"{len(unreadable)} stored file(s) can't be opened: "
+                        + ", ".join(unreadable[:3]))
+    if disagree:
+        problems.append("the record disagrees with the store (the next upload writes it "
+                        "again): " + "; ".join(disagree[:3]))
+    if stale:
+        problems.append(f"{len(stale)} upload run(s) from the sessions page are stale (the "
+                        "page's next upload removes them): " + ", ".join(stale[:3]))
+    if problems:
+        return Row(MODULE, "uploads", "warn", "; ".join(problems))
+    if not held and not record["uploads"]:
+        return Row(MODULE, "uploads", "off", "nothing has been uploaded")
+    per: dict[str, int] = {}
+    for harness, _session in held:
+        per[harness] = per.get(harness, 0) + 1
+    parts = [", ".join(f"{count} {harness}" for harness, count in sorted(per.items()))
+             or "no stored session"]
+    last = next((e for e in reversed(record["uploads"]) if e.get("counts") is not None),
+                None)
+    if last is not None:
+        from moxi import times
+
+        counts = last.get("counts") or {}
+        parts.append(f"last upload {times.moment(last.get('at') or 0)}: "
+                     + ", ".join(f"{key} {value}" for key, value in counts.items()))
+    return Row(MODULE, "uploads", "ok", "; ".join(parts))
+
+
 __all__ = ["rows", "check", "cowork_row", "archives_row", "retention_row",
-           "shell_tails_row", "guard_row", "cut_list_row", "GUARD_FIX", "ARCHIVES_FIX",
-           "MODULE"]
+           "shell_tails_row", "uploads_row", "guard_row", "cut_list_row", "GUARD_FIX",
+           "ARCHIVES_FIX", "MODULE"]

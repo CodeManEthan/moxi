@@ -96,6 +96,10 @@ and `COMMANDS` are read from them. Its other fields, each optional:
     search       `[catalog.search]`: per system (`linux`, `macos`, `windows`), the folders
                  the harness's own installers use, tried in order after `PATH` for a
                  launch or a sign-in read asked from another machine (`targets.locate`)
+    background_stop_line
+                 a regular expression for the line the harness writes to its run log when
+                 it stops background work still running at its run's end; left out where
+                 it writes none (`tick.background_stopped`)
     signin       `[catalog.signin]`: how its sign-in is read (`signin`): `status`, the
                  status command's arguments after the found command; `login`, what the
                  user runs to sign in; `env`, the harness's own sign-in names in the
@@ -152,8 +156,9 @@ What this module gives the rest of the launcher:
   class.
 - `refuse_values(harness, values, chosen=...)`: the rules between a launch's values that
   `when` and `offered_with` state, each refused with its own words, and the rules no row
-  states: a scratch launch can't recycle itself (`refuse_scratch_recycle`), and a
-  `stop_at` is a multiple `<k>x` past a `warn_at` mark (`refuse_stop_mark`).
+  states: a scratch launch can't recycle itself (`refuse_scratch_recycle`), a
+  `stop_at` is a multiple `<k>x` past a `warn_at` mark (`refuse_stop_mark`), and a
+  `hand_in_root` names an existing folder (`refuse_hand_in_root`).
 - `Row.check(value)` and `Row.tokens(mode, value, cwd=...)`: a value checked against its
   row, and the tokens one mode spells it as.
 - `fit(harness, mode, values, chosen)`: the modes rule. A composed command carries only
@@ -839,7 +844,9 @@ FORK_CLASSES = ("copy", "drop", "own")
 WHEN_FIELDS = ("requires", "condition", "target", "refused", "hint")
 #: The harnesses whose sessions cache's timer asks about when cache does not say
 #: (`cache_timed`): a cache that publishes no `TIMED_HARNESSES` keeps clock records for
-#: Claude sessions only.
+#: Claude sessions only. A cache that also publishes `TIMED_HEADLESS_HARNESSES` times
+#: those too, and a launcher offers their rows only where its composer refuses them on a
+#: launch with a window.
 CACHE_TIMED = ("claude",)
 SPELLING_FIELDS = ("flag", "value", "join")
 PLACEHOLDERS = ("{value}", "{toml}", "{cwd_toml}")
@@ -1567,9 +1574,11 @@ class Catalog:
     `passthrough`, whether unknown flags pass on; `reach`, the path-list row that takes
     folders the launcher tells a plain harness it may write;
     `env_remove`, the names taken out of the child's environment; `search`, per system,
-    the folders its installers use; `signin`, how its sign-in is read; `traits`, what
-    the launcher does with its launched session (`Traits`); and `trust`, how a plain
-    harness settles folder trust (each None when its file says nothing of it)."""
+    the folders its installers use; `background_stop_line`, the compiled pattern of the
+    line it logs when it stops background work at its run's end; `signin`, how its
+    sign-in is read; `traits`, what the launcher does with its launched session
+    (`Traits`); and `trust`, how a plain harness settles folder trust (each None when its
+    file says nothing of it)."""
 
     harness: str
     rows: Mapping[str, Row]
@@ -1585,6 +1594,7 @@ class Catalog:
     env_remove: tuple[str, ...] = ()
     search: Mapping[str, tuple[str, ...]] = field(
         default_factory=lambda: MappingProxyType({}))
+    background_stop_line: re.Pattern[str] | None = None
     signin: Signin | None = None
     traits: Traits = field(default_factory=Traits)
     trust: Trust | None = None
@@ -1787,8 +1797,8 @@ def parse_text(text: str, *, harness: str, source: str = "catalog") -> Catalog:
 
 #: The `[catalog]` table's fields.
 META_FIELDS = ("harness", "checked", "help", "composer", "command", "links",
-               "passthrough", "reach", "env_remove", "modes", "search", "signin",
-               "traits", "trust")
+               "passthrough", "reach", "env_remove", "background_stop_line", "modes",
+               "search", "signin", "traits", "trust")
 #: The keys of `[catalog.traits]`, each with the values it takes; an absent key takes
 #: its first value (`Traits`, whose fields document each one).
 TRAITS: Mapping[str, tuple[object, ...]] = MappingProxyType({
@@ -2033,6 +2043,15 @@ def _meta(meta, harness, source, mode_names: Sequence[str], rows: Mapping[str, R
     env_remove = meta.get("env_remove", [])
     if not _str_list(env_remove) or not all(_ENV_NAME.fullmatch(n) for n in env_remove):
         raise bad("[catalog] env_remove is not a list of environment names")
+    stop_line = meta.get("background_stop_line")
+    if stop_line is not None:
+        if not isinstance(stop_line, str) or not stop_line.strip():
+            raise bad("[catalog] background_stop_line is not a regular expression")
+        try:
+            stop_line = re.compile(stop_line)
+        except re.error as exc:
+            raise bad("[catalog] background_stop_line is not a regular expression "
+                      f"({exc})") from None
     checked = meta.get("checked")
     if checked is not None and not (isinstance(checked, str)
                                     and _VERSION.fullmatch(checked)):
@@ -2059,6 +2078,7 @@ def _meta(meta, harness, source, mode_names: Sequence[str], rows: Mapping[str, R
             "modes": MappingProxyType(tables), "composer": composer, "command": program,
             "links": None if links is None else tuple(links),
             "passthrough": passthrough, "reach": reach, "env_remove": tuple(env_remove),
+            "background_stop_line": stop_line,
             "search": _search(meta.get("search"), bad),
             "signin": _signin(meta.get("signin"), bad),
             "traits": _traits(meta.get("traits"), composer, bad), "trust": trust}
@@ -2586,13 +2606,14 @@ def refuse_values(harness: str, values: Mapping[str, object], *,
       `offered_with` row is at its default, which leaves it nothing to do.
 
     A row not in `values` is not offered here and is not looked at. First come
-    `refuse_scratch_recycle` and `refuse_stop_mark`, so a launch, its preview and
-    `presets check` all refuse those pairs in their own words. Run limits are checked
+    `refuse_scratch_recycle`, `refuse_stop_mark` and `refuse_hand_in_root`, so a launch,
+    its preview and `presets check` all refuse those in their own words. Run limits are checked
     here too, so a preset and a typed launch reject the same negative or unsupported
     value."""
     refuse_scratch_recycle(values)
     refuse_compact_recycle(values)
     refuse_stop_mark(values)
+    refuse_hand_in_root(values)
     from . import run_limit
 
     run_limit.refuse(harness, values)
@@ -2702,6 +2723,31 @@ def refuse_stop_mark(values: Mapping[str, object]) -> None:
                        f"set stop_at past {warn}, such as {below + 0.5:g}x")
 
 
+class HandInRoot(Refused):
+    """A `hand_in_root` that names no existing folder."""
+
+    code = "no-hand-in-root"
+
+
+#: The row naming the extra folder a stopped session may write its notes in.
+HAND_IN_ROOT = "hand_in_root"
+#: usage's interface that names that folder's stamp.
+STOP_ROOT_USAGE_INTERFACE = 11
+#: The row that latches the stop at the first commit past the warn mark.
+STOP_AT_COMMIT = "stop_at_commit"
+#: usage's interface that names that switch's stamp.
+STOP_AT_COMMIT_USAGE_INTERFACE = 13
+
+
+def refuse_hand_in_root(values: Mapping[str, object]) -> None:
+    """Refuse `HandInRoot` when `values` set a `hand_in_root` that is not an existing
+    folder."""
+    root = values.get(HAND_IN_ROOT)
+    if is_set(root) and not os.path.isdir(str(root)):
+        raise HandInRoot(HAND_IN_ROOT, f"hand_in_root {root} is not an existing folder",
+                         "name a folder that exists, or leave hand_in_root out")
+
+
 def _met(need: When, values: Mapping[str, object], avail: Callable[[str], bool],
          harness: str | None) -> bool:
     if not all(avail(module) for module in need.requires):
@@ -2736,18 +2782,28 @@ def slots_here() -> bool:
 
 def cache_timed() -> tuple[str, ...]:
     """The harnesses whose sessions cache's timer asks about: cache's own
-    `TIMED_HARNESSES`, else `CACHE_TIMED` when cache is absent, does not load or does
-    not publish it."""
+    `TIMED_HARNESSES`, then its `TIMED_HEADLESS_HARNESSES` (those it times whose rows a
+    launcher may offer only where it refuses them on a launch with a window, as this one
+    does), else `CACHE_TIMED` when cache is absent, does not load or does not publish the
+    first name. A cache without the second name adds nothing."""
     from moxi import modules
 
     try:
         found = modules.load("cache", interface=1)
     except Exception:  # noqa: BLE001  (a cache that can't say times what an older one does)
         return CACHE_TIMED
-    named = getattr(found.api, "TIMED_HARNESSES", None) if found.ok else None
-    if not isinstance(named, (tuple, list)) or not all(isinstance(h, str) for h in named):
+    named = _names(getattr(found.api, "TIMED_HARNESSES", None) if found.ok else None)
+    if named is None:
         return CACHE_TIMED
-    return tuple(named)
+    headless = _names(getattr(found.api, "TIMED_HEADLESS_HARNESSES", None)) or ()
+    return named + tuple(h for h in headless if h not in named)
+
+
+def _names(given: object) -> tuple[str, ...] | None:
+    """`given` as a tuple of harness names, or None when it is not a list of strings."""
+    if isinstance(given, (tuple, list)) and all(isinstance(h, str) for h in given):
+        return tuple(given)
+    return None
 
 
 def _cache_timer(harness: str | None) -> str | None:

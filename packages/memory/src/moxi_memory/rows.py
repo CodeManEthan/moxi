@@ -51,6 +51,16 @@ call keeps one line, the tool's name and the path, and loses its input; its
 result gives no tail. The path shown is the matched word alone, never a run of text with
 whitespace in it, so a heredoc or a patch into a secret file doesn't reach the index.
 
+**Outputs paired by place.** The files of a harness in `PAIRED_BY_PLACE` name no call in a
+tool output: sessions tells an output's call by where the two stand, so when a call has no
+output, those after it may be taken for another call's. So for such a harness an output
+gives a tail only when the nearest response before it made a call with its id, and no
+response before it that made a call with that id made one that names a secret path. A line
+that can't be read counts as a response, since it may have been one. `Placed` holds what
+this asks, from the source's start on, so `convert` is given the same one for every batch
+of a read, and the read asks for the kinds `kinds_read` names: every response is seen, one
+that said and called nothing included.
+
 **Recall answers.** On Claude Code a recall's fork answers each round as a background
 task: Claude Code hands the answer to the main session as a `task` message holding a
 `<task-notification>` notice whose `<task-id>`, the notice's first element, is the
@@ -79,6 +89,9 @@ from typing import Any
 #: The record kinds a read asks sessions for. A record's place among its line's records
 #: is counted among these kinds alone, so every read must ask for the same ones.
 KINDS = ("message", "tool_call", "tool_result")
+#: The kinds that give no row and no key, read only to see every response of a harness in
+#: `PAIRED_BY_PLACE`.
+RESPONSE_KINDS = ("malformed", "request")
 
 #: How many characters of a message tier 1 keeps.
 MESSAGE_CHARS = 16384
@@ -93,6 +106,10 @@ MARGIN = 65536
 #: How far a trim of a stored cut reaches, in characters other than those secrets sees
 #: through: from the cut to the first whitespace at least this far away.
 EDGE_CHARS = 64
+
+#: The harnesses whose tool outputs are told apart by their place alone (the module's
+#: "Outputs paired by place").
+PAIRED_BY_PLACE = frozenset({"antigravity"})
 
 #: A row's kind for a tool call; a message's row takes its role.
 TOOL = "tool"
@@ -139,6 +156,43 @@ class Tail:
     turn_id: str | None
     failed: bool
     text: str
+
+
+@dataclass
+class Placed:
+    """Which outputs of one read of a source in `PAIRED_BY_PLACE` can be no secret file's
+    (the module's "Outputs paired by place"). `response` is the place of the newest
+    response seen, `nearest` the ids of its calls and `names_secret` whether one of them
+    names a secret path; `beside_secret` holds the ids of the calls of every response that
+    made such a call."""
+
+    response: tuple[Any, Any] | None = None
+    nearest: set[str] = field(default_factory=set)
+    names_secret: bool = False
+    beside_secret: set[str] = field(default_factory=set)
+
+    def note(self, record: Any) -> None:
+        """Start a new response when `record` is the first of one, or of a line that can't
+        be read and so may have been one."""
+        if not (record.kind in ("tool_call", "request", "malformed")
+                or record.kind == "message" and record.role == "assistant"):
+            return
+        at = record.at if isinstance(record.at, Mapping) else {}
+        place = (at.get("line"), at.get("offset"))
+        if place != self.response:
+            self.response, self.nearest, self.names_secret = place, set(), False
+
+    def called(self, call_id: str | None, *, is_secret: bool) -> None:
+        """Remember a call of the newest response."""
+        if call_id is not None:
+            self.nearest.add(call_id)
+        self.names_secret = self.names_secret or is_secret
+        if self.names_secret:
+            self.beside_secret |= self.nearest
+
+    def sure(self, call_id: str | None) -> bool:
+        """Whether the output with this id, the next in the file, gives a tail."""
+        return call_id in self.nearest and call_id not in self.beside_secret
 
 
 @dataclass
@@ -422,12 +476,17 @@ def _tool_name(record: Any) -> str:
     return record.name if isinstance(record.name, str) and record.name else "?"
 
 
+def kinds_read(harness: str) -> tuple[str, ...]:
+    """The record kinds a read of `harness` that makes rows asks sessions for."""
+    return (*KINDS, *RESPONSE_KINDS) if harness in PAIRED_BY_PLACE else KINDS
+
+
 def convert(records: Iterable[Any], *, source_key: str, main_id: str,
             agent_id: str | None, label: str | None, policy: Policy,
             writer: Callable[[Any], str | None],
             secret_calls: set[str] | frozenset[str] = frozenset(),
-            recall_fork: Callable[[str, float | None], bool] | None = None
-            ) -> Converted:
+            recall_fork: Callable[[str, float | None], bool] | None = None,
+            placed: Placed | None = None) -> Converted:
     """The rows and tails one batch of records gives.
 
     `main_id` is the main session's id, which every row carries; `agent_id` is the
@@ -436,14 +495,23 @@ def convert(records: Iterable[Any], *, source_key: str, main_id: str,
     ids already known to be secret-path calls of this source, whose results give no
     tail. `recall_fork(task_id, time)` says whether a task id is a recall's fork, for a
     notice of that time (the record's, None when unknown); a `task` message's recall
-    notices are left out (the module's "Recall answers"). A subagent's records give
-    tier 1 rows only."""
+    notices are left out (the module's "Recall answers"). `placed` is the read's own
+    `Placed`, the same one for each of its batches, None when this batch is the whole
+    read. A subagent's records give tier 1 rows only."""
     from moxi_secrets import secret_path
 
     records = list(records)
     out = Converted()
     known_secret = set(secret_calls)
-    for record, key in zip(records, keys(records, source_key)):
+    placed = Placed() if placed is None else placed
+    in_rows = iter(keys([r for r in records if r.kind not in RESPONSE_KINDS], source_key))
+    for record in records:
+        by_place = record.harness in PAIRED_BY_PLACE
+        if by_place:
+            placed.note(record)
+        if record.kind in RESPONSE_KINDS:
+            continue
+        key = next(in_rows)
         when = _known(record.time)
         if isinstance(when, (int, float)):
             out.newest = when if out.newest is None else max(out.newest, when)
@@ -467,8 +535,11 @@ def convert(records: Iterable[Any], *, source_key: str, main_id: str,
         elif record.kind == "tool_call":
             name = _tool_name(record)
             path = secret_path(record.input)
+            call_id = _known(record.call_id)
+            if by_place:
+                placed.called(None if call_id is None else str(call_id),
+                              is_secret=path is not None)
             if path is not None:
-                call_id = _known(record.call_id)
                 if call_id is not None:
                     known_secret.add(str(call_id))
                     out.secret_calls.add(str(call_id))
@@ -486,6 +557,8 @@ def convert(records: Iterable[Any], *, source_key: str, main_id: str,
             call_id = _known(record.call_id)
             if call_id is not None and str(call_id) in known_secret:
                 continue
+            if by_place and not placed.sure(None if call_id is None else str(call_id)):
+                continue
             output = record.output if isinstance(record.output, str) else ""
             if not output.strip():
                 continue
@@ -494,8 +567,9 @@ def convert(records: Iterable[Any], *, source_key: str, main_id: str,
     return out
 
 
-__all__ = ["KINDS", "MESSAGE_CHARS", "TOOL_CHARS", "MARGIN", "EDGE_CHARS", "TOOL",
-           "UNSCANNED", "Policy", "Row", "Tail", "Converted", "redact_version", "redact",
-           "keep_head", "keep_tail", "recut_head", "recut_tail", "hide_cut_edges",
+__all__ = ["KINDS", "MESSAGE_CHARS", "TOOL_CHARS", "MARGIN", "EDGE_CHARS",
+           "PAIRED_BY_PLACE", "RESPONSE_KINDS", "TOOL", "UNSCANNED", "Policy", "Row", "Tail",
+           "Placed", "Converted", "redact_version", "redact", "keep_head", "keep_tail", "recut_head",
+           "recut_tail", "hide_cut_edges",
            "line_id", "keys", "DELIVERED_WRITERS", "TASK_WRITER", "tier_one_message",
-           "without_recall_answers", "model_answer", "convert"]
+           "without_recall_answers", "model_answer", "kinds_read", "convert"]

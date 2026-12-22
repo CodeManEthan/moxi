@@ -1,4 +1,4 @@
-"""The rounds read API, interfaces 1 to 9: what the rounds on this machine say, read in
+"""The rounds read API, interfaces 1 to 9, 11 and 12: what the rounds on this machine say, read in
 process.
 
 A module that takes rounds as optional reaches this through the core, `available()`
@@ -77,6 +77,20 @@ Interface 9 adds one call that lets several calls share their reads:
   log is unchanged, however many of its stages' needs ask about it; calls made inside
   one `with reading():` block share those reads, and the launcher's tick runs its whole
   pass in one. A log that changes is read again, and nothing is kept past the block.
+
+Interface 11 adds two calls for whoever orders work by urgency level, such as the
+launcher's queue (10 is left for other work):
+
+- `levels()`: the configured urgency levels in order, each with its `name`, `order`,
+  `runs` (`alone`, `batched` or `never`), `plain`, `asks` and `doc`.
+- `build_levels(stages)`: for each `(round, stage)` of `stages`, the level its open
+  build is at, in the order asked: its newest recorded level (`level`, `as_set`,
+  `order`, `rank`, `configured`), or for a build marked urgent before levels the plain
+  level at rank 0 with `old_urgent` true, or None for a stage whose open build has
+  neither, or that has no open build.
+
+Interface 12 adds to interface 4's call, for a queue that waits for a build's verdict:
+`check_due` may answer `check-waits-verdict`, and every answer carries `early`.
 
 A read never writes: no log, no generated file, and not the index either, the one
 exception being `make_step_scratch`, which makes a step's scratch folder and its
@@ -387,22 +401,56 @@ def check_due(name: str, stage: str) -> dict:
     4), as `moxi rounds next` and the check's own records read it.
 
     Returns `{"round", "stage", "due", "reason", "detail", "cwd", "lead", "tip",
-    "run"}`. With `due` false, `reason` is the first that applies of, in this order,
+    "run", "early"}`. With `due` false, `reason` is the first that applies of, in this order,
     `build-ended` (no open build), `check-passed-at-tip`, `check-failed-at-tip` (a run
     at the tip failed and none passed there), `check-not-ready` (`next` reads the check
     step as other than ready), `check-in-line` (a check of the stage waits in the
-    machine's check line or holds a place of its lock) and `check-step-owned` (the
-    check step has a worker record, a name or `queued`), and `detail` says it in a
-    line; both are None when due. `cwd` is the build's worktree, `lead` the round's
+    machine's check line or holds a place of its lock), `check-step-owned` (the
+    check step has a worker record, a name or `queued`) and, from interface 12,
+    `check-waits-verdict` (the project's check table sets `wait_for_verdict` and the
+    stage's verification does not count at the tip), and `detail` says it in a line; both are None when due. `cwd` is the build's worktree, `lead` the round's
     lead's name and `tip` the branch's tip, each None where it can't be read. `run` is
     `{"n", "exit", "log"}` for the run a `-at-tip` reason names (its event number, exit
-    code, None when it was ended at its time limit, and output file), else None. Takes
+    code, None when it was ended at its time limit, and output file), else None.
+    `early` (interface 12) is true with `check-waits-verdict` where the table's
+    `precheck_before_verdict` names any part, and false on every other answer. Takes
     no lock and writes nothing.
 
     Raises `BadArgument` or `BadName` for invalid arguments, and `UnknownProject`,
     `NoFolder`, `NoRound` or `Unreadable` for a round that can't be read.
     """
     return launch_reads.check_due(name, stage)
+
+
+@_one_read
+def levels() -> list[dict]:
+    """The urgency levels `[levels]` configures, in order (interface 11): each
+    `{"name", "order", "runs", "plain", "asks", "doc"}`. Takes no lock and writes
+    nothing. Raises `moxi.config.ConfigError` for a config that can't be read."""
+    from . import levels as level_reads
+
+    return [one.row() for one in level_reads.configured()]
+
+
+@_one_read
+def build_levels(stages) -> list[dict | None]:
+    """For each `(round, stage)` of `stages`, the level its open build is at, in the
+    order asked (interface 11). A build is open from its commission until it lands or
+    ends, in a round that is open. Each answer is None for a stage with no open build, or
+    whose open build has neither a level on record nor an urgent mark; else
+    `{"level", "as_set", "order", "rank", "configured", "old_urgent"}`. `as_set` is what
+    the level declared when it was set (`runs`, `lands_while_paused`, and `side`:
+    `before`, `plain` or `after` the plain level), which every reader takes over the
+    config. `order` is the level's configured order while its name is still configured
+    on that side, else the edge of the side next to the plain level, `configured` false.
+    A build marked urgent and with no level on record is at the plain level, rank 0,
+    `old_urgent` true. Takes no lock and writes nothing.
+
+    Raises `BadName`, `UnknownProject`, `NoFolder`, `NoRound` or `Unreadable` for a
+    round that can't be read."""
+    from . import levels as level_reads
+
+    return level_reads.build_levels([(name, stage) for name, stage in stages])
 
 
 @_one_read
@@ -453,9 +501,9 @@ def check_requests(project: str | None = None) -> dict:
     """Each open request for a check in a cloud session (interface 6), across every
     open round or those of `project`: `{"requests", "unreadable"}`. Each request is
     `{"round", "stage", "repo", "tip", "merge_base", "branch", "n", "at", "worktree"}`:
-    the newest request of an open build with no result recorded for its branch yet, `n`
-    its line in the round's log and `worktree` the build's. A request stays here until
-    `moxi rounds check` reads its result. `unreadable` names each round whose log can't
+    the newest request of an open build whose result `moxi rounds check` has not
+    recorded yet, one that says the check didn't finish included, `n` its line in the
+    round's log and `worktree` the build's. `unreadable` names each round whose log can't
     be read. Takes no lock, reads no git and writes nothing.
 
     Raises `UnknownProject` or `NoFolder` for a `project` with no rounds folder.
@@ -474,8 +522,9 @@ def check_runs() -> list[dict]:
 
     Each row is `{"check_lock", "run_tag", "expect_mib", "orphan"}`: the place's number,
     the run's `MOXI_RUN_TAG`, and the peak the check line expects of the run in MiB, by
-    the rule it keeps room for a held run to grow by (`check_line.growth_mib`): the
-    record's `expect_mib`, else `check_lock.need_mib` when above 0, else None. Settings
+    the rule it keeps room for a held run to grow by (`check_line.held_expect_mib`): the
+    record's `expect_mib`, else its declared `memory_mib`, else `check_lock.need_mib` when
+    above 0, else None. Settings
     that can't be read count as none set. Reads files only, takes no lock and writes
     nothing.
     """
@@ -489,7 +538,6 @@ def check_runs() -> list[dict]:
     except config.ConfigError:
         settings = {}
     limits = checking.lock_limits(settings)
-    need = limits.need_mib if limits.need_mib > 0 else None
     path = checking.lock_file()
     found = []
     for k in check_line.places(path, limits.at_once):
@@ -501,17 +549,20 @@ def check_runs() -> list[dict]:
         tag = None if record is None else record.get("run_tag")
         if not isinstance(tag, str) or not tag:
             continue
-        expect = check_line.Held(k, record, orphan=orphan).expect_mib
-        found.append({"check_lock": k, "run_tag": tag,
-                      "expect_mib": need if expect is None else expect, "orphan": orphan})
+        expect = check_line.held_expect_mib(check_line.Held(k, record, orphan=orphan),
+                                            limits.need_mib)
+        found.append({"check_lock": k, "run_tag": tag, "expect_mib": expect,
+                      "orphan": orphan})
     return found
 
 
 __all__ = [
+    "build_levels",
     "builds",
     "check_due",
     "check_requests",
     "check_runs",
+    "levels",
     "make_step_scratch",
     "operator_items",
     "questions",

@@ -65,6 +65,11 @@ def rows() -> Iterator[Row]:
         return
     yield _kinds_row(found)
     for kind in found:
+        if kind.is_held:
+            yield Row(MODULE, f"{kind.name}: held", "fail", "; ".join(kind.hold),
+                      "fix the clash with moxi config set directories, or in "
+                      f"{kinds.path()}")
+            continue
         if not kind.enabled:
             yield Row(MODULE, kind.name, "off", f"directory kind {kind.name} is turned off",
                       f"moxi config set directories kinds.{kind.name}.enabled true")
@@ -99,6 +104,8 @@ def _kind_rows(kind) -> Iterator[Row]:
     outside = _outside_row(kind)
     if outside is not None:
         yield outside
+    if kind.archives:
+        yield _archives_row(kind)
     if kind.cap_mib > 0:
         yield _size_row(kind, walk_once())
     if walked and walked[0] is not None and walked[0].odd_names:
@@ -239,20 +246,61 @@ def _shown(path: str) -> str:
     return path.encode("utf-8", "backslashreplace").decode("utf-8")
 
 
+def _counted(kind, text: str) -> str:
+    if kind.archives:
+        return text + "; archives are not counted"
+    return text
+
+
+def _archives_row(kind) -> Row:
+    """The kind's archives: not backed up, and offline when a folder did not answer."""
+    from . import guard
+
+    name = f"{kind.name}: archives"
+    answers = guard.judge([(kind.name, os.fspath(archive)) for archive in kind.archives],
+                          wait_s=guard.answer_wait_s())
+    _outside, named, skipped, warning = coverage.survey(kind)
+    bits = ["not backed up by Moxi"]
+    offline = []
+    for archive in kind.archives:
+        answer = answers[os.fspath(archive)]
+        if answer.ok:
+            bits.append(f"{archive} answered")
+        else:
+            offline.append(f"{archive} is offline ({answer.reason})")
+    bits.extend(offline)
+    bits.extend(named)
+    bits.extend(skipped)
+    taken = state.read(kind.name).get("taken")
+    if isinstance(taken, dict) and isinstance(taken.get("root"), str):
+        if guard.overlaps(taken["root"], [os.fspath(archive) for archive in kind.archives]):
+            bits.append(f"the old root {taken['root']} overlaps an archive and was not "
+                        "read")
+    if warning:
+        bits.append(warning)
+    detail = "; ".join(bits)
+    if offline:
+        return Row(MODULE, name, "warn", detail,
+                   f"mount the folder, or remove it from kinds.{kind.name}.archives")
+    return Row(MODULE, name, "ok", detail)
+
+
 def _size_row(kind, found) -> Row:
     name = f"{kind.name}: size"
     cap = f"{kind.cap_mib} MiB"
     if found is None:
-        return Row(MODULE, name, "ok", f"nothing saved yet; the cap is {cap}")
+        return Row(MODULE, name, "ok", _counted(kind, f"nothing saved yet; the cap is {cap}"))
     if not state.over_cap(kind.cap_mib, found.size_bytes):
-        return Row(MODULE, name, "ok", f"{_mib(found.size_bytes)} of its cap of {cap}")
+        return Row(MODULE, name, "ok",
+                   _counted(kind, f"{_mib(found.size_bytes)} of its cap of {cap}"))
     named = ", ".join(f"{_shown(os.path.join(kind.root, *parts))} ({_mib(size)})"
                       for parts, size in largest(found))
     text = f"{_mib(found.size_bytes)}, past its cap of {cap}"
     if named:
         text += f"; the largest folders: {named}"
-    return Row(MODULE, name, "warn", text, f"move or remove files under {kind.root}, or "
-               f"raise the cap: moxi config set directories kinds.{kind.name}.cap_mib MIB")
+    return Row(MODULE, name, "warn", _counted(kind, text),
+               f"move or remove files under {kind.root}, or raise the cap: "
+               f"moxi config set directories kinds.{kind.name}.cap_mib MIB")
 
 
 def _timer_row(found) -> Row | None:

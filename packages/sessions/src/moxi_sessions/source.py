@@ -7,10 +7,10 @@ session facts a read found beside its records, taken from the same snapshot as t
 **The roots.** Each harness has one root a read starts from when its caller hands none in:
 Claude Code's projects root, Codex's sessions root and OpenCode's database. Each is the
 config key that names it when one does, else the harness's own default over the
-environment the caller hands in (this process's when it hands in none). Claude can then
-have more live projects roots, one for each account folder in `claude.account_dirs`.
-No reader reaches a root its caller did not give or configure. Pi's root is read by
-`pi_root`, from config `pi.root` or Pi's own rule.
+environment the caller hands in (this process's when it hands in none). Each configured
+account in the core `accounts` list adds the root the harness uses under that account's
+environment. No reader reaches a root its caller did not give or configure. Pi's root is
+read by `pi_root`, from config `pi.root` or Pi's own rule.
 
 **The cut list.** When sessions' config names a cut list (`cut_list`,
 `moxi_sessions.cutlist`), past sessions are read only from it: `roots()` gives the
@@ -35,6 +35,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, BinaryIO, NamedTuple
 
+from moxi import accounts as moxi_accounts
+from moxi import archives as moxi_archives
 from moxi import harnesses as harness_table
 from moxi import paths as moxi_paths
 from moxi.config import ConfigError
@@ -854,50 +856,104 @@ def _norm_path(path: str | os.PathLike) -> str:
     return os.path.normpath(os.fspath(path))
 
 
+#: The upload store's folder under sessions' data dir, and where each harness's sessions
+#: sit in it: a Claude Code projects root, a Codex sessions root, an OpenCode database.
+UPLOADS_DIR = "uploads"
+UPLOAD_PARTS = {CLAUDE: ("claude",), CODEX: ("codex",), OPENCODE: ("opencode", "opencode.db")}
+
+
+def uploads_dir(env: Mapping[str, str] | None = None) -> Path:
+    """The upload store: `<sessions data dir>/uploads`, over `env` (this process's
+    environment when None)."""
+    from moxi.paths import Layout
+
+    return Layout("sessions").data_dir(env) / UPLOADS_DIR
+
+
+def upload_root(harness: str, env: Mapping[str, str] | None = None) -> Path:
+    """The upload store's root for `harness`: its `claude` folder (laid out as a projects
+    root), its `codex` folder (laid out as a sessions root) or its OpenCode database."""
+    return uploads_dir(env).joinpath(*UPLOAD_PARTS[harness])
+
+
+def _same_archive_text(one: str | os.PathLike, two: str | os.PathLike) -> bool:
+    """Whether two root spellings name the same place by the archive text rule."""
+    return moxi_archives.archive_below(os.fspath(one), os.fspath(two)) == ()
+
+
 def _roots_of(harness: str, env: Mapping[str, str] | None = None, *,
-              existing_cowork_only: bool = True,
+              existing_only: bool = True,
+              include_archives: bool = True,
               with_cut: bool = True) -> tuple[HarnessRoot, ...]:
-    """The harness's own roots, in shadowing order; with `with_cut`, then each folder of
-    the configured cut list (`configured_cut`) that is none of them, of kind `cut`, so a
-    guard covers both. A cut list that can't be read adds no folder here."""
+    """The harness's own roots, in shadowing order. Archive folders are included unless
+    `include_archives` is false. With `with_cut`, each folder of the configured cut list
+    (`configured_cut`) that is none of them follows as kind `cut`, so a guard covers
+    both. A cut list that can't be read adds no folder here."""
     from . import archives, cowork
 
     if harness not in HARNESSES:
         raise ValueError(f"{harness!r} is not a harness sessions reads")
+    roots_env = dict(os.environ if env is None else env)
     ordered: list[HarnessRoot] = [HarnessRoot(root(harness, env), LIVE)]
-    seen: set[str] = {_norm_path(ordered[0].path)}
-    if harness == CLAUDE:
-        from .settings import claude_account_dirs
+    seen: set[str] = {moxi_accounts.path_key(ordered[0].path, roots_env)}
+    root_texts = [str(ordered[0].path)]
 
-        roots_env = os.environ if env is None else env
-        home = _home(roots_env)
-        for account_dir in claude_account_dirs():
-            account_root = _expand(account_dir, home) / "projects"
-            key = _norm_path(account_root)
-            if key not in seen:
-                seen.add(key)
-                ordered.append(HarnessRoot(account_root, LIVE))
-        cowork_roots = (cowork.cowork_dirs(env) if existing_cowork_only
-                        else cowork.cowork_candidate_dirs(env))
-        for cowork_root in cowork_roots:
-            key = _norm_path(cowork_root)
-            if key not in seen:
-                seen.add(key)
-                ordered.append(HarnessRoot(cowork_root, COWORK))
-    for archive_dir in archives.archive_dirs(harness):
-        key = _norm_path(archive_dir)
+    def add(path: Path, held_in: str) -> None:
+        key = moxi_accounts.path_key(path, roots_env)
         if key not in seen:
             seen.add(key)
-            ordered.append(HarnessRoot(Path(archive_dir), ARCHIVE))
+            root_texts.append(str(path))
+            ordered.append(HarnessRoot(path, held_in))
+
+    try:
+        listed_accounts = moxi_accounts.listed(harness, roots_env)
+    except ConfigError:
+        listed_accounts = []
+    for account in listed_accounts:
+        if not account.configured:
+            continue
+        account_env = dict(roots_env)
+        for name, value in moxi_accounts.env_for(account).items():
+            if value is None:
+                account_env.pop(name, None)
+            else:
+                account_env[name] = value
+        add(root(harness, account_env), LIVE)
+    if harness == CLAUDE:
+        cowork_roots = (cowork.cowork_dirs(env) if existing_only
+                        else cowork.cowork_candidate_dirs(env))
+        for cowork_root in cowork_roots:
+            add(cowork_root, COWORK)
+    if harness in UPLOAD_PARTS:
+        store = upload_root(harness, env)
+        if not existing_only or os.path.exists(store):
+            add(store, UPLOADED)
+    archive_texts: list[str] = []
+    for archive_dir in archives.archive_dirs(harness) if include_archives else ():
+        archive_text = os.fspath(archive_dir)
+        if any(_same_archive_text(archive_text, known)
+               for known in (*root_texts, *seen, *archive_texts)):
+            continue
+        archive_texts.append(archive_text)
+        ordered.append(HarnessRoot(Path(archive_text), ARCHIVE))
     if with_cut:
         try:
             cut = configured_cut()
         except ConfigError:
             cut = None                   # the roots above are still the harness's
         for item in (cut.roots(harness) if cut is not None else ()):
-            key = _norm_path(item.path)
+            item_text = os.fspath(item.path)
+            if item.cut_from == ARCHIVE:
+                if any(_same_archive_text(item_text, known)
+                       for known in (*root_texts, *seen, *archive_texts)):
+                    continue
+                archive_texts.append(item_text)
+                ordered.append(item)
+                continue
+            key = moxi_accounts.path_key(item.path, roots_env)
             if key not in seen:
                 seen.add(key)
+                root_texts.append(item_text)
                 ordered.append(item)
     return tuple(ordered)
 
@@ -905,24 +961,28 @@ def _roots_of(harness: str, env: Mapping[str, str] | None = None, *,
 def roots(harness: str, env: Mapping[str, str] | None = None) -> tuple[HarnessRoot, ...]:
     """Every root sessions reads `harness` from, in shadowing order, testing nothing:
 
-    * `claude`: the reading process's live root; each other configured account's live
-      root; each existing Cowork root when `cowork.enabled` is true; each archive folder.
-    * `codex`: live root; each archive folder.
-    * `opencode`: live database.
+    * every harness: the reading process's live root, then each configured account in the
+      core `accounts` list, deduplicated by the core account path rule;
+    * `claude`: each existing Cowork root when `cowork.enabled` is true;
+    * `claude`, `codex` and `opencode` (`UPLOAD_PARTS`): the upload store's root for the
+      harness, once an upload made it;
+    * every harness: each archive folder.
 
     While sessions' config names a cut list, the folders its entries for `harness` were
     listed under instead, each of kind `cut`, in the list's order; none for a harness the
     list leaves out.
 
     Raises `ValueError` for an unknown harness, and `moxi.config.ConfigError` when
-    sessions' config, or the cut list it names, cannot be read.
+    sessions' config, or the cut list it names, cannot be read. A refused core `accounts`
+    setting does not raise: it reads as the implicit accounts only, so the process,
+    Cowork and archive roots still stand.
     """
     if harness not in HARNESSES:
         raise ValueError(f"{harness!r} is not a harness sessions reads")
     cut = configured_cut()
     if cut is not None:
         return cut.roots(harness)
-    return _roots_of(harness, env, existing_cowork_only=True, with_cut=False)
+    return _roots_of(harness, env, existing_only=True, with_cut=False)
 
 
 def root_kind(harness: str, path: str | os.PathLike,
@@ -1192,6 +1252,7 @@ __all__ = [
     "RootOrigin",
     "Source",
     "UPLOADED",
+    "UPLOADS_DIR",
     "antigravity_root",
     "check_cut",
     "claude_head_name",
@@ -1219,4 +1280,6 @@ __all__ = [
     "sidecar_labels",
     "simple_header",
     "unpack",
+    "upload_root",
+    "uploads_dir",
 ]

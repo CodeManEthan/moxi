@@ -9,9 +9,9 @@ root could not be read: an absent or unmounted root is this, never a miss) or `r
 the record is absent. A Claude root holds one transcript per session; a Codex root can hold
 several rollout files for one thread, and `find` returns each of them, a compressed one
 (`.jsonl.zst`) marked `compressed`, for the caller to choose from; OpenCode's database is
-asked for the session's row. With no root it asks every non-archive root in order (for
-Claude, the reading process's account and then `claude.account_dirs`), unless the caller
-asks for archives by name: `include_archives=True` asks those roots, then each archive
+asked for the session's row. With no root it asks every non-archive root in order: the
+reading process's root, then every configured account in the core `accounts` list. Unless the caller
+asks for archives by name, `include_archives=True` asks those roots, then each archive
 folder of the harness in order (`moxi_sessions.archives`), testing those folders together
 first, once, only when no non-archive root holds the session. A folder that doesn't
 answer is `unreadable: <why>`, never `miss`, and `Found.unknown` says the session may be
@@ -40,9 +40,10 @@ A listing entry from `sources` or `subagents` carries the file's size when it wa
 a read of the entry stops there, so the listing and the records read under it agree.
 
 Each root is the one the caller hands in, else the harness's configured or default root
-(`source.root`), and with `include_archives` or `corpus` the archive folders sessions'
-config names. No search reaches a root its caller did not give or configure. Nothing here
-writes in any root; an archive folder is opened read only, as a live root is.
+(`source.root`) followed by every configured root from the core `accounts` list, and with
+`include_archives` or `corpus` the archive folders sessions' config names. No search
+reaches a root its caller did not give or configure. Nothing here writes in any root; an
+archive folder is opened read only, as a live root is.
 
 **Through a cut list.** While sessions' config names a cut list (`cut_list`), `find`,
 `sources`, `corpus` and `subagents` answer from it alone, and walk no folder: their roots
@@ -60,7 +61,7 @@ from __future__ import annotations
 import os
 import re
 import stat as stat_mod
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -1207,7 +1208,9 @@ def corpus(harness: str, *, since: Any = None, heads: bool = True) -> tuple[List
       entry at all.
     * Every Codex folder is read with the live root's imports file, Codex's own record of
       the threads it imported.
-    * OpenCode has its live database (`sources("opencode")`'s).
+    * OpenCode has its live database (`sources("opencode")`'s), then the upload store's
+      database once an upload made it; a session the live database holds is left out of
+      the store's listing and counted in its `shadowed`.
 
     While a cut list is configured, one listing per folder of the list for `harness`, as
     `sources` lists it, with every entry checked at once; a harness the list leaves out
@@ -1222,9 +1225,9 @@ def corpus(harness: str, *, since: Any = None, heads: bool = True) -> tuple[List
         return _cut_corpus(cut, harness, since, heads=heads)
     all_roots = harness_roots(harness)
     live = all_roots[0].path
-    if harness == OPENCODE:
-        return (_opencode_sources(live, _since_of(since, str(live))),)
     later = all_roots[1:]
+    if harness == OPENCODE:
+        return _opencode_corpus(live, later, since)
     imports = codex.read_imports(codex.imports_path(live)) if harness == CODEX else None
     first, held = _list_dir(harness, live, since=_since_of(since, str(live)),
                             heads=heads, imports=imports, shadow=frozenset(),
@@ -1256,6 +1259,47 @@ def corpus(harness: str, *, since: Any = None, heads: bool = True) -> tuple[List
         out.append(listing)
         shadow |= held
     return tuple(out)
+
+
+def _opencode_corpus(live: Path, later: Sequence[HarnessRoot],
+                     since: Any) -> tuple[Listing, ...]:
+    """OpenCode's corpus: its live database, then each later database (the upload
+    store's), each leaving out the sessions an earlier one holds."""
+    first_since = _since_of(since, str(live))
+    first = _opencode_sources(live, first_since)
+    out = [first]
+    if not later:
+        return tuple(out)
+    held = _opencode_ids(first, live, whole=first_since is None)
+    for hr in later:
+        root_since = _since_of(since, str(hr.path))
+        listing = _opencode_sources(hr.path, root_since)
+        if listing.ok:
+            kept = tuple(e for e in listing if e.source.session_id not in held)
+            held |= _opencode_ids(listing, hr.path, whole=root_since is None)
+            listing = Listing(OPENCODE, listing.root, ok=True, entries=kept,
+                              shadowed=len(listing) - len(kept), held_in=hr.held_in)
+        else:
+            listing = Listing(OPENCODE, listing.root, ok=False, reason=listing.reason,
+                              held_in=hr.held_in)
+        out.append(listing)
+    return tuple(out)
+
+
+def _opencode_ids(listing: Listing, database: Path, *, whole: bool) -> set[str]:
+    """Every session id a database holds: from its listing when that was whole, else
+    read again (a listing since a time leaves the older sessions out)."""
+    if not listing.ok:
+        return set()
+    if whole:
+        return {e.source.session_id for e in listing}
+    from .opencode import Snapshot
+
+    try:
+        with Snapshot(database) as snap:
+            return {row.id for row in snap.sessions()}
+    except Unreadable:
+        return {e.source.session_id for e in listing}
 
 
 # --- subagents ------------------------------------------------------------------------------

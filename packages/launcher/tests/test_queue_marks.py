@@ -2,10 +2,12 @@
 for every Claude run and every build run from queue facts alone, the same run unmarked
 where a part of the mark path is missing, the queue stop's request and stamps, the slice
 words, settlement by the marks that fired inside the run, and the commits a job makes,
-recorded once and told once when they are not one."""
+recorded once and told once when they are not one, and the build job that made none and
+whose harness stopped its background work."""
 from __future__ import annotations
 
 import dataclasses
+import re
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,9 +15,11 @@ from types import SimpleNamespace
 import pytest
 from moxi import modules
 
-from moxi_launcher import (catalog, presets, queue, queue_store, rotation, round_step,
-                           store, tick)
+from moxi_launcher import (catalog, forkbase, presets, queue, queue_store, rotation,
+                           round_step, store, targets, tick)
 from moxi_launcher.compose import common
+from test_forkbase import World, base_job, builds, finish, reads
+from test_forkbase import run as run_bases
 from test_tick import (HARNESS_A, Comms, Launcher, Usage, add, end_at_wall_clock, end_row,
                        end_row_dead, find, write_brief_result, write_rotation)
 
@@ -637,6 +641,71 @@ def test_a_round_dir_is_not_stamped_without_every_condition(
     assert "MOXI_USAGE_STOP_ROOT" not in request.stamps
 
 
+def build_job(tmp_path, role: str = "build", **asked) -> queue_store.Job:
+    """A job whose rounds brief names `role`, carrying the build rows in `asked`."""
+    work = tmp_path / "work" / "j"
+    work.mkdir(parents=True, exist_ok=True)
+    said = queue.add(queue.Asked(brief_file=str(fix_brief(tmp_path, role)), job_id="j",
+                                 cwd=str(work), caller_cwd=str(tmp_path), **asked))
+    return find(said.data["job"]["job_id"])
+
+
+@pytest.mark.parametrize("role", ["build", "fix"])
+def test_a_build_or_fix_job_carries_its_build_rows_to_the_launch(role, tmp_path):
+    write_rotation(("a1", HARNESS_A, 1))
+    root = tmp_path / "hand-in"
+    root.mkdir()
+    job = build_job(tmp_path, role, hand_in_root="hand-in", stop_at_commit=True)
+    assert (job.settings["hand_in_root"], job.settings["stop_at_commit"]) == (str(root), True)
+    typed = tick.launch_request(job, entry(HARNESS_A), "r", first=True).typed
+    assert (typed["hand_in_root"], typed["stop_at_commit"]) == (str(root), True)
+
+
+@pytest.mark.parametrize("asked", [{"hand_in_root": "."}, {"stop_at_commit": True}])
+@pytest.mark.parametrize("role", ["check", "merge", None])
+def test_a_build_row_on_another_job_is_refused_naming_the_role_read(
+        role, asked, brief, tmp_path):
+    write_rotation(("a1", HARNESS_A, 1))
+    path = brief if role is None else fix_brief(tmp_path, role)
+    with pytest.raises(queue.QueueRefused) as refused:
+        queue.add(queue.Asked(brief_file=str(path), caller_cwd=str(tmp_path), **asked))
+    assert (refused.value.code, refused.value.row) == ("not-a-build-job", next(iter(asked)))
+    assert ("no rounds line" if role is None else f"names role {role}") in str(refused.value)
+
+
+def test_a_hand_in_root_that_does_not_exist_is_refused_at_add(tmp_path):
+    write_rotation(("a1", HARNESS_A, 1))
+    with pytest.raises(catalog.HandInRoot):
+        build_job(tmp_path, hand_in_root="gone")
+
+
+def test_a_harness_that_offers_no_build_row_runs_the_job_without_them(usage, tmp_path):
+    write_rotation(("a1", "muse", 1))
+    build_job(tmp_path, harness="muse", hand_in_root=".", stop_at_commit=True)
+    launcher = Launcher()
+    run_tick(usage, launcher)
+    assert find("j").state == "running"
+    [request] = launcher.requests
+    assert not set(queue.BUILD_ROWS) & set(request.typed)
+
+
+def test_a_jobs_own_hand_in_root_decides_over_its_rounds_confirmed_dir(
+        tmp_path, monkeypatch):
+    write_rotation(("a1", HARNESS_A, 1))
+    (tmp_path / "round").mkdir()
+    monkeypatch.setattr(round_step, "rounds_api", lambda: SimpleNamespace(
+        round_data=lambda name: {tick._ROUND_DIR_FIELD: str(tmp_path / "round")}))
+    job = build_job(tmp_path)
+    request = tick.launch_request(job, entry(HARNESS_A), "r", first=True)
+    assert request.stamps["MOXI_USAGE_STOP_ROOT"] == str(tmp_path / "round")
+    own = tmp_path / "own"
+    own.mkdir()
+    job = dataclasses.replace(job, settings={**job.settings, "hand_in_root": str(own)})
+    request = tick.launch_request(job, entry(HARNESS_A), "r", first=True)
+    assert "MOXI_USAGE_STOP_ROOT" not in request.stamps
+    assert request.typed["hand_in_root"] == str(own)
+
+
 def test_the_slice_words_ask_for_the_whole_slice_or_nothing():
     words = tick.CONTEXT_HANDOFF
     assert "the current unit is the whole slice" in words
@@ -644,7 +713,9 @@ def test_the_slice_words_ask_for_the_whole_slice_or_nothing():
     assert "1.5x" not in words
     assert "Commit once means once in this run" in words
     assert "make a new commit on top of it" in words
-    assert "never amend or rebase a commit an earlier run made" in words
+    assert "or amend that commit" in words
+    assert ("Never amend, rebase or drop a commit that was on the branch before the job "
+            "began") in words
     assert "If this job's own brief is carried out, write `state: done` and return" in words
     assert "a check is done once its report is written, whatever it found" in words
     assert "with work this job's own brief still asks of it left, write `state: left`" in words
@@ -878,7 +949,7 @@ def test_a_fix_job_spends_when_its_commits_cannot_be_read(
         usage, tmp_path, monkeypatch):
     brief = fix_brief(tmp_path)
     job = started(usage, brief, tmp_path, git_dir=True)
-    monkeypatch.setattr(tick, "run_commits", lambda run: {"end_head": "abc"})
+    monkeypatch.setattr(tick, "run_commits", lambda run, began=None: {"end_head": "abc"})
     write_handoff(job, "state: left")
     fire(monkeypatch, notice=1.0)
     end_row(job.request_id, 0)
@@ -1172,3 +1243,83 @@ def test_a_job_outside_a_repository_counts_no_commits(usage, brief, tmp_path):
     assert job.state == "done" and "commits" not in job.runs[0]
     assert commit_notices(comms) == []
     assert not any(line.startswith("  commits:") for line in queue.show("j").lines)
+
+
+# -- a build whose harness stopped its background work ---------------------------------------------
+
+#: What Muse writes to its run log when it ends with background work still running.
+STOP_LINE = "muse: stopping 1 background process still running after the run ended"
+
+
+def write_log(request_id: str, *lines: str, end: str = "\n") -> None:
+    """A run log written as bytes, so each line ends with `end` on every system."""
+    path = targets.run_log(request_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes("".join(line + end for line in lines).encode())
+
+
+@pytest.mark.parametrize("line_end", ["\n", "\r\n"])
+def test_a_build_whose_harness_stopped_its_background_work_with_no_commit_fails(
+        usage, brief, tmp_path, line_end):
+    job = started(usage, brief, tmp_path, harness="muse", git_dir=True)
+    add(brief, tmp_path, "--id", "k", "--after", "j", "--harness", "muse")
+    (Path(job.cwd) / "half.py").write_text("half\n")
+    write_log(job.request_id, "Running the suite.", STOP_LINE, "bye", end=line_end)
+    end_row(job.request_id, 0)
+    comms = Comms()
+    run_tick(usage, comms=comms)
+    job = find("j")
+    assert (job.state, job.reason) == ("failed", "background-stopped")
+    assert job.runs[0]["end"]["outcome"] == "background-stopped"
+    [told] = [text for _, _, text in comms.sent if "failed (" in text]
+    assert f'which muse stopped ("{STOP_LINE}"), and the job made no commit' in told
+    assert f"1 uncommitted paths left in {job.cwd}" in told
+    assert "Held behind it: 1 job(s), first k" in told
+    assert commit_notices(comms) == []
+    assert find("k").reason == "after-failed j"
+
+
+def test_a_fork_base_whose_harness_stopped_its_background_work_with_no_commit_fails(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(forkbase, "reuse_unavailable", lambda: None)
+    monkeypatch.setattr(forkbase, "cache_clock", reads("warm"))
+    # Only Claude is forked, and its catalog names no stop line: give it one.
+    named = dataclasses.replace(catalog.load("claude"),
+                                background_stop_line=re.compile("^claude: stopping"))
+    load = catalog.load
+    monkeypatch.setattr(catalog, "load",
+                        lambda harness: named if harness == "claude" else load(harness))
+    world = World(tmp_path, monkeypatch)
+    world.write(table=world.table(work="build"))
+    world.add("first", work="build")
+    run_bases()
+    base = base_job()
+    assert base is not None and (base.state, base.work) == ("running", "build")
+    write_log(base.request_id, "claude: stopping 1 background process")
+    finish(base)
+    run_bases()
+    base = find(base.job_id)
+    assert (base.state, base.reason) == ("failed", "background-stopped")
+    assert builds()[0].state == "failed" and "background-stopped" in builds()[0].why
+
+
+@pytest.mark.parametrize("case", ["committed", "no-stop-line", "check", "no-catalog-line"])
+def test_a_job_the_stop_rule_does_not_reach_ends_done(usage, brief, tmp_path, case):
+    harness = HARNESS_A if case == "no-catalog-line" else "muse"
+    work = "check" if case == "check" else "build"
+    job = started(usage, brief, tmp_path, "--work", work, harness=harness, git_dir=True)
+    if case == "committed":
+        commit(Path(job.cwd), "the change")
+    write_log(job.request_id, "All done." if case == "no-stop-line" else STOP_LINE)
+    end_row(job.request_id, 0)
+    run_tick(usage)
+    assert find("j").state == "done"
+
+
+def test_a_catalog_names_its_stop_line_or_none():
+    assert catalog.load("muse").background_stop_line.search(STOP_LINE)
+    assert [h for h in catalog.HARNESSES
+            if catalog.load(h).background_stop_line is not None] == ["muse"]
+    write_log("r", STOP_LINE)
+    assert tick.background_stopped("muse", "r") == STOP_LINE
+    assert tick.background_stopped("kilo", "r") is None

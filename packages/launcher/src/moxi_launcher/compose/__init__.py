@@ -41,8 +41,8 @@ from moxi import modules as moxi_modules
 from moxi import paths
 from moxi.paths import Layout
 
-from .. import (catalog, codex_trust, first, folder_trust, handoffs, identity, presets,
-                settings, skills, slots, store)
+from .. import (catalog, codex_trust, first, folder_trust, handoffs, identity, own_key,
+                presets, settings, skills, slots, store)
 from . import acp, claude, codex, common, opencode, pi, plain
 from .common import (Additions, Composition, Context, NoBrief, NotYet, PromptFile,
                      SettingsFile, TooLong, TurnsAdditions, Unreadable, child_env, first_turn,
@@ -257,6 +257,7 @@ def context(values: Mapping[str, object], *, request_id: str,
                    handoff_dir=handoff_dir, role_found=role_found, additions=additions,
                    settings=given, user_settings=user_settings,
                    compaction_enabled=compaction_enabled,
+                   own_key=own_key.kept(harness, launch_env),
                    codex_context_window=codex_context_window, codex_trust=trust,
                    pi_trust=pi_trust, pi_fork_file=pi_fork_file,
                    plain_trust=plain_trust, trusted_workspaces=trusted_workspaces,
@@ -269,6 +270,7 @@ def context(values: Mapping[str, object], *, request_id: str,
                    acp_host=presets.acp_host() if acp_launch else None,
                    acp_off_posture=(acp_launch and bool(values.get("off_posture"))
                                     and presets.acp_takes_off_posture(harness)),
+                   acp_needs_guards=acp_launch and values.get("needs_guards") is True,
                    acp_warnings=acp_warnings,
                    comms_wrapper=comms and presets.comms_wrapper(harness, comms_api),
                    comms_codex=codex_comms and presets.comms_codex(),
@@ -365,6 +367,8 @@ def build(request, resolved, *, env: Mapping[str, str] | None = None,
                 "or launch in a folder of your own")
     if hasattr(resolved, "off_posture"):
         values["off_posture"] = bool(resolved.off_posture)
+    if getattr(resolved, "needs_guards", False):
+        values["needs_guards"] = True
     ctx = context(values, request_id=request_id, session_id=session_id,
                   mode=getattr(resolved, "mode", None),
                   by=getattr(request, "actor", None),

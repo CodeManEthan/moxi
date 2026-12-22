@@ -15,21 +15,31 @@ is loaded at 2, and the provider takes no session id and gives no note; one that
 only interface 1 is loaded at 1, and the provider serves its tools without a section
 either. When no load works, importing this package raises `ImportError` with the reason.
 
-* `start(env)` reads `[connector]` from comms' config, provisions the identity as a
-  standing name when it is missing, and binds it as the adapter kind `connector` (`link`).
-* `stop()` closes the binding; the daemon puts the mail it held back to waiting.
-* `status()` says whether the identity is bound, and names the holder when it isn't, and
+* `start(env)` reads `[connector]` from comms' config and makes one link per name it
+  lists (`ConnectorConfig.names`: `identity`, then `identities`). Each link provisions
+  its name as a standing name when it is missing and binds it as the adapter kind
+  `connector` (`link`), with one `Tools` per bound name. On a host whose `Provider` has
+  no `on_identified_session` (one older than interface 6) only `identity` is bound: each
+  other name is provisioned and waits unbound, so its mail waits in comms.
+* Each tool call picks its name by its optional `identifier` (`pick`): a listed name
+  acts for itself, or is refused `needs-interface-6` while it waits unbound; a malformed
+  one is refused `bad-input`; none, or one that names no listed name, acts for
+  `identity`. The call's log row gets `identity`, the name it acted for.
+* `stop()` closes every binding; the daemon puts the mail each held back to waiting.
+* `status()` says whether each name is bound, names the holder when one isn't, and says
   why the `mail` section is off when secrets can't redact it.
-* `read_mail()` is the `mail` section's read (`mail`), given under interface 2.
+* `read_mail()` is the `mail` section's read (`mail`), given under interface 2: the
+  identity's line, or, while `identities` lists names, one line that names no name.
 * `take_session(session)` keeps the chat's session id that `startup` hands over as the
   identity's chat address (`chat_address`), and wakes the ringer, given under interface
-  3. Under interface 10 it answers the address file's word for that id, which `startup`
-  shows the chat, or None while `ring_chat` is off. `NOTE` is the line
-  `startup` shows above its sections, given under interface 3 while `[connector]
-  ring_chat` is on. `status()` adds the address row and the ring's.
+  3 while `identities` lists no name, and recording nothing while it lists one. Under
+  interface 10 it answers the address file's word for that id, which `startup` shows the
+  chat, or None while `ring_chat` is off. `NOTE` is the line `startup` shows above its
+  sections, given under interface 3 while `[connector] ring_chat` is on. `status()` adds
+  the address rows and the rings'.
 * While `ring_chat` is on, `start` closes a ring attempt left open past its age in
-  each listed name's address file and starts the ringer (`ringer.Ringer`) on the
-  connector's loop; `stop` stops it first. `status()` gives an address row per
+  each listed name's address file and starts a ringer (`ringer.Ringer`) per bound name
+  on the connector's loop; `stop` stops them first. `status()` gives an address row per
   listed name. The names, and which one's file is `chat-address.json`, are the ones
   `start` read, for the process's life: a config change takes effect at the next start.
 * `gate` is comms' mint gate (`gate`).
@@ -99,9 +109,26 @@ def has_reply_line(api) -> bool:
     return getattr(api, "REPLY_LINE_MAX_CHARS", None) is not None
 
 
+def identifies(api) -> bool:
+    """True when `api` is interface 6 or later, whose `Provider` takes
+    `on_identified_session`: the host whose names in `[connector] identities` comms
+    binds."""
+    return hasattr(getattr(api, "Provider", None), "on_identified_session")
+
+
+#: What a call is told whose identifier names a listed name that waits unbound.
+NEEDS_INTERFACE_6 = (
+    "This chat's Moxi identifier names a comms identity this connector can't act for "
+    "yet: comms' [connector] identities needs the connector's provider interface 6. "
+    "Nothing was sent or read.")
+#: What a call is told whose identifier isn't a Moxi identifier, as `startup` says it.
+BAD_IDENTIFIER = "The Moxi identifier is invalid. Nothing was sent or read."
+
+
 class Comms:
-    """The provider's state for one connector process: the config read at start, the
-    link and the tools. `make_link` builds the link (a test hands in its own roots)."""
+    """The provider's state for one connector process: the config read at start, a link
+    per listed name and the tools of each bound one. `link` and `tools` are `identity`'s.
+    `make_link` builds a link (a test hands in its own roots)."""
 
     def __init__(self, api, *, make_link=None, record=None):
         self.api = api
@@ -109,6 +136,9 @@ class Comms:
         self.record = record
         self.link: Link | None = None
         self.tools: tools_mod.Tools | None = None
+        #: Every listed name's link, and the tools of each bound one, in `names` order.
+        self.links: dict[str, Link] = {}
+        self.named: dict[str, tools_mod.Tools] = {}
         self.config: config_mod.ConnectorConfig | None = None
         self.env: dict[str, str] | None = None
 
@@ -117,36 +147,60 @@ class Comms:
 
         self.env = dict(env)
         cfg = config_mod.load(dict(env))
-        self.config = cfg.connector
-        link = self.make_link(cfg.connector.identity, operator=cfg.provision.operator)
-        self.link = link
-        self.tools = tools_mod.Tools(
-            link, result=self.api.Result, on_refused=self.api.Result.refused,
-            wait_default_s=cfg.connector.wait_default_s, wait_max=cfg.connector.wait_max_s,
-            record=self.record, env=dict(env), tells_wake=not has_reply_line(self.api))
-        await asyncio.to_thread(link.start)
-        if cfg.connector.ring_chat and takes_sessions(self.api):
-            for name in cfg.connector.names:
+        conf = cfg.connector
+        self.config = conf
+        # While names are listed, no host reply line can tell which name a call acted
+        # for, so each name's tools tell their own chat's wake line.
+        tells_wake = bool(conf.identities) or not has_reply_line(self.api)
+        binds_all = identifies(self.api)
+        for name in conf.names:
+            link = self.make_link(name, operator=cfg.provision.operator)
+            self.links[name] = link
+            if name == conf.identity or binds_all:
+                self.named[name] = tools_mod.Tools(
+                    link, result=self.api.Result, on_refused=self.api.Result.refused,
+                    wait_default_s=conf.wait_default_s, wait_max=conf.wait_max_s,
+                    record=self.record, env=dict(env), tells_wake=tells_wake)
+        self.link = self.links[conf.identity]
+        self.tools = self.named[conf.identity]
+        await asyncio.gather(*(
+            asyncio.to_thread(link.start if name in self.named else link.wait_unbound)
+            for name, link in self.links.items()))
+        if conf.ring_chat and takes_sessions(self.api):
+            for name in conf.names:
                 await asyncio.to_thread(ring_mod.close_open, name=name,
-                                        names=cfg.connector.names, env=self.env)
-            self.tools.ringer = Ringer(
-                self.tools, identity=cfg.connector.identity, names=cfg.connector.names,
-                carries_text=cfg.connector.ring_text, claude=cfg.connector.claude,
-                env=self.env)
-            self.tools.ringer.start()
+                                        names=conf.names, env=self.env)
+            for name, tools in self.named.items():
+                tools.ringer = Ringer(
+                    tools, identity=name, names=conf.names,
+                    carries_text=conf.ring_text, claude=conf.claude, account=conf.account,
+                    env=self.env)
+                tools.ringer.start()
 
     async def stop(self) -> None:
         import asyncio
 
-        if self.tools is not None and self.tools.ringer is not None:
-            await self.tools.ringer.stop()
-            self.tools.ringer = None
-        if self.link is not None:
-            await asyncio.to_thread(self.link.stop)
+        for tools in self.named.values():
+            if tools.ringer is not None:
+                await tools.ringer.stop()
+                tools.ringer = None
+        await asyncio.gather(*(asyncio.to_thread(link.stop)
+                               for link in self.links.values()))
+
+    def _link_rows(self) -> list:
+        """Each listed name's link rows: `identity`'s named as today, each other name's
+        with the name after the row's own."""
+        if self.link is None or self.config is None:
+            return [("identity", "warn", "not started")]
+        rows = []
+        for name, link in self.links.items():
+            got = list(link.status())
+            rows.extend(got if name == self.config.identity
+                        else [(f"{row[0]}: {name}", *row[1:]) for row in got])
+        return rows
 
     def status(self):
-        rows = ([("identity", "warn", "not started")] if self.link is None
-                else list(self.link.status()))
+        rows = self._link_rows()
         if has_sections(self.api):
             _redact, why = mail_mod.redaction()
             if why is not None:
@@ -156,12 +210,16 @@ class Comms:
             for name in self.config.names:
                 rows.extend(address_mod.status_rows(name, names=self.config.names,
                                                     env=self.env))
-            ringer = self.tools.ringer if self.tools is not None else None
+            if len(self.config.names) > 1:
+                rows.append(("new chat addresses", "warn", NO_HAND_OFF + (
+                    "" if identifies(self.api) else NO_HAND_OFF_OLDER)))
             if not self.config.ring_chat:
                 rows.append(("ring", "ok", "ringing is off ([connector] ring_chat = "
                              "false); mail waits for check_messages"))
-            elif ringer is not None:
-                rows.extend(ringer.status_rows())
+            else:
+                for tools in self.named.values():
+                    if tools.ringer is not None:
+                        rows.extend(tools.ringer.status_rows())
         return [self.api.StatusRow(*row) for row in rows]
 
     def take_session(self, session: str) -> str | None:
@@ -172,6 +230,10 @@ class Comms:
         before start."""
         if self.config is None:
             raise RuntimeError("comms' provider hasn't started")
+        if len(self.config.names) > 1:
+            # The config changed since the provider was built: startup can't say which
+            # name the chat chose, so no name's address is written.
+            return None
         word = address_mod.record_session(self.config.identity, session,
                                           names=self.config.names, env=self.env)
         ringer = self.tools.ringer if self.tools is not None else None
@@ -181,12 +243,18 @@ class Comms:
         return word if shown else None
 
     def read_mail(self):
-        """The `mail` section's read: a `Reading` of the link's pending mail."""
+        """The `mail` section's read: a `Reading` of the link's pending mail, or, while
+        `identities` lists names, the one line that names no name (`mail.read_nameless`),
+        since the section can't say which name the chat chose."""
+        if self.config is not None and len(self.config.names) > 1:
+            return mail_mod.read_nameless(self.api.Reading)
         return mail_mod.read(self.link, self.api.Reading)
 
     def reply_line(self, identity: str | None) -> str | None:
-        """What the configured identity's chat is told while its wake-up is broken."""
-        if self.config is None or not self.config.ring_chat:
+        """What the configured identity's chat is told while its wake-up is broken. None
+        while `identities` lists names: the host asks without the call's identifier, so
+        each name's tools add their own chat's line instead."""
+        if self.config is None or not self.config.ring_chat or len(self.config.names) > 1:
             return None
         if identity is not None and identity != self.config.identity:
             return None
@@ -194,21 +262,44 @@ class Comms:
                                      env=self.env,
                                      max_chars=self.api.REPLY_LINE_MAX_CHARS)
 
+    def pick(self, identifier):
+        """The `Tools` a call acts for, from its `identifier`, or the refusal: a listed
+        name's own, `identity`'s for none or one that names no listed name, `bad-input`
+        for one that isn't a Moxi identifier (by the host's `check_identifier`, where its
+        interface has one), and `needs-interface-6` for a listed name that waits unbound.
+        Call only after start."""
+        if identifier is None:
+            return self.tools
+        valid = getattr(self.api, "check_identifier", None)
+        if valid is not None and valid(identifier) is None:
+            return self.tools.on_refused("bad-input", BAD_IDENTIFIER)
+        if not isinstance(identifier, str) or identifier not in self.links:
+            return self.tools
+        if identifier not in self.named:
+            return self.tools.on_refused("needs-interface-6", NEEDS_INTERFACE_6)
+        return self.named[identifier]
+
     def tool(self, name: str):
         async def call(args, ctx):
             if self.tools is None:
                 return self.api.Result.refused("offline", tools_mod.OFFLINE_TEXT)
-            return await getattr(self.tools, name)(args, ctx)
+            args = dict(args)
+            picked = self.pick(args.pop("identifier", None))
+            if not isinstance(picked, tools_mod.Tools):
+                return picked
+            ctx.log(identity=picked.link.identity)
+            return await getattr(picked, name)(args, ctx)
         call.__name__ = name
         return call
 
     def provider(self):
         api = self.api
-        schemas = tools_mod.inputs()
+        schemas = tools_mod.inputs(identifier=getattr(api, "IDENTIFIER_PATTERN", None))
         extra = ({"section": api.Section(mail_mod.KIND, mail_mod.TITLE, self.read_mail)}
                  if has_sections(api) else {})
         if takes_sessions(api):
-            extra["on_chat_session"] = self.take_session
+            if not _lists_names():
+                extra["on_chat_session"] = self.take_session
             if _rings():
                 extra["note"] = NOTE
         if has_reply_line(api):
@@ -221,6 +312,22 @@ class Comms:
                         for name in tools_mod.NAMES),
             start=self.start, stop=self.stop, status=self.status,
             gate=api.Gate(peer=gate_mod.peer, shell=gate_mod.shell), **extra)
+
+
+#: The status row while `identities` lists names: startup hands comms no chat's session.
+NO_HAND_OFF = ("startup records no chat's session while [connector] identities lists "
+               "names; the addresses recorded before keep ringing")
+NO_HAND_OFF_OLDER = "; recording one per name needs the connector's provider interface 6"
+
+
+def _lists_names() -> bool:
+    """Whether `[connector] identities` lists a name as comms' config says it now; no
+    when the config can't be read, as its default is (the provider's start refuses a bad
+    config anyway)."""
+    try:
+        return bool(config_mod.load().connector.identities)
+    except Exception:  # noqa: BLE001 - a bad config: the start says why
+        return False
 
 
 def _rings() -> bool:
@@ -240,5 +347,6 @@ def build(api=None, **kw):
 
 COMMS, PROVIDER = build()
 
-__all__ = ["COMMS", "Comms", "INTERFACE", "MODULE", "NOTE", "OLDER_INTERFACES", "PROVIDER",
-           "RENDERS", "build", "has_reply_line", "has_sections", "takes_sessions"]
+__all__ = ["BAD_IDENTIFIER", "COMMS", "Comms", "INTERFACE", "MODULE", "NEEDS_INTERFACE_6",
+           "NOTE", "OLDER_INTERFACES", "PROVIDER", "RENDERS", "build", "has_reply_line",
+           "has_sections", "identifies", "takes_sessions"]

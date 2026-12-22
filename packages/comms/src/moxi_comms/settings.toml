@@ -222,6 +222,14 @@ read = "start"
 label = "The claude command a ring runs"
 line = "Empty: claude on PATH."
 
+[connector.account]
+type = "string"
+default = ""
+doc = "The id of the Claude account, from the core's accounts list (moxi config moxi), whose sign-in owns the chat a ring rings: the ring runs claude as that account. Empty: the default Claude account. An id that names no listed Claude account stops every ring until it does."
+read = "start"
+label = "The Claude account a ring runs as"
+line = "Empty: the default Claude account."
+
 [connector.ring_alert_to]
 type = "list"
 default = []
@@ -229,6 +237,14 @@ doc = "Names told, besides policy.queue_owner, when mail can no longer wake the 
 read = "use"
 label = "Also told when the chat can't be woken"
 line = "Comms names, beside the queue notice owner."
+
+[words.from]  # noqa: MX4 -- the names whose messages may carry the operator's words; memory's import.from is an export folder's path
+type = "list"
+default = []
+doc = "Names, besides the connector's (connector.identity and connector.identities), whose messages may carry the operator's own words on a ::words line. A name counts only for a message it sent while bound as a standing identity. A bare name is global, name@scope names that scope."
+read = "use"
+label = "Who else relays your exact words"
+line = "Comms names, beside the Claude apps' own. Each counts only while it is a standing identity."
 
 [block]
 type = "bool"

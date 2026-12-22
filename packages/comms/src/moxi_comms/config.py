@@ -52,6 +52,10 @@ line of doc and, for a few, the one variable that overrides it for one process:
     claude         = ""                     # the claude command; empty: claude on PATH
     ring_alert_to  = []                     # also told when the chat can't be woken
 
+    [words]
+    from = ["assistant"]                    # names, besides the connector's, whose
+                                            # messages carry the operator's words
+
     [codex.agents."planner@proj-a"]         # the Codex roster (adapters/codex_roster)
     [opencode.agents."planner@proj-a"]      # the OpenCode roster
 
@@ -233,6 +237,8 @@ class McpConfig:
 #: The longest `[connector] wait_max_s` may be, in seconds: Cloudflare ends an origin's
 #: answer at 100 s, and a JSON reply sends nothing until the wait is over.
 CONNECTOR_WAIT_CEILING = 99
+#: How an account id is written in the core's accounts list (`moxi.accounts`).
+ACCOUNT_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 
 
 #: A `[connector] identities` entry's shape: a Moxi identifier, as interface 4 of the
@@ -246,9 +252,9 @@ IDENTITIES_MAX = 7
 class ConnectorConfig:
     """`[connector]`: what comms' tools in the Claude apps send and receive as, how long
     `send_and_wait` waits, how mail rings the chat (`ring_chat`, `ring_text`, the
-    `claude` command), and who besides the queue owner is told when rings can't wake it
-    (`ring_alert_to`, read at each alert). The rest is read by comms' provider when the
-    connector starts it."""
+    `claude` command and the Claude `account` it runs as), and who besides the queue
+    owner is told when rings can't wake it (`ring_alert_to`, read at each alert). The
+    rest is read by comms' provider when the connector starts it."""
 
     identity: str = _default("connector.identity")
     identities: tuple = ()
@@ -257,12 +263,22 @@ class ConnectorConfig:
     ring_chat: bool = _default("connector.ring_chat")
     ring_text: bool = _default("connector.ring_text")
     claude: str = _default("connector.claude")
+    account: str = _default("connector.account")
     ring_alert_to: tuple = tuple(_default("connector.ring_alert_to"))
 
     @property
     def names(self) -> tuple:
         """Every name the connector acts for, in order: `identity`, then `identities`."""
         return (self.identity, *self.identities)
+
+
+@dataclass
+class WordsConfig:
+    """`[words]`: the names, besides the connector's names, whose messages may carry
+    the operator's words (`from`), qualified as `--director` is. A name counts only for a
+    message it sent while bound as a standing identity (`api.operator_words`)."""
+
+    senders: tuple = tuple(_default("words.from"))
 
 
 @dataclass
@@ -297,6 +313,7 @@ class CommsConfig:
     archive: ArchiveConfig = field(default_factory=ArchiveConfig)
     mcp: McpConfig = field(default_factory=McpConfig)
     connector: ConnectorConfig = field(default_factory=ConnectorConfig)
+    words: WordsConfig = field(default_factory=WordsConfig)
     block: bool = _default("block")
     #: The rosters' tables, raw: `{"defaults": {...}, "agents": {...}}`.
     codex: dict = field(default_factory=dict)
@@ -534,6 +551,7 @@ def _typed(settings, path: Path | None) -> CommsConfig:
                               identities=str(v["archive.identities"] or "")),
         mcp=McpConfig(enabled=v["mcp.enabled"], port=v["mcp.port"]),
         connector=connector,
+        words=WordsConfig(senders=_declared(bad, "words.from", v["words.from"])),
         block=v["block"],
         codex=_roster(bad, "codex", v),
         opencode=_roster(bad, "opencode", v),
@@ -544,8 +562,10 @@ def _typed(settings, path: Path | None) -> CommsConfig:
 
 def _connector(bad, v, operator: str) -> ConnectorConfig:
     """`[connector]`, checked: the identity is a plain global name that is neither the
-    operator's nor an agent-N, and the waits are whole seconds with the default inside the
-    cap and the cap under `CONNECTOR_WAIT_CEILING`."""
+    operator's nor an agent-N, the waits are whole seconds with the default inside the
+    cap and the cap under `CONNECTOR_WAIT_CEILING`, and the account is empty or written
+    as an account id is. Whether the core lists that account is the ring's check
+    (`ring.ring_env`), made each time it reads the core's list."""
     from .scoping import NAME_RE, is_auto_name
 
     identity = str(v["connector.identity"]).strip()
@@ -569,11 +589,17 @@ def _connector(bad, v, operator: str) -> ConnectorConfig:
     if not 1 <= wait_default <= wait_max:
         raise bad("connector.wait_default_s", f"is {wait_default}",
                   f"set it to a whole number of seconds from 1 to wait_max_s ({wait_max})")
+    account = str(v["connector.account"] or "").strip()
+    if account and not ACCOUNT_ID_RE.fullmatch(account):
+        raise bad("connector.account", f"is {account!r}",
+                  "name a Claude account by its id in the core's accounts list (letters, "
+                  "digits, _ or -), or leave it empty for the default")
     return ConnectorConfig(identity=identity, identities=identities,
                            wait_default_s=wait_default,
                            wait_max_s=wait_max, ring_chat=bool(v["connector.ring_chat"]),
                            ring_text=bool(v["connector.ring_text"]),
                            claude=str(v["connector.claude"] or "").strip(),
+                           account=account,
                            ring_alert_to=_declared(bad, "connector.ring_alert_to",
                                                    v["connector.ring_alert_to"]))
 

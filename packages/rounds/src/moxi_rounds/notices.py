@@ -88,6 +88,9 @@ def _event_numbers(group: dict, state) -> dict[str, list[int]]:
         if kind == "check.ran" and event_stage == stage and (
                 step in ("check", "finish") or event.get("step") == step):
             found["check"].append(number)
+        if kind == "check.unfinished" and event_stage == stage and (
+                step in ("check", "finish")):
+            found["check"].append(number)
         if kind == "ci.read" and event_stage == stage and (
                 step in ("check", "finish") or event.get("step") == step):
             found["ci"].append(number)
@@ -265,8 +268,9 @@ def operator_wait(group: dict, state, *, core: switches.Core | None = None) -> b
                 return False
         elif kind == "switch":
             one = switches.find(state, key)
-            if one is None or switches.owed_by(one, core) not in (
-                    switches.OPERATOR, switches.ANSWER_OWED):
+            if (one is None or one.kind == switches.INSTALL
+                    or switches.owed_by(one, core) not in (
+                        switches.OPERATOR, switches.ANSWER_OWED)):
                 return False
         else:
             return False

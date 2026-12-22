@@ -10,7 +10,8 @@ calls it needs when first called, so importing this module costs nothing anywher
   default owner) and its effective access list grants access to no one else.
 - `make_private_dir(path)` creates one such directory and leaves an existing one alone;
   `private_file(path)` creates a new file whose access list grants only the current user.
-- `user_sid()` is the current user's SID as text, `S-1-5-21-...`.
+- `user_sid()` is the current user's SID as text, `S-1-5-21-...`; `account_sid(name)` is
+  the SID of the account a name stands for, or None when Windows can't resolve it.
 - `known_folder(name)` is one of the user's own folders (roaming and local application
   data, the profile), asked of the shell and not read from the environment;
   `hold_known_folders()` asks for them all at once and keeps the answers.
@@ -271,6 +272,10 @@ def _bind():
                                      w.LPCWSTR, ctypes.c_int, w.DWORD, void_pointer_pointer, void_pointer_pointer, void_pointer_pointer, void_pointer_pointer, void_pointer_pointer)
     api.SetNamedSecurityInfoW = bind(advapi32, "SetNamedSecurityInfoW", w.DWORD,
                                      w.LPWSTR, ctypes.c_int, w.DWORD, void_pointer, void_pointer, void_pointer, void_pointer)
+    api.LookupAccountNameW = bind(advapi32, "LookupAccountNameW", w.BOOL, w.LPCWSTR,
+                                  w.LPCWSTR, void_pointer, ctypes.POINTER(w.DWORD),
+                                  w.LPWSTR, ctypes.POINTER(w.DWORD),
+                                  ctypes.POINTER(ctypes.c_int))
     api.GetAce = bind(advapi32, "GetAce", w.BOOL, void_pointer, w.DWORD, void_pointer_pointer)
     api.EqualSid = bind(advapi32, "EqualSid", w.BOOL, void_pointer, void_pointer)
     api.GetNamedPipeClientProcessId = bind(kernel32, "GetNamedPipeClientProcessId", w.BOOL,
@@ -333,6 +338,25 @@ def _token_sid(kind: int) -> _Sid:
 def user_sid() -> str:
     """The current user's SID as text, read from this process's token."""
     return _token_sid(_TOKEN_USER).text()
+
+
+def account_sid(name: str) -> str | None:
+    """The SID, as text, of the account `name` stands for (`DOMAIN\\user`, `user@domain`
+    or a bare name), or None when Windows can't resolve it."""
+    api = _bind()
+    ctypes, w = api.ctypes, api.w
+    size, domain_size, use = w.DWORD(), w.DWORD(), ctypes.c_int()
+    # The first call fails and gives the two sizes; for an unknown name both stay 0.
+    api.LookupAccountNameW(None, name, None, ctypes.byref(size), None,
+                           ctypes.byref(domain_size), ctypes.byref(use))
+    if not size.value:
+        return None
+    buffer = ctypes.create_string_buffer(size.value)
+    domain = ctypes.create_unicode_buffer(domain_size.value or 1)
+    if not api.LookupAccountNameW(None, name, buffer, ctypes.byref(size), domain,
+                                  ctypes.byref(domain_size), ctypes.byref(use)):
+        return None
+    return _sid_text(ctypes.addressof(buffer))
 
 
 def _sid_text(pointer: int) -> str:

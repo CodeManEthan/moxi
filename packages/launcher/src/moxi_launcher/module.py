@@ -27,7 +27,11 @@ is an optional link, asked through `moxi.modules.load` where the feature needs i
 #: launch was written, a resumed fork followed back to the launch that made it.
 #: Interface 7 adds `stage_jobs`: every queue job still open or ended after a time, with
 #: the round step it records.
-INTERFACES = frozenset({1, 2, 3, 4, 5, 6, 7})
+#: Interface 8 adds a queued command run's wait: `QUEUE_RUN_ENV`, the stamp naming the
+#: run, and `leave_count`, `rejoin_count` and `end_count_wait`, by which a process of
+#: that run tells the queue it waits outside the command count, can start its work, and
+#: its wait ended, each answered with a `CountAnswer`.
+INTERFACES = frozenset({1, 2, 3, 4, 5, 6, 7, 8})
 API = "moxi_launcher.api"
 #: What `moxi launcher` runs, in process, as `main(argv, prog="moxi launcher")`.
 CLI = "moxi_launcher.cli:main"
@@ -217,16 +221,17 @@ ANNOUNCES = 3
 TIMERS = {"queue": {"command": "moxi-launcher-queue", "every": "1m",
                     "switch": "queue.enabled", "stop": "process",
                     "doc": "run the next queued jobs that have room"}}
-#: The watch's timer, `watch`, every 5 minutes, declared at run time because it has no
-#: switch: a config file the gate can't read would stop a gated timer with the queue's,
-#: so the watch reads `watch.enabled` itself (`moxi_launcher.watch`).
+#: The watch's timer (`watch`, every 5 minutes) and the scratch sweep's timer (`scratch`,
+#: every 15 minutes), declared at run time because neither has a switch: a config file
+#: the gate can't read would stop a gated timer with the queue's, so each reads its own
+#: `*.enabled` setting itself (`moxi_launcher.watch`, `moxi_launcher.scratch`).
 UNITS_FROM = "moxi_launcher.watch:declared"
 #: The launch log, the per-launch run files (prompt files and headless logs), the
 #: hash-named settings files of launches that keep skills, the handoff folder used when
-#: notes is absent, the queue tick's stamp and the watch's record. Each is made at its
-#: first write. The run files' and settings files' age is the shipped default of the
-#: `runs.keep_days` setting; the sweep that removes them reads the setting, so a user who
-#: changes it keeps them that long instead.
+#: notes is absent, the queue tick's stamp, the scratch sweep's trash log and the watch's
+#: record. Each is made at its first write. The run files' and settings files' age is the
+#: shipped default of the `runs.keep_days` setting; the sweep that removes them reads the
+#: setting, so a user who changes it keeps them that long instead.
 STORES = {
     "launches": {"root": "state", "path": "launcher.db", "kind": "sqlite",
                  "private": True, "retention": "keep", "rebuildable": False,
@@ -244,6 +249,9 @@ STORES = {
     "queue-tick": {"root": "state", "path": "queue-tick.json", "kind": "file",
                    "private": True, "retention": "keep", "rebuildable": True,
                    "lazy": True},
+    "scratch-sweep": {"root": "state", "path": "scratch-sweep.jsonl", "kind": "jsonl",
+                      "private": True, "retention": "2M", "rebuildable": False,
+                      "lazy": True},
     "watch": {"root": "state", "path": "watch.json", "kind": "file",
               "private": True, "retention": "keep", "rebuildable": True, "lazy": True},
 }
@@ -271,12 +279,15 @@ SESSION_ENV = {
                           "usage installed",
     "MOXI_USAGE_STOP_AT": "usage's stop mark, set from stop_at; scrubbed even without usage "
                           "installed",
+    "MOXI_USAGE_STOP_AT_COMMIT": "usage's commit switch, set from stop_at_commit; scrubbed "
+                                 "even without usage installed",
     "MOXI_USAGE_STOP_HANDOFF": "a queued run's exact hand-off file, set with its stop_at; "
                                "scrubbed even without usage installed",
     "MOXI_USAGE_STOP_HANDOFFS": "the handoff folder a stopped session may still write in, "
                                 "set with stop_at; scrubbed even without usage installed",
-    "MOXI_USAGE_STOP_ROOT": "a marked queued run's confirmed round folder; scrubbed even "
-                            "without usage installed",
+    "MOXI_USAGE_STOP_ROOT": "the round folder a stopped session may still write in, set "
+                            "from hand_in_root or a marked queued run's confirmed "
+                            "round; scrubbed even without usage installed",
     "MOXI_USAGE_STOP_WAY_OUT": "queue on a queued run whose stop's way out is the queue's "
                                "next run; scrubbed even without usage installed",
 }

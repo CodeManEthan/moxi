@@ -2,6 +2,55 @@
 
 ## Unreleased
 
+- The strict reading of a call reads Copilot's `Read`, `Grep` and `Glob` and Muse's
+  `read_file` and `search` by their own fields, and both harnesses' writes through
+  `touched_files`. Copilot's `Read` takes `path`. Muse's `search` takes each of its
+  `paths`, or the working folder when it names none. A Copilot `Bash` on Windows is read
+  as `sh` and as PowerShell. The transcript-read guard is unchanged.
+- Reads, listings, memory's corpus walk and the transcript-read guard use the reading
+  process's root first, then every configured account root from the core `accounts` list
+  in order, for Claude Code and Codex alike, before Cowork and archive folders. Roots that
+  resolve to the same place are read once, and an earlier root wins when two hold the same
+  session. With no configured account rows the prior one-root behaviour stays.
+  `claude.account_dirs` is retired with the fix to move its folders to the core list.
+- The transcript-read guard covers Copilot and Muse. On Copilot it judges `Read` by its
+  `path`, `Grep`, `Glob` and `Bash` as on Claude Code, and on Windows reads `Bash` as
+  PowerShell too. On Muse it judges `read_file` by its `path`, `search` by its `paths`
+  (or the working directory), and `bash`, `bash_input`, `monitor`, `powershell` and
+  `powershell_input` by their command, in the folder `workdir` names. `named_under` reads
+  these calls the same way.
+- The sessions list has `Upload` at the end of its filter line, at the desk: a panel that
+  takes dropped or picked files or a folder and uploads each drop as one set, read by a
+  child the page server starts (`moxi sessions upload --run RUN`, for that child only). It
+  shows each file's bytes sent and what each brought, and the list reads again when it is
+  done. The record keeps a page upload's state and counts by file position, with no name.
+  The doctor's `uploads` row warns of an upload run left behind, which the page's next
+  upload removes, and shows the last finished upload's counts. Needs a moxi-ui with the
+  upload route and the client's `upload()`.
+- The API offers interface 17: `check_cut_list(path)` says how the entries of a cut list
+  check out now, as a read through the list checks them (`CutListCheck`: the entries, how
+  many are changed, gone or in an archive folder that doesn't answer, the sessions, and
+  each session with an entry changed or gone). It reads and writes nothing.
+- sessions' new `session-facts` component gives Home the name typed in the harness for each
+  of the newest sessions: it draws nothing and reports, in a `moxi-home-facts` event, a
+  fact per named session, keyed by the session's claim (`<harness>/<session id>`), with
+  its `name`. It reads the new route `/api/names` once a minute, and nothing on the phone.
+- New route `/api/names` (and `lists.named_sessions`): `{claim, name}` for each of the 100
+  Claude Code sessions in their live root that changed most recently and has a typed name,
+  newest first, the name read as a list's row reads it.
+- Uploads (interface 16): `moxi sessions upload PATH...` reads export
+  files (files, zips or folders, as one set) into sessions' private upload store, laid out
+  as each harness's own root, which every read reaches as a root of kind `uploaded` once
+  made. Built-in formats `claude-code` (transcripts and subagent files copied from a
+  projects folder),
+  `codex` (rollouts) and `opencode-export` (`opencode export` JSON, into the store's
+  database); more through the entry-point group `moxi.sessions.formats`. Each session is
+  `added`, `updated`, `unchanged`, `kept`, `here` (a live, Cowork or newer archive copy
+  holds it) or `refused`; an upload never deletes. `moxi sessions uploads list|remove`,
+  the record `uploads.json`, the lock `uploads.lock`, the settings
+  `uploads.max_file_mib` and `uploads.max_read_mib`, the `uploads` doctor row, and the
+  group `moxi.sessions.stored`, called with the sessions each upload wrote. The module
+  declares the `uploads` and `uploads-record` stores.
 - `moxi sessions list` and the sessions page count an Antigravity conversation's
   subagents and no longer list each one as a session of its own. The link is the
   conversation's own tracking files (`tracking_links`, no content read): a conversation
@@ -67,6 +116,16 @@
   `moxi sessions list`, and fall under its project there. The page offers such a session's
   resume command, `muse resume <id>`, to run in that folder, where it offered none. usage's
   project figures count one from the next time usage reads its file.
+- The transcript-read guard follows what a shell command's own text settles, so it refuses
+  more: a glob that can match a transcript root or something under one, a variable set in the
+  same command, and a path or word after a literal `cd`. `cat ~/.cl*/projects/*/x.jsonl`,
+  `d=~/.claude; ls $d/projects` and `cd ~/.claude && ls projects` got past it before. What it
+  refused before it still refuses. The reader's work is charged by the characters a path
+  takes, a working directory a `cd` joins has a length limit, and the realpath of a settled
+  path counts in that charge, so a long command is still judged from the paths as written.
+  It reads commands with turns' `shell_paths` and needs a turns that offers interface 9; with
+  an older one, shell commands run unjudged and `moxi doctor sessions` warns that they aren't
+  judged until turns is updated. `named_under` gives the answers it gave.
 - In the Sessions page's live chat, text you type while a message is still being sent stays
   in the box. It was cleared when the first message's answer came.
 

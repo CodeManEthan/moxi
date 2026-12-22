@@ -2,9 +2,12 @@
 
 Moxi's sessions module reads the records Claude Code, Codex, OpenCode, Muse Code, Grok
 Build and Pi keep of their own sessions, and turns each into one set of record kinds with
-one set of field names. It never changes a harness record. It keeps one bounded state file: an ended Claude Code
-shell's output tail, copied because Claude Code can clean that temporary output file before
-its transcript. It leaves what a record or a miss means to the caller.
+one set of field names. It never changes a harness record: it writes nothing in any
+harness's folder, Claude Desktop's folders or an archive folder, and keeps only stores of
+its own: one bounded state file holding an ended Claude Code shell's output tail, copied
+because Claude Code can clean that temporary output file before its transcript, and the
+upload store, the sessions a user uploaded from export files (see [Uploads](#uploads)). It
+leaves what a record or a miss means to the caller.
 
 It starts from one root per harness:
 
@@ -28,14 +31,17 @@ It starts from one root per harness:
   file (see Pi under [The records](#the-records) for how the root is chosen and the two
   layouts under it).
 
-For Claude Code and Codex it reads an ordered list of roots per harness (`roots()`), each
-with its kind (`held_in`). Claude starts with the reading process's account, then the
-other account folders in `claude.account_dirs`. Claude Desktop's local Cowork folders
-follow when `cowork.enabled` is on (see [Cowork](#cowork)), then archive folders, older
-transcripts kept outside the harness's root (see [Archive folders](#archive-folders)),
-only for a caller that asks for them. A session held by an earlier root is read from that
-root only. While sessions' config names a cut list, the roots are its folders instead, of
-kind `cut` (see [Reading through the list](#reading-through-the-list)).
+For every harness it reads an ordered list of roots (`roots()`), each with its kind
+(`held_in`). The reading process's root comes first, then the roots of every configured
+account of that harness in the core `accounts` list (`moxi config moxi`). Claude
+Desktop's local Cowork folders follow when `cowork.enabled` is on (see
+[Cowork](#cowork)), then, for Claude Code, Codex and OpenCode, the upload store once an
+upload made it (see [Uploads](#uploads)), then archive folders, older transcripts kept
+outside the harness's root (see [Archive folders](#archive-folders)), only for a caller
+that asks for them. Roots that resolve to the same place are read once. A session held by
+an earlier root is read from that root only. While sessions' config names a cut list, the
+roots are its folders instead, of kind `cut` (see
+[Reading through the list](#reading-through-the-list)).
 
 It finds a session's records, asking each root in turn and saying for each whether it held
 the session, held none, could not be read, or was not asked because the id is not one;
@@ -411,11 +417,12 @@ have no `prompt` because their records do not say who submitted a message.
 
 A harness that is not on the machine is not a failure. When a harness's root is its
 default one and does not exist, the list holds nothing for that harness: no count and no
-reason. When a root you set (`claude.projects`, `claude.account_dirs`, `codex.sessions`,
-`opencode.database`, `muse.sessions`, `grok.sessions`)
-does not exist, or any root exists and cannot be read, the answer names it under `roots`
-with the reason, gives no count for that harness, and still lists the others. When a
-root was listed but a folder or a file under it could not be, its sessions are missing
+reason. When a root from the core `accounts` list or a root you set (`claude.projects`,
+`codex.sessions`, `opencode.database`, `muse.sessions`, `grok.sessions`,
+`antigravity.sessions`, `pi.root`) does not exist, or any root exists and cannot be read,
+the answer names it under `roots` with the reason, gives no count for that harness, and
+still lists the others. When a root was listed but a folder or a file under it could not
+be, its sessions are missing
 from every count; the answer names that harness under `roots` with no reason and with
 `parts`, how many such folders and files there were, and `moxi sessions list` says so on
 stderr. A session whose subagents folder could not be listed, or whose entries could
@@ -530,17 +537,15 @@ shells, no output tail remains to copy. Codex needs no copy because its rollout 
 ended command's output. `moxi doctor sessions` reports the kept-tail store's size in its
 `shell tails` row.
 
-Four settings name the first root when it is not the usual one: `claude.projects`,
-`codex.sessions`, `opencode.database` and `grok.sessions`. `claude.account_dirs` names
-the Claude Code account folders on the machine; each contains a `projects` folder. The
-reading process's own account always comes first, so it wins when two accounts hold the
-same session. Empty keeps the one-account default. For example:
-
-    moxi config set sessions claude.account_dirs '["~/.claude", "~/.claude-work"]'
+Root settings such as `claude.projects`, `codex.sessions`, `opencode.database` and
+`grok.sessions` name the first root when it is not the usual one. Further roots come from
+the harness's rows in the core `accounts` list (`moxi config moxi path`). The reading
+process's own root always comes first, so it wins when two accounts hold the same session.
+With no configured account rows, sessions keeps the one-root default.
 
 `pi.root` names Pi's sessions root (see Pi under "The records").
 
-`moxi config sessions` shows all five settings.
+`moxi config sessions` shows the root settings.
 
 ## Cowork
 
@@ -578,6 +583,111 @@ this machine from folder lists. `moxi doctor sessions` reports each Cowork root 
 and `moxi sessions root` prints the same counts. Because Cowork runs no turns hooks,
 searching Cowork sessions in memory uses memory's catch-up timer
 (`moxi config set memory ingest.timer.enabled true`).
+
+## Uploads
+
+`moxi sessions upload PATH...` reads export files into sessions' own upload store, so
+sessions from another machine, or exported from a harness, are listed, read and searched
+with the rest. Each PATH is a file, a zip (each file in it is one member, read as a stream,
+never unpacked to disk) or a folder (walked for files, links not followed). One upload is
+one set: a Claude Code subagent's file joins its session's transcript wherever it sits in
+the set.
+
+```
+moxi sessions upload ~/from-laptop/projects      # a copied projects folder
+moxi sessions upload rollout-2026-11-30T23-47-02-01a23024-....jsonl
+moxi sessions upload session.json --json         # opencode export ses_... > session.json
+moxi sessions upload --formats                   # each format's name and line
+moxi sessions uploads list [--harness H] [--json]
+moxi sessions uploads remove SESSION [--harness H] [--app APP]
+```
+
+The formats, each recognised by its content and asked in this order:
+
+- `claude-code`: Claude Code transcripts (`<session>.jsonl`) and subagent files, copied
+  from a projects folder (Claude Code has no export command). A subagent's file is known
+  by its lines whatever its name, and is refused when the upload holds no transcript of
+  its session and the store holds none. A copied projects folder's `memory/` and
+  `tool-results/` folders and `agent-<id>.meta.json` sidecars are skipped, unopened.
+  `/export`'s text is no transcript and is refused.
+- `codex`: Codex rollouts (`rollout-<time>-<thread>.jsonl`, Codex has no export command
+  either) whose first line is the `session_meta` its name names. A `.jsonl.zst` is
+  refused: decompress it with zstd first.
+- `opencode-export`: `opencode export <id>`'s JSON. Its rows go into the store's database;
+  the export carries no part times, so each part takes its message's time, and a model
+  step's times read as its message's.
+
+More formats come from installed packages, through the entry-point group
+`moxi.sessions.formats` (`moxi_sessions.formats` says what a format is). Each is asked
+after the built-ins, by entry-point name; `--format NAME` asks only that one. `moxi doctor
+sessions` names one that won't load.
+
+**The store** is `uploads/` in sessions' data folder, laid out as each harness lays out
+its own records (`claude/sessions/<uuid>.jsonl`, `codex/YYYY/MM/DD/rollout-...jsonl`,
+`opencode/opencode.db`), so its sessions read as any other. Each stored path is built from
+ids that pass the harness reader's tests, never from an uploaded file's name, and the
+reader reads each file whole before it is put in place. The store and its record
+(`uploads.json` in sessions' state folder) are private to you. The record holds ids,
+formats, times, sizes and counts, never a session's text, an uploaded file's name or a
+member's path; an installed format's own words for a member it failed on are shown, not
+recorded. Nothing of an upload is kept but its sessions: the files given are read
+where they are and nothing is written beside them. One upload runs at a time
+(`uploads.lock`); a second says it is waiting.
+
+**One session, one copy.** A stored session is keyed by its harness and id (a Codex
+thread's rollouts are one set). Its own time is the newest time its lines carry (OpenCode:
+the export's `time.updated`). Each session of an upload is:
+
+| | |
+|---|---|
+| `added` | nothing stored and no root holds it |
+| `updated` | stored and the upload's copy is later: the files it brings replace theirs |
+| `unchanged` | stored at the same time with the same bytes |
+| `kept` | stored as new or newer, or at the same time with other bytes |
+| `here` | the live root or a Cowork root holds it at all, or an archive folder as new or newer: not stored |
+| `refused` | it can't be stored: it names no time, its id or a name disagrees, its reader can't read it, or a file of it couldn't be copied in or put in place (a damaged zip member, a file another process holds); the other sessions go on |
+
+An upload never deletes: a newer copy keeps every stored file it doesn't bring (a later
+transcript without its subagent folder keeps the stored subagent files), and an OpenCode
+export keeps the stored rows it doesn't bring. Only `moxi sessions uploads remove` removes
+a stored session, files and rows only, never a folder; its rows stay in memory's search
+until `moxi memory reindex`. When a stored file can't be removed (another process holds
+it open on Windows), it says so with the OS's reason but doesn't name the file, writes the
+record again from what the store still holds, and exits 1. An archive folder that doesn't
+answer is named ("not compared with ...") and the session stored.
+
+**Limits.** `uploads.max_file_mib` (2048) is the largest file an upload takes, a zip
+counted packed, refused before it is read. `uploads.max_read_mib` (8192) is the most one
+upload reads, every file and zip member together, each byte counted once however often it
+is read; the members read whole by then are kept and the rest refused. An upload takes at most 100,000 members; a zip inside a zip,
+and a member whose name is absolute, holds `..` or is longer than 1,024 characters, is
+refused.
+
+`upload` prints one line per member (its name, its format, its counts, skipped, or why it
+was refused) and a total line, `added 41, updated 3, unchanged 210, kept 0, here 2,
+skipped 14, refused 1`, or with `--json` one object. It exits 0 when nothing was refused,
+1 when anything was, 2 for bad arguments; a skipped member is no refusal. Once it is done,
+sessions calls each entry point of `moxi.sessions.stored` with each harness and the
+sessions it added or updated: memory's starts a catch-up walk, so they are searched.
+
+Uploaded rows carry `held_in` `"uploaded"`, the list and the page mark them `uploaded`,
+and they carry no resume command. A folder an uploaded session names that isn't on this
+machine is in no folder list. The connector serves them like every session.
+
+**From the page.** At the desk, the sessions list's filter line ends in `Upload`, which
+opens a panel naming the formats installed, with a drop area and two pickers (several
+files, or a folder). One drop or pick is one upload: the page sends each file, with its
+position and its path in what was dropped, to sessions' page server, which keeps them in
+`incoming/<run>/` in sessions' state folder, then starts one child, `moxi sessions upload
+--run RUN`, that reads them as one set, as above, and removes the folder at its end. The
+panel shows each file's bytes sent, then what each file brought; the list reads again when
+the upload is done. `--run` is for that child: it takes a run's id, never a path, and
+reads only that run's folder. The record keeps the run's state and its counts by each
+file's position, never a name; a page reloaded mid-upload shows the files as `file 3`. A
+run left behind (opened and never started, or its child gone) is removed by the page's next
+upload and named by the doctor's `uploads` row until then. The page server takes a file up
+to `uploads.max_file_mib` as it stood when the page server started. The phone has no
+`Upload`.
 
 ## Archive folders
 
@@ -729,6 +839,12 @@ unreadable parts, `find` probes it as `unreadable`, and `moxi sessions read` exi
 naming the list. A list that can't be read, or isn't a cut list, refuses every read
 rather than fall back to the live roots. `moxi sessions root` prints the list's folders.
 
+`check_cut_list(path)` says how the entries of the cut list at `path` check out now,
+checked as a read checks them, and writes nothing: how many it holds, how many are
+changed, gone, or in an archive folder that doesn't answer, how many sessions it holds,
+and each session with an entry changed or gone. A session the harness deleted, with no
+archive copy, shows there.
+
 The transcript-read guard keeps covering every live root and adds each of the list's
 folders that is none of them, so a folder the list names is guarded however the seat's
 own roots are set. A folder listed from an archive folder is compared as an archive folder
@@ -762,7 +878,11 @@ you turn it on, with `guard.transcript_read` (the install asks) or by adding
 
 When it is on, turns refuses, before it runs, an agent's call that names a path under a
 transcript root: Claude Code's Read, Grep and Glob, and a shell command on Claude Code or
-Codex. Pi's tools are judged too, once turns runs Pi's calls through its guards: `read`,
+Codex. Copilot's Read (by its `path`), Grep, Glob and Bash are judged as Claude Code's,
+Bash read as PowerShell too on Windows. Muse's `read_file` is judged by its `path`, its
+`search` by each of its `paths` (the working directory when it names none), and its
+`bash`, `monitor` and `bash_input` (read as sh) and `powershell` and `powershell_input`
+(read as PowerShell) by their command, in the folder `workdir` names. Pi's tools are judged too, once turns runs Pi's calls through its guards: `read`,
 `grep`, `find` and `ls` by their `path` (`grep`, `find` and `ls` by the working directory
 when they name none), each path read as Pi reads it by the core's Pi path reader (a
 leading `@` dropped, a `file://` URL taken as its path and, on Windows, `/c/...` or
@@ -780,7 +900,12 @@ default or alternate into words (`cat ${x:- <transcript> }`), each of them is ju
 word. A script a command hands a shell is read the
 same way, in that shell's language: a `-c` argument (`bash -lc`, `bash --login -c`,
 `bash -co pipefail`), a heredoc or here-string fed to a shell, literal text `echo` or
-`cat` pipes into one, and `pwsh -Command` and `cmd /c` scripts. The refusal points the agent to `moxi sessions read <session>` (adding `--harness <harness>`
+`cat` pipes into one, and `pwsh -Command` and `cmd /c` scripts. What the command's own text
+settles is followed too: a glob that can match a transcript root or something under one
+(`cat ~/.cl*/projects/*/x.jsonl`), a variable set in the same command (`d=~/.claude; ls
+$d/projects`), and a path or bare word after a literal `cd` (`cd ~/.claude && ls projects`).
+A glob is compared by its text, so it is refused whether or not a file is there, and one
+that reaches a root through a symbolic link is found by a short look at the disk. The refusal points the agent to `moxi sessions read <session>` (adding `--harness <harness>`
 for every harness other than `claude`). The roots are each harness's live roots (Claude's
 configured account folders included), any enabled Cowork roots, each archive folder, and
 each folder of a configured cut list. An archive
@@ -804,13 +929,29 @@ reads transcripts for its agents can be let through by adding its verb:
 A call it can't judge runs, so one fault never refuses every read; `moxi doctor sessions`
 shows the fault in its `guard` row. The one exception is a configured cut list that can't
 be read (above). That row is `off` when the guard is off, `ok` when it
-is on and turns is there to enforce it, and `warn` when it is on and turns is not
-installed, since then nothing enforces it, or while the configured cut list can't be
-loaded, since then it refuses every call that names a path.
+is on, turns is there to enforce it and turns offers the shell interface, and `warn` when
+it is on and turns is not installed, since then nothing enforces it, when turns is
+installed but offers no shell interface, since then shell commands aren't judged until
+turns is updated, or while the configured cut list can't be loaded, since then it refuses
+every call that names a path.
 
 The guard is a nudge, not a boundary. Its known gaps:
 
-- A relative path after `cd`, a variable, or a path a script builds gets past it.
+- A variable the command doesn't set itself, a command's output used as a path, a brace
+  expansion (`~/.{claude,codex}/...`), or a path a script builds gets past it.
+- Of a command over 64 KiB, or one whose path work passes 10,000 characters, only the paths
+  as written are judged. A path is charged its length, a folder a `cd` joins has a length
+  limit, and a settled path is charged again for its realpath.
+- In PowerShell a variable in single quotes is put in too, since the shell reader doesn't
+  tell those quotes apart there. In sh a wildcard in double quotes or after a backslash is
+  read as a glob, so `git add "*"` is refused where the shell expands nothing.
+- In a glob a leading dot must be written: `~/*/projects` passes, since bash and zsh match
+  no `.claude` with `*`. After `shopt -s dotglob` they do, and the guard doesn't see it.
+- A glob that could match a root is refused even when you mean another folder beside it:
+  `ls ~/.claude/*/` names `projects` too. Name the folder instead.
+- It needs a turns that offers interface 9. With an older one, shell commands run unjudged,
+  the log says the guard couldn't judge them, and `moxi doctor sessions` warns that they
+  aren't judged until turns is updated.
 - A heredoc's body fed to anything but a shell is not read as commands; only the
   substitutions of an unquoted one are.
 - A path counts only when it is a transcript root or lies under one, so a search that
@@ -826,9 +967,9 @@ The guard is a nudge, not a boundary. Its known gaps:
   compares an archive folder by its written path and never resolves it.
 - OpenCode's root is its database file, so the `opencode.db-wal` and `opencode.db-shm`
   files beside it are not under it.
-- The doctor's `ok` means the switch is on and turns is installed. It doesn't check that
-  turns' guard loader has the guard on, so a loader that misses it without reporting a
-  problem still reads `ok`.
+- The doctor's `ok` means the switch is on, turns is installed and it offers the shell
+  interface. It doesn't check that turns' guard loader has the guard on, so a loader that
+  misses it without reporting a problem still reads `ok`.
 - A word that starts with `/` is read as a path even when it is text, quotes or not:
   `echo '<transcript path>'` is refused. A quoted
   sentence that holds such a path is one word that doesn't start with `/`, and passes.
@@ -840,13 +981,17 @@ The guard is a nudge, not a boundary. Its known gaps:
 ### The roots a call reaches
 
 Another guard can read a call's paths with the same reader. `named_under(call, roots, *,
-reach=False, escapes=(), exceptions=None, strict=False)` takes turns' tool call and a list of absolute
-roots, and gives, in the order given, each root a path the call names is at or under. Any call the
-transcript-read guard doesn't judge is read by turns' `touched_files`, so every file a
-write call touches counts: Claude Code's `Write`, `Edit`, `MultiEdit` and `NotebookEdit`,
-OpenCode's and Pi's `write` and `edit`, and each file of a Codex `apply_patch`, both ends
-of a move. With `reach`, it also gives each root at or under a path the call searches
-below (a `Grep` or `Glob` path, Pi's `grep`, `find` and `ls`, every shell word), and a
+reach=False, escapes=(), exceptions=None, strict=False)` takes turns' tool call and a
+list of absolute roots, and gives, in the order given, each root a path the call names
+is at or under. It reads a shell command's paths as they are written, and follows no
+glob, variable or `cd`; a guard that needs those reads them with turns' `shell_paths`.
+Any call the transcript-read guard doesn't judge is read by turns' `touched_files`, so
+every file a write call touches counts: Claude Code's `Write`, `Edit`, `MultiEdit` and
+`NotebookEdit`, OpenCode's and Pi's `write` and `edit`, Copilot's `Write` and `Edit`,
+Muse's `write_file` and `edit_file`, and each file of a Codex `apply_patch`, both ends of
+a move. With `reach`, it also gives each root at or under a path the call searches
+below (a `Grep` or `Glob` path, Pi's `grep`, `find` and `ls`, Muse's `search`, every
+shell word), and a
 shell command reaches its working folder too, so a search that starts above a root
 reaches it. Paths and roots are compared as written and by their real paths, and on
 Windows and macOS in any case, since their default volumes name a file in any case. A
@@ -859,11 +1004,14 @@ through a form, as written or real, under none of them, while a search from a fo
 holding the root reaches it whatever its exceptions. `find_loopback(text)` gives the first
 loopback origin in a text, read as the local-path cut reads one, or None. A Pi path Pi's reader
 can't place raises ValueError, so a guard that must fail closed can, and a call that needs
-turns' reader raises LookupError when turns can't be loaded. The transcript-read guard
-doesn't call it, and what it refuses is unchanged.
+turns' reader raises LookupError when turns can't be loaded or is too old to have it.
 
-`strict` is for a guard that must fail closed. It reads a tool neither reader knows by its
-input: a `command` or `cmd` as shell text (PowerShell's where the tool's name says so), a
+`strict` is for a guard that must fail closed. Claude Code's and Copilot's `Read`, `Grep`
+and `Glob`, Pi's path tools, Muse's `read_file` and `search`, and each harness's write
+tools are read by their own fields. Copilot's `Read` takes `path`. Muse's `search` takes
+each of its `paths`, or the working folder when it names none. A Copilot `Bash` on Windows
+is read as `sh` and as PowerShell. Any other tool is read by its input: a `command` or
+`cmd` as shell text (PowerShell's where the tool's name says so), a
 string under a key that names a path (each line of it, and each piece between blanks that
 starts as a path does, as well as the whole), and any other string that is wholly an
 absolute, `~` or `file:` path or a list of them, or that holds a separator and no blank.
@@ -1304,6 +1452,32 @@ without projects or with one older than its read API's interface 2, or `error`; 
 is then a fixed sentence that names no file, and an `error`'s reason goes to the page
 server's log.
 
+**On Home.** sessions' `session-facts` component (`home_as: "facts"`, `about: "session"`,
+`order` 30) gives Home the name typed in the harness for each of the newest sessions. It
+draws nothing. It sends what ui's `docs/home.md` asks of a facts component, a
+`moxi-home-facts` event: one fact for each named session, keyed by the session's claim,
+`<harness>/<session id>`, with its `name`, newest change first:
+
+```json
+{"facts": [{"key": "claude/<session id>", "name": "release notes"}]}
+```
+
+Home hands these facts to the row components that draw sessions, such as launcher's
+running sessions, which show the name over their own. A name that isn't one line is left
+out. Its read is `/api/names`, when it is placed and every 60 seconds while the tab is
+visible. A read that fails or is refused reports null, and the rows draw their own names.
+On the phone it reads nothing and reports nothing, since sessions' routes are not the
+gateway's.
+
+`/api/names` answers `now` and `names`: `{claim, name}` for each of the 100 Claude Code
+sessions in their own sessions folder (not an archive, an upload or Cowork's) that changed
+most recently and has a name, newest first. The name is the one a list's row carries, read
+by the same code: the newest name typed for the session (`/rename`, or a name given at
+launch), never a title Claude Code made up. Codex and OpenCode sessions carry no name
+sessions reads, so none of theirs is read. Of each session it reads the first lines and
+the last turn, and keeps the name while the file is unchanged. A session that can't be read
+has no name; nothing is refused.
+
 The list is four reads of the page server: `/api/list` (the counts and the groups, with
 the first 30 recent rows and the first 8 of each day), `/api/more` (the next 30 rows of a
 group, or the next older days), `/api/session` (one session opened) and `/api/folders`.
@@ -1521,7 +1695,7 @@ needs the `secrets` extra beside it.
 
 ## Interfaces
 
-`moxi_sessions.api` offers interfaces 2 to 15. Interface 3 is interface 2 plus
+`moxi_sessions.api` offers interfaces 2 to 17. Interface 3 is interface 2 plus
 `retention()` and `Retention`; a module that calls them loads sessions with
 `interface=3`. Interface 4 is interface 3 plus the list's reads: `sessions_list`,
 `sessions_more`, `sessions_newest`, `session_dirs` and `session_opened`; a module
@@ -1577,6 +1751,19 @@ tool calls and tool outputs come as `message`, `tool_call` and `tool_result` rec
 where they came as `unmapped` or not at all, so a module that keeps what Antigravity's
 sessions say loads sessions with `interface=15`. Antigravity's requests are what they
 were. Every call of interface 7 behaves as it did for the other harnesses.
+
+Interface 16 is interface 15 plus uploads:
+`upload_files(paths, *, names=None, format=None)`, `uploads()`, `remove_upload(harness,
+session, *, app=None)`, `formats()`, the format contract (`Member`, `Pick`,
+`FileSession`, `OpenCodeSession`, `MemberSession`), the results (`UploadResult`,
+`MemberResult`, `SessionResult`, `StoredSession`), and the entry-point groups
+`moxi.sessions.formats` (`FORMATS_GROUP`) and `moxi.sessions.stored` (`STORED_GROUP`);
+`roots()` also gives the upload store, kind `UPLOADED`, once made. A module that calls
+them loads sessions with `interface=16`. Every call of interface 7 behaves as it did.
+
+Interface 17 is interface 16 plus `check_cut_list` and `CutListCheck` (see [Reading
+through the list](#reading-through-the-list)); a module that calls them loads sessions
+with `interface=17`.
 
 `writer(record)` names who a message or tool call's harness says wrote it, from the
 record's role, `injected`, `origin_kind` and flags, never its text: `person` (typed at

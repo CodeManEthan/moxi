@@ -295,18 +295,21 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi services") -> i
 
 def _refusal(where: str, reason: str, fix: str | None) -> None:
     print(f"{where}: {reason}", file=sys.stderr)
-    if fix:
+    if fix and fix != reason:
         print(f"  fix: {fix}", file=sys.stderr)
 
 
 # --- the acts ---------------------------------------------------------------------------
 
 def _say(outcome: acts.Outcome, out) -> None:
-    """An act's lines: on stdout when it was done, else on stderr with its fix."""
+    """An act's lines: on stdout when it was done, else on stderr with its fix.
+
+    A fix that repeats a line already printed, as a core refusal's does, is left off:
+    the person has the whole of it from the line."""
     stream = out if outcome.ok else sys.stderr
     for line in outcome.lines:
         print(line, file=stream)
-    if not outcome.ok and outcome.fix:
+    if not outcome.ok and outcome.fix and outcome.fix not in outcome.lines:
         print(f"  fix: {outcome.fix}", file=sys.stderr)
 
 

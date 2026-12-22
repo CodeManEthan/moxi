@@ -57,6 +57,8 @@ What is read is one dict (`read`), printed as lines (`as_text`) or as JSON
   obligation the lead owes and each mark of an install question answered off, its
   step `switch N<n>`, its switch details and the mark command in `then`; the
   stall-notice clock reads it as any other group.
+- `on_hold`: in the group of a stage on hold (`on_hold.of`), whose mark holds it, the
+  mark's pointer, who made it and when. Nothing in the group waits for it.
 - `numbers`: in the `retro` group, the round's numbers as they stand now, counted from
   its log as its ending will count them, for the retrospective to read.
 - `close`: for an open round, `waits`, what its close waits for (`closing.waits`). It
@@ -100,9 +102,9 @@ from moxi import times
 
 from . import (answer_block, brake, builds, checking, checklist, ci, closing,
                commission_block, decisions, drift, finish_gates, flows, holds, leads, log,
-               model_tiers, notices, places, questions, queue_file, queue_view, render_step,
-               rendering, report_block, showing, sizing, skips, stages, steps, switches,
-               tracing, versions, waits as waiting_items)
+               model_tiers, notices, on_hold, places, questions, queue_file, queue_view,
+               render_step, rendering, report_block, showing, sizing, skips, stages, steps,
+               switches, tracing, versions, waits as waiting_items)
 from . import numbers as counted
 from . import settings as own
 from . import state as states
@@ -306,6 +308,10 @@ def _check(found: showing.Shown, step: steps.Step) -> dict:
     if _is_open(found, step):
         said["briefs"] = [_brief_command(found, step, "check")]
     settings = own.load() if found.settings is None else found.settings
+    if build is not None and checking.by_cloud(settings, build.repo):
+        said["then"] = [f"{said['then'][0]}: it asks a cloud session for the check, or "
+                        "reads its result; with --local it runs the scoped check here"]
+        return said
     if build is not None and checking.queued(settings, build.repo):
         said["then"] = [f"{said['then'][0]}: it runs the scoped local check, pushes "
                         "nothing and reads no CI, or with --full the full check"]
@@ -704,7 +710,7 @@ def groups(found: showing.Shown, every: Sequence[steps.Step], models, seen=None,
 
 
 def switch_group(name: str, one: switches.Switch,
-                 owed: switches.Obligation | None = None) -> dict:
+                 owed: switches.Obligation | None = None, *, by: str | None = None) -> dict:
     """The group of `one`'s due obligation (`owed`; the lead's step, read from the log
     alone, when not given). An answered-off install question says to mark it and
     carries no `how`; a step carries the `how` of the way it turns, or none."""
@@ -714,9 +720,15 @@ def switch_group(name: str, one: switches.Switch,
     detail = ({"id": one.id, "line": one.line(), "mark": switches.OFF}
               if owed.what == switches.MARK_OWED else
               {"id": one.id, "line": one.line(), "how": owed.how, "turns": one.step})
+    if one.kind == switches.INSTALL:
+        detail.update(kind=one.kind, prefix=one.prefix, host=one.host,
+                      stage=one.stage, recorded_at=one.at, recorded_n=one.raised)
+    then = ("moxi rounds installed" if one.kind == switches.INSTALL
+            else switches.mark_line(name, one.id))
     return {"step": f"switch {one.id}", "stage": one.stage, "state": steps.READY,
-            "built": True, "by": owed.by, "tier": None, "model": None,
-            "reads": [], "write": None, "then": [switches.mark_line(name, one.id)],
+            "built": True, "by": owed.by if by is None else by,
+            "tier": None, "model": None,
+            "reads": [], "write": None, "then": [then],
             "questions": [], "waits": [], "causes": [],
             "switch": detail}
 
@@ -734,7 +746,7 @@ def switch_steps(state: states.State, *,
             if switches.operator_owned(one, core):
                 continue
             owed = switches.obligation(one, core)
-            if owed is not None and owed.by == switches.LEAD:
+            if owed is not None and owed.by in (switches.LEAD, switches.DIRECTOR):
                 found.append((one, owed))
     return tuple(found)
 
@@ -742,15 +754,32 @@ def switch_steps(state: states.State, *,
 def lead_steps(state: states.State, *,
                core: switches.Core | None = None) -> tuple[switches.Switch, ...]:
     """The switches of `switch_steps`: the due steps the lead owes."""
-    return tuple(one for one, _owed in switch_steps(state, core=core))
+    return tuple(one for one, owed in switch_steps(state, core=core)
+                 if owed.by == switches.LEAD)
 
 
-def _groups(found: showing.Shown, models, seen) -> list[dict]:
+def _switch_by(found: showing.Shown, owed: switches.Obligation, settings) -> str:
+    """The agent name `next` gives a director-owned install step."""
+    if owed.by != switches.DIRECTOR:
+        return owed.by
+    director = own.build_setting(settings, found.project, "director")
+    lead = leads.of(found.state, found.project_lead)
+    return director or (lead or {}).get("name") or switches.DIRECTOR
+
+
+def _groups(found: showing.Shown, models, seen, settings=None) -> list[dict]:
+    settings = own.load() if settings is None else settings
     every = steps.of(found.state, name=found.name, on_closed=found.on_closed,
                      register=found.register, seen=seen)
     found_groups = groups(found, every, models, seen)
+    for one in found_groups:
+        hold = (None if one["stage"] is None
+                else on_hold.of(found.state, found.register, one["stage"]))
+        if hold is not None:
+            one["on_hold"] = hold.data()
     if found.state.status == states.OPEN:
-        found_groups += [switch_group(found.name, one, owed)
+        found_groups += [switch_group(found.name, one, owed,
+                                      by=_switch_by(found, owed, settings))
                          for one, owed in switch_steps(found.state)]
     return found_groups
 
@@ -872,7 +901,7 @@ def read(name: str, *, settings=None, run_trial: bool = True) -> dict:
     seen = checking.seen_of(found.state, found.name, settings=settings,
                           run_trial=run_trial)
     return {**said, "status": found.state.status, "flow": found.state.flow,
-            "groups": _groups(found, settings["models"], seen),
+            "groups": _groups(found, settings["models"], seen, settings),
             "close": (None if found.state.status != states.OPEN
                       else {"waits": list(closing.waits(
                           found.state, on_closed=found.on_closed,
@@ -930,6 +959,8 @@ _CHECKLIST_KIND = {steps.DESIGN: checklist.DRAFTING, steps.VERIFIES: checklist.C
 
 def _group_lines(said: dict, group: dict) -> list[str]:
     lines = [_head(said, group)]
+    if group.get("on_hold") is not None:
+        lines.append(f"{on_hold.WORDS}: {on_hold.said(group['on_hold'])}")
     if group.get("stepped") is not None:
         lines.append(f"stepped up: from {group['stepped']['was']} at its opening, by the "
                      f"checklist marks {', '.join(group['stepped']['marked'])}")

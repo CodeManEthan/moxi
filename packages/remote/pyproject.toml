@@ -35,6 +35,9 @@ Homepage = "https://github.com/CodeManEthan/moxi"
 Repository = "https://github.com/CodeManEthan/moxi"
 Issues = "https://github.com/CodeManEthan/moxi/issues"
 
+[project.scripts]
+moxi-remote-sweep = "moxi_remote.sweep:main"
+
 # The module's one announcement, read by moxi.modules.
 [project.entry-points."moxi.modules"]
 remote = "moxi_remote.module"

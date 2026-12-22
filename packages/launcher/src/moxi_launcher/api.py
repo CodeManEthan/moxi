@@ -24,6 +24,9 @@
     usage_state_home() -> str | None        # interface 5: queue-observed usage store
     fork_points(session_ids) -> dict        # interface 6: each fork's parent and start
     stage_jobs(ended_since) -> tuple[dict, ...]  # interface 7: open and recent queue jobs
+    leave_count(request_id, ...) -> CountAnswer  # interface 8: a queued run waits
+    rejoin_count(request_id, ...) -> CountAnswer  # interface 8: it can start its work
+    end_count_wait(request_id, ...) -> CountAnswer  # interface 8: its wait ended
     stuck(session_id) -> bool               # whether the session's stuck mark still holds
     launch_on(machine, words) -> LaunchedOn # a launch on another machine (`remote`)
     machine_launches() -> list[dict]        # every recorded machine's launches, here too
@@ -185,6 +188,16 @@ has a launch of its own, so its point is its own. An id no launch holds, a launc
 no fork, and a resume whose earlier launch the log no longer holds answer None: the
 caller can't tell where the fork's own turns begin.
 
+**A queued run's wait** (interface 8): a queued command job's run carries its request id
+in `QUEUE_RUN_ENV`. A process of that run (its root or one descending from it) may tell
+the queue, about its own job only, that it waits on something before its work
+(`leave_count`), that it can start that work (`rejoin_count`, `holding` when it holds the
+place it runs in) and that its wait ended, whether or not the work ran
+(`end_count_wait`). Each is one write transaction of the launch log and answers a
+`CountAnswer`: its `outcome`, the `words` to print (empty when there is nothing to say)
+and the counts read. With `queue.run_waits_max` at 0 and no mark standing, none of them
+writes anything or gives words. `counting` holds the rules.
+
 **The launches running now** (interface 2): `running()` gives each launch not `failed`
 that records a process or an endpoint, newest first, with whether its process runs now
 (`live.alive`); by default only those whose process runs. It reads the launch log and the
@@ -233,6 +246,7 @@ from . import identity
 from . import key_helper
 from . import live
 from . import names
+from . import own_key
 from . import parks
 from . import presets
 from . import queue_store
@@ -247,6 +261,11 @@ from .compose import Composition
 from .compose import common
 from .compose.common import KEEP_WARM_ENV
 from .compose.common import RECYCLE_ON_EXPIRY_ENV
+from .counting import CountAnswer
+from .counting import QUEUE_RUN_ENV
+from .counting import end_count_wait
+from .counting import leave_count
+from .counting import rejoin_count
 from .first import TURNS_ENV
 from .listeners import RELAUNCH_ENV
 from .listeners import REQUEST_ENV
@@ -468,6 +487,11 @@ class LaunchRequest:
     extra: Sequence[str] = ()
     tail: Sequence[str] = ()
     off_posture: bool = False
+    #: Whether the person launches it from the launcher page: set only on the page's
+    #: request-file path (`job.launch_request` and the page's own `launch_request`). Such a
+    #: launch never runs with prompts off by the grant (`presets.prompts_off_refusal`); its
+    #: checkbox, `off_posture`, stays the consent.
+    from_page: bool = False
     cwd: str | None = None
     request_id: str | None = None
     session_id: str | None = None
@@ -1177,7 +1201,7 @@ def _resolve(request, env: Mapping[str, str] | None = None, *,
 
 _REUSE_JOB_ROWS = frozenset({
     "brief", "brief_file", "handoff", "handoff_to", "posture", "cwd", "warn_at",
-    "stop_at", "max_budget_usd", "name",
+    "stop_at", "max_budget_usd", "name", "hand_in_root", "stop_at_commit",
 })
 _REUSE_OWN_ROWS = frozenset({
     "target", "slot", "session_id", "resume", "append_system_prompt_file", "plugin_dir",
@@ -1360,13 +1384,14 @@ PASSED_WORDS_LEFT_OUT = "passed-words-left-out"
 #: launcher cannot judge: `words`, each with its reason.
 PASSED_WORDS_UNJUDGED = "passed-words-unjudged"
 #: What a replay does not take from the stored values as values: the composer's own
-#: record of the mode and the rows it left out, `--off-posture`, which goes back on
-#: its own field, a fresh launch's record of what its request gave, a new inbox
+#: record of the mode and the rows it left out, `--off-posture` and the prompts-off
+#: grant's `needs_guards` mark, which each go back on their own field, a fresh launch's record of what its request gave, a new inbox
 #: one-off's slug, whose folder the row's directory already is, a round step's mark,
-#: which belongs to the launch made for the step, and the name sequence of a drawn name,
-#: which a replay keeps or replaces but never draws.
-_NOT_REPLAYED = ("mode", "not_applied", "off_posture", "sources", "filled", "stamps",
-                 presets.INBOX, "round_step", NAME_SEQUENCE)
+#: which belongs to the launch made for the step, the name sequence of a drawn name,
+#: which a replay keeps or replaces but never draws, and the record that a run billed the
+#: person's API key, which each launch works out from its own environment.
+_NOT_REPLAYED = ("mode", "not_applied", "off_posture", "needs_guards", "sources", "filled",
+                 "stamps", presets.INBOX, "round_step", NAME_SEQUENCE, own_key.RECORD)
 #: What a child's fork does not take from the stored values besides: the children the
 #: session's launch turned on, so a child never fires its parent's children; it takes
 #: the ones its own child preset turns on (`ChildMark.children`) in their place. A fork
@@ -1608,6 +1633,7 @@ def _forked(request: ReplayRequest) -> Replayed:
         project_key=row.project_key, agents=(), identity=identity_, scope=scope, posture="",
         target=target, off_posture=bool(row.values.get("off_posture", False))
         or bool(passed_words_kept),
+        needs_guards=row.values.get("needs_guards") is True,
         links=frozenset(links), warnings=tuple(warnings), hold=request.hold,
         model_pin=model_pin, passed_words_left_out=passed_words_left_out,
         passed_words_kept=passed_words_kept, settings=given)
@@ -1683,6 +1709,7 @@ def _replayed(request: ReplayRequest) -> Replayed:
         scratch=bool(values.get("scratch")), project_key=row.project_key, agents=(),
         identity=identity, scope=scope, posture=str(posture or ""), target=target,
         off_posture=bool(stored.get("off_posture", False)) or bool(passed_words_kept),
+        needs_guards=stored.get("needs_guards") is True,
         links=frozenset(links),
         warnings=tuple(warnings), hold=request.hold, model_pin=model_pin,
         replacing=request.replacing,
@@ -1987,8 +2014,8 @@ def _with_ids(request, harness: str, target: str = ""):
         return dataclasses.replace(request,
                                    request_id=request.request_id or str(uuid.uuid4()),
                                    session_id=session_id)
-    names = ("seat", "project_preset", "typed", "extra", "off_posture", "left_out",
-             "filled", "cwd", "actor", "stamps", "children", "reuse", "append_flags",
+    names = ("seat", "project_preset", "typed", "extra", "off_posture", "from_page",
+             "left_out", "filled", "cwd", "actor", "stamps", "children", "reuse", "append_flags",
              "stable_prefix", "context_handoff", "queue_stop", "queue_job", "child",
              "queue_dirs", "queue_dirs_line")
     given = {name: getattr(request, name, None) for name in names}
@@ -2409,6 +2436,7 @@ __all__ = [
     "ChildMark",
     "CommsOffline",
     "CommsUnanswered",
+    "CountAnswer",
     "DeclarationOtherName",
     "DeclarationUnknown",
     "DeclarationUsed",
@@ -2425,6 +2453,7 @@ __all__ = [
     "NotACallerChild",
     "PASSED_WORDS_LEFT_OUT",
     "PASSED_WORDS_UNJUDGED",
+    "QUEUE_RUN_ENV",
     "RECYCLE_ON_EXPIRY_ENV",
     "RELAUNCH_ENV",
     "REQUEST_ENV",
@@ -2446,6 +2475,7 @@ __all__ = [
     "check",
     "child_comms_name",
     "child_env",
+    "end_count_wait",
     "exit_code",
     "exit_session",
     "fork",
@@ -2456,9 +2486,11 @@ __all__ = [
     "launch_kind",
     "launch_kinds",
     "launch_name",
+    "leave_count",
     "open_hold",
     "prepare",
     "preview",
+    "rejoin_count",
     "release_hold",
     "reports_to_it",
     "reuse_mismatch",

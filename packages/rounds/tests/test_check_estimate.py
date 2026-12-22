@@ -327,6 +327,91 @@ def test_own_need_is_read_only_with_by_package_and_need_mib(fenced):
     assert check_line.own_need(path, {**fields(), "repo": "proj-b"}, limits()) is None
 
 
+def test_with_no_estimate_a_run_needs_its_declared_figure_and_both_headroom_figures(
+        fenced):
+    path = learned(repo=[5000] * 5, parts={"": [800] * 5, "a": [2400] * 5})
+    declared = {**fields(), "repo": "proj-b", "memory_mib": 2048}
+
+    # an estimate wins over the declared figure
+    assert check_line.own_need(path, {**fields(), "memory_mib": 2048}, limits()) == \
+        check_line.Need(5000, 4096, 4608, by_pick=False)
+    assert check_line.own_need(path, declared, limits()) == check_line.Need(
+        2048, 4096, 4608, by_pick=False, by_declared=True)
+    assert check_line.own_need(path, declared, limits()).mib == 2048 + 4096 + 4608
+    assert check_line.own_need(path, {**fields(), "repo": "proj-b"}, limits()) is None
+    assert check_line.own_need(path, declared, limits(by_package=False)) is None
+    assert check_line.own_need(path, declared, limits(need_mib=0)) is None
+    assert check_line.own_need(path, {**declared, "memory_mib": True}, limits()) is None
+
+
+@pytest.mark.parametrize("named", [{"step": "precheck", "part": "tests:a"},
+                                   {"step": "hold", "name": "static"}])
+def test_the_stand_in_of_a_part_or_held_command_that_declares_none_needs_need_mib(
+        fenced, write_config, named):
+    """`checking.declared_mib` puts `need_mib` on the ticket of a run whose table declares
+    no memory_mib; that is no declaration, so the run needs `need_mib` itself."""
+    from moxi_rounds import settings
+
+    write_config("[check_lock]\nat_once = 2\nneed_mib = 14336\nby_package = true\n"
+                 "reserve_mib = 4096\ngrowth_mib = 4608\n")
+    read = settings.load()
+    stand_in = checking.declared_mib(read, {})
+    assert stand_in == 14336 and isinstance(stand_in, check_line.StandIn)
+    assert type(checking.declared_mib(read, {"memory_mib": 2048})) is int
+    record = {**fields(), **named, **check_line._declared(stand_in, None)}
+    assert record[check_line.STAND_IN] is True
+    assert check_line.own_need(lock(), record, checking.lock_limits(read)) is None
+    found = check_line.decide(stand_in, [check_line.Held(1, {"memory_mib": 100,
+                                                             "expect_mib": 100})],
+                              [2], at_once=2, need_mib=14336, available=lambda: 14336,
+                              own_need=None)
+    assert (found.k, found.need_mib) == (2, 14336)
+
+    with check_line.slot(lock(), {**fields(), **named}, memory_mib=stand_in,
+                         limits=lambda: checking.lock_limits(read), wait=False) as taken:
+        held = check_line.holder(taken.path)
+        assert (held["memory_mib"], held[check_line.STAND_IN]) == (14336, True)
+        assert held["expect_mib"] == 14336
+    declares = {**fields(), **named, "memory_mib": 2048}
+    assert check_line.own_need(lock(), declares, checking.lock_limits(read)).by_declared
+
+
+def test_a_run_admitted_on_its_declared_figure_expects_it_and_records_no_estimate(fenced):
+    path = learned(repo=[5000] * 5, parts={})
+    record = {**fields(), "repo": "proj-b"}
+
+    with check_line.slot(path, record, memory_mib=2048, limits=limits,
+                         wait=False) as taken:
+        assert taken.decision.own_need.by_declared
+        assert check_line.holder(path)["expect_mib"] == 2048
+        assert checking.lock_fields(taken) == {"check_lock": 1}
+
+
+def test_the_lines_name_the_declared_figure_and_both_headroom_figures(fenced, holder):
+    path = learned(repo=[5000] * 5, parts={})
+    other = hold(holder, 1, memory_mib=7168)
+    record = {**fields(), "repo": "proj-b"}
+    figures = "(declared 2.0G, 4.0G reserve and 4.5G for the rest of the machine)"
+
+    with pytest.raises(check_line.NotFree) as caught, check_line.slot(
+            path, record, memory_mib=2048, limits=limits, wait=False,
+            available=lambda: 10000):
+        pass
+    assert caught.value.words.endswith(f"; 9.8G available, 10.5G needed {figures}")
+
+    reads = iter([10000])
+    said: list[str] = []
+    with check_line.slot(path, record, memory_mib=2048, limits=limits,
+                         say=said.append, available=lambda: next(reads, 10752)) as taken:
+        assert "estimate_mib" not in checking.lock_fields(taken)
+        assert checking.lock_fields(taken)["need_mib"] == 10752
+    assert said[0] == ("check lock 2 of 2 is free; waiting for memory: 9.8G available, "
+                       f"a check needs 10.5G {figures}; read every 0.5 s")
+    assert said[1].endswith(f" s, beside proj-a/other B1 (10.5G available, 10.5G needed "
+                            f"{figures})")
+    other.stdin.close()
+
+
 def test_hold_writes_the_estimate_as_expect_mib(fenced):
     path = learned(repo=[5000] * 5, parts={"": [800] * 5, "a": [2400] * 5})
 
@@ -362,3 +447,68 @@ def test_the_lines_name_the_estimate_and_both_headroom_figures(fenced, holder):
                        "4.5G for the rest of the machine); read every 0.5 s")
     assert said[1].endswith(" s, beside proj-a/other B1 (10.8G available, 10.8G needed)")
     other.stdin.close()
+
+
+# -- a pre-check part's and a held command's own figure -----------------------------------
+
+@pytest.mark.parametrize("named, key", [
+    ({"step": "check"}, "check"), ({"step": "check", "part": "x", "name": "y"}, "check"),
+    ({"step": "precheck", "part": "tests:a"}, "precheck:tests:a"),
+    ({"step": "precheck"}, "precheck"),
+    ({"step": "hold", "name": "static"}, "hold:static"), ({}, None)])
+def test_a_runs_peaks_are_kept_under_its_step_and_its_part_or_name(named, key):
+    assert check_line.peaks_key(named) == key
+
+
+PART = {"step": "precheck", "part": "tests:a"}
+COMMAND = {"step": "hold", "name": "static"}
+
+
+@pytest.mark.parametrize("named", [PART, COMMAND])
+def test_a_parts_peak_is_recorded_and_read_under_its_own_key(fenced, tmp_path, monkeypatch,
+                                                             named):
+    monkeypatch.setattr(check_line, "SAMPLE_S", 0.05)
+    key = check_line.peaks_key(named)
+    record = {**fields(), **named}
+    root, _ = tree(tmp_path)
+    assert run(tmp_path, record, [{"kids": [kid("a", root)], "grow_mib": 30}]) == 0
+    assert list(peaks()["proj-a"]) == [key]
+    for mib in (3000, 3100, 3200, 3300):
+        check_line.remember_peak(lock(), "proj-a", key, mib,
+                                 measure=check_line.system_measure())
+    on = limits(by_package=True, need_mib=9728)
+    assert check_line.own_need(lock(), record, on).estimate_mib == 3300
+
+
+def test_a_block_may_say_its_runs_peak_is_not_one_to_keep(fenced):
+    with check_line.slot(lock(), {**fields(), **PART}) as taken, \
+            check_line.sampling(taken.path) as found:
+        found.peak_mib = 900
+        found.unrecorded = "it runs on"
+    assert not check_line.peaks_file(lock(), check_line.system_measure()).exists()
+
+
+@pytest.mark.parametrize("named", [PART, COMMAND])
+@pytest.mark.parametrize("by_package", [False, True])
+def test_a_part_with_too_few_peaks_is_admitted_on_need_mib_and_keeps_that_room(
+        fenced, named, by_package):
+    """Other parts' peaks, and with `by_package` off its own, say nothing of it."""
+    for key, runs in (("precheck:tests:b", 9), ("check", 9),
+                      (check_line.peaks_key(named), 4 if by_package else 9)):
+        for _ in range(runs):
+            check_line.remember_peak(lock(), "proj-a", key, 700,
+                                     measure=check_line.system_measure())
+    on = limits(by_package=by_package, need_mib=9728)
+    record = {**fields(), **named}
+    assert check_line.own_need(lock(), record, on) is None
+    with check_line.slot(lock(), record, limits=lambda: on) as taken:
+        assert check_line.holder(taken.path)["expect_mib"] == 9728
+
+
+def test_a_part_with_enough_peaks_keeps_room_for_its_own_highest(fenced):
+    for mib in (500, 600, 700, 600, 500):
+        check_line.remember_peak(lock(), "proj-a", "precheck:tests:a", mib,
+                                 measure=check_line.system_measure())
+    on = limits(by_package=True, need_mib=9728)
+    with check_line.slot(lock(), {**fields(), **PART}, limits=lambda: on) as taken:
+        assert check_line.holder(taken.path)["expect_mib"] == 700

@@ -432,6 +432,7 @@ PROFILE = Profile(
     tool_name=lambda call: call.get("name") if isinstance(call.get("name"), str) else None,
     question_tool="AskUserQuestion",
     pre_tool_complete=True,
+    no_ask_modes=NO_ASK,
     agents=("shell",),
     signals={EVENT_METHOD: session_event},
     modes=MODES,

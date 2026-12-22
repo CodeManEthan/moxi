@@ -41,11 +41,13 @@ PORT = 4321
 SID = "5f6e7d8c-9b0a-4c1d-8e2f-3a4b5c6d7e8f"
 ROUTES = [
     # keep-sorted start
+    "/api/accounts",
     "/api/agent-names",
     "/api/catalog",
     "/api/child-attachment",
     "/api/child-preset",
     "/api/child-preset-remove",
+    "/api/cloud-notes",
     "/api/cloud-start",
     "/api/events",
     "/api/form",
@@ -281,6 +283,50 @@ def test_a_launch_request_takes_every_settable_catalog_key_and_no_other():
         assert item.type == ("list" if many else "string") and not item.required, name
     status, said = post("/api/preview", {"values": {"model": "opus", "nope": "x"}})
     assert (status, said) == (400, {"error": "unknown key: values.nope"})
+
+
+# --- /api/accounts ------------------------------------------------------------------------
+
+def test_accounts_route_lists_accounts_and_carries_signin_state_from_usage(
+        tmp_path, monkeypatch):
+    import moxi.config
+
+    backup = tmp_path / "backup"
+    moxi.config.set_value("moxi", "accounts", [
+        {"id": "main", "harness": "claude", "name": "Main", "home": "default"},
+        {"id": "backup", "harness": "claude", "name": "Backup",
+         "home": str(backup), "default": True},
+    ], by="test")
+
+    status, said, _ = get("/api/accounts", "harness=claude")
+    assert status == 200 and said["state"] == "up"
+    assert said["accounts"] == [
+        {"id": "main", "harness": "claude", "name": "Main", "default": False,
+         "configured": True, "signin_state": None, "signin_reason": None},
+        {"id": "backup", "harness": "claude", "name": "Backup", "default": True,
+         "configured": True, "signin_state": None, "signin_reason": None},
+    ]
+
+    installed(monkeypatch, "usage")
+    from types import SimpleNamespace
+
+    fake_usage = SimpleNamespace(
+        signin_states=lambda *, harness=None: {
+            "main": SimpleNamespace(state="signed-out", reason=None),
+            "backup": SimpleNamespace(state="signed-in", reason=None),
+        })
+    real_load = modules.load
+
+    def fake_load(name, **kwargs):
+        if name == "usage" and kwargs.get("interface") == 15:
+            return SimpleNamespace(ok=True, api=fake_usage, state=modules.PRESENT)
+        return real_load(name, **kwargs)
+
+    monkeypatch.setattr(modules, "load", fake_load)
+    status, said, _ = get("/api/accounts", "harness=claude")
+    assert status == 200 and said["state"] == "up"
+    assert [(row["id"], row["signin_state"]) for row in said["accounts"]] == [
+        ("main", "signed-out"), ("backup", "signed-in")]
 
 
 # --- /api/catalog -------------------------------------------------------------------------
@@ -715,6 +761,79 @@ def test_the_forms_modes_carry_target_fixed_values():
     }
     for harness in ("claude", "codex", "grok"):
         assert all(entry["fixed"] == [] for entry in form(f"harness={harness}")["modes"])
+
+
+def accounts_listed(tmp_path) -> None:
+    import moxi.config
+
+    moxi.config.set_value("moxi", "accounts", [
+        {"id": "main", "harness": "claude", "name": "Main", "home": "default"},
+        {"id": "backup", "harness": "claude", "name": "Backup",
+         "home": str(tmp_path / "backup"), "default": True},
+    ], by="test")
+
+
+def account_entries(said: dict) -> list[tuple]:
+    return [(a["id"], a["name"], a["marks"], a["chosen"], a["folder"])
+            for a in said["accounts"]]
+
+
+def test_the_form_offers_no_account_while_the_harness_has_one():
+    write_presets(FORM_FILE)
+    assert form("seat=planner")["accounts"] == []
+    assert form("harness=codex")["accounts"] == []
+
+
+def test_the_form_offers_each_listed_account_with_the_default_chosen(tmp_path):
+    accounts_listed(tmp_path)
+    write_presets(FORM_FILE)
+    assert account_entries(form("seat=planner")) == [
+        ("main", "Main", [], False, None),
+        ("backup", "Backup", ["default"], True, None)]
+    # Another harness has its own accounts: one, so none to pick.
+    assert form("harness=codex")["accounts"] == []
+
+
+def test_the_form_chooses_the_account_a_preset_pins(tmp_path):
+    accounts_listed(tmp_path)
+    write_presets(f"""{FORM_FILE}
+[seat.pinned]
+harness = "claude"
+account = "main"
+
+[seat.folder]
+harness = "claude"
+profile_dir = {toml_string(str(tmp_path / "backup"))}
+
+[seat.elsewhere]
+harness = "claude"
+profile_dir = {toml_string(str(tmp_path / "other"))}
+""")
+    assert account_entries(form("seat=pinned")) == [
+        ("main", "Main", ["from preset"], True, None),
+        ("backup", "Backup", ["default"], False, None)]
+    # A folder pin chooses the account whose home it is.
+    assert account_entries(form("seat=folder")) == [
+        ("main", "Main", [], False, None),
+        ("backup", "Backup", ["default", "from preset"], True, None)]
+    # A folder no account holds is what the launch gets: offered first, unlisted.
+    said = form("seat=elsewhere")
+    assert account_entries(said)[0] == (
+        "", "", ["unlisted, from preset"], True, str(tmp_path / "other"))
+    assert [a["chosen"] for a in said["accounts"][1:]] == [False, False]
+
+
+def test_an_unreadable_accounts_list_costs_the_form_only_its_picker(tmp_path):
+    import moxi.config
+
+    moxi.config.set_value("moxi", "accounts", [
+        {"id": "main", "harness": "claude", "name": "Main", "home": "default"},
+        {"id": "main", "harness": "claude", "name": "Again", "home": str(tmp_path / "again")},
+    ], by="test")
+    write_presets(FORM_FILE)
+    said = form("seat=planner")
+    assert said["state"] == "up" and said["refused"] is None
+    assert said["rows"] and said["accounts"] == []
 
 
 def test_a_failed_form_read_says_only_the_class(monkeypatch):
@@ -1199,7 +1318,8 @@ def test_notes_that_does_not_load_lists_no_inbox_and_says_why(modules_there):
 # --- /api/targets -------------------------------------------------------------------------
 
 TERMINAL = {"state": "up", "detail": None, "slots": [], "new_slot": False, "unread": False,
-            "default": {"target": "terminal", "slot": None}, "cloud_offered": False}
+            "default": {"target": "terminal", "slot": None}, "cloud_offered": False,
+            "cloud_notes_offered": False}
 
 
 @pytest.fixture
@@ -1264,7 +1384,8 @@ def test_the_default_is_a_new_slot_when_none_is_launchable_or_there_is_none(fake
     assert targets_answer() == {"state": "up", "detail": None, "slots": [], "new_slot": True,
                                 "unread": False,
                                 "default": {"target": "slot", "slot": None},
-                                "cloud_offered": False}
+                                "cloud_offered": False,
+                                "cloud_notes_offered": False}
 
 
 def test_a_session_with_no_registry_row_is_not_listed(fake_slots):

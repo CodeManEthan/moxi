@@ -278,11 +278,24 @@ RULE = {"marks": [{"window": "5h", "percent": 90}], "wrap_marks": [{"window": "5
                                                                      "percent": 92}]}
 
 
-def test_no_rule_is_room_and_usage_is_not_asked():
+def test_no_rule_asks_usage_and_holds_only_on_signed_out():
     usage = Usage()
     assert room.ask("codex", {}, api=usage) == room.NO_RULE
-    assert room.ask("codex", {"when_unknown": "go"}, api=usage).has_room
-    assert usage.asked == []
+    assert room.ask("codex", {"when_unknown": "go"}, api=usage) == room.NO_RULE
+    assert usage.asked == [("codex", {}), ("codex", {})]
+
+    # A usage-percentage hold does not hold an entry with no marks.
+    at_mark = Usage(answer={"has_room": False, "wrap": True, "reason": "at-mark",
+                            "why": "5h at 93%"})
+    assert room.ask("claude", None, api=at_mark) == room.NO_RULE
+    assert room.ask("claude", None, api=None) == room.NO_RULE
+    assert room.ask("claude", None, api=Usage(raises=ValueError("boom"))) == room.NO_RULE
+
+    signed_out = Usage(answer={"has_room": False, "wrap": False, "reason": "signed-out",
+                               "why": "Main (main) is signed out, so there is no room."})
+    answer = room.ask("claude", None, usage_account="main", api=signed_out)
+    assert (answer.has_room, answer.wrap, answer.reason) == (False, False, "signed-out")
+    assert "signed out" in answer.why
 
 
 def test_a_rule_is_passed_unchanged_and_the_answer_read():
@@ -339,6 +352,20 @@ def test_wrap_marks_no_steer_can_reach_are_warned_of(monkeypatch):
     # Where Python has no Unix sockets (Windows) the host can't run a headless launch.
     assert ("wrap-unreachable" in codes_of("codex", {"turns"})) is not presets.unix_sockets()
     assert "wrap-unreachable" in codes_of("codex", set())
+
+
+def test_a_codex_run_turns_host_cant_start_here_is_unreachable_with_the_reason(
+        monkeypatch):
+    monkeypatch.setattr(presets, "_host_installed", lambda: True)
+    monkeypatch.setattr(presets, "codex_host_refusal",
+                        lambda: "it doesn't run on Windows yet")
+    assert rotation.steer_unreachable("codex", "headless", available=lambda m: True) == (
+        "turns' Codex host can't start here (it doesn't run on Windows yet), so a "
+        "headless Codex run is codex exec")
+    assert "not under turns" in rotation.steer_unreachable("codex", "slot",
+                                                           available=lambda m: True)
+    assert rotation.steer_unreachable("claude", "headless", available=lambda m: True) \
+        is None
 
 
 def test_a_headless_codex_run_where_python_has_no_unix_sockets_is_unreachable(monkeypatch):
