@@ -391,6 +391,11 @@ behalf, and `moxi uninstall` removes what it wrote:
   without one, and replaces it without asking with `--accept-diff`. A place that fails
   after the move puts the file back. `moxi.place.move_aside` moves a path no placement
   holds into the same `displaced/` folder the same way, for a module that clears one.
+  The core records every module daemon and timer write in `unit-writes.json`. Python code
+  can read that record with `moxi.units.written`, read the program a unit would start now
+  with `moxi.units.program`, and copy the current files before restoring the recorded
+  program with `moxi.units.put_back`. A record file it can't read, or one a newer Moxi
+  wrote, is left as it is and named: `written` raises `moxi.units.WriteRecordError`.
 - Whatever the module's own setup does, which its README describes.
 
 A module that runs a command with `moxi.proc.run(..., end_leftovers=True)` has every
