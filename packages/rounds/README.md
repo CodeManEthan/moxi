@@ -2353,8 +2353,9 @@ that runs only what the members change; the target's full run is then pushed onl
 a red candidate needs it, or after a landing while main is red (**Main afterwards**).
 In moxi, `ci.yml` ignores the branches `ci/queue-*`, and `queue.yml` runs on them: its
 `pick` job reads the target's head from the 12 hex digits in the branch's name, prints
-the packages `moxi-dev check --pick --with-dependents` picks on a `picked:` line, those it hands the
-browser matrix on a `picked for browser (*):` line and those it hands the scoped matrix
+the packages `moxi-dev check --pick --with-dependents` picks on a `picked:` line, the names of the
+browser jobs it schedules (one per part of a split package, and `browser (every part)`)
+on a `picked for browser (*):` line and the packages it hands the scoped matrix
 on a `picked for scoped (*):` line, and hands them on; each matrix runs only theirs and
 is skipped when there are none; `scoped-tree` runs the lock check and `moxi-dev check
 --static` over the tree; each `scoped (<package>)` job runs `moxi-dev check
