@@ -7,6 +7,7 @@ its own check lock, apart from this machine's."""
 from __future__ import annotations
 
 import json
+import re
 import shlex
 import threading
 import time
@@ -471,11 +472,44 @@ def test_lane_naming_a_lane_the_project_does_not_send_to_is_refused(build, lanes
 
 def test_urgent_with_lane_and_a_step_with_lane_are_refused(build, lanes):
     lanes.configure()
-    with pytest.raises(BadArgument, match="--urgent keeps the check on this machine"):
+    with pytest.raises(BadArgument, match=r"--here \(or --urgent\) keeps the check on this machine"):
         checking.check(ROUND, "B1", by="coder", urgent=True, lane="far")
     with pytest.raises(BadArgument, match="a command step of your own runs here"):
         checking.check(ROUND, "B1", by="coder", step="staging", lane="far")
     assert main(["check", ROUND, "B1", "--urgent", "--lane", "far"]) != 0
+
+
+def test_here_and_urgent_each_keep_the_check_here_with_the_same_output(
+        build, lanes, holder, capsys):
+    path, _tree, _made = build
+    lanes.configure()
+    said = {}
+    for flag in ("--here", "--urgent"):
+        held = holder(checking.lock_file())
+        free_later(held, 0.5)
+        assert main(["check", ROUND, "B1", flag]) == 0
+        found = capsys.readouterr()
+        said[flag] = [re.sub(r"pid [0-9]+|[0-9.]+ s|check-[0-9]+\.log|after .*", "N", line)
+                      for line in (found.out + found.err).splitlines()]
+    assert said["--here"] == said["--urgent"]
+    assert [one["check_lock"] for one in ran(path)] == [1, 1]
+    assert not any("lane" in one for one in ran(path))
+    assert lanes.lane.relayed() == []
+
+
+@pytest.mark.parametrize("flag", ["--here", "--urgent"])
+def test_here_and_urgent_are_each_refused_beside_lane(build, lanes, capsys, flag):
+    from moxi_rounds import cloud_check
+
+    path, _tree, _made = build
+    lanes.configure()
+    assert main(["check", ROUND, "B1", flag, "--lane", "far"]) == 2
+    err = capsys.readouterr().err
+    assert ("--here (or --urgent) keeps the check on this machine, and --lane sends it "
+            "to another") in err
+    assert ran(path) == [] and lanes.lane.relayed() == []
+    with pytest.raises(BadArgument, match=r"takes no --here \(or --urgent\) or --lane"):
+        cloud_check.refuse_elsewhere(urgent=True, lane=None)
 
 
 # -- which checks may go -----------------------------------------------------------------

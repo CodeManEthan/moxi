@@ -495,6 +495,154 @@ def test_a_build_finished_urgent_and_given_a_level_joins_plain_again(
     assert events(round_log, joining.JOINED)[-1]["urgent"] is not leveled
 
 
+# -- a build's level on its joins ----------------------------------------------------------
+
+#: A level on record as `build.level` keeps it, a mark from before levels raised to it.
+RAISED = {"stage": "B1", "level": "priority",
+          "as_set": {"runs": "batched", "lands_while_paused": False, "side": "before",
+                     "keeps_urgent_place": True},
+          "rank": 3, "by": "lead"}
+#: What every join of a build at `RAISED` carries.
+CARRIED = {"level": "priority", "as_set": RAISED["as_set"], "rank": 3, "urgent": False}
+
+
+def raise_level(path: Path, stage: str = "B1") -> None:
+    log.append(path, queue_log.LEVEL, {**RAISED, "stage": stage}, by="lead")
+
+
+def queue_joins(repo: str = "proj-a") -> list[dict]:
+    return [one for one in queue_file.read(repo).events
+            if one.get("event") == queue_file.JOIN]
+
+
+def carried(event: dict) -> dict:
+    return {key: event.get(key) for key in CARRIED}
+
+
+def test_a_build_with_a_level_joins_with_it_in_the_queue_and_the_round_log(
+        ready, round_log):
+    ready()
+    raise_level(round_log)
+    joined = joining.join(ROUND, "B1", by="coder")
+    assert not joined.urgent and joined.position == 1
+    [event] = queue_joins()
+    [mirrored] = events(round_log, joining.JOINED)
+    assert carried(event) == CARRIED and carried(mirrored) == CARRIED
+    member = queue_file.read("proj-a").member(ROUND, "B1")
+    assert (member.level, member.as_set, member.rank) == ("priority", RAISED["as_set"], 3)
+
+
+def test_a_build_with_a_level_joins_with_it_after_its_branch_moved(ready, round_log):
+    tree = ready()
+    raise_level(round_log)
+    joining.join(ROUND, "B1", by="coder")
+    tree.commit("more.txt", "more work")
+    checking.check(ROUND, "B1", by="coder")
+    verify(round_log, "B1", tree.rev())
+    again = joining.join(ROUND, "B1", by="coder")
+    assert again.moved is not None
+    assert [carried(one) for one in queue_joins()] == [CARRIED, CARRIED]
+    assert [carried(one) for one in events(round_log, joining.JOINED)] == [CARRIED] * 2
+
+
+def test_a_build_with_a_level_joins_with_it_after_an_ejection_and_after_a_leave(
+        ready, round_log):
+    tree = ready()
+    raise_level(round_log)
+    joining.join(ROUND, "B1", by="coder")
+    queue_file.append("proj-a", {"event": queue_file.EJECTED, write.ROUND: ROUND,
+                                  "stage": "B1", "tip": tree.rev(),
+                                  "reason": "the scan refused"})
+    log.append(round_log, queue_log.EJECTED,
+               {"stage": "B1", "tip": tree.rev(), "reason": "the scan refused"},
+               by="lander")
+    joining.join(ROUND, "B1", by="coder")
+    joining.leave(ROUND, "B1", by="lead")
+    joining.join(ROUND, "B1", by="coder")
+    assert [carried(one) for one in queue_joins()] == [CARRIED] * 3
+    assert [carried(one) for one in events(round_log, joining.JOINED)] == [CARRIED] * 3
+
+
+def test_a_build_with_a_level_keeps_it_through_a_split_and_a_finish_again_writes_nothing(
+        ready, round_log):
+    tree = ready()
+    raise_level(round_log)
+    joining.join(ROUND, "B1", by="coder")
+    queue_file.append("proj-a", {
+        "event": queue_file.BATCH, "state": queue_file.BUILT, "id": "abc-1", "n": 1,
+        "main": "a" * 40, "branch": "queue-abc-1", "candidate": "b" * 40,
+        "members": [{"round": ROUND, "stage": "B1", "tip": tree.rev()}]})
+    queue_file.append("proj-a", {
+        "event": queue_file.BATCH, "state": queue_file.ENDED, "id": "abc-1",
+        "why": "split", "regroups": [[[ROUND, "B1", tree.rev()]]]})
+    before = len(queue_file.read("proj-a").events)
+    again = joining.join(ROUND, "B1", by="coder", urgent=True)
+    queue = queue_file.read("proj-a")
+    assert again.already and not again.urgent and len(queue.events) == before
+    member = queue.member(ROUND, "B1")
+    assert member.waiting and (member.level, member.rank) == ("priority", 3)
+    assert events(round_log, "queue.urgent") == []
+
+
+def test_a_held_build_with_a_level_finished_again_joins_with_it(ready, round_log):
+    tree = ready()
+    hold_member(tree, round_log)
+    raise_level(round_log)
+    joining.join(ROUND, "B1", by="coder", urgent=True)
+    queue = queue_file.read("proj-a")
+    assert queue.events[-1]["event"] == queue_file.RELEASED
+    assert carried(queue.events[-2]) == CARRIED
+    assert carried(events(round_log, joining.JOINED)[-1]) == CARRIED
+    assert not any(one.get("event") == queue_file.URGENT for one in queue.events)
+    assert events(round_log, "queue.urgent") == []
+
+
+@pytest.mark.parametrize("waiting", [False, True], ids=["joining", "waiting"])
+def test_a_build_marked_urgent_then_given_a_level_joins_by_the_level_alone(
+        ready, round_log, waiting):
+    ready()
+    mark_urgent(round_log)
+    if waiting:
+        joining.join(ROUND, "B1", by="coder")
+    raise_level(round_log)
+    joined = joining.join(ROUND, "B1", by="fixer", urgent=True)
+    assert not joined.urgent and not joined.made_urgent and joined.already is waiting
+    queue = queue_file.read("proj-a")
+    assert not any(one.get("event") == queue_file.URGENT for one in queue.events)
+    assert len(events(round_log, "queue.urgent")) == 1
+    last = queue_joins()[-1]
+    assert carried(last) == ({**CARRIED, "level": None, "as_set": None, "rank": None,
+                              "urgent": True} if waiting else CARRIED)
+
+
+def test_finish_urgent_on_a_build_with_a_level_says_no_urgent_place(
+        ready, round_log, capsys):
+    tree = ready()
+    raise_level(round_log)
+    assert main(["finish", ROUND, "B1", "--urgent"]) == 0
+    out = capsys.readouterr().out
+    assert f"queued: position 1, {ROUND} B1 at {tree.rev()[:12]};" in out
+    assert "urgent" not in out
+    assert events(round_log, "queue.urgent") == []
+
+
+@pytest.mark.parametrize("marked", [False, True], ids=["plain", "old-urgent"])
+def test_a_build_with_no_level_joins_as_it_did_before_levels(ready, round_log, marked):
+    tree = ready()
+    if marked:
+        mark_urgent(round_log)
+    joined = joining.join(ROUND, "B1", by="coder")
+    assert joined.urgent is marked
+    [event] = queue_joins()
+    [mirrored] = events(round_log, joining.JOINED)
+    assert {key: value for key, value in event.items() if key != "at"} == {
+        "event": queue_file.JOIN, "round": ROUND, "stage": "B1", "tip": tree.rev(),
+        "main": event["main"], "urgent": marked, "by": "coder"}
+    assert {key: value for key, value in mirrored.items() if key not in ("at", "n")} == {
+        "v": 1, "type": joining.JOINED, "actor": "coder", "stage": "B1", "tip": tree.rev(),
+        "main": event["main"], "urgent": marked, "by": "coder"}
+
+
 # -- what the verbs say ------------------------------------------------------------------
 
 def test_the_finish_verb_prints_the_position(ready, capsys):

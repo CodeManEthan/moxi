@@ -442,6 +442,80 @@ def test_a_check_waiting_past_the_threshold_tells_its_rounds_lead(build, declare
     assert "told x-lead" in said
 
 
+# -- the level on a check's ticket -------------------------------------------------------
+
+def leveled(path: Path, level: str, runs: str = "batched", *, rank: int = 0,
+            side: str = "before") -> None:
+    """Record the build of B1 at `level`, as `build.level` keeps it."""
+    from moxi_rounds import queue_log
+
+    log.append(path, queue_log.LEVEL, {
+        "stage": "B1", "level": level,
+        "as_set": {"runs": runs, "lands_while_paused": False, "side": side},
+        "rank": rank, "by": "lead"}, by="lead")
+
+
+def line_now() -> list[check_line.Ticket]:
+    """The live tickets of the line, in its order."""
+    return sorted((one for one in check_line.tickets(checking.lock_file()) if not one.dead),
+                  key=check_line.order)
+
+
+@pytest.mark.parametrize("given, stands", [
+    (None, None), ("urgent", None), (("priority", 4, "before"), (-1, 4)),
+    (("low", -2, "after"), (1, -2)), (("normal", 0, "plain"), None)],
+    ids=["no-level", "old-urgent", "priority", "low", "normal"])
+def test_a_waiting_checks_ticket_carries_its_builds_level_and_rank(
+        build, declare, holder, given, stands):
+    from moxi_rounds import queue_log
+
+    path, _tree, _made = build
+    declare(PASS)
+    if given == "urgent":
+        log.append(path, queue_log.URGENT, {"stage": "B1", "by": "fixer"}, by="fixer")
+    elif given is not None:
+        leveled(path, given[0], rank=given[1], side=given[2])
+    held = holder(checking.lock_file())
+    seen: list[dict] = []
+
+    def say(line: str) -> None:
+        if line.startswith("waiting for the machine's check lock") and not seen:
+            [mine] = line_now()
+            seen.append(dict(mine.fields))
+            held.stdin.close()
+
+    done = checking.check(ROUND, "B1", by="coder", say=say)
+
+    assert done.passed
+    [fields] = seen
+    found = (fields.get("level_order"), fields.get("rank"))
+    assert found == ((None, None) if stands is None else stands)
+
+
+def test_check_first_stands_first_among_its_own_level_and_rank_alone(
+        build, declare, holder):
+    path, _tree, _made = build
+    declare(PASS)
+    held = holder(checking.lock_file())
+    higher = _ticket({**check_line.me(), "round": "proj-a/higher", "stage": "B1",
+                      "step": "check", "level_order": -1})
+    plain = _ticket({**check_line.me(), "round": "proj-a/plain", "stage": "B1",
+                     "step": "check"})
+    seen: list[list[str]] = []
+
+    def say(line: str) -> None:
+        if line.startswith("waiting for the machine's check lock") and not seen:
+            seen.append([one.fields["round"] for one in line_now()])
+            check_line.remove(higher)
+            check_line.remove(plain)
+            held.stdin.close()
+
+    done = checking.check(ROUND, "B1", by="coder", say=say, first=True)
+
+    assert done.passed
+    assert seen == [["proj-a/higher", ROUND, "proj-a/plain"]]
+
+
 # -- the check lock's line ---------------------------------------------------------------
 
 _WAITER = textwrap.dedent("""

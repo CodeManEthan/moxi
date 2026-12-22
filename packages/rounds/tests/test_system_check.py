@@ -603,6 +603,16 @@ def test_the_read_is_refused_for_a_stage_with_no_systems_and_with_other_flags(
     assert events(path, system_check.READ) == []
 
 
+@pytest.mark.parametrize("flag", ["--here", "--urgent"])
+def test_here_and_urgent_are_each_refused_beside_systems_by_both_names(made, capsys, flag):
+    path, _tree, _bare = made(systems=())
+    assert main(["check", ROUND, "B1", "--systems", flag]) == 2
+    err = capsys.readouterr().err
+    assert "--systems reads the proof run of a build's tip, and --here (or --urgent) ask " \
+           "for a check of another kind" in err
+    assert events(path, system_check.READ) == []
+
+
 # -- the gate ------------------------------------------------------------------------------
 
 def checked(check_by, repo, tree, tmp_path, bare, stub, capsys) -> None:  # noqa: F811
