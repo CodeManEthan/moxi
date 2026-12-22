@@ -1,0 +1,17 @@
+{
+  "tip": "78d180cce633b8d96a2413e25ef7017f544d8292",
+  "base": "521877ea56c48fec7ef0985555e4f3dfd814d24e",
+  "command": "uv run --locked moxi-dev check --base 521877ea56c48fec7ef0985555e4f3dfd814d24e",
+  "exit": 0,
+  "packages": {
+    "memory": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "memory": 0
+  },
+  "duration_s": 467,
+  "notes": "memory: 1178 passed, all static steps passed. git 2.43.0 (git-core PPA blocked by proxy); Chromium 1243 symlinked as 1248 and launched fine."
+}
