@@ -1,0 +1,22 @@
+{
+  "tip": "277b820eca629009d0213ae1c5a040fe0f8f8094",
+  "base": "74fc50bc30f5ed001bf260155f300b64bdfe49c6",
+  "command": "timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base \"74fc50bc30f5ed001bf260155f300b64bdfe49c6\"",
+  "exit": 1,
+  "packages": {
+    "turns": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/turns/tests/test_browser_page.py::test_the_name_typed_in_claude_code_names_its_row[full-12-hour]"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "turns": 19
+  },
+  "duration_s": 773,
+  "failure_text": {
+    "packages/turns/tests/test_browser_page.py::test_the_name_typed_in_claude_code_names_its_row[full-12-hour]": ">       expect(row(root, key_of(named))).to_have_attribute(\"name\", \"billing-export\")\nE       AssertionError: Locator expected to have attribute 'billing-export'\nE       Actual value: kestrel-builder \nE       Call log:\nE         - Expect \"to_have_attribute\" locator(\"#moxi-panel > moxi-turns-page\").locator(\"moxi-ui-row[data-key=\\\"claude-d34d3c2157ee\\\"]\") with timeout 20000ms\nE         - waiting for locator(\"#moxi-panel > moxi-turns-page\").locator(\"moxi-ui-row[data-key=\\\"claude-d34d3c2157ee\\\"]\")\nE           38 \u00d7 locator resolved to <moxi-ui-row toggles=\"\" name=\"kestrel-builder\" where=\"slot 2 \u00b7 kestrel-web\" data-key=\"claude-d34d3c2157ee\">\u2026</moxi-ui-row>\nE              - unexpected value \"kestrel-builder\"\nE       \nE       Aria snapshot:\nE       - button \"kestrel-builder slot 2 \u00b7 kestrel-web\"\nE       - button \"Open\"\n\ntests/test_browser_page.py:342: AssertionError\n=============================== warnings summary ==============================="
+  },
+  "notes": "Check exit 1 only from one flaky turns browser test, which passed alone on rerun. git 2.43.0 in sandbox (git-core PPA blocked); Chromium 1243 symlinked as 1248."
+}
