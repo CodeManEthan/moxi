@@ -1,0 +1,22 @@
+{
+  "tip": "b8fd4e48303f3d845cb267f62ec9dc0d50fa3c25",
+  "base": "d4ac8ded3eec0e16f3b4d9433fe3f4fa2d21852d",
+  "command": "uv run --locked moxi-dev check --base d4ac8ded3eec0e16f3b4d9433fe3f4fa2d21852d",
+  "exit": 1,
+  "packages": {
+    "sessions": "not run",
+    "launcher": "not run",
+    "memory": "not run"
+  },
+  "failed_ids": [
+    "static: renames packages/launcher/tests/test_snapshot_row.py:625 unresolved attribute/call still uses 'set' (stop.set())"
+  ],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {},
+  "duration_s": 634,
+  "notes": "Static step renames failed, so no suites ran (sessions, launcher, memory not run). The line stop.set() is also in BASE, but the build added 'from moxi import config' to test_snapshot_row.py, and config.set has a rename row (set -> set_value), so the line now needs a keep row in packages/moxi-dev/renames.tsv. Sandbox git 2.43.0 (PPA blocked); Chromium symlinked 1243->1248 and launches.",
+  "failure_text": {
+    "static: renames packages/launcher/tests/test_snapshot_row.py:625 unresolved attribute/call still uses 'set' (stop.set())": "moxi-dev check: renames: leftover: packages/launcher/tests/test_snapshot_row.py:625: unresolved attribute still uses 'set'\nmoxi-dev check: renames: leftover: packages/launcher/tests/test_snapshot_row.py:625: unresolved call still uses 'set'\nmoxi-dev check: a static step failed, so the check stops before the packages' steps"
+  }
+}
