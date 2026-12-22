@@ -19,6 +19,7 @@ import subprocess
 import sys
 import threading
 import time
+import tomllib
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -948,6 +949,34 @@ def test_a_resume_of_a_claude_seat_from_a_new_run_is_refused(snap, recorded, har
     assert row("r2") is None and runs_of(snap) == ["r1"]
 
 
+
+# -- a Codex seat's settings --------------------------------------------------------------
+
+def test_a_codex_seat_takes_no_writable_roots_from_the_live_folders_config(
+        snap, harness, monkeypatch, tmp_path):
+    """Codex runs in the clone, so it never reads the live folder's `.codex/config.toml`."""
+    monkeypatch.setattr(compose, "host_script", lambda: "/env/bin/moxi-turns-codex-host")
+    home = tmp_path / "codex-home"
+    home.mkdir()
+    own, project = str(tmp_path / "own"), str(tmp_path / "project")
+    roots = "[sandbox_workspace_write]\nwritable_roots = ['{}']\n"
+    (home / "config.toml").write_text(
+        roots.format(own) + f"[projects.'{snap.repo}']\ntrust_level = 'trusted'\n",
+        encoding="utf-8")
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    (snap.repo / ".codex").mkdir()
+    (snap.repo / ".codex" / "config.toml").write_text(roots.format(project), encoding="utf-8")
+
+    def given(**typed):
+        shown = api.preview(request(snap.repo, harness="codex", **typed))
+        assert shown.mode == "host"
+        [item] = [word for word in shown.argv
+                  if word.startswith("sandbox_workspace_write.writable_roots=")]
+        return tomllib.loads(item)["sandbox_workspace_write"]["writable_roots"]
+
+    place = str(scratch.place_of("r1"))
+    assert given() == [own, place]
+    assert given(memory_snapshot=None) == [project, place]
 
 
 # -- the guard's line ---------------------------------------------------------------------

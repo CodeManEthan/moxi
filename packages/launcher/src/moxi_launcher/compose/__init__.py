@@ -223,8 +223,10 @@ def context(values: Mapping[str, object], *, request_id: str,
             pi_fork_file = recorded_file(str(fork_of))
     codex_config = None
     if harness == "codex" and values.get("target") != acp.TARGET:
+        # A seat's Codex starts in the clone, so it never reads the live folder's own config.
         codex_config = codex.user_config(
-            launch_env, cwd=values.get("cwd") or None, profile=values.get("profile") or None)
+            launch_env, cwd=(values.get("cwd") or None) if seat is None else None,
+            profile=values.get("profile") or None)
     codex_context_window = None
     if harness == "codex" and not compaction_enabled:
         codex_context_window = codex.context_window(values.get("model"), launch_env)

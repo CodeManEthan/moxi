@@ -1862,7 +1862,8 @@ variable out of its shell; a policy with an `include_only` list or an include fi
 still keeps it out. The launch reads the settings Codex reads for it: your `config.toml`,
 the profile it names (`<CODEX_HOME>/<name>.config.toml`), then each `.codex/config.toml`
 from the project's root down to its folder where those settings trust that folder (for a
-trust the launch passes itself, Codex reads no project file), the nearer winning; and
+trust the launch passes itself, Codex reads no project file, and a launch on a memory
+snapshot reads none, since Codex starts in the clone), the nearer winning; and
 its own items. It warns of such a policy, and `moxi doctor` shows one in
 your `config.toml` or a profile as `scratch.codex-policy`; a file of these it can't read
 is said too. A Codex `host` launch's `sandbox_workspace_write.writable_roots` replaces
