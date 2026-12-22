@@ -193,8 +193,8 @@ def _cloud_hook(args, out) -> int:
     if differs:
         for line in differs:
             print(f"{where}: {line}", file=sys.stderr)
-        print(f"{where}: the guards allow nothing here, so Claude Code decides as it "
-              "does without them", file=sys.stderr)
+        print(f"{where}: the guards allow nothing here; where their hook is placed, "
+              "what they refuse stays refused", file=sys.stderr)
         return codes.ERROR
     print("the guards decide in this cloud session", file=out)
     return codes.OK
