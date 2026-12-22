@@ -23,11 +23,13 @@
     alive(session_id) -> bool | None        # interface 5: whether a session still runs
     usage_state_home() -> str | None        # interface 5: queue-observed usage store
     fork_points(session_ids) -> dict        # interface 6: each fork's parent and start
-    stage_jobs(ended_since) -> tuple[dict, ...]  # interface 7: open and recent queue jobs
+    stage_jobs(ended_since) -> tuple[dict, ...]  # interface 7: open and recent queue jobs,
+                                            # each with the level the walk uses
     leave_count(request_id, ...) -> CountAnswer  # interface 8: a queued run waits
     rejoin_count(request_id, ...) -> CountAnswer  # interface 8: it can start its work
     end_count_wait(request_id, ...) -> CountAnswer  # interface 8: its wait ended
     own_sessions(env) -> frozenset          # interface 9: the caller's launch's session ids
+    seat_name(name, scope, request_id) -> SeatName | None  # interface 10: a seat's name
     stuck(session_id) -> bool               # whether the session's stuck mark still holds
     launch_on(machine, words) -> LaunchedOn # a launch on another machine (`remote`)
     machine_launches() -> list[dict]        # every recorded machine's launches, here too
@@ -51,8 +53,9 @@ row's).
 launch run crash discovery (`parks.discover_before_launch`, which may reserve crashed
 slots and settle others, or refuse `park or restore is running`), check the
 live state (`check`), compose it (`compose.build`, the call `preview` makes), find the
-command its target runs, write its row to the launch log (state `spawning`), then start it
-in its target (`targets`), which records the process and moves the row on. The session's
+command its target runs, write its row to the launch log (state `spawning`), make a memory
+snapshot seat's run (`memory_seat.start_run`) for a launch on one, then start it in its
+target (`targets`), which records the process and moves the row on. The session's
 readiness and its first turn come after, from the ready recorder and the first-turn
 sender.
 
@@ -64,7 +67,14 @@ launch already used it (`DeclarationUsed`), or when it is for another name than 
 this launch takes (`DeclarationOtherName`): the launch's identity as `identity.shown`
 writes it, else its seat's name. A launch with neither matches no declaration, except
 one that sets `LaunchRequest.declaration_nameless_ok`, which uses it. A replay
-(a relaunch, a resume, a fork) makes an existing launch again and takes none.
+(a relaunch, a resume, a fork) makes an existing launch again and takes none. A
+declaration of kind `change` (a request to change the allow list) is no launch's: it
+reads `DeclarationUnknown`. While the allow list is on (`allow.enabled`), an agent's launch
+whose declaration's request is not answered yes is refused too, in the same two places
+and on another machine's launch before the hand-on (`allow.held_state`): still waiting
+(`DeclarationHeld`, exit 75), refused by the user (`DeclarationRefused`), not answered in
+time (`DeclarationExpired`), or with no request that reached the user
+(`DeclarationUntold`), each exit 3 but the first.
 
 **A refusal before the row is written writes no row** (crash discovery's entries, holds
 and settles stand): `launch` raises it, a
@@ -199,6 +209,24 @@ place it runs in) and that its wait ended, whether or not the work ran
 and the counts read. With `queue.run_waits_max` at 0 and no mark standing, none of them
 writes anything or gives words. `counting` holds the rules.
 
+**A seat's name** (interface 10): `seat_name(name, scope, request_id)` says whether a comms
+name is a seat's, and which name the launch with that request id took (`seat_names`).
+None when no seat preset takes the name; else a `SeatName`: `seats`, the seat presets
+that take it, sorted; `launched_as`, `same` when the launch log's row for the id took this
+name, `other` when it took another or none, `unlaunched` when no id was given and
+`unknown` when the log has no such id or there is no log; and `launched_name`, the name
+the row took. Names are compared qualified, the global scope bare. It raises `Busy`
+(the log held past `timeout_s`), `moxi.store.StoreTooNew` or `moxi.config.ConfigError`
+(the presets file) when it can't read, and writes nothing but an older log's schema
+update.
+
+**A seat's name typed by an agent**: a launch an agent makes itself that types a seat's
+name, without going through that seat, is refused (`seat-name`, exit 3) before comms is
+asked about the name and before anything is written; the hint gives the seat's command.
+A launch asked on Home (`from_page`), a replay, a child, a name a preset, `[defaults]` or
+a project preset's sequence gives, and a launch through `--seat` are not refused, nor any
+launch a person makes (`seat_names`).
+
 **The launches running now** (interface 2): `running()` gives each launch not `failed`
 that records a process or an endpoint, newest first, with whether its process runs now
 (`live.alive`); by default only those whose process runs. It reads the launch log and the
@@ -246,12 +274,14 @@ from . import handoffs
 from . import identity
 from . import key_helper
 from . import live
+from . import memory_seat
 from . import names
 from . import own_key
 from . import parks
 from . import presets
 from . import queue_store
 from . import recycle
+from . import seat_names
 from . import signin as signin_mod
 from . import slots
 from . import store
@@ -352,6 +382,77 @@ class DeclarationOtherName(Refusal):
                        f"takes {name}")
             hint = f"declare {name}, or launch {declared}"
         super().__init__("declaration", problem, hint)
+
+
+class DeclarationHeld(Refusal):
+    """The declaration's request waits for the user's answer."""
+
+    code = "declaration-held"
+    exit_code = exits.TEMPFAIL
+
+    def __init__(self, found: store.Declaration):
+        from . import allow
+
+        super().__init__("declaration", f"declaration {found.declaration_id} waits for the "
+                                        f"user's answer: {allow.where_words(found)}",
+                         "launch with this mark again once the answer is yes")
+
+
+class DeclarationRefused(Refusal):
+    """The user refused the declaration's request."""
+
+    code = "declaration-refused"
+
+    def __init__(self, found: store.Declaration):
+        from . import allow
+
+        super().__init__("declaration", f"{allow.refuser(found)} refused the launch of "
+                                        f"{found.name} (declaration "
+                                        f"{found.declaration_id}), "
+                                        f"{allow.words_known(found)}",
+                         f"do not launch {found.name}")
+
+
+class DeclarationExpired(Refusal):
+    """The declaration's request was not answered in time."""
+
+    code = "declaration-expired"
+
+    def __init__(self, found: store.Declaration):
+        super().__init__("declaration", f"declaration {found.declaration_id}'s request was "
+                                        "not answered within allow.wait_hours",
+                         "run moxi launcher declare again; a reply older than a day can't "
+                         "be read")
+
+
+class DeclarationUntold(Refusal):
+    """No request for the declaration reached the user."""
+
+    code = "declaration-untold"
+
+    def __init__(self, found: store.Declaration):
+        why = found.allow_why or "no request or notice is on record"
+        super().__init__("declaration", f"no request for declaration "
+                                        f"{found.declaration_id} reached the user: {why}",
+                         "if the user is in this session, ask them here, and on a yes run "
+                         f"moxi launcher run --declaration {found.declaration_id} --said "
+                         '"THEIR WORDS"; or declare again once comms answers')
+
+
+#: The refusal each held state of a declaration's request gives (`allow.held_state`).
+_HELD = {"asked": DeclarationHeld, "refused": DeclarationRefused,
+         "expired": DeclarationExpired, "untold": DeclarationUntold}
+
+
+def _allow_refusal(found: store.Declaration) -> Refusal | None:
+    """The refusal the allow list gives a launch of `found`, or None (`allow.held_state`).
+    A row with no request reads nothing more."""
+    if found.allow is None:
+        return None
+    from . import allow
+
+    state = allow.held_state(found)
+    return None if state is None else _HELD[state](found)
 
 
 class ReuseRefused(Refusal):
@@ -491,7 +592,9 @@ class LaunchRequest:
     #: Whether the person launches it from the launcher page: set only on the page's
     #: request-file path (`job.launch_request` and the page's own `launch_request`). Such a
     #: launch never runs with prompts off by the grant (`presets.prompts_off_refusal`); its
-    #: checkbox, `off_posture`, stays the consent.
+    #: checkbox, `off_posture`, stays the consent. A launch asked on Home (its preview and a
+    #: recent launch included) is a person's, so it is never refused for its name
+    #: (`seat_names`).
     from_page: bool = False
     cwd: str | None = None
     request_id: str | None = None
@@ -523,6 +626,10 @@ class LaunchRequest:
     #: not: its session is stamped with it (`queue_foreground.QUEUE_JOB_ENV`). None for
     #: every other launch.
     queue_job: str | None = None
+    #: Whether the run queue made this launch, set only by the queue, on every agent run it
+    #: launches: the slot target then refuses or ends it at a startup screen instead of
+    #: leaving its session there for a person.
+    queued: bool = False
     #: A fresh child launch's mark (`ChildMark`): its row records it, its stamps go on
     #: the launch, and its kind reads `child`. None for a launch no child firing made.
     child: ChildMark | None = None
@@ -729,7 +836,8 @@ def launch(request, *, env: Mapping[str, str] | None = None,
         # Crashed slots become park entries with reservations before any slot is chosen,
         # so the target's check and slots' choice both see them held.
         parks.discover_before_launch(by=_actor(request, caller), env=env)
-    refusals = _check(resolved, caller, filled_identity=_is_filled_identity(request, resolved))
+    refusals = _check(resolved, caller, request=request, env=env,
+                      filled_identity=_is_filled_identity(request, resolved))
     if refusals:
         raise refusals[0]
     declaration = getattr(request, "declaration", None)
@@ -822,16 +930,25 @@ def launch(request, *, env: Mapping[str, str] | None = None,
             targets.sweep(conn, env=env)
         except Exception as exc:  # noqa: BLE001  (the sweep never stops a launch)
             log.warning("the run-file sweep stopped: %s", exc)
+        seat_run, failed = memory_seat.start_run(composition, conn, rid, env=caller)
+        if failed is not None:
+            return _result(composition, rid, session_id, failed, warnings)
         for line in warnings if warn is not None else ():
             warn(line)
         started = target.start(targets.Launch(
             conn=conn, request_id=rid, composition=composition, argv=composition.argv,
-            command=command, env=launch_env, cwd=str(values["cwd"]), deliverer_env=caller,
+            command=command, env=launch_env,
+            cwd=memory_seat.cwd_of(composition, str(values["cwd"])), deliverer_env=caller,
             hold=getattr(request, "hold", None),
             respawn=bool(getattr(request, "respawn", False)),
             chain=_chain(conn, request, rid),
             desktop=reading is not None
-            and reading.state == signin_mod.SIGNED_IN_KEYCHAIN))
+            and reading.state == signin_mod.SIGNED_IN_KEYCHAIN,
+            queued=bool(getattr(request, "queued", False)),
+            before_exec=None if seat_run is None else seat_run.before_exec))
+        if seat_run is not None:
+            # This terminal returns from its start only once the harness has ended.
+            started = seat_run.settle(started, ended=target.name == "terminal")
         result = _result(composition, rid, session_id, started, warnings, base)
         if reading is not None:
             result = dataclasses.replace(result, signin=reading.as_dict())
@@ -849,6 +966,7 @@ def check(request, *, env: Mapping[str, str] | None = None) -> list[Refusal]:
     or open to others), a slot
     named for a launch whose target is not `slot` (exit 2, like a flag misused), a comms
     name that is held, reserved or retired (or that comms refuses, or can't answer on),
+    a seat's name an agent types for itself (`seat-name`, given in place of comms' word),
     and the target's (for a slot launch: slots not installed or not supported here, or a
     named slot that is held, occupied or missing).
 
@@ -866,7 +984,8 @@ def check(request, *, env: Mapping[str, str] | None = None) -> list[Refusal]:
         _reuse_parent(request, resolved, env)
     except Refusal as exc:
         return [exc]
-    return _check(resolved, caller, filled_identity=_is_filled_identity(request, resolved))
+    return _check(resolved, caller, request=request, env=env,
+                  filled_identity=_is_filled_identity(request, resolved))
 
 
 def preview(request, *, env: Mapping[str, str] | None = None) -> Composition:
@@ -1474,19 +1593,24 @@ _OPTION_ROWS = ("keep_warm", "recycle_on_expiry", "recycle_at_limit")
 
 def _unoffered_option(harness: str, target: str, values: dict, name: str) -> str | None:
     """Set the option row `name` in `values` back to its default when it is set and this
-    install doesn't offer it, or doesn't meet what its value needs; return the warning,
-    or None."""
+    install doesn't offer it on the replayed launch's `target`, or doesn't meet what its
+    value needs, or, on the `acp` target, when it is a cache-timer row that no ACP launch
+    takes (`compose.acp.cache_row_problem`); return the warning, or None."""
+    from .compose import acp, common
+
     row_ = catalog.row(harness, name)
     value = values.get(name)
     if row_ is None or value in (None, "", row_.default):
         return None
-    why = row_.unoffered(slots.links, harness)
+    why = row_.unoffered(slots.links, harness, target)
     need = row_.when.get(value) if isinstance(value, str) else None
     if why is None and need is not None:
         try:
             catalog.refuse_values(harness, {"target": target, name: value})
         except catalog.Refused as exc:
             why = (exc.problem, "")
+    if why is None and target == acp.TARGET and common.cache_rows_set({name: value}):
+        why = acp.cache_row_problem(name, harness)
     if why is None:
         return None
     values[name] = row_.default
@@ -1894,7 +2018,8 @@ def _is_filled_identity(request, resolved) -> bool:
                 and "identity" in (getattr(request, "filled", None) or ()))
 
 
-def _check(resolved, caller: Mapping[str, str], *,
+def _check(resolved, caller: Mapping[str, str], *, request: Any = None,
+           env: Mapping[str, str] | None = None,
            filled_identity: bool = False) -> list[Refusal]:
     found: list[Refusal] = []
     values = getattr(resolved, "values", {}) or {}
@@ -1919,7 +2044,11 @@ def _check(resolved, caller: Mapping[str, str], *,
             "slot", f"slot {named} is named, but the launch's target is {resolved.target} "
                     "and only a slot launch takes a slot",
             "launch with --target slot, or name no slot"))
-    if resolved.identity:
+    seat_taken = (None if request is None
+                  else seat_names.refusal(request, resolved, caller, env=env))
+    if seat_taken is not None:
+        found.append(seat_taken)
+    elif resolved.identity:
         taken = _identity_taken(resolved.identity, resolved.scope,
                                 replacing=getattr(resolved, "replacing", None))
         if taken is not None:
@@ -1943,18 +2072,17 @@ def launch_name(resolved) -> str | None:
 def _declaration_check(declaration: str, name: str | None, *, nameless_ok: bool = False
                        ) -> Callable[[store.Declaration | None], Refusal | None]:
     """The check a launch taking `name` gives its declaration: None when the declaration
-    is there, unused and for `name` (or `name` is None and `nameless_ok`), else the
-    refusal."""
+    is there, a launch's, unused and for `name` (or `name` is None and `nameless_ok`) and
+    the allow list holds it not (`_allow_refusal`), else the refusal."""
     def check_one(found: store.Declaration | None) -> Refusal | None:
-        if found is None:
+        if found is None or found.kind == store.CHANGE_KIND:
             return DeclarationUnknown(declaration)
         if found.request_id is not None:
             return DeclarationUsed(declaration, found.request_id)
-        if name is None and nameless_ok:
-            return None
-        if name is None or found.name != name:
-            return DeclarationOtherName(declaration, found.name, name)
-        return None
+        if name is not None or not nameless_ok:
+            if name is None or found.name != name:
+                return DeclarationOtherName(declaration, found.name, name)
+        return _allow_refusal(found)
 
     return check_one
 
@@ -2017,8 +2145,8 @@ def _with_ids(request, harness: str, target: str = ""):
                                    session_id=session_id)
     names = ("seat", "project_preset", "typed", "extra", "off_posture", "from_page",
              "left_out", "filled", "cwd", "actor", "stamps", "children", "reuse", "append_flags",
-             "stable_prefix", "context_handoff", "queue_stop", "queue_job", "child",
-             "queue_dirs", "queue_dirs_line")
+             "stable_prefix", "context_handoff", "queue_stop", "queue_job", "queued",
+             "child", "queue_dirs", "queue_dirs_line")
     given = {name: getattr(request, name, None) for name in names}
     request_id = getattr(request, "request_id", None) or str(uuid.uuid4())
     session_id = getattr(request, "session_id", None)
@@ -2163,6 +2291,21 @@ def stuck(session_id: str, *, timeout_s: float = 1.0) -> bool:
             conn, row, session_id, found.newest_request_at)
 
 
+#: What `seat_name` answers (`seat_names.SeatName`).
+SeatName = seat_names.SeatName
+
+
+def seat_name(name: str, scope: str | None = None, request_id: str | None = None, *,
+              timeout_s: float = 1.0) -> SeatName | None:
+    """Interface 10: whether the comms name `name` in `scope` is a seat's, and which name
+    the launch `request_id` took (`seat_names.seat_name`). `name` may come qualified
+    (`name@scope`) when `scope` is None. None when no seat preset takes it. Raises `Busy`
+    when the launch log is held past `timeout_s` seconds, `moxi.store.StoreTooNew` when a
+    newer launcher wrote it, and `moxi.config.ConfigError` when the presets file can't be
+    read."""
+    return seat_names.seat_name(name, scope, request_id, timeout_s=timeout_s)
+
+
 class ForkPoint(NamedTuple):
     """Where a fork began (interface 6): `parent`, the session id the fork copied, and
     `created_at`, when the launcher wrote the fork's first launch row, UTC ISO 8601 text
@@ -2210,10 +2353,15 @@ def stage_jobs(ended_since: str, *, timeout_s: float = 1.0,
     `ended_since` is ISO 8601 text with `Z` or a numeric UTC offset; fractional seconds
     are optional. A time without an offset is refused.
 
-    Each dictionary holds `job_id`, `state`, `work_dir`, `round`, `stage`, `step` and
-    `ended_at`. The last four are None where the job records no round step or has not
-    ended. Times are UTC ISO 8601 text as the queue stores them. Jobs stay in added
-    order.
+    Each dictionary holds `job_id`, `state`, `work_dir`, `round`, `stage`, `step`,
+    `ended_at` and `level`. `round`, `stage`, `step` and `ended_at` are None where the job
+    records no round step or has not ended. `level` is the name of the urgency level the
+    queue's walk takes the job at: its build's, the plain level's for a build with none,
+    or for a job with no build the level `queue add --level` gave it; None for an ended
+    job, a job with no build and no level of its own, and where the levels can't be read
+    or rounds offers none. The levels are read from rounds once the launch log is closed,
+    one call per round; a failure to read them fails nothing. Times are UTC ISO 8601
+    text as the queue stores them. Jobs stay in added order.
 
     This opens an existing launch log read-only, without migrating it or taking a lock
     a queue writer waits for. It returns an empty tuple when there is no launch log or
@@ -2248,13 +2396,36 @@ def stage_jobs(ended_since: str, *, timeout_s: float = 1.0,
         ).fetchone()
         if has_queue is None:
             return ()
-        return tuple(queue_store.stage_jobs(conn, ended_since))
+        found = tuple(queue_store.stage_jobs(conn, ended_since))
+        open_jobs = queue_store.jobs(conn, ("waiting", "held", "launching", "running",
+                                            "continuing"))
     except sqlite3.OperationalError as exc:
         if store._busy(exc):
             raise Busy(f"the launch log is busy: {exc}") from exc
         raise
     finally:
         conn.close()
+    return _with_levels(found, open_jobs)
+
+
+def _with_levels(rows: tuple[dict[str, Any], ...],
+                 open_jobs: Sequence[queue_store.Job]) -> tuple[dict[str, Any], ...]:
+    """`rows` with each one's `level` (`stage_jobs`), read from the installed rounds;
+    None for every row where that read fails."""
+    from moxi.paths import UnfencedTest
+
+    from . import levels_read
+
+    try:
+        placed = levels_read.Reader().place(open_jobs)
+        by_id = {job.job_id: placed[job.seq].level for job in open_jobs}
+    except UnfencedTest:
+        raise
+    except Exception:  # noqa: BLE001 -- a level unread fails nothing
+        by_id = {}
+    return tuple({**row, "level": None if row["ended_at"] is not None
+                  or row["state"] in queue_store.ENDED else by_id.get(row["job_id"])}
+                 for row in rows)
 
 
 def fork(session_id: str, *, target: str = "terminal", slot: int | str | None = None,
@@ -2468,8 +2639,12 @@ __all__ = [
     "CommsOffline",
     "CommsUnanswered",
     "CountAnswer",
+    "DeclarationExpired",
+    "DeclarationHeld",
     "DeclarationOtherName",
+    "DeclarationRefused",
     "DeclarationUnknown",
+    "DeclarationUntold",
     "DeclarationUsed",
     "ForkPoint",
     "IdentityRefused",
@@ -2500,6 +2675,7 @@ __all__ = [
     "STAMPS",
     "ScratchRecycle",
     "ScratchRoot",
+    "SeatName",
     "TAKEN",
     "TURNS_ENV",
     "alive",
@@ -2527,6 +2703,7 @@ __all__ = [
     "reports_to_it",
     "reuse_mismatch",
     "running",
+    "seat_name",
     "session_roots",
     "settable_rows",
     "slots_here",
@@ -2645,10 +2822,13 @@ def _use_declaration(declaration: str, request_id: str) -> bool:
         raise DeclarationUnknown(declaration) from exc
     try:
         found = store.get_declaration(conn, declaration)
-        if found is None:
+        if found is None or found.kind == store.CHANGE_KIND:
             raise DeclarationUnknown(declaration)
         if found.request_id == request_id:
             return False
+        refused = _allow_refusal(found)
+        if refused is not None:
+            raise refused
         if found.request_id is None and store.use_declaration(conn, declaration, request_id):
             return True
         now = store.get_declaration(conn, declaration) or found

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from pathlib import Path
 
 import pytest
@@ -544,3 +545,173 @@ def test_the_last_turns_show_the_outputs_the_whole_read_shows(tmp_path):
                   view.last(_source(tmp_path), 20, outputs=view.Outputs(secret_path))):
         assert [row["output"] for row in shown.rows if row["kind"] == "tool_result"] == [
             "a.txt", "/srv", None]
+
+
+# --- the turns ---------------------------------------------------------------------------
+#
+# A turn of an Antigravity session runs from one user message to just before the next,
+# whatever the step numbers its records carry as `turn_id`.
+
+#: When the made-up conversations below start, in epoch seconds; each step is a second on.
+START = 1796086800.0
+
+
+def _stamp(step):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(START + step))
+
+
+def _turn_entries(first_step, ask, *, calls=3, output="out"):
+    """A user message at `first_step`, then `calls` responses of one call each, each call's
+    output at the step after it."""
+    entries = [{"type": "USER_INPUT", "created_at": _stamp(first_step),
+                "step_index": first_step, "content": f"<USER_REQUEST>\n{ask}\n</USER_REQUEST>"}]
+    step = first_step + 1
+    for n in range(calls):
+        entries.append({**_asks(step, f"command {n}"), "created_at": _stamp(step)})
+        entries.append({**_gives(step + 1, f"{output} {n}"), "created_at": _stamp(step + 1)})
+        step += 2
+    return entries
+
+
+def _chat(tmp_path, asks, *, before=(), calls=3, output="out"):
+    """A conversation of `before`'s entries, then a turn for each of `asks`; its source."""
+    entries = list(before)
+    for ask in asks:
+        entries += _turn_entries(len(entries), ask, calls=calls, output=output)
+    _conversation(tmp_path, entries)
+    return _source(tmp_path)
+
+
+def _asked(records_):
+    """The text of each user message among `records_`, in order."""
+    return [r.text for r in records_ if isinstance(r, Message) and r.role == "user"]
+
+
+def _read_records(source):
+    """Every record of the transcript's own lines, forward: the tracking note left out."""
+    with records(source) as read:
+        return [r for r in read if r.raw_kind != antigravity.TRACKING_NONE]
+
+
+def _places(records_):
+    return [(r.kind, r.at["offset"]) for r in records_]
+
+
+def _pages(source, turns, **kw):
+    pages, before = [], None
+    while True:
+        shown = window(source, turns=turns, before=before, **kw)
+        pages.append(list(shown.records))
+        if not shown.has_earlier:
+            return pages
+        before = shown.before
+
+
+def test_a_turn_is_a_user_message_and_every_step_up_to_the_next(tmp_path):
+    source = _chat(tmp_path, ["ask 0", "ask 1", "ask 2", "ask 3"])
+    whole = _read_records(source)
+    last = window(source, turns=1)
+    assert _asked(last.records) == ["ask 3"]
+    assert isinstance(last.records[0], Message) and last.records[0].role == "user"
+    assert _places(last.records) == _places(whole[-len(last.records):])
+    assert sum(isinstance(r, ToolResult) for r in last.records) == 3
+    assert last.has_earlier and last.before == last.records[0].at["offset"]
+    two = window(source, turns=2)
+    assert _asked(two.records) == ["ask 2", "ask 3"] and two.has_earlier
+    every = window(source, turns=10)
+    assert _asked(every.records) == ["ask 0", "ask 1", "ask 2", "ask 3"]
+    assert _places(every.records) == _places(whole)
+    assert not every.has_earlier and every.before is None and every.ended == "start"
+
+
+def test_paging_back_by_before_reaches_the_first_record_once(tmp_path):
+    source = _chat(tmp_path, ["ask 0", "ask 1", "ask 2", "ask 3"])
+    pages = _pages(source, 1)
+    assert [_asked(page) for page in pages] == [["ask 3"], ["ask 2"], ["ask 1"], ["ask 0"]]
+    flat = [r for page in reversed(pages) for r in page]
+    assert _places(flat) == _places(_read_records(source))
+
+
+def test_the_steps_before_the_first_user_message_are_a_turn_of_their_own(tmp_path):
+    source = _chat(tmp_path, ["ask 0", "ask 1"],
+                   before=[{"type": "CHECKPOINT", "step_index": 0},
+                           {**_asks(1, "ls"), "created_at": _stamp(1)},
+                           _gives(2, "a.txt")])
+    pages = _pages(source, 1)
+    assert [_asked(page) for page in pages] == [["ask 1"], ["ask 0"], []]
+    assert [r.kind for r in pages[-1]] == ["unmapped", "tool_call", "request", "tool_result"]
+    assert pages[-1][0].at["offset"] == 0
+    flat = [r for page in reversed(pages) for r in page]
+    assert _places(flat) == _places(_read_records(source))
+    every = window(source, turns=3)
+    assert _places(every.records) == _places(flat) and not every.has_earlier
+    assert window(source, turns=2).has_earlier
+
+
+def test_a_user_message_whose_content_cant_be_read_opens_a_turn_too(tmp_path):
+    entries = _turn_entries(0, "ask 0")
+    odd = {**_turn_entries(len(entries), "ask 1")[0], "content": {"text": SECRET}}
+    entries += [odd, *_turn_entries(len(entries), "ask 2")[1:]]
+    _conversation(tmp_path, entries)
+    last = window(_source(tmp_path), turns=1)
+    assert isinstance(last.records[0], Unmapped)
+    assert last.records[0].raw_kind == "USER_INPUT" and _asked(last.records) == []
+    assert len(last.records) == 1 + 3 * 3
+    assert _asked(window(_source(tmp_path), turns=2).records) == ["ask 0"]
+
+
+def test_a_record_with_no_step_or_that_cant_be_read_joins_the_turn_it_falls_in(tmp_path):
+    entries = _turn_entries(0, "ask 0") + _turn_entries(7, "ask 1")
+    lines = [json.dumps(entry).encode() for entry in entries]
+    lines.insert(10, b'{"type": "PLANNER_RESP')
+    no_step = {key: value for key, value in _gives(0, "no step").items()
+               if key != "step_index"}
+    lines.insert(11, json.dumps(no_step).encode())
+    _conversation(tmp_path, [])[1].write_bytes(b"".join(line + b"\n" for line in lines))
+    source = _source(tmp_path)
+    last = window(source, turns=1)
+    assert _asked(last.records) == ["ask 1"]
+    assert any(isinstance(r, Malformed) for r in last.records)
+    assert any(isinstance(r, ToolResult) and r.turn_id is UNKNOWN for r in last.records)
+    assert len(window(source, turns=2).records) == len(_read_records(source))
+
+
+def test_a_window_cut_by_its_limit_leaves_out_the_turn_it_cut(tmp_path):
+    # The limit is checked before each 64 KiB block, so the file is several blocks long.
+    source = _chat(tmp_path, [f"ask {n}" for n in range(30)], calls=2, output="x" * 3000)
+    shown = window(source, turns=50, limit=70000)
+    assert shown.ended == "limit" and shown.has_earlier
+    asked = _asked(shown.records)
+    assert 1 < len(asked) < 30 and asked == [f"ask {n}" for n in range(30 - len(asked), 30)]
+    assert isinstance(shown.records[0], Message) and shown.records[0].role == "user"
+    assert shown.before == shown.records[0].at["offset"]
+    assert len(shown.records) == len(asked) * (1 + 2 * 3)
+
+
+def test_the_records_keep_their_step_as_turn_id(tmp_path):
+    source = _chat(tmp_path, ["ask 0", "ask 1"])
+    shown = window(source, turns=1)
+    assert [r.turn_id for r in shown.records] == [7, 8, 8, 9, 10, 10, 11, 12, 12, 13]
+    assert [r.call_id for r in shown.records if isinstance(r, ToolResult)] == [
+        "step:9", "step:11", "step:13"]
+
+
+def test_the_turns_read_last_and_around_a_time_are_grouped_by_user_message(tmp_path):
+    source = _chat(tmp_path, ["ask 0", "ask 1", "ask 2", "ask 3"],
+                   before=[{**_asks(0, "ls"), "created_at": _stamp(0)},
+                           {**_gives(1, "a.txt"), "created_at": _stamp(1)}])
+    whole = _read_records(source)
+    last = view.turns_last(source, 2)
+    assert [_asked(group) for group in last.groups] == [["ask 2"], ["ask 3"]]
+    assert all(isinstance(group[0], Message) for group in last.groups)
+    assert _places([r for group in last.groups for r in group]) == _places(
+        whole[-sum(len(group) for group in last.groups):])
+    assert last.earlier
+    # Turn 1 runs from its user message at step 9 to step 15.
+    around = view.turns_around(source, START + 12, 1)
+    assert [_asked(group) for group in around.groups] == [["ask 1"]]
+    assert len(around.groups[0]) == 1 + 3 * 3 and around.earlier and around.later
+    first = view.turns_around(source, START, 3)
+    assert [_asked(group) for group in first.groups] == [[], ["ask 0"], ["ask 1"]]
+    assert not first.earlier and first.later
+    assert [r.kind for r in first.groups[0]] == ["tool_call", "request", "tool_result"]

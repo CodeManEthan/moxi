@@ -8,6 +8,7 @@ import asyncio
 import os
 import threading
 
+import design_kit
 import pytest
 
 from moxi_rounds import (asking, board, checking, freezing, listing, log, next_step, open_builds,
@@ -55,9 +56,9 @@ def kit(tmp_path, add_project, write_config, capsys):
 def verified(rounds_dir, name: str) -> None:
     """Freeze a design of one stage, B1, for the round `name`, verified publishable."""
     round_dir = rounds_dir / name.partition("/")[2]
-    (round_dir / "design.md").write_text(
+    (round_dir / "design.md").write_text(design_kit.with_round_line(
         "# A design\n\n```toml rounds\n[[stage]]\nid = \"B1\"\nrepo = \"kestrel\"\n"
-        "branch = \"branch-b1\"\nafter = []\n```\n", encoding="utf-8")
+        "branch = \"branch-b1\"\ndone_when = \"tests\"\nafter = []\n```\n"), encoding="utf-8")
     freezing.freeze(name, by="lead")
     report = round_dir / "report-1.md"
     report.write_text('# Report\n\n```toml rounds\nverdict = "publishable"\npass = "full"\n'

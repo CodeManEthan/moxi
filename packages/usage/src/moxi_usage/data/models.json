@@ -10,6 +10,7 @@
     "[1m]": {"source": "Claude Code's [1m] model suffix names the 1M-token long-context variant, whatever window the base model's row gives", "as_of": "2026-08-14", "window": 1000000}
   },
   "prefixes": {
+    "gemini-4-neon": {"cache_read": 0.15, "input": 3.0, "output": 15.0, "provider": "gemini", "provenance": {"source": "supplement", "supplement": [{"fields": ["cache_read", "input", "output", "provider"], "source": "Google AI Studio's pricing page (aistudio.google.com/docs/pricing): Gemini Neon (gemini-4-neon), Standard, $3 input, $0.15 cached input and $15 output, thinking tokens included, per million tokens; implicit caching only, and no cache-write price", "as_of": "2026-12-22"}]}},
     "muse-wonder-1.0-contributor": {"provider": "meta", "window": 1048576, "provenance": {"source": "supplement", "supplement": [{"fields": ["provider", "window"], "source": "Meta's Muse Wonder page (dev.meta.ai/docs/muse-wonder): Muse Wonder (muse-wonder-1.0) has a 1,048,576-token window and runs in Muse Code in Standard and Contributor mode; the pricing page (dev.meta.ai/docs/pricing-rate-limits) gives no Contributor-mode price for it", "as_of": "2026-11-29"}]}}
   },
   "models": {

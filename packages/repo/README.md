@@ -481,6 +481,26 @@ the pass. The default message is `<spec name>: N paths`, with no text taken from
 names or content; `message` and `trailers` callables can give your own. Every path
 reaches git in its literal form, and lists of changed paths go on stdin, never in argv.
 
+When a tracked folder has been replaced by a link (or, on Windows, a junction), `git add`
+refuses the paths that were under it. A pass takes those tracked paths out of its index
+instead, so the commit holds them as removed (earlier commits keep their content), and
+names each, `removed from the index: its folder notes/x is now a link`; the link itself is
+committed as any new path. Nothing on disk is touched, and nothing is read through the
+link. A folder that is merely missing, or that can't be read, is not taken for a link. The
+spec's state keeps the folder, with the first few paths and their count, and the doctor
+shows it at once, as long as the folder is still a link: make it a folder again with its
+files and the next pass commits them back and the row goes, or remove the link. When the
+prepare step drops an added file, these removals are held back with every other deletion,
+and the link with them.
+
+A pass stages its paths in batches of at most 1000 paths and 64 MiB, each `git add`
+under its own 30 s limit, and stages at most 10,000 paths, starting no batch after two
+minutes; the rest waits for the next pass, and the result's line says how many. A batch
+that runs out of time is left out, each of its paths named, and the others are committed.
+A batch git refuses is tried again once the pass has read the work tree again (a file
+deleted meanwhile is simply gone), and then cut in halves until the paths git refuses are
+found and named. When no batch could be staged, the pass ends `error`.
+
 A pass never stages in the work tree's index. It reads `HEAD` once, stages in an index of
 its own built from that commit, and the prepare step's `ctx.git` reads that index, so it
 sees the pass's staging and no one else's. The committer runs the hooks `git commit` runs

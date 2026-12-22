@@ -2,6 +2,7 @@
 and a fake turns pull."""
 
 import json
+import re
 import time
 from types import SimpleNamespace
 
@@ -63,6 +64,39 @@ def test_limits_prints_a_line_per_harness_with_the_oldest_age(capsys):
     assert "7d reset since the last reading" in lines[1]
     assert lines[2].strip() == "no newer reading: turns found no Codex host or app-server " \
                                "to ask, or it did not answer in time"
+
+
+def _cells(line):
+    return line.split("   ")
+
+
+def test_a_fill_time_names_the_minutes_its_line_was_drawn_over(capsys):
+    fill()
+    assert cli.main(["limits", "--harness", "codex", "--no-pull"]) == 0
+    five = _cells(capsys.readouterr().out.splitlines()[0])[1]
+    assert re.fullmatch(r"5h 50% used, resets [^,]+, full by .+ on a straight line over "
+                        r"the last 60 minutes", five)
+
+
+@pytest.mark.parametrize(("minutes", "basis"), [(90, "the last 90 minutes"),
+                                                (1, "the last minute")])
+def test_the_basis_is_the_projection_setting(capsys, minutes, basis):
+    write_config(f"[limits]\nprojection_minutes = {minutes}\n")
+    now = time.time()
+    put(*(Reading("codex", "codex", 300, "primary", p, now + 3 * HOUR, now - s,
+                  "rollout", "t1") for p, s in ((40.0, 50), (45.0, 30), (50.0, 10))))
+    assert cli.main(["limits", "--harness", "codex", "--no-pull"]) == 0
+    five = _cells(capsys.readouterr().out.splitlines()[0])[1]
+    assert five.endswith(f" on a straight line over {basis}")
+    assert ", full by " in five
+
+
+def test_a_window_with_no_fill_time_names_no_basis(capsys):
+    fill()
+    assert cli.main(["limits", "--harness", "claude", "--no-pull"]) == 0
+    line = capsys.readouterr().out.splitlines()[0]
+    assert "5h 61% used, resets " in line
+    assert "full by" not in line and "straight line" not in line
 
 
 def test_a_window_no_longer_reported_does_not_age_the_line(capsys):

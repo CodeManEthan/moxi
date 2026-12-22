@@ -35,10 +35,15 @@ Exit 0 when both reads came out as expected, 1 when not, 2 when it refused to ru
 from __future__ import annotations
 
 import argparse
+import base64
+import contextlib
 import fnmatch
+import http.client
 import json
 import os
+import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -46,9 +51,12 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import urlsplit
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "src"))
+
+from moxi import proc as moxi_proc
 
 SWITCHES = ("OPENCODE_DISABLE_CLAUDE_CODE", "OPENCODE_DISABLE_EXTERNAL_SKILLS",
             "OPENCODE_DISABLE_PROJECT_CONFIG")
@@ -59,6 +67,98 @@ OWN_STATE = (".local/share/opencode/opencode.db", ".local/share/opencode/opencod
              ".local/share/opencode/opencode.db-wal", ".local/share/opencode/log/*.log",
              ".local/state/opencode/locks/*", ".local/state/opencode/locks",
              ".opencode/.gitignore")
+
+LISTENING = re.compile(r"listening on (http://[0-9A-Za-z.:\[\]-]+)")
+TERM_GRACE_S = 5.0
+
+
+def server_argv(binary: str) -> list[str]:
+    return [binary, "serve", "--hostname", "127.0.0.1", "--port", "0", "--print-logs",
+            "--log-level", "INFO"]
+
+
+def _release(proc: subprocess.Popen | None) -> None:
+    lifeline = getattr(proc, "lifeline", None)
+    if lifeline is not None:
+        with contextlib.suppress(OSError):
+            lifeline.close()
+
+
+class OpenCodeServer:
+    """The bare OpenCode server this check needs, supervised on every system."""
+
+    def __init__(self, binary: str, *, env: dict, cwd: str):
+        self.binary = binary
+        self.env = env
+        self.cwd = cwd
+        self.process: subprocess.Popen | None = None
+        self.url: str | None = None
+        self._listening = threading.Event()
+
+    def start(self) -> None:
+        apart = ({"start_new_session": True} if os.name == "posix" else
+                 {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP})
+        self.process = moxi_proc.tie(
+            server_argv(self.binary), cwd=self.cwd, env=self.env,
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            **apart)
+        threading.Thread(target=self._drain, args=(self.process,), daemon=True).start()
+
+    def _drain(self, proc: subprocess.Popen) -> None:
+        for raw in proc.stdout:
+            match = LISTENING.search(raw.decode(errors="replace"))
+            if match and proc is self.process:
+                self.url = match.group(1).rstrip("/")
+                self._listening.set()
+
+    def wait_listening(self, timeout_s: float) -> str | None:
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            if self._listening.wait(0.05):
+                return self.url
+            if self.process is None or self.process.poll() is not None:
+                return None
+        return self.url
+
+    def stop(self, grace_s: float = TERM_GRACE_S) -> None:
+        proc, self.process = self.process, None
+        if proc is None:
+            return
+        if os.name == "posix" and proc.poll() is None:
+            with contextlib.suppress(OSError):
+                os.killpg(proc.pid, signal.SIGTERM)
+            try:
+                proc.wait(timeout=grace_s)
+            except subprocess.TimeoutExpired:
+                with contextlib.suppress(OSError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    proc.wait(timeout=grace_s)
+        _release(proc)
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=grace_s)
+
+
+def request_json(base_url: str, password: str, method: str, path: str, body=None,
+                 *, timeout_s: float) -> tuple[int, object | None]:
+    parts = urlsplit(base_url)
+    conn = http.client.HTTPConnection(parts.hostname or "127.0.0.1", parts.port or 80,
+                                      timeout=timeout_s)
+    token = base64.b64encode(f"opencode:{password}".encode()).decode()
+    headers = {"accept": "application/json", "authorization": f"Basic {token}",
+               "content-type": "application/json"}
+    data = None if body is None else json.dumps(body).encode()
+    try:
+        conn.request(method, path, body=data, headers=headers)
+        response = conn.getresponse()
+        raw = response.read().decode(errors="replace")
+        try:
+            decoded = json.loads(raw) if raw else None
+        except ValueError:
+            decoded = None
+        return response.status, decoded
+    finally:
+        conn.close()
 
 
 def opencode_dirs(home: Path) -> list:
@@ -184,8 +284,6 @@ class Capture:
 def read_once(binary: str, env: dict, work: Path, capture: Capture) -> dict:
     """The skills the server lists (`GET /skill`, else `debug skill`), and the text one
     prompt would send."""
-    from moxi_comms.adapters.opencode_server import Http, Server
-
     skills = subprocess.run([binary, "debug", "skill"], cwd=work, env=env, timeout=120,
                             capture_output=True, text=True, stdin=subprocess.DEVNULL)
     try:
@@ -206,25 +304,29 @@ def read_once(binary: str, env: dict, work: Path, capture: Capture) -> dict:
         "snapshot": False}         # no git snapshot of the throwaway work dir under HOME
     env = dict(env, OPENCODE_CONFIG_CONTENT=json.dumps(config),
                OPENCODE_SERVER_PASSWORD="opencode-home-check")
-    server = Server(binary, env=env, cwd=str(work))
+    server = OpenCodeServer(binary, env=env, cwd=str(work))
     server.start()
     try:
-        url = server.wait_listening(60)
+        url = server.wait_listening(60.0)
         if not url:
             raise SystemExit("the opencode server never said where it listens")
-        http = Http(url, "opencode-home-check")
-        status, served = http.json("GET", "/skill", timeout=60)
+        status, served = request_json(url, "opencode-home-check", "GET", "/skill",
+                                      timeout_s=60.0)
         if status == 200 and isinstance(served, list):
             listed, unreadable = served, None       # the server's own listing
-        _, session = http.json("POST", "/session", {"title": "opencode-home-check"})
-        http.request("POST", f"/session/{session['id']}/prompt_async",
+        _, session = request_json(url, "opencode-home-check", "POST", "/session",
+                                  {"title": "opencode-home-check"}, timeout_s=60.0)
+        request_json(url, "opencode-home-check", "POST",
+                     f"/session/{session['id']}/prompt_async",
                      {"messageID": "msg_" + "0" * 12 + "homecheck00000",
-                      "parts": [{"type": "text", "text": "home check"}]})
+                      "parts": [{"type": "text", "text": "home check"}]},
+                     timeout_s=60.0)
         deadline = time.monotonic() + 60
         while not capture.bodies and time.monotonic() < deadline:
             time.sleep(0.2)
         time.sleep(1.0)
-        http.request("POST", f"/session/{session['id']}/abort", {})
+        request_json(url, "opencode-home-check", "POST",
+                     f"/session/{session['id']}/abort", {}, timeout_s=60.0)
     finally:
         server.stop()
     return {"skills": listed, "sent": capture.text(), "unreadable": unreadable}

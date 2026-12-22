@@ -69,9 +69,13 @@ SYSTEM_JOBS = {"other": "other", "rounds-windows": "rounds_windows",
                "rounds-macos": "rounds_macos", "every-os": "every_os",
                "browser-other": "browser_other", "secrets-windows": "secrets"}
 
+#: The job that counts the browser jobs of a run against the pick's rows, the same in
+#: both workflows.
+EVERY_PART = "browser-every-part"
+
 #: Every job of ci.yml's whole run: its pick, its check job, and the picked and unpicked
 #: rest.
-CI_JOBS = {"pick", "linux", "web", "browser", *SYSTEM_JOBS}
+CI_JOBS = {"pick", "linux", "web", "browser", EVERY_PART, *SYSTEM_JOBS}
 
 
 def text(name: str) -> str:
@@ -138,7 +142,8 @@ def test_queue_runs_only_on_a_candidate_s_branch():
 
 def test_no_job_of_queue_is_named_linux():
     found = jobs("queue.yml")
-    assert set(found) == {"pick", "scoped-tree", "scoped", "web", "browser", *SYSTEM_JOBS}
+    assert set(found) == {"pick", "scoped-tree", "scoped", "web", "browser", EVERY_PART,
+                          *SYSTEM_JOBS}
     for key, block in found.items():
         assert not key.startswith("linux")
         named = re.search(r"^    name: (.*)$", block, re.MULTILINE)
@@ -153,13 +158,14 @@ def test_both_workflows_run_the_same_pick_program():
     assert "    runs-on: ubuntu-latest" in ci and "    timeout-minutes: 15" in ci
     assert "          fetch-depth: 0" in ci
     assert "run: uv run --no-project --python 3.12 python tools/ci/pick.py" in ci
-    outputs = ["whole", "base", "scoped", "browser", *PICK.OUTPUTS]
+    outputs = ["whole", "base", "scoped", *PICK.OUTPUTS]
     for name in outputs:
         assert f"      {name}: ${{{{ steps.pick.outputs.{name} }}}}" in ci, name
     assert len(re.findall(r"^      \w+: \$\{\{ steps\.pick\.outputs\.", ci, re.MULTILINE)) \
         == len(outputs)
-    assert set(PICK.OUTPUTS.values()) == set(SYSTEM_JOBS)
-    assert all(SYSTEM_JOBS[job] == output for output, job in PICK.OUTPUTS.items())
+    jobs_of = {"browser": "browser", **SYSTEM_JOBS}
+    assert set(PICK.OUTPUTS.values()) == set(jobs_of)
+    assert all(jobs_of[job] == output for output, job in PICK.OUTPUTS.items())
 
 
 def scoped_first() -> list[str]:
@@ -305,14 +311,74 @@ def test_a_scoped_check_installs_the_npm_packages_first_under_its_own_if():
     assert condition(linux[installs[0]]) == condition(linux[scoped])
 
 
-def test_the_browser_jobs_run_the_picked_packages_and_skip_when_none():
+def test_the_browser_jobs_run_the_pick_s_rows_and_skip_when_none():
     browser = jobs("ci.yml")["browser"]
     assert "    needs: pick\n" in browser
-    assert "package: ${{ fromJSON(needs.pick.outputs.browser) }}" in browser
+    assert "        include: ${{ fromJSON(needs.pick.outputs.browser) }}" in browser
     assert "needs.pick.outputs.browser != '[]'" in browser
-    assert matrix_values(browser, "engine") == list(PICK.BROWSER_ENGINES)
+    assert not matrix_lists(browser)
+    # Named by the row alone: GitHub would otherwise append every value of the row.
+    assert setting(browser, "name") == "${{ matrix.name }}"
+    assert setting(browser, "timeout-minutes") == "30"
     for name in PICK.BROWSER:
         assert (REPO / "packages" / name / "pyproject.toml").is_file(), name
+
+
+def test_the_browser_tests_run_the_row_s_part_and_list_their_slowest():
+    for name in ("ci.yml", "queue.yml"):
+        block = jobs(name)["browser"]
+        [run] = [step for step in steps(block) if "pytest -m browser" in step]
+        assert "        working-directory: packages/${{ matrix.package }}" in run
+        assert "        env:\n          MOXI_TEST_PART: ${{ matrix.part }}\n" in run
+        assert ("pytest -m browser --ui-browser ${{ matrix.engine }} -n auto --durations=20 "
+                "--ui-traces ui-traces") in run
+        [traces] = [step for step in steps(block) if "actions/upload-artifact@" in step]
+        assert "          name: ${{ matrix.traces }}" in traces
+
+
+def test_github_shows_each_browser_job_under_the_name_the_table_gives_it():
+    rows = PICK.rows(PICK.workspace(REPO))["browser"]
+    names = [PICK.job_name("browser", row) for row in rows]
+    for name in ("ci.yml", "queue.yml"):
+        found = jobs(name)
+        assert [shown_name("browser", found["browser"], leg)
+                for leg in legs(found["browser"])] == names, name
+        assert shown_name(EVERY_PART, found[EVERY_PART], {}) == PICK.EVERY_PART
+    assert PICK.picked_for(PICK.workspace(REPO))["browser (*)"] == [*names,
+                                                                    PICK.EVERY_PART]
+    # Each keeps the form the lander's pattern reads, browser (...).
+    assert all(re.fullmatch(r"browser \(.+\)", one) for one in [*names, PICK.EVERY_PART])
+
+
+def test_a_split_package_s_parts_run_from_1_to_n_and_a_whole_one_keeps_its_name():
+    rows = PICK.rows(PICK.workspace(REPO))["browser"]
+    by_job: dict[tuple[str, str], list[dict[str, object]]] = {}
+    for row in rows:
+        by_job.setdefault((str(row["package"]), str(row["engine"])), []).append(row)
+    assert list(by_job) == [(package, engine) for package in PICK.BROWSER
+                            for engine in PICK.BROWSER_ENGINES]
+    for (package, engine), parts in by_job.items():
+        n = PICK.browser_parts(package, engine)
+        assert len(parts) == n, (package, engine)
+        if n == 1:
+            assert parts == [{"package": package, "engine": engine,
+                              "name": f"browser ({package}, {engine})", "part": "",
+                              "traces": f"ui-traces-{package}-{engine}"}]
+            continue
+        assert [row["part"] for row in parts] == [f"{k}/{n}" for k in range(1, n + 1)]
+        assert [row["name"] for row in parts] == [
+            f"browser ({package}, {engine}, {k} of {n})" for k in range(1, n + 1)]
+
+
+def test_no_two_trace_artifacts_of_a_whole_run_share_a_name():
+    ci = jobs("ci.yml")
+    names = [str(row["traces"]) for row in PICK.rows(PICK.workspace(REPO))["browser"]]
+    [other] = [step for step in steps(ci["browser-other"])
+               if "actions/upload-artifact@" in step]
+    template = re.search(r"^          name: (.*)$", other, re.MULTILINE).group(1)
+    names += [re.sub(r"\$\{\{ matrix\.(\w+) \}\}", lambda key: str(leg[key.group(1)]),
+                     template) for leg in legs(ci["browser-other"])]
+    assert len(names) == len(set(names)), names
 
 
 def but_needs_and_if(block: str) -> str:
@@ -327,7 +393,7 @@ def but_needs_and_if(block: str) -> str:
 
 def test_queue_s_shared_jobs_are_ci_s_line_for_line():
     ci, queue = jobs("ci.yml"), jobs("queue.yml")
-    for key in ("pick", "web", "browser"):
+    for key in ("pick", "web", "browser", EVERY_PART):
         assert queue[key] == ci[key], key
     # The six Windows and macOS jobs differ from their twins in two lines alone: the
     # needs line and the if line, which make them wait in a candidate's run for the
@@ -388,12 +454,43 @@ def test_each_per_package_job_reads_the_pick_and_none_may_fail():
 
 def test_no_job_waits_for_web_and_ci_s_jobs_wait_for_no_gating_job():
     """web is waited for by no job of either workflow, and every system in ci.yml's run
-    starts side by side: no ci.yml job needs scoped-tree, scoped or browser."""
+    starts side by side: no ci.yml job needs scoped-tree, scoped or browser but the one
+    that counts the browser jobs, and no job needs that one."""
     for name in ("ci.yml", "queue.yml"):
         for key, block in jobs(name).items():
             assert "web" not in needs_of(block), (name, key)
+            assert EVERY_PART not in needs_of(block), (name, key)
     for key, block in jobs("ci.yml").items():
+        if key == EVERY_PART:
+            assert needs_of(block) == ["pick", "browser"]
+            continue
         assert not {"scoped-tree", "scoped", "browser"} & set(needs_of(block)), key
+
+
+def test_every_part_counts_the_browser_jobs_after_they_end_with_its_own_token():
+    for name in ("ci.yml", "queue.yml"):
+        block = jobs(name)[EVERY_PART]
+        assert needs_of(block) == ["pick", "browser"], name
+        # Not cancelled, so after a failed browser job too, and only when the pick gave
+        # browser rows.
+        assert setting(block, "if") == (
+            "${{ !cancelled() && !github.event.deleted && needs.pick.result == 'success' "
+            "&& needs.pick.outputs.browser != '[]' }}")
+        assert setting(block, "name") == PICK.EVERY_PART
+        assert setting(block, "runs-on") == "ubuntu-latest"
+        assert 0 < int(setting(block, "timeout-minutes")) <= 30
+        # The one job that may read the run's actions; it reads the tree too.
+        assert "\n    permissions:\n      actions: read\n      contents: read\n" in block
+        assert "continue-on-error" not in block and "matrix" not in block
+        [run] = [step for step in steps(block) if "every_part.py" in step]
+        assert ("          ROWS: ${{ needs.pick.outputs.browser }}\n"
+                "          GITHUB_TOKEN: ${{ github.token }}\n") in run
+        assert run.endswith(
+            "        run: uv run --no-project --python 3.12 python tools/ci/every_part.py")
+    for name in ("ci.yml", "queue.yml"):
+        others = [key for key, block in jobs(name).items()
+                  if "permissions:" in block and key != EVERY_PART]
+        assert others == [], name
 
 
 def test_each_system_job_is_named_as_the_table_names_its_runs():
@@ -1200,9 +1297,8 @@ def test_the_release_gate_names_every_job_of_a_whole_run_but_pick_and_linux():
     assert publishing["check-job"] == "linux" and publishing["check-workflow"] == "ci.yml"
     assert not {"pick", "linux"} & set(full_jobs)
     # The gate reads the names GitHub lists: every leg of a whole run but pick and linux.
-    picked = {"browser": PICK.browser(workspace)}
     shown = [shown_name(job, block, leg) for job, block in ci.items()
-             for leg in whole_legs(block, picked)]
+             for leg in whole_legs(block, {})]
     assert len(shown) == len(set(shown))
     assert set(shown) - {"pick", "linux"} == set(full_jobs)
     # Each package's Windows and macOS check is in one of the jobs the gate names.
