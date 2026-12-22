@@ -559,6 +559,9 @@ def _acp_rows(settings, records: list[tuple[object, dict, dict]]) \
                                  plugin_judged.get(name, {}), settings)
         if profile.doctor_rows is not None:
             for title, state, detail in profile.doctor_rows(os.environ):
+                # A harness that isn't installed here has nothing to warn about.
+                if state == "warn" and profile not in installed:
+                    state, detail = "off", f"{profile.title} isn't installed here; {detail}"
                 yield moxi_doctor.Row(MODULE, title, state, detail)
         if profile in installed:
             for what, detail in profile.doctor_notes.items():

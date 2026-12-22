@@ -5,6 +5,8 @@
 - The doctor's `ACP copilot borrowed hooks` row names the project's `.claude` settings files that
   hold Claude Code hooks, which Copilot runs in a folder it trusts with no per-run switch to
   stop them, and the events they hook.
+- `moxi doctor turns` no longer warns about the own settings of a harness that isn't installed here;
+  its ACP rows read `off` there.
 - Grok Build's private ACP extensions now carry questions, mid-turn steering, session
   notifications, subagents and background tasks. Client hooks registered on every session
   give Grok pre- and after-tool points, including in always-approve mode and in subagents;

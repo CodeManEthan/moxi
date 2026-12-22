@@ -266,6 +266,29 @@ def test_an_override_replaces_a_separate_default_version_command(
     assert rows[0].state == "ok"
 
 
+@pytest.mark.parametrize(("found", "state", "said"), [
+    ("/tools/sample", "warn", "a saved switch is on"),
+    (None, "off", "Sample isn't installed here; a saved switch is on"),
+])
+def test_a_harness_not_installed_here_warns_of_nothing(monkeypatch, found, state, said):
+    profile = profiles.Profile(
+        name="sample",
+        title="Sample",
+        command=lambda _settings, _env: ("sample", "acp"),
+        tested="9.9",
+        version_cmd=("sample", "--version"),
+        doctor_rows=lambda _env: [("ACP sample switch", "warn", "a saved switch is on"),
+                                  ("ACP sample sign-in", "ok", "signs in in a terminal")],
+    )
+    only_profile(monkeypatch, profile)
+    monkeypatch.setattr(doctor, "_found_command", lambda _word: found)
+    monkeypatch.setattr(moxi_proc, "run", lambda _cmd, **_kwargs: types.SimpleNamespace(
+        returncode=0, stdout=b"sample 9.9\n", stderr=b""))
+    rows = {row.name: row for row in doctor._acp_rows({}, [])}  # noqa: SLF001 -- doctor seam test
+    assert (rows["ACP sample switch"].state, rows["ACP sample switch"].detail) == (state, said)
+    assert rows["ACP sample sign-in"].state == "ok"
+
+
 def test_a_sweep_keeps_a_live_orphans_agent_record(tmp_path, monkeypatch):
     from moxi_turns import protocol
 

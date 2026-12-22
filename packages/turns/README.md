@@ -184,7 +184,8 @@ cancels the turn, but a call may run before the cancel arrives.
 In a folder it trusts, Copilot also runs the Claude Code hooks in the project's
 `.claude/settings.json` and `.claude/settings.local.json`, with Copilot's tool calls in them,
 and it has no switch to stop that for one run. `moxi doctor turns` names those files that
-hold hooks, at the root of the repository it runs in, and says which events they hook.
+hold hooks, at the root of the repository it runs in, and says which events they hook. It warns only
+where Copilot is installed.
 
 A turn ends when Copilot says its main loop is idle, so an attached shell that still runs
 doesn't hold it open. Copilot doesn't report its shells, so `exit` warns that they may stop. A
