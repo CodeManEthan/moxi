@@ -63,6 +63,9 @@ launched.
     moxi launcher queue tick [--json]
     moxi launcher queue list [--json]
     moxi launcher queue first JOB [JOB...] [--clear] [--json]
+    moxi launcher queue replace JOB (--brief-file FILE | --command -- ARGV)
+                      [queue add's settings flags] [--round R] [--stage B<n>] [--step S]
+                      [--fresh] [--json]
     moxi launcher queue show JOB [--json]
     moxi launcher queue hold JOB [--reason TEXT] [--json]
     moxi launcher queue release JOB | --room ENTRY [--json]
@@ -131,7 +134,11 @@ without a shell, to wait its turn. The brief or argv and settings are kept besid
 `--notify-on failed` tells the job's notify name of its failure or cut-off only: while comms
 names a queue owner, a done end is told to the owner alone.
 `queue first` puts the jobs named ahead of the others that wait, in that order, among the
-urgent jobs or among the rest, and `--clear` puts them back in added order. `queue show` shows one job, `queue hold` and
+urgent jobs or among the rest, and `--clear` puts them back in added order. `queue
+replace` gives a queued job a new brief or argv and new settings in its own row, its
+place, urgency, rank, runs, state and waiters kept; its settings flags are `queue add`'s
+(`setting_flags`), JOB goes before or after them, and the words after its first `--` are
+the argv as typed. `queue show` shows one job, `queue hold` and
 `release` hold a waiting job by hand and let it go, and `queue remove` takes a job out
 (`--end` ends a running job's run first).
 
@@ -159,7 +166,9 @@ import shlex
 import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import moxi
 from moxi import exit as codes
@@ -1326,23 +1335,18 @@ def _queue(args: argparse.Namespace, prog: str) -> int:
         if command_argv[:1] == ("--",):
             command_argv = command_argv[1:]
         asked = queue.Asked(
-            brief_file=args.brief_file, job_id=args.id, harness=args.harness,
-            model=args.model, effort=args.effort, cwd=args.cwd,
-            add_dir=tuple(args.add_dir or ()), target=args.target, work=args.work,
-            after=tuple(args.after or ()), pre_merge=tuple(args.pre_merge or ()),
-            one_per=args.one_per, chain=args.chain, notify=args.notify,
-            notify_on=args.notify_on, preset=args.preset, run_limit_s=args.run_limit_s,
-            run_limit_calls=args.run_limit_calls, max_budget_usd=args.max_budget_usd,
-            hand_in_root=args.hand_in_root,
-            stop_at_commit=True if args.stop_at_commit else None,
-            keep_open=True if args.keep_open else None,
-            wall_clock_s=args.wall_clock_s, again=args.again,
-            handoff_of=args.handoff_of, declaration=args.declaration,
-            command=args.command, watcher=args.watcher, argv=command_argv,
-            reuse=False if args.no_reuse else None, base_brief_file=args.base,
-            caller_cwd=os.getcwd(),
-            urgent=args.urgent, round=args.round, step=args.step, stage=args.stage)
+            brief_file=args.brief_file, job_id=args.id, chain=args.chain,
+            again=args.again, handoff_of=args.handoff_of, declaration=args.declaration,
+            command=args.command, argv=command_argv, caller_cwd=os.getcwd(),
+            urgent=args.urgent, round=args.round, step=args.step, stage=args.stage,
+            **_settings_asked(args))
         return _said(queue.add(asked), args)
+    if args.action == "replace":
+        asked = queue.Asked(
+            brief_file=args.brief_file, command=args.command,
+            argv=tuple(args.argv or ()), caller_cwd=os.getcwd(), round=args.round,
+            step=args.step, stage=args.stage, **_settings_asked(args))
+        return _said(queue.replace(args.job, asked, fresh=args.fresh), args)
     if args.action == "tick":
         from . import tick
 
@@ -1996,12 +2000,142 @@ def _signins_parser(verbs) -> None:
                          help="read the sign-ins of the recorded machine NAME, over ssh")
 
 
+def _same(value: Any) -> Any:
+    return value
+
+
+def _given_list(value: Any) -> tuple:
+    return tuple(value or ())
+
+
+def _true_or_none(value: Any) -> bool | None:
+    return True if value else None
+
+
+def _false_or_none(value: Any) -> bool | None:
+    return False if value else None
+
+
+@dataclass(frozen=True)
+class SettingFlag:
+    """One flag of `queue add` that sets a job's setting. `queue replace` takes each of
+    them too, one given replacing that setting; both parsers are built from
+    `setting_flags`."""
+
+    flag: str
+    #: The `queue.Asked` field it fills.
+    field: str
+    #: `add_argument`'s keywords.
+    options: Mapping[str, Any]
+    #: The parsed value as `queue.Asked` takes it.
+    read: Callable[[Any], Any] = _same
+
+    @property
+    def dest(self) -> str:
+        return self.flag[2:].replace("-", "_")
+
+
+def setting_flags() -> tuple[SettingFlag, ...]:
+    """The settings flags of `queue add` and `queue replace`, in their help's order."""
+    from . import rotation
+
+    return (
+        SettingFlag("--harness", "harness", {
+            "metavar": "H[,H...]",
+            "help": "the harnesses it may run on, in the order you prefer them, "
+                    "comma-separated; or any (the default), every rotation entry"}),
+        SettingFlag("--model", "model", {
+            "metavar": "M", "help": "the model; needs a one-harness --harness"}),
+        SettingFlag("--effort", "effort", {
+            "metavar": "E", "help": "reasoning effort, as the catalog takes it"}),
+        SettingFlag("--cwd", "cwd", {
+            "metavar": "DIR", "help": "the working folder; default the preset's place"}),
+        SettingFlag("--add-dir", "add_dir", {
+            "metavar": "DIR", "action": "append",
+            "help": "another folder the session may reach (repeatable)"}, _given_list),
+        SettingFlag("--target", "target", {
+            "metavar": "T", "help": "headless or slot; default the rotation entry's"}),
+        SettingFlag("--work", "work", {
+            "metavar": "W",
+            "help": f"what kind of work it is: {', '.join(rotation.WORKS)}, or a name of "
+                    "your own; default build"}),
+        SettingFlag("--after", "after", {
+            "metavar": "ID", "action": "append",
+            "help": "launch only once that job ended done (repeatable)"}, _given_list),
+        SettingFlag("--pre-merge", "pre_merge", {
+            "metavar": "REF", "action": "append",
+            "help": "merge these refs into the folder before the first run (repeatable); "
+                    "a conflict is left for the job"}, _given_list),
+        SettingFlag("--one-per", "one_per", {
+            "metavar": "W",
+            "help": "what one unfinished job holds: repo (the default) or folder"}),
+        SettingFlag("--notify", "notify", {
+            "metavar": "NAME", "help": "the comms name told of its end and a cut-off; "
+                                       "default queue.notify_default"}),
+        SettingFlag("--notify-on", "notify_on", {
+            "metavar": "failed", "choices": ("failed",),
+            "help": "tell the --notify name of a failure or a cut-off only; a done end "
+                    "goes to the queue owner alone, while one is set"}),
+        SettingFlag("--preset", "preset", {
+            "metavar": "P",
+            "help": "seat.NAME or project.NAME; default the rotation entry's"}),
+        SettingFlag("--run-limit-s", "run_limit_s", {
+            "metavar": "N", "type": int,
+            "help": "seconds each turn may run before turns refuses its further tool "
+                    "calls; 0 for no limit; below the run's wall clock"}),
+        SettingFlag("--run-limit-calls", "run_limit_calls", {
+            "metavar": "N", "type": int,
+            "help": "tool calls each turn may make before turns refuses the rest; 0 for "
+                    "no limit"}),
+        SettingFlag("--max-budget-usd", "max_budget_usd", {
+            "metavar": "N", "type": float,
+            "help": "Claude's own dollar stop for a headless run"}),
+        SettingFlag("--hand-in-root", "hand_in_root", {
+            "metavar": "DIR",
+            "help": "an existing folder a run past its queue stop may still write its .md "
+                    "notes in; only for a build or fix job's rounds brief"}),
+        SettingFlag("--stop-at-commit", "stop_at_commit", {
+            "action": "store_true",
+            "help": "hold a run to wrapping up from its first commit past its context "
+                    "notice; only for a build or fix job's rounds brief"}, _true_or_none),
+        SettingFlag("--keep-open", "keep_open", {
+            "action": "store_true",
+            "help": "a slot run stays open after its first turn, instead of its waiter "
+                    "exiting it once the turn has ended"}, _true_or_none),
+        SettingFlag("--wall-clock-s", "wall_clock_s", {
+            "metavar": "N", "type": int,
+            "help": "seconds each run may last, 60 to 86400, before its waiter ends it; "
+                    "default its rotation entry's wall_clock_s"}),
+        SettingFlag("--no-reuse", "reuse", {
+            "action": "store_true",
+            "help": "launch every run fresh: never fork a fork base, hold for one or count "
+                    "toward building one"}, _false_or_none),
+        SettingFlag("--watcher", "watcher", {
+            "action": "store_true",
+            "help": "with --command: the command only waits and reads (a file, a round's "
+                    "state, a CI run) and then ends, with any further work in a job "
+                    "queued --after it; it counts against queue.watchers_max while that "
+                    "is above 0, and holds no folder place without --one-per"}, bool),
+        SettingFlag("--base", "base_brief_file", {
+            "metavar": "FILE",
+            "help": "fork the base built from this base brief, shared with every job of "
+                    "its work naming the same file; a run starts fresh while there is none "
+                    "to fork"}),
+    )
+
+
+def _settings_asked(args: argparse.Namespace) -> dict[str, Any]:
+    """The `queue.Asked` fields the settings flags in `args` give."""
+    return {one.field: one.read(getattr(args, one.dest)) for one in setting_flags()}
+
+
 def _queue_parsers(verbs) -> None:
     """The parsers of `queue` and its actions."""
     from . import rotation
 
     queue = verbs.add_parser(
-        "queue", help="queue a launch, or show, order, hold, release or remove a queued job",
+        "queue", help="queue a launch, or show, order, replace, hold, release or "
+                      "remove a queued job",
         allow_abbrev=False,
         description="The run queue: launches waiting their turn, started by the queue's "
                     "timer on a rotation entry with room.")
@@ -2018,77 +2152,20 @@ def _queue_parsers(verbs) -> None:
     add.add_argument("--id", metavar="ID", help="the job's id: letters, digits, '.', '_' "
                      "and '-', not ending in '.' nor a Windows device name such as CON; "
                      "default the brief's file stem, then -<n>")
-    add.add_argument("--harness", metavar="H[,H...]",
-                     help="the harnesses it may run on, in the order you prefer them, "
-                          "comma-separated; or any (the default), every rotation entry")
-    add.add_argument("--model", metavar="M", help="the model; needs a one-harness --harness")
-    add.add_argument("--effort", metavar="E", help="reasoning effort, as the catalog takes it")
-    add.add_argument("--cwd", metavar="DIR", help="the working folder; default the "
-                     "preset's place")
-    add.add_argument("--add-dir", metavar="DIR", action="append",
-                     help="another folder the session may reach (repeatable)")
-    add.add_argument("--target", metavar="T", help="headless or slot; default the "
-                     "rotation entry's")
-    add.add_argument("--work", metavar="W",
-                     help=f"what kind of work it is: {', '.join(rotation.WORKS)}, or a "
-                          "name of your own; default build")
-    add.add_argument("--after", metavar="ID", action="append",
-                     help="launch only once that job ended done (repeatable)")
-    add.add_argument("--pre-merge", metavar="REF", action="append",
-                     help="merge these refs into the folder before the first run "
-                          "(repeatable); a conflict is left for the job")
-    add.add_argument("--one-per", metavar="W", help="what one unfinished job holds: repo "
-                     "(the default) or folder")
+    for one in setting_flags():
+        add.add_argument(one.flag, **one.options)
     add.add_argument("--chain", metavar="C", help="the chain name its notices carry; "
                      "default the job's id")
-    add.add_argument("--notify", metavar="NAME", help="the comms name told of its end and "
-                     "a cut-off; default queue.notify_default")
-    add.add_argument("--notify-on", metavar="failed", choices=("failed",),
-                     help="tell the --notify name of a failure or a cut-off only; a done "
-                          "end goes to the queue owner alone, while one is set")
-    add.add_argument("--preset", metavar="P", help="seat.NAME or project.NAME; default the "
-                     "rotation entry's")
-    add.add_argument("--run-limit-s", metavar="N", type=int,
-                     help="seconds each turn may run before turns refuses its further "
-                          "tool calls; 0 for no limit; below the run's wall clock")
-    add.add_argument("--run-limit-calls", metavar="N", type=int,
-                     help="tool calls each turn may make before turns refuses the rest; "
-                          "0 for no limit")
-    add.add_argument("--max-budget-usd", metavar="N", type=float,
-                     help="Claude's own dollar stop for a headless run")
-    add.add_argument("--hand-in-root", metavar="DIR",
-                     help="an existing folder a run past its queue stop may still write "
-                          "its .md notes in; only for a build or fix job's rounds brief")
-    add.add_argument("--stop-at-commit", action="store_true",
-                     help="hold a run to wrapping up from its first commit past its "
-                          "context notice; only for a build or fix job's rounds brief")
-    add.add_argument("--keep-open", action="store_true",
-                     help="a slot run stays open after its first turn, instead of its "
-                          "waiter exiting it once the turn has ended")
-    add.add_argument("--wall-clock-s", metavar="N", type=int,
-                     help="seconds each run may last, 60 to 86400, before its waiter ends "
-                          "it; default its rotation entry's wall_clock_s")
     _round_flags(add)
     add.add_argument("--again", metavar="JOB", help="copy an ended job's brief and "
                      "settings, then lay the flags given over them")
     add.add_argument("--handoff-of", metavar="JOB",
-                     help="replace this unended fix job from its state: left hand-off")
+                     help="replace this unended fix job from its state: left hand-off "
+                          "with a new job; a queued job that needs only a new brief "
+                          "takes it in its own row with queue replace")
     add.add_argument("--declaration", metavar="ID",
                      help="accepted for compatibility but not used; the queue declares "
                           "each run for the lane that takes it")
-    add.add_argument("--no-reuse", action="store_true",
-                     help="launch every run fresh: never fork a fork base, hold for one or "
-                          "count toward building one")
-    add.add_argument("--watcher", action="store_true",
-                     help="with --command: the command only waits and reads (a file, a "
-                          "round's state, a CI run) and then ends, with any further work "
-                          "in a job queued --after it; it counts against "
-                          "queue.watchers_max while that is above 0, and holds no folder "
-                          "place without --one-per")
-    add.add_argument("--base", metavar="FILE",
-                     help="fork the base built from this base brief, shared with every job "
-                          "of its work naming the same file; a run starts fresh while "
-                          "there is none to fork")
     add.add_argument("--urgent", action="store_true",
                      help="mark the job urgent: it is taken ahead of every waiting job "
                           "that is not urgent; an --again copy of it is urgent too")
@@ -2111,6 +2188,28 @@ def _queue_parsers(verbs) -> None:
     first.add_argument("--clear", action="store_true",
                        help="put each job named back in added order")
     first.add_argument("--json", action="store_true", help="print one JSON object")
+    replace = actions.add_parser(
+        "replace", help="give a queued job a new brief or argv and new settings in its "
+                        "own row", allow_abbrev=False,
+        description="Give a waiting, held or continuing job a new brief (or with "
+                    "--command -- ARGV a new argv) and new settings in its own row: it "
+                    "keeps its place, chain, urgency, rank, runs and state, and the jobs "
+                    "waiting --after it. A settings flag given replaces that setting (an "
+                    "--after list replaces the whole list); one not given keeps the "
+                    "job's. Every setting is checked as queue add checks it; a refusal "
+                    "writes nothing.")
+    replace.add_argument("job", metavar="JOB", help="the job's id")
+    replace.add_argument("--command", action="store_true",
+                         help="the new argv after --, for a command job")
+    replace.add_argument("--brief-file", metavar="FILE",
+                         help="the new brief, for an agent job")
+    for one in setting_flags():
+        replace.add_argument(one.flag, **one.options)
+    _round_flags(replace)
+    replace.add_argument("--fresh", action="store_true",
+                         help="start the job's next run from the new brief alone, without "
+                              "the hand-off of an earlier run")
+    replace.add_argument("--json", action="store_true", help="print one JSON object")
     for action, what in (("show", "show one job: settings, state, runs and events"),
                          ("hold", "hold a waiting job by hand"),
                          ("release", "let a held job go, or clear an entry's quota hold"),
@@ -2205,7 +2304,16 @@ def parse(argv: Sequence[str] | None = None, *, prog: str = "moxi launcher"
     """Parse `argv`. For `run` and `preview` what the parser does not know is kept, in
     order, as `rest`; any other verb refuses it (exit 2)."""
     parser = build_parser(prog)
-    args, rest = parser.parse_known_args(argv)
+    words = list(sys.argv[1:] if argv is None else argv)
+    # `queue replace` takes JOB and its flags in any order; the words after the first
+    # `--` are a command job's argv, kept as typed.
+    command_argv = None
+    if words[:2] == ["queue", "replace"] and "--" in words:
+        cut = words.index("--")
+        words, command_argv = words[:cut], words[cut + 1:]
+    args, rest = parser.parse_known_args(words)
+    if args.verb == "queue" and args.action == "replace":
+        args.argv = command_argv
     if args.verb not in LAUNCH_VERBS and rest:
         parser.error(f"unrecognized arguments: {' '.join(rest)}")
     if args.verb == "presets":
@@ -2242,6 +2350,14 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi launcher") -> i
         if request_id is not None:
             print(f"{prog} run: --request-id goes with --machine NAME", file=sys.stderr)
             return codes.USAGE
+    if words[:2] == ["queue", "replace"]:
+        from . import queue
+
+        try:
+            queue.refuse_replace_flags(words[2:words.index("--")] if "--" in words
+                                       else words[2:])
+        except queue.QueueRefused as exc:
+            return _refuse(prog, "queue", exc)
     args = parse(words, prog=prog)
     try:
         return VERBS[args.verb](args, prog)
@@ -2255,6 +2371,7 @@ __all__ = [
     "NoPreset",
     "PRESET_ACTIONS",
     "PRESET_WRITES",
+    "SettingFlag",
     "TABLES",
     "VERBS",
     "build_parser",
@@ -2264,6 +2381,7 @@ __all__ = [
     "parse",
     "preview_json",
     "refusal_lines",
+    "setting_flags",
     "table_line",
     # keep-sorted end
 ]
