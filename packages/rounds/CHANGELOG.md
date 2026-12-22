@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- A project can keep its small fixes on a list and have group builds take them:
+  `moxi rounds fix add`, `list`, `group [--open]`, `back` and `off`. A group is one round
+  in the flow `fix` with one build for several fixes of a package. With `small_fixes =
+  "grouped"`, a round in a flow with no design step is opened and commissioned only by a
+  group, or with `open --broken use|data|landings --proof PTR` for something broken now,
+  which `show` and `list` show and the project's lead is told of; the notice timer's pass
+  makes the due groups by itself. Five new keys: `small_fixes`, `small_fixes_files`,
+  `small_fixes_most`, `small_fixes_least` and `small_fixes_days`.
 - A project with no shot runner of its own can set `render.command` to `moxi ui shots`
   (moxi-ui), whose index `moxi rounds render` takes as any command's. The README's "The
   render index" points to the line to copy.

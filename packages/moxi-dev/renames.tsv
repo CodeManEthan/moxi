@@ -8041,6 +8041,9 @@ rounds	packages/rounds/src/moxi_rounds/events.py	# answer this one: its `id`, th
 rounds	packages/rounds/src/moxi_rounds/events.py	EventType("question.replied", ("id", "record", "told"), required=("id", "record")),	keep	record	record
 rounds	packages/rounds/src/moxi_rounds/events.py	# the pointer to the message (`record`). The question changes in no other way.	keep	record	record
 rounds	packages/rounds/src/moxi_rounds/events.py	EventType("question.put", ("id", "record"), required=("id", "record")),	keep	record	record
+rounds	packages/rounds/src/moxi_rounds/events.py	EventType("fix.back", ("name", "round", "reason"), required=("name", "reason")),	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/events.py	EventType("fix.grouped", ("round", "packages", "branch", "names"),	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/events.py	required=("round", "packages", "branch", "names")),	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/freezing.py	if any(checklist.items(settings, project) for project in projects):	keep	any	any
 rounds	packages/rounds/src/moxi_rounds/guards.py	name=NAME, calls=CALLS, who="any", judge="moxi_rounds.watching:judge",	keep	any	any
 rounds	packages/rounds/src/moxi_rounds/settings.py	if any(ord(char) < 32 or ord(char) == 127 for char in pattern):	keep	any	any
@@ -8299,6 +8302,9 @@ rounds	packages/rounds/tests/test_lane_send.py	if held.stdin and not held.stdin.
 rounds	packages/rounds/tests/test_lane_check.py	if line.startswith(waiting) and not held.stdin.closed:	keep	closed	closed
 rounds	packages/rounds/tests/test_lane_check.py	if not held.stdin.closed:	keep	closed	closed
 rounds	packages/rounds/src/moxi_rounds/cli.py	where.add_argument("--lane", metavar="NAME",	keep	NAME	NAME
+rounds	packages/rounds/src/moxi_rounds/cli.py	add.add_argument("name", metavar="NAME",	keep	NAME	NAME
+rounds	packages/rounds/src/moxi_rounds/cli.py	back.add_argument("name", metavar="NAME", help="the fix's name")	keep	NAME	NAME
+rounds	packages/rounds/src/moxi_rounds/cli.py	off.add_argument("name", metavar="NAME", help="the fix's name")	keep	NAME	NAME
 rounds	packages/rounds/src/moxi_rounds/doctor.py	return (f"({found.get('round')} {found.get('stage')}, repo {found.get('repo')}"	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/doctor.py	return (f"pid {fields.get('pid')} {fields.get('round')} {fields.get('stage')}{came} "	keep	round	round
 rounds	packages/rounds/tests/test_lane_doctor.py	check_line.write_holder(far.lock, {**check_line.me(), "round": "proj-a/x",	keep	round	round
@@ -9241,6 +9247,30 @@ rounds	packages/rounds/tests/test_step_scratch.py	assert step_left[0].candidate.
 rounds	packages/rounds/src/moxi_rounds/places.py	_STEP_FIELDS = ("round", "step", "host", "at")	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/places.py	"""What a step marker names: the `round`, its `step`, the `host` it was made on and	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/removal.py	return Kept(place, "A4", f"its marker names {marker.round} {marker.step}, "	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/small_fixes.py	"after": self.after, "state": self.state, "round": self.round_name,	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/small_fixes.py	if event.get("type") == CLAIMED and isinstance(event.get("round"), str):	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/small_fixes.py	outcomes.setdefault(event["round"], None)	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/small_fixes.py	elif kind == CLAIMED and isinstance(event.get("round"), str):	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/small_fixes.py	claims.append(Claim(round_name=event["round"],	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/small_fixes.py	outcome=outcomes[event["round"]]))	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/small_fixes.py	round_name=event["round"], reason=None)	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/small_fixes.py	if found.state == IN_GROUP and found.round_name == event.get("round"):	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/small_fixes.py	def add_command(project: str, name: str = "NAME") -> str:	keep	NAME	NAME
+rounds	packages/rounds/src/moxi_rounds/small_fixes.py	BACK, {"name": name, "round": found_round[-1], "reason": reason},	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/small_fixes.py	unread.append(f"the open build {one.round} {build.stage} could not be read: "	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/small_fixes.py	found.append((one.round, build.stage, build.branch, changed))	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/small_fixes.py	CLAIMED, {"round": name, "packages": list(group.packages), "branch": slug,	keep	round	round
+rounds	packages/rounds/tests/test_small_fixes.py	assert cli.main(["projects", "set", PROJ, "--notes-root", str(tmp_path / "notes")]) == 0	keep	set	set
+rounds	packages/rounds/tests/test_small_fixes.py	assert cli.main(["projects", "set", PROJ, "--lead", LEAD]) == 0	keep	set	set
+rounds	packages/rounds/tests/test_small_fixes.py	assert cli.main(["projects", "set", key, "--notes-root",	keep	set	set
+rounds	packages/rounds/tests/test_small_fixes.py	assert cli.main(["projects", "set", key, "--lead", lead]) == 0	keep	set	set
+rounds	packages/rounds/tests/test_small_fixes.py	"text": TEXT, "see": None, "after": None, "state": "waiting", "round": None,	keep	round	round
+rounds	packages/rounds/tests/test_small_fixes.py	assert {key: claim[key] for key in ("round", "packages", "branch", "names")} == {	keep	round	round
+rounds	packages/rounds/tests/test_small_fixes.py	"round": name, "packages": ["pkg-a"], "branch": "fixes-pkg-a-1",	keep	round	round
+rounds	packages/rounds/tests/test_small_fixes.py	assert (back["name"], back["round"], back["reason"]) == (	keep	round	round
+rounds	packages/rounds/tests/test_small_fixes.py	assert cli.main(["projects", "set", PROJ, "--no-lead"]) == 0	keep	set	set
+rounds	packages/rounds/tests/test_small_fixes.py	assert [one["round"] for one in of_type(project.rounds, small_fixes.CLAIMED)] == [	keep	round	round
+rounds	packages/rounds/tests/test_small_fixes.py	assert [one["round"] for one in of_type(rounds_b, small_fixes.CLAIMED)] == [	keep	round	round
 rounds	packages/rounds/tests/test_step_scratch.py	assert all(one["round"] == ROUND and one["kind"] == "step" for one in renamed)	keep	round	round
 rounds	packages/rounds/tests/test_step_scratch.py	assert one["round"] == ROUND and one["kind"] == "step" and one["gone"] is True	keep	round	round
 turns	packages/turns/src/moxi_turns/acp/host.py	state="closed")	keep	closed	closed

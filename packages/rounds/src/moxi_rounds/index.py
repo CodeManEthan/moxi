@@ -112,7 +112,7 @@ STEPS = ("""
 
 #: Counts the changes to what a row is made from. A row made under another count is
 #: stale, so it is not trusted after an upgrade that derives more from a log.
-DERIVED = 39
+DERIVED = 40
 
 #: What a log holds open, by kind: each function is given the log's `State` and lists
 #: `(id, body)` pairs, the body a JSON-ready mapping. A question is here while it is
@@ -151,6 +151,9 @@ SWITCH = "switch"
 #: And each hold mark that stands, held or released, under its stage's id, or in a
 #: project's log under an empty one (`on_hold.items`).
 HOLD = "hold"
+#: And what a round opened past the small fixes' list says is broken now, with its
+#: proof, under the id `opening` (`small_fixes.broken_items`).
+BROKEN = "broken"
 
 
 def _step(folded: state.State):
@@ -190,6 +193,13 @@ def _switches(folded: state.State):
         yield one.id, body
 
 
+def _broken(folded: state.State):
+    # The small fixes' module opens and commissions through the write path, which
+    # updates the index: it too is loaded when a log is first read.
+    from . import small_fixes
+    return small_fixes.broken_items(folded)
+
+
 def _waits(folded: state.State):
     # The waiting items' module marks one done or misfiled through the write path,
     # which updates the index: it too is loaded when a log is first read.
@@ -202,7 +212,8 @@ ITEMS: dict[str, Callable[[state.State], Iterable[tuple[str, Mapping]]]] = {
     PENDING: versions.waiting, VERDICT: versions.verdicts,
     THREAD: versions.threads, STEP: _step, BUILD: builds.opened, WAIT: _waits,
     DECISION: decisions.items, STANDING: since.standing, SWITCH: _switches,
-    HOLD: on_hold.items}
+    HOLD: on_hold.items,
+    BROKEN: _broken}
 
 #: The slug the tables give a project's own log.
 _PROJECT = ""
