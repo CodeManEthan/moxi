@@ -14,7 +14,8 @@ import sys
 import pytest
 from moxi_dev.testing import PROC_WAIT_S, wait_for
 from quiet_kit import comes_with_the_place, update  # noqa: F401 -- a fixture
-from test_check import PY, ROUND, build, ran, repo  # noqa: F401 -- fixtures
+from test_check import PASS, PY, ROUND, build, declare, ran, repo  # noqa: F401 -- fixtures
+from test_check_count import fake  # noqa: F401 -- a fixture
 from test_lane_check import WAITING_HERE, WAITING_THERE, lanes  # noqa: F401 -- a fixture
 
 from moxi_rounds import check_line, checking, quiet, sending
@@ -49,6 +50,65 @@ def far_is_let_go(lanes) -> bool:  # noqa: F811 -- the fixture's value
     return wait_for(lambda: check_line.holder(lanes.lane.lock) is None
                     and check_line.tickets(lanes.lane.lock) == [],
                     timeout=PROC_WAIT_S) and lanes.lane.tree_dirs() == []
+
+
+# -- a check here ---------------------------------------------------------------------------
+
+
+def test_a_check_in_the_line_here_lets_an_update_in(build, declare, holder, update):
+    path, _tree, _made = build
+    declare(PASS)
+    update.locks = []
+    holder(checking.lock_file())
+    met(update, say=starting(update, WAITING_HERE))
+    assert ran(path) == []
+
+
+def test_a_check_with_its_place_in_hand_lets_an_update_in_as_the_queue_holds_it_back(
+        build, declare, holder, update, fake):
+    path, _tree, _made = build
+    declare(PASS)
+    fake.rejoins = ["wait"]
+    before = holder(checking.lock_file())
+    comes = starting(update, "waits to rejoin")
+
+    def say(line: str) -> None:
+        if line.startswith(WAITING_HERE):
+            before.stdin.close()
+        comes(line)
+
+    met(update, say=say)
+    assert fake.calls == ["leave", "rejoin:True", "end"] and ran(path) == []
+
+
+def test_a_check_with_lanes_and_its_place_in_hand_lets_an_update_in(
+        build, lanes, holder, update, fake):
+    path, _tree, _made = build
+    lanes.configure()
+    fake.rejoins = ["wait"]
+    before = holder(checking.lock_file())
+    holder(lanes.lane.lock)
+    comes = starting(update, "waits to rejoin")
+
+    def say(line: str) -> None:
+        if "lane far (far-test) is busy" in line:
+            before.stdin.close()
+        comes(line)
+
+    met(update, say=say)
+    assert fake.calls == ["leave", "rejoin:True", "end"] and ran(path) == []
+
+
+def test_a_check_whose_lane_the_queue_holds_it_back_from_lets_an_update_in(
+        build, lanes, holder, update, fake):
+    path, _tree, _made = build
+    lanes.configure()
+    fake.rejoins = ["wait"]
+    update.locks = []
+    holder(checking.lock_file())
+    met(update, say=starting(update, "the queue's command count is full"))
+    assert fake.calls == ["leave", "rejoin:False", "end"]
+    assert ran(path) == [] and far_is_let_go(lanes)
 
 
 # -- a check on a lane ---------------------------------------------------------------------

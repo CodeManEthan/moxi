@@ -91,13 +91,14 @@ A run the caller interrupts records nothing: the interrupt ends the run's tree a
 verb before its append.
 
 **The quiet gate** (`quiet.Gate`). A run looks at the gate before it asks for a place, with
-no ticket written (`_look_at_gate`). Once it is given one it takes a ticket (`_now_held`),
-which its command is passed, and gives it back after its record. Where an update of the
-install is pending or was made, either stops it: it lets go of everything it holds, waits
-until the update is through and starts again fresh with the same words
-(`quiet.restarts`: `exec` on POSIX, a child on Windows). Started inside another's live
-ticket (`quiet.TICKET_ENV`) it writes none and does not look. A check that rounds sends to a
-cloud session holds its ticket only while it works, never while it waits (`cloud_send`).
+no ticket written, and at each poll of a wait (`_look_at_gate`). Once it is given one it
+takes a ticket (`_now_held`), which its command is passed, and gives it back after its
+record. Where an update of the install is pending or was made, either stops it: it lets go
+of everything it holds, waits until the update is through and starts again fresh with the
+same words (`quiet.restarts`: `exec` on POSIX, a child on Windows). Started inside
+another's live ticket (`quiet.TICKET_ENV`) it writes none and does not look. A check in a
+cloud session holds its ticket only while it works, never while it waits (`cloud_send`,
+`cloud_check`).
 
 **The pre-check's gate.** Where the repo's check table names `precheck` (with
 `precheck_run` and `settings`, the pre-check's commands `prechecking` runs), a run of
@@ -1397,7 +1398,7 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
     name = gate.round_name = f"{home.project}/{slug}"
     cloud_repo = None if step is not None or full else _cloud_repo(
         home, slug, stage, settings, wait_s=wait_s, env=env,
-        say=say if wait_for_result or if_due else None)
+        say=say if wait_for_result or if_due else None, look=gate.look)
     in_the_cloud = cloud_repo is not None
     if local and not in_the_cloud:
         raise BadArgument(f"--local runs here the check of a build whose project is "
@@ -1442,7 +1443,8 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
         waits = wait_for_result or yields
         sends = cloud_send.starts(settings, cloud_repo)
         run = cloud_send.check if sends else cloud_check.check
-        options = {"repo": cloud_repo, "stamp": gate.stamp} if sends else {}
+        options = ({"repo": cloud_repo, "stamp": gate.stamp} if sends
+                   else {"quiet_gate": gate})
         try:
             done = run(name, stage, by=by, settings=settings, home=home, slug=slug,
                        again=ask_again, wait=waits, if_due=yields, wait_s=wait_s, at=at,
@@ -1594,12 +1596,13 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
 
 
 def _cloud_repo(home: folders.Home, slug: str, stage: str, settings, *,
-                wait_s: float, env, say=None) -> str | None:
+                wait_s: float, env, say=None,
+                look: Callable[[], None] | None = None) -> str | None:
     """The repo of the current build of `stage` where it is checked in a cloud session
     (`by_cloud`), read under the round's lock; None where it isn't, with nothing read when
     no project is. For a check that waits (`say` given) a round's lock that is held is
     waited for where rounds starts the cloud checks of the project the stage is built in
-    (`cloud_send.past_lock`)."""
+    (`cloud_send.past_lock`), `look` called at each poll of that wait."""
     if not any(table.get("check_by") == own.CHECK_BY_CLOUD
                for table in settings["projects"].values()):
         return None
@@ -1610,7 +1613,7 @@ def _cloud_repo(home: folders.Home, slug: str, stage: str, settings, *,
         from . import cloud_send
 
         view = cloud_send.past_lock(where, stage, settings=settings, wait_s=wait_s,
-                                    say=say, env=env)
+                                    say=say, env=env, look=look)
     build = builds.current(view.state, stage)
     return build.repo if build is not None and by_cloud(settings, build.repo) else None
 
@@ -1700,8 +1703,10 @@ def _check_lock(held: _Held, found: _Look, *, memory_mib: int | None = None,
     takes a place only when one can be taken now, and raises `check_line.NotFree` otherwise, having taken nothing. The block gets the place
     taken, to name its output and its command in the holder record
     (`check_line.update_holder`, `check_line.name_first`). Refused inside a place the
-    caller is in (`_not_inside`). Raises `quiet.Blocked` where an update of the install is
-    pending or was made: before the place is asked for, and once it is held, let go."""
+    caller is in (`_not_inside`). Raises `quiet.Blocked`, with the place and the line's
+    ticket let go, where an update of the install is pending or was made: before the place
+    is asked for, at each poll of the wait, while the launcher's count is asked with the
+    place in hand, and as the block is about to start."""
     _not_inside(held)
     _look_at_gate(held)
     path = lock_file(held.env)
@@ -1718,6 +1723,12 @@ def _check_lock(held: _Held, found: _Look, *, memory_mib: int | None = None,
             _now_held(held)
             yield taken
         return
+
+    def on_poll(ticket: Path) -> None:
+        _look_at_gate(held)
+        if held.on_poll is not None:
+            held.on_poll(ticket)
+
     count = held.count
     with ExitStack() as stack:
         taken = None
@@ -1734,7 +1745,7 @@ def _check_lock(held: _Held, found: _Look, *, memory_mib: int | None = None,
                 taken = stack.enter_context(check_line.slot(
                     path, fields, memory_mib=memory_mib, workers=workers, alone=alone,
                     root=found.worktree, limits=held.limits, wait=held.wait,
-                    say=held.say, on_poll=held.on_poll,
+                    say=held.say, on_poll=on_poll,
                     available=held.available or check_line.available_mib))
             except check_line.NotFree as exc:
                 fix = (f"run the check again: {held.again}" if exc.timed_out else
@@ -1742,7 +1753,7 @@ def _check_lock(held: _Held, found: _Look, *, memory_mib: int | None = None,
                        "--no-wait out to wait in line")
                 raise Refused([Unmet(exc.words, fix)]) from None
         if count is not None:
-            count.rejoin()
+            count.rejoin(lambda: _look_at_gate(held))
         _now_held(held)
         yield taken
 
@@ -1867,7 +1878,7 @@ def _local_coordinated(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
         return None
     if held.count is not None:
         close()
-        held.count.rejoin()
+        held.count.rejoin(lambda: _look_at_gate(held))
     _now_held(held)
     close()
     on_taken(taken)
@@ -2585,10 +2596,14 @@ def _push(found: _Look, *, again: str) -> tuple[str | None, bool]:
 
 
 def _by_ci(found: _Look, *, again: str, held: _Held) -> _ByCi:
+    """Push the tip, run the local part where it is due, and read CI. The quiet gate is
+    looked at before the push, and its ticket stands from the local part's place, or from
+    before the read where no local part runs, until the check's caller gives it back."""
     from . import ci
 
     pushed = ref = None
     already = False
+    _look_at_gate(held)
     if found.ci.remote:
         ref, already = _push(found, again=again)
         pushed = found.ci.remote
@@ -2601,6 +2616,9 @@ def _by_ci(found: _Look, *, again: str, held: _Held) -> _ByCi:
         if local[0] != 0:
             # A failed local run stops the check there: CI is not read.
             return _ByCi(pushed, local, ref=ref, already=already)
+    elif held.quiet_gate is not None:
+        # No place was taken here, and what CI says is recorded as a run is.
+        held.quiet_gate.enter()
     runs: tuple = ()
     try:
         if found.is_build:

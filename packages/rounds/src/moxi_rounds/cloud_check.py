@@ -70,7 +70,8 @@ path, the round's lock held only to read and to append:
 6. With `wait`, a pending read is made again every `POLL_S` seconds until the result is
    there or the project's `cloud_check.wait_s` have passed since the call began. A read
    git couldn't make (`ReadFailed`) is said once and made again at the next poll; the
-   last one is refused when the time runs out.
+   last one is refused when the time runs out. The quiet gate's ticket is held for each
+   read and its record, not between them, so an update of the install waits for no wait.
 7. With `if_due`, given with `wait`, step 1 first looks, once, for a run of the check on
    record at the tip, of any result and wherever it ran, or for a finished build, as an
    `if_due` check here does (`checking.NotRun`): nothing is then asked or read. A newest
@@ -98,12 +99,13 @@ import re
 import subprocess
 import time
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
 from moxi import proc
 
-from . import builds, checking, folders, gitreads, places, write
+from . import builds, checking, folders, gitreads, places, quiet, write
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, Refused, Unmet
@@ -604,15 +606,20 @@ def check(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
           again: bool = False, wait: bool = False, if_due: bool = False,
           wait_s: float = write.WAIT_S,
           at: str | None = None, env=None,
-          say: Callable[[str], None] | None = None) -> CloudChecked:
+          say: Callable[[str], None] | None = None,
+          quiet_gate: quiet.Gate | None = None) -> CloudChecked:
     """Ask for, or read, the check in the cloud of the build of `stage` in the round
     `name` (`<project>/<slug>`, its project's `home` given), as the module's docstring
     says. `again` records a fresh request; `wait` reads a pending result again every
     `POLL_S` seconds up to the project's `cloud_check.wait_s`, saying each wait to
     `say`, and reads again a branch git couldn't read, saying the first such failure.
     `if_due` yields at the start to a run on record at the tip. `wait_s` is how long to
-    wait for the round's lock.
+    wait for the round's lock. `quiet_gate` holds its ticket for each ask or read with its
+    record, and none between them, where it is looked at after each pause; None where the
+    caller holds a ticket itself.
 
+    Raises `quiet.Blocked`, with no ticket left, where that gate says an update of the
+    install is pending or was made.
     Raises `checking._AlreadyChecked`, with nothing recorded, when `if_due` finds one.
     Raises `KeptHere`, with nothing recorded, for a build its pick keeps on this machine;
     and `Refused` with every condition of the build that does not hold, with a tip
@@ -624,11 +631,18 @@ def check(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
     look_first = if_due
     picked: set[tuple[str, str]] = set()
     said_failed = False
+
+    def pause() -> None:
+        _sleep(POLL_S)
+        if quiet_gate is not None:
+            quiet_gate.look()
+
     while True:
         try:
-            done = _once(name, stage, by=by, settings=settings, home=home, slug=slug,
-                         again=again_now, wait_s=wait_s, at=at, env=env, say=say,
-                         picked=picked, if_due=look_first)
+            with nullcontext() if quiet_gate is None else quiet_gate.at_work():
+                done = _once(name, stage, by=by, settings=settings, home=home, slug=slug,
+                             again=again_now, wait_s=wait_s, at=at, env=env, say=say,
+                             picked=picked, if_due=look_first)
         except _ReadRefused as exc:
             waited_s = _monotonic() - started
             limit_s = float(own.cloud_check(settings, exc.repo)["wait_s"])
@@ -639,7 +653,7 @@ def check(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
                     f"{limit_s:g} s have passed")
             said_failed = True
             look_first = False
-            _sleep(POLL_S)
+            pause()
             continue
         again_now = look_first = False
         waited_s = _monotonic() - started
@@ -650,7 +664,7 @@ def check(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
             said = done.why[0] if done.why else PENDING
             say(f"{said}; reading {done.branch} again in {POLL_S:g} s ({waited_s:.0f} s "
                 f"of {limit_s:g} s waited)")
-        _sleep(POLL_S)
+        pause()
 
 
 def _once(name: str, stage: str, *, by: str, settings, home: folders.Home, slug: str,

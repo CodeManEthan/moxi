@@ -19,7 +19,7 @@ from moxi.config import ConfigError
 from moxi_dev.testing import console_script
 
 from moxi_rounds import (checking, ci, commissioning, doctor, log, opening, paths,
-                         places, queue_ci, settings, showing, steps)
+                         places, queue_ci, quiet, settings, showing, steps)
 from moxi_rounds import state as states
 from moxi_rounds.cli import main
 from moxi_rounds.errors import Refused
@@ -1237,6 +1237,29 @@ def test_a_check_by_ci_runs_the_local_part_and_records_the_read(setup, stub, rep
                                   "url": "https://example.test/run/1"}]
     assert done.passed
     assert check_step(path).state == steps.DONE
+
+
+def test_one_ticket_stands_from_the_local_part_to_the_record_of_both(
+        setup, stub, monkeypatch):
+    path, tree, _made = setup()
+    green_at(stub, tree.rev())
+    seen: list[tuple[str, int]] = []
+    run_held, read, remove = checking.run_held, ci.read, quiet.remove
+
+    def noted(word, call):
+        def act(*args, **options):
+            seen.append((word, len(quiet.live_tickets())))
+            return call(*args, **options)
+        return act
+
+    monkeypatch.setattr(checking, "run_held", noted("local", run_held))
+    monkeypatch.setattr(ci, "read", noted("read", read))
+    monkeypatch.setattr(quiet, "remove", lambda at: (
+        seen.append(("on record", len(events(path, "check.ran")) + len(events(path, ci.READ)))),
+        remove(at)))
+    checking.check(ROUND, "B1", by="coder")
+    assert seen == [("local", 1), ("read", 1), ("on record", 2)]
+    assert quiet.live_tickets() == []
 
 
 def test_ci_local_s_workers_is_recorded_with_its_run(setup, stub):

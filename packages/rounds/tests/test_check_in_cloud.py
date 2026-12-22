@@ -12,12 +12,13 @@ from pathlib import Path
 
 import pytest
 from moxi.config import ConfigError
+from quiet_kit import comes_with_the_place, update  # noqa: F401 -- a fixture
 from test_check_by_ci import made, marker_command  # noqa: F401 -- fixture
 from test_ci import bare_remote  # noqa: F401 -- used by the made fixture
 from test_queue_join import no_lander_process, repo  # noqa: F401 -- fixtures
 
 from moxi_rounds import (checking, cloud_check, commission_block, log, prechecking,
-                         settings, showing, steps)
+                         quiet, settings, showing, steps)
 from moxi_rounds import state as states
 from moxi_rounds.errors import BadArgument
 
@@ -1045,3 +1046,65 @@ def test_a_build_checked_in_the_cloud_owes_no_pre_check(made, configure):  # noq
                                                  "its check runs in a cloud session")
     assert not commission_block._gated(settings.load(), "proj-a", "main")
     assert ask().state == cloud_check.ASKED
+
+
+# -- an update of the install ----------------------------------------------------------------
+
+def goes_first(update, **options) -> None:  # noqa: F811 -- the fixture's value
+    """Run the check of B1, which waits for `update` with nothing held and starts again."""
+    with pytest.raises(quiet.Restarted) as raised:
+        checking.check(ROUND, "B1", by="coder", **options)
+    assert raised.value.code == update.code and update.was_met()
+
+
+@pytest.mark.parametrize("comes", ["before", "with the ticket"])
+def test_nothing_is_asked_while_an_update_is_pending(
+        made, configure, update, monkeypatch, comes):  # noqa: F811 -- fixtures
+    path, _tree, _bare = made()
+    if comes == "before":
+        update.start()
+    else:
+        comes_with_the_place(monkeypatch, update)
+    goes_first(update)
+    assert events(path, cloud_check.REQUESTED) == []
+
+
+@pytest.mark.parametrize("unread", [False, True], ids=["pending", "a failed read"])
+def test_an_update_during_the_wait_for_a_result_goes_first(
+        made, configure, update, clocked, monkeypatch, unread):  # noqa: F811 -- fixtures
+    path, tree, _bare = made()
+    lane_push(tree, ask().branch)
+    if unread:
+        failing_reads(monkeypatch, None)
+    clocked(lambda n: update.start() if n == 2 else None)
+    goes_first(update, wait_for_result=True)
+    assert len(events(path, cloud_check.REQUESTED)) == 1
+    assert events(path, checking.RAN) == []
+
+
+def test_a_waiting_check_holds_a_ticket_for_each_read_and_its_record_alone(
+        made, configure, repo, tmp_path, clocked, monkeypatch):  # noqa: F811 -- fixtures
+    path, tree, bare = made()
+    branch = ask().branch
+    lane_push(tree, branch)
+    seen: list[tuple[str, int]] = []
+    read_result, remove = cloud_check.read_result, quiet.remove
+
+    def read(*args, **options):
+        seen.append(("read", len(quiet.live_tickets())))
+        return read_result(*args, **options)
+
+    def removed(ticket_path):
+        seen.append(("let go", len(events(path, checking.RAN))))
+        return remove(ticket_path)
+
+    def on_sleep(_n):
+        seen.append(("sleep", len(quiet.live_tickets())))
+        session_push(repo, tmp_path, bare, branch, result(tree, repo))
+
+    monkeypatch.setattr(cloud_check, "read_result", read)
+    monkeypatch.setattr(quiet, "remove", removed)
+    clocked(on_sleep)
+    done = checking.check(ROUND, "B1", by="coder", wait_for_result=True)
+    assert done.state == cloud_check.GREEN and quiet.live_tickets() == []
+    assert seen == [("read", 1), ("let go", 0), ("sleep", 0), ("read", 1), ("let go", 1)]

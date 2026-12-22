@@ -1183,11 +1183,13 @@ def starts(settings, repo: str) -> bool:
 
 
 def past_lock(where: write.Where, stage: str, *, settings, wait_s: float,
-              say: Callable[[str], None], env=None) -> write.View:
+              say: Callable[[str], None], env=None,
+              look: Callable[[], None] | None = None) -> write.View:
     """What `write.look` reads of the round `where`, asked again every `POLL_S` while the
     round's lock is held, where rounds starts the cloud checks of the project `stage` is
     built in: for that project's `wait_s`, then `NoResult`. For any other a held lock
-    raises `Locked` at once."""
+    raises `Locked` at once. `look` is called after each pause (`quiet.Gate.look`), and
+    what it raises ends the wait."""
     began_s = _monotonic()
     said = False
     while True:
@@ -1204,6 +1206,8 @@ def past_lock(where: write.Where, stage: str, *, settings, wait_s: float,
                 say(f"{exc.reason}; trying again every {POLL_S:g} s")
                 said = True
         _sleep(POLL_S)
+        if look is not None:
+            look()
 
 
 def _repo_unlocked(where: write.Where, stage: str) -> str | None:
