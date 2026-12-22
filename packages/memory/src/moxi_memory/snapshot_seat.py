@@ -51,7 +51,8 @@ launch in the launcher's live environment:
 - `transcripts`: each transcript root, account root and archive folder sessions reads in
   the live environment, and each folder the snapshot's cut list was listed under or
   reads an archive copy from;
-- `history`: the harness history files (`HISTORY`).
+- `history`: the harness history files (`HISTORY`), under each harness's own folder and
+  under the folder of every account the core `accounts` setting lists for it.
 
 A path lies in a protected entry when it is at or under the entry and at or under none of
 its exceptions. Each entry and exception is kept as written and as its real path at
@@ -98,8 +99,9 @@ KIND_WORKTREE = "worktree"
 KINDS = (KIND_GIT, KIND_HISTORY, KIND_MODULE, KIND_NOTES, KIND_REPO, KIND_TRANSCRIPTS,
          KIND_WORKTREE)
 #: The harness history files, by harness, under the harness's own folder
-#: (`moxi.harnesses.own_dir`): the prompts typed in every session, and Claude Code's
-#: copies of the files its sessions edited.
+#: (`moxi.harnesses.own_dir`) and each listed account's folder (`moxi.accounts.listed`):
+#: the prompts typed in every session, and Claude Code's copies of the files its sessions
+#: edited.
 HISTORY = {"claude": ("file-history", "history.jsonl"), "codex": ("history.jsonl",)}
 #: The modules whose config the seat reads from the snapshot's copies.
 CONFIG_MODULES = ("memory", "notes", "sessions")
@@ -507,10 +509,10 @@ def protected_paths(plan: SnapshotPlan, *, notes_dir: str | os.PathLike | None =
         add(KIND_MODULE, module_dir, exceptions)
     for kind, path in snapshot_repo.protected_places(plan.snapshot_dir):
         add(kind, path)
-    for root in (*_transcript_roots(env),
-                 *cut_list_roots(plan.snapshot_dir / snapshot.CUT_LIST)):
+    roots, history = _harness_places(env)
+    for root in (*roots, *cut_list_roots(plan.snapshot_dir / snapshot.CUT_LIST)):
         add(KIND_TRANSCRIPTS, root)
-    for path in _history_files(env):
+    for path in history:
         add(KIND_HISTORY, path)
     return list(out.values())
 
@@ -556,20 +558,31 @@ def _module_dirs(env: Mapping[str, str]) -> list[str]:
     return list(out)
 
 
-def _transcript_roots(env: Mapping[str, str]) -> list[str]:
-    """Every root sessions reads a harness from in `env`: live roots, account roots,
-    Cowork roots and archive folders. sessions reads a refused core `accounts` setting as
-    the implicit accounts only, which would leave the listed accounts' folders
-    unprotected, so the setting is read here first and a refused one raises `Refused`."""
-    from moxi import accounts, harnesses
+def _harness_places(env: Mapping[str, str]) -> tuple[list[str], list[str]]:
+    """The transcript roots (`_transcript_roots`) and the history files
+    (`_history_files`) of every harness in `env`, the core `accounts` setting read once
+    for both. sessions reads a refused setting as the implicit accounts only, which would
+    leave the listed accounts' folders unprotected, so a setting that can't be read
+    raises `Refused`."""
+    from moxi import accounts
     from moxi.config import ConfigError
 
     try:
-        accounts.listed(env=env)
+        listed = accounts.listed(env=env)
     except ConfigError as exc:
         raise Refused(f"the core `accounts` setting can't be read ({exc}), so the seat's "
                       "protected paths can't be written",
                       "fix the core's `accounts` setting (moxi doctor moxi)") from None
+    return _transcript_roots(env), _history_files(env, listed)
+
+
+def _transcript_roots(env: Mapping[str, str]) -> list[str]:
+    """Every root sessions reads a harness from in `env`: live roots, account roots,
+    Cowork roots and archive folders. Read through `_harness_places`, which refuses an
+    `accounts` setting that can't be read before sessions reads it."""
+    from moxi import harnesses
+    from moxi.config import ConfigError
+
     api = snapshot.sessions_api()
     out: list[str] = []
     for harness in sorted(harnesses.known(env)):
@@ -586,18 +599,26 @@ def _transcript_roots(env: Mapping[str, str]) -> list[str]:
     return out
 
 
-def _history_files(env: Mapping[str, str]) -> list[str]:
+def _history_files(env: Mapping[str, str], listed: Iterable[Any]) -> list[str]:
+    """Each harness's history files (`HISTORY`) under its own folder in `env`, then
+    under the folder of each account of it in `listed` (`moxi.accounts.Account`), each
+    path once."""
     from moxi import harnesses
 
-    out = []
+    listed = list(listed)
+    out: dict[str, None] = {}
     for harness, found in sorted(HISTORY.items()):
         try:
             own = harnesses.own_dir(harness, env)
         except LookupError:
-            continue
-        if own is not None:
-            out.extend(str(own / name) for name in found)
-    return out
+            own = None
+        homes = [own, *(a.home_dir for a in listed if a.harness == harness)]
+        for home in homes:
+            if home is None:
+                continue
+            for name in found:
+                out.setdefault(os.path.normpath(os.path.abspath(Path(home) / name)))
+    return list(out)
 
 
 def _moved(entries: Iterable[ProtectedPath], old: Path, new: Path, *,

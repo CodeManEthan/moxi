@@ -451,8 +451,11 @@ The notes globs, notes folders, repos and marker files config names today are no
 the recut takes the ones NAME recorded. A cut records its prompt file and marker files as
 absolute paths, so a recut reads the same files from any folder. A recut prints a
 `warning:` line for each of those files whose SHA-256 differs from the one NAME recorded,
-since it reads the file as it is now. It gives the same snapshot while the sources still
-exist. `--replace` lets the cut take
+since it reads the file as it is now, and one for each repo and each notes folder read
+from git whose commit for the moment is not the one NAME recorded, as when its history
+was rewritten beneath the moment, or that is in no git work tree now. Commits made after
+the moment change nothing in the cut and warn of nothing. It gives the same snapshot while
+the sources still exist. `--replace` lets the cut take
 the name of a snapshot that exists: the new one is cut whole first, and the old one goes
 at the end, while no run of it holds its lock.
 
@@ -498,9 +501,10 @@ and this run's `work/`; each live repo the snapshot cloned (`repo`), and, where 
 outside it, each linked worktree and the common git folder (`worktree`, `git`); each
 harness's transcript roots, account roots and archive folders, and the folders the cut
 list reads (`transcripts`); and Claude Code's `history.jsonl` and `file-history/` and
-Codex's `history.jsonl` (`history`). Each is kept as written and as its real path. A seat
-is refused while the core `accounts` setting is refused, since the listed accounts'
-folders can't be named then.
+Codex's `history.jsonl`, in the harness's own folder and in the folder of every account
+the core `accounts` setting lists for it (`history`). Each is kept as written and as its
+real path. A seat is refused while the core `accounts` setting is refused, since the
+listed accounts' folders can't be named then.
 
 **The snapshot-read guard** (`memory.snapshot-read`, through turns) runs in every seat
 session while `guard.snapshot_read` is on, which it is by default and in every

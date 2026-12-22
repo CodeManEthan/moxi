@@ -605,12 +605,23 @@ def test_after_the_decision_a_proof_gets_503_and_a_new_connect_is_refused(served
     sock = connect(info)
     prove(sock, info)
     runner.close_lifeline()
-    wait_refused(info)
-    nonce = secrets.token_urlsafe(32)
-    send(sock, info, "GET", "/api/prove", token=False, headers=[("X-Moxi-Nonce", nonce)])
-    status, headers, _ = response(sock)
+    # Each proof answered 204 before the decision renews the connection's promise, so
+    # the proof after it is taken however long the decision takes to come.
+    answers = []
+
+    def proof_refused():
+        nonce = secrets.token_urlsafe(32)
+        send(sock, info, "GET", "/api/prove", token=False,
+             headers=[("X-Moxi-Nonce", nonce)])
+        answers.append(response(sock))
+        return answers[-1] is None or answers[-1][0] != 204
+
+    wait_for(proof_refused, PROC_WAIT_S, interval=0.002, what="a proof answered 503")
+    assert answers[-1] is not None, "the connection closed with no answer to the proof"
+    status, headers, _ = answers[-1]
     assert status == 503 and headers["connection"] == "close"
     assert "x-moxi-proof" not in headers
+    wait_refused(info, timeout=PROC_WAIT_S)
     closed_at(sock)
     assert runner.exit(EXIT_DEADLINE + 2)[0] == 0
 

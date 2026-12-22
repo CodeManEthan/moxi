@@ -66,8 +66,9 @@ the fix, and exits 3, having left nothing behind. With `--prompt-file` it review
 records most likely to carry the prompt or its plan (`moxi_memory.snapshot_review`).
 `--like NAME` cuts at NAME's moment with the parameters NAME recorded, the options given
 beside it added, not config's lists of today, and takes no `--at`, warning of each
-prompt or marker file that changed since; `--replace` lets the cut take the name of a
-snapshot that exists, which goes once the new one is whole.
+prompt or marker file that changed since, and of each repo or notes folder that gives
+another commit for the moment; `--replace` lets the cut take the name of a snapshot that
+exists, which goes once the new one is whole.
 
 `snapshot list` prints a line per snapshot: its name, moment, runs and how many of them
 still hold their lock, how many of its transcript files no longer check out, and

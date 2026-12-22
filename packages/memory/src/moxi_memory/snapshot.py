@@ -339,6 +339,9 @@ def add(ask: Ask, *, env: Mapping[str, str] | None = None,
         runs = ledger_sessions(env)
         held = _notes(cut, notes_dirs, exclude_notes)
         snapshot_repo.write(cut, repo_plans)
+        if recorded is not None:
+            cut.lines[len(changed):len(changed)] = _commits_since(ask, recorded,
+                                                                  cut.manifest)
         settled = snapshot_review.settle(
             review, ask, db=db, runs=runs, config=config, say=say,
             copies=snapshot_review.notes_copies(part, cut.manifest["notes"]))
@@ -425,6 +428,44 @@ def _changed_since(ask: Ask, recorded: Mapping[str, Any], review) -> list[str]:
             and review.prompt.sha256 != looked.get("prompt_sha256")):
         out.append(f"warning: the prompt file {ask.prompt_file} has changed since "
                    f"{ask.like} was cut; this cut reviews it as it is now")
+    return out
+
+
+def _commits_since(ask: Ask, recorded: Mapping[str, Any],
+                   manifest: Mapping[str, Any]) -> list[str]:
+    """A warning line for each notes folder and repo the first cut, `ask.like`, recorded
+    a commit for, that this cut takes from another commit for the same moment, as when
+    its history was rewritten beneath the moment; and for each such notes folder that is
+    in no git work tree now. A folder the first cut didn't hold, or held with no commit,
+    gives none."""
+    out = []
+    for part, what, takes in (("notes", "notes folder", "copies"), ("repos", "repo", "clones")):
+        then = {live: commit for live, commit in _commits(recorded, part).items() if commit}
+        for live, commit in _commits(manifest, part).items():
+            first = then.get(live)
+            if first is None or commit == first:
+                continue
+            if commit is None:
+                out.append(f"warning: the {what} {live} was read from commit {first[:12]} "
+                           f"when {ask.like} was cut and is in no git work tree now; this "
+                           f"cut {takes} its files by their times")
+            else:
+                out.append(f"warning: the {what} {live} gives commit {commit[:12]} for the "
+                           f"moment, not {first[:12]} as when {ask.like} was cut; this cut "
+                           f"{takes} {commit[:12]}")
+    return out
+
+
+def _commits(manifest: Mapping[str, Any], part: str) -> dict[str, str | None]:
+    """Each folder of the manifest's `part`, `notes` or `repos`, by its live path, to the
+    commit it was taken from, None for one taken from no commit."""
+    held = manifest.get(part)
+    entries = held.get("folders") if isinstance(held, Mapping) else None
+    out: dict[str, str | None] = {}
+    for item in entries if isinstance(entries, list) else ():
+        if isinstance(item, Mapping) and isinstance(item.get("live"), str):
+            commit = item.get("commit")
+            out[item["live"]] = commit if isinstance(commit, str) and commit else None
     return out
 
 
@@ -909,7 +950,8 @@ def ask_like(like: str, *, name: str, more: Ask | None = None,
     read, every repo it cloned, its prompt file and whether it swept the transcripts. The lists of `more` are
     added to those, its `sweep_transcripts` and `replace` taken; its `at` is not read.
     The cut's `like` names `like`, so `add` joins in none of config's lists of today and
-    checks each file against the SHA-256 it recorded. Raises `Refused` when `like`
+    checks each file against the SHA-256 it recorded and each repo and notes folder
+    against the commit it recorded. Raises `Refused` when `like`
     names no snapshot whose manifest can be read."""
     _like_id, found = _manifest(like, env)
     params = found.get("params")
