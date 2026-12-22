@@ -1533,6 +1533,25 @@ def test_a_scoped_check_lets_a_release_commit_change_the_version(repo):
     assert result.code == 0 and result.release == "pass"
 
 
+def test_a_scoped_check_refuses_a_changelog_line_a_release_on_the_base_would_take(repo,
+                                                                                capsys):
+    log = "packages/sessions/CHANGELOG.md"
+    commit_file(repo, ".gitattributes", "packages/*/CHANGELOG.md merge=union\n")
+    commit_file(repo, log, (repo / log).read_text().replace(
+        "## Unreleased\n", "## Unreleased\n\n- built\n"))
+    git(repo, "switch", "-q", "main")
+    commit_file(repo, log, (repo / log).read_text().replace(
+        "## Unreleased\n", "## Unreleased\n\n## 0.1.1 (2026-02-01)\n\n- landed\n"))
+    target = git(repo, "rev-parse", "HEAD").strip()
+    git(repo, "switch", "-q", "work")
+    result = run_check(repo, Runs())
+    assert result.code == 1 and result.release == "fail"
+    assert ("moxi-dev check: packages/sessions: CHANGELOG.md: the line '- built' lands under "
+            f"## 0.1.1 (2026-02-01) once merged with the target {target[:12]}, which released "
+            "that version; the line belongs under ## Unreleased of the target") \
+        in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("mode", [{"full": True}, {"static": True}])
 def test_full_and_static_compare_nothing_with_a_fork(repo, mode):
     bump_sessions(repo)
@@ -2288,7 +2307,8 @@ def test_static_runs_the_static_steps_and_nothing_else(repo, monkeypatch):
         "moxi_dev.tags", "moxi_dev.refs", "moxi_dev.naming", "moxi_dev.ruff_check",
         "moxi_dev.release", "moxi_dev.pronouns", "moxi_dev.machine_text", "moxi_dev.times",
         "moxi_dev.reads"]
-    assert ("moxi_dev.release", {"fork": None}) in scanned, "no fork is compared"
+    assert ("moxi_dev.release", {"fork": None, "target": None}) in scanned, \
+        "no fork or target is compared"
     assert check.STATIC_STEPS == ("tags", "refs", "names", "ruff", "renames",
                                   "release", "pronouns", "machine", "times", "reads")
     line = result.line()
