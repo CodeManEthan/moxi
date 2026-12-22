@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A session whose context marks are estimated is told so at its first tool call, in one
+  line per model: what the marks go by, how the real numbers get in and the window they
+  are capped to. `moxi doctor usage`'s `models.unpriced` also names a model with no
+  cache-read price of its own and says what each model's marks would go by, and
+  interface 18 adds `session_estimates`, the models a session was told of.
 - A window's rate still turns `changed` when one of its climbs had no use on this machine:
   such a climb among the newest three counts as above any rate. A job whose requests
   reported no token count at all has no recorded tokens, so its cost is unknown, not 0.
