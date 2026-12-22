@@ -442,8 +442,9 @@ def count_lines(found: build_count.Count) -> list[str]:
     bridge = (f"{found.not_completed_at_since} + {new} - {landed} - {dropped} = {total}"  # noqa: MX7 -- a sum of counts, not a time
               if found.adds_up else "these don't add up")
     shown = times.near(found.since.timestamp(), now=found.now.timestamp(), say_today=True)
-    said = [f"not completed: {total} {'build' if total == 1 else 'builds'} in {rounds} "
-            f"{'round' if rounds == 1 else 'rounds'}: {found.started} started, "
+    begun = found.started
+    said = [f"not completed: {total} build{'' if total == 1 else 's'} in {rounds} "
+            f"round{'' if rounds == 1 else 's'}: {begun} started, "
             f"{len(found.not_started)} not started",
             "started: " + ", ".join(f"{len(found.steps[step])} {step}"
                                     for step in build_count.STEPS),

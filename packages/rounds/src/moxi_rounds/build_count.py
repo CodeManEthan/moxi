@@ -18,7 +18,7 @@ nothing: a second landing, or a landing recorded after the round's drop.
 - **started**: it has an open build;
 - **not started**: the round's newest frozen design declares it in this repo, no build of
   it is open or landed, and no ruling took it out of the plan (`unstage:`). A stage that
-  is a round of its own (`round`) has no repo and is counted by that round's own stages.
+  is a round of its own has no repo and is counted by that round's own stages.
   A stage a commission declared, with no design that carries it, counts by its builds
   alone.
 
