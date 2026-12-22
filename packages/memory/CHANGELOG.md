@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `moxi memory snapshot remove` and the end of `snapshot add` refuse, exit 3, when the
+  system doesn't let a snapshot's folder be moved, and leave the snapshot whole and listed.
+  On Windows that is so for `remove --force` while a run holds its lock, and the refusal
+  names the runs. A snapshot whose replacement can't be put in place is put back.
 - `moxi memory snapshot add NEW --like NAME` warns of each repo and notes folder read
   from git that gives another commit for the moment than the one NAME recorded, or that
   is in no git work tree now; a commit made after the moment gives no warning.

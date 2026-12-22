@@ -69,7 +69,9 @@ sessions to the harness's cleanup shows before a run. `remove` takes away the sn
 own folder, its runs included, and keeps the runs ledger. It refuses while a run's lock is
 held, unless forced; a lock it can't read counts as held. A run's lock is held by the
 process that made the run, from `make_snapshot_run` until it releases the run or exits;
-a free lock means no such process is left.
+a free lock means no such process is left. Windows renames no folder a process has a file
+open in, so there a run's held lock keeps the snapshot even from a forced remove. A folder
+the system won't let go ends a remove or a cut as `Refused`, with the snapshot as it was.
 
 A cut's locks go through `moxi.files`, and its lock file goes after its lock is let go,
 since Windows removes no file a process has open.
@@ -208,14 +210,16 @@ class Kept:
 
 @dataclass(frozen=True)
 class Removed:
-    """A snapshot `remove` took away: its name, id and folder, its runs, and those whose
-    lock was held when forced."""
+    """A snapshot `remove` took away: its name, id and folder, its runs, those whose lock
+    was held when forced, and the part folder that holds what the system didn't let go,
+    if any, which a later cut removes."""
 
     name: str
     snapshot_id: str
     path: Path
     runs: tuple[str, ...]
     forced: tuple[str, ...] = ()
+    left: Path | None = None
 
 
 @dataclass
@@ -486,7 +490,8 @@ def _notes_dirs(ask: Ask, config) -> tuple[Path, ...]:
 @contextmanager
 def _cutting(env):
     """Make a part folder under a new id, holding its lock, and yield `(id, part)`. The
-    part folder is removed when the block raises; its lock file when the block ends."""
+    part folder is removed when the block raises, or left for a later cut where the system
+    doesn't let it go; its lock file is removed when the block ends."""
     from moxi import files
 
     snaps = snapshots_dir(env)
@@ -501,10 +506,29 @@ def _cutting(env):
             try:
                 yield snapshot_id, part
             except BaseException:
-                remove_tree(part)
+                try:
+                    remove_tree(part)
+                except OSError:
+                    pass                    # a later cut removes the part folder left
                 raise
     finally:
         _remove_lock(lock)
+
+
+@contextmanager
+def _aside_lock(lock: Path):
+    """Hold the lock file of a snapshot's part folder, and remove it once let go. One
+    another process holds raises `files.LockTimeout` and stays."""
+    from moxi import files
+
+    taken = False
+    try:
+        with files.lock(lock, timeout_s=0):
+            taken = True
+            yield
+    finally:
+        if taken:
+            _remove_lock(lock)
 
 
 def _remove_lock(lock: Path) -> None:
@@ -520,7 +544,7 @@ def _remove_lock(lock: Path) -> None:
 
 def remove_stale_parts(env: Mapping[str, str] | None = None) -> list[str]:
     """Remove each part folder, and each lone part lock file, whose lock no cut holds.
-    Returns the ids removed."""
+    One the system doesn't let go is left for a later cut. Returns the ids removed."""
     from moxi import files
 
     snaps = snapshots_dir(env)
@@ -536,7 +560,7 @@ def remove_stale_parts(env: Mapping[str, str] | None = None) -> list[str]:
         try:
             with files.lock(lock, timeout_s=0):
                 remove_tree(snaps / f".{snapshot_id}.part")
-        except (files.LockTimeout, RuntimeError):
+        except (files.LockTimeout, RuntimeError, OSError):
             continue
         _remove_lock(lock)
         removed.append(snapshot_id)
@@ -904,18 +928,67 @@ def freeze(top: Path, *, writable: Sequence[Path] = ()) -> None:
         os.chmod(here, stat.S_IRUSR | stat.S_IXUSR)
 
 
+def _set_aside(name: str, path: Path, aside: Path) -> None:
+    """Rename the folder `path` of the snapshot `name` to the part folder `aside`. Where
+    the system refuses, `Refused`, with the snapshot as it was."""
+    from moxi import files
+
+    try:
+        files.replace(path, aside)
+    except OSError as exc:
+        _all, running = _runs(path)
+        if running and os.name == "nt":
+            raise Refused(f"{len(running)} runs of the memory snapshot {name} still use it, "
+                          "and this system can't take its folder away until they end: "
+                          f"{', '.join(running)}",
+                          "wait for them to end, or end them, then try again") from exc
+        raise Refused(f"the system didn't let the folder of the memory snapshot {name} be "
+                      f"taken away ({exc.strerror or exc}), so the snapshot stays as it "
+                      f"was: {path}",
+                      "close any program or window that has it or a file in it open, check "
+                      "that this account may rename it, then try again") from exc
+
+
+def _put_back(name: str, aside: Path, path: Path) -> None:
+    """Give the snapshot `name` its folder `path` back from the part folder `aside`."""
+    from moxi import files
+
+    try:
+        files.replace(aside, path)
+    except OSError as exc:
+        raise Refused(f"the memory snapshot {name} is whole but no longer listed: the system "
+                      f"didn't let its folder be put back ({exc.strerror or exc})",
+                      f"rename {aside} to {path} before the next cut, which would remove "
+                      "it") from exc
+
+
+def _put_in_place(cut: _Cut) -> None:
+    """Rename the cut's part folder to the snapshot's own. Where the system refuses,
+    `Refused`."""
+    from moxi import files
+
+    try:
+        files.replace(cut.part, cut.final)
+    except OSError as exc:
+        raise Refused(f"the system didn't let the new memory snapshot {cut.ask.name} be put "
+                      f"in place ({exc.strerror or exc}), so the cut is dropped: {cut.part}",
+                      "close any program or window that has the snapshots folder open, "
+                      "check that this account may rename a folder in it, then cut it "
+                      "again") from exc
+
+
 def _rename(cut: _Cut) -> str | None:
     """The rename that ends the cut: under the snapshots lock, with the name still free,
     the part folder becomes the snapshot. With `replace`, a snapshot of the name that no
-    run holds is first moved aside, and removed once the new one is in place. Returns the
-    id of the snapshot replaced, if any."""
+    run holds is first moved aside, and removed once the new one is in place, or put back
+    when it can't be. Returns the id of the snapshot replaced, if any."""
     from moxi import files
 
     snaps = cut.part.parent
     with files.lock(snaps / SNAPSHOTS_LOCK, timeout_s=30):
         old_id = names(cut.env).get(cut.ask.name)
         if old_id is None:
-            os.rename(cut.part, cut.final)
+            _put_in_place(cut)
             return None
         if not cut.ask.replace:
             raise Refused(f"a snapshot named {cut.ask.name} was cut while this one ran",
@@ -924,19 +997,18 @@ def _rename(cut: _Cut) -> str | None:
         _check_own_dir(cut.ask.name, old)
         _refuse_running(cut.ask.name, old, force=False)
         aside, aside_lock = snaps / f".{old_id}.part", snaps / f".{old_id}.part.lock"
-        with files.lock(aside_lock, timeout_s=0):
-            os.rename(old, aside)
+        with _aside_lock(aside_lock):
+            _set_aside(cut.ask.name, old, aside)
             try:
                 _refuse_running(cut.ask.name, aside, force=False)
+                _put_in_place(cut)
             except Refused:
-                os.rename(aside, old)
+                _put_back(cut.ask.name, aside, old)
                 raise
-            os.rename(cut.part, cut.final)
             try:
                 remove_tree(aside)
             except OSError:
-                return old_id               # a later cut removes the part folder left
-        _remove_lock(aside_lock)
+                pass                        # a later cut removes the part folder left
     return old_id
 
 
@@ -1117,7 +1189,8 @@ def remove(name: str, *, force: bool = False,
            env: Mapping[str, str] | None = None) -> Removed:
     """Take away the snapshot `name`: its own folder under the snapshots folder, found
     by the name its manifest holds, with its runs; the runs ledger stays. Refuses while a
-    run's lock is held, unless `force`, and refuses a snapshot folder that is a link. The
+    run's lock is held, unless `force`, and refuses a snapshot folder that is a link or
+    that the system doesn't let go, as Windows doesn't while a run holds its lock. The
     folder is first renamed to a part folder under its lock, so a remove that is killed
     is finished by the next cut."""
     from moxi import files
@@ -1137,17 +1210,20 @@ def remove(name: str, *, force: bool = False,
         runs, _running = _runs(path)
         forced = _refuse_running(name, path, force=force)
         aside, aside_lock = snaps / f".{snapshot_id}.part", snaps / f".{snapshot_id}.part.lock"
-        with files.lock(aside_lock, timeout_s=0):
-            os.rename(path, aside)
+        left = None
+        with _aside_lock(aside_lock):
+            _set_aside(name, path, aside)
             try:
                 late = _refuse_running(name, aside, force=force)
             except Refused:
-                os.rename(aside, path)
+                _put_back(name, aside, path)
                 raise
-            remove_tree(aside)
-        _remove_lock(aside_lock)
+            try:
+                remove_tree(aside)
+            except OSError:
+                left = aside                # a later cut removes the part folder left
     return Removed(name, snapshot_id, path, runs,
-                   tuple(dict.fromkeys((*forced, *late))))
+                   tuple(dict.fromkeys((*forced, *late))), left)
 
 
 __all__ = [

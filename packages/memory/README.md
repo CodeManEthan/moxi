@@ -470,6 +470,10 @@ held, unless `--force`; a lock it can't read counts as held. A run's lock is hel
 process that made the run, from the launch that made it until that process releases it or
 exits, so a free lock means no such process is left. A snapshot folder that is a link is
 refused and left, and a link inside a snapshot is taken away without following it.
+Windows renames no folder that has a file open in it, so there `--force` is refused too,
+exit 3, until the runs it names end. A folder the system won't let go for another reason,
+such as a virus scanner or an open window, is refused the same way on every system, and so
+is the end of a cut or a `--replace`; the snapshot that was there stays whole and listed.
 
 #### A seat on a snapshot
 

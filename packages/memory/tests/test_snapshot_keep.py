@@ -2,6 +2,7 @@
 longer check out, `old-schema`, `remove` with the run lock and `--force`, and a cut made
 again with `--like` and `--replace`."""
 
+import errno
 import hashlib
 import json
 import os
@@ -220,10 +221,77 @@ def test_remove_refuses_while_a_run_holds_its_lock_unless_forced(capsys, tmp_pat
         assert added.path.is_dir() and snapshot.names() == {"p5": added.snapshot_id}
         assert snapshot.find("p5").running == ("launch-1",)
 
-        code, out, _ = run(["snapshot", "remove", "p5", "--force"], capsys)
-        assert code == 0 and "(1 still held their lock)" in out
+        code, out, err = run(["snapshot", "remove", "p5", "--force"], capsys)
+        if os.name == "nt":                 # no folder with a file open in it is renamed
+            assert code == 3
+            assert ("1 runs of the memory snapshot p5 still use it, and this system can't "
+                    "take its folder away until they end: launch-1") in err
+            assert "fix: wait for them to end, or end them, then try again" in err
+            assert snapshot.find("p5").running == ("launch-1",)
+            assert parts() == []
+        else:
+            assert code == 0 and "(1 still held their lock)" in out
+    if os.name == "nt":
+        assert run(["snapshot", "remove", "p5"], capsys)[0] == 0
     assert not os.path.lexists(added.path)
-    assert not any(n.startswith(".") for n in os.listdir(snapshot.snapshots_dir()))
+    assert parts() == []
+
+
+def parts():
+    """The part folders and part lock files in the snapshots folder."""
+    return sorted(n for n in os.listdir(snapshot.snapshots_dir()) if n.startswith("."))
+
+
+def refuse_moves(monkeypatch, refused):
+    """Make the system refuse each rename for which `refused(src, dst)` holds."""
+    real = os.replace
+
+    def move(src, dst):
+        if refused(Path(src), Path(dst)):
+            raise PermissionError(errno.EACCES, "Permission denied", str(src))
+        real(src, dst)
+
+    monkeypatch.setattr(files, "REPLACE_RETRY", 0.0)
+    monkeypatch.setattr(os, "replace", move)
+
+
+@pytest.mark.parametrize("force", [(), ("--force",)])
+def test_a_remove_the_system_refuses_leaves_the_snapshot_whole_and_listed(
+        capsys, monkeypatch, force):
+    plant()
+    added = cut()
+    before = tree(added.path)
+    refuse_moves(monkeypatch, lambda src, _dst: src == added.path)
+
+    code, out, err = run(["snapshot", "remove", "p5", *force], capsys)
+
+    assert code == 3 and out == ""
+    assert ("the system didn't let the folder of the memory snapshot p5 be taken away "
+            "(Permission denied), so the snapshot stays as it was: ") in err
+    assert "fix: close any program or window that has it or a file in it open" in err
+    assert tree(added.path) == before and snapshot.names() == {"p5": added.snapshot_id}
+    assert parts() == []
+    monkeypatch.undo()
+    assert run(["snapshot", "remove", "p5"], capsys)[0] == 0
+
+
+def test_a_removed_snapshots_files_the_system_keeps_go_at_the_next_cut(
+        capsys, monkeypatch):
+    plant()
+    added = cut()
+    left = added.path.with_name(f".{added.snapshot_id}.part")
+
+    def refuse(_path):
+        raise PermissionError(errno.EACCES, "Permission denied")
+
+    monkeypatch.setattr(snapshot, "remove_tree", refuse)
+    code, out, _ = run(["snapshot", "remove", "p5"], capsys)
+    assert code == 0 and f"the next cut removes them: {left}\n" in out
+    assert snapshot.names() == {} and parts() == [left.name]
+    assert snapshot.remove_stale_parts() == []
+    monkeypatch.undo()
+    cut("p6")
+    assert parts() == []
 
 
 def test_a_run_lock_that_cant_be_read_counts_as_held(capsys):
@@ -486,7 +554,7 @@ def test_replace_cuts_the_new_one_whole_before_the_old_one_goes(capsys, monkeypa
     assert code == 3 and "a snapshot named p5 exists" in err and "--replace" in err
 
     seen = {}
-    real = os.rename
+    real = os.replace
 
     def rename(src, dst):
         if Path(dst) == old.path.with_name(f".{old.snapshot_id}.part"):
@@ -494,7 +562,7 @@ def test_replace_cuts_the_new_one_whole_before_the_old_one_goes(capsys, monkeypa
                 n for n in os.listdir(snapshot.snapshots_dir()) if n.endswith(".part"))
         real(src, dst)
 
-    monkeypatch.setattr(os, "rename", rename)
+    monkeypatch.setattr(os, "replace", rename)
     code, out, err = run(["snapshot", "add", "p5", "--like", "p5", "--replace"], capsys)
     monkeypatch.undo()
 
@@ -506,6 +574,26 @@ def test_replace_cuts_the_new_one_whole_before_the_old_one_goes(capsys, monkeypa
     new_part = snapshot.snapshots_dir() / seen["new_whole"][0]
     assert new_part.name == f".{new_id}.part"
     assert not any(n.startswith(".") for n in os.listdir(snapshot.snapshots_dir()))
+
+
+@pytest.mark.parametrize(("refused", "words"), [
+    ("old", "the system didn't let the folder of the memory snapshot p5 be taken away"),
+    ("new", "the system didn't let the new memory snapshot p5 be put in place"),
+])
+def test_a_replace_the_system_refuses_keeps_the_old_one_and_drops_the_cut(
+        capsys, monkeypatch, refused, words):
+    plant()
+    old = cut()
+    before = tree(old.path)
+    aside = old.path.with_name(f".{old.snapshot_id}.part")
+    refuse_moves(monkeypatch, lambda src, dst: src == old.path if refused == "old" else
+                 src.name.endswith(".part") and src != aside)
+
+    code, _, err = run(["snapshot", "add", "p5", "--like", "p5", "--replace"], capsys)
+
+    assert code == 3 and words in err
+    assert tree(old.path) == before and snapshot.names() == {"p5": old.snapshot_id}
+    assert parts() == []
 
 
 def test_replace_refuses_while_a_run_of_the_old_one_holds_its_lock(capsys):
