@@ -63,13 +63,27 @@ NOW = 1793400000.0
 HANDLERS = mark.handlers
 
 
+#: The name `run_handlers` gives each thread that asks a crossing handler.
+ASKING = "usage-crossing-"
+
+
+def _asking_threads():
+    return {t for t in threading.enumerate() if t.name.startswith(ASKING)}
+
+
 @pytest.fixture(autouse=True)
 def fresh(monkeypatch):
     mark.reset()
     write_config(CONFIG)
     monkeypatch.setattr(thresholds, "STARTING_WEIGHT_CALLS", 10 ** 15)
     monkeypatch.setattr(mark, "handlers", lambda: [])
+    before = _asking_threads()
     yield
+    # A handler the test released may still be answering late on its own thread, which
+    # then saves into the test's tmp: the test ends only once each such thread has.
+    for thread in _asking_threads() - before:
+        thread.join(20)
+        assert not thread.is_alive(), f"{thread.name} still runs after its test"
     mark.reset()
 
 
