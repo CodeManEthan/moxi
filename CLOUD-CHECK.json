@@ -1,0 +1,17 @@
+{
+  "tip": "952d8a683e8ed62019d6859c0f96fcc8fdc7c8ab",
+  "base": "a6afb15ee7e56193034b90db7648f156ccc40a96",
+  "command": "uv run --locked moxi-dev check --base a6afb15ee7e56193034b90db7648f156ccc40a96 (as checker, tini, timeout -s INT -k 30 3600, MOXI_TEST_WORKERS=4 MOXI_TEST_SUITE_BOUND_S=1800)",
+  "exit": 0,
+  "packages": {
+    "launcher": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "launcher": 1
+  },
+  "duration_s": 1085,
+  "notes": "All static steps and launcher suite passed (10859 passed, 1 skipped). git 2.43.0 (PPA blocked by proxy); Playwright chromium 1248 symlinked to preinstalled 1243; memory not capped (no systemd user manager)."
+}
