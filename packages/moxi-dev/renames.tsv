@@ -9258,6 +9258,7 @@ turns	packages/turns/tests/test_unix_link.py	assert api.closed == [41]	keep	clos
 turns	packages/turns/tests/test_unix_link.py	assert not sock.closed	keep	closed	closed
 turns	packages/turns/tests/test_acp_interactions.py	go_on.set()	keep	set	set
 turns	packages/turns/tests/test_acp_interactions.py	judging.set()	keep	set	set
+turns	packages/turns/tests/test_acp_antigravity.py	ending.set()	keep	set	set
 turns	packages/turns/tests/test_shipped_guards.py	"any", ("prompts",), "deny", "guards.question_mode")	keep	any	any
 turns	packages/turns/src/moxi_turns/acp/grok.py	TABLE_RULE_KINDS = {"any": ASKED_KINDS, "bash": frozenset({"execute"}),	keep	any	any
 turns	packages/turns/src/moxi_turns/acp/grok.py	tool = rule.get("tool", "any")	keep	any	any
