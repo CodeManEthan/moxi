@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- turns no longer writes `unified_exec_tty = false` under `[features]` in your Codex config,
+  and asks Codex nothing about it. `moxi install turns` takes that line out of every file on
+  turns' record (`codex-terminal-shells.json`), whatever the guards, with its `[features]`
+  table when turns made it and nothing else is in it, and names each file; a line with no
+  record, or one set to `true`, stays. A file on the record that isn't valid TOML is left as
+  it is and fails the install where Codex is installed. `moxi uninstall turns` takes the
+  line out too. The doctor's "Codex terminal shells" row warns only while the line is still
+  in a file on the record. turns' moxi.installs listener, its codex_tty module and the ACP
+  profile's prompt_guard field are gone. The removal guard's install question and setting
+  say what it does in Codex now: a Codex Moxi started can't open a plain shell.
+
 - `moxi turns cloud-hook enable --expect -` lets the guards decide in a Claude Code cloud
   session: it places the guards' hook in Claude Code's user settings, and seals the
   expectations on its stdin when the guards, settings and files there match them. `moxi
