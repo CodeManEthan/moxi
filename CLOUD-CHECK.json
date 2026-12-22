@@ -1,0 +1,19 @@
+{
+  "tip": "deb1097513e74f00abc12dfe58f009d0365c61ed",
+  "base": "87d4d69cde5770602a1775846aa4f6ce2ec0c346",
+  "command": "uv run --locked moxi-dev check --base 87d4d69cde5770602a1775846aa4f6ce2ec0c346",
+  "exit": 1,
+  "packages": {
+    "rounds": "not run"
+  },
+  "failed_ids": [
+    "static: renames packages/rounds/src/moxi_rounds/build_count.py:21 comment still cites 'round'",
+    "static: renames packages/rounds/src/moxi_rounds/queue_view.py:446 string lookup still names 'round'",
+    "static: times packages/rounds/src/moxi_rounds/queue_view.py:446 stamp in text (use moxi.times.<form> or noqa MX7)"
+  ],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {},
+  "duration_s": 357,
+  "notes": "Static steps renames and times failed on lines new in this build, so no suites ran (rounds not run). git is 2.43.0 (git-core PPA blocked by proxy); Chromium 1243 symlinked as 1248 and launched OK."
+}
