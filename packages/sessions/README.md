@@ -58,6 +58,10 @@ tracking folder that names no child, is named among the parts that could not be 
 spawned Codex thread's header names its parent thread, its depth and its task. Grok Build
 subagents are reported as unsupported until a stored child has been read and its mapping
 tested.
+A Claude Code entry's `plugin_steered` is True when its sidecar says a plugin started the
+subagent (`"pluginSteered": true`) and False when it says `false`. It is None where the
+sidecar says nothing, and on every other harness's entry: an entry without it is one the
+session's own agent started, as far as anybody knows.
 
 ## The records
 
@@ -1704,7 +1708,7 @@ needs the `secrets` extra beside it.
 
 ## Interfaces
 
-`moxi_sessions.api` offers interfaces 2 to 17. Interface 3 is interface 2 plus
+`moxi_sessions.api` offers interfaces 2 to 17 and 19. Interface 3 is interface 2 plus
 `retention()` and `Retention`; a module that calls them loads sessions with
 `interface=3`. Interface 4 is interface 3 plus the list's reads: `sessions_list`,
 `sessions_more`, `sessions_newest`, `session_dirs` and `session_opened`; a module
@@ -1773,6 +1777,18 @@ them loads sessions with `interface=16`. Every call of interface 7 behaves as it
 Interface 17 is interface 16 plus `check_cut_list` and `CutListCheck` (see [Reading
 through the list](#reading-through-the-list)); a module that calls them loads sessions
 with `interface=17`.
+
+This version doesn't offer interface 18. Interface 19 is interface 17 plus two reads of a
+Claude Code subagent's end as a hook gets it, and `Subagent.plugin_steered` (see the
+listing of subagents above). `ended_tasks(text)` gives the task ids whose end the task
+notifications a prompt opens with tell, in their order, each id once: a notification
+with a status other than `running` and no note that its result is interim is an end,
+the later of two about one id decides, and an id is a `<task-id>`, never a
+`<tool-use-id>`. `ended_subagent(tool_response)` gives the agent id of an `Agent` call's
+result that isn't a background start's acknowledgement (`async_launched`), else None.
+Both read Claude Code's forms alone, in the one decoding the subagents' ends of a
+transcript are read by, and never raise; whether a task id is a subagent's is found in
+`subagents()`; a module that calls them loads sessions with `interface=19`.
 
 `writer(record)` names who a message or tool call's harness says wrote it, from the
 record's role, `injected`, `origin_kind` and flags, never its text: `person` (typed at
