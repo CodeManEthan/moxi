@@ -223,7 +223,9 @@ def test_the_list_off_a_request_goes_to_the_connector_as_the_asker(comms):
     assert f"moxi launcher answer {asked.id} yes (or no)" in sent.text
     assert [r.what for r in comms.rings] == [allow.RING_REQUEST]
     assert asked.until == store.stamp(store.parse_time(row.created_at) + timedelta(hours=24))
-    assert asked.command.endswith(f"--request {asked.id}")
+    assert asked.command == approvals.command_of(row)
+    assert approvals.command_of(row, windows=False).endswith(f"--request {asked.id}")
+    assert approvals.command_of(row, windows=True).endswith(f"'--request' '{asked.id}'")
 
 
 def test_with_no_door_it_answers_no_door_and_a_quoted_yes_still_counts(capsys, quoting,

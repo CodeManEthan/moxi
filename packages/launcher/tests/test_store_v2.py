@@ -682,7 +682,7 @@ def test_a_version_9_log_moves_to_13_keeping_every_build_and_its_ids(
         conn.close()
 
 
-def test_the_schema_stays_at_version_14(conn):
+def test_the_schema_is_at_the_newest_version(conn):
     assert len(store.STEPS) == 15
     assert conn.execute("PRAGMA user_version").fetchone()[0] == 15
 

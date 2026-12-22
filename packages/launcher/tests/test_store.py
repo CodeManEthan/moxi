@@ -54,7 +54,7 @@ def count(conn, table):
 # -- schema ------------------------------------------------------------------------------
 
 
-def test_a_new_store_is_version_fourteen_in_wal_and_private(tmp_path):
+def test_a_new_store_is_at_the_newest_version_in_wal_and_private(tmp_path):
     db = tmp_path / "state" / "launcher.db"
     conn = store.connect(db)
     try:

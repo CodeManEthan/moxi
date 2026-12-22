@@ -2648,15 +2648,15 @@ def declarations_asked(conn: sqlite3.Connection) -> list[Declaration]:
         "ORDER BY created_at, rowid")]
 
 
-def requests_open(conn: sqlite3.Connection, *, actor: str, module: str,
+def requests_open(conn: sqlite3.Connection, *, by: str, module: str,
                   digest: str) -> list[Declaration]:
-    """The unused request rows (`REQUEST_KIND`) of `actor` for `module` and `digest` that
+    """The unused request rows (`REQUEST_KIND`) of `by` for `module` and `digest` that
     wait for an answer or hold a yes (`asked`, `untold` or `allowed`), newest first."""
     return [_declaration(values) for values in conn.execute(
         f"{_SELECT_DECLARATION} WHERE kind = ? AND actor = ? AND allow_module = ? "
         "AND allow_digest = ? AND request_id IS NULL "
         "AND allow IN ('asked', 'untold', 'allowed') ORDER BY created_at DESC, rowid DESC",
-        (REQUEST_KIND, actor, module, digest))]
+        (REQUEST_KIND, by, module, digest))]
 
 
 def note_once(conn: sqlite3.Connection, kind: str, key: str) -> bool:

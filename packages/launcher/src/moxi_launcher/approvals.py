@@ -299,11 +299,11 @@ def ask_approval(module: str, words: str, digest: str, command: Sequence[str], *
     _check_digest(digest)
     argv = _check_command(command)
     found, at = _settings(found, at)
-    environ = os.environ if env is None else env
-    by = first.actor(environ)
+    env = os.environ if env is None else env
+    by = first.actor(env)
     conn = store.connect()
     try:
-        waiting = store.requests_open(conn, actor=by, module=module, digest=digest)
+        waiting = store.requests_open(conn, by=by, module=module, digest=digest)
     finally:
         conn.close()
     for row in waiting:
@@ -316,7 +316,7 @@ def ask_approval(module: str, words: str, digest: str, command: Sequence[str], *
     try:
         row = store.add_declaration(
             conn, name=f"<{module}>", by=by, owner="none", kind=store.REQUEST_KIND,
-            seat=False, new=False, actor_request_id=environ.get(REQUEST_ENV) or None,
+            seat=False, new=False, actor_request_id=env.get(REQUEST_ENV) or None,
             allow={"allow": allow.ASKED, "allow_module": module, "allow_digest": digest,
                    "allow_question": question, "allow_command": json.dumps(argv)})
     finally:
