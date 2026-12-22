@@ -12,6 +12,16 @@
   shows it in `moxi usage limits`, its `--json` and the page, and tells it through a new
   `[[notice]]` kind, `unscheduled-reset`, to the recipients its row names; with no such
   row nobody is told.
+- The worker ceiling and the stop raise when they can't check a call, where they let it
+  run with nothing said: turns still runs it, with one line telling the model the guard
+  could not check it and why. Each raises when a session's or an agent's record isn't
+  found or doesn't read, when a mark can't be worked out, and when a marker or latch that
+  is there can't be read, and the ceiling also when usage's config doesn't read (the stop
+  keeps its shipped words); the log says so once per kind and process. A refusal already
+  earned stands, a marker or latch that can't be written no longer lets the next call
+  through, and a new subagent whose record isn't written yet still passes. The ceiling
+  waits up to 2 seconds for a check. Each guards file names the settings its guards read,
+  `SETTING_KEYS`.
 - A window's rate still turns `changed` when one of its climbs had no use on this machine:
   such a climb among the newest three counts as above any rate. A job whose requests
   reported no token count at all has no recorded tokens, so its cost is unknown, not 0.
