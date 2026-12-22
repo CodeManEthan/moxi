@@ -108,7 +108,7 @@ CHORES = frozenset({"compaction", "summary", "title"})
 CHILD_MARK = "opencode/child-session"
 #: The `_meta` key on a `session_info_update` that tells of a retried model request.
 RETRY_MARK = "opencode/retry"
-#: How long after a turn closes OpenCode 2's work still belongs to it, in milliseconds.
+#: How long after a turn closes OpenCode 2's work opens no turn, in milliseconds.
 GRACE_MS = 500
 #: OpenCode 2's tool that starts a subagent.
 SUBAGENT_TOOL = "subagent"

@@ -305,17 +305,22 @@ it does without it.
 Where `initialize` reports a 2.x version, OpenCode can begin work by itself after a prompt
 has ended, when a background subagent ends, and no frame marks that work's end. The main
 agent's work that comes more than 500 ms after a turn closed opens a turn; what comes sooner
-belongs to the turn that closed, and work that began sooner opens its turn with its first
-piece past that. A longer wait would hide the start of such a turn, and a shorter one would
-let a late piece open a turn you then release. The turn stays open until you press Release:
-while it is open, Cancel is sent to OpenCode, which may not stop that work, and a message
-sent only if the session is idle doesn't go in. A release while OpenCode still works lets its
-next piece open another turn. A subagent's update opens no turn, nor does its permission
+is shown in the chat with no turn and is in no turn's answer, and work that began sooner opens
+its turn with its first piece past that. A longer wait would hide the start of such a turn,
+and a shorter one would let a late piece open a turn you then release. The turn stays open
+until you press Release: while it is open, a message sent only if the session is idle doesn't
+go in. **Cancel doesn't stop that work**: it is sent to OpenCode, which goes on, and ends the
+work only where it waits on a permission request, which Cancel answers (seen on 2.4.5). A
+release while OpenCode still works lets its next piece open another turn, and a prompt sent
+after such an early release hides the rest of that work: it goes on, but its calls and text no
+longer reach the host. A subagent's update opens no turn, nor does its permission
 request or question, which opens an interaction. On 2.x the host also lists a subagent from
 the main agent's `subagent` call; a subagent's call still open at a prompt's response or a
 release reads `unknown`; and a question that names no call goes under the one listed subagent
 whose title comes before a `: ` of its message, and is judged as the main agent's. Any other
-version, one that can't be read included, works as 1.19.5 does.
+version, one that can't be read included, works as 1.19.5 does. A 1.x begins work of its own
+only with `OPENCODE_EXPERIMENTAL_BACKGROUND_SUBAGENTS=true` in its environment, and the host
+opens no turn for it.
 
 Muse Code runs as `muse acp` (tested on 1.5.1). For each launch the host writes a
 hook file of its own and names it with `-c managed_hooks_path`, beside your hooks and the

@@ -119,8 +119,8 @@ The session's capabilities:
 | `turn-end` | no | no | no | profile | profile | profile | profile | profile | profile | profile | `turn.end`, where the agent can begin a turn by itself and has no idle signal |
 | `usage` | yes | yes | no | profile | profile | profile | profile | profile | profile | profile | Claude Code reports its usage to `usage` listener rows; the Codex host hands each rate-limits reading to `codex_limits` rows and answers `usage.codex_limits`; usage readings the profile reports |
 
-`profile` means the ACP profile offers the capability only when its pinned agent and
-launch path provide it. The hello is authoritative for that live session.
+`profile` means the ACP profile offers the capability only when the agent version that
+runs and the launch path provide it. The hello is authoritative for that live session.
 
 `session`, `facts`, `watch` and `wait` are always there and carry no capability. A method or
 option the session lacks is answered with the `capability` error, never a refusal. OpenCode
