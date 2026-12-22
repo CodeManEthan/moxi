@@ -342,6 +342,20 @@ def test_next_shows_whose_mark_holds_each_stage_and_its_pointer(built, capsys):
     assert "on hold" not in shown(capsys, "next", ROUND)
 
 
+def test_the_list_shows_a_held_job_and_a_hold_side_by_side(built, capsys):
+    notices.append({"event": notices.JOB_HELD, "id": "held-b1", "name": ROUND,
+                    "scope": "B1"}, now=0)
+    mark(ROUND, "B1", "--hold")
+    capsys.readouterr()
+
+    said = shown(capsys, "list")
+    assert re.search(r"   B1 job held since [^,;]+   on hold: B1 \(stage's mark, record "
+                     + re.escape(PTR) + r"\)   ", said), said
+    [one] = json.loads(shown(capsys, "list", "--json"))["rounds"]
+    assert [row["scope"] for row in one["held_jobs"]] == ["B1"]
+    assert [row["stage"] for row in one["on_hold"]] == ["B1"]
+
+
 def test_the_list_shows_each_mark_once_with_the_stages_it_holds(built, capsys):
     commission("B2")
     queued_aside(built)
@@ -362,20 +376,6 @@ def test_the_list_shows_each_mark_once_with_the_stages_it_holds(built, capsys):
     log.append(log.round_log(built), "finish.done", {"stage": "B2", "tip": "0" * 40},
                by="coder")
     assert "B2 (project" not in shown(capsys, "list")
-
-
-def test_the_list_shows_a_held_job_and_a_hold_side_by_side(built, capsys):
-    notices.append({"event": notices.JOB_HELD, "id": "held-b1", "name": ROUND,
-                    "scope": "B1"}, now=0)
-    mark(ROUND, "B1", "--hold")
-    capsys.readouterr()
-
-    said = shown(capsys, "list")
-    assert re.search(r"   B1 job held since [^,;]+   on hold: B1 \(stage's mark, record "
-                     + re.escape(PTR) + r"\)   ", said), said
-    [one] = json.loads(shown(capsys, "list", "--json"))["rounds"]
-    assert [row["scope"] for row in one["held_jobs"]] == ["B1"]
-    assert [row["stage"] for row in one["on_hold"]] == ["B1"]
 
 
 def test_show_says_each_hold_whose_mark_it_is_and_its_pointer(built, capsys):
