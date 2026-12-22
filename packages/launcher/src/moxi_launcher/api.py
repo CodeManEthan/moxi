@@ -510,7 +510,9 @@ class LaunchRequest:
     #: Whether the person launches it from the launcher page: set only on the page's
     #: request-file path (`job.launch_request` and the page's own `launch_request`). Such a
     #: launch never runs with prompts off by the grant (`presets.prompts_off_refusal`); its
-    #: checkbox, `off_posture`, stays the consent.
+    #: checkbox, `off_posture`, stays the consent. A launch asked on Home (its preview and a
+    #: recent launch included) is a person's, so it is never refused for its name
+    #: (`seat_names`).
     from_page: bool = False
     cwd: str | None = None
     request_id: str | None = None
@@ -548,9 +550,6 @@ class LaunchRequest:
     #: The mark of a launch asked from another machine (`Remote`); None for one typed or
     #: asked on this machine.
     remote: Remote | None = None
-    #: Set on a launch asked on Home (its preview, a recent launch and the job that
-    #: starts it): a person's launch, never refused for its name (`seat_names`).
-    from_page: bool = False
     #: A launch for a round's step: `{round, stage, step, role}`, recorded on its row as
     #: `round_step`; None for every other launch.
     round_step: Mapping[str, object] | None = None

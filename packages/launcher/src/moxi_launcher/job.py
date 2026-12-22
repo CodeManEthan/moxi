@@ -1679,7 +1679,6 @@ def launch_request(request_id: str, data: Mapping[str, Any]):
                              typed=typed, extra=tuple(str(word) for word in extra),
                              extra_source="the page", from_page=True,
                              off_posture=bool(data.get("off_posture")),
-                             from_page=True,
                              left_out=tuple(str(name) for name in left_out),
                              filled=tuple(str(name) for name in filled),
                              request_id=request_id)
