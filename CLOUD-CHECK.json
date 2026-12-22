@@ -1,0 +1,19 @@
+{
+  "tip": "9006dcb13f7cee8a7d7a0398adf7f78efba796a4",
+  "base": "57c2770cb5f7aeb01bd796e4eb7d6e0f5a9f787f",
+  "command": "uv run --locked moxi-dev check --base 57c2770cb5f7aeb01bd796e4eb7d6e0f5a9f787f",
+  "exit": 0,
+  "packages": {
+    "comms": "passed",
+    "moxi-dev": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "comms": 54,
+    "moxi-dev": 16
+  },
+  "duration_s": 1054,
+  "notes": "All static steps and both suites passed (comms 6816 passed, moxi-dev 2730 passed). git 2.43.0 (git-core PPA blocked by proxy); Playwright chromium 1248 symlinked to preinstalled 1243."
+}
