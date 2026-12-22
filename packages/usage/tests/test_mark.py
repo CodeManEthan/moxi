@@ -99,18 +99,18 @@ class Session:
         assert mark.on_tool(self.event(env=env)) is None
         assert mark.on_tool(self.event(env=env)) is None
 
-    def agent_settle(self, agent_id):
+    def agent_settle(self, agent_id, *, model=MODEL):
         for _ in range(4):
-            self.agent_context(agent_id, S, read=P)
+            self.agent_context(agent_id, S, read=P, model=model)
         assert mark.on_tool(self.event(agent_id=agent_id)) is None
         assert mark.on_tool(self.event(agent_id=agent_id)) is None
 
-    def agent_context(self, agent_id, tokens, read=10):
+    def agent_context(self, agent_id, tokens, read=10, *, model=MODEL):
         child = self.agents.get(agent_id) or self.t.subagent(agent_id)
         self.agents[agent_id] = child
         child.user("look")
         child.assistant("found", usage=usage(input_tokens=tokens - read, cache_read=read,
-                                             cache_write=0), model=MODEL)
+                                             cache_write=0), model=model)
         child.flush()
 
     def event(self, *, agent_id=None, env=None, session_id=None):
@@ -265,13 +265,17 @@ def test_the_notice_and_the_crossing_each_fire_at_their_own_mark(monkeypatch):
     assert mark.on_tool(s.event(env=env)) == "crossed 1.5x"
 
 
-def test_a_model_the_table_does_not_know_fires_nothing():
+def test_a_model_the_table_does_not_know_fires_at_an_estimate():
     s = Session()
     env = {"MOXI_USAGE_WARN_AT": "1x", "MOXI_USAGE_STOP_AT": "1.5x"}
     s.settle(env)
     s.context(900_000, model="claude-unpriced-1")
-    assert mark.on_tool(s.event(env=env)) is None
-    assert stop.latched("claude", SESSION) is None
+    said = f"estimated from standing ratios; {UPDATE}"
+    assert mark.on_tool(s.event(env=env)) == (
+        f"{notice(900_000, model='claude-unpriced-1')} ({said})\n"
+        f"{stop.stop_text(env)} The mark for claude-unpriced-1 is {said}.")
+    assert stop.latched("claude", SESSION)["estimate"] == {"model": "claude-unpriced-1",
+                                                           "from": None}
 
 
 def test_the_newest_calls_model_gives_r():
@@ -281,6 +285,163 @@ def test_the_newest_calls_model_gives_r():
     assert mark.on_tool(s.event()) is None
     s.context(OTHER_ONE_X, model=OTHER)
     assert mark.on_tool(s.event()) == notice(OTHER_ONE_X, model=OTHER)
+
+
+# --- estimated marks --------------------------------------------------------------------
+# A model the table can't price fires at an estimate; NEWER's previous version is OLDER,
+# priced as MODEL is, so its estimated marks sit where MODEL's do.
+
+UPDATE = "for the real numbers run moxi usage prices update"
+OLDER, NEWER, NOBODY = "claude-quill-3-1", "claude-quill-3-2", "claude-nobody-9"
+QUILL = f"""
+[[model]]
+id = "{OLDER}"
+input = 10.0
+output = 50.0
+cache_read = 0.5
+window = 1000000
+"""
+BORROWED = f"estimated from {OLDER}; {UPDATE}"
+STANDING = f"estimated from standing ratios; {UPDATE}"
+
+
+def standing_at(mark_name):
+    return math.ceil(thresholds.mark_exact(S, P, G, 1.25, 0.1, mark_name))
+
+
+def test_an_estimate_fires_the_notice_the_crossing_and_the_stop_at_its_mark(monkeypatch):
+    write_config(CONFIG + QUILL)
+    monkeypatch.setattr(mark, "handlers", lambda: [
+        SimpleNamespace(name="h", load=lambda: lambda c: f"crossed {c.mark}")])
+    env = {"MOXI_USAGE_WARN_AT": "1x", "MOXI_USAGE_CROSSING_AT": "1.5x", **STOP}
+    s = Session()
+    s.settle(env, model=NEWER)
+    assert mark.floor(s.event(env=env)) == FLOOR_1X
+    for tokens, heard in (
+            (ONE_X - 1, None),
+            (ONE_X, f"{notice(ONE_X, model=NEWER)} ({BORROWED})"),
+            (ONE_HALF_X - 1, None), (ONE_HALF_X, "crossed 1.5x"), (stop_at() - 1, None),
+            (stop_at(), f"{stop.stop_text(env)} The mark for {NEWER} is {BORROWED}.")):
+        s.context(tokens, model=NEWER)
+        assert mark.on_tool(s.event(env=env)) == heard, tokens
+    assert stop.latched("claude", SESSION)["estimate"] == {"model": NEWER, "from": OLDER}
+    state = api.mark(SESSION, live=False)
+    assert state.purpose("notice").estimated == BORROWED
+    assert state.purpose("notice").as_dict()["estimated"] == BORROWED
+
+
+def test_a_standing_estimate_caps_the_notice_by_the_assumed_window_and_not_the_stop():
+    env = {"MOXI_USAGE_WARN_AT": "1x", "MOXI_USAGE_STOP_AT": "5x"}
+    assert standing_at("5x") > 180_000
+    s = Session()
+    s.settle(env, model=NOBODY)
+    s.context(standing_at("1x") - 1, model=NOBODY)
+    assert mark.on_tool(s.event(env=env)) is None
+    s.context(standing_at("1x"), model=NOBODY)
+    assert mark.on_tool(s.event(env=env)) == (
+        f"{notice(standing_at('1x'), model=NOBODY)} ({STANDING})")
+    s.context(standing_at("5x") - 1, model=NOBODY)
+    assert mark.on_tool(s.event(env=env)) is None
+    s.context(standing_at("5x"), model=NOBODY)
+    assert mark.on_tool(s.event(env=env)) == (
+        f"{stop.stop_text(env)} The mark for {NOBODY} is {STANDING}.")
+
+
+def test_an_agent_on_an_estimate_is_warned_and_its_parent_hears_the_same():
+    write_config(CONFIG + QUILL)
+    s = Session()
+    s.settle()
+    s.agent_settle(AGENT, model=NEWER)
+    s.agent_context(AGENT, ONE_X - 1, model=NEWER)
+    assert mark.on_tool(s.event(agent_id=AGENT)) is None
+    s.agent_context(AGENT, ONE_X, model=NEWER)
+    line = f"{notice(ONE_X, model=NEWER)} ({BORROWED})"
+    assert mark.on_tool(s.event(agent_id=AGENT)) == line
+    assert mark.on_tool(s.event()) == f"subagent {mark.agent_label(AGENT)} {line}"
+
+
+def test_a_row_for_the_model_added_while_the_session_runs_gives_the_exact_mark(capsys):
+    write_config(CONFIG + QUILL)
+    s = Session()
+    s.settle(model=NEWER)
+    s.context(ONE_X - 1, model=NEWER)
+    assert mark.on_tool(s.event()) is None
+    write_config(CONFIG + QUILL + QUILL.replace(OLDER, NEWER).replace("0.5", "0.25"))
+    s.context(ONE_X, model=NEWER)
+    assert mark.on_tool(s.event()) is None              # r 0.025: further out
+    s.context(OTHER_ONE_X, model=NEWER)
+    assert mark.on_tool(s.event()) == notice(OTHER_ONE_X, model=NEWER)
+    assert cli.main(["marks", SESSION]) == 0
+    assert "estimated" not in capsys.readouterr().out
+    assert cli.main(["marks", SESSION, "--json"]) == 0
+    assert "estimated" not in capsys.readouterr().out
+
+
+def test_a_model_found_only_with_its_provider_fires_at_its_exact_mark():
+    write_config(CONFIG + QUILL.replace(OLDER, "acme/acme-coder-2"))
+    rollout = sessions.testing.CodexRollout(Path(sessions.root("codex")), thread_id=THREAD,
+                                            provider="acme")
+    rollout.turn("acme-coder-2", context_window=1_000_000)
+    for tokens in (S, S, S, S, None, ONE_X - 1, ONE_X):
+        if tokens is not None:
+            rollout.user("go")
+            rollout.request(sessions.testing.token_usage(input_tokens=tokens,
+                                                         cached=tokens // 2),
+                            context_window=1_000_000)
+            rollout.flush()
+        heard = mark.on_tool(event("codex", THREAD, record_path=str(rollout.path),
+                                   env={"MOXI_USAGE_WARN_AT": "1x"}))
+        assert heard == (notice(ONE_X, model="acme-coder-2") if tokens == ONE_X else None)
+
+
+def test_calls_that_state_no_cache_read_or_a_launch_with_no_mark_get_no_estimate():
+    h = Codex()
+    h.r.turn(NOBODY)
+    for tokens in (40_000, 41_000, 42_000, 43_000, 900_000):
+        h.r.user("go")
+        h.r.request({"input_tokens": tokens, "output_tokens": 50, "total_tokens": tokens})
+        h.r.flush()
+        assert mark.on_tool(h.event()) is None
+    assert thresholds.point(reader_of("codex", THREAD).fold).estimate is None
+    s = Session()
+    s.context(900_000, model=NOBODY)
+    assert mark.on_tool(s.event(env={})) is None
+    assert mark.floor(s.event(env={})) == mark.NEVER
+
+
+def test_a_priced_model_says_no_estimate_anywhere(capsys):
+    env = {"MOXI_USAGE_WARN_AT": "1x", **STOP}
+    s = Session()
+    s.settle(env)
+    s.context(ONE_X)
+    assert mark.on_tool(s.event(env=env)) == notice(ONE_X)
+    s.context(stop_at())
+    assert mark.on_tool(s.event(env=env)) == stop.stop_text(env)
+    held = json.loads(stop.latch_file("claude", SESSION).read_text())
+    assert sorted(held) == ["fired_at", "harness", "mark", "model", "purpose", "schema",
+                            "session_id", "threshold", "tokens"]
+    assert cli.main(["marks", SESSION]) == 0
+    assert "notice: 1x at" in capsys.readouterr().out
+    assert cli.main(["marks", SESSION, "--json"]) == 0
+    shown = json.loads(capsys.readouterr().out)
+    assert sorted(shown["purposes"][0]) == ["fired_at", "mark", "purpose", "state",
+                                            "threshold"]
+
+
+def test_restart_point_on_a_model_the_table_cannot_price_stays_unavailable(capsys):
+    write_config(CONFIG + QUILL)
+    s = Session()
+    for _ in range(4):
+        s.context(S, read=P, model=NEWER)
+    assert cli.main(["restart-point", SESSION]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        f"session {SESSION[:8]}… (claude, {NEWER})   context 40k, call 4, cycle 1",
+        f"no restart point: the model table does not know {NEWER}"]
+    assert cli.main(["restart-point", SESSION, "--json"]) == 0
+    doc = json.loads(capsys.readouterr().out)
+    assert doc["reason"] == f"the model table does not know {NEWER}"
+    assert (doc["S"], doc["P"], doc["g"], doc["w"], doc["r"]) == (None,) * 5
+    assert "estimate" not in json.dumps(doc)
 
 
 # --- agents -----------------------------------------------------------------------------
@@ -582,11 +743,12 @@ def test_a_harness_usage_has_no_reader_for_is_never_read_and_never_fired(caplog)
 
 
 def test_the_floor_is_zero_while_no_mark_is_available():
+    write_config(CONFIG + '[[model]]\nid = "claude-free-1"\ninput = 0.0\noutput = 0.0\n')
     s = Session()
     for _ in range(4):
-        s.context(S, model="claude-unpriced-1")
+        s.context(S, model="claude-free-1")
     mark.on_tool(s.event())
-    s.context(S, model="claude-unpriced-1")
+    s.context(S, model="claude-free-1")
     mark.on_tool(s.event())
     assert mark.floor(s.event()) == 0
 
