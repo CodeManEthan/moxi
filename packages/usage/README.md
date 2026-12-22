@@ -654,14 +654,43 @@ notice reaches only turns' log.
 A launcher that recycles at a limit stamps `MOXI_USAGE_CROSSING_AT`; each rise of the
 main session past that mark calls every handler registered on the entry-point group
 `moxi.usage.crossings` with a `Crossing(harness, session_id, mark, tokens, threshold,
-model, at)`. Handlers run one after another, each waited on for at most
-`marks.handler_wait_ms` (200). A line a handler returns on the call that also fired the
+model, at, *, is_reminder=False)`. Handlers run one after another, each waited on for at
+most `marks.handler_wait_ms` (200). A line a handler returns on the call that also fired the
 notice is appended to it after `. `, so the model sees one line; on a call with no notice
 it is a line of its own. Each rise fires the crossing again: a reading below its mark arms
 it once more, so a launch told at its mark is told again at every rise. usage itself
 does nothing on a crossing. The wait is per handler, and turns bounds the whole listener
 call by its own `after_tool.wait_ms` (300). A handler should return at once and start any
 slow work on its own.
+
+A main session told to hand off while its subagents run waits for them, and can forget
+once they are done. So while the crossing stands, each end of one of the main session's
+subagents asks the handlers again with a reminder: a `Crossing` with `is_reminder` true
+(keyword-only, false on the first ask) and every other field the crossing's own, its
+`mark` and `at` included. A handler that knows nothing of reminders sees a crossing it
+already answered; one that gives its line once for each rise, as the launcher's does,
+answers nothing. usage gives no line of its own. A reminder is asked unless a line of the
+crossing already went out and nothing since shows that the main session made a new
+request: a tool call, a turn's end (a `turn` row, whatever the outcome), a prompt that
+opens a turn, or a request in the record stamped after the line. When usage can't tell,
+it asks: a doubled line is harmless, a lost one is not. An end is a background subagent's
+task notice, read from the prompt Claude Code submits, or the end of a foreground `Agent`
+(or `Task`) call, also one that failed. A background shell, a background start, a
+subagent's own events and a helper a plugin started (marked `pluginSteered` and started
+by a `toolu_plugin_` call) bring none; when the main session's subagents can't be listed,
+an end counts. Two ends in one step mid-turn bring one ask; two prompts that each open a
+turn bring one each, also when they were queued before one turn. An end on the call that
+fired the crossing, or while its first line is still owed, brings none: that line serves
+it. A prompt that tells an end reads the record first, so a crossing the turn's last
+request passed is seen there and its first line is asked there. A reminder is asked as a
+later try is: after a compaction it waits for a reading, and is dropped if the session is
+then under the mark. It is kept in the session's marks file while it is owed, as the
+first ask is; a marks file without one is as before, and `as_dict()` names
+`is_reminder` only when it is true. When the last line went out is kept in memory only,
+so a replaced endpoint asks at the next end. To see the ends, usage's after-tool row names
+the tools `Agent` and `Task` (turns' `tools` option): turns then sends usage the input and
+result of every `Agent` and `Task` call, up to 4 MiB, in every Claude Code session, which
+changes no mark and no stop.
 
 A handler's line comes once for each rise, also when the first ask goes wrong. One that
 answers after its wait has its line kept, and the next tool call gives it. One that raises
