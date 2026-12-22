@@ -53,7 +53,9 @@
     POST /api/preview   what a launch would start, its refusals, and a ticket to launch it
     GET  /api/queue     the run queue's rotation entries and jobs (running, waiting in pick
                         order, last ended), from `queue list`'s data, with each job's
-                        terminal and hold notices' owner, copies and resolution state
+                        terminal and hold notices' owner, copies and resolution state,
+                        each running job's place in the command count, and the count's
+                        numbers
     POST /api/queue-hold
                         hold a waiting or continuing queued job by hand
     GET  /api/queue-job one queued job's settings, brief, runs, hand-offs and events
@@ -486,7 +488,10 @@ QUEUE_ENTRY = _table(
 #: harness has. `summary` is a command job's first three argv words, quoted for this
 #: system, and null for an agent job. `group` is `running`, `waiting` or `ended`,
 #: kept in `queue list`'s order. `notices` holds each terminal and hold notice's owner,
-#: copies and resolution state.
+#: copies and resolution state. `count` is what `queue list` prints of a running job's
+#: place in the command count (`counting.words`), null for an agent job, a job not running
+#: and a job plainly in the count (`counting.IN_COUNT`); `watcher` is true for a job added
+#: with `--watcher`.
 QUEUE_JOB = _table(
     seq=Out("int"), job_id=_text(), group=_text(), state=_text(),
     reason=_text(nullable=True), work=_text(), harness=_text(), harness_name=_text(),
@@ -505,10 +510,20 @@ QUEUE_JOB = _table(
                                                   state=_text(nullable=True)),
                                      copies=Out("list", items=_table(name=_text(),
                                                                      state=_text())))),
+    count=_text(nullable=True, mark="redact"), watcher=Out("bool"),
+)
+#: The command count read from the queue's running command jobs
+#: (`counting.Counts.as_json()`): the jobs in it of `commands_max`, those of them waiting,
+#: the runs waiting outside it (`out`) of `run_waits_max`, those of them waiting to
+#: rejoin, and the watchers counted apart of `watchers_max`. Null when the read failed.
+QUEUE_COUNTS = _table(
+    nullable=True, in_count=Out("int"), commands_max=Out("int"),
+    counted_waiting=Out("int"), out=Out("int"), run_waits_max=Out("int"),
+    wanting_in=Out("int"), watchers=Out("int"), watchers_max=Out("int"),
 )
 QUEUE = {**STANDING, "entries": Out("list", items=QUEUE_ENTRY),
          "presets_error": _text(nullable=True), "walked": Out("int"),
-         "jobs": Out("list", items=QUEUE_JOB)}
+         "jobs": Out("list", items=QUEUE_JOB), "counts": QUEUE_COUNTS}
 
 #: One setting of an opened queued job.
 QUEUE_SETTING = _table(name=_text(), value=_text(mark="redact"))

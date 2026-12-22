@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The `queue` block shows the command count beside its Running heading, and on each running
+  row the words `queue list` prints of that job's place in the count and a `watcher` badge
+  on a watcher. `/api/queue` and the `queue` topic carry each job's `count` and `watcher`
+  and the count's numbers as `counts`.
 - The launcher now sweeps owned scratch folders under `<launcher cache dir>/scratch` via
   `moxi.owned`: marker validation, read-only store and owner-end checks, keep and quiet
   windows, process-use checks, a trash log with retry (`scratch-sweep.jsonl`), an
