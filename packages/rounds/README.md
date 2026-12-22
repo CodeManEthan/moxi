@@ -619,8 +619,9 @@ stops at it.
 `next` says `on hold: stage's mark, record PTR` or `project's mark`. The list groups
 held stages on the round's line, and `show` gives the same line under the round's
 stages. The list's JSON row and `show --json` have `on_hold`, a list of `stage`,
-`whose`, `record`, `by` and `at`. This mark is separate from a launcher's `job held` and
-a merge queue member that is held; those keep their own words.
+`whose`, `record`, `by` and `at`. The Rounds page shows the same words under the round
+and in the phone sheet. This mark is separate from a launcher's `job held` and a merge
+queue member that is held; those keep their own words.
 
 **Target systems.** A stage that fixes something on macOS or Windows says so:
 `systems = ["macos"]`, `["windows"]` or both in its `[[stage]]`, or `--system SYSTEM`,
@@ -2923,7 +2924,7 @@ fails before it writes: put a test in `packages/rounds/tests` and run pytest fro
 | `check_lock.need_mib` | `0` | the free memory, in MiB, a run needs to start beside running ones; 0 sums their `memory_mib` |
 | `check_lock.stall_notice_minutes` | `120` | minutes a run may wait in the check line before its round's lead (a lander's run: the director) is told, once per wait; 10 to 1440 (see The machine's check lock) |
 | `check_lock.reserve_growth` | `false` | whether a run starting beside running ones also leaves room for each of them to grow to the highest memory its repo and step's last runs reached (see The machine's check lock) |
-| `check_lock.by_package` | `false` | whether a run's need is its own estimate, from the packages it picked, plus `reserve_mib` and `growth_mib`, in place of `need_mib` (see The machine's check lock) |
+| `check_lock.by_package` | `false` | whether a run's need is its own estimate, from the packages it picked, plus `reserve_mib` and `growth_mib`, in place of `need_mib`; with no estimate, its declared `memory_mib` plus both (see The machine's check lock) |
 | `check_lock.reserve_mib` | `0` | MiB that available memory counts but a check can't be given, such as what compressed swap takes in RAM; added to a run's estimate with `by_package` |
 | `check_lock.growth_mib` | `0` | MiB kept for the rest of the machine to grow while a run grows; added to a run's estimate with `by_package` |
 | `check_lock.peak_runs` | `20` | how many of the newest peaks are kept and read for each repo and step, and for each part of a run; at least 1 |
@@ -2934,6 +2935,8 @@ fails before it writes: put a test in `packages/rounds/tests` and run pytest fro
 | `check_lock.load_wait_max_s` | `0` | the seconds a ticket waits before the first in line may start whatever the load, still spaced while the run started last holds its place; 0 is never; read only with `start_spacing_s` set |
 | `check_lock.hold_spacing_max_s` | `0` | the most seconds a `moxi rounds line --hold` run waits for the spacing of `start_spacing_s`; 0 caps nothing; read only with `start_spacing_s` set |
 | `check_lock.between_checks_s` | `0` | the seconds after a whole check ends in which runs that are not whole checks may start ahead of a waiting one; 0 is none (see The machine's check lock) |
+| `check_lock.pass` | `true` | whether a whole check that fits may start ahead of runs waiting only on their own memory, workers, disk or pressure, and of parts, plain pre-checks and held commands waiting their turn behind them; false keeps the line in order; read with `at_once` above 1 or with `by_memory` (see The machine's check lock) |
+| `check_lock.pass_max_s` | `0` | the seconds a run may wait, from when it took its ticket, before nothing passes it; 0 is no bound; 0 to 86400 |
 | `check_lock.start_free_mib` | `0` | the free memory, in MiB, there must be before any run but a lander's takes a place, one with no place held included; 0 reads none |
 | `check_lock.disk_need_mib` | `0` | the free disk, in MiB, a run needs where it runs to start beside running ones; 0 reads no disk; read with `at_once` above 1 or with `by_memory`, whatever `need_mib` says (see The machine's check lock) |
 | `lanes` | `{}` | this machine's own settings for a lane's machine, `[lanes.<name>]`, `<name>` a machine of the machines record: `shared_lock` only (see Lanes) |
@@ -3577,9 +3580,10 @@ process that refuses its PSS read (a setuid or non-dumpable one) makes the sampl
 figure: `use_mib` is written as null, so the check counts as using nothing yet, the run
 records no peak, and the rounds process holding the place says so once on its
 error stream. A running check is expected to reach the highest of its
-repo and step's last `peak_runs` peaks, or `need_mib` while there are fewer than
-`check_lock.peak_min_runs` (5); one whose rounds process is gone counts as using
-nothing. The waiting line, the line that says where a run got in, a `--no-wait` refusal
+repo and step's last `peak_runs` peaks, or while there are fewer than
+`check_lock.peak_min_runs` (5) its declared `memory_mib` (a declaration, read whatever
+measure its record is in), else `need_mib`; one whose rounds process is gone counts as
+using nothing. The waiting line, the line that says where a run got in, a `--no-wait` refusal
 and the doctor's row name the room kept. The samples and peaks are kept whether or not
 the switch is on.
 
@@ -3609,11 +3613,16 @@ highest figure among its pick's packages and its own part, each the highest of i
 `peak_runs` peaks; a part with fewer than `peak_min_runs` reads as its repo's figure, and
 a run with no pick is expected to reach its repo's. Its need to start beside others is
 that estimate plus `check_lock.reserve_mib` and `check_lock.growth_mib`, each counted once,
-in place of `need_mib`; a run with no figure at all needs `need_mib`. Its holder record's
-`expect_mib` is the estimate, so the room `reserve_growth` keeps for it is too, its
-`check.ran` names it as `estimate_mib`, and the waiting line names its parts: `a check
-needs 10.9G (its pick's estimate 2.4G, 4.0G reserve and 4.5G for the rest of the
-machine)`.
+in place of `need_mib`. Its holder record's `expect_mib` is the estimate, so the room
+`reserve_growth` keeps for it is too, its `check.ran` names it as `estimate_mib`, and the
+waiting line names its parts: `a check needs 10.9G (its pick's estimate 2.4G, 4.0G
+reserve and 4.5G for the rest of the machine)`. A run with no estimate yet needs its own
+declared `memory_mib` plus both, and its holder record expects that figure; a
+declaration is no estimate, so `check.ran` names no `estimate_mib`, and the lines say `a
+check needs 10.5G (declared 2.0G, 4.0G reserve and 4.5G for the rest of the machine)`.
+Only a run that declares no `memory_mib` needs `need_mib`. A figure declared below the
+run's real peak stands until `peak_min_runs` runs are recorded; then the estimate
+replaces it.
 
 ```toml
 [check_lock]
@@ -3739,8 +3748,10 @@ hold_spacing_max_s = 30
 
 **A pre-check's part** is a run like any other to the line, with figures of its own: its
 peaks are kept and read under its repo and its own id (`precheck:<part>`), so with
-`by_package` on it needs the highest of its own last peaks, and `need_mib` while it has
-fewer than `peak_min_runs`. The room it may still grow into is kept from its first start.
+`by_package` on it needs the highest of its own last peaks, and while it has fewer than
+`peak_min_runs` its check table's `memory_mib` plus both headroom figures, or `need_mib`
+itself when the table declares none (the line then carries `need_mib` on its ticket as a
+stand-in, `memory_stand_in`, which is no declaration). The room it may still grow into is kept from its first start.
 A part that ran on detached adds no peak.
 
 **A command of your own in the line.** `moxi rounds line --hold REPO --name NAME --
@@ -3784,6 +3795,36 @@ beside the check lock.
 [check_lock]
 between_checks_s = 600
 ```
+
+**A check that fits passes one waiting on its own figures.** With more than one place
+(`at_once` above 1, or `by_memory`), a whole check behind others may start ahead of them
+while every run before it waits only on a limit of its own figures: its memory, its test
+workers, the disk where it runs, or memory pressure. So a small check is not held behind a
+big one waiting for memory. A part, a plain pre-check or a held command behind such a run
+never tries before its turn, so while it waits for that alone (`order`) it is passed too.
+Each waiting ticket writes the reason that held it at its last poll (`waiting_on`, with
+`waiting_since`, when that began); a run that waits for anything else (every place held, a
+run that must run alone or declares no memory, the gate, the window above, or, for a whole
+check, its turn), and a lander, is not passed. Before it starts, the passer decides for each run it would pass that waits on its own figures, by
+those figures and the same readings of this poll: if any of them could start now, it waits
+and leaves the place to that run. The passed run keeps its place, and one that waits for
+its turn decides for itself once it is first. Parts, plain pre-checks and held commands
+never pass; a whole check the window holds tries nothing. `check_lock.pass = false` keeps
+the line in order, and `check_lock.pass_max_s` (0 as shipped, no bound) is how long, from its ticket, a run may
+wait before nothing passes it.
+
+```toml
+[check_lock]
+by_memory = true
+need_mib = 10240
+by_package = true
+pass_max_s = 7200
+```
+
+There, with a check of 20 GiB waiting for memory and 6 GiB free once the room for the
+running checks to grow is kept, a project whose check
+table declares `memory_mib = 2048` starts beside the running checks at its next poll; once
+the big one has waited two hours, the checks behind it wait for it.
 
 **A lander's run** never waits for a pre-check part or a held command, nor for one left
 running by a job that died: it takes the lowest place no run holds, above `at_once` when
@@ -4590,7 +4631,8 @@ core memory gate, which the launcher's queue hands it. It gives each run that ho
 place of this machine's check lock and still lives, a live holder or an orphan whose run
 still runs, as `{"check_lock", "run_tag", "expect_mib", "orphan"}`. `run_tag` is the
 run's `MOXI_RUN_TAG`. `expect_mib` is the peak the check line expects of the run: the
-holder record's `expect_mib`, else `check_lock.need_mib` when above 0, else None. The
+holder record's `expect_mib`, else its declared `memory_mib`, else `check_lock.need_mib`
+when above 0, else None, by the rule the line keeps room for a held run to grow by. The
 gate counts a running check's scopes up to that peak where it is below their own bounds.
 It reads the files the doctor's check lock row reads and takes no lock.
 

@@ -369,6 +369,9 @@ class Context:
     acp_host: str | None = None
     #: Whether that host is told the launch allows a permission posture off the default.
     acp_off_posture: bool = False
+    #: Whether that host is told the launch needs guards at the pre-tool point: one the
+    #: prompts-off grant let run in a mode where nothing asks, or a replay of one.
+    acp_needs_guards: bool = False
     #: What the launch says of the guards that miss some of the harness's calls over ACP.
     acp_warnings: tuple[str, ...] = ()
     comms_wrapper: bool = False

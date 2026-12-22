@@ -283,6 +283,7 @@ def context(values: Mapping[str, object], *, request_id: str,
                    acp_host=presets.acp_host() if acp_launch else None,
                    acp_off_posture=(acp_launch and bool(values.get("off_posture"))
                                     and presets.acp_takes_off_posture(harness)),
+                   acp_needs_guards=acp_launch and values.get("needs_guards") is True,
                    acp_warnings=acp_warnings,
                    comms_wrapper=comms and presets.comms_wrapper(harness, comms_api),
                    comms_codex=codex_comms and presets.comms_codex(),
@@ -380,6 +381,8 @@ def build(request, resolved, *, env: Mapping[str, str] | None = None,
                 "or launch in a folder of your own")
     if hasattr(resolved, "off_posture"):
         values["off_posture"] = bool(resolved.off_posture)
+    if getattr(resolved, "needs_guards", False):
+        values["needs_guards"] = True
     launch_scratch_dir = str(scratch.place_of(request_id, getattr(request, "scratch_job", None), env))
     ctx = context(values, request_id=request_id, session_id=session_id,
                   mode=getattr(resolved, "mode", None),
