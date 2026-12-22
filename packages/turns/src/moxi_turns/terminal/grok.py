@@ -308,6 +308,11 @@ class Way:
         self._activity: dict[str, str] = {}
         #: Sessions a `_x.ai/sessions/changed` named busy since the last list.
         self._busy_seen: set[str] = set()
+        #: A count of the turn starts seen, and for each session with a turn whose end
+        #: wasn't heard yet, the count at its start: a list asked after that start which
+        #: shows the session idle, or no more, ends the turn. Kept when a client goes.
+        self._starts = 0
+        self._open_turns: dict[str, int] = {}
         self._cwds: dict[str, str] = {}
         self._open_sessions: set[str] = set()
         self._loading: set[str] = set()
@@ -504,6 +509,8 @@ class Way:
         client = self._client
         if client is None:
             return NotNow("no-answer", "Grok's client for Moxi isn't running now")
+        with self._lock:
+            asked = self._starts
         try:
             answer = client.conn.request("_x.ai/sessions/list", {}).result(
                 timeout=max(0.0, deadline - time.monotonic()))
@@ -512,9 +519,11 @@ class Way:
         except Exception as exc:  # noqa: BLE001 -- a timeout, a closed client: no answer
             return NotNow("no-answer", "Grok's session list didn't come in time"
                           if not str(exc) else f"Grok's session list can't be read: {exc}")
-        return self._take_list(answer)
+        return self._take_list(answer, asked)
 
-    def _take_list(self, answer: object) -> NotNow | None:
+    def _take_list(self, answer: object, asked: int) -> NotNow | None:
+        """Take a list asked once `asked` turn starts had been seen: a turn that started
+        after it was asked is never ended by it."""
         inner = answer.get("result") if isinstance(answer, Mapping) else None
         sessions = inner.get("sessions") if isinstance(inner, Mapping) else None
         if not isinstance(sessions, list):
@@ -563,12 +572,44 @@ class Way:
                     follow.append((started[0], "resume"))
             for sid, source in follow:
                 self._follow_locked(sid, source)
+            # A turn in a session followed now, the first one typed after /clear among
+            # them: it began before this client loaded the session, so its start was
+            # never heard. One the list already shows over ends below, at once.
+            told = []
+            for sid, _source in follow:
+                if activity.get(sid) not in BUSY_ACTIVITY and sid not in busy_seen:
+                    continue
+                if sid not in self._open_turns:
+                    if activity.get(sid) in BUSY_ACTIVITY:
+                        self._turn_seen_locked(sid)
+                    else:
+                        self._open_turns[sid] = asked
+                told.append((sid, self._running.get(sid, (None,))[0]))
+            # A turn whose end wasn't heard (its client or its leader went in it): the
+            # list shows the session idle, or no more.
+            ended = [(sid, self._running.get(sid, (None,))[0])
+                     for sid, start in sorted(self._open_turns.items())
+                     if start <= asked and activity.get(sid) not in BUSY_ACTIVITY]
+            for sid, _turn_id in ended:
+                del self._open_turns[sid]
+                self._running.pop(sid, None)
+                self._queued.pop(sid, None)
             loads = self._to_load_locked()
         for sid, source in follow:
             self.side.on_session(sid, source)
+        for sid, turn_id in told:
+            self.side.on_turn_started(sid, turn_id)
+        for sid, turn_id in ended:
+            log.info("the turn in session %s ended unheard: the list shows it %s", sid,
+                     activity.get(sid) or "gone")
+            self.side.on_turn_ended(sid, turn_id, None)
         for sid in loads:
             self._load(sid)
         return None
+
+    def _turn_seen_locked(self, session_id: str) -> None:
+        self._starts += 1
+        self._open_turns[session_id] = self._starts
 
     def _ours_in(self, session_id: str) -> bool:
         return any(sent.session_id == session_id and not sent.shown and not sent.refused
@@ -686,6 +727,10 @@ class Way:
             with self._lock:
                 self._busy_seen |= busy
             self._list(deadline=time.monotonic() + 5.0)
+        elif method == "x.ai/leader_reconnected":
+            # The client joined the leader the window started after the last one went,
+            # which tells nothing else: a turn that ran there ended with it.
+            self._list(deadline=time.monotonic() + 5.0)
         elif method == "_x.ai/queue/changed" and isinstance(sid, str):
             self._queue_changed(sid, params)
         elif method == "session/update" and isinstance(sid, str):
@@ -716,6 +761,7 @@ class Way:
             if isinstance(running, str) and running:
                 if self._running.get(sid, (None,))[0] != running:
                     started = running
+                    self._turn_seen_locked(sid)
                 self._running[sid] = (running, running_text
                                       if isinstance(running_text, str) else None)
         if started is not None:
@@ -734,6 +780,7 @@ class Way:
         with self._lock:
             running = self._running.pop(sid, None)
             self._queued.pop(sid, None)
+            self._open_turns.pop(sid, None)
         prompt_id = update.get("prompt_id")
         stop_reason = update.get("stop_reason")
         self.side.on_turn_ended(sid, prompt_id if isinstance(prompt_id, str)

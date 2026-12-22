@@ -135,6 +135,18 @@ def shown_session(running: host.Launch) -> str:
     return until(ready, what="the shown session loaded")
 
 
+def followed(running: host.Launch, sid: str) -> None:
+    """Ask the list until the host's client follows `sid` and has loaded it: Grok tells
+    nothing when `/clear` opens a session."""
+    way = running.host.way
+
+    def ready():
+        put(running)
+        with way._lock:
+            return way.current == sid and sid in way._open_sessions
+    until(ready, what=f"session {sid} followed")
+
+
 def put(running: host.Launch, text: str | None = None, ref: str | None = None,
         sender: str | None = None) -> PutIn:
     return running.host.put_in(text, ref, sender)
@@ -491,7 +503,7 @@ def test_after_clear_the_next_text_goes_to_the_new_session(start, fake):
     running = start()
     first = shown_session(running)
     [cleared] = fake.control.ask(control="clear")
-    until(lambda: shown_session(running) == cleared, what="the cleared session followed")
+    followed(running, cleared)
     assert put(running, "to the new one", "r1") == PutIn("taken")
     wait_shown(running, "r1")
     assert fake.control.prompts()[-1]["session"] == cleared != first
@@ -502,7 +514,7 @@ def test_a_turn_of_the_person_in_another_resident_session_is_followed(start, fak
     running = start()
     first = shown_session(running)
     [cleared] = fake.control.ask(control="clear")
-    until(lambda: shown_session(running) == cleared, what="the cleared session followed")
+    followed(running, cleared)
     fake.control.type("back in the first", session=first)
     until(lambda: shown_session(running) == first, what="the first session followed")
     until(lambda: put(running) == PutIn("can"), what="the person's turn to end")
@@ -865,7 +877,7 @@ def test_a_watcher_hears_the_person_s_turns_and_moxi_s(start, fake):
         wait_shown(running, "r1")
         until(lambda: sum(_kind(e) == "TurnEnded" for e in heard) == 2, what="two turns")
         [cleared] = fake.control.ask(control="clear")
-        until(lambda: shown_session(running) == cleared, what="the cleared session")
+        # Nobody asks the list: the turn's own notice is the first word of the session.
         fake.control.type("after the clear")
         until(lambda: sum(_kind(e) == "TurnEnded" for e in heard) == 3, what="three turns")
     finally:
@@ -877,9 +889,113 @@ def test_a_watcher_hears_the_person_s_turns_and_moxi_s(start, fake):
                      ("TurnStarted", first), ("TurnEnded", first),
                      ("TurnStarted", cleared), ("TurnEnded", cleared)]
     ended = [e for e in heard if _kind(e) == "TurnEnded"]
-    assert {(e.outcome, e.stop_reason) for e in ended} == {("answer", "end_turn")}
+    assert {e.outcome for e in ended} == {"answer"}
+    assert [e.stop_reason for e in ended[:2]] == ["end_turn", "end_turn"]
+    # The turn after `/clear` may be over before the client loads its session: then the
+    # list that shows it idle ends it, with no reason of Grok's.
+    assert ended[2].stop_reason in ("end_turn", None)
     assert any(_kind(e) == "Ready" and e.session_id == cleared and e.source == "clear"
                for e in heard)
+
+
+def _watching(heard: list):
+    found = until(lambda: turns_client.find(harness_pid=os.getpid()), what="the endpoint")
+    watch = found.watch()
+    threading.Thread(target=lambda: heard.extend(watch), daemon=True).start()
+    return found, watch
+
+
+def _turns(heard: list) -> list[str]:
+    return [_kind(e) for e in heard if _kind(e) in ("TurnStarted", "TurnEnded")]
+
+
+def test_a_turn_whose_end_the_dead_client_missed_ends_with_the_next_list(start, fake):
+    """The client dies in the person's turn, and the turn ends before the next client
+    loads the session: the next client's list shows the session idle, which ends it."""
+    fake.control.case(approval="person")
+    running = start()
+    sid = shown_session(running)
+    heard: list = []
+    found, watch = _watching(heard)
+    restarts: list = []
+    try:
+        fake.control.type("the person's turn")
+        until(lambda: _turns(heard) == ["TurnStarted"], what="the person's turn")
+        running.host.on_restart = restarts.append
+        running.host.way._client.process.kill()
+        until(lambda: restarts, what="the client gone")
+        fake.control.ask(control="approve")
+        until(lambda: fake.control.state_of()["sessions"][sid]["activity"] == "idle",
+              what="the turn over in Grok")
+        assert put(running).code == "no-answer"
+        running.host.on_restart = running._restart_after
+        running._restart_after(0)
+        until(lambda: _turns(heard) == ["TurnStarted", "TurnEnded"], what="the turn's end")
+        assert put(running) == PutIn("can")
+    finally:
+        watch.close()
+        found.close()
+    [ended] = [e for e in heard if _kind(e) == "TurnEnded"]
+    assert ended.session_id == sid and ended.outcome == "answer"
+
+
+def test_a_turn_the_dead_leader_took_with_it_ends_once_the_client_joins_the_next(
+        start, fake):
+    """The leader dies in a turn, the client lives on and joins the leader the window
+    started: nothing else says the turn is over, and the list asked then ends it."""
+    fake.control.case(approval="person", restart_leader_by="window")
+    running = start()
+    sid = shown_session(running)
+    generation = running.host.way._generations
+    heard: list = []
+    found, watch = _watching(heard)
+    try:
+        fake.control.type("the person's turn")
+        until(lambda: _turns(heard) == ["TurnStarted"], what="the person's turn")
+        first = fake.leader_pids()
+        fake.control.ask(control="crash")
+        until(lambda: len(fake.leader_pids()) > len(first), what="the window's new leader")
+        until(lambda: _turns(heard) == ["TurnStarted", "TurnEnded"], what="the turn's end")
+        assert put(running) == PutIn("can")
+    finally:
+        watch.close()
+        found.close()
+    assert running.host.way._generations == generation
+    assert [e.session_id for e in heard if _kind(e) == "TurnEnded"] == [sid]
+
+
+def test_a_list_asked_before_a_turn_began_does_not_end_it(start, fake, monkeypatch):
+    """A list asked while the session was idle, answered after the person's turn began,
+    shows it idle: that turn runs on."""
+    monkeypatch.setattr(host, "LIST_WAIT_S", WAIT_S)
+    fake.control.case(approval="person")
+    running = start()
+    sid = shown_session(running)
+    way = running.host.way
+    heard: list = []
+    found, watch = _watching(heard)
+    answers: list = []
+    try:
+        fake.control.ask(control="hold_list")
+        asking = threading.Thread(target=lambda: answers.append(put(running)), daemon=True)
+        asking.start()
+        until(lambda: any(r["event"] == "list-held" for r in fake.control.records(
+            "events.jsonl")), what="the list held")
+        fake.control.type("the person's turn")
+        until(lambda: _turns(heard) == ["TurnStarted"], what="the person's turn")
+        with way._lock:
+            assert sid in way._open_turns
+        fake.control.ask(control="release_list")
+        asking.join(WAIT_S)
+        drained(running)
+        assert [(a.state, a.code) for a in answers] == [("refused", "turn-runs")]
+        assert _turns(heard) == ["TurnStarted"]
+        assert put(running).code == "turn-runs"
+        fake.control.ask(control="approve")
+        until(lambda: _turns(heard) == ["TurnStarted", "TurnEnded"], what="the turn's end")
+    finally:
+        watch.close()
+        found.close()
 
 
 def test_grok_s_stop_reasons_read_as_the_acp_host_reads_them():

@@ -18,14 +18,18 @@ The leader speaks Grok's wire as its client sees it: `_x.ai/sessions/list` neste
 `_x.ai/sessions/changed` (`upserted` rows as the list gives them, and `removed`),
 `_x.ai/queue/changed` (listed, then running), the
 `user_message_chunk` with its `promptIndex`, the turn's end and only then the answer to
-`session/prompt`. A test drives the person's side through `Control`: a turn typed in the
-window, `/clear`, `/resume`, an approval opened and answered, a request Grok sends.
+`session/prompt`. As Grok 1.0.116 does, it tells nothing when `/clear` opens a session:
+the session is listed, and its first notice comes when its first turn starts. A test
+drives the person's side through `Control`: a turn typed in the window, `/clear`,
+`/resume`, an approval opened and answered, a request Grok sends, a list held back.
 
 On Linux the client ends with SIGTERM when the thread that started it ends, as Grok's
-does. Where there are no Unix sockets it listens on a loopback port and writes the port in a
+does. When its leader goes, the client stays: it joins the next leader and says
+`x.ai/leader_reconnected`, as Grok's does. Where there are no Unix sockets it listens on a loopback port and writes the port in a
 file of the socket's name.
 """
 
+import contextlib
 import json
 import os
 import socket
@@ -248,6 +252,10 @@ class Leader:
         self.ids = 0
         self.held = threading.Event()
         self.approved = threading.Event()
+        #: Armed by `hold_list`: the next list is read at once and answered at
+        #: `release_list`.
+        self.hold_next_list = False
+        self.list_released = threading.Event()
         self.server = listen(sock)
         with open(lock_of(sock), "w", encoding="utf-8") as fh:
             fh.write(str(os.getpid()))
@@ -270,6 +278,7 @@ class Leader:
         except (StopIteration, ValueError):
             return
         peer = Peer(conn, hello.get("role"), hello.get("pid"))
+        peer.loaded.update(hello.get("loaded") or ())
         with self.lock:
             self.peers.append(peer)
         if peer.role == "window":
@@ -334,7 +343,6 @@ class Leader:
                     self.open_session(sid, os.getcwd())
                     made.append(sid)
                 self.window_session = made[-1]
-            self.changed(made[-1])
             return made
         if what == "resume":
             with self.lock:
@@ -349,6 +357,13 @@ class Leader:
         if what == "approve":
             self.approved.set()
             return True
+        if what == "hold_list":
+            self.list_released.clear()
+            self.hold_next_list = True
+            return True
+        if what == "release_list":
+            self.list_released.set()
+            return True
         if what == "request":
             rid = self.next_id("ask")
             self.to_clients(None, {"jsonrpc": "2.0", "id": rid, "method": frame["method"],
@@ -362,6 +377,7 @@ class Leader:
                 return {"window": self.window_session,
                         "sessions": {sid: {"conversation": list(s.conversation),
                                            "resident": s.resident, "rules": s.rules,
+                                           "activity": s.activity,
                                            "queue": [t for _i, t, _a in s.queue]}
                                      for sid, s in self.sessions.items()},
                         "clients": [p.pid for p in self.peers if p.role == "client"]}
@@ -442,6 +458,13 @@ class Leader:
         if how == "no-resident":
             for row in rows:
                 del row["resident"]
+        with self.lock:
+            hold, self.hold_next_list = self.hold_next_list, False
+        if hold:
+            note("events.jsonl", {"event": "list-held", "client": peer.pid})
+            threading.Thread(target=lambda: (self.list_released.wait(), self.answer(
+                peer, rid, {"result": {"sessions": rows}})), daemon=True).start()
+            return
         self.answer(peer, rid, {"result": {"sessions": rows}})
 
     def load(self, peer, rid, params):
@@ -674,6 +697,8 @@ def client_main(words):
     if conn is None:
         return 4
     lock = threading.Lock()
+    link = {"conn": conn}
+    loaded = set()
     send(conn, {"role": "client", "pid": pid}, lock)
     marker = os.path.join(state_dir(), "client-died")
     out = sys.stdout.buffer
@@ -687,16 +712,24 @@ def client_main(words):
         os._exit(9)
 
     def from_leader():
-        for line in lines(conn):
-            out.write(line + b"\n")
+        while True:
+            for line in lines(link["conn"]):
+                out.write(line + b"\n")
+                out.flush()
+                if b"user_message_chunk" in line and b"isReplay" not in line \
+                        and dies("after"):
+                    die()
+            # The leader went: join the next, started by this client or the window.
+            nxt = start_leader(sock, "client") \
+                if case()["restart_leader_by"] in ("client", "both") else connect(sock, 10.0)
+            if nxt is None:
+                os._exit(0)
+            with lock:
+                link["conn"] = nxt
+            send(nxt, {"role": "client", "pid": pid, "loaded": sorted(loaded)}, lock)
+            out.write(b'{"jsonrpc": "2.0", "method": "x.ai/leader_reconnected", '
+                      b'"params": {}}\n')
             out.flush()
-            if b"user_message_chunk" in line and b"isReplay" not in line \
-                    and dies("after"):
-                die()
-        # The leader went: start another, as Grok's client does, and end this one.
-        if case()["restart_leader_by"] in ("client", "both"):
-            start_leader(sock, "client")
-        os._exit(0)
 
     threading.Thread(target=from_leader, daemon=True).start()
     for line in sys.stdin.buffer:
@@ -704,8 +737,11 @@ def client_main(words):
         raw.flush()
         if b"session/prompt" in line and dies("before"):
             die()
-        with lock:
-            conn.sendall(line if line.endswith(b"\n") else line + b"\n")
+        if b'"session/load"' in line:
+            with contextlib.suppress(ValueError, LookupError, TypeError):
+                loaded.add(json.loads(line)["params"]["sessionId"])
+        with lock, contextlib.suppress(OSError):
+            link["conn"].sendall(line if line.endswith(b"\n") else line + b"\n")
         if b"session/prompt" in line and dies("during"):
             die()
     return 0
