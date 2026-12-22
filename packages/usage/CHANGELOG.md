@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The model table knows Claude Opus 5.6 and Claude Sonnet 5.6: their prices, Opus 5.6's
+  fast tier and their 1M-token windows. Before, a session on either had no context
+  window and no restart point, so its context warning never came.
 - Home's Usage row sends a meter per plan window, for every harness with a main window
   read, and an item per window that fills before it resets, in the shape ui's
   `docs/home.md` sets out; a window of any harness filling early now leads the line and
