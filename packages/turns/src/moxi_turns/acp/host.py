@@ -1159,7 +1159,7 @@ class AcpHost(Harness):
         with self._lock:
             self._stop_held = True
             self._prompts.append(("stop", reason))
-        self.endpoint.prompt(reason, "stop", opens=False)
+        self.endpoint.prompt(reason, "stop", opens=False, passed_on=False)
         self._chat.add("moxi", text=reason, event="stop-held",
                        session_id=self.session_id, turn_id=self._turn_id)
         self._send_prompt(reason, None)
@@ -1429,7 +1429,7 @@ class AcpHost(Harness):
             self._stop_held = bool(reason)
             self._stop_passed = not reason
         if reason:
-            self.endpoint.prompt(reason, "stop", opens=False)
+            self.endpoint.prompt(reason, "stop", opens=False, passed_on=False)
             self._chat.add("moxi", text=reason, event="stop-held",
                            session_id=self.session_id, turn_id=facts.turn_id)
         return reason or None

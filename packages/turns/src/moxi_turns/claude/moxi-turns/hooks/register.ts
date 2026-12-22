@@ -31,7 +31,8 @@
 //   guards   {op, table, guards_ok, stand_in}   the guard table again, at each ready; it
 //            replaces the one held
 //   floors   {op, rows}    every after-tool row's floor, at each change, including
-//            WAKE_FLOOR_ROW at 0 while hidden wake items wait; replaces the map
+//            WAKE_FLOOR_ROW at 0 while hidden wake items wait and OLD_CODE_FLOOR_ROW
+//            at 0 while the old-code line is owed; replaces the map
 //   failed   {op, leg, error}   the endpoint could not start: its only line
 //   submit   {op, delivery, kind, text, nonce, note?}
 //            opens the submit's window and calls $.prompt.submit with the line
@@ -365,7 +366,9 @@
 // map also names the row turns.wake at floor 0 (`WAKE_FLOOR_ROW`), so the trip is made
 // and names that row even when every listener row is below the context; the row is
 // absent once those items are taken. The endpoint adds their text and asks no listener
-// for that id. The answer's `context` goes into the result's
+// for that id. The row turns.old-code (`OLD_CODE_FLOOR_ROW`) does the same while the
+// endpoint owes the session its old-code line, and is absent once the line is given; the
+// runner treats both as any other row. The answer's `context` goes into the result's
 // `context` after the guards' lines. The trip is timed as the hook-time event `after-tool`
 // and left out of the tool.call event's own time. For a tool the hello's `after_tool_io`
 // names, `call` also carries `tool_input`, the call's input, and `tool_response`, the
