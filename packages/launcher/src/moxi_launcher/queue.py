@@ -122,6 +122,12 @@ group, level and rank, in the order named (`first_rank` in their settings). With
 it puts them back in added order. It reads the levels its positions are counted by
 before its write.
 
+The order `add` counts, `show` and `replace` place and `move_first` positions by is
+`queue list`'s and the pick's: the walk's merged project by project
+(`queue_store.shared_order`, the projects read by `share.read`), so an urgent job, a job
+put first and a job of any level but one that runs `alone` go ahead inside their own
+project only.
+
 `show` prints a job with its place in the walk and its level, and each run's hand-off
 file and its first line (or that the run wrote none).
 
@@ -146,7 +152,7 @@ from typing import Any
 from moxi import exit as codes
 from moxi import proc, times
 
-from . import accounts, catalog, counting, levels_read, queue_store, quota, rotation, round_step, run_limit, store
+from . import accounts, catalog, counting, levels_read, queue_store, quota, rotation, round_step, run_limit, share, store
 
 #: The settings key holding the round step key `(round, stage, step, brief_sha256)` of a
 #: job the tick's pull made (`moxi_launcher.round_pull`); a copy by `--again` drops it.
@@ -810,16 +816,19 @@ def _base_of(settings: dict[str, Any], asked: Asked, here: str) -> None:
 
 
 def _ahead(conn, job: queue_store.Job, levels: levels_read.Reader | None = None) -> int:
-    """How many jobs not yet launched are ahead of the new waiting `job` by the walk's
-    key (`queue_store.walk_key`), held ones by the group they wait in: with no levels,
-    every one added before it, or, for an urgent job, every continuing job and every
-    urgent one ahead of it. A job the walk passes over (parked, or its level unread)
-    is not counted."""
+    """How many jobs not yet launched are ahead of the new waiting `job` in the order
+    `queue list` shows: the walk's key (`queue_store.walk_key`), held ones by the group
+    they wait in, merged project by project (`queue_store.shared_order`). With no levels
+    and one project, every one added before it, or, for an urgent job, every continuing
+    job and every urgent one ahead of it. A job the walk passes over (parked, or its
+    level unread) is not counted."""
     others = queue_store.jobs(conn, ("waiting", "held", "continuing"))
     placed = levels.place(others) if levels is not None else {}
-    return sum(1 for other in others if other.seq != job.seq
-               and levels_read.walks(placed, other)
-               and queue_store.walk_key(other, placed) < queue_store.walk_key(job, placed))
+    listed = queue_store.shared_order(others, placed,
+                                      share.read(queue_store.jobs(conn)))
+    before = next((n for n, other in enumerate(listed) if other.seq == job.seq),
+                  len(listed))
+    return sum(1 for other in listed[:before] if levels_read.walks(placed, other))
 
 
 def _level_lines(job: queue_store.Job, levels: levels_read.Reader) -> tuple[str, ...]:
@@ -1540,6 +1549,7 @@ def replace(job_id: str, asked: Asked, *, fresh: bool = False,
                                        "replaced", "try again",
                                        exit_code=codes.TEMPFAIL)
                 walkable = queue_store.jobs(conn, queue_store.PICKABLE)
+                everyone = queue_store.jobs(conn)
                 waiters = [other.job_id for other in queue_store.jobs(conn)
                            if not other.ended and other.seq != new.seq
                            and _waits_after(other, new)]
@@ -1550,7 +1560,7 @@ def replace(job_id: str, asked: Asked, *, fresh: bool = False,
     finally:
         conn.close()
     placed = (levels if levels is not None else levels_read.Reader()).place(walkable)
-    position = queue_store.positions(walkable, placed).get(new.seq)
+    position = queue_store.positions(walkable, placed, share.read(everyone)).get(new.seq)
     if position is not None:
         place = f"kept place {position}"
     elif new.seq in placed:
@@ -1849,16 +1859,19 @@ def _found(conn, job_id: str) -> queue_store.Job:
 def move_first(job_ids: Sequence[str], *, clear: bool = False,
                env: Mapping[str, str] | None = None,
                levels: levels_read.Reader | None = None) -> Said:
-    """Move the jobs named to the front of their walk groups, within their level and
-    rank, or clear their ranks. The levels the positions are counted by (`levels`, the
-    installed rounds' when left out) are read before the write."""
+    """Move the jobs named to the front of their walk groups, within their project,
+    level and rank, or clear their ranks. The levels the positions are counted by (`levels`, the
+    installed rounds' when left out) and the jobs' projects (`share.read`) are read
+    before the write."""
     conn = store.connect(env=env)
     try:
         reader = levels if levels is not None else levels_read.Reader()
         placed = reader.place(queue_store.jobs(conn, queue_store.PICKABLE))
         try:
             ranked = queue_store.write_first_ranks(conn, job_ids, clear=clear,
-                                                   levels=placed)
+                                                   levels=placed,
+                                                   projects=share.read(
+                                                       queue_store.jobs(conn)))
         except queue_store.FirstRefused as exc:
             raise QueueRefused(exc.code, exc.problem, exc.hint,
                                exit_code=exc.exit_code) from None
@@ -1914,6 +1927,7 @@ def show(job_id: str | None = None, *, seq: int | None = None,
             job = _found(conn, job_id or "")
         events = queue_store.events(conn, job.seq)
         walkable = queue_store.jobs(conn, ("waiting", "held", "continuing"))
+        projects = share.read(queue_store.jobs(conn))
         later = any(other.seq > job.seq and other.job_id.casefold() == job.job_id.casefold()
                     for other in queue_store.jobs(conn))
         run_rows: dict[str, store.LaunchRow | None] = {}
@@ -1924,7 +1938,7 @@ def show(job_id: str | None = None, *, seq: int | None = None,
     finally:
         conn.close()
     placed = (levels if levels is not None else levels_read.Reader()).place(walkable)
-    walked = queue_store.positions(walkable, placed)
+    walked = queue_store.positions(walkable, placed, projects)
     handoffs = [handoff_shown(job, run, given_on=later) for run in job.runs]
     by_hand = job.state == "running" and (job.last_run or {}).get("ended_by_hand")
     reason = "ended by hand; its session still runs" if by_hand else job.reason

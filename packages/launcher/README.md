@@ -3002,7 +3002,7 @@ The settings, each a flag of `queue add`:
 | `--again JOB` | none | copy an ended job's brief and settings, its harness list included, then lay the flags given over them; a `--harness` given replaces the whole list. A base job's copy is an ordinary job: its fork-base build is not copied |
 | `--handoff-of JOB` | none | replace an unended fix job of the same round and stage from its newest `state: left` hand-off; the old job must be continuing or held after a run. The new job needs its own id and takes the old job's chain and waiters. `--again` does not copy this mark; a command job takes none. A queued job that needs only a new brief takes it with `queue replace` |
 | `--declaration ID` | none | accepted for older callers with a warning, but not checked or kept; it stays unused, and the queue declares each run for the entry that takes it |
-| `--urgent` | off | mark the job urgent: the pick takes it ahead of every job of its level, rank and group that is not urgent, a job of a build too; it orders the job only within its level and rank. An `--again` copy keeps the mark |
+| `--urgent` | off | mark the job urgent: the pick takes it ahead of every job of its project, level, rank and group that is not urgent, a job of a build too; it orders the job only within its level and rank. An `--again` copy keeps the mark |
 | `--level LEVEL` | the plain level | the urgency level of a job with no build: one of rounds' `[levels]` that runs and doesn't ask the operator (see "Urgency levels"). Needs rounds with its levels (`level-needs-rounds`); refused for a name rounds doesn't configure (`no-such-level`, the line listing each level and its doc), a level that runs `never` (`level-never`), one that asks (`level-asks`), and a job tied to a build, which takes its build's level (`level-of-build`). An `--again` copy keeps it, unless it is given a build of its own |
 | `--rank N` | 0 | the job's rank within its level, -99 to 99 (`bad-rank`), higher first; only with a level, given or copied (`rank-without-level`) |
 | `--no-reuse` | off | launch every run fresh: the job never forks a fork base or asks for one, and is never made to wait or end for one (below). It is a queue setting, not a launch row, so the job's rows are the same as without it; `queue show` names it. A command job takes none (`command-takes-no-reuse`) |
@@ -3322,6 +3322,56 @@ A new brief with no rounds line, on a job whose old brief had one, is taken with
 that the job is no longer read as a job of that build; `--pre-merge` on a job that has
 run is kept with a warning that refs are merged only before a job's first run.
 
+### Sharing between projects
+
+The queue adds no places: each lane's free place goes to one project at a time. A lane is
+a rotation entry, with its `max_running` places, or the command lane, with
+`queue.commands_max`. A job counts as the project its work belongs to: its round's
+project when it carries a round step (the round key's part before `/`), wherever it runs;
+else the registered project of its folder (its held place, else its `--cwd`), read once
+per tick for every such folder through projects' `for_paths` (projects' interface 2).
+Every other job counts in one group, `(none)`: a job whose folder is in no registered
+project, and every job outside a round while projects is not installed, too old to offer
+`for_paths`, or its read fails or raises. A failed read stops neither the tick nor `queue
+list`. A fork-base job counts for no project.
+
+The pick merges the walk project by project. The jobs at a level that runs alone (`runs =
+"alone"` in rounds' `[levels]`, critical as shipped) go first, whatever their project.
+Then, by turns, the next job of the project with the fewest jobs running on every lane,
+each job already placed counted as one more; a tie goes to the project whose next job has
+waited longest: since its last run's end for a continuation or a job waiting again after
+a run, else since its add. Inside a project the order is the walk's own (level, rank,
+continuations first, the urgent mark, `queue first`, added order), so an urgent job, a job
+put first and a job of any level that doesn't run alone go ahead of their own project's
+jobs only: a low job of a project with fewer jobs running goes before another project's
+normal one. With one project the order, and every pick, is the walk's own.
+
+On a lane, a job passes a free place over, `share <entry>` (`share commands` on the
+command lane), while another project has fewer jobs running on that lane and a job waiting
+that the lane can take: continuing or waiting, not held, whose work the entry accepts and
+whose harnesses include the entry's (any command job, on the command lane), and that the
+walk has not already found unable to start there (its row refused, no model for its tier,
+no room, a backoff, the memory gate). A job at a level that runs alone is never passed
+over. After the walk, the jobs passed over only for that are walked again, without the jobs
+that were walked and could not start, until a pass changes nothing more, so a place is not
+left empty because the project ahead could not use it. A job that waits on `share` past
+`queue.stall_notice_minutes` is told as a stall, as any long wait is: the lane is too
+small for the projects that use it. Nothing is ended to make a place, and nothing is
+configured.
+
+`queue list` shows the merged order, the one the pick walks, with its positions; each
+waiting row names its project before its reason, and `--json` adds `project` (null for a
+fork base). A job not walked (held, parked, or its level unread) is listed with its
+project's next walked job. `queue show`'s and `replace`'s place, `queue first`'s positions
+and `queue add`'s count of the jobs ahead follow the same order:
+
+    moxi launcher queue list
+    ...
+    waiting:
+      b-1  waiting, position 1 of 3, work build, harness claude, project beta
+      a-2  waiting, position 2 of 3, work build, harness claude, project alpha: full a1
+      a-3  waiting, position 3 of 3, work build, harness claude, project alpha: full a1
+
 ### Urgency levels
 
 With rounds installed and offering its levels (its read API interface 11), the queue
@@ -3348,10 +3398,10 @@ the jobs ahead read the same levels as the pick:
     moxi launcher queue list
     ...
     waiting:
-      fix-b2  waiting, critical, position 1 of 3, work fix, harness claude
-      docs-pass-1  continuing, position 2 of 3, work build, harness claude
-      tidy  waiting, low/2, position 3 of 3, work build, harness claude
-      b4-build  waiting, no position, work build, harness claude: moxi/x B4 is at level parked
+      fix-b2  waiting, critical, position 1 of 3, work fix, harness claude, project moxi
+      docs-pass-1  continuing, position 2 of 3, work build, harness claude, project moxi
+      tidy  waiting, low/2, position 3 of 3, work build, harness claude, project moxi
+      b4-build  waiting, no position, work build, harness claude, project moxi: moxi/x B4 is at level parked
 
 A row names its level after the state where there is something to say: the name, and
 `/N` for a rank that isn't 0; nothing for the plain level at rank 0. `--json` adds

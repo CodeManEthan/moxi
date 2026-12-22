@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- The run queue shares each lane's places between projects. A job counts as its round's
+  project, else as the registered project of its folder (projects' `for_paths`), else as
+  `(none)`; the pick takes the projects by turns, the fewest running first, a tie to the
+  one that has waited longest, and a job passes a free place over (`share <entry>`,
+  `share commands`) while another project with fewer jobs running there has a job
+  waiting for it. Only a level that runs alone goes ahead of every project; the urgent
+  mark, `queue first` and the other levels order the jobs inside their project. `queue
+  list` shows the merged order and each waiting job's project (`project` in `--json`),
+  and `queue show`, `queue first`, `replace` and `queue add`'s count of the jobs ahead
+  follow it.
 - Every launch and queued job now gets a scratch folder of its own under `<launcher cache
   dir>/scratch`, made last before its harness or command starts and named in
   `MOXI_LAUNCHER_SCRATCH`; Claude Code, Codex and Antigravity also get it as an added
