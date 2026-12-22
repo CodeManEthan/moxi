@@ -9277,3 +9277,5 @@ launcher	packages/launcher/src/moxi_launcher/pagehandlers.py	"chosen": True, "fo
 launcher	packages/launcher/tests/test_browser_home_options.py	home_dir = str(ui_shell.env["HOME"])	keep	HOME	HOME
 launcher	packages/launcher/tests/test_browser_home_options.py	backup = str(ui_shell.env["HOME"]) + "/backup-account"	keep	HOME	HOME
 launcher	packages/launcher/tests/test_page.py	return [(a["id"], a["name"], a["marks"], a["chosen"], a["folder"])	keep	folder	folder
+turns	packages/turns/tests/test_grok_user.py	g = Guard(name="removal", calls={"grok": ("run_terminal_command",)}, who="any",	keep	any	any
+turns	packages/turns/tests/test_grok_user.py	release.set()	keep	set	set

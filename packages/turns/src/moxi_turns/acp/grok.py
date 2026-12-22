@@ -19,6 +19,7 @@ import sys
 import tomllib
 from collections.abc import Iterable, Iterator, Mapping
 from pathlib import Path
+from moxi_turns.grok_user import HOST_ENV
 from moxi_turns.results import Agent
 
 from .profiles import Profile
@@ -430,7 +431,9 @@ PROFILE = Profile(
     is_agent=is_grok,
     sign_in_with="run `grok` and sign in there",
     key_env=("XAI_API_KEY", "GROK_CODE_XAI_API_KEY"),
-    spawn_env={"GROK_DISABLE_AUTOUPDATER": "1"},
+    # The mark: on Moxi's own screen turns' Grok hook lets a call run unless a guard's own
+    # judge refuses it.
+    spawn_env={"GROK_DISABLE_AUTOUPDATER": "1", HOST_ENV: "1"},
     session_meta=session_meta,
     instructions="first-prompt",
     start_context="first-prompt",
