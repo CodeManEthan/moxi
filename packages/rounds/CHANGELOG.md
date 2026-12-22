@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- A lane's session asks ssh to end (SIGTERM) when it doesn't end by itself in its time,
+  and kills it only if it is still there after machines' `SSH_END_GRACE_S` (3 s where
+  machines offers no interface 2), so ssh closes its connection and the far side's session
+  goes at once; a second interrupt does the same and is still raised.
+- A write whose update of the index found it locked by other commands writing tries once
+  more, waiting up to 2 s, before it warns that what is kept was not brought up to date.
+- A removal's walk of a folder is the core's (`moxi.owned.mount_points` and
+  `tree_problem`); `removal.mount_points` and rounds' own copy of the mount table are gone.
+  An entry whose error gives no reason is now named with the error's own words.
+- The lander keeps each run's attempt in a cancel of a red read, and the built-in `status`
+  command asks gh for `attempt`. A run read at a later attempt was run again by hand: it is
+  not held as being cancelled or cancelled again past the bound, and its own result counts.
+- A changed path whose name is not UTF-8 is read with each odd byte written as `\xNN`, so
+  a cloud check's result commit that also adds such a file reads as unusable and names it,
+  where every read of it ended in a traceback.
 - A project with no shot runner of its own can set `render.command` to `moxi ui shots`
   (moxi-ui), whose index `moxi rounds render` takes as any command's. The README's "The
   render index" points to the line to copy.
