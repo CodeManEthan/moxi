@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The board's value says how long building usually takes: each line serves its open
+  build's `building`, when its builder first claimed it and when it was handed over, and
+  the board serves `usual`, each repo's range of its newest 40 build times, from 20 on,
+  worked out from the logs the index keeps, with no setting. `moxi rounds claim
+  --no-session` records the claim for a builder working where this machine can't see it,
+  run once by whoever starts it, so its build has a start.
 - A project with no shot runner of its own can set `render.command` to `moxi ui shots`
   (moxi-ui), whose index `moxi rounds render` takes as any command's. The README's "The
   render index" points to the line to copy.
