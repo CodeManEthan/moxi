@@ -595,8 +595,12 @@ def _waiter(ticket) -> str:
 
     fields = ticket.fields
     came = f" from {fields.get('from_host')}" if fields.get("from_host") else ""
+    elsewhere = ""
+    if not check_line.takes_here(ticket):
+        lanes = ", ".join(check_line.lane_names(ticket))
+        elsewhere = f", not for this machine ({f'lanes {lanes}' if lanes else 'no place'} now)"
     return (f"pid {fields.get('pid')} {check_line.run_name(fields)}{came} "
-            f"for {check_line.age(fields.get('since'))}")
+            f"for {check_line.age(fields.get('since'))}{elsewhere}")
 
 
 def _output_stat(found) -> os.stat_result | None:
