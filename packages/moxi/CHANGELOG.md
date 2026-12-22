@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The catalogue lists browsers, the module for the browser profiles your agents may
+  use. The module is marked `unreleased`, and the catalogue's version is 14.
 - `moxi.paths.PYTEST_DEBUG_TEMPROOT_ENV` names pytest's temp-root variable, and
   `moxi.paths.TEST_TREE_MAX_BYTES` the room a test run's tree takes below its temp root,
   sockets included.
