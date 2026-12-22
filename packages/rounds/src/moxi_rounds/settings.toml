@@ -277,7 +277,7 @@ unit = "open questions"
 type = "enum"
 values = ["any", "grouped"]
 default = "any"
-doc = "How a project takes small fixes. any: a fix may have a round of its own. grouped: opening or commissioning a round in a flow with no design step is refused unless moxi rounds fix group makes it, or the opening says with --broken and --proof that something is broken now; the notice timer's pass makes each due group of the small fixes' list and tells the project's lead. A commission goes by the project the build is in. Setting it back to any, or small_fixes_least to 1 or small_fixes_days to 0 while it is grouped, is for the person at the keyboard: moxi config set refuses it inside an agent's session."
+doc = "How a project takes small fixes. any: a fix may have a round of its own. grouped: opening or commissioning a round in a flow with no design step is refused unless moxi rounds fix group makes it, or the opening says with --broken and --proof that something is broken now; the notice timer's pass makes each due group of the small fixes' list and tells the project's lead. A commission goes by the project the build is in. Setting it back to any, or having it grouped with small_fixes_least 1 or small_fixes_days 0, is for the person at the keyboard: moxi config set refuses it inside an agent's session."
 read = "use"
 label = "Small fixes"
 choices = { any = "may each have a round of their own", grouped = "go on the list, and group builds take them" }

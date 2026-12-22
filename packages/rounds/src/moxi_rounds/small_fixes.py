@@ -52,7 +52,7 @@ Each refusal gives the `fix add` command to use instead.
 `--broken use|data|landings --proof PTR` is for a fix to something that is broken in
 use, that loses messages or data, or that stops other builds from landing now; never
 for something that may break later. Setting `small_fixes` back to `any`, or
-`small_fixes_least` to 1 or `small_fixes_days` to 0 while it is `grouped`, is for the
+having it `grouped` with `small_fixes_least` 1 or `small_fixes_days` 0, is for the
 person at the keyboard (`rule_taken_off`, the announcement's `CONFIG_FENCE`).
 
 **By itself.** The notice timer's pass (`pass_due`) looks at each `grouped` project's
@@ -1044,30 +1044,31 @@ def rule_taken_off(now, after) -> str | None:
     """What a change of rounds' config from the settings `now` to `after` does that only
     the person at the keyboard may, for a project or in `defaults`, which every project
     with none of its own reads: it sets `small_fixes` from `grouped` back to `any`, or
-    leaves it `grouped` and makes a group of one fix at once (`small_fixes_least` 1 or
-    `small_fixes_days` 0), where fixes waited for each other before. None when it does
-    neither. The announcement's `CONFIG_FENCE` names this."""
+    comes to `grouped` with a group made of one fix at once (`small_fixes_least` 1 or
+    `small_fixes_days` 0), whichever of the keys it sets. None when it does neither. The
+    announcement's `CONFIG_FENCE` names this."""
     def reads(settings, project: str | None, key: str):
         table = {} if project is None else own.project_table(settings, project)
         default = settings[f"defaults.{key}"]
         return table.get(key, default) if isinstance(table, Mapping) else default
 
     def alone(settings, project: str | None) -> bool:
-        return reads(settings, project, LEAST) == 1 or reads(settings, project, DAYS) == 0
+        return reads(settings, project, SETTING) == GROUPED and (
+            reads(settings, project, LEAST) == 1 or reads(settings, project, DAYS) == 0)
 
     names = {one.casefold(): one for settings in (after, now)
              for one in settings["projects"]}
     asked = [(names[one], names[one]) for one in sorted(names)]
     asked.append((None, "every project with no setting of its own"))
-    asked = [(one, said) for one, said in asked if reads(now, one, SETTING) == GROUPED]
-    lost = [said for one, said in asked if reads(after, one, SETTING) == ANY]
+    lost = [said for one, said in asked if reads(now, one, SETTING) == GROUPED
+            and reads(after, one, SETTING) == ANY]
     if lost:
         return (f"Setting {SETTING} back to \"{ANY}\", so that a small fix of "
                 f"{', '.join(lost)} may have a round of its own,")
     lost = [said for one, said in asked if alone(after, one) and not alone(now, one)]
     if lost:
-        return (f"Setting {LEAST} to 1 or {DAYS} to 0, so that each small fix of "
-                f"{', '.join(lost)} gets a group of its own at once,")
+        return (f"Having {SETTING} \"{GROUPED}\" with {LEAST} 1 or {DAYS} 0, so that each "
+                f"small fix of {', '.join(lost)} gets a group of its own at once,")
     return None
 
 

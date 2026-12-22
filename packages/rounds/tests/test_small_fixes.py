@@ -968,8 +968,11 @@ def agent(monkeypatch):
     (GROUPED, ["set", "rounds", "defaults.small_fixes_days", "0"], PROJ),
     ('[defaults]\nsmall_fixes = "grouped"\n',
      ["set", "rounds", "defaults.small_fixes_days", "0"], "every project with no setting"),
+    ('[defaults]\nsmall_fixes_least = 1\n',
+     ["set", "rounds", "defaults.small_fixes", "grouped"], "every project with no setting"),
 ], ids=["any", "left out", "table unset", "default any", "default unset", "groups of one",
-        "groups of one by default", "no wait by default", "no wait, all by default"])
+        "groups of one by default", "no wait by default", "no wait, all by default",
+        "turned on with groups of one"])
 def test_an_agent_cannot_take_the_rule_off_and_the_person_can(
         project, capsys, write_config, agent, text, argv, whose):
     from moxi import cli
