@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- A green check lasts as long as what it checked. The newest whole check at a build's tip
+  now decides, on this machine, on a lane or in the cloud and by either `check_by`, for the
+  check step, finish, join, the read API's `check_due` and what `show` and the board
+  print. So a lane's green still counts after the lane's words change or the lane is
+  removed, a green here after the check's `workers` or `memory_mib` change, and a green in
+  the cloud after the project goes back to `check_by = "local"`. A later red at the same
+  tip now also ends a green from the cloud. A green here still ends when the project's own
+  `check.scoped` or `check.command` changes, and `check_due` then reads due. A run that
+  was cut (its time limit, memory, a signal, exit 75) hides no earlier result. Every
+  `check.ran` names its `place`, a run here also the words it was declared with
+  (`declared`), and a build's `check` in `show --json` its `place`; records without them
+  are read as before. A check by CI is read as before.
 - rounds can send a project's cloud checks itself. With `cloud_check.start` naming a cloud
   task, `moxi rounds check --wait` and `--if-due` ask for the check, push the tip to the
   check's branch, start the task, wait for its result and record it; `at_once` bounds the
