@@ -1263,6 +1263,14 @@ def test_turned_on_reads_set_and_unset(timed):
     assert turned_on("demo", "name", "set", "x") == []
 
 
+def test_the_refusal_a_released_services_reads_is_still_a_sentence():
+    """moxi-services up to 0.1.3 fills `{harness}` in and shows the text as its refusal."""
+    from moxi import units
+
+    text = units.TIMER_ON_REFUSED.format(harness="Claude")
+    assert "agent session (Claude)" in text and text.endswith(".")
+
+
 # -- a timer turned on whose unit is not written ------------------------------------------
 
 UNWRITTEN = "demo/sweep is not written yet; moxi install demo --units-only writes it"

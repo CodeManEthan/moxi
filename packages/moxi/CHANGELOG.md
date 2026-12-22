@@ -11,8 +11,8 @@
   says the turn-on is the operator's, at their own terminal. The Settings page's own
   write passes for a page signed in at the person's terminal: its child carries
   `MOXI_UI_PERSON=1`, which counts only when no agent is above it and ui's shell is the
-  first Moxi program or unit the process walk meets. `moxi.units.timer_turned_on` and
-  `moxi.units.TIMER_ON_REFUSED`, which served the old refusal, are gone.
+  first Moxi program or unit the process walk meets. `moxi.units.timer_turned_on`,
+  which served the old refusal, is gone.
 - `moxi install`'s "Turn it on?" for a new timer, its install questions whose key is a
   timer switch, and the `--units-only` hold now ask only a run that passes the person
   test. A held timer's line names the way to it: with services installed, `moxi install

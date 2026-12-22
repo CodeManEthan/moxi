@@ -343,6 +343,13 @@ def starts(found, *, env=None) -> dict[str, str | None]:
     return out
 
 
+#: The refusal of turning a timer on from inside an agent's session, `{harness}` its name.
+#: Nothing here uses it, and it must stay: moxi-services up to 0.1.3 reads it, and that
+#: release takes any later 0.1 core.
+TIMER_ON_REFUSED = ("Turning a timer on is for the operator, at their own terminal, and this "
+                    "command runs inside an agent session ({harness}). Ask them to run it.")
+
+
 def switched_timers(module: str, key: str) -> list[str]:
     """The timers of `module` whose switch setting `key` sets (the key itself, or the
     switch table it is an entry of), read through `declarations`; when `UNITS_FROM`
@@ -454,6 +461,7 @@ __all__ = [
     "Stopped",
     "TASK_REFS_ENV",
     "TASK_STATUS_CODES",
+    "TIMER_ON_REFUSED",
     "TakenPath",
     "UNITS_FROM_SECONDS",
     "UnitChange",
