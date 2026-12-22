@@ -780,6 +780,145 @@ def test_the_pick_is_read_after_the_gates_and_keeps_a_build_asked_before(
     assert len(events(path, cloud_check.REQUESTED)) == 1
 
 
+# -- a check that yields to a run on record ---------------------------------------------------
+
+def due(**more):
+    return checking.check(ROUND, "B1", by="coder", if_due=True, **more)
+
+
+@pytest.fixture
+def clocked(monkeypatch):
+    """`clocked(on_sleep)`: a clock that moves by each sleep of a wait, which then calls
+    `on_sleep` with how many there were. Returns the clock, a list of one."""
+    clock, sleeps = [0.0], []
+
+    def write(on_sleep=lambda n: None) -> list[float]:
+        def sleep(seconds):
+            clock[0] += seconds
+            sleeps.append(seconds)
+            on_sleep(len(sleeps))
+
+        monkeypatch.setattr(cloud_check, "_monotonic", lambda: clock[0])
+        monkeypatch.setattr(cloud_check, "_sleep", sleep)
+        return clock
+
+    return write
+
+
+def test_if_due_with_nothing_asked_asks_and_waits_for_the_result(
+        made, configure, repo, tmp_path, clocked):  # noqa: F811 -- fixtures
+    path, tree, bare = made()
+
+    def on_sleep(n):
+        if n == 2:
+            [request] = events(path, cloud_check.REQUESTED)
+            lane_push(tree, request["branch"])
+            session_push(repo, tmp_path, bare, request["branch"], result(tree, repo))
+
+    clocked(on_sleep)
+
+    done = due()
+
+    assert (done.state, done.waited_s) == (cloud_check.GREEN, 2 * cloud_check.POLL_S)
+    assert len(events(path, cloud_check.REQUESTED)) == 1
+
+
+def test_if_due_joins_a_request_that_is_running_and_ends_with_its_time(
+        made, configure, picking, clocked, capsys):  # noqa: F811 -- fixtures
+    from moxi_rounds.cli import main
+
+    path, tree, _bare = made()
+    lane_push(tree, ask().branch)
+    picking(None, wait_s=150)
+    clocked()
+    capsys.readouterr()
+
+    assert main(["check", ROUND, "B1", "--if-due"]) == 1
+
+    said = capsys.readouterr().out
+    assert "in a cloud session: pending" in said and "waited: 120 s" in said
+    assert len(events(path, cloud_check.REQUESTED)) == 1
+
+
+@pytest.mark.parametrize("fields, code", [({}, 0), ({"exit": 1, "failed_ids": ["t::x"]}, 1)])
+def test_if_due_yields_to_a_cloud_result_at_the_tip_with_its_exit(
+        made, configure, repo, tmp_path, clocked, fields, code):  # noqa: F811
+    path, tree, bare = made()
+    branch = ask().branch
+    lane_push(tree, branch)
+    session_push(repo, tmp_path, bare, branch, result(tree, repo, **fields))
+    ask()
+    before = len(log.read_round(path))
+    clock = clocked()
+
+    done = due()
+
+    assert isinstance(done, checking.NotRun) and done.exit_code == code
+    assert clock == [0.0] and len(log.read_round(path)) == before
+
+
+def test_if_due_yields_to_a_run_here_at_the_tip_before_it_reads_the_pick(
+        made, configure, picking, clocked):  # noqa: F811 -- fixtures
+    path, tree, _bare = made()
+    assert checking.check(ROUND, "B1", by="coder", local=True).passed
+    ran = picking([])
+    clocked()
+
+    done = due()
+
+    assert isinstance(done, checking.NotRun)
+    assert (done.commit, done.exit_code, ran()) == (tree.rev(), 0, 0)
+    assert events(path, cloud_check.REQUESTED) == []
+
+
+def test_if_due_says_an_unfinished_check_and_asks_for_nothing(
+        made, configure, repo, tmp_path, clocked, capsys):  # noqa: F811 -- fixtures
+    from moxi_rounds.cli import main
+
+    path, tree, bare = made()
+    cut_result(tree, repo, tmp_path, bare, ask().branch)
+    assert ask().state == cloud_check.UNFINISHED
+    before = len(log.read_round(path))
+    clock = clocked()
+    capsys.readouterr()
+
+    assert main(["check", ROUND, "B1", "--if-due"]) == 1
+
+    assert "in a cloud session: unfinished" in capsys.readouterr().out
+    assert clock == [0.0] and len(log.read_round(path)) == before
+
+
+def test_if_due_runs_a_build_kept_here_though_its_cloud_check_did_not_finish(
+        made, configure, picking, repo, tmp_path, clocked):  # noqa: F811 -- fixtures
+    _path, tree, bare = made()
+    cut_result(tree, repo, tmp_path, bare, ask().branch)
+    assert ask().state == cloud_check.UNFINISHED
+    picking(["a"], not_packages=["a"])
+    clocked()
+
+    assert isinstance(due(), checking.Ran)
+    assert isinstance(due(), checking.NotRun)
+
+
+@pytest.mark.parametrize("wait", [False, True])
+def test_again_beside_if_due_or_wait_asks_afresh_and_waits_only_when_told(
+        made, configure, picking, repo, tmp_path, clocked, wait):  # noqa: F811
+    path, tree, bare = made()
+    first = ask().branch
+    lane_push(tree, first)
+    session_push(repo, tmp_path, bare, first, result(tree, repo))
+    assert ask().state == cloud_check.GREEN
+    picking(None, wait_s=150)
+    clock = clocked()
+
+    done = due(ask_again=True, wait_for_result=wait)
+
+    assert done.branch == f"{first}-r2"
+    assert done.state == (cloud_check.PENDING if wait else cloud_check.ASKED)
+    assert clock == [120.0 if wait else 0.0]
+    assert len(events(path, cloud_check.REQUESTED)) == 2
+
+
 # -- no pre-check ----------------------------------------------------------------------------
 
 def test_a_build_checked_in_the_cloud_owes_no_pre_check(made, configure):  # noqa: F811

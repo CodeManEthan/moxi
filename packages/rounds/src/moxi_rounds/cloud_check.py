@@ -69,6 +69,11 @@ path, the round's lock held only to read and to append:
    there or the project's `cloud_check.wait_s` have passed since the call began. A read
    git couldn't make (`ReadFailed`) is said once and made again at the next poll; the
    last one is refused when the time runs out.
+7. With `if_due`, given with `wait`, step 1 first looks, once, for a run of the check on
+   record at the tip, of any result and wherever it ran, or for a finished build, as an
+   `if_due` check here does (`checking.NotRun`): nothing is then asked or read. A newest
+   request that ended in a `check.unfinished` is said, as by any check, and nothing is
+   asked.
 
 **The gate** (`why_not`): the check step and join's gate 3 of such a build are met by
 the newest `check.ran` of the build recorded `by = "cloud"` at the tip with exit 0, read
@@ -572,7 +577,8 @@ class _Found:
 
 
 def check(name: str, stage: str, *, by: str, settings, home: folders.Home, slug: str,
-          again: bool = False, wait: bool = False, wait_s: float = write.WAIT_S,
+          again: bool = False, wait: bool = False, if_due: bool = False,
+          wait_s: float = write.WAIT_S,
           at: str | None = None, env=None,
           say: Callable[[str], None] | None = None) -> CloudChecked:
     """Ask for, or read, the check in the cloud of the build of `stage` in the round
@@ -580,8 +586,10 @@ def check(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
     says. `again` records a fresh request; `wait` reads a pending result again every
     `POLL_S` seconds up to the project's `cloud_check.wait_s`, saying each wait to
     `say`, and reads again a branch git couldn't read, saying the first such failure.
-    `wait_s` is how long to wait for the round's lock.
+    `if_due` yields at the start to a run on record at the tip. `wait_s` is how long to
+    wait for the round's lock.
 
+    Raises `checking._AlreadyChecked`, with nothing recorded, when `if_due` finds one.
     Raises `KeptHere`, with nothing recorded, for a build its pick keeps on this machine;
     and `Refused` with every condition of the build that does not hold, with a tip
     or worktree that changed during the read, and with a branch git can't read (with
@@ -589,13 +597,14 @@ def check(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
     recorded."""
     started = _monotonic()
     again_now = again
+    look_first = if_due
     picked: set[tuple[str, str]] = set()
     said_failed = False
     while True:
         try:
             done = _once(name, stage, by=by, settings=settings, home=home, slug=slug,
                          again=again_now, wait_s=wait_s, at=at, env=env, say=say,
-                         picked=picked)
+                         picked=picked, if_due=look_first)
         except _ReadRefused as exc:
             waited_s = _monotonic() - started
             limit_s = float(own.cloud_check(settings, exc.repo)["wait_s"])
@@ -605,9 +614,10 @@ def check(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
                 say(f"{exc.unmet[0].reason}; reading it again every {POLL_S:g} s until "
                     f"{limit_s:g} s have passed")
             said_failed = True
+            look_first = False
             _sleep(POLL_S)
             continue
-        again_now = False
+        again_now = look_first = False
         waited_s = _monotonic() - started
         limit_s = float(own.cloud_check(settings, str(done.request["repo"]))["wait_s"])
         if not wait or done.state not in (ASKED, PENDING) or waited_s + POLL_S > limit_s:
@@ -621,9 +631,10 @@ def check(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
 
 def _once(name: str, stage: str, *, by: str, settings, home: folders.Home, slug: str,
           again: bool, wait_s: float, at: str | None, env, say,
-          picked: set[tuple[str, str]]) -> CloudChecked:
+          picked: set[tuple[str, str]], if_due: bool) -> CloudChecked:
     """One pass of `check`: ask, or read once. `picked` holds each tip and merge-base
-    whose pick was read and sends the build to the cloud; this pass adds its own."""
+    whose pick was read and sends the build to the cloud; this pass adds its own. With
+    `if_due` it raises `checking._AlreadyChecked` for a run on record at the tip."""
     where = write.Where(home.project, home.rounds_dir, slug)
     command = f"moxi rounds check {name} {stage}"
     found = _Found()
@@ -632,6 +643,11 @@ def _once(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
         look = checking.look_build(view, name=name, stage=stage, settings=settings,
                                    again=command)
         found.look = look
+        if if_due:
+            already = checking._checked_already(view.state, stage, checking.CHECK,
+                                                name=name, tip=look.tip)
+            if already is not None:
+                raise checking._AlreadyChecked(already)
         if look.unmet or look.tip is None or look.merge_base is None:
             return look.unmet
         if not again:

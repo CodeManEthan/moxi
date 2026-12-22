@@ -1317,6 +1317,11 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
     check does not run and a `precheck_owed.Stopped` says why. `early` runs the parts the
     project runs before that verdict, never the check.
 
+    For a check in the cloud, `if_due` means `wait_for_result` after the same look, made
+    once, at the start: with a run recorded at the tip it gives the `NotRun`, and else it
+    waits for the result. Where the newest request there ended with a check that didn't
+    finish, it says so and asks for nothing. Beside `ask_again` it changes nothing.
+
     `first` puts the run's tickets ahead of every other waiting check, as `moxi rounds
     line --first` does; a check that takes no place here is not changed by it.
 
@@ -1399,10 +1404,15 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
         from . import cloud_check
 
         cloud_check.refuse_elsewhere(urgent=urgent, lane=lane)
+        # An asked-for fresh run looks for no run on record and waits only when told to.
+        yields = if_due and not ask_again
         try:
             return cloud_check.check(name, stage, by=by, settings=settings, home=home,
-                                     slug=slug, again=ask_again, wait=wait_for_result,
+                                     slug=slug, again=ask_again,
+                                     wait=wait_for_result or yields, if_due=yields,
                                      wait_s=wait_s, at=at, env=env, say=say)
+        except _AlreadyChecked as exc:
+            return exc.found
         except cloud_check.KeptHere as exc:
             # From here on the run is the one `--local` makes.
             if say is not None:

@@ -2213,11 +2213,14 @@ def _declare_check(verbs) -> None:
     parser.add_argument("--again", action="store_true",
                         help="for a check in a cloud session: ask for a fresh run at the "
                              "same tip, on a branch of its own (-r<n>), after a result "
-                             "that was not green or a run that left none")
+                             "that was not green, a check that didn't finish or a run "
+                             "that left no result; it changes nothing for a build whose "
+                             "pick has it checked here")
     parser.add_argument("--wait", action="store_true",
                         help="for a check in a cloud session: read a pending result again "
                              "every 60 s until it is there or the project's "
-                             "cloud_check.wait_s pass")
+                             "cloud_check.wait_s pass; it changes nothing for a build "
+                             "whose pick has it checked here")
     parser.add_argument("--local", action="store_true",
                         help="for a build checked in a cloud session: run its scoped "
                              "check here, as a project checked here would, in place of "
@@ -2237,7 +2240,9 @@ def _declare_check(verbs) -> None:
                              "check line, then the check; a part that fails ends it, exit "
                              "1. Where the project's check table sets wait_for_verdict, "
                              "only the parts precheck_before_verdict names run until a "
-                             "publishable verdict counts at the tip, and it exits 0")
+                             "publishable verdict counts at the tip, and it exits 0. "
+                             "For a check in a cloud session it reads for a run at the "
+                             "tip once, at its start, then does what --wait does")
     parser.add_argument("--early", action="store_true",
                         help="with --if-due: run only the parts precheck_before_verdict "
                              "names, whatever the verdict, and never the check; nothing "
