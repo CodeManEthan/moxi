@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A comms message of the operator's own approves only when it carries comms' person mark,
+  and the refusal names that way (`in a comms message of their own that says "approve
+  CODE"`) only when the running comms daemon keeps the mark (comms interface 11). An
+  older comms gives no mark, so its messages from the operator's lane approve nothing.
 - Turning a timer or a daemon on needs the operator's approval of exactly what it runs
   and when, unless the operator runs the command at their own terminal
   (`moxi.terminal.person()`). Daemons need an approval now too. Any other run's
