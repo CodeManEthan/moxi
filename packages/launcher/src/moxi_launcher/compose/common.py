@@ -29,6 +29,7 @@ import os
 import re
 import stat
 import subprocess
+import sys
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -1231,6 +1232,79 @@ def check_sizes(argv: Sequence[str], *, values: Mapping[str, object],
             raise TooLong(what, size, WORD, "bytes")
 
 
+# -- a sandboxed memory snapshot seat ---------------------------------------------------
+
+@dataclass(frozen=True)
+class Sandbox:
+    """How a harness puts a sandboxed memory snapshot seat's shell calls in an operating
+    system sandbox: `mechanism`, what carries it, and `minimum`, the oldest version of the
+    harness whose mechanism the launch checks take; or, for a harness with none, `missing`,
+    why it has none."""
+
+    mechanism: str = ""
+    minimum: str = ""
+    missing: str = ""
+
+
+#: Each harness's mechanism for the `memory_snapshot_sandboxed` row. Claude Code's own
+#: command sandbox alone carries it; a harness not named here has no command sandbox of
+#: its own either.
+SANDBOXES: Mapping[str, Sandbox] = MappingProxyType({
+    "claude": Sandbox(mechanism="Claude Code's own command sandbox", minimum="2.1.323"),
+    "codex": Sandbox(missing="its sandbox modes leave reads open across the disk, so they "
+                             "can't hide a live folder"),
+    "opencode": Sandbox(missing="it has no command sandbox of its own"),
+    "pi": Sandbox(missing="it has no command sandbox of its own"),
+})
+#: A harness the table doesn't name.
+NO_SANDBOX = Sandbox(missing="it has no command sandbox of its own")
+#: Claude Code's shell-call prefix, which a sandboxed seat refuses from the launch's
+#: environment: it would wrap the agent's commands with a program the sandbox doesn't know.
+SHELL_PREFIX_ENV = "CLAUDE_CODE_SHELL_PREFIX"
+#: The systems a sandboxed seat runs on, as `sys.platform` starts.
+SANDBOX_SYSTEMS = ("darwin", "linux")
+
+
+class SandboxRefused(catalog.Refused):
+    """A sandboxed memory snapshot seat that can't start as asked: the system, the
+    harness, a launch check, or a setting and its file."""
+
+    code = "memory-snapshot-sandboxed"
+
+
+def sandbox_of(harness: str) -> Sandbox:
+    """`harness`'s row of the sandbox table."""
+    return SANDBOXES.get(harness, NO_SANDBOX)
+
+
+def refuse_sandbox(harness: str, env: Mapping[str, str], *,
+                   system: str | None = None) -> Sandbox:
+    """The mechanism of a sandboxed seat on `harness`, launched from `env`. Raises
+    `SandboxRefused` on a system other than Linux and macOS, for a harness with no
+    mechanism (a limit of this version), and when `env` carries its own
+    `CLAUDE_CODE_SHELL_PREFIX`."""
+    row = "memory_snapshot_sandboxed"
+    system = sys.platform if system is None else system
+    if not system.startswith(SANDBOX_SYSTEMS):
+        raise SandboxRefused(row, f"a seat's OS sandbox runs on Linux and macOS, not "
+                                  f"{system}; here the snapshot-read guard and the "
+                                  "after-run check stand alone",
+                             "launch the seat with memory_snapshot_sandboxed off")
+    found = sandbox_of(harness)
+    if not found.mechanism:
+        raise SandboxRefused(row, f"a {harness} seat can't be sandboxed in this version: "
+                                  f"{found.missing}",
+                             "launch it with memory_snapshot_sandboxed off, or launch a "
+                             "claude seat")
+    if (env.get(SHELL_PREFIX_ENV) or "").strip():
+        raise SandboxRefused(row, f"the launch's environment sets {SHELL_PREFIX_ENV}, "
+                                  "which would wrap the seat's commands with a program "
+                                  "the sandbox doesn't know",
+                             f"unset {SHELL_PREFIX_ENV} for the launch, or launch with "
+                             "memory_snapshot_sandboxed off")
+    return found
+
+
 __all__ = ["BASE_NAMES", "BASE_PREFIXES", "CALLER_FIRST_NAMES", "CODEX_KEEP", "COMMANDS",
            "CREDENTIAL", "ENV_CLASS", "HEADER", "KEEP_WARM_ENV", "KEEP_WARM_LINE",
            "PROFILE_ENVS", "PROVIDER_SWITCHES", "RECORDED", "RECORDED_PREFIXES",
@@ -1240,6 +1314,8 @@ __all__ = ["BASE_NAMES", "BASE_PREFIXES", "CALLER_FIRST_NAMES", "CODEX_KEEP", "C
            "WINDOWS_BASE_NAMES", "WINDOWS_LINE", "WORD", "Additions", "Composition",
            "BYPASS",
            "CacheWords",
+           "NO_SANDBOX", "SANDBOXES", "SANDBOX_SYSTEMS", "SHELL_PREFIX_ENV",
+           "Sandbox", "SandboxRefused", "refuse_sandbox", "sandbox_of",
            "Context", "NoBrief", "NotYet", "PromptFile", "SETTINGS_SUFFIX",
            "SKIP_BYPASS_WARNING", "SettingsFile", "TooLong", "TurnsAdditions",
            "Unreadable", "agent_role", "base_env",

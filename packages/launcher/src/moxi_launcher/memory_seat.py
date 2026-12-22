@@ -121,6 +121,8 @@ from . import catalog
 
 #: The launcher row that names a memory snapshot.
 ROW = "memory_snapshot"
+#: The launcher row that puts a seat's shell calls in its harness's OS sandbox.
+SANDBOXED_ROW = "memory_snapshot_sandboxed"
 #: memory's interface that publishes the seat calls (`snapshot_plan`, `make_snapshot_run`).
 MEMORY_INTERFACE = 5
 #: notes' interface whose `notes_dir` and `NOTES_DIR_ENV` a seat's notes stamp uses.
@@ -182,6 +184,16 @@ def condition(harness: str | None) -> str | None:
     return "needs a newer memory that publishes its memory snapshot seat"
 
 
+def sandbox_condition(harness: str | None) -> str | None:
+    """Why the `memory_snapshot_sandboxed` row can't be offered here, or None when the
+    installed memory publishes its sandbox calls."""
+    del harness
+    api = memory_api()
+    if api is not None and callable(getattr(api, "sandbox_rules", None)):
+        return None
+    return "needs a newer memory that publishes its seat's sandbox calls"
+
+
 @dataclass(frozen=True)
 class Seat:
     """One launch's seat, as composition planned it: `name`, the snapshot's name;
@@ -190,7 +202,9 @@ class Seat:
     `run_dir`, the run folder the launch makes; `stamps`, every variable of the plan and
     the frozen notes folder; `notes_dir`, the launch's live notes folder, None when it has
     none; `warning`, the guard's line, None for a harness it reads whole; `inherited`,
-    whether the snapshot came from the caller's seat."""
+    whether the snapshot came from the caller's seat; `sandboxed`, whether its shell
+    calls run in its harness's OS sandbox (`memory_snapshot_sandboxed`, or a caller's
+    sandboxed seat)."""
 
     name: str
     snapshot: str
@@ -201,6 +215,7 @@ class Seat:
     notes_dir: str | None = None
     warning: str | None = None
     inherited: bool = False
+    sandboxed: bool = False
 
 
 # -- reading ------------------------------------------------------------------------------
@@ -217,6 +232,10 @@ def plan(values: Mapping[str, object], *, request_id: str, env: Mapping[str, str
     api = memory_api()
     caller_run = str(env.get(api.SNAPSHOT_ENV) or "") if api is not None else ""
     if not named and not caller_run:
+        if values.get(SANDBOXED_ROW):
+            raise SeatRefused(SANDBOXED_ROW, f"{SANDBOXED_ROW} sandboxes a memory snapshot "
+                                             "seat, and this launch names no snapshot",
+                              f"name the snapshot with {ROW}, or leave {SANDBOXED_ROW} out")
         return None
     if api is None:
         from .compose.common import NotYet
@@ -251,6 +270,9 @@ def plan(values: Mapping[str, object], *, request_id: str, env: Mapping[str, str
                           + ("resume" if resume else "fork")
                           + " it from inside its seat")
     stamps = {str(k): str(v) for k, v in dict(found.env).items()}
+    sandboxed = bool(values.get(SANDBOXED_ROW)) or _caller_sandboxed(api, env)
+    if sandboxed:
+        stamps[str(api.SNAPSHOT_SANDBOXED_ENV)] = "1"
     notes_dir = None
     if "notes" in links:
         stamped, notes_dir = _notes(values, live, found)
@@ -260,7 +282,13 @@ def plan(values: Mapping[str, object], *, request_id: str, env: Mapping[str, str
                 seat_dir=str(found.seat_dir), run_dir=str(found.run_dir), stamps=stamps,
                 notes_dir=notes_dir, warning=guard_warning(harness, str(
                     values.get("target") or "")),
-                inherited=not named)
+                inherited=not named, sandboxed=sandboxed)
+
+
+def _caller_sandboxed(api: Any, env: Mapping[str, str]) -> bool:
+    """Whether the caller runs in a sandboxed seat, whose child is sandboxed too."""
+    name = getattr(api, "SNAPSHOT_SANDBOXED_ENV", None)
+    return bool(name) and (env.get(name) or "").strip() not in ("", "0")
 
 
 def _cwd(values: Mapping[str, object]) -> str:
@@ -607,6 +635,11 @@ def make_run(seat: Seat, *, request_id: str, env: Mapping[str, str] | None,
 
         raise NotYet(ROW, f"{ROW} needs a memory that publishes its memory snapshot seat",
                      f"upgrade {names.distribution('memory')}, or leave {ROW} out")
+    if seat.sandboxed:
+        raise SeatRefused(SANDBOXED_ROW, "this launcher can't yet run a sandboxed seat's "
+                                         "launch checks (the version, the settings loaded, "
+                                         "the probe turn), so it starts no sandboxed seat",
+                          f"launch with {SANDBOXED_ROW} off")
     try:
         made = api.make_snapshot_run(seat.snapshot, launch_id=request_id,
                                      work_dir=seat.work_dir, notes_dir=seat.notes_dir,

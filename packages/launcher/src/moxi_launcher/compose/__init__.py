@@ -163,6 +163,8 @@ def context(values: Mapping[str, object], *, request_id: str,
                             harness=str(harness),
                             resume=bool((replay or {}).get("resume")),
                             fork=bool((replay or {}).get("fork_of")))
+    if seat is not None and seat.sandboxed:
+        common.refuse_sandbox(str(harness), {**env, **launch_env})
 
     brief = values.get("brief") or _read("brief_file", values.get("brief_file"))
     handoff_text = _read("handoff", values.get("handoff"))
