@@ -257,7 +257,8 @@ def words(stop: Mapping) -> str:
     which = f"the copy of {cloud.link(key)}" if isinstance(key, str) else "a copy"
     began = cloud.stamp_seconds(stop.get("began_at")
                                 if isinstance(stop.get("began_at"), str) else None)
-    when = f" at {times.moment(began)}" if began is not None else ""
+    if began is not None:
+        which += f" at {times.moment(began)}"
     if stop.get("is_spent"):
         turns = stop.get("turns")
         used = [("turns unknown" if turns is None
@@ -265,10 +266,10 @@ def words(stop: Mapping) -> str:
         used.append("cost unknown" if stop.get("cost_usd") is None
                     else _cost(stop["cost_usd"]))
         models = ", ".join(str(name) for name in stop.get("models") or ())
-        said = (f"{which[0].upper()}{which[1:]}{when} used a model: {', '.join(used)}"
+        said = (f"{which[0].upper()}{which[1:]} used a model: {', '.join(used)}"
                 + (f", on {models}" if models else ""))
     else:
-        said = (f"Moxi couldn't check whether {which}{when} used a model: "
+        said = (f"Moxi couldn't check whether {which} used a model: "
                 f"{stop.get('why') or NEVER_CAME_BACK}")
     return (f"Moxi stopped copying your cloud Claude Code sessions. {said}. Nothing more is "
             f"copied until you turn it on again: {ENABLE_COMMAND}")
