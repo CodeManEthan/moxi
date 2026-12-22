@@ -263,6 +263,7 @@ would otherwise ask about (the row `asking.<harness>`):
 | Codex | `config.toml` in `CODEX_HOME`, else `~/.codex`: `default_permissions`, then `sandbox_mode`; independently, `approvals_reviewer` | `:danger-full-access`, `:workspace`; `danger-full-access`, and `workspace-write` except on Windows; `auto_review` |
 | Grok | `config.toml` in `GROK_HOME`, else `~/.grok`: under `[ui]`, `permission_mode`, then `yolo`, then `approval_mode`; Claude Code's `permissions.defaultMode` too | `always-approve`, `auto`, `bypassPermissions`; `true`; `always-approve`; Claude Code's `bypassPermissions` |
 | Muse | `muse/settings.json` in `XDG_CONFIG_HOME`, else `~/.config`: `permissions.default_profile` | `:unrestricted` |
+| OpenCode | `opencode.json` and `opencode.jsonc` (comments allowed in both) in `opencode` in `XDG_CONFIG_HOME`, else `~/.config/opencode` (`config.json` there too), in `~/.opencode`, in `OPENCODE_CONFIG_DIR` where it is set, and in the administrator's folder (`/etc/opencode`, on macOS `/Library/Application Support/opencode`, on Windows `opencode` in `ProgramData`); and the file `OPENCODE_CONFIG` names: `permission`, a word or a table, in each file | `"allow"`, `{"*": "allow"}`, `{"external_directory": "allow"}` |
 
 The warning names the file, the key and the value, says how to put it back, and says when
 your `[defaults]` do the same. Some of these values turn off only part of the asking:
@@ -276,10 +277,12 @@ and Grok also reads Claude Code's saved default mode. Which of the two older key
 isn't confirmed, so `approval_mode = "always-approve"` warns beside `yolo = false` too. Grok's `auto` is already its default
 in a terminal window; it lets calls run unasked in `grok -p` and `grok agent`.
 A file that doesn't read warns too, and a value nobody has tried says so. The doctor reads
-only the folder its own environment names, writes nothing, and opens no sign-in file. It
+only the places its own environment gives, writes nothing, and opens no sign-in file. It
 doesn't read a project's settings, the single calls you have allowed (Claude Code's
 `permissions.allow`). Where Muse keeps its file on macOS isn't confirmed, so there its row
-says it wasn't looked at. OpenCode and Copilot have no row in this check.
+says it wasn't looked at. OpenCode merges all of its files, so each is read, and a value
+that warns in any of them warns, whichever of them wins; a table other than the two above
+is a value nobody has tried. Copilot has no row in this check.
 
 **Grok, and other plain harnesses.** Grok is a plain harness: its catalog file says
 everything a launch needs (the command, its modes, the targets each mode runs in, where
@@ -1820,9 +1823,9 @@ completion notice of a background shell or a subagent. The handoff doesn't know 
 the run ends `changed` (`later-turn`) with the session left as it was, and the session is
 told to bring its handoff up to date and run the command again. That note waits until no
 turn is open, for up to `relaunch.wait_s`, and isn't sent once the agent has asked again, so
-it never calls off the next relaunch. The note of a relaunch that gave up waiting goes at
-once: it can call off one that the agent asked for in the turn still open then, once. An
-agent that gets one message after another may have to ask more than once.
+it never calls off the next relaunch. The note of a relaunch that gave up waiting
+(`expired`) waits the same way, with its own words. An agent that gets one message after
+another may have to ask more than once.
 
 Two gaps are left, both when the session's turns endpoint is replaced while the turn the
 agent asked in is still open. If that turn ends before the new endpoint is up, the next turn
@@ -3005,7 +3008,9 @@ is ended by its waiter and the job fails `held-screen`, naming the screen, never
 than its wall clock; the held notice and `queue list` name that end time while it is
 still to come. Agy's quota card is different: the waiter reads its reset — a `Resets in`
 duration on the 1.5.x card, or a clock time such as `Resets 10:47 PM.` on agy 1.6.0's
-card, read as that time's next occurrence in the machine's local zone — records that
+card, read as that time's next occurrence in the machine's local zone, with `today at`
+before it read the same way and `tomorrow at` (`Resets tomorrow at 1:24 AM.`) as that
+time on the next calendar day there — records that
 the run's harness and account have no room until then, sends one notice quoting the
 card's own first sentence and ends the run, pressing nothing in 1.6.0's picker below
 the input box. Before it records, the waiter asks usage once for that account's
@@ -3556,7 +3561,10 @@ waiting with `--after` bound to it, and runs it once more after usage's stated r
 the lane's 60-to-900-second backoff. A second synthetic-only run in a row fails the job
 and tells its owner to queue it again with `--again`. A run with a real model request
 before or after the synthetic reply keeps its ordinary outcome, as does a transcript
-read that cannot prove the narrower result.
+read that cannot prove the narrower result. A forked run's transcript starts with a copy
+of the session it forked, so for it only the requests and replies dated after its harness
+started count; an undated one counts, and a fork whose start time wasn't recorded keeps
+its ordinary outcome.
 
 A plain harness whose process exits 0, and a slot whose end is clean, succeeds regardless
 of free text in its run log. Only the harness's structured JSON output with `is_error`
@@ -3690,17 +3698,16 @@ With the UI shell installed (`moxi install launcher --with ui`), the launcher wo
 shell's Home and has no page of its own: the band shows no Launcher entry. It gives the
 shell eight pieces: the box on Home that starts a session, the Sessions row under it, the
 Queue row, the Launches row last of Home's rows, a launched session's state, red when it
-needs a look, a
-block on the modules view listing each running launched session with its state, a block
-there listing the run queue's jobs with their state (see "The run queue"), and its facts on
-the Projects page.
+needs a look, a block under the launcher's Components on the Modules page listing each
+running launched session with its state, a block there listing the run queue's jobs with
+their state (see "The run queue"), and its facts on the Projects page.
 
 - **Launch** from Home's box (below): the place, a seat or a project preset, the harness
   and model chip, `Options` with every other row of the catalog, and a preview with every
   reason the launch would be refused. Presets are made and changed in the box's side
   sheet.
 - **Running sessions** show on Home's Sessions row, and in the `sessions` block on the
-  modules view, which gives each one's state, whether it needs a look, and its relaunch,
+  Modules page, which gives each one's state, whether it needs a look, and its relaunch,
   recycle and keep-warm lines. The block's heading is plain text; with nothing running it
   reads "No launched session is running. Start one from Home's box, or with `moxi
   launcher run`." With sessions installed, the Sessions page's running rows show the
@@ -4039,7 +4046,7 @@ job is not counted. Its report carries three count figures, `running`, `waiting`
 `held`, zeros included, and never needs the user. With no such job, and until the queue is
 first read, it reports nothing and Home shows no row. When a later read fails, the row
 keeps its last line until a read succeeds, as the Sessions row does. The row neither
-opens nor links anywhere: the whole queue is still the `queue` block on the modules view.
+opens nor links anywhere: the whole queue is still the `queue` block on the Modules page.
 It reads `GET /api/queue` when it is placed and when the page is shown again, and follows
 the stream's topic `queue`. The phone's gateway reaches no queue route, so the phone's
 Home shows no Queue row.
@@ -4226,7 +4233,7 @@ A refusal prints one line ending in a short code, such as `[off-posture]`, and a
 | projects | `project` keys, a project's agent listing, a directory's project key; with ui, the launcher's facts on the Projects page; the Projects, Topics and Agents tabs of Home's place menu | `cwd` paths and scratch launches only; the place menu is One-offs' list alone |
 | notes | the `notes_dir` row, and notes' handoff folder; a launch notes gives no notes directory has none; the `inbox` row, a launch in a new inbox one-off, with `+ New inbox folder` and the kept inbox folders in Home's place menu, and its Topics tab | the launcher's own handoff folder; no `inbox` row, inbox folders or Topics tab |
 | usage | the `warn_at`, `recycle_at_limit`, `stop_at`, `stop_at_commit` and `hand_in_root` rows; a queued run's 1x notice and harness-specific queue stop | the rows are not offered; queued runs run unmarked, the gap shown |
-| ui | Home's box, Sessions row, Queue row and Launches list, the sessions and queue blocks on the modules view, and its state views on other pages | the command line only |
+| ui | Home's box, Sessions row, Queue row and Launches list, the sessions and queue blocks on the Modules page, and its state views on other pages | the command line only |
 | sessions | the latest thing said in each running session, on Home's Sessions row; `Open` and `All sessions` go to the sessions page | the row shows when each session was launched; `Open` goes to the launch's row in Home's Launches list, and `All sessions` to turns' Live sessions, or without turns to Home's Launches list |
 | cloud | `Cloud` under the caret of Home's box: a session started on claude.ai from a link, through cloud's start; with interface 2, its `Notes` line | no `Cloud` choice |
 | connector | the `work` section of the connector's `startup` tool in the Claude apps; it brings the `secrets` extra (see "In the Claude apps") | no section |

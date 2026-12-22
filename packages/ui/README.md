@@ -108,6 +108,46 @@ the core's README lists them). [docs/settings.md](https://github.com/CodeManEtha
 says what each does on the page, what a save does, and the page's routes. The page is not
 on the phone.
 
+## The Modules page
+
+Modules, in the band's setup group, opens `/m/ui/modules`: what is wrong, then every
+installed module, then what you could add. It reads the doctor run the shell keeps, the
+installed modules as `moxi modules --json` lists them, and the local catalogue.
+
+- **Health.** The line Home's Health row says, `checked <time>` and `Check again`. Under
+  it, each failing check and then each warning, in the doctor's order: its detail, its
+  module and name, and its fix to copy. Past five, the warnings fold into one line that
+  names their modules. A row a module marks with `needs` (a part that isn't installed) is
+  never shown or counted.
+- **Installed.** The core and every installed module, one row each: its summary, its
+  verdict from the kept run (`2 checks failing`, `1 warning`, `5 checks pass`, `not
+  checked yet` for a module installed after the run) and its version. Failing rows come
+  first, then warnings, then the rest by name. `Open` shows, under the row, its checks with
+  `Check <name>`, which runs the doctor for that module alone and shows its answer in the
+  row; the checks not in use; on ui's row its page servers; the modules it requires and the
+  ones that use it; its page and `Settings › <name>`; and last its Components, whose `Show`
+  places the module's blocks.
+- **Could add.** Folded, and shown only when there is something: each module in the
+  catalogue that isn't installed, with its summary and what each installed module says it
+  brings, and each extra of an installed module that isn't installed, each with its
+  install line and `Copy`. No button installs anything.
+
+Each piece has an address: `modules/<name>` opens that module's row (`moxi` is the core),
+`modules/<name>/checks` with every check shown, `modules/<name>/components` with its blocks
+placed, `modules/ui/servers` with the page servers shown, and `modules/add` shows Could add.
+An address naming a module that isn't installed opens the page with
+`<name> isn't installed here.` at its foot.
+
+On the phone the page is read-only: each problem as one line, the module's checks as counts,
+and its Components; no fix, `Copy`, `Check again`, links or Could add.
+
+The page reads `GET /m/ui/api/modules` (the topic `ui.modules`), `GET /m/ui/api/checks`
+(the topic `ui.checks`) and `GET /m/ui/api/catalogue`, which the phone can't reach:
+`{at, error, modules: [{name, summary, install, state}]}`, each catalogue module with its
+state here (`present`, `broken` or `absent`). The shell reads the catalogue with `moxi
+modules --available --json` beside each read of the listing, never with `--refresh`, so it
+touches no network; a failed read keeps the last good rows with its reason in `error`.
+
 ## The band of pages
 
 The band lists every page by name under the top line, the day's pages first and the
@@ -692,6 +732,11 @@ place), except a fetch started by another module's script already in the page, s
 a Home row reading its own module on a timer: the check tells those apart by the call
 stack that started each fetch. A fetch from an element of another module that the
 component placed itself still counts.
+
+`TestShell(kept=…)`, and the `kept` key of `ui_shell_options`, writes a doctor run to ui's
+`checks.json` before the shell starts, so Home's Health row and the Modules page read a run
+the test chose; `leave_out` names installed modules, and as `<module>[<extra>]` extras, the
+shell's snapshot leaves out, as if they weren't installed.
 
 A signed-in page opens on the shell's document at `LANDING_PATH` (`/m/ui/blank`), which
 places no module's component, so a test shell starts a module's page server only when a
