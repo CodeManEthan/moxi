@@ -1,0 +1,19 @@
+{
+  "tip": "9442facaf273259f7c70e6b943d8a2e2ea9c54e1",
+  "base": "088fc7e45fea773276b686eaeb8b1e67dbaf3bc9",
+  "command": "uv run --locked moxi-dev check --base '088fc7e45fea773276b686eaeb8b1e67dbaf3bc9'",
+  "exit": 0,
+  "packages": {
+    "comms": "passed",
+    "connector": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "comms": 54,
+    "connector": 0
+  },
+  "duration_s": 870,
+  "notes": "All steps passed. git 2.43.0 (git-core PPA blocked by the sandbox, older than 2.54); Chromium 1243 symlinked as 1248; memory not capped (no systemd user manager)."
+}
