@@ -762,9 +762,9 @@ reach, and is passed over. For a red system, only that system's failed jobs are 
 the tests each one's own log names as `FAILED`, or the job alone where it names none.
 Each log is read by the job's id (`gh api repos/<repo>/actions/jobs/<job>/logs`), within
 `ci.status_timeout_s` for the run's logs together; a run whose failed jobs don't all have
-an id is read by `gh run view <run> --log-failed`. The target's reference run is the
-newest completed run of the same
-workflow that `gh run list --branch <ci.systems_reference>` lists, read by its branch,
+an id is read by `gh run view <run> --log-failed`. A job's own log holds every step, so a
+`FAILED` line of a step that passed names its test too. The target's reference run is the
+newest completed run of the same workflow that `gh run list --branch <ci.systems_reference>` lists, read by its branch,
 never by commit; its failures on the same system's jobs excuse the build's: a test the
 reference failed there is excused, and a job that failed naming no test is excused only
 by the same job failing with no test named in the reference. A reference with no job of
