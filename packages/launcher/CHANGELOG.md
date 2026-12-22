@@ -18,6 +18,12 @@
   `declarations` row of kind `request` (schema step 15), read at the tick and answered at
   the terminal whether the allow list is on or off; an agent quotes a yes given in its
   session with `moxi launcher answer ID yes --said WORDS`.
+- The wake guard's judge raises `wake.CacheUnread`, where it passed the call, when a kill
+  would end processes of another session whose cache can't be read (cache's read fails,
+  or cache is installed and doesn't load) and no session the kill reaches is cold; a
+  cold one still refuses first. turns lets the call run, and the agent reads turns' one
+  line for a broken guard. The launcher's guards file names, in `SETTING_KEYS` beside
+  `GUARDS`, the settings each guard's verdict depends on.
 - A launch an agent makes itself that types a seat's comms name without `--seat` is
   refused (`seat-name`, exit 3), naming the seat's command; a person's launch, a launch
   asked on Home and one the launcher makes are not. Interface 10 adds `seat_name`, whether

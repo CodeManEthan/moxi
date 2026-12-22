@@ -2656,12 +2656,20 @@ nothing.
 
 What passes: a kill of your own session's processes, of a session's own harness process
 (that ends the session rather than waking it), of processes under no session, or under a
-session whose cache is warm, fresh or can't be read. A command the shell reader doesn't
+session whose cache is warm, fresh or unknown, or has no cache read (cache isn't
+installed, or the session's harness has none). A command the shell reader doesn't
 read passes too: one that needs running to know what it does (a variable, `eval`,
 `printf ... | sh`, a script file, an option of `sudo` or `env` the reader doesn't know,
 such as `sudo --login`), a target the guard can't work out (a file it reads), and a kill
 written in another language, which the guard doesn't see. If the guard breaks or runs
 late, the call goes ahead.
+
+A cache that can't be read (cache's read fails, or cache is installed and doesn't load)
+is no verdict. When a kill would end processes of such a session, the guard looks at
+every other session the kill reaches first: a cold one refuses the call. Otherwise the
+guard breaks: the call goes ahead, and the agent reads turns' one line saying the guard
+couldn't check it. A kill that reaches no other session's processes reads no cache, and
+never breaks this way.
 
 The guard is on by default where turns and cache are installed. Turn it off with
 `moxi config set launcher wake_guard.enabled false`; naming `launcher.wake` on turns'
