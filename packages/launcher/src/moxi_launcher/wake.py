@@ -61,13 +61,16 @@ target under no listed session are not this guard's.
 **Whether that session is cold.** cache's read of the session, under the launch's own
 config folder when the launcher started it (`recycle.cache_read`); a launch log that can't
 be read leaves the session read as one the launcher didn't start. `cold` refuses; `warm`,
-`fresh`, `unknown` and `no-cache` (cache is not installed, or the launch's harness has no
-cache read) pass.
+`fresh`, `no-cache` (cache is not installed, or the launch's harness has no cache read) and
+an `unknown` cache came to by reading (no record of the session, a request with no time)
+pass.
 
-**What raises.** A read that fails (cache raises, or cache is installed and its API doesn't
-load) is no answer. Every owner is looked at first: a cold one refuses the call whatever
-the others' reads did, and only when none reads cold and one couldn't be read does the
-judge raise `CacheUnread`. A command that ends nothing, or only the caller's own
+**What raises.** A read that fails is no answer: cache is installed and its API doesn't
+load, cache's `unknown` says it couldn't read what it needed (`UNREAD_CODES`), or the
+launch log couldn't be read and cache, asked without it, reads the session `unknown`.
+Every owner is looked at first: a cold one refuses the call whatever the others' reads
+did, and only when none reads cold and one couldn't be read does the judge raise
+`CacheUnread`. A command that ends nothing, or only the caller's own
 processes, a harness process itself or processes under no listed session, reads no cache
 and never raises.
 
@@ -103,12 +106,23 @@ CALLS = {"claude": ("Bash", "PowerShell"), "codex": ("Bash",)}
 MATCH = {"command": "kill|taskkill|stop-process|spps"}
 #: The judge's bound, in milliseconds (clamped to turns' `guards.max_wait_ms`).
 DEADLINE_MS = 2000
-#: The cache kind that refuses.
-COLD = "cold"
+#: The cache kind that refuses, and the one a failed read comes back as.
+COLD, UNKNOWN = "cold", "unknown"
 #: How far up a target's parents are walked before it counts as under no session.
 WALK_LIMIT = 64
-#: What `CacheUnread` says: turns puts it in the line the model reads, so it names no
-#: session.
+#: The codes of cache's `unknown` that say the read failed: cache never raises, so a
+#: record, a config file or a lifetime table it can't read comes back as one of these.
+UNREAD_CODES = frozenset({
+    # keep-sorted start
+    "config-error",
+    "read-failed",
+    "source-unreadable",
+    "table-not-loaded",
+    "unreadable",
+    # keep-sorted end
+})
+#: What the judge's `CacheUnread` says: turns puts it in the line the model reads, so it
+#: names no session.
 UNREAD = "the cache of a session whose processes this call would end could not be read"
 
 _POWERSHELL_TOOLS = frozenset({"PowerShell"})
@@ -121,8 +135,9 @@ _GROUP = re.compile(r"-\d+")
 
 
 class CacheUnread(RuntimeError):
-    """The judge couldn't read the cache of a session whose processes the call would end,
-    and no other such session reads cold: it has no verdict."""
+    """A session's cache couldn't be read (`look_session`). From the judge: it couldn't read
+    the cache of a session whose processes the call would end, and no other such session
+    reads cold, so it has no verdict."""
 
 
 # -- the judge ---------------------------------------------------------------------------
@@ -138,7 +153,7 @@ def on_for(env: Mapping[str, str]) -> bool:
     try:
         from . import settings
 
-        return settings.current()[SETTING] is not False
+        return settings.unchecked()[SETTING] is not False
     except Exception:  # noqa: BLE001 - an unreadable config leaves the shipped default
         return True
 
@@ -295,17 +310,19 @@ def look_session(session: Live, env: Mapping[str, str]) -> Looked:
     started is read as its launch is (`recycle.cache_read`), one it didn't under cache's
     own configured places. `no-cache` when cache is not installed, or the launch's
     harness has no cache read. Raises `recycle.CacheUnloadable` when cache is installed
-    and its API doesn't load, and what cache's read raises."""
+    and its API doesn't load, and `CacheUnread` when cache answers `unknown` with one of
+    `UNREAD_CODES`, or with any code where the launch log couldn't be read, since cache
+    may then have looked in the wrong place."""
     from moxi import modules
 
     from . import recycle, store
 
-    row = None
+    row = log_fault = None
     try:
         with store.reading(timeout=0.5) as conn:
             row = None if conn is None else store.resolve(conn, session.session_id)
-    except Exception:  # noqa: BLE001 - an unread launch log: read the session as unlaunched
-        row = None
+    except Exception as exc:  # noqa: BLE001 - read as unlaunched: it may still read cold
+        log_fault = exc
     installed = modules.available("cache")
     if row is not None:
         clock = recycle.cache_read(recycle.LOOK, row, session.session_id, env,
@@ -320,6 +337,10 @@ def look_session(session: Live, env: Mapping[str, str]) -> Looked:
         clock = None
     if clock is None:
         return Looked("no-cache")
+    code = getattr(clock, "code", None)
+    if clock.kind == UNKNOWN and (log_fault is not None or code in UNREAD_CODES):
+        raise CacheUnread(f"cache read the session unknown ({code}): "
+                          f"{getattr(clock, 'reason', None)}") from log_fault
     age = getattr(clock, "age_s", None)
     return Looked(str(clock.kind),
                   float(age) if isinstance(age, (int, float)) and not isinstance(age, bool)
@@ -820,6 +841,26 @@ def _ps_command(words: list[Any], procs: Procs) -> list[int]:
     return out
 
 
-__all__ = ["CALLS", "CacheUnread", "GUARD_ID", "Live", "Looked", "MATCH", "NAME", "Proc",
-           "Procs", "SETTING", "UNREAD", "decide", "judge", "look_session", "on_for",
-           "owner_sessions", "refusal", "targets"]
+__all__ = [
+    # keep-sorted start
+    "CALLS",
+    "CacheUnread",
+    "GUARD_ID",
+    "Live",
+    "Looked",
+    "MATCH",
+    "NAME",
+    "Proc",
+    "Procs",
+    "SETTING",
+    "UNREAD",
+    "UNREAD_CODES",
+    "decide",
+    "judge",
+    "look_session",
+    "on_for",
+    "owner_sessions",
+    "refusal",
+    "targets",
+    # keep-sorted end
+]

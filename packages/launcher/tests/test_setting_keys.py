@@ -12,7 +12,7 @@ import pytest
 from moxi import modules
 from moxi_dev.setting_keys import Sample, check_setting_keys
 
-from moxi_launcher import guards, presets, queue_foreground, settings, wake
+from moxi_launcher import guards, presets, queue_foreground, wake
 from moxi_launcher.wake import Live, Looked, Proc, Procs
 
 ToolCall = modules.load("turns").api.ToolCall
@@ -58,11 +58,7 @@ def world(monkeypatch):
     return state
 
 
-def test_each_guard_names_the_settings_it_reads(world, monkeypatch):
-    # The launcher's settings reader checks the relaunch environment's keys each time,
-    # only to say whether the config is valid: taken out, what a guard itself reads is left.
-    monkeypatch.setattr(settings, "_check_relaunch_env", lambda *_: None)
-
+def test_each_guard_names_the_settings_it_reads(world):
     # taskkill: the judge reads the platform as this one, and on Windows a Bash `kill`
     # goes through unjudged.
     def killing(command: str, look):
