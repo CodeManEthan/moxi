@@ -37,6 +37,13 @@ provider rule stands in for is the exception: when the provider bills cache writ
 input (OpenAI's default multipliers are 1.0) an unknown write count is priced inside fresh
 input, the group says which rule applied, and those requests are not counted as unknown.
 
+**Stored rows.** `price_records` prices request rows that live outside the index (the
+job tables' rows), the way `moxi_usage.reports.grouped` prices the index's: grouped by
+exact model, speed, service tier, prompt-size bound (`size_bound`) and price period, each
+row looked up at its own time, with the same per-request floors and the same unknown
+counts. A null class counts as 0 inside a floor and as unknown in the counts. Such a row
+names no provider, so its model is looked up by itself; a row with no model is unpriced.
+
 **What caching saved.** `saving(priced)` is one group's part of an estimate: the same
 tokens with no cache, at the same prices. Its cache reads at the group's own input price
 (`reads_at_input`), what those reads did cost (`reads_cost`), and what its cache writes
@@ -50,13 +57,17 @@ the write price is the input price, so its writes add nothing.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import bisect
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from moxi_sessions.api import UNKNOWN
 
 from .models import CACHE_FIELDS, ModelFacts
+
+if TYPE_CHECKING:
+    from .models import Table
 
 #: The price fields a term reads, in the order of the cost's terms.
 PRICE_TERMS = ("input", "cache_read", "cache_write_5m", "cache_write_1h", "output")
@@ -66,6 +77,11 @@ FROM_ROW, FROM_TIER, FROM_TIER_INPUT = "row", "tier", "tier-input"
 #: The conditions a tier can carry, and the request field each is matched against.
 CONDITIONS = ("above_tokens", "service_tier", "speed")
 PER_MILLION = 1_000_000
+#: The token columns a request can leave unknown, by the index's names: those counted in
+#: `Sums.unknown_core`, and the cache-write columns counted in `Sums.unknown_write`.
+CORE_CLASSES = ("input", "cache_read", "output")
+WRITE_CLASSES = ("cache_write", "cache_write_1h")
+TOKEN_CLASSES = ("input", "cache_read", "cache_write", "cache_write_1h", "output")
 
 
 @dataclass(frozen=True, slots=True)
@@ -215,6 +231,19 @@ def prices(facts: ModelFacts, defaults: Mapping[str, Any] | None, *, size: int =
                   from_row=tuple(from_row))
 
 
+def size_bound(tokens: int, tiers: Any) -> int:
+    """The prompt-size bound a prompt of `tokens` falls in: the highest `above_tokens` of
+    `tiers` it is above, else 0, as the reports bound a request's prompt."""
+    found = [0]
+    if isinstance(tiers, Mapping):
+        for tier in tiers.values():
+            above = tier.get("above_tokens") if isinstance(tier, Mapping) else None
+            if isinstance(above, (int, float)) and not isinstance(above, bool) \
+                    and tokens > above:
+                found.append(int(above))
+    return max(found)
+
+
 def writes_as_input(defaults: Mapping[str, Any] | None) -> bool:
     """True when the provider's rule is that a cache write bills as input: its default
     multiplier for the 5-minute write is 1.0, and for the 1-hour write 1.0 or none."""
@@ -286,6 +315,105 @@ def price(sums: Sums, facts: ModelFacts, defaults: Mapping[str, Any] | None, *,
                   for field, tokens, value, amount in found)
     return Priced(sum(term.cost for term in terms), 0, unknown_rows, paid, rule,
                   terms=terms)
+
+
+@dataclass(frozen=True, slots=True)
+class RecordGroup:
+    """One group of request rows `price_records` priced: its exact model, speed, service
+    tier, prompt-size bound and price period (the number of the table's period edges at
+    or before its rows' time), the facts it was priced by, its sums and its price.
+    `absent` names the token classes (`TOKEN_CLASSES`) one of its rows left null; the two
+    cache-write classes are not absent where a provider rule stood in for them."""
+
+    model: str | None
+    speed: str | None
+    service_tier: str | None
+    size: int
+    period: int
+    facts: ModelFacts
+    sums: Sums
+    priced: Priced
+    absent: tuple[str, ...]
+
+
+def _field(record: Any, name: str) -> Any:
+    try:
+        return record[name]
+    except (KeyError, IndexError):
+        return None
+
+
+def _count(value: Any) -> int | None:
+    return value if _number(value) else None
+
+
+def price_records(records: Iterable[Any], table: Table) -> list[RecordGroup]:
+    """Price request rows kept outside the index, as `reports.grouped` prices the
+    index's (see the module's text).
+
+    Each record maps `requested_at`, `model`, `service_tier`, `speed` and the token
+    columns by the index's names (`input`, the whole prompt; `cache_read`;
+    `cache_write`; `cache_write_1h`; `output`), None where not reported; `provider` too
+    when it has one. Groups come in the order their first row came."""
+    edges = sorted({float(edge) for row in table.overrides
+                    for edge in (row.start, row.end) if edge is not None})
+    groups: dict[tuple, dict[str, Any]] = {}
+    for record in records:
+        model = _field(record, "model")
+        model = model if isinstance(model, str) and model else None
+        provider = _field(record, "provider")
+        at = _field(record, "requested_at")
+        at = float(at) if _number(at) else None
+        facts = table.lookup(model, provider=provider, at=at)
+        counts = {name: _count(_field(record, name)) for name in TOKEN_CLASSES}
+        size = size_bound(counts["input"] or 0, facts.tiers)
+        period = len(edges) if at is None else bisect.bisect_right(edges, at)
+        speed, service_tier = _field(record, "speed"), _field(record, "service_tier")
+        key = (model, provider if isinstance(provider, str) else None, speed,
+               service_tier, size, period)
+        group = groups.get(key)
+        if group is None:
+            group = groups[key] = {"first": at, "rows": []}
+        elif at is not None and (group["first"] is None or at < group["first"]):
+            group["first"] = at
+        group["rows"].append(counts)
+    out = []
+    for (model, provider, speed, service_tier, size, period), group in groups.items():
+        facts = table.lookup(model, provider=provider, at=group["first"])
+        defaults = (table.defaults.get(facts.provider)
+                    if isinstance(facts.provider, str) else None)
+        sums = _record_sums(group["rows"])
+        priced = price(sums, facts, defaults, size=size, service_tier=service_tier,
+                       speed=speed)
+        absent = {name for row in group["rows"] for name in TOKEN_CLASSES
+                  if row[name] is None}
+        if priced.rule is not None:
+            absent -= set(WRITE_CLASSES)
+        out.append(RecordGroup(model, speed, service_tier, size, period, facts, sums,
+                               priced, tuple(name for name in TOKEN_CLASSES
+                                             if name in absent)))
+    return out
+
+
+def _record_sums(rows: Iterable[Mapping[str, int | None]]) -> Sums:
+    """The sums of rows' counts, as the grouped query sums the index's: fresh input and
+    the 5-minute write floored at 0 per row, a null read as 0 inside a floor."""
+    found = dict.fromkeys(("requests", "input", "fresh", "cache_read", "cache_write",
+                           "write_5m", "cache_write_1h", "output", "unknown_core",
+                           "unknown_any", "unknown_write"), 0)
+    for row in rows:
+        known = {name: row[name] or 0 for name in TOKEN_CLASSES}
+        found["requests"] += 1
+        for name in TOKEN_CLASSES:
+            found[name] += known[name]
+        found["fresh"] += max(known["input"] - known["cache_read"] - known["cache_write"], 0)
+        found["write_5m"] += max(known["cache_write"] - known["cache_write_1h"], 0)
+        core = any(row[name] is None for name in CORE_CLASSES)
+        write = any(row[name] is None for name in WRITE_CLASSES)
+        found["unknown_core"] += core
+        found["unknown_write"] += write
+        found["unknown_any"] += core or write
+    return Sums(**found)
 
 
 @dataclass(frozen=True, slots=True)
