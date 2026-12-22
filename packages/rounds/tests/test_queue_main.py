@@ -352,6 +352,53 @@ def test_a_given_up_m_is_still_read_and_a_run_pushed_by_hand_lets_its_batch_go_o
     assert queue().running().role == batching.CONFIRMATION
 
 
+REFUSED = "the push word is missing\nask the operator for it"
+
+
+def refuse_main(commit: str, ref: str) -> str | None:
+    """Every push to `ci/main` is refused; a candidate's own ref goes out."""
+    return REFUSED if ref == "ci/main" else None
+
+
+def test_a_head_whose_pushes_were_refused_is_given_up_with_the_refusal_quoted(
+        repo, ready, fake, lander_pass, with_ref, comms):
+    fake.refuse_push = refuse_main
+    head = a_red_batch_on(repo, ready, fake, lander_pass)
+    lander_pass(3.0 + batching.ABSENT_S)
+    assert main_pushes(fake) == [head, head]
+    assert all(one["code"] == 1 for one in queue().head_runs
+               if one.get("kind") == batching.PUSHED and one.get("head") == head)
+    lander_pass(3.0 + 2 * batching.ABSENT_S)
+    assert gave_up() == [(head, None)]
+    notice = comms.to("dir-a")[-1]
+    for words in ("never started", "ci/main refused the push (the push word is missing)",
+                  "once what refused it is cleared, "
+                  f"push {head[:12]} to ci/main by hand and the lander reads that run",
+                  "a red batch waiting on it goes on"):
+        assert words in notice, words
+    assert "ask the operator" not in notice and "pushed twice" not in notice
+    assert queue().member(ROUND, "B1").state == queue_file.HELD
+
+
+def test_a_refused_head_main_moved_past_is_given_up_naming_no_push_by_hand(
+        repo, ready, fake, lander_pass, with_ref, comms):
+    fake.refuse_push = refuse_main
+    _full, _first = a_spell_open(repo, ready, fake, lander_pass)
+    later = 2 * batching.ABSENT_S
+    fix = land(repo, ready, lander_pass, OTHER, later)
+    assert main_pushes(fake) == [fix]
+    hand_commit(repo, "hand.txt")
+    lander_pass(later + batching.ABSENT_S)
+    assert main_pushes(fake).count(fix) == 2
+    lander_pass(later + 2 * batching.ABSENT_S)
+    assert (fix, None) in gave_up()
+    notice = next(text for text in comms.to("dir-a") if fix[:12] in text
+                  and "never started" in text)
+    assert "ci/main refused the push (the push word is missing)" in notice
+    assert "by hand" not in notice
+    assert "main has moved past it" in notice
+
+
 def test_with_no_ref_a_red_batchs_absent_m_is_given_up_and_still_read(
         repo, ready, fake, lander_pass, write_config, comms):
     write_config(config_text(table='director = "dir-a"'))

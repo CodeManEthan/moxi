@@ -43,6 +43,15 @@ file, and `ok` when they agree. Its fix is the system's from `moxi.units.search_
 observed. It is `off` without usage or before the first queue tick, `warn` when they
 differ, and `ok` when they agree.
 
+`scratch` inspects the launcher's owned scratch root: `warn` when any removable folder
+has waited more than a day, when any `owner gone` folder or unfinished trash entry is
+present, or when folders cannot be checked because the store is unreadable; `off` when
+`scratch.enabled` is off with nothing waiting, owner gone or unfinished; and `ok` otherwise.
+
+`muse.api-key` is there only while `muse.use_api_key` is on (`ok`: which runs bill the
+person's Meta API key) or `META_API_KEY` is set with the setting off (`warn`: Muse launches
+don't get it).
+
 With cache installed it adds `keep-warm.timer`: whether cache's watcher asks about the
 launched sessions, without which a session launched with keep-warm is not kept warm. The
 keep-warm subscription asks about every session cache times and needs nothing of a
@@ -117,9 +126,11 @@ from . import joiner
 from . import keepwarm
 from . import live
 from . import notices
+from . import own_key
 from . import presets
 from . import recycle
 from . import rotation
+from . import scratch
 from . import settings
 from . import store
 from . import usage_client
@@ -144,6 +155,7 @@ NAMED_MAX = 5
 QUEUE = "queue"
 QUEUE_PATH = "queue.path"
 RELAUNCH_FALLBACK = "relaunch.fallback"
+SCRATCH = "scratch"
 #: The restart of cache's watcher: by services where it runs the watcher, else by hand.
 RESTART = ("moxi services restart cache/watch, or without services stop moxi cache watch "
            "and start it again")
@@ -380,18 +392,78 @@ def rows(read: catalog.Reader | None = None) -> Iterator[Row]:
     yield queue_row()
     yield queue_path_row()
     yield relaunch_fallback_row()
+    yield scratch_row()
     yield usage_store_row()
     yield from account_conflict_rows()
     if (service_row := account_service_row()) is not None:
         yield service_row
     if (pass_env_row := account_pass_env_row()) is not None:
         yield pass_env_row
+    if (key_row := own_key_row()) is not None:
+        yield key_row
     cache = joiner.cache_api()
     if cache is not None:
         yield keep_warm_row(cache)
         if (clock_row := session_clock_row(cache_api_2())) is not None:
             yield clock_row
     yield from child_rows()
+
+
+def scratch_row(*, env: Mapping[str, str] | None = None,
+                now: float | None = None) -> Row:
+    """Whether any removable scratch folder has waited over a day or any owner-gone
+    folder sits under the scratch root."""
+    from moxi.config import ConfigError
+
+    try:
+        found = scratch.inspect(env=env, now=now)
+    except ConfigError as exc:
+        return Row(MODULE, SCRATCH, "warn",
+                   f"the launcher's config can't be read, so the scratch sweep can't "
+                   f"read its settings: {exc}")
+    except scratch.ScratchError as exc:
+        return Row(MODULE, SCRATCH, "warn", exc.problem, exc.hint)
+    if found.store_error:
+        if found.entries:
+            count = len(found.entries)
+            word = "folder" if count == 1 else "folders"
+            detail = f"{count} scratch {word} could not be checked: {found.store_error}"
+        else:
+            detail = f"scratch folders could not be checked: {found.store_error}"
+        return Row(MODULE, SCRATCH, "warn", detail)
+    overdue = found.overdue
+    gone = found.owner_gone_entries
+    unfinished = found.unfinished_trash
+    if overdue or gone or unfinished:
+        parts = []
+        if overdue:
+            names = ", ".join(e.name for e in overdue[:SHOWN])
+            more = len(overdue) - SHOWN
+            if more > 0:
+                names += f" and {more} more"
+            word = "folder" if len(overdue) == 1 else "folders"
+            parts.append(f"{len(overdue)} removable scratch {word} waiting over a day: "
+                         f"{names}")
+        if gone:
+            names = ", ".join(e.name for e in gone)
+            word = "folder" if len(gone) == 1 else "folders"
+            parts.append(f"{len(gone)} owner gone scratch {word}: {names}")
+        if unfinished:
+            names = ", ".join(e.name for e in unfinished[:SHOWN])
+            more = len(unfinished) - SHOWN
+            if more > 0:
+                names += f" and {more} more"
+            word = "folder" if len(unfinished) == 1 else "folders"
+            parts.append(f"{len(unfinished)} unfinished trash {word}: {names}")
+        if not found.enabled:
+            parts.append("scratch.enabled is off")
+        fix = ("moxi launcher scratch remove --owner-gone" if gone
+               else "moxi launcher scratch remove")
+        return Row(MODULE, SCRATCH, "warn", "; ".join(parts), fix)
+    if not found.enabled:
+        return Row(MODULE, SCRATCH, "off",
+                   "the scratch sweep timer is off (scratch.enabled); no folders waiting")
+    return Row(MODULE, SCRATCH, "ok", "no scratch folder waiting over a day or owner gone")
 
 
 def usage_store_row() -> Row:
@@ -577,6 +649,31 @@ def account_service_row() -> Row | None:
     return Row(MODULE, "account.service-env", "warn", detail,
                "remove CLAUDE_CONFIG_DIR from the launcher or queue service environment, "
                "then reinstall or restart that service")
+
+
+def own_key_row(env: Mapping[str, str] | None = None) -> Row | None:
+    """Who pays for Muse runs, while `muse.use_api_key` is on or a Meta API key is set
+    here; None with neither. It never shows the key."""
+    from moxi.config import ConfigError
+
+    try:
+        is_on = bool(settings.current()[own_key.SETTING])
+    except (ConfigError, OSError):
+        return None
+    is_set = own_key.has_key(os.environ if env is None else env)
+    if is_on:
+        where = "is set here" if is_set else "is not set here"
+        return Row(MODULE, "muse.api-key", "ok",
+                   f"{own_key.SETTING} is on: a Muse run bills your Meta API key when "
+                   f"{own_key.KEY_NAME} is set where it is launched, even with Muse signed "
+                   f"in to an account, and the account otherwise; {own_key.KEY_NAME} {where}")
+    if is_set:
+        return Row(MODULE, "muse.api-key", "warn",
+                   f"{own_key.KEY_NAME} is set, but the launcher takes it out of every Muse "
+                   "launch, so Muse must be signed in to an account",
+                   f"to have Muse runs bill the key: moxi config set launcher "
+                   f"{own_key.SETTING} true")
+    return None
 
 
 def child_rows() -> Iterator[Row]:

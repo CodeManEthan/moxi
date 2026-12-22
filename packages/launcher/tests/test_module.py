@@ -94,6 +94,7 @@ def test_its_doctor_target_answers_with_rows(found, monkeypatch):
                                                        ("queue", "off"),
                                                        ("queue.path", "off"),
                                                        ("relaunch.fallback", "ok"),
+                                                       ("scratch", "ok"),
                                                        ("usage.store", "off")]
 
 
@@ -120,7 +121,7 @@ def test_the_stamps_it_reads_are_declared_internal(found):
 def test_its_stores_are_the_launch_log_runs_and_handoffs(found):
     stores = found.stores
     assert set(stores) == {"launches", "runs", "skills", "handoffs", "usage-store",
-                           "queue-tick", "watch"}
+                           "queue-tick", "scratch-sweep", "watch"}
     assert (stores["launches"]["root"], stores["launches"]["path"],
             stores["launches"]["kind"]) == ("state", "launcher.db", "sqlite")
     assert (stores["runs"]["root"], stores["runs"]["path"],
@@ -133,6 +134,9 @@ def test_its_stores_are_the_launch_log_runs_and_handoffs(found):
             stores["skills"]["kind"]) == ("state", skills.SETTINGS_DIR, "dir")
     assert stores["skills"]["rebuildable"] is True
     assert stores["launches"]["rebuildable"] is stores["handoffs"]["rebuildable"] is False
+    assert (stores["scratch-sweep"]["root"], stores["scratch-sweep"]["path"],
+            stores["scratch-sweep"]["kind"]) == ("state", "scratch-sweep.jsonl", "jsonl")
+    assert stores["scratch-sweep"]["rebuildable"] is False
     assert (stores["queue-tick"]["root"], stores["queue-tick"]["path"],
             stores["queue-tick"]["kind"]) == ("state", "queue-tick.json", "file")
     assert (stores["watch"]["root"], stores["watch"]["path"],

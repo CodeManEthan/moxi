@@ -466,6 +466,8 @@ spec = moxi_repo.Spec(
     author=("notes-bot", "bot@example.invalid"),
     min_interval_s=300,                  # seconds since this author's last commit
     push="origin",                       # None: no push
+    doc="commits your notes on its own", # one line for the git hooks page, or None
+    timer="notes/snapshot",              # the timer that runs it, <module>/<name>, or None
 )
 result = moxi_repo.commit(spec)          # one pass; never raises
 print(result.line())
@@ -526,12 +528,36 @@ that text the commit's subject, and a callable `message` can't be saved.
   failed push, 3 when a pass was refused, 75 when `--wait-s` ran out on a busy lock, else 0.
 - `moxi repo specs [PATH] [--json]` lists saved specs, and specs that ran without being
   saved, each with its last result. Its JSON also gives a saved spec's last commit (its
-  author's newest) and each branch's last pushed commit.
+  author's newest), each branch's last pushed commit and when the committer pushed it
+  (`pushed_at`), and for each branch whose push is failing, the last failure and `since`,
+  when the failures in a row began. One `since` is kept per failing branch and dropped
+  once a push goes out.
 - `moxi repo specs remove PATH NAME` forgets a spec: its saved section, its state and its
   doctor records.
 
 A failure the committer can't show its caller, such as a refused pass run from a timer, is
 kept as a doctor record, replaced on each pass and cleared once the condition ends.
+
+### Words a spec's module gives the page
+
+A saved spec's `doc` and `timer` are what its module said when it last saved the spec. A
+module whose words can change with its config answers for its spec at every read of the
+git hooks page, in the entry-point group `moxi.repo.specs`, named `<module>.<name>` for
+the spec `<module>/<name>`:
+
+```toml
+[project.entry-points."moxi.repo.specs"]
+"notes.snapshot" = "moxi_notes.spec:words"
+```
+
+The target is called as `words(root, name)` and returns `{"doc": ..., "timer": ...}`
+(each a string or None) or None when that root and name aren't its spec now; the page
+shows what it returns. The entry may come from any installed distribution, so a spec's
+words follow whichever module answers for it. A target that can't be loaded or that
+raises, two declarations of one spec, or an answer of another shape gives the page no
+line and no timer, and the page still loads; repo logs the failure once. A spec no module
+declares shows its saved words while the module its name begins with is installed, and
+none once that module is gone.
 
 repo also exports the small git helper the committer uses:
 `moxi_repo.git(root, *args, timeout_s=30)` runs git with no prompts and git's local and
@@ -631,7 +657,10 @@ group), so a module's pieces in your repos follow the module:
   piece's function doesn't leave a closed piece refusing every commit.
 - **A module uninstalled.** `moxi uninstall <module>` removes that module's pieces from
   every indexed repo, and forgets its committer specs there, saved or not, with their
-  state and doctor records, as `moxi repo specs remove` does.
+  state and doctor records, as `moxi repo specs remove` does. repo notes when the module
+  was uninstalled (one time per module, forgotten when it is installed again), so a piece
+  it couldn't take out, because another process held that repo's lock, says when its
+  module went.
 
 A repo that can't be read (a broken git config, say) is named with the reason and left as
 it is; the other repos go on. A piece whose new declaration is refused is left as it was,
@@ -672,6 +701,19 @@ happens when one breaks. The page reads the same facts as `moxi repo git-hooks l
 --json` and `moxi repo specs --json`. Its times, and "today", follow the core time zone
 and clock settings (`moxi config moxi`), as do the times `moxi repo specs`, the doctor's
 rows and the committer's records show; `--json` keeps epoch seconds.
+
+An auto-commit says whether it still pushes: a push that keeps failing is an item timed
+`since` the first failure in the row, with `last pushed <time>`, and the repo's row ends
+its news with `last pushed <time>` until everything is pushed again. Opened, an
+auto-commit whose module gives it a line says it first (`notes/snapshot · commits and
+pushes your notes on its own`), with a `Services` button to the timer that runs it when
+the module names one and services is installed. A module that answers for its spec gives
+the line and timer at every page read (see [Words a spec's module gives the
+page](#words-a-specs-module-gives-the-page)), so notes switching both snapshot triggers off
+removes them at the next read, without waiting for another snapshot pass. A piece left by
+a module that was
+uninstalled says `<module> was uninstalled at <time> and left its piece`, timed `since`
+then.
 
 The page can do three things itself: add pieces to a repo (or add the repo alone to the
 list), turn a registered piece on, and refresh a repo, each only where it would change
@@ -732,8 +774,8 @@ lists the other modules.
 ## Dependencies
 
 `moxi`, Moxi's core. The projects module is optional and reached only when installed.
-The `ui` extra (`moxi-ui`, the browser UI shell) adds the git hooks page; see
-[The git hooks page](#the-git-hooks-page).
+The `ui` extra (`moxi-ui`, the browser UI shell)
+adds the git hooks page; see [The git hooks page](#the-git-hooks-page).
 
 ## License
 

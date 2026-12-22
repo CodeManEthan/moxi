@@ -1,9 +1,9 @@
-"""comms' interfaces 2 through 8: the module other code reaches (`moxi_comms.api`).
+"""comms' interfaces 2 through 9: the module other code reaches (`moxi_comms.api`).
 Interface 3 is interface 2 plus scoped senders and rings, and interface 4 is interface 3
-plus granted senders and the teller (all below). Interface 5 adds the configured queue
-owner and the teller's owner route, and interface 8 adds `operator_words`, so a module
-for which comms is optional loads the interface it needs to tell an older comms without
-it.
+plus granted senders and the teller (all below). Interfaces 5 through 7 add the queue
+owner route, alert heads-ups and the operator tell. Interface 8 adds the linked-chat
+read and `operator_words`, and interface 9 adds `replies_to`. A module for which comms
+is optional loads the interface it needs to tell an older comms without it.
 
 Everything named here is public and pinned by comms' own tests; anything else in
 `moxi_comms` is private. A Moxi module reaches only this module (the contract check
@@ -114,6 +114,11 @@ scoped sender: no module declares its word, and it is not a send-only name in `r
 the Claude apps gives it as the connector identity's chat address, and comms rings that
 chat with a verified agent's mail (one `claude -p --cloud` run that starts a turn there).
 
+* `chat_link(identity=None)` reads whether the connector can reach that identity's chat
+  now. By default it reads `[connector] identity`. Its `ChatLink` gives the identity,
+  whether the connector holds it, whether an address is recorded, the address's wake
+  state and one `linked` answer. It contains no session id, rings nothing and writes
+  nothing.
 * `ring_chat(*, by, what, identity=None)` rings that chat with one line of the calling
   module's own fixed words: `[comms] notice from Moxi's <by> module, not typed by the
   user: <what>`. `by` is the module's name; `what` is at most 120 characters on one line,
@@ -204,6 +209,15 @@ every other refusal and comms' `unknown` end the send.
   `senders` while nobody holds it counts as that name. A reader that keeps the words
   keeps the message id beside them, so their source can be looked up.
 
+**The replies to one message (interface 9).**
+
+* `replies_to(identity, reply_to, author)` reads the replies `author` sent to `identity`
+  whose `re:` is message `reply_to`, oldest first, at most eight, each with its author
+  as the daemon attributes it (`name`, `tier`, `attribution`), its text and its id. It
+  is the daemon's `replies_to` read: it changes no delivery or ask state, finds only the
+  last day's mail, and reads nothing addressed only to other names. A caller that counts
+  a reply as someone's answer checks its `attribution` and keeps its `message_id`.
+
 **The other surfaces.**
 
 * `ClaimServer`, for a binding held by a module's own process.
@@ -264,6 +278,8 @@ from moxi import modules as _modules
 
 from .. import attribution as _attribution
 from .. import cache as _cache
+from .. import chat_address as _chat_address
+from .. import checks as _checks
 from .. import delivered as _delivered
 from .. import claimfile as _claimfile
 from .. import config as _config
@@ -297,8 +313,8 @@ from .operator import OperatorTell, tell_operator
 from ..sending import (DELIVERIES, EXIT_CODES, OUTCOMES, DeleteResult, Recipient, Refusal,
                        Sender, SendResult)
 
-#: The newest interface this module is (it offers 2 through 8).
-INTERFACE = 8
+#: The newest interface this module is (it offers 2 through 9).
+INTERFACE = 9
 
 #: The Codex wrapper takes `--resume THREAD_ID` (with `--name`) and reports a resume.
 CODEX_RESUME = True
@@ -753,6 +769,10 @@ def _daemon(deadline: float):
     return _sending.Context(deadline=deadline).daemon()
 
 
+#: The daemon capability that offers the `replies_to` read (`wire.CAPABILITIES`).
+_REPLIES_CAPABILITY = "connector"
+
+
 def attributed(message_id, *, timeout_s: float = READ_DEADLINE) -> dict | None:
     """One message with its author as the daemon attributes it, or None when the record
     holds no such id: `message_id`, `room`, `author` (`name`, `tier`, `attribution`),
@@ -763,6 +783,32 @@ def attributed(message_id, *, timeout_s: float = READ_DEADLINE) -> dict | None:
         return client.attributed_message(message_id)
     finally:
         client.close()
+
+
+def replies_to(identity: str, reply_to, author: str, *,
+               timeout_s: float = READ_DEADLINE) -> tuple[dict, ...]:
+    """The replies to message `reply_to` that `author` sent to `identity`: those above
+    its id whose `re:` is it, oldest first, at most the daemon's `REPLY_QUERY_LIMIT` (8).
+    Each is a dict of `message_id`, `author` (`name`, `tier`, `attribution`), `posture`,
+    `open_mark`, `reply_to`, `text` (line zero removed) and `timestamp`. `identity` and
+    `author` are qualified names.
+
+    The daemon's `replies_to` read, which changes nothing: it finds only mail of its sent
+    index, the last day's, and reads nothing addressed only to other names. Raises
+    `DaemonOffline`, or `DaemonError` for a malformed ask and for a daemon too old to
+    offer the read."""
+    client = _daemon(timeout_s)
+    try:
+        if _REPLIES_CAPABILITY not in client.capabilities:
+            raise DaemonError("comms' daemon doesn't offer the replies read, so it is "
+                              "older than this comms. Restart it "
+                              f"({_checks.restart()}) and ask again.")
+        got = client.call("replies_to", {"identity": str(identity),
+                                         "reply_to": str(reply_to),
+                                         "author": str(author)})
+    finally:
+        client.close()
+    return tuple(got.get("messages") or ())
 
 
 @dataclass(frozen=True)
@@ -1284,6 +1330,25 @@ class IdentityState:
     registered: bool = False
 
 
+@dataclass(frozen=True)
+class ChatLink:
+    """Whether the connector can reach one identity's chat now.
+
+    `held` says the connector, rather than another adapter, holds the identity.
+    `recorded` says its address is on record. `wake` is the address's wake state.
+    `linked` is true only when ringing is on, the connector holds the identity, an
+    address is recorded and the wake state is `works` with the last ring to it accepted,
+    the test startup's own `works` takes. An address nothing has rung yet isn't linked,
+    nor is one that fell back to an earlier chat. The result contains no session id.
+    """
+
+    identity: str | None
+    held: bool
+    recorded: bool
+    wake: str
+    linked: bool
+
+
 def identity_state(name: str, scope: str | None = None, *,
                    timeout_s: float = READ_DEADLINE) -> IdentityState:
     """Whether `name` (in `scope`, else the global identity) is free for a launch to
@@ -1319,6 +1384,42 @@ def identity_state(name: str, scope: str | None = None, *,
     if answer.get("standing_row"):
         return IdentityState(qualified, "standing")
     return IdentityState(qualified, "free")
+
+
+def chat_link(identity: str | None = None, *,
+              timeout_s: float = READ_DEADLINE) -> ChatLink:
+    """Whether the connector can reach `identity`'s chat now, without ringing or
+    writing anything. By default `identity` is `[connector] identity`.
+
+    A daemon that cannot be reached means the identity is not held. A missing or
+    unreadable address means it is not recorded and its wake state is `missing`, and so
+    does an identity the connector doesn't act for (`ConnectorConfig.names`), which has
+    no address file.
+    """
+    try:
+        connector = _config.load().connector
+    except _config.ConfigError:
+        return ChatLink(identity, held=False, recorded=False, wake=_chat_address.MISSING,
+                        linked=False)
+    identity = connector.identity if identity is None else identity
+    try:
+        state = identity_state(identity, timeout_s=timeout_s)
+    except DaemonError:
+        held = False
+    else:
+        held = (state.state == "held" and state.holder is not None
+                and state.holder.adapter == _kinds.CONNECTOR_KIND)
+    try:
+        doc = _chat_address.read(name=identity, names=connector.names)
+    except _chat_address.NotListed:
+        doc = None
+    recorded = bool(doc and doc.get("identity") == identity and doc.get("session"))
+    wake = _chat_address.wake_state(doc, identity)
+    # A file from before these fields reads as `works`, and startup writes `worked` into
+    # it, so only `accepted`, written by a ring alone, proves one arrived.
+    linked = bool(connector.ring_chat and held and recorded
+                  and wake == _chat_address.WORKS and doc.get("accepted") is True)
+    return ChatLink(identity, held, recorded, wake, linked)
 
 
 def _launch_name(name, scope) -> tuple[str, str]:
@@ -1371,7 +1472,12 @@ __all__ = [
     "SCOPED_REASONS", "grant_sender", "claim", "deliver", "revoke_grant", "Claim", "Delivery",
     "GrantError", "GrantConflict",
     "GrantRefused", "GRANT_CONFLICT", "GRANT_REFUSED",
-    "delivered_messages", "DeliveredMessage", "ring_chat", "Ringing",
+    "ChatLink",
+    "DeliveredMessage",
+    "Ringing",
+    "chat_link",
+    "delivered_messages",
+    "ring_chat",
     "RINGING_STATES",
     "Recipient", "Refusal", "CODEX_RESUME", "WRAPPERS", "ENDS_ON_BIND_TIMEOUT", "BIND_WAIT",
     "HEADLESS", "parse_exit", "OUTCOMES", "DELIVERIES", "EXIT_CODES", "POSTURES", "ClaimServer", "attributed",
@@ -1380,6 +1486,7 @@ __all__ = [
     "identity_state", "IdentityState", "Holder", "IDENTITY_STATES", "record_dir",
     "daemon_socket", "GLOBAL", "qualify", "split_tag", "NAME_RE", "policy_directors",
     "queue_owner",
+    "replies_to",
     "effective", "POLICY_DIRECTORS_ENV",
     "DaemonError", "DaemonOffline", "BACKEND_ENV", "CLAIM_SOCKET_ENV", "COMMAND_ENV",
     "DIRECTORS_ENV", "GLOBAL_ENV", "MOCK_BACKEND_ENV", "NAME_ENV", "OPERATOR_ENV",

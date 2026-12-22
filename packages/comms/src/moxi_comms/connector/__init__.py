@@ -173,7 +173,8 @@ class Comms:
             for name, tools in self.named.items():
                 tools.ringer = Ringer(
                     tools, identity=name, names=conf.names,
-                    carries_text=conf.ring_text, claude=conf.claude, env=self.env)
+                    carries_text=conf.ring_text, claude=conf.claude, account=conf.account,
+                    env=self.env)
                 tools.ringer.start()
 
     async def stop(self) -> None:

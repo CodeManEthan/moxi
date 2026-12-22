@@ -170,12 +170,17 @@ class WatchBusy(Exception):
 
 
 def declared() -> dict[str, dict[str, dict[str, object]]]:
-    """The watch's timer as a run-time declaration: no switch, so its gate runs with no
-    `--if` and a launcher config it can't read doesn't stop it."""
-    return {"timers": {TIMER: {"command": COMMAND, "every": EVERY,
-                               "doc": "tell when the queue stops, a round's lead goes cold "
-                                      "with work out, or keep-warm can't read a "
-                                      "session's cache"}}}
+    """The launcher's unswitched timers as a run-time declaration: `watch` and `scratch`,
+    neither behind a switch, so a launcher config the gate can't read doesn't stop
+    either."""
+    from . import scratch
+
+    return {"timers": {
+        TIMER: {"command": COMMAND, "every": EVERY,
+                "doc": "tell when the queue stops, a round's lead goes cold with work "
+                       "out, or keep-warm can't read a session's cache"},
+        **scratch.declared()["timers"],
+    }}
 
 
 # -- settings ----------------------------------------------------------------------------
