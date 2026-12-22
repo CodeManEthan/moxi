@@ -404,6 +404,7 @@ class ClaudeHarness(Harness):
             **health})
 
     def handle(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
+        self.endpoint.refresh_code()
         carry = self._carry                     # a runner report or ask moves its turn
         if carry is not None and path not in (
                 leg.PATH_LIVE, leg.PATH_AGENTS, leg.PATH_RECENT):

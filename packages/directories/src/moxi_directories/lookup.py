@@ -36,6 +36,7 @@ the same anchor, so the same folder.
 from __future__ import annotations
 
 import os
+from dataclasses import dataclass
 
 
 def _parts(path: str, flavour) -> list[str]:
@@ -91,8 +92,9 @@ def nested(a, b, **kw) -> bool:
 
 # --- the rules ------------------------------------------------------------------------------
 
-#: The rule names a `Resolution` carries.
-RULES = ("project", "excluded", "inside", "computed", "none", "off")
+#: The rule names a `Resolution` carries. `held` is a kind whose settings clash; `blocked`
+#: is every kind when the session sits under an archive that is held or did not answer.
+RULES = ("project", "excluded", "inside", "computed", "none", "off", "held", "blocked")
 
 #: The warning when projects can't be read.
 PROJECTS_UNREADABLE = ("projects could not be read; a project may keep this folder "
@@ -100,15 +102,19 @@ PROJECTS_UNREADABLE = ("projects could not be read; a project may keep this fold
 
 
 class Resolution:
-    """The lookup's answer: `dir` (a `Path` or None), `rule` (one of `RULES`) and
-    `warning` (a sentence, or None). The constructor takes the first as `found_dir`."""
+    """The lookup's answer: `dir` (a `Path` or None), `rule` (one of `RULES`), `warning`
+    (a sentence, or None) and `place` (the folder names below the kind's root). `dir` is
+    where new items go, which is always under the root. The constructor takes the first
+    as `found_dir`."""
 
-    __slots__ = ("dir", "rule", "warning")
+    __slots__ = ("dir", "rule", "warning", "place")
 
-    def __init__(self, found_dir, rule: str, warning: str | None = None):
+    def __init__(self, found_dir, rule: str, warning: str | None = None,
+                 place: tuple[str, ...] = ()):
         object.__setattr__(self, "dir", found_dir)
         object.__setattr__(self, "rule", rule)
         object.__setattr__(self, "warning", warning)
+        object.__setattr__(self, "place", tuple(place))
 
     def __setattr__(self, name, value):
         raise AttributeError("Resolution is read-only")
@@ -116,18 +122,20 @@ class Resolution:
     def __eq__(self, other):
         if type(other) is not type(self):
             return NotImplemented
-        return (self.dir, self.rule, self.warning) == (other.dir, other.rule, other.warning)
+        return ((self.dir, self.rule, self.warning, self.place)
+                == (other.dir, other.rule, other.warning, other.place))
 
     def __hash__(self):
-        return hash((self.dir, self.rule, self.warning))
+        return hash((self.dir, self.rule, self.warning, self.place))
 
     def __repr__(self) -> str:
-        return f"Resolution(dir={self.dir!r}, rule={self.rule!r}, warning={self.warning!r})"
+        return (f"Resolution(dir={self.dir!r}, rule={self.rule!r}, "
+                f"warning={self.warning!r}, place={self.place!r})")
 
     def as_dict(self) -> dict:
         """The fields as plain values (for JSON)."""
         return {"dir": None if self.dir is None else str(self.dir), "rule": self.rule,
-                "warning": self.warning}
+                "warning": self.warning, "place": list(self.place)}
 
 
 def computed(anchor: str, root: str, exclude, home: str, *,
@@ -145,10 +153,12 @@ def computed(anchor: str, root: str, exclude, home: str, *,
 
 
 def _absolute(path) -> str:
+    from moxi.archives import absolute
+
     text = os.path.expanduser(os.fspath(path))
     if "\0" in text:
         raise ValueError("a path holding a NUL character names no folder")
-    if not os.path.isabs(text):
+    if not absolute(text):
         raise ValueError(f"the lookup needs an absolute path, not {text!r}: a relative "
                          "path would resolve against whoever asks")
     return os.path.normpath(text)
@@ -221,38 +231,130 @@ def project_for(path: str):
         return None, PROJECTS_UNREADABLE
 
 
-def row_dir(kind, project):
-    """Rule 1: the folder a project's row names for `kind`, or None. A row keeps its
-    folders in a `dirs` mapping, by kind name; one with no such mapping names none."""
-    from pathlib import Path
-
+def _row_text(kind, project) -> str | None:
+    """The folder text a project's row names for `kind`, `~` expanded, or None."""
     named = (getattr(project, "dirs", None) or {}).get(kind.name)
     if not named:
         return None
-    named = os.path.expanduser(os.fspath(named))
-    if os.path.isabs(named):
+    return os.path.expanduser(os.fspath(named))
+
+
+def row_dir(kind, project):
+    """Rule 1: the folder a project's row names for `kind`, or None. A row keeps its
+    folders in a `dirs` mapping, by kind name; one with no such mapping names none. An
+    absolute spelling this system does not accept is None."""
+    from pathlib import Path
+
+    from .guard import spelling
+
+    named = _row_text(kind, project)
+    if not named:
+        return None
+    spell = spelling(named)
+    if spell == "invalid":
+        return None
+    if spell == "absolute":
         return Path(os.path.normpath(named))
     return Path(os.path.normpath(os.path.join(kind.root, named)))
 
 
-def resolve(kind, path: str, project, warning: str | None, anchor) -> Resolution:
+def _hold_warning(kind) -> str:
+    return "; ".join(kind.hold) or "this directory kind is held"
+
+
+def _join_warning(left: str | None, right: str | None) -> str | None:
+    if not right:
+        return left
+    if not left:
+        return right
+    return f"{left} {right}"
+
+
+def _row_resolution(kind, project, answers: dict):
+    """`(resolution or None, warning or None)` for a project row.
+
+    A row under this kind's own archive names that place, and the folder for new items
+    is the same place under the root. A row under another kind's archive is not used.
+    One that holds an archive is used only once every such archive has answered.
+    Nothing here touches an archive."""
+    from pathlib import Path
+
+    from moxi.archives import archive_below
+
+    from .guard import join_place, owned, overlaps, spelling
+
+    text = _row_text(kind, project)
+    if not text:
+        return None, None
+    spell = spelling(text)
+    if spell == "invalid":
+        return None, (f"the project folder {text} is not an absolute path this system "
+                      "reads")
+    if spell == "relative":
+        row_dir = Path(os.path.normpath(os.path.join(os.fspath(kind.root), text)))
+        place = below(row_dir, kind.root) or ()
+        return Resolution(row_dir, "project", place=place), None
+    own = owned(kind, text)
+    if own is not None:
+        archive, place = own
+        answer = answers.get(archive)
+        warning = None
+        if answer is None or not answer.ok:
+            reason = answer.reason if answer is not None else "not tested"
+            warning = (f"the project folder is under the archive {archive}, which is "
+                       f"offline ({reason})")
+        return Resolution(Path(join_place(kind.root, place)), "project", warning,
+                          place), None
+    related = [archive for archive in _archive_paths() if overlaps(text, [archive])]
+    if any(archive_below(text, archive) is not None for archive in related):
+        return None, (f"the project folder {text} is in another directory kind's "
+                      "archive, so it is not used for new items")
+    if any(archive not in answers or not answers[archive].ok for archive in related):
+        return None, (f"the project folder {text} holds an archive that has not "
+                      "answered, so it was not read")
+    row_dir = Path(os.path.normpath(text))
+    place = below(row_dir, kind.root) or ()
+    return Resolution(row_dir, "project", place=place), None
+
+
+def resolve(kind, path: str, project, warning: str | None, anchor, *,
+            answers: dict | None = None) -> Resolution:
     """The rules for one kind's settings `kind` (a `kinds.KindSettings`), given the
     project for `path` (or None), projects' warning and `anchor()`, which gives rule 4's
-    anchor and is called only when rules 1 to 3 don't answer."""
+    anchor and is called only when rules 1 to 3 don't answer.
+
+    `answers` maps an archive directory to the core's answer. A session under this kind's
+    own archive uses the names below that archive as its place, and the folder for new
+    items is that place under the root."""
     from pathlib import Path
 
     import moxi.paths
 
+    from .guard import join_place, owned
+
+    answers = {} if answers is None else answers
     if not kind.enabled:
         return Resolution(None, "off")
+    if kind.is_held:
+        return Resolution(None, "held", _hold_warning(kind))
     if project is not None:
-        named = row_dir(kind, project)
-        if named is not None:
-            return Resolution(named, "project", warning)
-    if any(under(path, ex) for ex in kind.exclude):
+        chosen, issue = _row_resolution(kind, project, answers)
+        if issue:
+            warning = _join_warning(warning, issue)
+        if chosen is not None:
+            if warning and chosen.warning != warning:
+                return Resolution(chosen.dir, chosen.rule,
+                                  _join_warning(warning, chosen.warning), chosen.place)
+            return chosen
+    if any(under(path, excluded) for excluded in kind.exclude):
         return Resolution(None, "excluded", warning)
+    own = owned(kind, path)
+    if own is not None:
+        _archive, place = own
+        return Resolution(Path(join_place(kind.root, place)), "inside", warning, place)
     if under(path, kind.root):
-        return Resolution(Path(path), "inside", warning)
+        place = below(path, kind.root) or ()
+        return Resolution(Path(path), "inside", warning, place)
     try:
         home = str(moxi.paths.home())
     except LookupError:
@@ -260,7 +362,8 @@ def resolve(kind, path: str, project, warning: str | None, anchor) -> Resolution
     found = computed(anchor(), str(kind.root), [str(ex) for ex in kind.exclude], home)
     if found is None:
         return Resolution(None, "none", warning)
-    return Resolution(Path(found), "computed", warning)
+    place = below(found, kind.root) or ()
+    return Resolution(Path(found), "computed", warning, place)
 
 
 def _anchor(path: str, project):
@@ -277,35 +380,297 @@ def _anchor(path: str, project):
     return anchor
 
 
-def kind_dir(name: str, path) -> Resolution:
+def _archive_paths() -> list[str]:
+    from . import kinds
+
+    return [os.fspath(archive) for kind in kinds.read() for archive in kind.archives]
+
+
+def _under_held_archive(found, path: str) -> bool:
+    from moxi.archives import archive_below
+
+    for kind in found:
+        if not kind.is_held:
+            continue
+        for archive in kind.archives:
+            if archive_below(path, os.fspath(archive)) is not None:
+                return True
+    return False
+
+
+def _related_pairs(kinds_found, path: str) -> list[tuple[str, str]]:
+    """Unheld archives related to `path`, as `(kind name, archive)`."""
+    from moxi.archives import archive_related
+
+    pairs = []
+    for kind in kinds_found:
+        if kind.is_held:
+            continue
+        for archive in kind.archives:
+            text = os.fspath(archive)
+            if archive_related(path, text):
+                pairs.append((kind.name, text))
+    return pairs
+
+
+def _row_pairs(found, project) -> list[tuple[str, str]]:
+    """Archives related to a project's absolute row folders."""
+    from moxi.archives import archive_related
+
+    from .guard import spelling
+
+    if project is None:
+        return []
+    pairs = []
+    seen: set[tuple[str, str]] = set()
+    for kind in found:
+        if kind.is_held:
+            continue
+        text = _row_text(kind, project)
+        if not text or spelling(text) != "absolute":
+            continue
+        for other in found:
+            if other.is_held:
+                continue
+            for archive in other.archives:
+                archive_text = os.fspath(archive)
+                if not archive_related(text, archive_text):
+                    continue
+                pair = (other.name, archive_text)
+                if pair not in seen:
+                    seen.add(pair)
+                    pairs.append(pair)
+    return pairs
+
+
+def _wait(wait_s: float | None, *, needed: bool) -> float:
+    if wait_s is not None:
+        return wait_s
+    if not needed:
+        return 5.0
+    from .guard import answer_wait_s
+
+    return answer_wait_s()
+
+
+def _resolve_enabled(found, enabled, path: str, *, wait_s: float | None
+                     ) -> dict[str, Resolution]:
+    """Every enabled kind's resolution. Tests the archives related to `path` once."""
+    from .guard import BLOCKED, BLOCKED_HELD, judge, owned
+
+    if _under_held_archive(found, path):
+        return {kind.name: Resolution(None, "blocked", BLOCKED_HELD) for kind in enabled}
+    related = _related_pairs(found, path)
+    answers: dict = {}
+    if related:
+        answers = judge(related, wait_s=_wait(wait_s, needed=True))
+    offline = [archive for _name, archive in related
+               if archive not in answers or not answers[archive].ok]
+    if offline:
+        out = {}
+        for kind in enabled:
+            own = None if kind.is_held else owned(kind, path)
+            if kind.is_held:
+                out[kind.name] = Resolution(None, "held", _hold_warning(kind))
+            elif own is not None and own[0] in offline:
+                from pathlib import Path
+
+                from .guard import join_place
+
+                reason = answers[own[0]].reason or "offline"
+                warning = (f"the archive {own[0]} is offline ({reason}); new items go "
+                           "under the root")
+                out[kind.name] = Resolution(Path(join_place(kind.root, own[1])),
+                                            "inside", warning, own[1])
+            else:
+                out[kind.name] = Resolution(None, "blocked", BLOCKED)
+        return out
+    project, warning = project_for(path)
+    row_related = _row_pairs(found, project)
+    if row_related:
+        answers.update(judge(row_related, wait_s=_wait(wait_s, needed=True)))
+    anchor = _anchor(path, project)
+    out = {}
+    for kind in enabled:
+        if kind.is_held:
+            out[kind.name] = Resolution(None, "held", _hold_warning(kind))
+            continue
+        out[kind.name] = resolve(kind, path, project, warning, anchor, answers=answers)
+    return out
+
+
+def kind_dir(name: str, path, *, wait_s: float | None = None) -> Resolution:
     """Kind `name`'s folder for a session in `path`, an absolute path (`~` expanded).
 
-    Raises `ValueError` for a relative path or a kind there is none of, and
-    `moxi.config.ConfigError` when the kinds file can't be read."""
+    `wait_s` is how long an archive test waits; None reads `archives.answer_wait_s`
+    when a test is needed. Raises `ValueError` for a relative path or a kind there is
+    none of, and `moxi.config.ConfigError` when the kinds file can't be read."""
+    from . import kinds
+    from .guard import BLOCKED_HELD
+
+    path = _absolute(path)
+    found = kinds.read()
+    if not any(kind.name == name for kind in found):
+        raise ValueError(f"there is no directory kind {name!r}")
+    enabled = [kind for kind in found if kind.enabled]
+    resolved = (_resolve_enabled(found, enabled, path, wait_s=wait_s) if enabled else {})
+    if name in resolved:
+        return resolved[name]
+    if _under_held_archive(found, path):
+        return Resolution(None, "blocked", BLOCKED_HELD)
+    return Resolution(None, "off")
+
+
+def kind_dirs(path, *, wait_s: float | None = None) -> dict[str, Resolution]:
+    """Every enabled kind's folder for a session in `path`, by kind name in kind order,
+    from one read of projects. `wait_s` is as for `kind_dir`. Raises as `kind_dir` does."""
     from . import kinds
 
     path = _absolute(path)
+    found = kinds.read()
+    enabled = [kind for kind in found if kind.enabled]
+    if not enabled:
+        return {}
+    return _resolve_enabled(found, enabled, path, wait_s=wait_s)
+
+
+# --- finding an item ----------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Find:
+    """Where `find_item` found an item, or why it did not.
+
+    `outcome` is `found`, `not-there`, `may-be-there` or `no-folder`. `path` is set only
+    for `found`.
+    """
+
+    outcome: str
+    path: str | None = None
+    reason: str | None = None
+
+
+def _live_offline(kind, live: str, *, in_root: bool) -> bool:
+    """Whether the missing live folder `live` counts as offline; rule 2 of `find_item`."""
+    from . import backup, state
+
+    if state.was_seen(kind.name, live):
+        return True
+    if not in_root:
+        return False
+    if backup.marker_gone(state.read(kind.name), kind):
+        return True
+    root = str(kind.root)
+    return not os.path.exists(root) and state.was_seen(kind.name, root)
+
+
+def _look(target: str):
+    """`(held, value)` for one `lstat` of `target`; nothing is opened."""
+    try:
+        os.lstat(target)
+    except FileNotFoundError:
+        return False, None
+    except OSError as exc:
+        return False, ("error", str(exc))
+    return True, target
+
+
+def _probe_error(value) -> bool:
+    return isinstance(value, tuple) and bool(value) and value[0] == "error"
+
+
+def find_item(name: str, path, item: str, *, wait_s: float | None = None) -> Find:
+    """Where `item` is among kind `name`'s root and its archives, for a session in `path`.
+
+    `item` is a non-empty relative path. The lookup gives the live folder: the session's
+    place under the root, or a project row's own folder. The rule, which every branch
+    below follows, for kinds with archives and kinds without alike:
+
+    1. The live folder is asked first, with one `lstat` of the item and no archive test.
+       When it holds the item the answer is `found`, and no archive test starts.
+    2. A live folder that exists is live, even when empty. A missing one is offline only
+       when state records that folder itself holding entries, or, for a live folder under
+       the root, when the root lacks the marker of the last taken backup or is itself
+       missing after state recorded it holding entries. Any other missing live folder,
+       such as a project's place under a root that is there, is a plain miss.
+    3. A session whose live folder has a place under the root then has its archives
+       tested together, and each one that answered is asked for that place and item. An
+       archive that answers empty after state recorded it holding entries is offline. A
+       missing place under an answering archive is a miss.
+    4. A live folder outside the root has no place, so no archive is one of its
+       locations: no archive is tested or read for it.
+    5. The outcome is `found`; else `may-be-there` when a location could not be read, an
+       archive or the live folder is offline, or projects could not be read; else
+       `not-there`.
+
+    Raises `ValueError` for a bad item, a relative session path or an unknown kind."""
+    from moxi.archives import first_holding
+
+    from . import guard, kinds, state
+
+    problem = guard.item_problem(item)
+    if problem is not None:
+        raise ValueError(problem)
+    res = kind_dir(name, path, wait_s=wait_s)
+    if res.dir is None:
+        return Find("no-folder", None, res.rule)
     kind = kinds.get(name)
     if kind is None:
         raise ValueError(f"there is no directory kind {name!r}")
-    project, warning = project_for(path) if kind.enabled else (None, None)
-    return resolve(kind, path, project, warning, _anchor(path, project))
+    live = str(res.dir)
+    if guard.overlaps(live, _archive_paths()):
+        return Find("no-folder", None, "held")
+    parts = guard.item_parts(item)
+    place = res.place
+    in_root = bool(place) or below(live, kind.root) is not None
+
+    # Rules 1 and 2: the live folder, before any archive test.
+    unreadable = offline = False
+    if os.path.lexists(live):
+        held, value = _look(os.path.join(live, *parts))
+        if held:
+            if not state.was_seen(kind.name, live):
+                state.note_seen(kind.name, live)
+            return Find("found", str(value), None)
+        unreadable = _probe_error(value)
+    else:
+        offline = _live_offline(kind, live, in_root=in_root)
+
+    # Rules 3 and 4: the archives, only for a session with a place under the root.
+    archive_roots = [os.fspath(archive) for archive in kind.archives] if in_root else []
+    judged: dict = {}
+    unknown = False
+    if archive_roots:
+        wait = _wait(wait_s, needed=True)
+        judged = guard.judge([(kind.name, archive) for archive in archive_roots],
+                             wait_s=wait)
+        online = [archive for archive in archive_roots if judged[archive].ok]
+        holding = first_holding(
+            [], online, lambda archive: _look(os.path.join(archive, *place, *parts)),
+            wait_s=wait)
+        if holding.held is not None:
+            held = holding.held
+            if not state.was_seen(kind.name, held.location_dir):
+                state.note_seen(kind.name, held.location_dir)
+            return Find("found", str(held.value), None)
+        unreadable = unreadable or any(_probe_error(look.value) for look in holding.looks)
+        unknown = holding.unknown
+
+    # Rule 5.
+    if unreadable:
+        return Find("may-be-there", None, "a location could not be read")
+    for archive, answer in judged.items():
+        if not answer.ok:
+            return Find("may-be-there", None,
+                        f"the archive {archive} is offline ({answer.reason})")
+    if offline:
+        return Find("may-be-there", None, "the live folder is offline")
+    if unknown:
+        return Find("may-be-there", None, "an archive is offline")
+    if res.warning and PROJECTS_UNREADABLE in res.warning:
+        return Find("may-be-there", None, PROJECTS_UNREADABLE)
+    return Find("not-there", None, None)
 
 
-def kind_dirs(path) -> dict[str, Resolution]:
-    """Every enabled kind's folder for a session in `path`, by kind name in kind order,
-    from one read of projects. Raises as `kind_dir` does."""
-    from . import kinds
-
-    path = _absolute(path)
-    enabled = [kind for kind in kinds.read() if kind.enabled]
-    if not enabled:
-        return {}
-    project, warning = project_for(path)
-    anchor = _anchor(path, project)
-    return {kind.name: resolve(kind, path, project, warning, anchor) for kind in enabled}
-
-
-__all__ = ["RULES", "PROJECTS_UNREADABLE", "Resolution", "below", "under", "nested",
-           "computed", "git_top", "project_for", "row_dir", "resolve", "kind_dir",
-           "kind_dirs"]
+__all__ = ["RULES", "PROJECTS_UNREADABLE", "Resolution", "Find", "below", "under",
+           "nested", "computed", "git_top", "project_for", "row_dir", "resolve",
+           "kind_dir", "kind_dirs", "find_item"]

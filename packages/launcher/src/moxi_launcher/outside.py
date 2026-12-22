@@ -422,7 +422,7 @@ def restart(conn: Any, row: store.LaunchRow, session_id: str, *,
     moment = datetime.now(timezone.utc).timestamp() if now is None else float(now)
     found = reading if reading is not None else stuck.read(
         conn, row, session_id, cache=stuck.LOOK if cache is job.LOOK else cache,
-        now=moment)
+        env=env, now=moment)
     if not getattr(found, "stuck", False):
         return None
 

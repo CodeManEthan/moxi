@@ -62,7 +62,9 @@ REACHES = (
 
 @pytest.mark.parametrize("command", REACHES)
 def test_a_path_the_text_settles_is_refused_at_a_root(home, command):
-    for harness, tool in (("claude", "Bash"), ("codex", "Bash"), ("pi", "bash")):
+    for harness, tool in (("claude", "Bash"), ("codex", "Bash"), ("copilot", "Bash"),
+                          ("muse", "bash"), ("muse", "bash_input"), ("muse", "monitor"),
+                          ("pi", "bash")):
         reason = judged(home, command, harness=harness, tool=tool)
         assert reason is not None, (harness, command)
         assert "moxi sessions read <session>" in reason
@@ -88,7 +90,24 @@ def test_a_bare_word_counts_only_after_a_cd(home):
 def test_powershells_assignments_and_locations_are_followed(home):
     for command in ("$d = '~/.claude'; gc $d/projects/x", "sl ~/.claude; gc projects",
                     "gc '~/.cl*/projects/x'"):
-        assert judged(home, command, harness="pi", tool="powershell") is not None, command
+        for harness, tool in (("pi", "powershell"), ("muse", "powershell"),
+                              ("muse", "powershell_input")):
+            assert judged(home, command, harness=harness, tool=tool) is not None, command
+
+
+def test_a_muse_commands_paths_are_settled_from_its_workdir(home):
+    def reason(command, workdir):
+        return readguard.decide(turns.ToolCall(
+            harness="muse", session_id="s", agent_id=None, tool="bash", tool_use_id="t",
+            input={"command": command, "workdir": workdir}, cwd=str(home / "work"),
+            env={"HOME": home.as_posix(), "USERPROFILE": home.as_posix()}),
+            roots=[("claude", str(home / ".claude" / "projects"))], archives=(),
+            cowork_roots=())
+
+    for command in ("cat ./pro*/-p/a.jsonl", "cd . && ls projects"):
+        assert reason(command, "~/.claude") is not None, command
+        assert reason(command, str(home / ".claude")) is not None, command
+        assert reason(command, str(home / "work")) is None, command
 
 
 def test_the_escape_passes_settled_paths_too(home):

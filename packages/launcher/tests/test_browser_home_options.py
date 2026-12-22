@@ -4,7 +4,8 @@ with Home's column moved aside, its groups and their subgroups, the find field, 
 changed there reaching the harness's command line, the rows a plain harness can't carry
 left out, the line under the box that names the changed rows with its `Reset`, a value
 that can do harm turned on and launched or copied once, the rows the button's place draws, a tool denied in Tools > Built-in reaching the
-command line beside the rules the defaults hold, and the panel on a narrow page.
+command line beside the rules the defaults hold, the account picker of a harness with several
+accounts, and the panel on a narrow page.
 
 The shell runs the fake slots in slots' place and a fake `claude` first on its `PATH`, so
 a launch from Home starts no real session.
@@ -17,6 +18,7 @@ import re
 import sys
 
 import pytest
+from moxi import paths
 from moxi_dev.testing import PROC_WAIT_S, wait_for
 from playwright.sync_api import expect
 
@@ -795,3 +797,40 @@ def test_a_set_of_built_in_tools_dims_the_lines_it_lacks_and_no_line_writes_it(f
     other.get_by_role("button", name="Remove mcp__proj-a__search").click()
     expect(other).to_have_count(0)
     expect(edit.get_by_role("button", name="allow", exact=True)).to_have_attribute("aria-pressed", "true")
+
+
+def test_the_account_picker_shows_the_default_and_launches_with_the_account_picked(fake, ui_page, ui_shell):
+    file = paths.core().config_file(ui_shell.env)
+    was = file.read_text() if file.exists() else None
+    backup = str(ui_shell.env["HOME"]) + "/backup-account"
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text((was or "") + '\n[[accounts]]\nid = "main"\nharness = "claude"\nname = "Main"\n'
+                    'home = "default"\n\n[[accounts]]\nid = "backup"\nharness = "claude"\n'
+                    f'name = "Backup"\nhome = {json.dumps(backup)}\ndefault = true\n')
+    try:
+        piece = home_at(ui_page, 1400)
+        panel = open_options(piece)
+        group(panel, "config").click()
+        panel.locator('button[data-sub="config/Roots"]').click()
+        picker = panel.locator('[data-row="account"] select[data-control="account"]')
+        # The launch's own account is shown, each by name, the default marked.
+        expect(picker).to_have_value("backup")
+        expect(picker.locator("option")).to_have_text(["Main", "Backup · default"])
+        expect(changed_line(piece)).to_have_count(0)
+        # Picking another changes the row; picking the launch's own again changes nothing.
+        picker.select_option("main")
+        expect(changed_line(piece).locator("b")).to_have_text(["Account"])
+        picker.select_option("backup")
+        expect(changed_line(piece)).to_have_count(0)
+        picker.select_option("main")
+        headless(piece)
+        brief = "say the word account"
+        piece.locator("textarea").fill(brief)
+        body = press(ui_page, piece)
+        assert body["values"]["account"] == "main", body
+        expect(piece.locator('.said [data-line="started"]')).to_be_visible()
+    finally:
+        if was is None:
+            file.unlink()
+        else:
+            file.write_text(was)

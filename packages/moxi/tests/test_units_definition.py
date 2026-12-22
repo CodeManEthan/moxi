@@ -9,13 +9,15 @@ import subprocess
 import pytest
 
 from moxi import units
-from moxi.units import _backend
+from moxi.units import _backend, _written
 from moxi.units._fence import Fence
 from moxi.units._launchd import LaunchdBackend
 from moxi.units._schtasks import SchtasksBackend
 from moxi.units._systemd import SystemdBackend
 
 GATE = "/opt/moxi/bin/moxi"
+
+pytestmark = pytest.mark.usefixtures("default_home")
 
 
 def _ran(cmd, out="", code=0, err=""):
@@ -326,3 +328,474 @@ def test_the_public_call_with_no_supervisor(monkeypatch):
 def test_the_public_call_refuses_a_ref_that_is_no_name(ref):
     with pytest.raises(ValueError):
         units.definition(ref)
+
+
+# -- the program a unit starts ---------------------------------------------------------------
+
+def _record(module, name, kind, files, program):
+    change = units.UnitChange(
+        module, name, kind, "add", None, tuple(path for path, _ in files),
+        "".join(text for _, text in files), "test", texts=tuple(text for _, text in files),
+        entry={"argv": list(program), "every": "5m"} if kind == "timer"
+        else {"argv": list(program)}, program=tuple(program))
+    _written.record(change)
+
+
+def test_systemd_program_reads_past_the_recorded_gate_and_keeps_program_dashes(tmp_path):
+    ref = "moxi-demo-backup.timer"
+    service = tmp_path / "moxi-demo-backup.service"
+    timer = tmp_path / ref
+    raw = f'{GATE} run --record demo/backup -- /opt/backup "a b" --'
+    _record("demo", "backup", "timer",
+            ((service, f"[Service]\nExecStart={raw}\n"), (timer, "[Timer]\n")),
+            ("/opt/backup", "a b", "--"))
+    backend = SystemdBackend(root=tmp_path)
+    with _backend.use(backend):
+        read = units.program(ref, runner=Manager(command=raw))
+    assert read.ok and read.argv == ("/opt/backup", "a b", "--")
+
+
+@pytest.mark.parametrize("current, expected", [
+    (f"{GATE} run --record demo/backup -- /opt/new", ("/opt/new",)),
+    ("/other/gate run --record demo/backup -- /opt/new",
+     ("/other/gate", "run", "--record", "demo/backup", "--", "/opt/new")),
+])
+def test_systemd_program_reads_a_change_from_the_loaded_unit_or_drop_in(
+        tmp_path, current, expected):
+    ref = "moxi-demo-backup.timer"
+    service = tmp_path / "moxi-demo-backup.service"
+    timer = tmp_path / ref
+    old = f"{GATE} run --record demo/backup -- /opt/backup"
+    _record("demo", "backup", "timer",
+            ((service, f"[Service]\nExecStart={old}\n"), (timer, "[Timer]\n")),
+            ("/opt/backup",))
+    with _backend.use(SystemdBackend(root=tmp_path)):
+        read = units.program(ref, runner=Manager(command=current))
+    assert read.ok and read.argv == expected
+
+
+def test_launchd_program_reads_past_the_recorded_gate(tmp_path):
+    ref = "moxi.demo.backup"
+    path = tmp_path / f"{ref}.plist"
+    argv = [GATE, "run", "--record", "demo/backup", "--", "/opt/backup", "a b", "--"]
+    text = plistlib.dumps({"Label": ref, "ProgramArguments": argv}).decode()
+    path.write_text(text)
+    _record("demo", "backup", "timer", ((path, text),), ("/opt/backup", "a b", "--"))
+    with _backend.use(LaunchdBackend(agents=tmp_path, uid=501)):
+        read = units.program(ref, runner=_never)
+    assert read.ok and read.argv == ("/opt/backup", "a b", "--")
+
+
+@pytest.mark.parametrize("kind", ["timer", "daemon"])
+def test_task_program_splits_windows_arguments_and_reads_past_the_recorded_gate(
+        tmp_path, kind):
+    import xml.etree.ElementTree as ET
+
+    from moxi.units._schtasks import NS, task_xml
+
+    ref = r"\Moxi\demo-backup"
+    argv = (r"C:\Python\pythonw.exe", "-m", "moxi", "run", "--record", "demo/backup",
+            "--", r"C:\Program Files\backup.exe", "a b", "--")
+    text = task_xml(source="moxi unit: demo/backup", description=None, user=r"PC\ana",
+                    triggers=("    <CalendarTrigger />",), settings=(), command=argv,
+                    cwd=None)
+    path = tmp_path / "demo-backup.xml"
+    _record("demo", "backup", kind, ((path, text),), argv[7:])
+    current = ET.fromstring(text).find(f"{{{NS}}}Actions/{{{NS}}}Exec")
+    assert current is not None
+
+    def run(cmd, **kwargs):
+        return _ran(cmd, text)
+
+    with _backend.use(SchtasksBackend(user=r"PC\ana")):
+        read = units.program(ref, runner=run)
+    assert read.ok and read.argv == argv[7:]
+
+
+# -- putting the recorded program back ------------------------------------------------------
+
+def test_systemd_put_back_copies_every_change_preserves_other_drop_in_lines_and_leaves_outside(
+        tmp_path):
+    ref = "moxi-demo-backup.timer"
+    service = tmp_path / "moxi-demo-backup.service"
+    timer = tmp_path / ref
+    saved = f"[Service]\nExecStart={GATE} run --record demo/backup -- /opt/backup\n"
+    service.write_text(saved)
+    timer.write_text("[Timer]\n")
+    _record("demo", "backup", "timer", ((service, saved), (timer, "[Timer]\n")),
+            ("/opt/backup",))
+    service.write_text("[Service]\nExecStart=/opt/edited\nEnvironment=BASE=changed\n")
+    inside = tmp_path / "moxi-demo-backup.service.d"
+    inside.mkdir()
+    mixed = inside / "10-mixed.conf"
+    mixed.write_text("[Service]\nExecStart=\nExecStart=/opt/drop-in\nEnvironment=LEVEL=3\n")
+    only = inside / "20-program.conf"
+    only.write_text("[Service]\nExecStart=\nExecStart=/opt/alone\n")
+    outside_dir = tmp_path / "system" / "moxi-demo-backup.service.d"
+    outside_dir.mkdir(parents=True)
+    outside = outside_dir / "30-outside.conf"
+    outside.write_text("[Service]\nExecStart=/opt/outside\n")
+    manager = Manager(dropins=" ".join(str(p) for p in (mixed, only, outside)))
+
+    def run(cmd, **kwargs):
+        if "daemon-reload" in cmd:
+            return _ran(cmd)
+        return manager(cmd, **kwargs)
+
+    keep = tmp_path / "keep"
+    with _backend.use(SystemdBackend(root=tmp_path)):
+        result = units.put_back("demo", "backup", keep=keep, runner=run)
+    assert not result.ok and result.problem is None
+    assert set(result.restored) == {service, mixed, only}
+    assert result.left == (outside,)
+    assert service.read_text() == saved
+    assert mixed.read_text() == "[Service]\nEnvironment=LEVEL=3\n"
+    assert not only.exists() and outside.read_text().endswith("ExecStart=/opt/outside\n")
+    assert {path.name for path in result.copies} == {
+        service.name, mixed.name, only.name}
+
+
+def test_put_back_changes_nothing_when_a_copy_fails(tmp_path, monkeypatch):
+    service = tmp_path / "moxi-demo-backup.service"
+    timer = tmp_path / "moxi-demo-backup.timer"
+    saved = "[Service]\nExecStart=/opt/backup\n"
+    current = "[Service]\nExecStart=/opt/edited\n"
+    service.write_text(current)
+    timer.write_text("[Timer]\n")
+    _record("demo", "backup", "timer", ((service, saved), (timer, "[Timer]\n")),
+            ("/opt/backup",))
+    monkeypatch.setattr(_written.shutil, "copy2",
+                        lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
+    calls = []
+
+    def run(cmd, **kwargs):
+        calls.append(cmd)
+        return Manager()(cmd, **kwargs)
+
+    with _backend.use(SystemdBackend(root=tmp_path)):
+        result = units.put_back("demo", "backup", keep=tmp_path / "keep", runner=run)
+    assert not result.ok and "disk full" in result.problem
+    assert service.read_text() == current
+    assert not any("daemon-reload" in call for call in calls)
+
+
+def test_launchd_put_back_copies_and_restores_the_whole_plist(tmp_path):
+    ref = "moxi.demo.backup"
+    path = tmp_path / f"{ref}.plist"
+    old_argv = [GATE, "run", "--record", "demo/backup", "--", "/opt/backup"]
+    saved = plistlib.dumps({"Label": ref, "ProgramArguments": old_argv,
+                            "EnvironmentVariables": {"LEVEL": "1"}}).decode()
+    _record("demo", "backup", "timer", ((path, saved),), ("/opt/backup",))
+    current = plistlib.dumps({"Label": ref, "ProgramArguments": ["/opt/edited"],
+                              "EnvironmentVariables": {"LEVEL": "9"}})
+    path.write_bytes(current)
+    with _backend.use(LaunchdBackend(agents=tmp_path, uid=501)):
+        result = units.put_back("demo", "backup", keep=tmp_path / "keep", runner=_never)
+    assert result.ok and result.restored == (path,)
+    assert plistlib.loads(path.read_bytes())["ProgramArguments"] == old_argv
+    assert plistlib.loads(result.copies[0].read_bytes())["EnvironmentVariables"] == {
+        "LEVEL": "9"}
+
+
+def test_task_put_back_copies_and_restores_the_whole_task(tmp_path):
+    from moxi.units._schtasks import task_xml
+
+    old = (r"C:\Python\pythonw.exe", "-m", "moxi", "run", "--record", "demo/backup",
+           "--", r"C:\backup.exe")
+    saved = task_xml(source="moxi unit: demo/backup", description="old", user=r"PC\ana",
+                     triggers=("    <CalendarTrigger />",), settings=("    <Priority>4</Priority>",),
+                     command=old, cwd=None)
+    path = tmp_path / "demo-backup.xml"
+    _record("demo", "backup", "timer", ((path, saved),), (r"C:\backup.exe",))
+    current = task_xml(source="moxi unit: demo/backup", description="edited",
+                       user=r"PC\ana", triggers=("    <CalendarTrigger />",),
+                       settings=("    <Priority>9</Priority>",), command=(r"C:\other.exe",),
+                       cwd=None)
+    calls = []
+
+    def run(cmd, **kwargs):
+        calls.append(cmd)
+        return _ran(cmd, current if "/query" in cmd else "")
+
+    with _backend.use(SchtasksBackend(user=r"PC\ana")):
+        result = units.put_back("demo", "backup", keep=tmp_path / "keep", runner=run)
+    assert result.ok and result.restored == (path,)
+    assert path.read_bytes().decode("utf-16") == saved
+    assert "edited" in result.copies[0].read_bytes().decode("utf-16")
+    assert any("/create" in call for call in calls)
+
+
+def _edited_service(tmp_path):
+    """A recorded systemd timer whose service was edited by hand, and a runner that
+    answers `show` and `daemon-reload`."""
+    service = tmp_path / "moxi-demo-backup.service"
+    timer = tmp_path / "moxi-demo-backup.timer"
+    saved = f"[Service]\nExecStart={GATE} run --record demo/backup -- /opt/backup\n"
+    timer.write_text("[Timer]\n")
+    _record("demo", "backup", "timer", ((service, saved), (timer, "[Timer]\n")),
+            ("/opt/backup",))
+    service.write_text("[Service]\nExecStart=/opt/edited\n")
+    return service, saved
+
+
+def _systemd_runner(dropins=(), calls=None):
+    manager = Manager(dropins=" ".join(str(p) for p in dropins))
+
+    def run(cmd, **kwargs):
+        if calls is not None:
+            calls.append(cmd)
+        if "daemon-reload" in cmd:
+            return _ran(cmd)
+        return manager(cmd, **kwargs)
+
+    return run
+
+
+def _unusable_keep(tmp_path, how):
+    if how == "a file":
+        keep = tmp_path / "keep"
+        keep.write_text("not a folder")
+    else:
+        (tmp_path / "plain").write_text("")
+        keep = tmp_path / "plain" / "keep"
+    return keep
+
+
+@pytest.mark.parametrize("how", ["a file", "under a file"])
+def test_put_back_returns_a_problem_for_a_keep_dir_it_cannot_make(tmp_path, how):
+    service, _ = _edited_service(tmp_path)
+    keep = _unusable_keep(tmp_path, how)
+    calls = []
+    with _backend.use(SystemdBackend(root=tmp_path)):
+        result = units.put_back("demo", "backup", keep=keep, runner=_systemd_runner(
+            calls=calls))
+    assert not result.ok and str(keep) in result.problem
+    assert result.copies == () and result.restored == ()
+    assert service.read_text() == "[Service]\nExecStart=/opt/edited\n"
+    assert not any("daemon-reload" in call for call in calls)
+
+
+def test_put_back_makes_a_missing_keep_dir(tmp_path):
+    service, saved = _edited_service(tmp_path)
+    keep = tmp_path / "not" / "yet"
+    with _backend.use(SystemdBackend(root=tmp_path)):
+        result = units.put_back("demo", "backup", keep=keep, runner=_systemd_runner())
+    assert result.ok and result.restored == (service,)
+    assert result.copies == (keep / service.name,) and service.read_text() == saved
+
+
+def test_systemd_put_back_refuses_the_units_own_dir_as_keep(tmp_path):
+    service, _ = _edited_service(tmp_path)
+    with _backend.use(SystemdBackend(root=tmp_path)):
+        result = units.put_back("demo", "backup", keep=tmp_path, runner=_systemd_runner())
+    assert not result.ok and "folder of its own" in result.problem
+    assert result.copies == () and not (tmp_path / f"2-{service.name}").exists()
+    assert service.read_text() == "[Service]\nExecStart=/opt/edited\n"
+
+
+def test_launchd_put_back_refuses_the_units_own_dir_and_an_unusable_keep(tmp_path):
+    ref = "moxi.demo.backup"
+    path = tmp_path / f"{ref}.plist"
+    saved = plistlib.dumps({"Label": ref, "ProgramArguments": ["/opt/backup"]}).decode()
+    _record("demo", "backup", "timer", ((path, saved),), ("/opt/backup",))
+    current = plistlib.dumps({"Label": ref, "ProgramArguments": ["/opt/edited"]})
+    path.write_bytes(current)
+    with _backend.use(LaunchdBackend(agents=tmp_path, uid=501)):
+        own = units.put_back("demo", "backup", keep=tmp_path, runner=_never)
+        unusable = units.put_back("demo", "backup", keep=_unusable_keep(tmp_path, "a file"),
+                                  runner=_never)
+    assert not own.ok and "folder of its own" in own.problem
+    assert not unusable.ok and "keep" in unusable.problem
+    assert path.read_bytes() == current and len(list(tmp_path.glob("*.plist"))) == 1
+
+
+def _task_record(tmp_path):
+    from moxi.units._schtasks import task_xml
+
+    old = (r"C:\Python\pythonw.exe", "-m", "moxi", "run", "--record", "demo/backup",
+           "--", r"C:\backup.exe")
+    saved = task_xml(source="moxi unit: demo/backup", description="old", user=r"PC\ana",
+                     triggers=("    <CalendarTrigger />",), settings=(), command=old,
+                     cwd=None)
+    path = tmp_path / "demo-backup.xml"
+    path.write_bytes(saved.encode("utf-16"))
+    _record("demo", "backup", "timer", ((path, saved),), (r"C:\backup.exe",))
+    current = task_xml(source="moxi unit: demo/backup", description="edited",
+                       user=r"PC\ana", triggers=("    <CalendarTrigger />",), settings=(),
+                       command=(r"C:\other.exe",), cwd=None)
+    calls = []
+
+    def run(cmd, **kwargs):
+        calls.append(cmd)
+        return _ran(cmd, current if "/query" in cmd else "")
+
+    return path, saved, run, calls
+
+
+def test_task_put_back_refuses_the_units_own_dir_and_an_unusable_keep(tmp_path):
+    path, saved, run, calls = _task_record(tmp_path)
+    with _backend.use(SchtasksBackend(user=r"PC\ana")):
+        own = units.put_back("demo", "backup", keep=tmp_path, runner=run)
+        unusable = units.put_back("demo", "backup", keep=_unusable_keep(tmp_path, "a file"),
+                                  runner=run)
+    assert not own.ok and "folder of its own" in own.problem
+    assert not unusable.ok and "keep" in unusable.problem
+    assert not any("/create" in call for call in calls)
+    assert len(list(tmp_path.glob("*.xml"))) == 1
+
+
+def test_task_put_back_returns_a_failed_restore_write(tmp_path, monkeypatch):
+    import moxi.files
+
+    path, saved, run, calls = _task_record(tmp_path)
+    real = moxi.files.atomic_write
+
+    def write(target, data, **kwargs):
+        if target == path:
+            raise OSError("read-only")
+        return real(target, data, **kwargs)
+
+    monkeypatch.setattr(moxi.files, "atomic_write", write)
+    with _backend.use(SchtasksBackend(user=r"PC\ana")):
+        result = units.put_back("demo", "backup", keep=tmp_path / "keep", runner=run)
+    assert not result.ok and "read-only" in result.problem
+    assert len(result.copies) == 1 and result.restored == () and result.left == (path,)
+    assert not any("/create" in call for call in calls)
+
+
+def test_launchd_put_back_returns_a_failed_restore_write(tmp_path, monkeypatch):
+    import moxi.files
+
+    ref = "moxi.demo.backup"
+    path = tmp_path / f"{ref}.plist"
+    saved = plistlib.dumps({"Label": ref, "ProgramArguments": ["/opt/backup"]}).decode()
+    _record("demo", "backup", "timer", ((path, saved),), ("/opt/backup",))
+    path.write_bytes(plistlib.dumps({"Label": ref, "ProgramArguments": ["/opt/edited"]}))
+    real = moxi.files.atomic_write
+    monkeypatch.setattr(moxi.files, "atomic_write", lambda target, data, **kw: (
+        (_ for _ in ()).throw(OSError("read-only")) if target == path
+        else real(target, data, **kw)))
+    with _backend.use(LaunchdBackend(agents=tmp_path, uid=501)):
+        result = units.put_back("demo", "backup", keep=tmp_path / "keep", runner=_never)
+    assert not result.ok and "read-only" in result.problem
+    assert len(result.copies) == 1 and result.restored == () and result.left == (path,)
+
+
+def test_systemd_put_back_reports_a_restore_that_fails_on_the_second_of_three(
+        tmp_path, monkeypatch):
+    import moxi.files
+
+    service, saved = _edited_service(tmp_path)
+    inside = tmp_path / "moxi-demo-backup.service.d"
+    inside.mkdir()
+    mixed = inside / "10-mixed.conf"
+    mixed.write_text("[Service]\nExecStart=\nExecStart=/opt/drop-in\nEnvironment=A=1\n")
+    only = inside / "20-program.conf"
+    only.write_text("[Service]\nExecStart=\nExecStart=/opt/alone\n")
+    real = moxi.files.atomic_write
+
+    def write(target, data, **kwargs):
+        if target == mixed:
+            raise OSError("read-only")
+        return real(target, data, **kwargs)
+
+    monkeypatch.setattr(moxi.files, "atomic_write", write)
+    calls = []
+    with _backend.use(SystemdBackend(root=tmp_path)):
+        result = units.put_back("demo", "backup", keep=tmp_path / "keep",
+                                runner=_systemd_runner((mixed, only), calls))
+    assert not result.ok and str(mixed) in result.problem
+    assert result.restored == (service,) and result.left == (mixed, only)
+    assert len(result.copies) == 3 and service.read_text() == saved
+    assert "ExecStart=/opt/drop-in" in mixed.read_text() and only.exists()
+    assert any("daemon-reload" in call for call in calls)
+
+
+def test_systemd_put_back_names_an_unreadable_drop_in_and_is_not_ok(tmp_path):
+    service, saved = _edited_service(tmp_path)
+    inside = tmp_path / "moxi-demo-backup.service.d"
+    inside.mkdir()
+    readable = inside / "10-program.conf"
+    readable.write_text("[Service]\nExecStart=\nExecStart=/opt/alone\n")
+    unreadable = inside / "20-unread.conf"
+    unreadable.mkdir()  # a folder at the drop-in's name: reading it fails everywhere
+    with _backend.use(SystemdBackend(root=tmp_path)):
+        result = units.put_back("demo", "backup", keep=tmp_path / "keep",
+                                runner=_systemd_runner((readable, unreadable)))
+    assert not result.ok and str(unreadable) in result.problem
+    assert result.left == (unreadable,)
+    assert set(result.restored) == {service, readable}
+    assert service.read_text() == saved and not readable.exists()
+
+
+@pytest.mark.parametrize("which", ["service", "drop-in"])
+def test_systemd_put_back_names_a_file_that_is_not_utf8_and_is_not_ok(tmp_path, which):
+    service, saved = _edited_service(tmp_path)
+    inside = tmp_path / "moxi-demo-backup.service.d"
+    inside.mkdir()
+    dropin = inside / "10-program.conf"
+    dropin.write_text("[Service]\nExecStart=\nExecStart=/opt/alone\n")
+    binary = service if which == "service" else dropin
+    binary.write_bytes(b"[Service]\nExecStart=/opt/\xff\xfe\n")
+    with _backend.use(SystemdBackend(root=tmp_path)):
+        result = units.put_back("demo", "backup", keep=tmp_path / "keep",
+                                runner=_systemd_runner((dropin,)))
+    assert not result.ok and str(binary) in result.problem
+    assert result.left == (binary,)
+    assert binary.read_bytes() == b"[Service]\nExecStart=/opt/\xff\xfe\n"
+    if which == "service":
+        assert result.restored == (dropin,) and not dropin.exists()
+    else:
+        assert result.restored == (service,) and service.read_text() == saved
+
+
+@pytest.mark.parametrize("bad", [b"{not json", b'{"version": 2, "units": {}}'])
+def test_put_back_and_program_name_a_record_they_cannot_read(tmp_path, bad):
+    service, _ = _edited_service(tmp_path)
+    _written.path().write_bytes(bad)
+    with _backend.use(SystemdBackend(root=tmp_path)):
+        result = units.put_back("demo", "backup", keep=tmp_path / "keep",
+                                runner=_systemd_runner())
+        read = units.program("moxi-demo-backup.timer", runner=Manager())
+    assert not result.ok and str(_written.path()) in result.problem
+    assert not read.ok and str(_written.path()) in read.problem
+    assert service.read_text() == "[Service]\nExecStart=/opt/edited\n"
+    assert _written.path().read_bytes() == bad
+
+
+def test_a_systemd_socket_daemon_is_recorded_whole_and_put_back_whole(tmp_path):
+    from moxi.units import _apply
+
+    service = tmp_path / "moxi-demo-relay.service"
+    socket = tmp_path / "moxi-demo-relay.socket"
+    service_text = f"[Service]\nExecStart={GATE} run --record demo/relay -- /opt/relay\n"
+    socket_text = "[Socket]\nListenStream=127.0.0.1:7000\n"
+    entry = {"argv": ["/opt/relay"], "socket": {"port": 7000}}
+    common = dict(entry=entry, program=("/opt/relay",))
+    daemon = units.UnitChange("demo", "relay", "daemon", "add", None, (service,),
+                              service_text, "test", texts=(service_text,), **common)
+    sockets = units.UnitChange("demo", "relay", "socket", "add", None, (socket,),
+                               socket_text, "test", texts=(socket_text,), **common)
+    backend = SystemdBackend(root=tmp_path)
+    io = _apply._io(backend, _systemd_runner(), print, replace=False)
+    io.write(daemon)
+    io.write(sockets)
+    record = units.written("demo", "relay")
+    assert record is not None and record.kind == "daemon"
+    assert record.files == ((service, service_text), (socket, socket_text))
+    assert record.text == service_text + socket_text
+
+    io.write(daemon)  # a later daemon write keeps the socket files
+    assert units.written("demo", "relay").files[1] == (socket, socket_text)
+
+    socket.write_text("[Socket]\nListenStream=0.0.0.0:7000\n")
+    service.write_text("[Service]\nExecStart=/opt/edited\n")
+    with _backend.use(backend):
+        result = units.put_back("demo", "relay", keep=tmp_path / "keep",
+                                runner=_systemd_runner())
+    assert result.ok and set(result.restored) == {service, socket}
+    assert socket.read_text() == socket_text and service.read_text() == service_text
+    assert {copy.name for copy in result.copies} == {service.name, socket.name}
+
+    io.delete(sockets)  # the daemon no longer listens: its socket files leave the record
+    assert units.written("demo", "relay").files == ((service, service_text),)

@@ -5,7 +5,9 @@ through a fake comms and a moved clock, the line in the test's own state folder.
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -163,6 +165,21 @@ def test_a_holder_quiet_past_the_bound_reads_may_be_hung(fenced, tmp_path):
     waited(alert(comms, clock), ticket, clock)
     assert "1 running (proj-a/y B1, since " in comms.tells[0]["text"]
     assert ", may be hung)." in comms.tells[0]["text"]
+
+
+def test_a_held_command_is_named_and_never_reads_hung_from_its_start_alone(fenced):
+    long_ago = time.gmtime(time.time() - check_line.QUIET_S - 60)
+    check_line.write_holder(lock(), {**check_line.me(), "step": "hold", "name": "static",
+                                     "repo": "proj-a"})
+    path = check_line.holder_file(lock())
+    path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")),
+                                "since": time.strftime("%Y-%m-%dT%H:%M:%SZ", long_ago)}),
+                    encoding="utf-8")
+    ticket = check_line.take(lock(), fields())
+    comms, clock = Comms(), Clock(time.time())
+    waited(alert(comms, clock), ticket, clock)
+    first = comms.tells[0]["text"].splitlines()[0]
+    assert re.search(r"1 running \(hold static, since [^,]*\)\.$", first), first
 
 
 def test_a_coordinated_wait_names_each_unreachable_lane(fenced):

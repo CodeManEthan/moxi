@@ -44,7 +44,7 @@ moxi doctor memory
 | `moxi memory status [--json]` | print the index's state (below) |
 | `moxi memory export [--root DIR] [--to DIR] [--no-push]` | write one project's past sessions, redacted again, to its export folder, and commit and push it (below) |
 | `moxi memory import DIR` | build the index from a project's export instead of from transcripts (below) |
-| `moxi memory snapshot add NAME --at TIME [--prompt-file FILE] [--markers FILE]... [--sweep-transcripts] [--exclude-session ID]... [--keep-session ID]... [--cut-session ID]... [--exclude-notes GLOB]... [--keep-notes PATH]... [--notes-dir DIR]... [--like NAME] [--replace]` | cut a memory snapshot: a frozen, read-only copy of what recall reads, as it stood just before TIME (below) |
+| `moxi memory snapshot add NAME --at TIME [--prompt-file FILE] [--markers FILE]... [--sweep-transcripts] [--exclude-session ID]... [--keep-session ID]... [--cut-session ID]... [--exclude-notes GLOB]... [--keep-notes PATH]... [--notes-dir DIR]... [--repo-dir DIR]... [--like NAME] [--replace]` | cut a memory snapshot: a frozen, read-only copy of what recall reads, as it stood just before TIME (below) |
 | `moxi memory snapshot list` | list the memory snapshots, each with its runs and the transcript files that no longer check out (below) |
 | `moxi memory snapshot show NAME` | show what one memory snapshot holds and left out (below) |
 | `moxi memory snapshot remove NAME [--force]` | remove a memory snapshot's folder with its runs (below) |
@@ -379,13 +379,24 @@ folder, named by a random id; its name is kept in its manifest. It holds:
 - each notes folder as it stood: from the last commit before the moment for a folder in
   a git work tree, else the files last changed before it. The notes root always; another
   folder only when `--notes-dir` or `snapshot.notes_dirs` names it;
+- each repo named by `--repo-dir` or `snapshot.repo_dirs`, cloned through git and cut to
+  its last commit before the moment. The commit is the first one, walking first parents
+  from that folder's own HEAD, whose committer date is before the moment: a linked
+  worktree's HEAD, or a detached HEAD as it stands. The clone keeps that one branch, or
+  a detached HEAD, and no remote, reflog or later commit. This needs the repo extra;
+  without it a named repo is refused;
 - copies of memory's, sessions' and notes' config, pointed at the frozen parts;
 - `snapshot.toml`, the manifest, and `excluded.jsonl`, what was left out and why. Neither
   holds any record's text.
 
 The cut runs no ingest and writes nothing in the live index, state, notes or config. It
 refuses until the live index has read everything before the moment: each folder answered
-by a walk that started after it, nothing to read again and nothing waiting. Run
+by a walk that started after it, nothing to read again and nothing waiting. A named repo
+is refused, and nothing is written, when the folder is not in a git repository, has no
+commit before the moment, is or holds or lies under a notes folder or another protected
+folder, or holds an excluded file, a marker line or the prompt file's opening at the
+commit it would cut to; the opening is found by its words in order, whatever punctuation,
+spaces or line breaks stand between them. Run
 `moxi memory ingest`, wait, and cut again. A cut that fails or is stopped leaves only a
 part folder, which a later cut removes. Every session that ran in a snapshot seat is left
 out of every later snapshot.
@@ -433,9 +444,9 @@ the same counts, and each session with a file changed or gone. Neither writes an
 
 `add NEW --like NAME` cuts at NAME's moment with the parameters NAME recorded: the notes
 globs and sessions it left out, the sessions it kept and cut, the notes files it kept,
-every notes folder and marker file it read, its prompt file and whether it swept the
-transcripts. Options given beside `--like` are added to those, and `--at` is not taken.
-The notes globs, notes folders and marker files config names today are not joined in:
+every notes folder and marker file it read, every repo it cloned, its prompt file and
+whether it swept the transcripts. Options given beside `--like` are added to those, and `--at` is not taken.
+The notes globs, notes folders, repos and marker files config names today are not joined in:
 the recut takes the ones NAME recorded. A cut records its prompt file and marker files as
 absolute paths, so a recut reads the same files from any folder. A recut prints a
 `warning:` line for each of those files whose SHA-256 differs from the one NAME recorded,
@@ -468,8 +479,12 @@ memory off, and `MOXI_MEMORY_SNAPSHOT`, the run folder, which marks the session 
 seat's. `make_snapshot_run` makes the run folder, `runs/<launch id>/` in the snapshot:
 the session table and recall log copied in, the run's lock held while the run is made and
 until its maker lets it go, and the run's protected paths, worked out in the launch's own
-environment. The snapshot itself is never written, so any number of runs, at once or
-later, see the same thing. A launch from inside a seat runs on the seat's snapshot; a
+environment. The snapshot itself is never written. The run gets its own clone of the repo
+the working folder lies in under `work/`, made with `--no-hardlinks`, so a write on an
+object file stays in the run, and the seat works at the matching place in it. A working
+folder in no git repository is refused, a limit of this version, and so is one in a work
+tree the snapshot holds no clone of, naming `--repo-dir` as the fix. Any number of runs, at
+once or later, see the same snapshot. A launch from inside a seat runs on the seat's snapshot; a
 name other than its own, or another snapshot's run folder, is refused there. A snapshot whose cut list can't be read, or
 that a newer memory cut, is refused, and so is every seat while the moxi-sessions installed
 doesn't offer interface 14, which the guard below reads calls with.
@@ -477,7 +492,9 @@ doesn't offer interface 14, which the guard below reads calls with.
 **The protected paths** are the live places an agent in a seat must not reach, each with
 its kind: every live notes folder the snapshot froze and the launch's own (`notes`); the
 data, state, cache and runtime folders of every installed Moxi module but the core's
-(`module`), with the snapshot's frozen `notes/` an exception in memory's data folder; each
+(`module`), with two exceptions in memory's data folder, the snapshot's frozen `notes/`
+and this run's `work/`; each live repo the snapshot cloned (`repo`), and, where they lie
+outside it, each linked worktree and the common git folder (`worktree`, `git`); each
 harness's transcript roots, account roots and archive folders, and the folders the cut
 list reads (`transcripts`); and Claude Code's `history.jsonl` and `file-history/` and
 Codex's `history.jsonl` (`history`). Each is kept as written and as its real path. A seat
@@ -495,8 +512,9 @@ snapshot's config copy; it never acts outside a seat. Before a call runs it refu
   command's working folder): your home folder, `/`, a drive's root or the snapshot's own
   folder, whatever their exceptions;
 - a write (Write, Edit, MultiEdit, NotebookEdit, a Codex patch, OpenCode's and Pi's
-  `write` and `edit`) anywhere in the snapshot: its frozen notes can be read, not
-  changed;
+  `write` and `edit`) in the snapshot outside this run's `work/`: its frozen notes can
+  be read, not changed, and the run's clone of a repo lives in `work/`, which the run
+  may write;
 - a command that may set or unset a variable the launch set for the seat, since a `moxi`
   command would then read live places: any command with the variable's name in a word, so a
   harmless `grep NAME` as well, unless it reads it as `$NAME` or `${NAME}`;
@@ -1096,6 +1114,7 @@ effect at the next read.
 | `recall.chat.drop_after_s` | `900` | how long a chat recall's piece waits to be handed over before it is dropped, in seconds, 60 to 86400 |
 | `snapshot.exclude_notes` | `[]` | globs under each notes folder that every memory snapshot leaves out: the folders that hold hand-test sets |
 | `snapshot.notes_dirs` | `[]` | notes folders outside the notes root that every snapshot also freezes; absolute or starting with `~` |
+| `snapshot.repo_dirs` | `[]` | repos every snapshot freezes, each cut to its last commit before the moment; absolute or starting with `~` |
 | `snapshot.marker_files` | `[]` | files of marker lines, such as the prompts of each hand-test set; absolute or starting with `~` |
 | `snapshot.marker_min_words` | `8` | the fewest words a marker line may hold; at least 1 |
 | `snapshot.review_days` | `7` | how many days before a snapshot's moment the review reads; at least 1 |
@@ -1164,7 +1183,7 @@ trigger = "none"
 | comms | `comms` (`moxi-comms`) | each session's comms identity (`name`, or `name@scope`), read from comms' local claim socket at start; the agent's own list; agents named in the project list | no identities: no agent list, and the project list names each session's harness |
 | launcher | `launcher` (`moxi-launcher`) | chat recall, and memory's recall brief for a child preset of your own; each session's launch kind, so scratch sessions are searched only with `--scratch` and fork and child launches only with `--forks`, and neither scratch nor fork is in a list | no recall child runs; no kinds: every session is searched by default and may be listed |
 | notes | `notes` (`moxi-notes`) | a recall's first search reads notes files too | a recall reads past sessions only |
-| repo | `repo` (`moxi-repo`) | `moxi memory export` commits and pushes the export folder through repo's committer | an export writes its files, and you commit and push them |
+| repo | `repo` (`moxi-repo`) | `moxi memory export` commits and pushes the export folder through repo's committer, and a snapshot clones each repo it freezes | an export writes its files and you commit and push them; a snapshot freezes no repo |
 
 Two sessions share an identity only when comms' qualified names are the same, so
 `planner@alpha` and `planner@beta` are two agents. memory reaches each link through
@@ -1231,13 +1250,19 @@ a snapshot: `snapshot_plan`, `make_snapshot_run`, `SnapshotPlan`, `SnapshotRun`,
 
 - `snapshot_plan(name, *, launch_id, work_dir, env=None) -> SnapshotPlan`: a seat on the
   snapshot `name` (or, inside a seat, the caller's run folder), read and checked, making
-  nothing: `env` (the variables the seat runs with), `run_dir`, `work_dir`, `notes` (each
+  nothing: `env` (the variables the seat runs with), `run_dir`, `work_dir`, `seat_dir`
+  (the seat's working folder: the place in the run's clone that `work_dir` has in the
+  live repo, or `work_dir` itself when it lies in the caller's run clone), `notes` (each
   live notes folder mapped to its frozen copy), `snapshot_dir` and `at`. Raises
-  `SnapshotRefused` (what and fix) for a snapshot that isn't there or can't be run.
+  `SnapshotRefused` (what and fix) for a snapshot that isn't there or can't be run, for a
+  `work_dir` in no git repository (a limit of this version), and for one in a work tree
+  the snapshot holds no clone of, naming `--repo-dir`.
 - `make_snapshot_run(name, *, launch_id, work_dir, notes_dir=None, env=None) ->
-  SnapshotRun`: makes the run folder, copies the state in, writes the protected paths and
-  holds the run's lock until `release()` or the end of a `with` block. `notes_dir` is the
-  launch's own notes folder when it names one. A failure leaves no run folder.
+  SnapshotRun`: makes the run folder, copies the state in, writes the protected paths,
+  clones the snapshot's copy of the repo `work_dir` lies in into `work/` (none when the
+  seat works in the caller's clone), and holds the run's lock until `release()` or the end of a `with` block.
+  `notes_dir` is the launch's own notes folder when it names one. A failure leaves no run
+  folder.
 
 A search only reads: it never takes the lock an ingest writes under, and a rebuild that
 switches the index under it leaves the old one for it to read to the end.
