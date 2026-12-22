@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- On OpenCode 2, a subagent's work is shown as its own: the subagent is listed with its
+  title, its text, calls and permission requests carry its `agent_id` and stay out of the
+  main agent's answer, and its requests are judged as a subagent's calls. While OpenCode
+  retries a failed model request, the chat shows a `retry` line until the retry is over.
 - Every long-lived turns process now reports whether it holds Moxi code or a placed
   harness plugin from before an update. The socket `session` answer carries `code`, and
   `moxi doctor turns` warns for old sessions with their changed packages and how to
