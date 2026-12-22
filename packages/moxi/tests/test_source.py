@@ -300,6 +300,76 @@ def test_updating_and_failed_keep_the_last_done_sources_and_the_start(env_dir, r
     assert failed["sources"] == done["sources"] and failed["since"] == updating["since"]
 
 
+def _updating(tree, now, run=None):
+    """Write an updating record at `now`, by the run `run` when given; the record read
+    back."""
+    source.write(source.build([tree], state="updating", now=now, run=run))
+    return source.read()
+
+
+def test_the_same_run_keeps_the_start_of_its_update(env_dir, repos):
+    _, tree = repos
+    first = _updating(tree, 2000.0, run="run-a")
+    again = _updating(tree, 3000.0, run="run-a")
+    assert first["run"] == again["run"] == "run-a"
+    assert again["since"] == first["since"] == "1970-01-01T00:33:20Z"
+
+
+def test_another_run_starts_a_new_clock(env_dir, repos):
+    _, tree = repos
+    _updating(tree, 2000.0, run="run-a")
+    after = _updating(tree, 3000.0, run="run-b")
+    assert after["run"] == "run-b" and after["since"] == "1970-01-01T00:50:00Z"
+
+
+def test_a_run_given_where_the_held_update_names_none_starts_a_new_clock(env_dir, repos):
+    _, tree = repos
+    held = _updating(tree, 2000.0)
+    assert "run" not in held
+    after = _updating(tree, 3000.0, run="run-a")
+    assert after["run"] == "run-a" and after["since"] == "1970-01-01T00:50:00Z"
+
+
+def test_no_run_given_keeps_the_held_start_and_names_no_run(env_dir, repos):
+    _, tree = repos
+    _updating(tree, 2000.0, run="run-a")
+    after = _updating(tree, 3000.0)
+    assert "run" not in after and after["since"] == "1970-01-01T00:33:20Z"
+
+
+def test_a_failed_record_keeps_the_start_of_the_update_whatever_its_run(env_dir, repos):
+    _, tree = repos
+    _updating(tree, 2000.0, run="run-a")
+    source.write(source.build([tree], state="failed", now=3000.0, run="run-b"))
+    failed = source.read()
+    assert failed["run"] == "run-b" and failed["since"] == "1970-01-01T00:33:20Z"
+    source.write(source.build([tree], state="failed", now=4000.0, run="run-c"))
+    assert source.read()["since"] == "1970-01-01T01:06:40Z"
+
+
+def test_a_record_with_a_run_keeps_its_format_and_a_key_unknown_to_read_passes(env_dir,
+                                                                              repos):
+    """A record naming a run is format 1, and `read` passes a key it does not know, so a
+    reader that knows no `run` reads it too."""
+    _, tree = repos
+    assert _updating(tree, 2000.0, run="run-a")["format"] == source.FORMAT == 1
+    put(env_dir, {"format": 1, "state": "updating", "at": "x", "update": "u",
+                  "since": "1970-01-01T00:33:20Z", "sources": [], "unknown": [1]})
+    assert source.read()["unknown"] == [1]
+
+
+def test_the_command_writes_the_run_and_a_new_one_starts_a_new_clock(env_dir, repos):
+    _, tree = repos
+    _updating(tree, 2000.0, run="run-a")
+    assert source.main(["write", "--root", str(tree), "--state", "updating",
+                        "--run", "run-a"]) == 0
+    assert source.read()["since"] == "1970-01-01T00:33:20Z"
+    assert source.main(["write", "--root", str(tree), "--state", "updating",
+                        "--run", "run-b"]) == 0
+    record = source.read()
+    assert record["run"] == "run-b" and record["since"] != "1970-01-01T00:33:20Z"
+
+
 def test_write_refuses_a_malformed_record_and_leaves_no_part(env_dir):
     with pytest.raises(source.SourceError, match="unknown state"):
         source.write({"format": 1, "state": "half"})
@@ -433,6 +503,19 @@ def test_an_update_warns_while_it_runs_and_fails_once_stale_or_failed(env_dir, r
     assert cli._source_lines()[0].endswith("(an update is running)")
     source.write(source.build([tree], state="failed", now=2100.0))
     assert _run.source_row(now=2101.0).state == "fail"
+
+
+def test_a_new_update_after_a_killed_one_runs_and_is_not_stalled(env_dir, repos):
+    _, tree = repos
+    source.write(source.build([tree], update="run the update", now=1000.0))
+    source.write(source.build([tree], update="run the update", state="updating",
+                              now=2000.0, run="killed"))
+    started = 2000.0 + 2 * source.UPDATE_STALE_S
+    source.write(source.build([tree], update="run the update", state="updating",
+                              now=started, run="live"))
+    row = _run.source_row(now=started + 1)
+    assert row.state == "warn"
+    assert row.detail == f"an update has run since {times.moment(started)}"
 
 
 def test_an_unreadable_record_fails_with_the_fault(env_dir):

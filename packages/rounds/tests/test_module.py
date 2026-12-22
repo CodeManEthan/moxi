@@ -11,7 +11,7 @@ from moxi import cli, config, modules
 from moxi.units import switch_problem
 
 import moxi_rounds.api
-from moxi_rounds import ci_times, module, notices, paths, render_step, sweeping, trial
+from moxi_rounds import ci_times, cloud_send, module, notices, paths, render_step, sweeping, trial
 
 
 def test_the_module_loads_at_interface_one_with_its_read_api():
@@ -30,11 +30,12 @@ def test_the_announcement_names_the_command_the_settings_and_their_check():
     assert found.summary and "\n" not in found.summary
 
 
-def test_the_optional_modules_are_ui_notes_turns_comms_repo_machines_and_the_connectors():
+def test_the_optional_modules_are_the_ones_rounds_links_to():
     found = modules.load("rounds")
-    assert sorted(dict(found.optional)) == ["comms", "connector", "launcher", "machines",
-                                            "notes", "repo", "secrets", "sessions", "turns",
-                                            "ui"]
+    assert sorted(dict(found.optional)) == ["cloud", "comms", "connector", "launcher",
+                                            "machines", "notes", "repo", "secrets",
+                                            "sessions", "turns", "ui"]
+    assert "refuses before it pushes" in dict(found.optional)["cloud"]
     assert "--lane is refused" in dict(found.optional)["machines"]
     assert dict(found.optional)["ui"] == (
         "The rounds page in the browser UI shell: every open round as a line of its "
@@ -66,9 +67,13 @@ def test_the_announcement_declares_the_queue_run_stamp_and_the_quiet_ticket():
     assert dict(found.session_env) == {}
 
 
-def test_the_stores_are_ci_times_the_index_the_shots_the_logs_and_the_trials():
+def test_the_stores_are_the_eight_rounds_keeps():
     found = modules.load("rounds")
-    assert set(found.stores) == {"ci_times", "index", "shots", "sweeps", "notices", "trials"}
+    assert set(found.stores) == {"ci_times", "cloud_sessions", "index", "shots", "stalls",
+                                 "sweeps", "notices", "trials"}
+    sessions = found.stores["cloud_sessions"]
+    assert (sessions["root"], sessions["path"], sessions["kind"]) == (
+        "state", cloud_send.SESSIONS_DIR, "dir")
     times = found.stores["ci_times"]
     assert (times["root"], times["path"], times["kind"]) == ("cache", ci_times.CACHE_DIR,
                                                              "dir")
@@ -91,6 +96,10 @@ def test_the_stores_are_ci_times_the_index_the_shots_the_logs_and_the_trials():
     assert (stalled["root"], stalled["path"], stalled["kind"]) == (
         "state", notices.RECORD, "jsonl")
     assert stalled["rebuildable"] is False and stalled["retention"] == "keep"
+    stalls = found.stores["stalls"]
+    assert (stalls["root"], stalls["path"], stalls["kind"]) == (
+        "state", notices.STALLS, "jsonl")
+    assert stalls["rebuildable"] is False and stalls["retention"] == "keep"
     trials = found.stores["trials"]
     assert (trials["root"], trials["path"], trials["kind"]) == ("cache", "trial.jsonl",
                                                                 "jsonl")

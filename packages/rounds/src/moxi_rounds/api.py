@@ -545,8 +545,9 @@ def check_runs() -> list[dict]:
 
     Each row is `{"check_lock", "run_tag", "expect_mib", "orphan"}`: the place's number,
     the run's `MOXI_RUN_TAG`, and the peak the check line expects of the run in MiB, by
-    the rule it keeps room for a held run to grow by (`check_line.growth_mib`): the
-    record's `expect_mib`, else `check_lock.need_mib` when above 0, else None. Settings
+    the rule it keeps room for a held run to grow by (`check_line.held_expect_mib`): the
+    record's `expect_mib`, else its declared `memory_mib`, else `check_lock.need_mib` when
+    above 0, else None. Settings
     that can't be read count as none set. Reads files only, takes no lock and writes
     nothing.
     """
@@ -560,7 +561,6 @@ def check_runs() -> list[dict]:
     except config.ConfigError:
         settings = {}
     limits = checking.lock_limits(settings)
-    need = limits.need_mib if limits.need_mib > 0 else None
     path = checking.lock_file()
     found = []
     for k in check_line.places(path, limits.at_once):
@@ -572,9 +572,10 @@ def check_runs() -> list[dict]:
         tag = None if record is None else record.get("run_tag")
         if not isinstance(tag, str) or not tag:
             continue
-        expect = check_line.Held(k, record, orphan=orphan).expect_mib
-        found.append({"check_lock": k, "run_tag": tag,
-                      "expect_mib": need if expect is None else expect, "orphan": orphan})
+        expect = check_line.held_expect_mib(check_line.Held(k, record, orphan=orphan),
+                                            limits.need_mib)
+        found.append({"check_lock": k, "run_tag": tag, "expect_mib": expect,
+                      "orphan": orphan})
     return found
 
 

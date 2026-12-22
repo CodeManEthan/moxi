@@ -115,12 +115,30 @@ def test_usages_rows_for_turns_name_each_event_and_the_marks_floor():
     import importlib
 
     assert listeners.LISTENERS == (
-        (("after-tool",), "moxi_usage.mark:on_tool", {"floor": "moxi_usage.mark:floor"}),
+        (("after-tool",), "moxi_usage.mark:on_tool",
+         {"floor": "moxi_usage.mark:floor", "tools": ["Agent", "Task"]}),
         (("prompt",), "moxi_usage.mark:on_prompt"),
+        (("turn",), "moxi_usage.mark:on_turn"),
         (("gone",), "moxi_usage.mark:gone"),
         (("usage",), "moxi_usage.listeners:usage"),
         (("codex_limits",), "moxi_usage.listeners:codex_limits"))
     for row in listeners.LISTENERS:
-        for target in (row[1], *(row[2].values() if len(row) > 2 else ())):
+        options = dict(row[2]) if len(row) > 2 else {}
+        tools = options.pop("tools", None)
+        for target in (row[1], *options.values()):
             name, _, attr = target.partition(":")
             assert callable(getattr(importlib.import_module(name), attr))
+        if tools is not None:                     # tool names, not functions
+            assert row[0] == ("after-tool",)
+            assert all(isinstance(tool, str) and tool for tool in tools)
+
+
+def test_the_turn_row_answers_none_and_makes_no_session():
+    from moxi_usage import mark
+
+    mark.reset()
+    event = SimpleNamespace(event="turn", harness="claude", session_id="s1", agent_id=None,
+                            env={"MOXI_USAGE_CROSSING_AT": "1x"}, turn_id="t1",
+                            outcome="answer")
+    assert mark.on_turn(event) is None
+    assert mark._sessions == {}

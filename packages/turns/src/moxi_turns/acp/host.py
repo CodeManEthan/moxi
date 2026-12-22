@@ -75,6 +75,10 @@ HOOK_WAIT_S, HOOK_MARGIN_S = 3.0, 5.0
 IDLE_WAIT_S = 0.3
 #: The fields of a tool call a permission request may leave to the call's own updates.
 CALL_FIELDS = ("name", "title", "kind", "rawInput", "locations")
+#: The most of a retried request's failure message a retry line shows.
+RETRY_MESSAGE_CHARS = 200
+#: How many settled subagents' calls the host keeps each one's subagent for.
+SETTLED_CALLS_KEPT = 1_000
 
 
 class _GuardHooksLost(RuntimeError):
@@ -268,6 +272,14 @@ class AcpHost(Harness):
         self._chat_replayed = False
         self._seen_tool_calls: set[str] = set()
         self._children: dict[str, Agent] = {}
+        #: The subagents a profile's child mark showed, and the calls it gave each, by call
+        #: id, until they end; a call settled while open moves to the settled ones, the
+        #: longest settled first, until it is told of again.
+        self._marked_children: set[str] = set()
+        self._child_calls: dict[str, str] = {}
+        self._settled_calls: dict[str, str] = {}
+        #: The open prompt's retry lines, by chat item id.
+        self._retry_lines: dict[str, dict] = {}
         self._own_session_ids: set[str] = set()
         self._opening_updates: list[tuple[dict, str]] | None = None
         self._sessions_resolved = profile.sessions
@@ -532,6 +544,7 @@ class AcpHost(Harness):
         v2 = settings["acp.v2_harnesses"] if "acp.v2_harnesses" in settings else []
         if isinstance(v2, (list, tuple)) and self.name in v2:
             raise ValueError(f"{self.name} requests ACP v2, but this turns has only a v1 layer")
+        self._refuse_unproved_no_ask()
         command = self.profile.argv(settings, self.env)
         if not command:
             raise ValueError(f"the {self.profile.title} ACP command is empty")
@@ -596,6 +609,7 @@ class AcpHost(Harness):
         self.protocol_version = selected
         self.agent_info = initialized.get("agentInfo") \
             if isinstance(initialized.get("agentInfo"), dict) else {}
+        self._take_agent_fields()
         self.agent_capabilities = initialized.get("agentCapabilities") \
             if isinstance(initialized.get("agentCapabilities"), dict) else {}
         auth = initialized.get("authMethods")
@@ -724,6 +738,8 @@ class AcpHost(Harness):
             "protocolVersion": 1,
             "clientCapabilities": capabilities,
             "clientInfo": {"name": "moxi", "title": "Moxi", "version": package_version()},
+            **({"_meta": dict(self.profile.initialize_meta)} if self.profile.initialize_meta
+               else {}),
         }
 
     @property
@@ -832,7 +848,8 @@ class AcpHost(Harness):
                 held.append(self.instructions)
             if held:
                 self._first_prompt_context = "\n\n".join(held)
-        if not resume:
+        rules = None if resume else self._session_rules(start_context)
+        if not resume and rules is None:
             pieces = []
             if start_context and way == "session":
                 pieces.append(start_context)
@@ -852,6 +869,7 @@ class AcpHost(Harness):
                 self._first_prompt_context = "\n\n".join(
                     p for p in (self._first_prompt_context, *pieces) if p)
         meta = dict(self.profile.session_meta(self.launch))
+        meta.update(self._opening_meta(rules))
         if meta:
             params["_meta"] = meta
         if resume:
@@ -922,6 +940,8 @@ class AcpHost(Harness):
             offered.add("turn-end")
         if self.profile.steer is not None:
             offered.add("steer")
+        if self.profile.stop_shell is not None and self._sessions.clear:
+            offered.add("stop-shells")
         if self._hooks_registered() and self._pre_tool_complete:
             offered.add("guards")
         else:
@@ -1108,6 +1128,7 @@ class AcpHost(Harness):
     def _prompt_done(self, future: Future) -> None:
         if not self._take_prompt(future):
             return
+        self._settle_marks()
         try:
             response = future.result()
         except BaseException as exc:  # noqa: BLE001 -- a request failure ends its turn
@@ -1159,7 +1180,7 @@ class AcpHost(Harness):
         with self._lock:
             self._stop_held = True
             self._prompts.append(("stop", reason))
-        self.endpoint.prompt(reason, "stop", opens=False)
+        self.endpoint.prompt(reason, "stop", opens=False, passed_on=False)
         self._chat.add("moxi", text=reason, event="stop-held",
                        session_id=self.session_id, turn_id=self._turn_id)
         self._send_prompt(reason, None)
@@ -1267,6 +1288,7 @@ class AcpHost(Harness):
             self._turn_id = None
             self._turn_self_started = False
             self._last_closed_at = time.monotonic()
+        self._settle_marks()
         self.endpoint.turn_ended(turn_id, "answer")
         self._chat.add("moxi", text="ended by you", event="release",
                        session_id=self.session_id, turn_id=turn_id)
@@ -1276,7 +1298,10 @@ class AcpHost(Harness):
         reason = self.endpoint.command_entering(request.id)
         if reason is not None:
             return
-        if request.name == "clear":
+        if request.name == "clear" and request.stop_shells:
+            self._clear_stopping_shells(request)
+        elif request.name == "clear":
+            held = self._open_profile_questions()
             try:
                 self._check_session_files()
                 if self._sessions.close:
@@ -1296,6 +1321,7 @@ class AcpHost(Harness):
                     self._children.clear()
                 self._apply_posture()
                 self._write_agent_record()
+                self._close_profile_questions(held)
                 self.endpoint.ready("clear", session_id)
                 self.endpoint.command_settled(request.id, Ran(session_id))
             except _GuardHooksLost as exc:
@@ -1307,6 +1333,7 @@ class AcpHost(Harness):
             if self.profile.agents:
                 self.exit_warning = ("background work may stop with this session: "
                                      "the harness does not report it")
+            self._close_profile_questions()
             if self._sessions.close:
                 with contextlib.suppress(Exception):
                     self._call("session/close", {"sessionId": self.session_id})
@@ -1315,6 +1342,163 @@ class AcpHost(Harness):
             self.endpoint.on_gone("the ACP session exited")
         else:
             self.endpoint.command_settled(request.id, Refused("unsupported"))
+
+    # -- what a profile sets as a session opens, its questions, and stopping shells ------
+
+    def _refuse_unproved_no_ask(self) -> None:
+        """Refuse `--needs-guards` with a mode in which the harness asks nobody
+        (`no_ask_modes`) where tests haven't shown its guards still see every call with its
+        prompts off (`prompts_off_proved`), before any session opens."""
+        if not self.needs_guards or self.mode not in self.profile.no_ask_modes \
+                or self.profile.prompts_off_proved:
+            return
+        why = self.profile.prompts_off_gap or ("tests haven't shown its guards still see "
+                                               "every call with its prompts off")
+        raise ValueError(f"{self.profile.title} won't run in the {self.mode} mode with "
+                         f"--needs-guards: {why}")
+
+    def _session_rules(self, start_context: str | None) -> str | None:
+        """The text a new session takes in its `_meta` under the profile's `rules_meta_key`:
+        the start context, then the instructions, joined as a first prompt joins them.
+        None where the profile takes none, or where the text is empty."""
+        if self.profile.rules_meta_key is None:
+            return None
+        ways = ("first-prompt", "session")
+        pieces = [one for one, way in ((start_context, self.profile.start_context),
+                                       (self.instructions, self.profile.instructions))
+                  if one and way in ways]
+        return "\n\n".join(pieces) or None
+
+    def _opening_meta(self, rules: str | None) -> dict[str, object]:
+        """What the host adds to the `_meta` of a session it opens: a new session's
+        `rules`, and the launch's mode where the profile sets it there (`modes_at_open`).
+        A mode's field is only ever sent true, and the default mode sends none."""
+        meta: dict[str, object] = {}
+        if rules is not None and self.profile.rules_meta_key is not None:
+            meta[self.profile.rules_meta_key] = rules
+        if self.profile.modes_at_open and self.mode is not None:
+            name = self.profile.modes.get(self.mode)
+            if isinstance(name, str) and name:
+                meta[name] = True
+        return meta
+
+    def _open_profile_questions(self) -> list[str]:
+        """The open questions a profile opened (`profile_question`), by interaction id."""
+        with self._lock:
+            return [interaction for interaction, record in self._interactions.items()
+                    if record.get("closed_at") is None
+                    and interaction in self._profile_answers]
+
+    def _close_profile_questions(self, interactions: Iterable[str] | None = None) -> None:
+        """Close the open profile questions named (every one when None) as a cancel closes
+        an open interaction, with the profile's own answer to a cancel: a clear or an exit
+        leaves no one to answer them."""
+        named = self._open_profile_questions() if interactions is None else interactions
+        for interaction in list(named):
+            with self._lock:
+                record = self._interactions.get(interaction)
+                encoder = self._profile_answers.get(interaction)
+            if record is not None and callable(encoder):
+                self._answer_record(record, encoder("cancel", {}), how="cancelled",
+                                    by="policy")
+
+    def _listed_shells(self) -> list[str] | None:
+        """The ids of the session's background shells that still run, from the profile's
+        live lists; None where a list could not be read, which is never read as empty."""
+        shells: list[str] = []
+        for method, reader in self.profile.agent_lists.items():
+            try:
+                answer = self._call(method, {"sessionId": self.session_id},
+                                    timeout_s=self.live_wait_s)
+                entries = list(reader(answer))
+            except Exception:  # noqa: BLE001 -- a list not read whole is not vouched for
+                return None
+            shells += [entry.id for entry in entries if isinstance(entry, Agent)
+                       and entry.kind == "shell" and not entry.final]
+        return shells
+
+    def _stop_one_shell(self, session_id: str, shell: str, deadline: float) -> str | None:
+        """Stop one background shell of `session_id` through the profile's call: None once
+        it is stopped or gone, else why it is left."""
+        assert self.profile.stop_shell is not None
+        build, read = self.profile.stop_shell
+        left_s = deadline - time.monotonic()
+        if left_s <= 0:
+            return "timeout"
+        method, params = build(session_id, shell)
+        try:
+            answer = self._call(method, params, timeout_s=left_s)
+        except TimeoutError:
+            return "timeout"
+        except Exception as exc:  # noqa: BLE001 -- a stop that failed leaves the shell
+            return str(exc) or type(exc).__name__
+        return read(answer)
+
+    def _clear_stopping_shells(self, request: CommandRequest) -> None:
+        """A `clear` with `stop_shells`: the session's shells are listed, the new session
+        opens, and once the clear has taken effect each listed shell of the session left
+        that still runs is stopped (`SHELL_STOP_S` in all) and that session closed at once;
+        the command then runs with the stop's report. Where a list can't be read, the clear is
+        refused `busy-agents`, since closing the session would end work nobody listed.
+        Where it is refused or the new session doesn't open, nothing is stopped and the old
+        session goes on. Subagents are not stopped."""
+        from moxi_turns import harness
+        from moxi_turns.results import LeftShell, Shells
+
+        if self.profile.stop_shell is None:
+            self.endpoint.command_settled(request.id, Refused("unsupported"))
+            return
+        held = self._open_profile_questions()
+        old, kept = self.session_id, self._first_prompt_context
+        try:
+            self._check_session_files()
+            listed = self._listed_shells()
+            if listed is None:
+                print("moxi-turns-acp-host: the clear is refused: the list of the session's "
+                      "background work couldn't be read, so nothing was stopped or cleared",
+                      file=sys.stderr, flush=True)
+                self.endpoint.command_settled(request.id, Refused("busy-agents"))
+                return
+            self._first_prompt_context = None
+            response = self._open_session(self._start_context, resume=False)
+            self._remember_options(response, replace=True)
+            session_id = response.get("sessionId")
+            if not isinstance(session_id, str) or not session_id:
+                raise ProtocolError("session/new returned no sessionId")
+            with self._lock:
+                self.session_id = session_id
+                self.hook_heard = session_id in self._hooked_sessions
+                # Nothing more is told of the left session's work.
+                self._children.clear()
+            self._apply_posture()
+            self._write_agent_record()
+        except _GuardHooksLost as exc:
+            self.endpoint.command_settled(request.id, Refused(str(exc)))
+            self.endpoint.on_gone(str(exc))
+            return
+        except Exception as exc:  # noqa: BLE001 -- a command failure is its result
+            with self._lock:
+                if self.session_id == old:
+                    self._first_prompt_context = kept
+            self.endpoint.command_settled(request.id, Refused(str(exc)))
+            return
+        self.endpoint.ready("clear", session_id)
+        stopped: list[str] = []
+        left: list[LeftShell] = []
+        if self.endpoint.command_took_effect(request.id) and old is not None:
+            deadline = time.monotonic() + harness.SHELL_STOP_S
+            for shell in listed:
+                why = self._stop_one_shell(old, shell, deadline)
+                if why is None:
+                    stopped.append(shell)
+                else:
+                    left.append(LeftShell(shell, why))
+        if self._sessions.close and old is not None:
+            with contextlib.suppress(Exception):
+                self._call("session/close", {"sessionId": old})
+        self._close_profile_questions(held)
+        self.endpoint.command_ran(request.id, new_session_id=session_id, shells=Shells(
+            tuple(stopped), tuple(left), complete=True))
 
     def close(self) -> None:
         with self._lock:
@@ -1429,7 +1613,7 @@ class AcpHost(Harness):
             self._stop_held = bool(reason)
             self._stop_passed = not reason
         if reason:
-            self.endpoint.prompt(reason, "stop", opens=False)
+            self.endpoint.prompt(reason, "stop", opens=False, passed_on=False)
             self._chat.add("moxi", text=reason, event="stop-held",
                            session_id=self.session_id, turn_id=facts.turn_id)
         return reason or None
@@ -1672,6 +1856,8 @@ class AcpHost(Harness):
                 name = None
             if isinstance(name, str) and name:
                 return name, True
+        if (child_name := self._child_tool_name(call)) is not None:
+            return child_name, True
         if self.profile.names_call_by_title:
             name = self._call_titles.get(str(call.get("toolCallId")))
             if name is not None:
@@ -1716,15 +1902,19 @@ class AcpHost(Harness):
         return record
 
     def profile_question(self, *, title: str, detail: dict, schema: dict,
-                         session_id: object, answer) -> Reply:
-        """Open a profile's private question with its own answer encoder."""
+                         session_id: object, answer, judged: bool = True) -> Reply:
+        """Open a profile's private question with its own answer encoder. With `judged`
+        False no guard judges it: it waits for an answer."""
         record = self._open_interaction("question", title, detail, None, schema, session_id)
         reply = Reply()
         interaction = str(record["interaction"])
         with self._lock:
             self._replies[interaction] = reply
             self._profile_answers[interaction] = answer
-        self._judge_question(record)
+        if judged:
+            self._judge_question(record)
+        else:
+            self.endpoint.interaction_waits(interaction)
         return reply
 
     def _close_interaction(self, record: dict, *, how: str, by: str) -> dict:
@@ -1905,6 +2095,7 @@ class AcpHost(Harness):
         detail = {"title": call.get("title"), "kind": call.get("kind"),
                   "locations": call.get("locations"),
                   "rawInput": call.get("rawInput")}
+        self._note_child(call)
         record = self._open_interaction(
             "permission", str(call.get("title") or "permission"), detail,
             [_option(o) for o in options if isinstance(o, dict)], None,
@@ -1920,14 +2111,16 @@ class AcpHost(Harness):
         if params.get("mode", "form") != "form":
             raise AcpError(-32601, "only form elicitation is offered")
         schema = params.get("requestedSchema")
+        placed = self._question_by_title(params)
         record = self._open_interaction(
             "question", str(params.get("message") or "question"), {},
             None, schema if isinstance(schema, dict) else {},
-            params.get("sessionId"))
+            params.get("sessionId"), self._question_child(params) or placed)
         reply = Reply()
         with self._lock:
             self._replies[str(record["interaction"])] = reply
-        self._judge_question(record)
+        # Its place is only where it is shown: it is judged as the main agent's.
+        self._judge_question(record if placed is None else {**record, "agent_id": None})
         return reply
 
     def _judge_question(self, record: dict) -> None:
@@ -1980,12 +2173,24 @@ class AcpHost(Harness):
             self._close_interaction(found, how="withdrawn", by="policy")
 
     def _agent_of(self, given: Mapping[str, object]) -> str | None:
-        """The subagent an update or call belongs to, where the profile can tell."""
-        if self.profile.agent_of is not None and (agent := self.profile.agent_of(given)):
+        """The subagent an update or call belongs to, where the profile can tell: by its
+        own mark, else by the one its call was given before."""
+        if self.profile.agent_of is not None and (agent := self.profile.agent_of(given)) \
+                and not self._own_child(agent):
             return agent
         with self._lock:
             seen = self._hook_calls.get(str(given.get("toolCallId")))
-        return None if seen is None else seen[1]
+            if seen is not None and seen[1] is not None:
+                return seen[1]
+            return self._linked_child(given.get("toolCallId"))
+
+    def _linked_child(self, call_id: object) -> str | None:
+        """The listed subagent a child mark gave the call `call_id`, open or settled, or
+        None. Holds the lock."""
+        if not isinstance(call_id, str):
+            return None
+        child = self._child_calls.get(call_id) or self._settled_calls.get(call_id)
+        return child if child in self._children else None
 
     def _register_child(self, child_id: str, update: dict) -> None:
         existing = self._children.get(child_id)
@@ -2019,11 +2224,13 @@ class AcpHost(Harness):
         if kind == "tool_call" and self.profile.starts_background is not None \
                 and not self._replaying and self.profile.starts_background(update):
             self._background = True
+        self._note_started_child(update)
         if kind in ("tool_call", "tool_call_update"):
             self._remember_call(update)
         queued, turn_id = self._route_update(update, session_id=session_id)
         if not queued and (not self._replaying or self._recording_replay):
             self._chat_update(update, session_id=session_id, turn_id=turn_id)
+        self._note_retry(update, session_id)
 
     def _remember_call(self, update: dict) -> None:
         """Keep what a call's updates say of it until it ends, for a permission request
@@ -2076,6 +2283,7 @@ class AcpHost(Harness):
                         and child not in self._own_session_ids:
                     self._register_child(child, update)
                 return False, turn_id
+            self._note_child(update)
             if (child := self._agent_of(update)) is not None:
                 if child not in self._children:
                     self._register_child(child, {})
@@ -2122,6 +2330,213 @@ class AcpHost(Harness):
                 self._last_closed_at = time.monotonic()
                 self.endpoint.turn_ended(turn_id, "answer")
         return False, turn_id
+
+    # -- a profile's child and retry marks ---------------------------------------
+
+    def _own_child(self, agent: str) -> bool:
+        """Whether a child mark names one of this host's own sessions, which is no child."""
+        with self._lock:
+            return self.profile.child_of is not None and (
+                agent == self.session_id or agent in self._own_session_ids)
+
+    def _note_child(self, given: Mapping[str, object]) -> None:
+        """List the subagent a profile's child mark on an update or a tool call names:
+        `running` while a prompt runs, else `unknown`. The title and the parent it was
+        first given stay; a call's title is never its description."""
+        if self.profile.child_of is None:
+            return
+        found = self.profile.child_of(given)
+        if found is None:
+            return
+        child, title, parent = found
+        with self._lock:
+            if self._replaying or self._own_child(child):
+                return
+            if parent == self.session_id or parent in self._own_session_ids:
+                parent = None
+            old = self._children.get(child)
+            running = self._turn_id is not None
+            self._marked_children.add(child)
+            self._children[child] = Agent(
+                child, "subagent", "running" if running else "unknown",
+                final=False if running else None,
+                description=(old.description if old else None) or title,
+                parent_id=(old.parent_id if old else None) or parent)
+            call_id = given.get("toolCallId")
+            if isinstance(call_id, str) and call_id \
+                    and given.get("sessionUpdate") in ("tool_call", "tool_call_update"):
+                self._settled_calls.pop(call_id, None)
+                if given.get("status") in ("completed", "failed"):
+                    self._child_calls.pop(call_id, None)
+                else:
+                    self._child_calls[call_id] = child
+
+    def _child_tool_name(self, call: Mapping[str, object]) -> str | None:
+        """The tool's own name for a call a child mark gives a subagent: the standard
+        `name` of its request or of its updates, else its first update's title without the
+        subagent's own title before it. None for any other call."""
+        if self.profile.child_of is None:
+            return None
+        call_id = str(call.get("toolCallId"))
+        with self._lock:
+            child = self._agent_of(call)
+            if child is None:
+                return None
+            named = (call.get("name"), self._calls.get(call_id, {}).get("name"))
+            title = self._call_titles.get(call_id)
+            entry = self._children.get(child)
+        name = next((one for one in named if isinstance(one, str) and one), None)
+        if name is not None or title is None:
+            return name
+        prefix = f"{entry.description}: " if entry is not None and entry.description else None
+        return title[len(prefix):] if prefix and title.startswith(prefix) \
+            and len(title) > len(prefix) else title
+
+    def _question_child(self, params: Mapping[str, object]) -> str | None:
+        """The subagent a question comes from: the one a child mark gave the open or
+        settled call its `toolCallId` names, or None."""
+        with self._lock:
+            return self._linked_child(params.get("toolCallId"))
+
+    def _note_started_child(self, update: Mapping[str, object]) -> None:
+        """List the subagent a main agent's call starts, where the profile reads one from
+        the call: `running` while a turn is open, else `unknown`, as from a child mark. One
+        already listed keeps its title and parent. Read before a call that ends is
+        forgotten (`_remember_call`), since its last update names neither the tool nor the
+        title."""
+        reader = self.profile.child_started
+        call_id = update.get("toolCallId")
+        if reader is None or not isinstance(call_id, str) \
+                or update.get("sessionUpdate") not in ("tool_call", "tool_call_update") \
+                or self._agent_of(update) is not None:
+            return
+        with self._lock:
+            if self._replaying:
+                return
+            call = {**self._calls.get(call_id, {}),
+                    **{k: v for k, v in update.items() if v is not None}}
+        found = reader(call)
+        if found is None:
+            return
+        child, title = found
+        with self._lock:
+            if child == self.session_id or child in self._own_session_ids:
+                return
+            old = self._children.get(child)
+            running = self._turn_id is not None
+            self._marked_children.add(child)
+            self._children[child] = Agent(
+                child, "subagent", "running" if running else "unknown",
+                final=False if running else None,
+                description=(old.description if old else None) or title,
+                parent_id=old.parent_id if old else None)
+
+    def _question_by_title(self, params: Mapping[str, object]) -> str | None:
+        """The subagent a question that names no call is shown under, where the profile
+        says subagents are told of only during their prompt: the one listed subagent whose
+        whole title is the text before a `: ` of its message. None where no listed subagent,
+        or more than one, fits."""
+        message = params.get("message")
+        if not self.profile.children_told_in_prompt \
+                or params.get("toolCallId") is not None or not isinstance(message, str) \
+                or params.get("sessionId") not in (None, self.session_id):
+            return None
+        before = {message[:at] for at in range(len(message)) if message.startswith(": ", at)}
+        with self._lock:
+            fits = [child.id for child in self._children.values()
+                    if child.kind == "subagent" and child.description in before]
+        return fits[0] if len(fits) == 1 else None
+
+    def _retry_text(self, state: str, attempt: int, message: str) -> str:
+        first = next((line.strip() for line in message.splitlines() if line.strip()), "")
+        what = {"retrying": "is retrying a failed request (attempt {n})",
+                "retried": "retried a failed request (attempt {n})",
+                "ended": "was retrying a failed request (attempt {n}) when the turn ended",
+                }[state].format(n=attempt)
+        return f"{self.profile.title} {what}: {first[:RETRY_MESSAGE_CHARS]}"
+
+    def _note_retry(self, update: Mapping[str, object], session_id: object) -> None:
+        """Show what a profile's retry mark says while a prompt runs: one line per retried
+        request, of the main agent or a subagent, that a higher attempt changes back to
+        `retrying` and the mark's end makes `retried`."""
+        if self.profile.retry_of is None:
+            return
+        said = self.profile.retry_of(update)
+        if said != "over" and not isinstance(said, tuple):
+            return
+        with self._lock:
+            turn_id = self._turn_id
+            if self._replaying or turn_id is None \
+                    or (isinstance(session_id, str) and session_id != self.session_id):
+                return
+            agent = self._agent_of(update)
+            last_id = next((item_id for item_id, line in reversed(self._retry_lines.items())
+                            if line["agent"] == agent), None)
+            last = None if last_id is None else self._retry_lines[last_id]
+            if not isinstance(said, tuple):
+                if last is None or last["state"] != "retrying":
+                    return
+                last["state"] = "retried"
+                new = False
+            elif last is not None and said[0] > last["attempt"]:
+                last.update(attempt=said[0], message=said[1], state="retrying")
+                new = False
+            else:
+                last_id = f"retry:{uuid.uuid4().hex}"
+                last = self._retry_lines[last_id] = {
+                    "agent": agent, "attempt": said[0], "message": said[1],
+                    "state": "retrying"}
+                new = True
+            line = dict(last)
+        text = self._retry_text(line["state"], line["attempt"], line["message"])
+        if new:
+            self._chat.add("moxi", item_id=last_id, text=text, event="retry",
+                           state=line["state"], session_id=self.session_id,
+                           agent_id=agent, turn_id=turn_id)
+        else:
+            self._chat.change(last_id, text=text, state=line["state"])
+
+    def _settle_marks(self) -> None:
+        """At a prompt's response nothing more is told of the subagents a child mark
+        showed: each still running reads `unknown`, as one that may still run. A retry
+        line still open ends with the turn."""
+        with self._lock:
+            for child in self._marked_children & self._children.keys():
+                entry = self._children[child]
+                if entry.state == "running":
+                    self._children[child] = replace(entry, state="unknown", final=None)
+            lines, self._retry_lines = self._retry_lines, {}
+        for item_id, line in lines.items():
+            if line["state"] == "retrying":
+                self._chat.change(item_id, state="ended", text=self._retry_text(
+                    "ended", line["attempt"], line["message"]))
+        self._settle_child_calls()
+
+    def _settle_child_calls(self) -> None:
+        """Where the profile says a subagent is told of only during its prompt, each call
+        of a subagent still open is settled with it: its chat item reads `unknown`, which
+        says neither that it finished nor that it runs. A later update for the call changes
+        the item again. The call stays the subagent's for a later request that names it
+        with no mark of its own, for the last `SETTLED_CALLS_KEPT` settled. A call of the
+        main agent's own is left as it is."""
+        if not self.profile.children_told_in_prompt:
+            return
+        with self._lock:
+            calls, self._child_calls = self._child_calls, {}
+            self._settled_calls.update(calls)
+            for call_id in list(self._settled_calls)[:-SETTLED_CALLS_KEPT]:
+                del self._settled_calls[call_id]
+            sid = self.session_id
+        for call_id in calls:
+            self._chat.change(f"tool:{sid}:{call_id}", status="unknown")
+
+    def _take_agent_fields(self) -> None:
+        """Set, once, the profile's fields that differ for the agent `initialize` reported
+        (`Profile.agent_fields`), before the host offers its capabilities."""
+        rule = self.profile.agent_fields
+        changed = {} if rule is None else rule(self.agent_info)
+        if changed:
+            self.profile = replace(self.profile, **changed)
 
     # -- chat and options -------------------------------------------------------
 
@@ -2239,15 +2654,19 @@ class AcpHost(Harness):
         return {"mode": wanted} if isinstance(wanted, str) else dict(wanted)
 
     def posture(self) -> dict[str, str]:
-        """The options that say what the agent asks about, as it last gave them."""
+        """The options that say what the agent asks about, as it last gave them; none
+        where the modes are set as a session opens (`modes_at_open`), which reads none."""
+        if self.profile.modes_at_open:
+            return {}
         names = {name for wanted in self.profile.modes.values()
                  for name in self._mode_options(wanted)}
         return {str(row["id"]): row["currentValue"] for row in self.options()
                 if row.get("id") in names and isinstance(row.get("currentValue"), str)}
 
     def _apply_posture(self) -> None:
-        """Set the launch's session posture and model, then read both back."""
-        if self.mode is not None:
+        """Set the launch's session posture and model, then read both back. A mode set as
+        the session opens (`modes_at_open`) is neither set nor read here."""
+        if self.mode is not None and not self.profile.modes_at_open:
             wanted = self._mode_options(self.profile.modes[self.mode])
             order = [self._mode_options(one) for one in self.profile.modes.values()]
             now = self.posture()

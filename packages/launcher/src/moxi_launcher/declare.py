@@ -47,6 +47,14 @@ launcher setting `declare.rules`'s lines as written under `rules:` (none when it
 empty), and last the mark. No code reads the rule lines: they are the user's own naming
 rule in words, put in front of the agent as it picks a name; `declare.names` is the part
 of it the step enforces.
+
+**The allow list** (`allow`): while `allow.enabled` is on, a declaration from an agent's
+process, after every test above, is recorded `listed` for a name on `allow.agents`; any
+other name is recorded `asked` and its request goes to the user by the first door that
+can tell them (`allow.ask`). Told, the step prints a `held:` line before the mark and
+exits 0; the launch waits for the answer. With no door the row is kept `untold` with the
+reason, and the step refuses `no-door` (exit 3), naming the ways left. With the list off,
+or from the user's own process, `allow` stays NULL and nothing more is read.
 """
 
 from __future__ import annotations
@@ -61,7 +69,7 @@ from moxi import exit as exits
 
 from moxi.config import ConfigError
 
-from . import catalog, first, identity, name_patterns, presets, store
+from . import allow, catalog, first, identity, name_patterns, presets, store
 from .listeners import REQUEST_ENV
 
 #: The owner answer that names no one.
@@ -174,6 +182,7 @@ class Declared:
     has_note: bool = False
     pattern: str | None = None
     new_lane: str | None = None
+    held: Any = None
 
     @property
     def exit_code(self) -> int:
@@ -192,6 +201,10 @@ class Declared:
         if self.rules:
             out.append("rules:")
             out += [f"  {line}" for line in self.rules]
+        if self.held is not None:
+            out.append(self.held.held_line())
+            if self.held.ring:
+                out.append(f"  {self.held.ring}")
         out.append(f"--declaration {row.declaration_id}")
         return out
 
@@ -204,7 +217,9 @@ class Declared:
                 "kind": row.kind, "approved": row.approved,
                 "note": note(row.name) if self.has_note else None,
                 "rules": list(self.rules), "pattern": self.pattern,
-                "new_lane": self.new_lane}
+                "new_lane": self.new_lane,
+                **({"allow": row.allow} if row.allow is not None else {}),
+                **({"held": self.held.data()} if self.held is not None else {})}
 
 
 def facts(row: store.Declaration) -> list[str]:
@@ -286,14 +301,21 @@ def declare(name: str, *, owner: str, kind: str, approved: str | None = None,
             if (owner_state not in OWNER_STATES and owner not in seat_names
                     and not store.launched(conn, owner)):
                 raise UnknownOwner(owner)
+        listing = allow.state_at_declare(name)
         row = store.add_declaration(
             conn, name=name, by=first.actor(caller), owner=owner, kind=kind,
             seat=name in seat_names, new=new, comms=state,
-            actor_request_id=caller.get(REQUEST_ENV) or None, approved=approved)
+            actor_request_id=caller.get(REQUEST_ENV) or None, approved=approved,
+            allow={"allow": listing} if listing is not None else None)
     finally:
         conn.close()
+    held = None
+    if listing == allow.ASKED:
+        held = allow.ask(row, found=allow.current())
+        row = held.row
     return Declared(row, running, tuple(str(line) for line in rules),
-                    has_note=new and new_name == NOTE, pattern=pattern, new_lane=new_lane)
+                    has_note=new and new_name == NOTE, pattern=pattern, new_lane=new_lane,
+                    held=held)
 
 
 def _pattern(name: str, names: Sequence[str], seat_names: Collection[str],

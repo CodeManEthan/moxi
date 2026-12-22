@@ -130,10 +130,11 @@ original run's: the pin from the original's last `model` event, or read from the
 session's transcript when it wrote none.
 
 Each run ends with its outcome and tells whom `notices` says. A self run a later turn
-called off ends at once, its hold released, so the agent can ask again in that same turn;
-its job then waits, up to `relaunch.wait_s` from the run's end, to send its note while no
-turn is open, and sends none once the agent has asked again (`note_when_idle`). As it
-starts, each job deletes ended runs older than `records.keep_days`.
+called off, or one that gave up waiting (`expired`), ends at once, its hold released, so
+the agent can ask again in that same turn; its job then waits, up to `relaunch.wait_s` from
+the run's end, to send its note while no turn is open, and sends none once the agent has
+asked again (`note_when_idle`). As it starts, each job deletes ended runs older than
+`records.keep_days`.
 
 An outside relaunch (mode `outside`) uses `outside.OutsideJob`: it skips the wait and
 turns exit, makes the last safety reads, and closes the launch's checked process tree
@@ -584,7 +585,7 @@ class RelaunchJob:
             except _Ended:
                 pass
         finally:
-            if self.later_turn is None:    # the note of a run called off waits on the watch
+            if not self.note_waits():    # a note that waits for no turn open uses the watch
                 self._close_watch()
             self._release()
         try:
@@ -1314,7 +1315,7 @@ class RelaunchJob:
             return
         told = notices.settings_of(self.settings)
         events = store.run_events(self.conn, self.run_id)
-        if notices.waits_for_idle(run) and run.mode == "self":
+        if notices.waits_for_idle(run):
             if self.note_when_idle(run) is not False:
                 return
             outcome = notices.NOTE_NOT_TAKEN
@@ -1332,10 +1333,17 @@ class RelaunchJob:
                        repairable=repairable(run, events), clock=self.clock,
                        sleep=self.sleep, **told)
 
+    def note_waits(self) -> bool:
+        """Whether the run ended here and its note waits until no turn is open
+        (`notices.waits_for_idle`)."""
+        run = store.get_run(self.conn, self.run_id) if self.ended_here else None
+        return run is not None and notices.waits_for_idle(run)
+
     def note_when_idle(self, run: store.Run) -> bool | None:
-        """Send the note of the self run `run`, which a later turn called off, while no
-        turn is open: True when it was taken, False when it was tried and not taken, None
-        when it was not sent (`note_off`), which its `note` event says with the reason.
+        """Send the note of the self run `run`, which a later turn called off or which gave
+        up waiting, while no turn is open: True when it was taken, False when it was tried
+        and not taken, None when it was not sent (`note_off`), which its `note` event says
+        with the reason.
 
         While a turn is open the session is read at the watch's events alone; otherwise
         every `POLL_S`, as a turn that came first refuses the note. Whether the agent asked
@@ -1659,8 +1667,8 @@ def launch_request(request_id: str, data: Mapping[str, Any]):
     """The `api.LaunchRequest` a request file holds: its preset, the values the page set,
     typed as `catalog.parse` gives them, the flags passed on, the rows left out and the
     rows filled in from an earlier launch (none when the file names none) and
-    `off_posture`, under `request_id`. It names no caller's directory: a page launch
-    names its own place."""
+    `off_posture`, under `request_id`, marked `from_page`. It names no caller's
+    directory: a page launch names its own place."""
     from . import api
 
     def text(key: str) -> str | None:
@@ -1677,7 +1685,7 @@ def launch_request(request_id: str, data: Mapping[str, Any]):
                             "launcher wrote", "preview the launch again and launch it")
     return api.LaunchRequest(seat=text("seat"), project_preset=text("project_preset"),
                              typed=typed, extra=tuple(str(word) for word in extra),
-                             extra_source="the page",
+                             extra_source="the page", from_page=True,
                              off_posture=bool(data.get("off_posture")),
                              left_out=tuple(str(name) for name in left_out),
                              filled=tuple(str(name) for name in filled),
@@ -1736,8 +1744,24 @@ def placed(request, env: Mapping[str, str] | None = None):
 #: `--off-posture` flag, only its checkbox.
 OFF_POSTURE_HINT = ('tick "Allow a permission posture off your default" to allow it, or '
                     "set it in [defaults]")
+#: The same on an ACP launch, for a row or a file `[defaults]` doesn't change there.
+ACP_OFF_POSTURE_HINT = 'tick "Allow a permission posture off your default" to allow it'
 #: What a refusal record says for an error with no words of its own.
 UNEXPECTED_JOB = "the launch job hit an unexpected error ({}); its log has the details"
+
+
+def _off_posture_hint(error: catalog.Refused) -> str:
+    """An `off-posture` refusal's hint in the page's words. A mode that takes no
+    `[defaults]` value over ACP, or a file the harness reads, isn't told of `[defaults]`,
+    and a value the mode doesn't take keeps the refusal's own hint."""
+    from . import presets
+
+    taken = getattr(error, "taken", None)
+    if taken is not None and error.value not in taken:
+        return str(error.hint)
+    if taken is not None or isinstance(error, presets.OffPostureFile):
+        return ACP_OFF_POSTURE_HINT
+    return OFF_POSTURE_HINT
 
 
 def refused_detail(error: BaseException) -> dict[str, Any]:
@@ -1752,7 +1776,7 @@ def refused_detail(error: BaseException) -> dict[str, Any]:
     from .cli import _OTHER_ERRORS
 
     if isinstance(error, catalog.Refused):
-        hint = OFF_POSTURE_HINT if error.code == "off-posture" else str(error.hint)
+        hint = _off_posture_hint(error) if error.code == "off-posture" else str(error.hint)
         return {"code": error.code, "row": error.row, "problem": str(error.problem),
                 "hint": hint}
     if isinstance(error, ConfigError):
@@ -1918,9 +1942,10 @@ def _words(error: BaseException) -> str:
     return str(error) or type(error).__name__
 
 
-__all__ = ["ACT", "ACT_OUTCOMES", "ACTED", "ACTS", "ASKS", "BLOCK", "DONE", "FAULT",
-           "QUIET", "QUIET_LINES", "QUIET_WORDS", "ask_class", "ask_exit", "ask_writes",
-           "quiet_lines_on", "GONE", "JOBS", "KINDS", "LAUNCHED", "LOOK",
+__all__ = ["ACP_OFF_POSTURE_HINT", "ACT", "ACT_OUTCOMES", "ACTED", "ACTS",
+           "ASKS", "BLOCK", "DONE", "FAULT", "QUIET", "QUIET_LINES", "QUIET_WORDS",
+           "ask_class", "ask_exit", "ask_writes", "quiet_lines_on",
+           "GONE", "JOBS", "KINDS", "LAUNCHED", "LOOK",
            "HOLD_S", "NOT_SETTLED", "OFF_POSTURE_HINT", "PACED", "PACE_HOLD_OFF_S", "PAGE",
            "POLL_S", "REPAIRABLE",
            "SETTLE_S", "TERMINAL", "TRANSIENT", "UNEXPECTED_JOB", "Choice", "CompactJob", "Ended",

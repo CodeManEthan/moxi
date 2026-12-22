@@ -22,7 +22,8 @@ on any of its runs:
   its tree ended by `queue.end_tree`, with one `result-tree-ended` event. `settle` reads
   the mark first and settles the job `done`, outcome `result-recorded`, whatever its end.
 - `continuing`, `waiting` or `held`: ended `done` at once, outcome `result-recorded`, and
-  told, so it is never launched again.
+  told, so it is never launched again; a job of a stage's step the check is read after
+  (`queued_check.read_step`) owes that reading, as one settled `done` does.
 
 Without rounds at the interface nothing changes; a call that raises changes nothing and
 says so in one line.
@@ -45,7 +46,7 @@ from typing import Any
 
 from moxi import times
 
-from . import live, queue, queue_store, round_step, store
+from . import live, queue, queue_store, queued_check, round_step, store
 
 #: rounds' read API interface that offers `launch_results`.
 ROUNDS_INTERFACE = 10
@@ -222,9 +223,12 @@ def _end_waiting(conn, job: queue_store.Job, rid: str, answer: Mapping[str, Any]
               recorded_event(job, rid, answer),
               *tick.notices(conn, job, text, f"{RECORDED}:{job.seq}",
                             extra={tick.OWNER_ALONE: True} if owner_alone else None)]
+    # As at a settle: the next tick reads whether the stage's check follows it.
+    owed = ({"settings": queued_check.owing(job.settings)}
+            if queued_check.read_step(job.settings) is not None else {})
     new = queue_store.update(conn, job.seq, expect=(job.state,), state="done",
                              reason=RECORDED, runs=runs, events=events,
-                             at=store.stamp(at))
+                             at=store.stamp(at), **owed)
     if new is None:
         return None
     return f"{job.job_id}: done ({RECORDED}, {job.state} before)"

@@ -16,11 +16,13 @@ import pytest
 import moxi.config
 import moxi.files
 import moxi.paths
-from moxi_services import acts, rows, state, store
+from moxi_services import acts, approvals, rows, state, store
 from moxi_services.errors import Busy
 
 from fake_units import Unit, plist
 from services_kit import add, adopted, written
+
+PERSON = approvals.PERSON
 
 PY = sys.executable
 LINUX = pytest.mark.skipif(sys.platform != "linux", reason="adopted timers are wrapped on Linux")
@@ -56,7 +58,7 @@ def test_add_written_off_writes_the_row_then_its_unit_under_the_lock(fake):
 
 
 def test_add_written_with_enable_starts_it(fake):
-    out = acts.add_written("web", [PY], enable=True)
+    out = acts.add_written("web", [PY], enable=True, caller=PERSON)
     assert out.code == 0, out
     assert fake.written["web"].enabled and fake.written["web"].active
     assert store.get("web").enabled is True
@@ -83,7 +85,7 @@ def test_add_written_from_the_page_needs_an_absolute_argv0(fake):
 
 def test_add_written_timer_takes_its_schedule(fake):
     out = acts.add_written("nightly", [PY], is_timer=True, at=["03:00"], days=["mon"],
-                           enable=True)
+                           enable=True, caller=PERSON)
     assert out.code == 0, out
     row = store.get("nightly")
     assert (row.kind, row.at, row.days) == ("timer", ("03:00",), ("mon",))
@@ -201,7 +203,7 @@ def test_enable_written_sets_the_flag_then_applies_under_the_lock(fake):
     acts.add_written("web", [PY])
     fake.calls.clear()
     fake.locked.clear()
-    out = acts.enable("web")
+    out = acts.enable("web", caller=PERSON)
     assert out.code == 0, out
     assert store.get("web").enabled is True
     assert fake.written["web"].active and fake.written["web"].enabled
@@ -210,7 +212,7 @@ def test_enable_written_sets_the_flag_then_applies_under_the_lock(fake):
 
 
 def test_disable_written_turns_it_off(fake):
-    acts.add_written("web", [PY], enable=True)
+    acts.add_written("web", [PY], enable=True, caller=PERSON)
     out = acts.disable("services/web")
     assert out.code == 0, out
     assert store.get("web").enabled is False
@@ -219,7 +221,7 @@ def test_disable_written_turns_it_off(fake):
 
 def test_enable_written_writes_a_missing_unit_again(fake):
     add(**written("web"))
-    out = acts.enable("web")
+    out = acts.enable("web", caller=PERSON)
     assert out.code == 0, out
     assert fake.written["web"].active
 
@@ -229,7 +231,7 @@ def test_enable_written_fails_when_the_reread_does_not_match(fake):
     fake.written["web"].detail = "exit 1"
 
     fake.apply = lambda changes, **kw: _applied_without_effect(changes)
-    out = acts.enable("web")
+    out = acts.enable("web", caller=PERSON)
     assert out.code == 1
     assert "services/web reads disabled" in out.lines[-1]
     assert out.fix == "its log: journalctl --user -u web"
@@ -245,7 +247,7 @@ def _applied_without_effect(changes):
 def test_enable_reports_an_unknown_read_without_failing(fake):
     acts.add_written("web", [PY])
     fake.unknown = True
-    out = acts.enable("web")
+    out = acts.enable("web", caller=PERSON)
     assert out.code == 0
     assert any("unknown after the act: systemctl show failed" in line for line in out.lines)
 
@@ -253,14 +255,14 @@ def test_enable_reports_an_unknown_read_without_failing(fake):
 def test_enable_written_refused_by_the_core_exits_3(fake):
     acts.add_written("web", [PY])
     fake.plan_as = ("refuse", "editable", "an editable install")
-    out = acts.enable("web")
+    out = acts.enable("web", caller=PERSON)
     assert out.code == 3 and any("an editable install" in line for line in out.lines)
 
 
 # --- start, stop, restart ---------------------------------------------------------------
 
 def test_stop_records_a_user_daemons_stop_and_start_clears_it(fake):
-    acts.add_written("web", [PY], enable=True)
+    acts.add_written("web", [PY], enable=True, caller=PERSON)
     fake.locked.clear()
     out = acts.stop("web")
     assert out.code == 0, out
@@ -273,7 +275,7 @@ def test_stop_records_a_user_daemons_stop_and_start_clears_it(fake):
 
 
 def test_restart_clears_a_recorded_stop(fake):
-    acts.add_written("web", [PY], enable=True)
+    acts.add_written("web", [PY], enable=True, caller=PERSON)
     acts.stop("web")
     assert acts.restart("web").code == 0
     assert store.get("web").stopped is None
@@ -294,7 +296,7 @@ def test_a_failed_act_exits_1_with_the_supervisors_line(fake):
 
 
 def test_a_timers_run_now_is_judged_by_the_act_alone(fake):
-    acts.add_written("nightly", [PY], is_timer=True, every="1h", enable=True)
+    acts.add_written("nightly", [PY], is_timer=True, every="1h", enable=True, caller=PERSON)
     fake.drift = True
     calls = len([c for c in fake.calls if c[0] == "status"])
     out = acts.start("nightly")
@@ -346,7 +348,7 @@ def test_an_unknown_id_is_refused(fake):
 # --- remove, written --------------------------------------------------------------------
 
 def test_remove_written_takes_the_unit_then_the_row(fake):
-    acts.add_written("web", [PY], enable=True)
+    acts.add_written("web", [PY], enable=True, caller=PERSON)
     fake.locked.clear()
     out = acts.remove("web")
     assert out.code == 0, out
@@ -355,7 +357,7 @@ def test_remove_written_takes_the_unit_then_the_row(fake):
 
 
 def test_remove_keeps_the_row_marked_while_the_unit_stays_then_retries(fake):
-    acts.add_written("web", [PY], enable=True)
+    acts.add_written("web", [PY], enable=True, caller=PERSON)
     fake.apply_fails = True
     out = acts.remove("web")
     assert out.code == 1 and out.fix == "moxi services remove web"
@@ -377,7 +379,7 @@ def test_remove_finishes_with_a_unit_deleted_by_hand(fake):
 @pytest.mark.parametrize("on", [False, True])
 def test_remove_finishes_with_a_wrapped_timer_deleted_by_hand(fake, on):
     fake.foreign["backup.timer"] = Unit("timer", enabled=True)
-    acts.add_adopted("backup", "backup.timer", enable=on)
+    acts.add_adopted("backup", "backup.timer", enable=on, caller=PERSON)
     del fake.foreign["backup.timer"]
     fake.calls.clear()
     out = acts.remove("backup")
@@ -456,7 +458,7 @@ def test_adopt_says_the_last_run_as_the_verdict_reads_it(fake, supervisor, ref, 
 
 def test_adopt_a_daemon_makes_the_unit_match_the_flag(fake):
     fake.foreign["web.service"] = Unit("daemon", enabled=False)
-    out = acts.add_adopted("web", "web.service", enable=True)
+    out = acts.add_adopted("web", "web.service", enable=True, caller=PERSON)
     assert out.code == 0, out
     row = store.get("web")
     assert (row.form, row.kind, row.unit, row.enabled) == ("adopted", "daemon",
@@ -474,13 +476,13 @@ def test_adopt_with_disable_turns_it_off(fake):
 
 
 def test_adopt_refuses_a_missing_unit(fake, store_path):
-    out = acts.add_adopted("web", "web.service", enable=True)
+    out = acts.add_adopted("web", "web.service", enable=True, caller=PERSON)
     assert out.code == 3 and not store_path.exists()
 
 
 def test_adopt_refuses_a_unit_whose_on_off_cant_be_read(fake):
     fake.foreign["web.service"] = Unit("daemon", None, detail="static")
-    out = acts.add_adopted("web", "web.service", enable=True)
+    out = acts.add_adopted("web", "web.service", enable=True, caller=PERSON)
     assert out.code == 3 and "can't be read" in out.lines[0]
 
 
@@ -534,14 +536,14 @@ def test_adopt_triggered_refuses_a_switch_a_timer_a_schedule_or_a_health_check(
 
 
 def test_adopt_refuses_moxis_own_namespace(fake):
-    out = acts.add_adopted("web", "moxi-notes-sync.service", enable=True)
+    out = acts.add_adopted("web", "moxi-notes-sync.service", enable=True, caller=PERSON)
     assert out.code == 3 and "moxi's own unit namespace" in out.lines[0]
 
 
 def test_adopt_refuses_a_unit_another_row_holds(fake):
     fake.foreign["web.service"] = Unit("daemon", enabled=True, active=True)
     add(**adopted("site", kind="daemon", unit="web.service"))
-    out = acts.add_adopted("web", "web.service", enable=True)
+    out = acts.add_adopted("web", "web.service", enable=True, caller=PERSON)
     assert out.code == 3 and "already adopted as services/site" in out.lines[0]
 
 
@@ -556,7 +558,7 @@ def test_adopt_checks_again_under_the_lock_for_a_row_holding_its_unit(fake, monk
         add(**adopted("site", kind="daemon", unit="web.service"))
 
     monkeypatch.setattr(acts, "_adoptable", race)
-    out = acts.add_adopted("web", "web.service", enable=True)
+    out = acts.add_adopted("web", "web.service", enable=True, caller=PERSON)
     assert out.code == 3 and "already adopted as services/site" in out.lines[0]
     assert store.get("web") is None and fake.acts() == []
 
@@ -566,7 +568,7 @@ def test_adopt_refuses_a_timer_another_module_wrapped(fake):
 
     fake.foreign["backup.timer"] = Unit("timer", enabled=True)
     fake.wrapped["backup.timer"] = Wrapped("other", "backups.on", "backup")
-    out = acts.add_adopted("backup", "backup.timer", enable=True)
+    out = acts.add_adopted("backup", "backup.timer", enable=True, caller=PERSON)
     assert out.code == 3 and "already wrapped by other" in out.lines[0]
 
 
@@ -576,10 +578,10 @@ def test_adopt_on_launchd_needs_the_agents_plist(fake, tmp_path, monkeypatch):
     fake.supervisor = "launchd"
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
     fake.foreign["com.example.web"] = Unit("daemon", enabled=True, active=True)
-    out = acts.add_adopted("web", "com.example.web", enable=True)
+    out = acts.add_adopted("web", "com.example.web", enable=True, caller=PERSON)
     assert out.code == 3 and "LaunchAgents" in out.lines[0]
     plist(tmp_path, "com.example.web")
-    out = acts.add_adopted("web", "com.example.web", enable=True)
+    out = acts.add_adopted("web", "com.example.web", enable=True, caller=PERSON)
     assert out.code == 0, out
 
 
@@ -589,7 +591,7 @@ def test_adopt_on_task_scheduler_is_a_daemon_unless_timer(fake, timer):
     kind = "timer" if timer else "daemon"
     fake.supervisor = "schtasks"
     fake.foreign[ref] = Unit(kind, enabled=False)
-    out = acts.add_adopted("agent", ref, enable=True, is_timer=timer)
+    out = acts.add_adopted("agent", ref, enable=True, caller=PERSON, is_timer=timer)
     assert out.code == 0, out
     assert store.get("agent").kind == kind
     assert f"services/agent adopts {ref} as a {kind}, on" in out.lines
@@ -626,7 +628,7 @@ def test_adopt_on_task_scheduler_with_timer_names_the_timer_kind(fake):
 
 def test_the_closing_line_of_an_adopt_names_the_kind_everywhere(fake):
     fake.foreign["web.service"] = Unit("daemon", enabled=False)
-    out = acts.add_adopted("web", "web.service", enable=True)
+    out = acts.add_adopted("web", "web.service", enable=True, caller=PERSON)
     assert "services/web adopts web.service as a daemon, on" in out.lines
 
 
@@ -637,7 +639,7 @@ def test_the_acts_on_an_adopted_windows_daemon_pass_its_kind(fake, act):
     fake.foreign[ref] = Unit("daemon", enabled=True, active=act in ("stop", "disable"))
     add(**adopted("agent", kind="daemon", unit=ref))
     fake.kinds.clear()
-    out = getattr(acts, act)("agent")
+    out = getattr(acts, act)("agent", **({"caller": PERSON} if act == "enable" else {}))
     assert out.code == 0, out
     assert (act, {ref: "daemon"}) in fake.kinds
     assert all(kinds == {ref: "daemon"} for _call, kinds in fake.kinds)
@@ -657,7 +659,7 @@ def test_remove_of_an_adopted_windows_daemon_makes_no_act(fake):
 def test_adopt_keeps_its_row_when_the_act_fails(fake):
     fake.foreign["web.service"] = Unit("daemon", enabled=False)
     fake.fail.add(("enable", "web.service"))
-    out = acts.add_adopted("web", "web.service", enable=True)
+    out = acts.add_adopted("web", "web.service", enable=True, caller=PERSON)
     assert out.code == 1 and store.get("web") is not None
     assert out.fix == "moxi services enable web"
 
@@ -667,7 +669,7 @@ def test_adopt_keeps_its_row_when_the_act_fails(fake):
 @LINUX
 def test_adopt_a_linux_timer_wraps_it_and_sets_its_key(fake):
     fake.foreign["backup.timer"] = Unit("timer", enabled=False)
-    out = acts.add_adopted("backup", "backup.timer", enable=True)
+    out = acts.add_adopted("backup", "backup.timer", enable=True, caller=PERSON)
     assert out.code == 0, out
     assert ("wrap", "backup.timer", "services", "adopted.backup", "backup") in fake.calls
     assert key_on("backup") is True
@@ -700,7 +702,7 @@ def test_adopt_a_timer_records_the_schedule_its_unit_runs_on(fake, schedule, kep
 @pytest.mark.parametrize("schedule", [{"every": "5m"}, {"at": ["09:00"]}])
 def test_adopt_a_daemon_with_a_schedule_is_a_usage_error(fake, store_path, schedule):
     fake.foreign["web.service"] = Unit("daemon", enabled=True, active=True)
-    out = acts.add_adopted("web", "web.service", enable=True, **schedule)
+    out = acts.add_adopted("web", "web.service", enable=True, caller=PERSON, **schedule)
     assert out.code == 2
     assert "a daemon takes no schedule" in out.lines[-1]
     assert store.read_rows() == []
@@ -720,7 +722,7 @@ def test_adopt_a_linux_timer_disabled_leaves_its_schedule_armed(fake):
 def test_a_wrap_refusal_deletes_the_row(fake):
     fake.foreign["backup.timer"] = Unit("timer", enabled=True)
     fake.wrap_refuses = "backup.service has 2 ExecStart lines; not wrapped"
-    out = acts.add_adopted("backup", "backup.timer", enable=True)
+    out = acts.add_adopted("backup", "backup.timer", enable=True, caller=PERSON)
     assert out.code == 3 and store.get("backup") is None
     assert "backup.service has 2 ExecStart lines; not wrapped" in out.lines
 
@@ -729,7 +731,7 @@ def test_a_wrap_refusal_deletes_the_row(fake):
 def test_a_wrap_failure_takes_its_drop_in_away_and_deletes_the_row(fake):
     fake.foreign["backup.timer"] = Unit("timer", enabled=True)
     fake.wrap_fails = True
-    out = acts.add_adopted("backup", "backup.timer", enable=True)
+    out = acts.add_adopted("backup", "backup.timer", enable=True, caller=PERSON)
     assert out.code == 1 and store.get("backup") is None
     assert fake.wrapped == {}
 
@@ -740,7 +742,7 @@ def test_adopt_refuses_a_timer_services_already_wrapped_for_another_row(fake):
 
     fake.foreign["backup.timer"] = Unit("timer", enabled=True)
     fake.wrapped["backup.timer"] = Wrapped("services", "adopted.old", "old")
-    out = acts.add_adopted("backup", "backup.timer", enable=True)
+    out = acts.add_adopted("backup", "backup.timer", enable=True, caller=PERSON)
     assert out.code == 3 and "services/old" in out.lines[0]
 
 
@@ -757,10 +759,10 @@ def backup_with_its_service(fake) -> None:
 @LINUX
 def test_adopt_refuses_a_service_another_rows_timer_triggers(fake):
     backup_with_its_service(fake)
-    assert acts.add_adopted("backup", "backup.timer", enable=True).code == 0
+    assert acts.add_adopted("backup", "backup.timer", enable=True, caller=PERSON).code == 0
     assert "backup-run.service" not in fake.wrapped
     before = fake.acts()
-    out = acts.add_adopted("run", "backup-run.service", enable=True)
+    out = acts.add_adopted("run", "backup-run.service", enable=True, caller=PERSON)
     assert out.code == 3, out
     assert ("backup-run.service is triggered by backup.timer, already adopted as "
             "services/backup") in out.lines[0]
@@ -772,8 +774,8 @@ def test_adopt_refuses_a_service_another_rows_timer_triggers(fake):
 @LINUX
 def test_adopt_refuses_a_timer_whose_service_another_row_adopted(fake):
     backup_with_its_service(fake)
-    assert acts.add_adopted("run", "backup-run.service", enable=True).code == 0
-    out = acts.add_adopted("backup", "backup.timer", enable=True)
+    assert acts.add_adopted("run", "backup-run.service", enable=True, caller=PERSON).code == 0
+    out = acts.add_adopted("backup", "backup.timer", enable=True, caller=PERSON)
     assert out.code == 3, out
     assert ("backup.timer triggers backup-run.service, already adopted as services/run"
             in out.lines[0])
@@ -786,7 +788,7 @@ def test_adopt_refuses_a_timer_naming_no_unit_whose_own_service_another_row_adop
     fake.foreign["nightly.timer"] = Unit("timer", enabled=True)
     fake.foreign["nightly.service"] = Unit("daemon", enabled=False)
     assert acts.add_adopted("job", "nightly.service", enable=False).code == 0
-    out = acts.add_adopted("nightly", "nightly.timer", enable=True)
+    out = acts.add_adopted("nightly", "nightly.timer", enable=True, caller=PERSON)
     assert out.code == 3 and "triggers nightly.service" in out.lines[0]
 
 
@@ -794,8 +796,8 @@ def test_adopt_refuses_a_timer_naming_no_unit_whose_own_service_another_row_adop
 def test_adopt_refuses_a_second_timer_on_a_service_another_rows_timer_triggers(fake):
     backup_with_its_service(fake)
     fake.foreign["extra.timer"] = Unit("timer", enabled=True, triggers="backup-run.service")
-    assert acts.add_adopted("backup", "backup.timer", enable=True).code == 0
-    out = acts.add_adopted("extra", "extra.timer", enable=True)
+    assert acts.add_adopted("backup", "backup.timer", enable=True, caller=PERSON).code == 0
+    out = acts.add_adopted("extra", "extra.timer", enable=True, caller=PERSON)
     assert out.code == 3, out
     assert ("extra.timer triggers backup-run.service, as backup.timer does, already "
             "adopted as services/backup") in out.lines[0]
@@ -805,7 +807,7 @@ def test_adopt_refuses_a_second_timer_on_a_service_another_rows_timer_triggers(f
 @LINUX
 def test_adopt_refuses_a_timer_that_triggers_a_unit_in_moxis_own_namespace(fake):
     fake.foreign["web.timer"] = Unit("timer", enabled=True, triggers="moxi-services-web.service")
-    out = acts.add_adopted("web", "web.timer", enable=True)
+    out = acts.add_adopted("web", "web.timer", enable=True, caller=PERSON)
     assert out.code == 3 and "moxi's own namespace" in out.lines[0]
     assert store.get("web") is None and fake.wrapped == {}
 
@@ -822,7 +824,7 @@ def test_adopt_checks_triggers_again_under_the_lock(fake, monkeypatch):
         add(**adopted("backup"))
 
     monkeypatch.setattr(acts, "_adoptable", race)
-    out = acts.add_adopted("run", "backup-run.service", enable=True)
+    out = acts.add_adopted("run", "backup-run.service", enable=True, caller=PERSON)
     assert out.code == 3, out
     assert "triggered by backup.timer, already adopted as services/backup" in out.lines[0]
     assert store.get("run") is None and fake.acts() == []
@@ -840,7 +842,7 @@ def test_adopt_checks_a_timers_service_again_under_the_lock(fake, monkeypatch):
         add(**adopted("run", kind="daemon", unit="backup-run.service"))
 
     monkeypatch.setattr(acts, "_adoptable", race)
-    out = acts.add_adopted("backup", "backup.timer", enable=True)
+    out = acts.add_adopted("backup", "backup.timer", enable=True, caller=PERSON)
     assert out.code == 3, out
     assert "triggers backup-run.service, already adopted as services/run" in out.lines[0]
     assert store.get("backup") is None and fake.wrapped == {}
@@ -859,9 +861,9 @@ def test_adopt_off_systemd_compares_the_ref_alone(fake, tmp_path, monkeypatch):
     fake.foreign["backup.service"] = Unit("daemon", enabled=True, active=True)
     assert all(s.triggers is None for s in fake.status(
         [], foreign=["backup.timer", "backup.service"]))
-    out = acts.add_adopted("backup", "backup.timer", is_timer=True, enable=True)
+    out = acts.add_adopted("backup", "backup.timer", is_timer=True, enable=True, caller=PERSON)
     assert out.code == 0, out
-    out = acts.add_adopted("run", "backup.service", enable=True)
+    out = acts.add_adopted("run", "backup.service", enable=True, caller=PERSON)
     assert out.code == 0, out
 
 
@@ -872,7 +874,7 @@ def test_enable_a_wrapped_timer_wraps_it_again_when_its_drop_in_is_gone(fake):
     fake.wrapped.clear()
     fake.foreign["backup.timer"].enabled = False
     fake.locked.clear()
-    out = acts.enable("backup")
+    out = acts.enable("backup", caller=PERSON)
     assert out.code == 0, out
     assert "backup.timer" in fake.wrapped and key_on("backup")
     assert fake.foreign["backup.timer"].enabled
@@ -882,7 +884,7 @@ def test_enable_a_wrapped_timer_wraps_it_again_when_its_drop_in_is_gone(fake):
 @LINUX
 def test_disable_a_wrapped_timer_sets_its_key_off_and_leaves_its_schedule(fake):
     fake.foreign["backup.timer"] = Unit("timer", enabled=True)
-    acts.add_adopted("backup", "backup.timer", enable=True)
+    acts.add_adopted("backup", "backup.timer", enable=True, caller=PERSON)
     out = acts.disable("backup")
     assert out.code == 0, out
     assert key_on("backup") is False and fake.foreign["backup.timer"].enabled
@@ -915,7 +917,7 @@ def test_remove_a_wrapped_timer_with_its_key_off_disables_it_first(fake):
 @LINUX
 def test_remove_a_wrapped_timer_with_its_key_on_leaves_its_schedule(fake):
     fake.foreign["backup.timer"] = Unit("timer", enabled=True)
-    acts.add_adopted("backup", "backup.timer", enable=True)
+    acts.add_adopted("backup", "backup.timer", enable=True, caller=PERSON)
     fake.calls.clear()
     assert acts.remove("backup").code == 0
     assert [c[0] for c in fake.calls if c[0] in ("disable", "unwrap")] == ["unwrap"]
@@ -940,7 +942,7 @@ def test_remove_a_wrapped_timer_whose_config_cant_be_read_fails_and_retries(fake
 @LINUX
 def test_remove_keeps_a_wrapped_row_while_its_drop_in_stays(fake):
     fake.foreign["backup.timer"] = Unit("timer", enabled=True)
-    acts.add_adopted("backup", "backup.timer", enable=True)
+    acts.add_adopted("backup", "backup.timer", enable=True, caller=PERSON)
     fake.unwrap_fails = True
     out = acts.remove("backup")
     assert out.code == 1 and store.get("backup").removing and key_on("backup")
@@ -951,7 +953,7 @@ def test_remove_keeps_a_wrapped_row_while_its_drop_in_stays(fake):
 @LINUX
 def test_remove_a_wrapped_row_on_another_system_unsets_its_key(fake, monkeypatch):
     fake.foreign["backup.timer"] = Unit("timer", enabled=True)
-    acts.add_adopted("backup", "backup.timer", enable=True)
+    acts.add_adopted("backup", "backup.timer", enable=True, caller=PERSON)
     fake.calls.clear()
     other_system(monkeypatch)
     out = acts.remove("backup")
@@ -963,7 +965,7 @@ def test_remove_a_wrapped_row_on_another_system_unsets_its_key(fake, monkeypatch
 
 def test_remove_an_adopted_daemon_leaves_its_unit(fake):
     fake.foreign["web.service"] = Unit("daemon", enabled=True, active=True)
-    acts.add_adopted("web", "web.service", enable=True)
+    acts.add_adopted("web", "web.service", enable=True, caller=PERSON)
     fake.calls.clear()
     out = acts.remove("web")
     assert out.code == 0 and store.get("web") is None
@@ -972,7 +974,7 @@ def test_remove_an_adopted_daemon_leaves_its_unit(fake):
 
 def test_stop_an_adopted_daemon_is_recorded_under_the_lock(fake):
     fake.foreign["web.service"] = Unit("daemon", enabled=True, active=True)
-    acts.add_adopted("web", "web.service", enable=True)
+    acts.add_adopted("web", "web.service", enable=True, caller=PERSON)
     fake.locked.clear()
     assert acts.stop("web").code == 0
     assert fake.locked == [("stop", True)]
@@ -986,7 +988,7 @@ def test_switch_an_adopted_daemon_under_the_lock(fake, act):
                                        active=act == "disable")
     acts.add_adopted("web", "web.service", enable=act == "disable")
     fake.locked.clear()
-    out = getattr(acts, act)("web")
+    out = getattr(acts, act)("web", **({"caller": PERSON} if act == "enable" else {}))
     assert out.code == 0, out
     assert fake.locked == [(act, True)]
     assert store.get("web").enabled is (act == "enable")
@@ -994,9 +996,9 @@ def test_switch_an_adopted_daemon_under_the_lock(fake, act):
 
 def test_enable_an_adopted_daemon_clears_a_recorded_stop(fake):
     fake.foreign["web.service"] = Unit("daemon", enabled=True, active=True)
-    acts.add_adopted("web", "web.service", enable=True)
+    acts.add_adopted("web", "web.service", enable=True, caller=PERSON)
     acts.stop("web")
-    out = acts.enable("web")
+    out = acts.enable("web", caller=PERSON)
     assert out.code == 0, out
     assert store.get("web").stopped is None
 
@@ -1066,12 +1068,12 @@ DAEMONS = {"a": {"command": "moxi-tools-a", "switch": "run.enabled"},
     monkeypatch.setattr(moxi.config, "set_value", lambda *a, **k: [])
     for name in "abc":
         assert acts.stop(f"tools/{name}").code == 0
-    assert acts.enable("tools/a").code == 0
+    assert acts.enable("tools/a", caller=PERSON).code == 0
     assert list(store.read_module_stops()) == ["tools/c"]
 
 
 def test_module_row_enable_flips_its_switch(fake, notes):
-    out = acts.enable("notes/snapshot")
+    out = acts.enable("notes/snapshot", caller=PERSON)
     assert out.code == 0, out
     assert notes == [("notes", "snapshot.enabled", True, "moxi services")]
     assert acts.disable("notes/snapshot").code == 0
@@ -1090,7 +1092,7 @@ def test_module_timer_enabled_with_its_unit_not_written_names_the_command(fake, 
         return [UNWRITTEN]
 
     fake.unwritten_timers = unwritten_timers
-    out = acts.enable("notes/snapshot")
+    out = acts.enable("notes/snapshot", caller=PERSON)
     assert out.code == 0, out
     assert out.lines == ("notes snapshot.enabled set to true", UNWRITTEN)
     assert asked == [("notes", "snapshot.enabled")]
@@ -1103,12 +1105,12 @@ def test_module_timer_enabled_with_its_unit_not_written_names_the_command(fake, 
 def test_module_timer_enabled_with_a_core_without_unwritten_timers_says_only_the_switch(
         fake, notes):
     assert not hasattr(fake, "unwritten_timers")
-    out = acts.enable("notes/snapshot")
+    out = acts.enable("notes/snapshot", caller=PERSON)
     assert out.code == 0 and out.lines == ("notes snapshot.enabled set to true",)
 
 
 def test_module_row_without_a_switch_refuses_enable(fake, notes):
-    out = acts.enable("notes/sync")
+    out = acts.enable("notes/sync", caller=PERSON)
     assert out.code == 3 and "declares no switch" in out.lines[0]
     assert "moxi services stop notes/sync" in out.fix and "moxi uninstall notes" in out.fix
     assert notes == []
@@ -1120,7 +1122,7 @@ def test_module_row_switch_refused_by_config_exits_3(fake, notes, monkeypatch):
                                       "fix the file")
 
     monkeypatch.setattr(moxi.config, "set_value", refuse)
-    out = acts.enable("notes/snapshot")
+    out = acts.enable("notes/snapshot", caller=PERSON)
     assert out.code == 3 and "the file is malformed" in out.lines[0]
 
 
@@ -1130,7 +1132,7 @@ def test_module_daemon_switch_failure_exits_1(fake, notes, monkeypatch):
     change = UnitChange("notes", "sync", "daemon", "add", None, (), None, "add")
     monkeypatch.setattr(moxi.config, "set_value",
                         lambda *a, **k: [Applied(change, ok=False, lines=("Job failed",))])
-    out = acts.enable("notes/snapshot")
+    out = acts.enable("notes/snapshot", caller=PERSON)
     # The core printed the unit's lines as it applied them; they are kept apart, so a
     # verb does not print them twice.
     assert out.code == 1 and "Job failed" in out.said and "Job failed" not in out.lines
@@ -1174,7 +1176,7 @@ def test_services_own_timer_is_a_module_row_by_either_id(fake):
 
 
 def test_services_own_timer_is_turned_on_and_off_through_its_switch(fake, switch_sets):
-    assert acts.enable("services/alerts").code == 0
+    assert acts.enable("services/alerts", caller=PERSON).code == 0
     assert acts.disable("alerts").code == 0
     assert switch_sets == [("services", "alerts.enabled", True, "moxi services"),
                            ("services", "alerts.enabled", False, "moxi services")]
@@ -1183,7 +1185,7 @@ def test_services_own_timer_is_turned_on_and_off_through_its_switch(fake, switch
 
 @pytest.mark.parametrize("add_one", [
     lambda: acts.add_written("alerts", [PY], is_timer=True, every="15m"),
-    lambda: acts.add_adopted("alerts", "alerts.timer", enable=True),
+    lambda: acts.add_adopted("alerts", "alerts.timer", enable=True, caller=PERSON),
 ], ids=["written", "adopted"])
 def test_add_refuses_services_own_timers_name_before_storing_anything(fake, store_path,
                                                                       add_one):

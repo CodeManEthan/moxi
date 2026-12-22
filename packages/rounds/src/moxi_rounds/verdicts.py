@@ -13,8 +13,9 @@ A report of a design, of a build, of a step of the user's own, of a round's majo
 decisions or a retrospective is recorded here.
 
 **A retro report** (`kind = "retro"`) is the round's written retrospective: it carries
-no verdict word and no lists, and its event holds who wrote it, the model, and the
-report's path and hash. It is refused in a flow with no `retro` step, which gets the
+no verdict word and no lists, only the answer to the round's done-when line where
+the round has one (`done_when.retro_unmet`), and its event holds who wrote it, the
+model, and the report's path and hash. It is refused in a flow with no `retro` step, which gets the
 numbers only. Recorded, it makes the round's `retro` step done, and the round closes
 on it once nothing else is waited for.
 
@@ -41,6 +42,11 @@ then waits on the operator as that waiting item, and the build finishes. A defec
 base pictures do not show, or on a page the base could not shoot, is new, and the report
 keeps it open.
 
+**Where a finding goes.** The event of a build or step report keeps each open
+finding's `goes`, the checker's word for who takes it next (`report_block`); a finding
+that is not open has none. The newest report that lists a finding decides where it
+goes, as it decides its state (`findings`).
+
 **A majors report** declares the decisions no build report will carry, each with its
 stage, and names in `stages` the builds it covers, so it can say a build has none. Each
 stage it names has a build, and its author built none of the stages it names: a
@@ -59,8 +65,11 @@ a finding new to the build takes an id no earlier report of the stage used
 (`findings`). Each waiting item the report lists is an open waiting item of the round
 from the moment it is recorded, and takes an id no earlier report of the stage used;
 a later report of the same build may list an item again with the sentence on record,
-and it is the same item (`waits`). Each decision it lists is a record of the round in a
-question's basic form, and stays on it: a decision listed again keeps its sentence and
+and it is the same item (`waits`). The report answers the stage's done-when line in
+`[done_when]` where the checker is its owner, and only there (`done_when.report_unmet`);
+a `wait` is recorded as one more waiting item, `W<k>` the next id free in the stage,
+or the one an earlier report of the build gave the same `until` (`done_when.fields`).
+Each decision it lists is a record of the round in a question's basic form, and stays on it: a decision listed again keeps its sentence and
 may be as heavy or heavier, never lighter (`decisions`). A report whose model the
 `models` setting places in a weaker tier than the `verify-build` step names for its
 pass is recorded with `model_tiers.BELOW_TIER`.
@@ -129,9 +138,9 @@ from pathlib import Path
 
 from moxi import times
 
-from . import (acts, brake, builds, checking, decisions, ending, findings, finish_gates,
-               flows, folders, model_tiers, open_builds, places, questions, quiet,
-               render_step,
+from . import (acts, brake, builds, checking, decisions, done_when, ending, findings,
+               finish_gates, flows,
+               folders, model_tiers, open_builds, places, questions, quiet, render_step,
                report_block, stages, stepping, switch_scan, switches, tracing, versions,
                waits, write)
 from . import settings as own
@@ -370,6 +379,7 @@ def _of_build(state: states.State, block: report_block.ReportBlock, *, name: str
                 f"give it an id no report of the stage used; a waiting item on record "
                 f"is marked done with {waits.mark_line(name, f'{stage}.{one.id}')}"))
     unmet += _decisions_unmet(state, [(stage, one) for one in block.decisions])
+    unmet += done_when.report_unmet(state, block, name=name)
     if block.kind == report_block.BUILD:
         unmet += _switches_unmet(state, block, fenced=fenced or {})
     unmet += _again(state, block, shown)
@@ -422,6 +432,7 @@ def _of_build(state: states.State, block: report_block.ReportBlock, *, name: str
         "model": block.model, "by": block.by,
         "report": report, "sha256": block.sha256}
     fields |= lists(block)
+    fields |= done_when.fields(state, block, fields.get("waits"), build)
     noted = model_tiers.flags(settings["models"], state.steps, step,
                               pass_=block.pass_, model=block.model)
     if noted:
@@ -634,9 +645,12 @@ def lists(block: report_block.ReportBlock) -> dict[str, list[dict]]:
 
 def _finding(one: report_block.Finding) -> dict:
     """A finding of a report's block as its verdict's event holds it: a render
-    report's with its `page`, and `before` when it is true."""
+    report's with its `page`, and `before` when it is true; an open one of a build or
+    step report with where it `goes`."""
     entry: dict[str, object] = {"id": one.id, "severity": one.severity,
                                 "state": one.state, "text": one.text}
+    if one.goes is not None:
+        entry["goes"] = one.goes
     if one.page is not None:
         entry["page"] = one.page
     if one.before:
@@ -738,12 +752,14 @@ def _of_retro(state: states.State, block: report_block.ReportBlock, *, name: str
             "retrospective is recorded on it: the round gets its numbers only; a flow "
             "that has one is the lead's to move it to",
             f"moxi rounds mark {name} --flow NAME"))
+    unmet += done_when.retro_unmet(state, block, name=name)
     unmet += _again(state, block, shown)
     if unmet:
         raise Refused(unmet)
     fields: dict[str, object] = {"kind": block.kind, "model": block.model,
                                  "by": block.by, "report": report,
-                                 "sha256": block.sha256}
+                                 "sha256": block.sha256,
+                                 **done_when.fields(state, block, None, None)}
     # One pass writes a retrospective, so it is held to the step's own tier.
     noted = model_tiers.flags(settings["models"], state.steps, report_block.RETRO,
                               pass_=report_block.FULL, model=block.model)

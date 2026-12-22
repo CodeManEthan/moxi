@@ -31,6 +31,7 @@ from moxi import proc
 from moxi_dev.testing import PROC_WAIT_S, toml_string
 from moxi_turns import codex, codex_appserver, codex_hooks, codex_shell, codex_user
 from moxi_turns import codex_protocol, codex_ws, guards_ping, harness_setup
+from moxi_turns import protocol
 from moxi_turns.codex_user import CONFIG_FILE, HOOKS_FILE
 from test_codex_shell import stand_in_ping
 
@@ -44,10 +45,6 @@ CMD = codex_shell.HookShell(codex_shell.CMD, "cmd.exe", ("/c",))
 _FOUND_CODEX = shutil.which("codex")
 REAL_CODEX = codex_appserver.native_program(_FOUND_CODEX) if _FOUND_CODEX else None
 needs_codex = pytest.mark.skipif(REAL_CODEX is None, reason="no Codex program on PATH")
-#: The tests that reach the host's hook server, which listens on a Unix socket.
-needs_hook_server = pytest.mark.skipif(sys.platform == "win32",
-                                       reason="Windows: the host's hook server needs "
-                                              "Python's AF_UNIX")
 RM = "cd /tmp/x && rm -rf *"
 #: A guard file of the user's own, data-only, covering Codex's patches.
 PATCH_GUARD = ('[[guard]]\nname = "patch"\ndeny = "no patches"\n'
@@ -754,14 +751,20 @@ def test_with_codex_unasked_it_warns_on_trusted_files_and_fails_on_untrusted(
 
 
 class _Host:
-    """A host's answers to the user-level hook's question, on a real hook server."""
+    """A host's answers to the user-level hook's question, on a real hook server. A
+    `mute` host takes the question and doesn't answer it in time."""
 
-    def __init__(self, thread: str, matcher: str | None):
+    name = "codex"
+
+    def __init__(self, thread: str, matcher: str | None, *, mute: bool = False):
         self.session_id = thread
         self.thread = thread
         self.matcher = matcher
+        self.mute = mute
 
     def answers_for(self, session_id, tool):
+        if self.mute:
+            time.sleep(2 * codex_hooks.HOLDS_WAIT_S)
         return session_id == self.thread and codex_hooks.selects(self.matcher, tool)
 
     def foreign_hook(self, *a):
@@ -1249,12 +1252,18 @@ def test_a_turns_config_that_wont_read_is_said_where_codex_is_on_path(turns_env,
 def host_server(short_runtime):
     servers = []
 
-    def make(thread="T1", matcher="Bash|spawn_agent"):
-        path = Path(short_runtime) / f"h{len(servers)}.sock"
-        Path(short_runtime).mkdir(parents=True, exist_ok=True)
-        server = codex_hooks.HookServer(_Host(thread, matcher), path).start()
+    def make(thread="T1", matcher="Bash|spawn_agent", *, mute=False):
+        """The address of a host's hook server, of the kind the host has here."""
+        host = _Host(thread, matcher, mute=mute)
+        if codex_hooks.answers_over_ipc():
+            server = codex_hooks.IpcHookServer(
+                host, codex_hooks.hooks_name(f"codex-h{len(servers)}")).start()
+        else:
+            path = Path(short_runtime) / f"h{len(servers)}.sock"
+            Path(short_runtime).mkdir(parents=True, exist_ok=True)
+            server = codex_hooks.HookServer(host, path).start()
         servers.append(server)
-        return path
+        return server.address
 
     yield make
     for server in servers:
@@ -1278,7 +1287,6 @@ def _config(turns_env, text):
     write_config(turns_env, text)
 
 
-@needs_hook_server
 def test_a_call_the_hosts_matcher_names_is_left_to_the_host(turns_env, host_server):
     _config(turns_env, "[guards]\nremoval = true\n")
     sock = host_server()
@@ -1287,7 +1295,6 @@ def test_a_call_the_hosts_matcher_names_is_left_to_the_host(turns_env, host_serv
     assert _ping(_payload("Bash", {"command": RM}), env) is None
 
 
-@needs_hook_server
 def test_a_tool_the_hosts_matcher_doesnt_name_is_judged_by_the_ping(turns_env, tmp_path,
                                                                      host_server):
     sock = host_server(matcher="Bash")
@@ -1300,7 +1307,6 @@ def test_a_tool_the_hosts_matcher_doesnt_name_is_judged_by_the_ping(turns_env, t
     assert json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 
-@needs_hook_server
 @pytest.mark.parametrize("case", ["other thread", "no answer", "no socket"])
 def test_a_host_that_doesnt_answer_for_the_call_leaves_it_to_the_ping(case, turns_env,
                                                                       host_server,
@@ -1308,6 +1314,10 @@ def test_a_host_that_doesnt_answer_for_the_call_leaves_it_to_the_ping(case, turn
     _config(turns_env, "[guards]\nremoval = true\n")
     if case == "other thread":
         sock = host_server(thread="T-other")
+    elif case == "no answer" and codex_hooks.answers_over_ipc():
+        sock = host_server(mute=True)
+    elif case == "no socket" and codex_hooks.answers_over_ipc():
+        sock = protocol.address(codex_hooks.hooks_name("codex-none"))
     elif case == "no answer":
         import socket
 
@@ -1343,7 +1353,6 @@ def test_the_host_answers_only_for_the_thread_it_holds_and_its_matcher(short_run
     assert not h.answers_for("T1", "Bash")          # its connection ended
 
 
-@needs_hook_server
 def test_the_host_names_its_socket_to_the_hooks_on_its_app_server(short_runtime):
     from moxi_turns.codex import CodexHarness
 
@@ -1357,11 +1366,14 @@ def test_the_host_names_its_socket_to_the_hooks_on_its_app_server(short_runtime)
                      app_server_factory=Server)
     endpoint_env = {**os.environ, codex_hooks.IPC_HOST_ENV: "outer-acp-hooks"}
     endpoint = type("E", (), {"dir": Path(short_runtime) / "ep", "env": endpoint_env,
+                              "name": "codex-0123456789ab",
                               "stop_wait_s": 1, "stop_bound_s": 1, "listen_wait_s": 1,
                               "prompt_wait_s": None, "after_tool_wait_s": 1,
                               "floors": type("F", (), {"rows": ()})()})()
     h.attach(endpoint)
-    assert seen["env"][codex_hooks.HOST_ENV] == str(h.hook_server.socket_path)
+    served = protocol.address(codex_hooks.hooks_name("codex-0123456789ab")) \
+        if codex_hooks.answers_over_ipc() else h.hook_server.address
+    assert seen["env"][codex_hooks.HOST_ENV] == h.hook_address == served
     assert codex_hooks.IPC_HOST_ENV not in seen["env"]
     assert codex_hooks.HOST_ENV not in h.env
 
@@ -1374,8 +1386,10 @@ def test_the_host_trust_key_is_the_key_codex_reports(tmp_path):
     """The host trusts its hooks by `codex_hooks.key_source()` keys; this Codex lists
     those same keys on this system as trusted."""
     config_dir().mkdir(parents=True)     # Codex starts only with its folder there
-    flags, keys = codex_hooks.session_flags(["ping"], tmp_path / "h.sock",
-                                            pre_matcher="Bash")
+    # The address in the form this system's host gives it: a pipe's on Windows.
+    address = protocol.address(codex_hooks.hooks_name("codex-0123456789ab")) \
+        if codex_hooks.answers_over_ipc() else tmp_path / "h.sock"
+    flags, keys = codex_hooks.session_flags(["ping"], address, pre_matcher="Bash")
     assert all('"' not in word for word in flags)
     listed = {h["key"]: h for h in hooks_list_stdio(REAL_CODEX, tmp_path, flags)
               if h.get("source") == "sessionFlags"}

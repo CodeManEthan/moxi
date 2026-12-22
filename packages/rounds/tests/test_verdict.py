@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import json
 
+import design_kit
 import pytest
 from moxi import times as moxi_times
 
@@ -47,7 +48,8 @@ def question(id_, **more) -> str:
 
 def stage(id_, *, after="[]") -> str:
     return "\n".join(["[[stage]]", f'id = "{id_}"', 'repo = "proj-a"',
-                      f'branch = "branch-{id_.lower()}"', f"after = {after}"])
+                      f'branch = "branch-{id_.lower()}"', 'done_when = "tests"',
+                      f"after = {after}"])
 
 
 #: A ruling search by words that no ruling of these tests matches, which a round
@@ -59,7 +61,7 @@ def fold(round_dir, *entries, prose="What the round builds."):
     """Write `design.md` with a block of `entries` and freeze it."""
     text = (f"# A design\n\n{prose}\n\n```toml rounds\n"
             + "\n\n".join([*entries, SEARCH]) + "\n```\n")
-    (round_dir / "design.md").write_text(text, encoding="utf-8")
+    (round_dir / "design.md").write_text(design_kit.with_round_line(text), encoding="utf-8")
     return freezing.freeze(ROUND, by="scout")
 
 
@@ -586,7 +588,7 @@ def test_a_verdict_for_an_earlier_version_leaves_what_the_design_declares_again(
         round_dir, capsys):
     whole = (question("Q1"), question("Q2"), stage("B1"), stage("B2"))
     fold(round_dir, *whole)
-    fold(round_dir, question("Q1"), stage("B1"))
+    fold(round_dir, design_kit.ROUND_LINE, question("Q1"), stage("B1"))
     fold(round_dir, *whole, prose="What the round builds, with both back.")
 
     assert main(["verdict", ROUND, str(report(round_dir, design=2)), "--as", "critic"]) == 0
@@ -1006,9 +1008,12 @@ def built(git_repo, tmp_path, capsys):
 def of_build(round_dir, head, verdict="fold-first", *, findings=(), by="critic",
              name="build-report.md", pass_="full", model="a-model", more=(),
              prose="What the pass found in the build."):
-    """Write a report of B1 read at `head` in the round's folder and return its path."""
+    """Write a report of B1 read at `head` in the round's folder and return its path.
+    Each open finding that says nowhere it goes goes to a fixer."""
     keys = ['kind = "build"', 'switches = "none"', f'verdict = "{verdict}"', f'pass = "{pass_}"',
             f'by = "{by}"', f'model = "{model}"', 'stage = "B1"', f'head = "{head}"']
+    findings = [one + '\ngoes = "fix"' if 'state = "open"' in one and "goes" not in one
+                else one for one in findings]
     text = (f"# A report\n\n{prose}\n\n```toml rounds\n" + "\n".join(keys)
             + "".join(f"\n\n{one}" for one in (*findings, *more)) + "\n```\n")
     path = round_dir / name
@@ -1035,7 +1040,7 @@ def test_a_build_report_is_recorded_against_the_head_it_read(built):
         "head": tree.rev(), "merge_base": repo.rev("main"), "by": "critic",
         "report": "build-report.md"}
     assert event["findings"] == [{"id": "L1", "severity": "major", "state": "open",
-                                  "text": "a line is unclear"}]
+                                  "text": "a line is unclear", "goes": "fix"}]
     assert [one.key for one in done.findings] == ["B1.L1"]
     assert "gate 2, findings: finding B1.L1: major, open: a line is unclear" in done.waits
 
@@ -1224,7 +1229,7 @@ def test_show_and_the_round_note_give_a_build_s_verdict_and_findings(built, caps
     assert row["findings"] == [{"id": "B1.L1", "severity": "major", "state": "open",
                                 "text": "a line is unclear", "step": "verify-build",
                                 "raised": row["verdict"]["n"],
-                                "set_by": row["verdict"]["n"]}]
+                                "set_by": row["verdict"]["n"], "goes": "fix"}]
     line = f"verdict fold-first at {tree.rev()[:7]}, full pass by critic, model a-model"
     assert line in text and line in note
     assert "finding B1.L1: major, open: a line is unclear" in text

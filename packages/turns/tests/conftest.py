@@ -68,14 +68,11 @@ def codex_not_asked(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def terminal_shells_off(monkeypatch):
-    """A Codex host made in the test's own process is told terminal shells are off, so no
-    test starts the machine's `codex` to ask. A test that wants another answer sets
-    `codex.terminal_shells`."""
-    from moxi_turns import codex, codex_tty
-
-    monkeypatch.setattr(codex, "terminal_shells",
-                        lambda *args, **kwargs: codex_tty.Answer(codex_tty.OFF))
+def no_launcher_stamp(monkeypatch):
+    """No test runs as a session the launcher stamped, though the suite may itself be run
+    by one, so a Codex table has its plain-shell check only where a test sets the
+    stamp."""
+    monkeypatch.delenv("MOXI_LAUNCHER_REQUEST", raising=False)
 
 
 @pytest.fixture(autouse=True)

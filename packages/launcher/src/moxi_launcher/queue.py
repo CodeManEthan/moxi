@@ -1,5 +1,5 @@
-"""The run queue's verbs on jobs: add one, order or show it, hold and release it, take
-it out.
+"""The run queue's verbs on jobs: add one, order or show it, replace its brief and
+settings, hold and release it, take it out.
 
 A queued job is an agent launch or a command waiting its turn. An agent job keeps a brief
 (its text copied in at add, so a later edit of the file changes nothing) and the launch
@@ -93,19 +93,37 @@ runs, and its harness store column is `command`.
 the newest ended one. An id no job holds is kept unbound and read again at each tick.
 `--again JOB` copies an ended job's brief and settings, its harness list in its order
 included, and lays the flags given over them (a `--harness` given replaces the whole
-list); its `after` bindings, declaration, walk rank and fork-base build (a base
-job's `base`) are not copied. Its urgent mark is.
+list); its `after` bindings, declaration, place from `queue first` and fork-base build (a
+base job's `base`) are not copied. Its urgent mark, round step, level and rank are; a copy
+given a round step of its own leaves the copied level and rank behind, and a copy tied to
+a build reads the build's level at the next tick.
 
 `urgent` (`--urgent`) marks the job urgent (`queue_store.URGENT`): the pick takes it
+ahead of every job of its level, rank and group that is not urgent, a job tied to a build
+too. The mark comes from the add alone; nothing else sets or clears it.
+
 ahead of every job in its group that is not urgent. The mark comes from the add alone;
 nothing else sets or clears it.
 
-`move_first` gives waiting, held or continuing jobs ranks that put them ahead of the
-other jobs in their walk group, in the order named. With `clear`, it removes their ranks
-and puts them back in added order.
+Each job stands at an urgency level (`moxi_launcher.levels_read`): a job tied to a build
+(its round step names a stage) at its build's, read from rounds; a job with no build at
+the level `--level LEVEL` gave it (`level` and `rank` in its settings), at the plain level
+without one, or while that level is no longer configured or no longer takes jobs. A
+level is checked at add against rounds' levels, before anything is written: rounds there
+with its levels (`level-needs-rounds`), a level it configures (`no-such-level`, naming
+each with its doc), one that runs (`level-never`) and doesn't ask the operator
+(`level-asks`), and none for a job tied to a build (`level-of-build`); `--rank N`, from -99
+to 99 (`bad-rank`), goes only with a level, given or copied (`rank-without-level`). `add`
+counts the jobs ahead of the new one as the walk does, and says when its build is parked
+or its level can't be read.
 
-`show` prints a job with each run's hand-off file and its first line (or that the run
-wrote none).
+`move_first` puts waiting, held or continuing jobs ahead of the other jobs of their walk
+group, level and rank, in the order named (`first_rank` in their settings). With `clear`,
+it puts them back in added order. It reads the levels its positions are counted by
+before its write.
+
+`show` prints a job with its place in the walk and its level, and each run's hand-off
+file and its first line (or that the run wrote none).
 
 `hold` holds a waiting or continuing job by hand and `release` lets it go back to what it
 was. `remove` takes out a job that has no run going; `remove --end` first ends a running
@@ -116,6 +134,7 @@ marked ended by hand, holding its folder, and the run's one end settles it `remo
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import re
 import subprocess
@@ -127,7 +146,7 @@ from typing import Any
 from moxi import exit as codes
 from moxi import proc, times
 
-from . import accounts, catalog, counting, queue_store, quota, rotation, round_step, run_limit, store
+from . import accounts, catalog, counting, levels_read, queue_store, quota, rotation, round_step, run_limit, store
 
 #: The settings key holding the round step key `(round, stage, step, brief_sha256)` of a
 #: job the tick's pull made (`moxi_launcher.round_pull`); a copy by `--again` drops it.
@@ -139,6 +158,10 @@ NOTIFY_ON = "notify_on"
 NOTIFY_ON_VALUES = ("failed",)
 #: The settings key naming the fix job a fresh fix job replaced from its hand-off.
 HANDOFF_OF = "handoff_of"
+#: The settings key `queue replace --fresh` writes: how many runs the job had then. The
+#: run after those starts from the brief alone, and no run of the job reads the hand-off
+#: it took over (`HANDOFF_OF`) while the key stands. A replace without `--fresh` drops it.
+FRESH = "fresh_after_runs"
 #: The typed rows a job may set, as the launch's rows.
 TYPED_ROWS = ("model", "effort", "add_dir", "max_budget_usd", "run_limit_s",
               "run_limit_calls", catalog.HAND_IN_ROOT, catalog.STOP_AT_COMMIT)
@@ -161,6 +184,7 @@ COMMAND_TAKES_NO = {
 #: (`base` to the fork-base build a base job ran for, the wait clocks to its waits).
 NOT_COPIED = ("after", "declaration", "declared_name", "again_of", "first_rank",
               HANDOFF_OF,
+              FRESH,
               "held_from", "no_entry_since", "waits_since",
               "base",
               "check_owed",
@@ -243,6 +267,9 @@ class Asked:
     caller_cwd: str | None = None
     by: str | None = None
     urgent: bool = False
+    #: `--level` and `--rank`: the level a job with no build stands at, and its rank.
+    level: str | None = None
+    rank: int | None = None
     #: A round's step (`--round`, `--step`, `--stage`): the job runs in its folder, on
     #: its tier's model, with its work, telling the round's lead.
     round: str | None = None  # noqa: A003 -- the flag's own name
@@ -267,12 +294,16 @@ class _HarnessCannot:
 def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
         notify_default: str | None = None, rounds: Any = ...,
         found_step: round_step.Step | None = None,
-        step_key: Sequence[str] | None = None) -> Said:
+        step_key: Sequence[str] | None = None,
+        levels: levels_read.Reader | None = None) -> Said:
     """Check `asked` and add its job, waiting. Raises a refusal with nothing written.
     `rounds` is rounds' read API (found as installed when left out); the pull passes the
-    step's facts it read (`found_step`) and the step key its `added` event carries."""
+    step's facts it read (`found_step`) and the step key its `added` event carries.
+    `levels` reads the levels the jobs ahead are counted by and `--level` is checked
+    against (made from `rounds` when left out)."""
     here = asked.caller_cwd or os.getcwd()
     conn = store.connect(env=env)
+    reader = levels if levels is not None else levels_read.Reader(rounds)
     try:
         base = _again(conn, asked.again) if asked.again else None
         command = asked.command or bool(base and base.is_command)
@@ -286,7 +317,7 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
                                "give --command before -- ARGV", exit_code=codes.USAGE)
         if command:
             return _add_command(conn, asked, base, here, env=env, comms=comms,
-                                notify_default=notify_default)
+                                notify_default=notify_default, levels=reader)
         if asked.handoff_of is not None and asked.handoff_of.casefold() in {
                 dep.casefold() for dep in asked.after}:
             raise QueueRefused(
@@ -317,89 +348,23 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
         work = asked.work or (found_step.work if step_led else None) \
             or (base.work if base else rotation.WORKS[0])
         _name_ok("work", work)
-        for name in TYPED_ROWS:
-            value = getattr(asked, name)
-            if name == "add_dir":
-                value = [_absolute(p, here) for p in value] if value else None
-            if name == catalog.HAND_IN_ROOT and value:
-                value = _absolute(value, here)
-            if value is not None:
-                settings[name] = value
-        preset = asked.preset if asked.preset is not None else settings.get("preset")
-        for name, flag in (("model", "--model"), ("preset", "--preset")):
-            if (preset if name == "preset" else settings.get(name)) and (
-                    harnesses is None or len(harnesses) != 1):
-                raise QueueRefused("needs-one-harness", f"{flag} belongs to one harness, "
-                                   f"and the job names {_harness_words(harnesses)}",
-                                   f"give --harness with one harness beside {flag}",
-                                   row=name, exit_code=codes.USAGE)
-        may_run_on = harnesses if harnesses is not None else _rotation_harnesses(work, env)
-        target = asked.target if asked.target is not None else settings.get("target")
-        settings["target"] = _target(target)
-        cannot = [(harness, why) for harness in may_run_on
-                  if (why := _harness_cannot(harness, settings, settings["target"]))]
-        can_run_on = [harness for harness in may_run_on
-                      if not any(one == harness for one, _ in cannot)]
-        if cannot and not can_run_on:
-            code = (run_limit.UNREACHABLE
-                    if all(why.code == run_limit.UNREACHABLE for _, why in cannot)
-                    else "bad-value")
-            exit_code = (cannot[0][1].exit_code
-                         if all(why.exit_code == cannot[0][1].exit_code
-                                for _, why in cannot) else codes.USAGE)
-            raise QueueRefused(
-                code,
-                "no harness the job may run on can take all of its settings: "
-                + "; ".join(why.reason for _, why in cannot),
-                "leave out the settings those harnesses cannot take, or give --harness "
-                "with one that takes them",
-                row=cannot[0][1].row,
-                exit_code=exit_code,
-            )
-        for name in TYPED_ROWS:
-            if settings.get(name) is not None:
-                settings[name] = check_row(can_run_on, name, settings[name],
-                                           settings["target"])
-        _build_rows_ok(settings, brief)
+        # A round's own step runs in the round's folder, in a notes repository every
+        # round of its project shares: it holds that folder alone.
+        own_step = step_led and found_step.stage is None
+        laid = _lay_settings(settings, asked, harnesses=harnesses, work=work, brief=brief,
+                             here=here, env=env, tier=found_step,
+                             step_cwd=found_step.cwd if found_step is not None else None,
+                             one_per=ONE_PER[1] if own_step else None)
+        can_run_on, cannot, preset = laid.can_run_on, laid.cannot, laid.preset
         if found_step is not None:
-            _tier_ok(found_step, can_run_on, own_model=settings.get("model"))
             settings[round_step.ROUND_STEP] = found_step.mark()
             settings[round_step.ROUND_TIER] = round_step.tier_of(found_step)
         if step_key is not None:
             settings[PULLED] = list(step_key)
-        if asked.wall_clock_s is not None:
-            settings["wall_clock_s"] = _wall_clock(asked.wall_clock_s)
-        if asked.keep_open:
-            settings["keep_open"] = True
-        # A round's own step runs in the round's folder, in a notes repository every
-        # round of its project shares: it holds that folder alone.
-        own_step = step_led and found_step.stage is None
-        one_per = asked.one_per or (ONE_PER[1] if own_step else None) \
-            or settings.get("one_per") or ONE_PER[0]
-        if one_per not in ONE_PER:
-            raise QueueRefused("bad-value", f"--one-per is {one_per!r}",
-                               f"give {' or '.join(ONE_PER)}", row="one_per",
-                               exit_code=codes.USAGE)
-        settings["one_per"] = one_per
-        if found_step is not None:
-            settings["cwd"] = _cwd_dir(found_step.cwd, here)
-        elif asked.cwd is not None:
-            settings["cwd"] = _cwd_dir(asked.cwd, here)
-        elif settings.get("cwd"):
-            settings["cwd"] = _cwd_dir(str(settings["cwd"]), here)
-        if asked.pre_merge:
-            settings["pre_merge"] = [_ref_ok(ref) for ref in asked.pre_merge]
-        # A job with no --cwd runs where its preset resolves to, known only at the pick:
-        # its pre-merge is checked there, and a folder outside git fails it then.
-        if settings.get("pre_merge") and settings.get("cwd") \
-                and not _in_git(str(settings["cwd"])):
-            raise QueueRefused("pre-merge-needs-git", "--pre-merge needs a folder in a "
-                               "git repository", "give --cwd in a git repository, or "
-                               "leave --pre-merge out", row="pre_merge")
         settings["caller_cwd"] = here
         at_launch = []
         if preset is not None:
-            at_launch = _preset_ok(preset, harnesses[0], env)
+            at_launch = _preset_ok(preset, harnesses[0], env, target=settings["target"])
             settings["preset"] = preset
         _bound_over_run_limit(settings, can_run_on, work, env)
         notify = asked.notify or (found_step.lead if step_led else None) \
@@ -407,18 +372,14 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
             or (found_step.lead if found_step is not None else None) or notify_default
         if notify is None:
             notify = _notify_default()
-        if not notify and _comms_installed(comms) and not _queue_owner(comms):
-            raise QueueRefused("no-notify", "every queued job names someone to tell of its "
-                               "end, and this one has no queue owner or named recipient",
-                               "give --notify NAME, set queue.notify_default with moxi "
-                               "config set launcher queue.notify_default NAME, or set "
-                               "comms policy.queue_owner")
+        _notify_ok(notify, comms)
         _notify_on(settings, asked.notify_on)
         _base_of(settings, asked, here)
         if base is not None:
             settings["again_of"] = base.job_id
         if asked.urgent:
             settings[queue_store.URGENT] = True
+        _level_of(settings, asked, reader)
         job_id = asked.job_id or _default_id(conn, asked.brief_file, base)
         _id_ok(job_id)
         if asked.handoff_of is not None and job_id.casefold() == asked.handoff_of.casefold():
@@ -427,16 +388,8 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
                 f"give the new job its own id; {asked.handoff_of}'s id would clear "
                 f"{asked.handoff_of}'s hand-off", row=HANDOFF_OF)
         settings["after"] = [_bind(conn, dep) for dep in asked.after]
-        harness_warnings = [
-            {"code": "harness-setting-skip",
-             "said": f"{why.reason}; the job will skip {harness}",
-             "harness": harness,
-             "row": why.row,
-             "reason": why.reason}
-            for harness, why in cannot
-        ]
         # A skipped harness's entry is none this job can run on.
-        warnings = [*at_launch, *harness_warnings,
+        warnings = [*at_launch, *_skip_warnings(cannot),
                     *_entries_ok(work, can_run_on if harnesses is not None else None, env,
                                  skipped=cannot)]
         if asked.declaration is not None:
@@ -450,7 +403,7 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
                               chain=asked.chain or job_id, notify=notify or None,
                               cwd=job_dir, brief=brief, settings=settings,
                               step_key=step_key, decide=decide)
-        ahead = _ahead(conn, job)
+        ahead = _ahead(conn, job, reader)
     finally:
         conn.close()
     urgent = ", urgent" if job.urgent else ""
@@ -463,7 +416,8 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
         if moved:
             handoff_lines += (f"moved after {decision['from']} to {job.job_id}: "
                               + ", ".join(moved),)
-    lines = (line, *handoff_lines, *(f"warning: {w['said']}" for w in warnings))
+    lines = (line, *_level_lines(job, reader), *handoff_lines,
+             *(f"warning: {w['said']}" for w in warnings))
     return Said(lines, {"outcome": "queued", "job": job.as_json(), "ahead": ahead,
                         "warnings": warnings})
 
@@ -618,8 +572,162 @@ def _fixer_in_queue(job: queue_store.Job, fixed: round_step.BriefRound,
 
 def _add_command(conn, asked: Asked, base: queue_store.Job | None, here: str, *,
                  env: Mapping[str, str] | None, comms: Any,
-                 notify_default: str | None) -> Said:
+                 notify_default: str | None,
+                 levels: levels_read.Reader | None = None) -> Said:
     """Check and add one command job while `add` holds the store connection."""
+    _command_takes(asked)
+    inherited = base.command if base is not None and base.is_command else []
+    argv = _argv_ok(asked.argv or inherited)
+    settings = {k: v for k, v in (base.settings if base and base.is_command else {}).items()
+                if k not in NOT_COPIED}
+    settings.update(command=True, argv=argv, harness=["command"], target="headless")
+    _lay_command(settings, asked, here)
+    cwd = settings["cwd"]
+    settings["caller_cwd"] = here
+    notify = asked.notify or (base.notify if base else None) or notify_default
+    if notify is None:
+        notify = _notify_default()
+    _notify_ok(notify, comms)
+    _notify_on(settings, asked.notify_on)
+    work = asked.work or (base.work if base and base.is_command else "command")
+    _name_ok("work", work)
+    if base is not None:
+        settings["again_of"] = base.job_id
+    if asked.urgent:
+        settings[queue_store.URGENT] = True
+    _level_of(settings, asked, levels or levels_read.Reader(None))
+    job_id = asked.job_id or _default_id(conn, None, base, fallback=argv[0])
+    _name_ok("id", job_id)
+    settings["after"] = [_bind(conn, dep) for dep in asked.after]
+    job = queue_store.add(conn, job_id=job_id, by=asked.by or _actor(env), work=work,
+                          harness="command", chain=asked.chain or job_id,
+                          notify=notify or None, cwd=cwd, brief="", settings=settings)
+    ahead = _ahead(conn, job, levels)
+    urgent = ", urgent" if job.urgent else ""
+    line = f"queued {job.job_id} (work {work}, command{urgent}); {ahead} ahead of it"
+    return Said((line,), {"outcome": "queued", "job": job.as_json(), "ahead": ahead,
+                          "warnings": []})
+
+
+@dataclass(frozen=True)
+class _Laid:
+    """What `_lay_settings` read on the way: the harnesses that can take the job's
+    settings, those skipped and why, and the preset the job names."""
+
+    can_run_on: list[str]
+    cannot: list[tuple[str, _HarnessCannot]]
+    preset: str | None
+
+
+def _lay_settings(settings: dict[str, Any], asked: Asked, *,
+                  harnesses: list[str] | None, work: str, brief: str, here: str,
+                  env: Mapping[str, str] | None, tier: round_step.Step | None,
+                  step_cwd: str | None, one_per: str | None) -> _Laid:
+    """Lay an agent job's settings flags in `asked` over `settings` and check the job as
+    it then stands, in `add`'s order: the typed rows, `needs-one-harness`, the target,
+    the harnesses that can take the rows, the build rows, `tier`'s models, the wall
+    clock, `--keep-open`, `--one-per` (`one_per` before the kept one when none is
+    given), the folder (`step_cwd` over all), `--pre-merge`. `add` and `replace` share
+    it; each checks its preset and wall-clock pair after it."""
+    for name in TYPED_ROWS:
+        value = getattr(asked, name)
+        if name == "add_dir":
+            value = [_absolute(p, here) for p in value] if value else None
+        if name == catalog.HAND_IN_ROOT and value:
+            value = _absolute(value, here)
+        if value is not None:
+            settings[name] = value
+    preset = asked.preset if asked.preset is not None else settings.get("preset")
+    for name, flag in (("model", "--model"), ("preset", "--preset")):
+        if (preset if name == "preset" else settings.get(name)) and (
+                harnesses is None or len(harnesses) != 1):
+            raise QueueRefused("needs-one-harness", f"{flag} belongs to one harness, "
+                               f"and the job names {_harness_words(harnesses)}",
+                               f"give --harness with one harness beside {flag}",
+                               row=name, exit_code=codes.USAGE)
+    may_run_on = harnesses if harnesses is not None else _rotation_harnesses(work, env)
+    target = asked.target if asked.target is not None else settings.get("target")
+    settings["target"] = _target(target)
+    cannot = [(harness, why) for harness in may_run_on
+              if (why := _harness_cannot(harness, settings, settings["target"]))]
+    can_run_on = [harness for harness in may_run_on
+                  if not any(one == harness for one, _ in cannot)]
+    if cannot and not can_run_on:
+        code = (run_limit.UNREACHABLE
+                if all(why.code == run_limit.UNREACHABLE for _, why in cannot)
+                else "bad-value")
+        exit_code = (cannot[0][1].exit_code
+                     if all(why.exit_code == cannot[0][1].exit_code
+                            for _, why in cannot) else codes.USAGE)
+        raise QueueRefused(
+            code,
+            "no harness the job may run on can take all of its settings: "
+            + "; ".join(why.reason for _, why in cannot),
+            "leave out the settings those harnesses cannot take, or give --harness "
+            "with one that takes them",
+            row=cannot[0][1].row,
+            exit_code=exit_code,
+        )
+    for name in TYPED_ROWS:
+        if settings.get(name) is not None:
+            settings[name] = check_row(can_run_on, name, settings[name],
+                                       settings["target"])
+    _build_rows_ok(settings, brief)
+    if tier is not None:
+        _tier_ok(tier, can_run_on, own_model=settings.get("model"))
+    if asked.wall_clock_s is not None:
+        settings["wall_clock_s"] = _wall_clock(asked.wall_clock_s)
+    if asked.keep_open:
+        settings["keep_open"] = True
+    chosen = asked.one_per or one_per or settings.get("one_per") or ONE_PER[0]
+    if chosen not in ONE_PER:
+        raise QueueRefused("bad-value", f"--one-per is {chosen!r}",
+                           f"give {' or '.join(ONE_PER)}", row="one_per",
+                           exit_code=codes.USAGE)
+    settings["one_per"] = chosen
+    if step_cwd is not None:
+        settings["cwd"] = _cwd_dir(step_cwd, here)
+    elif asked.cwd is not None:
+        settings["cwd"] = _cwd_dir(asked.cwd, here)
+    elif settings.get("cwd"):
+        settings["cwd"] = _cwd_dir(str(settings["cwd"]), here)
+    if asked.pre_merge:
+        settings["pre_merge"] = [_ref_ok(ref) for ref in asked.pre_merge]
+    # A job with no --cwd runs where its preset resolves to, known only at the pick:
+    # its pre-merge is checked there, and a folder outside git fails it then.
+    if settings.get("pre_merge") and settings.get("cwd") \
+            and not _in_git(str(settings["cwd"])):
+        raise QueueRefused("pre-merge-needs-git", "--pre-merge needs a folder in a "
+                           "git repository", "give --cwd in a git repository, or "
+                           "leave --pre-merge out", row="pre_merge")
+    return _Laid(can_run_on, cannot, preset)
+
+
+def _skip_warnings(cannot: Sequence[tuple[str, _HarnessCannot]]) -> list[dict[str, Any]]:
+    """One warning per harness the job will skip, and why."""
+    return [
+        {"code": "harness-setting-skip",
+         "said": f"{why.reason}; the job will skip {harness}",
+         "harness": harness,
+         "row": why.row,
+         "reason": why.reason}
+        for harness, why in cannot
+    ]
+
+
+def _notify_ok(notify: str, comms: Any) -> None:
+    """Refuse a job with no one to tell of its end where comms is installed and names
+    no queue owner (`no-notify`)."""
+    if not notify and _comms_installed(comms) and not _queue_owner(comms):
+        raise QueueRefused("no-notify", "every queued job names someone to tell of its "
+                           "end, and this one has no queue owner or named recipient",
+                           "give --notify NAME, set queue.notify_default with moxi "
+                           "config set launcher queue.notify_default NAME, or set comms "
+                           "policy.queue_owner")
+
+
+def _command_takes(asked: Asked) -> None:
+    """Refuse an agent launch's setting given to a command job (`command-takes-no-*`)."""
     for name, flag in COMMAND_TAKES_NO.items():
         value = getattr(asked, name)
         if value is not None and value != () and value != []:
@@ -628,21 +736,30 @@ def _add_command(conn, asked: Asked, base: queue_store.Job | None, here: str, *,
                                f"a command job takes no {flag}",
                                f"leave out {flag}; give the program and its arguments "
                                "after --", row=row, exit_code=codes.USAGE)
-    inherited = base.command if base is not None and base.is_command else []
-    argv = list(asked.argv or inherited)
-    if not argv or not all(isinstance(word, str) and word for word in argv):
+
+
+def _argv_ok(argv: Sequence[str]) -> list[str]:
+    """A command job's argv, refused when empty or holding an empty word (`no-argv`)."""
+    words = list(argv)
+    if not words or not all(isinstance(word, str) and word for word in words):
         raise QueueRefused("no-argv", "a command job needs a non-empty argv",
                            "give --command -- PROGRAM [ARG ...]", row="argv",
                            exit_code=codes.USAGE)
-    settings = {k: v for k, v in (base.settings if base and base.is_command else {}).items()
-                if k not in NOT_COPIED}
-    settings.update(command=True, argv=argv, harness=["command"], target="headless")
+    return words
+
+
+def _lay_command(settings: dict[str, Any], asked: Asked, here: str, *,
+                 keep_one_per: bool = False) -> None:
+    """Lay a command job's settings flags in `asked` over `settings`: its wall clock, the
+    watcher mark, `--one-per` and its folder (one that exists, `no-cwd`). `--watcher`
+    drops a copied `one_per` unless `keep_one_per`."""
     if asked.wall_clock_s is not None:
         settings["wall_clock_s"] = _wall_clock(asked.wall_clock_s)
     if asked.watcher:
         # A watcher holds a folder place only with its own --one-per.
         settings[counting.WATCHER] = True
-        settings.pop("one_per", None)
+        if not keep_one_per:
+            settings.pop("one_per", None)
     one_per = asked.one_per or settings.get("one_per") or (
         None if settings.get(counting.WATCHER) is True else ONE_PER[0])
     if one_per is not None and one_per not in ONE_PER:
@@ -651,36 +768,9 @@ def _add_command(conn, asked: Asked, base: queue_store.Job | None, here: str, *,
                            exit_code=codes.USAGE)
     if one_per is not None:
         settings["one_per"] = one_per
-    cwd = (_cwd_dir(asked.cwd, here) if asked.cwd is not None
-           else _cwd_dir(str(settings["cwd"]), here) if settings.get("cwd") else here)
-    settings.update(cwd=cwd, caller_cwd=here)
-    notify = asked.notify or (base.notify if base else None) or notify_default
-    if notify is None:
-        notify = _notify_default()
-    if not notify and _comms_installed(comms) and not _queue_owner(comms):
-        raise QueueRefused("no-notify", "every queued job names someone to tell of its "
-                           "end, and this one has no queue owner or named recipient",
-                           "give --notify NAME, set queue.notify_default with moxi "
-                           "config set launcher queue.notify_default NAME, or set comms "
-                           "policy.queue_owner")
-    _notify_on(settings, asked.notify_on)
-    work = asked.work or (base.work if base and base.is_command else "command")
-    _name_ok("work", work)
-    if base is not None:
-        settings["again_of"] = base.job_id
-    if asked.urgent:
-        settings[queue_store.URGENT] = True
-    job_id = asked.job_id or _default_id(conn, None, base, fallback=argv[0])
-    _name_ok("id", job_id)
-    settings["after"] = [_bind(conn, dep) for dep in asked.after]
-    job = queue_store.add(conn, job_id=job_id, by=asked.by or _actor(env), work=work,
-                          harness="command", chain=asked.chain or job_id,
-                          notify=notify or None, cwd=cwd, brief="", settings=settings)
-    ahead = _ahead(conn, job)
-    urgent = ", urgent" if job.urgent else ""
-    line = f"queued {job.job_id} (work {work}, command{urgent}); {ahead} ahead of it"
-    return Said((line,), {"outcome": "queued", "job": job.as_json(), "ahead": ahead,
-                          "warnings": []})
+    settings["cwd"] = (_cwd_dir(asked.cwd, here) if asked.cwd is not None
+                       else _cwd_dir(str(settings["cwd"]), here) if settings.get("cwd")
+                       else here)
 
 
 def _notify_on(settings: dict[str, Any], value: str | None) -> None:
@@ -719,16 +809,88 @@ def _base_of(settings: dict[str, Any], asked: Asked, here: str) -> None:
     settings.pop("reuse", None)
 
 
-def _ahead(conn, job: queue_store.Job) -> int:
-    """How many jobs not yet launched are ahead of the new waiting `job`: every one added
-    before it, or, for an urgent job, every continuing job and every urgent one ahead of
-    it in its walk order, held ones by the group they wait in."""
+def _ahead(conn, job: queue_store.Job, levels: levels_read.Reader | None = None) -> int:
+    """How many jobs not yet launched are ahead of the new waiting `job` by the walk's
+    key (`queue_store.walk_key`), held ones by the group they wait in: with no levels,
+    every one added before it, or, for an urgent job, every continuing job and every
+    urgent one ahead of it. A job the walk passes over (parked, or its level unread)
+    is not counted."""
     others = queue_store.jobs(conn, ("waiting", "held", "continuing"))
-    if not job.urgent:
-        return sum(1 for other in others if other.seq < job.seq)
-    return sum(1 for other in others if other.seq != job.seq and (
-        (other.settings.get("held_from") or other.state) == "continuing"
-        or queue_store.walk_key(other) < queue_store.walk_key(job)))
+    placed = levels.place(others) if levels is not None else {}
+    return sum(1 for other in others if other.seq != job.seq
+               and levels_read.walks(placed, other)
+               and queue_store.walk_key(other, placed) < queue_store.walk_key(job, placed))
+
+
+def _level_lines(job: queue_store.Job, levels: levels_read.Reader) -> tuple[str, ...]:
+    """What `add` says of a new job the walk passes over: its build parked, or its
+    level unread."""
+    placed = levels.placed(job)
+    if placed.parked and placed.build is not None:
+        return (f"{job.job_id} is not picked while {placed.build[0]} {placed.build[1]} "
+                f"is at level {placed.level}",)
+    if not placed.read and placed.build is not None:
+        return (f"{job.job_id} is not picked while the level of {placed.build[0]} "
+                f"{placed.build[1]} can't be read",)
+    return ()
+
+
+def _level_of(settings: dict[str, Any], asked: Asked, levels: levels_read.Reader) -> None:
+    """Lay `--level` and `--rank` over `settings`, checked; a job tied to a build takes
+    its build's level, so a copied level and rank go from it. Refuses before anything
+    is written."""
+    tied = levels_read.tie_of(settings) is not None
+    if tied:
+        if asked.level is not None or asked.rank is not None:
+            raise QueueRefused("level-of-build", "a build's job takes the build's level",
+                               "leave out --level and --rank", row=levels_read.LEVEL,
+                               exit_code=codes.USAGE)
+        settings.pop(levels_read.LEVEL, None)
+        settings.pop(levels_read.RANK, None)
+        return
+    if asked.rank is not None and not (
+            levels_read.RANK_LOW <= asked.rank <= levels_read.RANK_HIGH):
+        raise QueueRefused("bad-rank", f"--rank is {asked.rank}",
+                           f"give a whole number from {levels_read.RANK_LOW} to "
+                           f"{levels_read.RANK_HIGH}", row=levels_read.RANK,
+                           exit_code=codes.USAGE)
+    if asked.level is None:
+        if asked.rank is not None and not settings.get(levels_read.LEVEL):
+            raise QueueRefused("rank-without-level", "--rank orders a job within its "
+                               "level, and the job has none", "give --level LEVEL beside "
+                               "--rank", row=levels_read.RANK, exit_code=codes.USAGE)
+        if asked.rank is not None:
+            settings[levels_read.RANK] = asked.rank
+        return
+    if not levels.has_levels:
+        raise QueueRefused("level-needs-rounds", "--level needs rounds, which names the "
+                           f"levels, with its read API interface "
+                           f"{levels_read.LEVELS_INTERFACE}",
+                           "install moxi-rounds, or a newer one", row=levels_read.LEVEL)
+    try:
+        configured = levels.configured()
+    except Exception as exc:  # noqa: BLE001 -- rounds' own words
+        raise QueueRefused("level-unread", f"rounds' levels can't be read: {exc}",
+                           "moxi config rounds check", row=levels_read.LEVEL) from None
+    found = next((one for one in configured if one.get("name") == asked.level), None)
+    if found is None:
+        listed = "; ".join(f"{one.get('name')} ({one.get('doc') or 'no doc'})"
+                           for one in configured)
+        raise QueueRefused("no-such-level", f"rounds configures no level named "
+                           f"{asked.level!r}", f"give one of: {listed}",
+                           row=levels_read.LEVEL, exit_code=codes.USAGE)
+    if found.get("runs") == levels_read.NEVER:
+        raise QueueRefused("level-never", f"{asked.level} is a level of a build",
+                           "add the job with --round ROUND --stage B<n> --step STEP, or "
+                           "hold it with moxi launcher queue hold JOB",
+                           row=levels_read.LEVEL)
+    if found.get("asks"):
+        raise QueueRefused("level-asks", f"{asked.level} asks the operator first, so a "
+                           "job takes it only through its build", "add the job with "
+                           "--round ROUND --stage B<n> --step STEP", row=levels_read.LEVEL)
+    settings[levels_read.LEVEL] = asked.level
+    settings[levels_read.RANK] = (asked.rank if asked.rank is not None
+                                  else levels_read.own_level(settings)[1])
 
 
 def _again(conn, job_id: str) -> queue_store.Job:
@@ -1115,11 +1277,13 @@ def _in_git(path: str) -> bool:
     return found.returncode == 0 and found.stdout.strip() == "true"
 
 
-def _preset_ok(preset: str, harness: str | None, env: Mapping[str, str] | None
-               ) -> list[dict[str, str]]:
+def _preset_ok(preset: str, harness: str | None, env: Mapping[str, str] | None, *,
+               target: str | None = None) -> list[dict[str, str]]:
     """Refuse a preset that is missing, of another harness, a rotation entry's own,
-    or setting posture rows other than `[defaults]`. Returns the warning of a settings
-    file that is left to the launch to judge."""
+    or setting posture rows other than `[defaults]` that the prompts-off grant doesn't
+    cover for a launch on `target` (`rotation.ungranted_rows`; an entry's default target
+    when None). Returns the warning of a settings file that is left to the launch to
+    judge."""
     from . import presets
 
     found = presets.read(env=env)
@@ -1148,7 +1312,8 @@ def _preset_ok(preset: str, harness: str | None, env: Mapping[str, str] | None
     if given is not None and given.problem is not None:
         raise QueueRefused("settings-unread", f"preset {preset}: {given.problem}",
                            catalog.unread_hint(given.value), row="preset")
-    if rotation.off_posture_rows(held, found.defaults, str(own)):
+    if rotation.ungranted_rows(held, found.defaults, str(own),
+                               target or rotation.TARGETS[0], env=env):
         raise off_posture(preset)
     extra = (held.values.get(catalog.EXTRA) if catalog.EXTRA in held.values
              else found.defaults.get(catalog.EXTRA))
@@ -1277,6 +1442,395 @@ def _actor(env: Mapping[str, str] | None) -> str:
     return first.actor(env)
 
 
+# -- replace ------------------------------------------------------------------------------
+
+
+#: The states of a job `replace` gives a new brief or argv.
+REPLACEABLE = ("waiting", "held", "continuing")
+#: The flags `queue replace` refuses (exit 2): what each asks is not a job's setting, and
+#: the hint names what does it.
+REPLACE_REFUSES = {
+    "--again": ("a job's copy is a new job", "moxi launcher queue add --again JOB makes "
+                "a new job from an ended one"),
+    "--chain": ("a job keeps its chain in its own row", "remove the job and add a new "
+                "one with --chain"),
+    "--declaration": ("a queued job carries no declaration", "the queue declares each run "
+                      "for the lane that takes it"),
+    "--handoff-of": ("a hand-off makes a new fix job", "moxi launcher queue add "
+                     "--handoff-of JOB replaces a fix job from its state: left hand-off "
+                     "with a new job"),
+    "--id": ("a job keeps its id", "remove the job and add a new one with --id"),
+    "--level": ("a build's level is not a queued job's setting", "a build's level is set "
+                "in rounds, on the build itself, by a rounds version that offers it (moxi "
+                "rounds mark ROUND B<n> --level LEVEL --reason TEXT, which this install "
+                "lacks); moxi launcher queue first JOB moves a queued job ahead now"),
+    "--rank": ("a build's rank is not a queued job's setting", "a build's level is set in "
+               "rounds, on the build itself, by a rounds version that offers it (moxi "
+               "rounds mark ROUND B<n> --level LEVEL --reason TEXT, which this install "
+               "lacks); moxi launcher queue first JOB moves a queued job ahead now"),
+    "--urgent": ("a job keeps the urgency it was added with", "moxi launcher queue first "
+                 "JOB moves a queued job ahead; moxi launcher queue add --urgent marks a "
+                 "new job urgent"),
+}
+
+
+def refuse_replace_flags(words: Sequence[str]) -> None:
+    """Refuse the first of `words` (those before `--`) that `queue replace` takes not,
+    as `replace-takes-no-<flag>` (exit 2), naming what does what it asks."""
+    for word in words:
+        flag = word.split("=", 1)[0]
+        if flag in REPLACE_REFUSES:
+            problem, hint = REPLACE_REFUSES[flag]
+            raise QueueRefused(f"replace-takes-no-{flag[2:]}",
+                               f"queue replace takes no {flag}: {problem}", hint,
+                               exit_code=codes.USAGE)
+
+
+def fresh_after(settings: Mapping[str, Any]) -> int | None:
+    """The number of runs a job had when it was replaced with `--fresh`, or None."""
+    value = settings.get(FRESH)
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+@dataclass(frozen=True)
+class _Replacing:
+    """A replace checked and ready to write: the row as it was read, what it becomes, the
+    check that reads the other jobs in the store write, and the warnings."""
+
+    job: queue_store.Job
+    brief: str
+    settings: dict[str, Any]
+    columns: dict[str, Any]
+    decide: Any
+    warnings: list[dict[str, Any]]
+    brief_was: str
+
+
+def replace(job_id: str, asked: Asked, *, fresh: bool = False,
+            env: Mapping[str, str] | None = None, comms: Any = ...,
+            levels: levels_read.Reader | None = None) -> Said:
+    """Give queued job `job_id` (waiting, held or continuing) the new brief or argv and
+    the settings flags in `asked`, in its own row: its place, urgency, rank, runs, state
+    and waiters stay, and every setting not given. Checked as `add` checks a job, on the
+    job as it would stand; a refusal writes nothing. Works under the queue's lock, waited
+    for up to `tick.SETTLE_WAIT_S` (`busy`, exit 75, without it); the checks that read
+    other jobs run in the store write itself. `fresh` starts the job's next run from the
+    brief alone. Nobody is told. The levels its place is counted by (`levels`, the
+    installed rounds' when left out) are read once the lock is let go."""
+    from moxi import files
+
+    from . import tick
+
+    here = asked.caller_cwd or os.getcwd()
+    conn = store.connect(env=env)
+    try:
+        try:
+            with files.lock(tick.lock_path(env), timeout_s=tick.SETTLE_WAIT_S):
+                planned = _plan_replace(conn, job_id, asked, here, fresh=fresh, env=env,
+                                        comms=comms)
+                event = queue_store.NewEvent("replaced", {
+                    "by": asked.by or _actor(env), "brief_was": planned.brief_was,
+                    "settings_changed": _changed(planned), "fresh": fresh})
+                new = queue_store.replace(conn, planned.job, brief=planned.brief,
+                                          settings=planned.settings,
+                                          columns=planned.columns, event=event,
+                                          decide=planned.decide)
+                if new is None:
+                    raise QueueRefused("busy", f"job {job_id} changed while it was "
+                                       "replaced", "try again",
+                                       exit_code=codes.TEMPFAIL)
+                walkable = queue_store.jobs(conn, queue_store.PICKABLE)
+                waiters = [other.job_id for other in queue_store.jobs(conn)
+                           if not other.ended and other.seq != new.seq
+                           and _waits_after(other, new)]
+        except files.LockTimeout:
+            raise QueueRefused("busy", f"the queue's lock is held (a tick or a run's "
+                               f"settling); job {job_id} is left as it was",
+                               "try again", exit_code=codes.TEMPFAIL) from None
+    finally:
+        conn.close()
+    placed = (levels if levels is not None else levels_read.Reader()).place(walkable)
+    position = queue_store.positions(walkable, placed).get(new.seq)
+    if position is not None:
+        place = f"kept place {position}"
+    elif new.seq in placed:
+        place = f"no place ({placed[new.seq].reason})"
+    else:
+        place = "held, no place"
+    line = (f"replaced {new.job_id}: {place}, chain {new.chain}, {len(waiters)} job(s) "
+            "waiting after it")
+    warnings = planned.warnings
+    lines = (line, *(f"warning: {w['said']}" for w in warnings))
+    return Said(lines, {"outcome": "replaced", "job": new.as_json(), "position": position,
+                        "waiting_after": waiters, "changed": event.detail["settings_changed"],
+                        "warnings": warnings})
+
+
+def _plan_replace(conn, job_id: str, asked: Asked, here: str, *, fresh: bool,
+                  env: Mapping[str, str] | None, comms: Any) -> _Replacing:
+    """Read `job_id` and check its replace, writing nothing."""
+    job = _found(conn, job_id)
+    if job.ended:
+        raise QueueRefused("job-ended", f"job {job_id} has ended ({job.state})",
+                           f"moxi launcher queue add --again {job_id} makes a new job "
+                           "from it")
+    if job.state not in REPLACEABLE:
+        raise QueueRefused("job-running", f"job {job_id} is {job.state}: its run is going",
+                           f"end it first with moxi launcher queue remove --end {job_id}, "
+                           "or wait for its run to end")
+    if job.settings.get("base"):
+        raise QueueRefused("replace-kind", f"job {job_id} builds a fork base: its brief is "
+                           "part of what its base is registered under",
+                           "the queue adds and ends a base's job itself; leave it be",
+                           exit_code=codes.USAGE)
+    if job.is_command and asked.brief_file is not None:
+        raise QueueRefused("replace-kind", f"job {job_id} is a command job, and "
+                           "--brief-file gives an agent job's brief",
+                           "give --command -- PROGRAM [ARG ...]", row="brief",
+                           exit_code=codes.USAGE)
+    if not job.is_command and asked.command:
+        raise QueueRefused("replace-kind", f"job {job_id} is an agent job, and --command "
+                           "gives a command job's argv", "give --brief-file FILE",
+                           row="argv", exit_code=codes.USAGE)
+    if asked.argv and not asked.command:
+        raise QueueRefused("argv-without-command", "an argv was given without --command",
+                           "give --command before -- ARGV", exit_code=codes.USAGE)
+    if asked.watcher and not job.is_command:
+        raise QueueRefused("watcher-needs-command",
+                           "--watcher marks a command job, and this job is no command",
+                           "give --command --watcher -- ARGV", row="watcher",
+                           exit_code=codes.USAGE)
+    own = next((dep for dep in asked.after if dep.casefold() == job.job_id.casefold()),
+               None)
+    if own is not None:
+        raise QueueRefused("after-its-own", f"--after {own} names job {job.job_id} "
+                           "itself, which would wait on its own end for ever",
+                           f"leave --after {own} out", row="after")
+    mark = job.settings.get(round_step.ROUND_STEP)
+    mark = mark if isinstance(mark, Mapping) else None
+    _tie_flags_ok(job, mark, asked)
+    asked = dataclasses.replace(asked, round=None, step=None, stage=None)
+    if job.is_command:
+        return _plan_command(conn, job, asked, here, fresh=fresh, env=env, comms=comms)
+    if mark is not None and asked.cwd is not None:
+        raise round_step.refuse_place("cwd")
+    brief = _brief(asked.brief_file, here, None)
+    warnings = _brief_tie_ok(job, mark, brief)
+    settings = dict(job.settings)
+    harnesses = harness_list(asked.harness if asked.harness is not None
+                             else job.harnesses)
+    settings["harness"] = harnesses
+    work = asked.work or job.work
+    _name_ok("work", work)
+    laid = _lay_settings(settings, asked, harnesses=harnesses, work=work, brief=brief,
+                         here=here, env=env, tier=_kept_tier(job, mark), step_cwd=None,
+                         one_per=None)
+    at_launch = []
+    if laid.preset is not None:
+        at_launch = _preset_ok(laid.preset, harnesses[0], env)
+        settings["preset"] = laid.preset
+    _bound_over_run_limit(settings, laid.can_run_on, work, env)
+    notify = asked.notify or job.notify or ""
+    _notify_ok(notify, comms)
+    _notify_on(settings, asked.notify_on)
+    _base_of(settings, asked, here)
+    if asked.after:
+        settings["after"] = [_bind(conn, dep) for dep in asked.after]
+    _fresh(settings, job, fresh=fresh)
+    if asked.pre_merge and job.runs:
+        warnings.append({"code": "pre-merge-after-run",
+                         "said": f"--pre-merge is kept, but refs are merged only before a "
+                                 f"job's first run, and {job.job_id} has run"})
+    warnings = [*at_launch, *_skip_warnings(laid.cannot),
+                *_entries_ok(work, laid.can_run_on if harnesses is not None else None, env,
+                             skipped=laid.cannot),
+                *warnings]
+    fixed = round_step.brief_round(brief)
+    after = settings.get("after") if asked.after else None
+
+    def decide(row: queue_store.Job, open_jobs: list[queue_store.Job]) -> None:
+        if fixed is not None and fixed.role == "fix":
+            matching = [other for other in open_jobs if _same_fix(other, fixed)]
+            if matching:
+                raise _fixer_in_queue(matching[0], fixed, env)
+        if after is not None:
+            _cycle_ok(row, after, open_jobs)
+
+    first = job.brief.strip().splitlines()[0] if job.brief.strip() else ""
+    return _Replacing(job, brief, settings,
+                      {"harness": harness_column(harnesses), "work": work,
+                       "notify": notify or None,
+                       "cwd": str(settings.get("cwd") or job.cwd)},
+                      decide, warnings, first)
+
+
+def _plan_command(conn, job: queue_store.Job, asked: Asked, here: str, *, fresh: bool,
+                  env: Mapping[str, str] | None, comms: Any) -> _Replacing:
+    """Check a command job's replace, writing nothing."""
+    _command_takes(asked)
+    settings = dict(job.settings)
+    settings["argv"] = _argv_ok(asked.argv)
+    # A flag sets a setting and clears none: a job's kept --one-per stays.
+    _lay_command(settings, asked, here, keep_one_per=True)
+    work = asked.work or job.work
+    _name_ok("work", work)
+    notify = asked.notify or job.notify or ""
+    _notify_ok(notify, comms)
+    _notify_on(settings, asked.notify_on)
+    after = None
+    if asked.after:
+        settings["after"] = after = [_bind(conn, dep) for dep in asked.after]
+    _fresh(settings, job, fresh=fresh)
+
+    def decide(row: queue_store.Job, open_jobs: list[queue_store.Job]) -> None:
+        if after is not None:
+            _cycle_ok(row, after, open_jobs)
+
+    return _Replacing(job, "", settings,
+                      {"work": work, "notify": notify or None, "cwd": settings["cwd"]},
+                      decide, [], command_line(job.command))
+
+
+def _tie_flags_ok(job: queue_store.Job, mark: Mapping[str, Any] | None,
+                  asked: Asked) -> None:
+    """Refuse `--round`, `--stage` or `--step` that differ from the job's round step, and
+    any of them on a job with none (`replace-tie`)."""
+    for name in ("round", "stage", "step"):
+        given = getattr(asked, name)
+        if given is None:
+            continue
+        if mark is None:
+            raise QueueRefused("replace-tie", f"job {job.job_id} is tied to no round step, "
+                               f"and --{name} {given} would tie it to one",
+                               "a job keeps its build; remove it and add the new one "
+                               f"with --{name}", row=name)
+        if given != mark.get(name):
+            raise QueueRefused("replace-tie", f"job {job.job_id} is a job of "
+                               f"{_step_words(mark)}, and --{name} {given} names another",
+                               "a job keeps its build; remove it and add the new one",
+                               row=name)
+
+
+def _brief_tie_ok(job: queue_store.Job, mark: Mapping[str, Any] | None,
+                  brief: str) -> list[dict[str, Any]]:
+    """Refuse a new brief whose rounds line names another round or stage than the job's
+    round step, or, for a job with none, than its old brief's line (`replace-tie`).
+    Returns the warning for a brief with no line where the old one had one."""
+    new = round_step.brief_round(brief)
+    old = round_step.brief_round(job.brief)
+    if new is None:
+        if old is None:
+            return []
+        return [{"code": "no-build-line",
+                 "said": f"the new brief has no rounds line: {job.job_id} is no longer "
+                         f"read as a job of {old.round} {old.stage}"}]
+    if mark is not None:
+        held, words = (mark.get("round"), mark.get("stage")), _step_words(mark)
+    elif old is not None:
+        held, words = (old.round, old.stage), f"{old.round} {old.stage}"
+    else:
+        return []
+    if (new.round, new.stage) != held:
+        raise QueueRefused("replace-tie", f"job {job.job_id} is a job of {words}, and the "
+                           f"new brief's rounds line names {new.round} {new.stage}",
+                           "a job keeps its build; remove it and add the new one",
+                           row="brief")
+    return []
+
+
+def _step_words(mark: Mapping[str, Any]) -> str:
+    stage = f" {mark.get('stage')}" if mark.get("stage") else ""
+    return f"{mark.get('round')}{stage} step {mark.get('step')}"
+
+
+def _kept_tier(job: queue_store.Job, mark: Mapping[str, Any] | None
+               ) -> round_step.Step | None:
+    """A round step job's step as the tier kept on it gives it, for `no-tier-model`;
+    rounds is not read again."""
+    tier = job.settings.get(round_step.ROUND_TIER)
+    if mark is None or not isinstance(tier, Mapping):
+        return None
+    return round_step.Step(
+        round=str(mark.get("round")), stage=mark.get("stage"), step=str(mark.get("step")),
+        role=mark.get("role"), cwd=job.cwd, branch=None, tier=tier.get("tier"),
+        lead=None, work=job.work,
+        models={str(k): str(v) for k, v in (tier.get("models") or {}).items()},
+        default_model=tier.get("default_model"))
+
+
+def _fresh(settings: dict[str, Any], job: queue_store.Job, *, fresh: bool) -> None:
+    """Lay `--fresh` over `settings`: the count of the job's runs, or no key without it."""
+    settings.pop(FRESH, None)
+    if fresh:
+        settings[FRESH] = len(job.runs)
+
+
+def _changed(planned: _Replacing) -> list[str]:
+    """The names of the settings, and of the `work` and `notify` columns, whose value the
+    replace changes; the rank is no setting it writes."""
+    was, now = planned.job.settings, planned.settings
+    names = sorted(name for name in {*was, *now} - {queue_store.FIRST_RANK}
+                   if was.get(name) != now.get(name))
+    for column in ("work", "notify"):
+        if planned.columns.get(column) != getattr(planned.job, column):
+            names.append(column)
+    return names
+
+
+def _waits_after(other: queue_store.Job, job: queue_store.Job) -> bool:
+    """Whether `other` waits `--after` `job`: bound by its `seq`, or not yet bound and by
+    its id."""
+    for binding in other.settings.get("after") or []:
+        if not isinstance(binding, Mapping) or binding.get("released"):
+            continue
+        seq, dep = binding.get("seq"), binding.get("id")
+        if seq == job.seq or (seq is None and binding.get("end") is None
+                              and isinstance(dep, str)
+                              and dep.casefold() == job.job_id.casefold()):
+            return True
+    return False
+
+
+def _cycle_ok(job: queue_store.Job, after: Sequence[Any],
+              open_jobs: Sequence[queue_store.Job]) -> None:
+    """Refuse new `--after` bindings of `job` that, followed through each job's own
+    `after` among the jobs not ended, lead back to `job` (`after-cycle`), naming the way
+    round. A wait that goes round among other jobs is walked once."""
+    by_seq = {other.seq: other for other in open_jobs}
+
+    def waited_on(binding: Any) -> queue_store.Job | None:
+        if not isinstance(binding, Mapping) or binding.get("released") \
+                or binding.get("end") is not None:
+            return None
+        seq, dep = binding.get("seq"), binding.get("id")
+        if seq is not None:
+            return job if seq == job.seq else by_seq.get(seq)
+        if not isinstance(dep, str):
+            return None
+        if dep.casefold() == job.job_id.casefold():
+            return job
+        return next((other for other in open_jobs
+                     if other.job_id.casefold() == dep.casefold()), None)
+
+    seen: set[int] = set()
+    stack = [(one, [job.job_id, one.job_id]) for one in map(waited_on, after)
+             if one is not None]
+    while stack:
+        found, way = stack.pop()
+        if found.seq == job.seq:
+            raise QueueRefused("after-cycle", "the new --after jobs wait, in turn, on job "
+                               f"{job.job_id}: {' -> '.join(way)}; none of them would "
+                               "ever start", "leave out the --after that leads round",
+                               row="after")
+        if found.seq in seen:
+            continue
+        seen.add(found.seq)
+        for binding in found.settings.get("after") or []:
+            nxt = waited_on(binding)
+            if nxt is not None:
+                stack.append((nxt, [*way, nxt.job_id]))
+
+
 # -- order, show, hold, release, remove ---------------------------------------------------
 
 
@@ -1293,12 +1847,18 @@ def _found(conn, job_id: str) -> queue_store.Job:
 
 
 def move_first(job_ids: Sequence[str], *, clear: bool = False,
-               env: Mapping[str, str] | None = None) -> Said:
-    """Move the jobs named to the front of their walk groups, or clear their ranks."""
+               env: Mapping[str, str] | None = None,
+               levels: levels_read.Reader | None = None) -> Said:
+    """Move the jobs named to the front of their walk groups, within their level and
+    rank, or clear their ranks. The levels the positions are counted by (`levels`, the
+    installed rounds' when left out) are read before the write."""
     conn = store.connect(env=env)
     try:
+        reader = levels if levels is not None else levels_read.Reader()
+        placed = reader.place(queue_store.jobs(conn, queue_store.PICKABLE))
         try:
-            ranked = queue_store.write_first_ranks(conn, job_ids, clear=clear)
+            ranked = queue_store.write_first_ranks(conn, job_ids, clear=clear,
+                                                   levels=placed)
         except queue_store.FirstRefused as exc:
             raise QueueRefused(exc.code, exc.problem, exc.hint,
                                exit_code=exc.exit_code) from None
@@ -1316,7 +1876,7 @@ def move_first(job_ids: Sequence[str], *, clear: bool = False,
              if r.changed and r.position is not None else
              f"{r.job.job_id} back in added order ({r.job.state}, no position)"
              if r.changed else
-             f"{r.job.job_id} has no rank: left in added order")
+             f"{r.job.job_id} was not moved first: left in added order")
             for r in ranked)
         return Said(lines, {"outcome": "first-cleared",
                             "jobs": [item(r) for r in ranked]})
@@ -1330,9 +1890,12 @@ def move_first(job_ids: Sequence[str], *, clear: bool = False,
 
 
 def show(job_id: str | None = None, *, seq: int | None = None,
-         env: Mapping[str, str] | None = None) -> Said:
-    """One job: its settings, state, why it waits, its runs and its events. When `seq`
-    is given, looks up that exact row (even an older ended row whose id was reused)."""
+         env: Mapping[str, str] | None = None,
+         levels: levels_read.Reader | None = None) -> Said:
+    """One job: its settings, state, why it waits, its level, its runs and its events.
+    When `seq` is given, looks up that exact row (even an older ended row whose id was
+    reused). The levels (`levels`, the installed rounds' when left out) are read once
+    the launch log is closed."""
     from moxi import store as core_store
 
     label = job_id or (str(seq) if seq is not None else "")
@@ -1350,7 +1913,7 @@ def show(job_id: str | None = None, *, seq: int | None = None,
         else:
             job = _found(conn, job_id or "")
         events = queue_store.events(conn, job.seq)
-        walked = queue_store.positions(queue_store.jobs(conn, queue_store.PICKABLE))
+        walkable = queue_store.jobs(conn, ("waiting", "held", "continuing"))
         later = any(other.seq > job.seq and other.job_id.casefold() == job.job_id.casefold()
                     for other in queue_store.jobs(conn))
         run_rows: dict[str, store.LaunchRow | None] = {}
@@ -1360,6 +1923,8 @@ def show(job_id: str | None = None, *, seq: int | None = None,
                 run_rows[req] = store.get(conn, req)
     finally:
         conn.close()
+    placed = (levels if levels is not None else levels_read.Reader()).place(walkable)
+    walked = queue_store.positions(walkable, placed)
     handoffs = [handoff_shown(job, run, given_on=later) for run in job.runs]
     by_hand = job.state == "running" and (job.last_run or {}).get("ended_by_hand")
     reason = "ended by hand; its session still runs" if by_hand else job.reason
@@ -1369,7 +1934,11 @@ def show(job_id: str | None = None, *, seq: int | None = None,
              f"notify {job.notify or '-'}",
              f"  folder {job.cwd}, added {times.moment(job.created_at, show_seconds=True)} by {job.actor}"]
     position = walked.get(job.seq)
-    if job.state in queue_store.PICKABLE:
+    stands = placed.get(job.seq, levels_read.PLAIN)
+    passed_over = job.state in queue_store.PICKABLE and not stands.walks
+    if passed_over:
+        order = f"  order: {stands.reason}, no position"
+    elif job.state in queue_store.PICKABLE:
         order = f"  order: position {position} of {len(walked)}"
     elif job.state == "held":
         order = "  order: held, no position"
@@ -1377,9 +1946,12 @@ def show(job_id: str | None = None, *, seq: int | None = None,
         order = None
     if order is not None:
         order += ", urgent" if job.urgent else ""
-        order += (f", moved first (rank {job.first_rank})" if job.first_rank is not None
+        order += (f", moved first ({_nth(job, walkable)})" if job.first_rank is not None
                   else ", added order")
         lines.append(order)
+        level_line = _level_line(job, stands)
+        if level_line is not None:
+            lines.append(level_line)
     if job.is_command:
         lines.append("  argv: " + command_line(job.command))
     count_words = counting.words(job)
@@ -1389,6 +1961,8 @@ def show(job_id: str | None = None, *, seq: int | None = None,
              if v not in (None, [], "") and k not in ("caller_cwd", "harness",
                                                       "first_rank", "wall_clock_s",
                                                       queue_store.URGENT,
+                                                      levels_read.LEVEL,
+                                                      levels_read.RANK,
                                                       "command", "argv",
                                                       "target", "cwd",
                                                       *queue_store.COUNT_KEYS,
@@ -1484,7 +2058,9 @@ def show(job_id: str | None = None, *, seq: int | None = None,
     data = {"outcome": "shown", "job": job.as_json(), "position": position,
             "walked": len(walked), "moved_first": job.first_rank is not None,
             "urgent": job.urgent,
-            "reason": reason, "wall_clock_note": wall_clock_note,
+            "reason": stands.reason if passed_over else reason,
+            "level": stands.level, "rank": stands.rank, "level_read": stands.read,
+            "wall_clock_note": wall_clock_note,
             "shown_settings": [{"name": k, "value": v} for k, v in shown_settings],
             "run_details": run_details,
             "commits": made,
@@ -1492,6 +2068,38 @@ def show(job_id: str | None = None, *, seq: int | None = None,
                        for event, line in zip(events, event_lines)],
             "handoffs": [] if job.is_command else handoffs}
     return Said(tuple(lines), data)
+
+
+def _nth(job: queue_store.Job, others: Sequence[queue_store.Job]) -> str:
+    """Where `job` stands among the jobs moved first that have not started, by their
+    `first_rank`: `1st`, `2nd`, `11th`."""
+    rank = job.first_rank
+    n = 1 + sum(1 for other in others if other.seq != job.seq
+                and other.first_rank is not None and rank is not None
+                and other.first_rank < rank)
+    suffix = ("th" if 10 <= n % 100 <= 20
+              else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th"))
+    return f"{n}{suffix}"
+
+
+def _level_line(job: queue_store.Job, stands: levels_read.Placed) -> str | None:
+    """`show`'s line for the level a job stands at; None where there is nothing to say:
+    no level read, or a build's job at the plain level, rank 0."""
+    if stands.build is not None:
+        where = f"build {stands.build[0]} {stands.build[1]}"
+        if not stands.read:
+            return f"  level: unread ({where})"
+        if stands.is_plain and stands.rank == 0 and not stands.parked:
+            return None
+        return f"  level: {stands.level}, rank {stands.rank} ({where})"
+    name, rank = levels_read.own_level(job.settings)
+    if name is None:
+        return None
+    if not stands.own:
+        return f"  level: {name}, rank {rank} (from the add; rounds' levels not read)"
+    note = f"; {stands.note}" if stands.note else ""
+    return (f"  level: {stands.level}, rank {stands.rank} (from the add; not tied to a "
+            f"build{note})")
 
 
 #: The keys of a run that hold its context marks, shown on their own line.
@@ -1581,7 +2189,7 @@ def hold(job_id: str, *, reason: str | None = None,
         text = f"queue: {job.chain}: {job.job_id} held by hand: {why}."
         new = queue_store.update(
             conn, job.seq, expect=queue_store.PICKABLE, state="held", reason=why,
-            settings={**job.settings, "held_from": job.state},
+            settings=lambda now: {**now, "held_from": job.state},
             events=[queue_store.NewEvent("held", {"reason": why, "from": job.state,
                                                    "hold": hold_number}),
                     *tick.notices(conn, job, text,
@@ -1605,9 +2213,9 @@ def release(job_id: str, *, env: Mapping[str, str] | None = None) -> Said:
             raise QueueRefused("not-held", f"job {job_id} is {job.state}, not held",
                                "moxi launcher queue show " + job_id)
         back = job.settings.get("held_from") or "waiting"
-        settings = {k: v for k, v in job.settings.items() if k != "held_from"}
         new = queue_store.update(conn, job.seq, expect=("held",), state=back, reason=None,
-                                 settings=settings,
+                                 settings=lambda now: {k: v for k, v in now.items()
+                                                       if k != "held_from"},
                                  events=[queue_store.NewEvent("released", {"to": back})])
     finally:
         conn.close()
@@ -1795,16 +2403,23 @@ def end_tree(row: store.LaunchRow) -> str:
 
 
 __all__ = ["BOUND_KEYS", "COMMAND_TAKES_NO", "DEVICE_NAMES", "HANDOFF_OF", "KILL_GRACE_S", "NOT_COPIED", "ONE_PER", "TYPED_ROWS", "Asked",
+           "FRESH",
            "HANDOFF_LINE_CHARS",
            "MARK_KEYS",
            "PULLED",
-           "QueueRefused", "Said",
+           "QueueRefused",
+           "REPLACEABLE",
+           "REPLACE_REFUSES",
+           "Said",
            "add", "bound_words", "check_row", "command_line", "end_launch", "end_run", "end_tree",
            "entries_taking",
            "entry_words",
+           "fresh_after",
            "harness_column", "harness_list",
            "marks_words",
            "pulled_id",
            "refuse_queued_declaration",
+           "refuse_replace_flags",
+           "replace",
            "handoff_shown", "hold", "move_first", "off_posture", "release", "release_room", "remove", "run_still_runs",
            "show"]

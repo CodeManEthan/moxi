@@ -20,17 +20,16 @@ from pathlib import Path
 import pytest
 
 from moxi_dev.testing import PROC_WAIT_S
+import hook_asks
 from conftest import end_endpoint, write_config
 from moxi_turns import codex_hooks, codex_shell, listeners
 from moxi_turns.codex import CodexHarness
 from moxi_turns.endpoint import Endpoint
 from moxi_turns.guards import (NO_NESTED_AGENTS_DENY, WHO, Allow, Deny, Found, Guard, Loaded,
                                On, Prompt, removal)
+from moxi_turns.guards import plain_shell
 from moxi_turns.guards.run import GuardRunner, break_deny, break_line, glob_regex
 from test_codex_host import FakeAppServer, FakeClient
-
-pytestmark = pytest.mark.skipif(sys.platform == "win32",
-                                reason="Windows: Python has no AF_UNIX there, and the Codex host's sockets are Unix sockets")
 
 CASES = json.loads((Path(__file__).resolve().parents[1] / "src" / "moxi_turns" / "claude"
                     / "moxi-turns" / "tests" / "guard-cases.json").read_text())
@@ -40,6 +39,8 @@ PWSH = codex_shell.HookShell(
     codex_shell.POWERSHELL, "pwsh", ("-NoProfile", "-Command")
 )
 CMD = codex_shell.HookShell(codex_shell.CMD, "cmd.exe", ("/c",))
+#: A call's directory, absolute on this system (`/work` is not, on Windows).
+WORK = os.path.abspath(os.path.join(os.sep, "work"))
 
 
 # -- judges and listeners the tests name -------------------------------------------------
@@ -80,9 +81,9 @@ def found(gid: str, calls: dict, *, judge: str | None = None, deny: str = "",
     return Found(gid, g, "module", module="t")
 
 
-def runner(*founds: Found, max_wait: int = 3000) -> GuardRunner:
+def runner(*founds: Found, max_wait: int = 3000, env=None) -> GuardRunner:
     held = list(founds)
-    r = GuardRunner("codex", settings=lambda: ([], max_wait),
+    r = GuardRunner("codex", env=env, settings=lambda: ([], max_wait),
                     load=lambda on: Loaded(on=tuple(On(f, ("list",)) for f in held)),
                     record=lambda *a: None, clear=lambda k: None)
     r.held = held                 # a test may swap what the next reload loads
@@ -132,8 +133,7 @@ def ping(monkeypatch, harness, event, data, *extra):
     monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(data)))
     out = io.StringIO()
     monkeypatch.setattr(sys, "stdout", out)
-    assert codex_hooks.main(["--socket", str(harness.hook_server.socket_path), event,
-                             *extra]) == 0
+    assert codex_hooks.main(["--socket", harness.hook_address, event, *extra]) == 0
     text = out.getvalue()
     return json.loads(text) if text.strip() else None
 
@@ -154,14 +154,14 @@ def timed_count(harness, event: str, expected: int, timeout: float = PROC_WAIT_S
 def pre(tool, tool_input=None, **extra):
     return {"session_id": "thread-1", "turn_id": "turn-1", "hook_event_name": "PreToolUse",
             "tool_name": tool, "tool_input": tool_input or {}, "tool_use_id": "exec-1",
-            "cwd": "/work", "transcript_path": "/codex/sessions/rollout-main.jsonl",
+            "cwd": WORK, "transcript_path": "/codex/sessions/rollout-main.jsonl",
             **extra}
 
 
 def post(tool, **extra):
     return {"session_id": "thread-1", "turn_id": "turn-1", "hook_event_name": "PostToolUse",
             "tool_name": tool, "tool_input": {}, "tool_use_id": "exec-1",
-            "tool_response": "ok", "cwd": "/work",
+            "tool_response": "ok", "cwd": WORK,
             "transcript_path": "/codex/sessions/rollout-main.jsonl", **extra}
 
 
@@ -399,6 +399,11 @@ def test_a_codex_guard_registers_pre_tool_use_with_its_matcher(turns_env):
         end_endpoint(endpoint)
 
 
+def _words(command: str) -> list[str]:
+    """A hook command's words without their quotes, which on Windows each word has."""
+    return [word.strip("'\"") for word in command.split()]
+
+
 def test_an_after_tool_row_registers_post_tool_use_for_every_tool(turns_env):
     endpoint, harness, _ = host(turns_env, registry=after_registry())
     try:
@@ -406,8 +411,8 @@ def test_an_after_tool_row_registers_post_tool_use_for_every_tool(turns_env):
         [group] = parsed["groups"]["PostToolUse"]
         assert group["matcher"] == "*"
         assert "PreToolUse" not in parsed["groups"]
-        wait = f"--wait-s {endpoint.after_tool_wait_s + 1:g} PostToolUse"
-        assert group["hooks"][0]["command"].endswith(wait)
+        wait = f"{endpoint.after_tool_wait_s + 1:g}"
+        assert _words(group["hooks"][0]["command"])[-3:] == ["--wait-s", wait, "PostToolUse"]
     finally:
         end_endpoint(endpoint)
 
@@ -420,7 +425,7 @@ def test_the_guard_list_in_turns_config_sets_the_matcher_and_the_pings_wait(turn
         assert group["matcher"] == "spawn_agent|collaborationspawn_agent"
         assert codex_selects(group["matcher"], "collaborationspawn_agent")
         assert codex_selects(group["matcher"], "spawn_agent")
-        assert group["hooks"][0]["command"].endswith("--wait-s 2.2 PreToolUse")
+        assert _words(group["hooks"][0]["command"])[-3:] == ["--wait-s", "2.2", "PreToolUse"]
         # A later ready reads a larger wait, but no guard's bound passes the ping's.
         write_config(turns_env, '[guards]\nrun = ["turns.no-nested-agents"]\n'
                                 'max_wait_ms = 9000\n')
@@ -451,6 +456,8 @@ def test_the_shipped_guards_refuse_a_subagents_spawn_by_either_name_and_its_rm(
         end_endpoint(endpoint)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a "
+                    "Unix socket, which Python can't serve there")
 def test_a_claude_endpoint_and_a_codex_host_write_the_same_record(turns_env):
     from claude_runner import FakeRunner, pipe_pair
     from moxi_turns import protocol
@@ -537,21 +544,24 @@ def test_the_judge_gets_the_call_as_codex_gave_it(monkeypatch, turns_env):
     endpoint, harness, _ = host(turns_env, guards=guards)
     try:
         assert ping(monkeypatch, harness, "PreToolUse",
-                    pre("Bash", {"command": "ls"}, cwd="/work/moved")) is None
+                    pre("Bash", {"command": "ls"}, cwd=os.path.join(WORK, "moved"))) is None
         main = CALLS[-1]
         assert (main.harness, main.session_id, main.agent_id, main.tool,
                 main.tool_use_id, dict(main.input), main.cwd, main.record_path) == (
-            "codex", "thread-1", None, "Bash", "exec-1", {"command": "ls"}, "/work/moved",
+            "codex", "thread-1", None, "Bash", "exec-1", {"command": "ls"},
+            os.path.join(WORK, "moved"),
             "/codex/sessions/rollout-main.jsonl")
         assert main.env == endpoint.env and main.prompts == ()
 
         # A subagent's call: its own id, its own directory, its own rollout.
         ping(monkeypatch, harness, "PreToolUse", pre(
             "Bash", {"command": "pwd"}, agent_id="sub-7", agent_type="default",
-            cwd="/work/tree", transcript_path="/codex/sessions/rollout-sub-7.jsonl"))
+            cwd=os.path.join(WORK, "tree"),
+            transcript_path="/codex/sessions/rollout-sub-7.jsonl"))
         sub = CALLS[-1]
         assert (sub.session_id, sub.agent_id, sub.cwd, sub.record_path) == (
-            "thread-1", "sub-7", "/work/tree", "/codex/sessions/rollout-sub-7.jsonl")
+            "thread-1", "sub-7", os.path.join(WORK, "tree"),
+            "/codex/sessions/rollout-sub-7.jsonl")
     finally:
         end_endpoint(endpoint)
 
@@ -787,7 +797,7 @@ def test_a_dead_host_refuses_a_call_a_deny_guard_covers_and_passes_the_rest(
     endpoint, harness, _ = host(turns_env, guards=strict_and_loose())
     words = registered_ping(harness)
     end_endpoint(endpoint)
-    assert not harness.hook_server.socket_path.exists()      # nothing listens now
+    assert not hook_asks.serving(harness.hook_server)       # nothing listens now
     refused = {"hookSpecificOutput": {
         "hookEventName": "PreToolUse", "permissionDecision": "deny",
         "permissionDecisionReason": codex_hooks.CANNOT_CHECK}}
@@ -892,8 +902,8 @@ def test_parallel_subagent_calls_are_judged_together(monkeypatch, turns_env):
         answers = {}
 
         def one(agent):
-            answers[agent] = harness.hook_server._tool(
-                {"event": "PreToolUse", **pre("Bash", agent_id=agent)})
+            answers[agent] = hook_asks.ask(
+                harness.hook_server, {"event": "PreToolUse", **pre("Bash", agent_id=agent)})
 
         threads = [threading.Thread(target=one, args=(f"a{i}",)) for i in range(4)]
         for t in threads:
@@ -1164,5 +1174,52 @@ def test_with_no_after_tool_row_a_post_tool_ping_adds_nothing(monkeypatch, turns
     try:
         assert ping(monkeypatch, harness, "PostToolUse", post("Bash")) is None
         assert ping(monkeypatch, harness, "PreToolUse", pre("Bash")) is None
+    finally:
+        end_endpoint(endpoint)
+
+
+# -- the plain-shell check through the host's hook ---------------------------------------
+
+STAMP = {plain_shell.LAUNCHER_REQUEST_ENV: "req-1"}
+
+
+@pytest.mark.parametrize("on", ["removal", "another module"])
+def test_a_stamped_host_refuses_a_plain_shell_through_its_hook(monkeypatch, turns_env, on):
+    if on == "removal":
+        monkeypatch.setenv(plain_shell.LAUNCHER_REQUEST_ENV, "req-1")
+        write_config(turns_env, "[guards]\nremoval = true\n")
+        guards = None
+    else:
+        guards = runner(found("t.other", {"codex": ["Bash"]}, judge="judge_quiet",
+                              match={"command": "^git "}), env={**os.environ, **STAMP})
+    endpoint, harness, _ = host(turns_env, guards=guards)
+    try:
+        assert harness.guards.entries[-1].id == plain_shell.GUARD_ID
+        [group] = _registered(harness)["groups"]["PreToolUse"]
+        assert group["matcher"] == "Bash"
+        out = ping(monkeypatch, harness, "PreToolUse", pre("Bash", {"command": "bash"}))
+        assert denied(out) == plain_shell.REFUSAL
+        assert ping(monkeypatch, harness, "PreToolUse",
+                    pre("Bash", {"command": "bash -c 'echo one'"})) is None
+        # The check answers only through the host: no row of the refuse table is its.
+        assert all(row.get("match") != {"command": plain_shell.MATCH}
+                   for row in refuse_rows(harness))
+        rows = json.dumps(refuse_rows(harness)) if refuse_rows(harness) else None
+        if rows is not None:
+            assert not codex_hooks.refuses(rows, pre("Bash", {"command": "bash"}))
+    finally:
+        end_endpoint(endpoint)
+
+
+def test_a_host_without_the_stamp_runs_a_plain_shell(monkeypatch, turns_env):
+    write_config(turns_env, "[guards]\nremoval = true\n")
+    endpoint, harness, _ = host(turns_env)
+    try:
+        assert all(e.id != plain_shell.GUARD_ID for e in harness.guards.entries)
+        assert ping(monkeypatch, harness, "PreToolUse",
+                    pre("Bash", {"command": "bash"})) is None
+        out = ping(monkeypatch, harness, "PreToolUse",
+                   pre("Bash", {"command": "cd build && rm -rf *"}))
+        assert denied(out) is not None
     finally:
         end_endpoint(endpoint)

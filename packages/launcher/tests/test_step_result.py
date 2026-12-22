@@ -270,6 +270,28 @@ def test_a_job_not_running_with_a_result_is_ended_done(brief, tmp_path, rounds, 
     assert any(t.startswith("queue: r: r ended done: its run recorded") for t in notices("r"))
 
 
+@pytest.mark.parametrize("step, owes", [("verify-build", True), ("land", False)])
+def test_a_job_ended_done_between_runs_owes_the_check_its_step_is_read_for(
+        brief, tmp_path, rounds, results, step, owes):
+    """No settle ends this job, and the stage's check still follows its verification."""
+    launcher = Launcher()
+    add(brief, tmp_path, "r")
+    run(rounds, results, launcher)
+    end_row(rid_of("r"), lost=True)
+    waiter_settles("r", results)
+    job = find("r")
+    assert job.state == "continuing"
+    set_job("r", settings={**job.settings, queue_store.CHECK_OWED_TRIES: 3,
+                           round_step.ROUND_STEP: {"round": "p/r", "stage": "B2",
+                                                   "step": step, "role": None}})
+    results.claim(rid_of("r", 0), verdict="publishable", step=step, stage="B2")
+    run(rounds, results, launcher)
+    job = find("r")
+    assert (job.state, job.reason) == ("done", step_result.RECORDED)
+    assert (job.settings.get(queue_store.CHECK_OWED) is True) is owes
+    assert (queue_store.CHECK_OWED_TRIES in job.settings) is not owes
+
+
 def test_a_run_without_a_result_waits_as_now(brief, tmp_path, rounds, results):
     launcher = Launcher()
     add(brief, tmp_path, "r")
