@@ -2874,7 +2874,7 @@ fails before it writes: put a test in `packages/rounds/tests` and run pytest fro
 | `check_lock.load_wait_max_s` | `0` | the seconds a ticket waits before the first in line may start whatever the load, still spaced while the run started last holds its place; 0 is never; read only with `start_spacing_s` set |
 | `check_lock.hold_spacing_max_s` | `0` | the most seconds a `moxi rounds line --hold` run waits for the spacing of `start_spacing_s`; 0 caps nothing; read only with `start_spacing_s` set |
 | `check_lock.between_checks_s` | `0` | the seconds after a whole check ends in which runs that are not whole checks may start ahead of a waiting one; 0 is none (see The machine's check lock) |
-| `check_lock.pass` | `true` | whether a whole check that fits may start ahead of runs waiting only on their own memory, workers, disk or pressure; false keeps the line in order; read with `at_once` above 1 or with `by_memory` (see The machine's check lock) |
+| `check_lock.pass` | `true` | whether a whole check that fits may start ahead of runs waiting only on their own memory, workers, disk or pressure, and of parts, plain pre-checks and held commands waiting their turn behind them; false keeps the line in order; read with `at_once` above 1 or with `by_memory` (see The machine's check lock) |
 | `check_lock.pass_max_s` | `0` | the seconds a run may wait, from when it took its ticket, before nothing passes it; 0 is no bound; 0 to 86400 |
 | `check_lock.start_free_mib` | `0` | the free memory, in MiB, there must be before any run but a lander's takes a place, one with no place held included; 0 reads none |
 | `check_lock.disk_need_mib` | `0` | the free disk, in MiB, a run needs where it runs to start beside running ones; 0 reads no disk; read with `at_once` above 1 or with `by_memory`, whatever `need_mib` says (see The machine's check lock) |
@@ -3739,16 +3739,17 @@ between_checks_s = 600
 (`at_once` above 1, or `by_memory`), a whole check behind others may start ahead of them
 while every run before it waits only on a limit of its own figures: its memory, its test
 workers, the disk where it runs, or memory pressure. So a small check is not held behind a
-big one waiting for memory. Each waiting ticket writes the reason that held it at its last
-poll (`waiting_on`, with `waiting_since`, when that began); a run that waits for anything
-else (every place held, a run that must run alone or declares no memory, the gate, the
-window above, or simply its turn, `order`), and a lander, is not passed. Before it starts,
-the passer decides for each run it would pass, by that run's own figures and the same
-readings of this poll: if any of them could start now, it waits and leaves the place to
-that run. The passed run keeps its place. Parts, plain pre-checks and held commands never
-pass, though a whole check may pass one that waits on its own figures; a whole check the
-window holds tries nothing. `check_lock.pass = false` keeps the line in order, and
-`check_lock.pass_max_s` (0 as shipped, no bound) is how long, from its ticket, a run may
+big one waiting for memory. A part, a plain pre-check or a held command behind such a run
+never tries before its turn, so while it waits for that alone (`order`) it is passed too.
+Each waiting ticket writes the reason that held it at its last poll (`waiting_on`, with
+`waiting_since`, when that began); a run that waits for anything else (every place held, a
+run that must run alone or declares no memory, the gate, the window above, or, for a whole
+check, its turn), and a lander, is not passed. Before it starts, the passer decides for each run it would pass that waits on its own figures, by
+those figures and the same readings of this poll: if any of them could start now, it waits
+and leaves the place to that run. The passed run keeps its place, and one that waits for
+its turn decides for itself once it is first. Parts, plain pre-checks and held commands
+never pass; a whole check the window holds tries nothing. `check_lock.pass = false` keeps
+the line in order, and `check_lock.pass_max_s` (0 as shipped, no bound) is how long, from its ticket, a run may
 wait before nothing passes it.
 
 ```toml

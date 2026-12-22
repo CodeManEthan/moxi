@@ -211,11 +211,14 @@ figure, so the room kept for it to grow is.
 run may hold the lock, a whole check that is not first may try for a place at a poll when
 every live, fresh ticket ahead of it can be passed (`_passable`): its `waiting_on` is a
 limit of its own figures (`PASSABLE`: `memory`, `workers`, `disk` or `pressure`; no
-other reason, no `waiting_on` and none unknown), it is no lander's, and with
+other reason, no `waiting_on` and none unknown), or it only waits its turn
+(`_waits_its_turn`: a part's, a plain pre-check's or a held command's ticket, which never
+passes, with `order` written and a ticket ahead of it); it is no lander's; and with
 `check_lock.pass_max_s` above 0 it has waited less than that since its own `since`. Under
 the line's lock the passer reads the places, the free memory, the pressure and the load
 once (`_Readings`, the disk once per root) and first decides for each ticket it would
-pass by that ticket's own figures; when any of them would start now it takes nothing,
+pass by that ticket's own figures, but for one that waits its turn, which can't start at
+this poll whatever is free; when any of them would start now it takes nothing,
 writes `order`, and leaves that ticket the place at its own next poll. Else it decides
 for itself, every limit and the gate held to its own figures, the `load_wait_max_s` of
 its gate counting only its own wait. The passed ticket keeps its place. A part, a plain
@@ -1231,9 +1234,10 @@ class Limits:
     ends in which runs that are not whole checks may start ahead of a waiting one
     (`between_checks_s`, 0 for none); and, read only while more than one run may hold the
     lock, whether a whole check may start ahead of tickets that wait only on their own
-    figures (`passing`, the key `check_lock.pass`) and the seconds a ticket may wait
-    before nothing passes it (`pass_max_s`, 0 for no bound). `problem` is set while
-    the settings can't be read: the figures are then the last good ones.
+    figures or their turn (`_passable`; `passing`, the key `check_lock.pass`) and the
+    seconds a ticket may wait before nothing passes it (`pass_max_s`, 0 for no bound).
+    `problem` is set while the settings can't be read: the figures are then the last
+    good ones.
     `pressure_problem` is why the core's config can't be read while no figure read from
     it before stands: while places follow memory no run then starts beside others."""
 
@@ -1271,7 +1275,7 @@ class Limits:
 
     @property
     def passes(self) -> bool:
-        """Whether a whole check may pass tickets that wait on their own figures:
+        """Whether a whole check may pass the tickets ahead of it (`_passable`):
         `passing`, read only while more than one run may hold the lock (`at_once` above
         1, or places following memory)."""
         return self.passing and (self.follows_memory or self.at_once > 1)
@@ -2303,13 +2307,13 @@ def _try(lock_path: Path, stack: ExitStack, *, own_mib: int | None, record: Mapp
     and locked now; when that lock can't be taken the place reads as held and the run
     waits for the next poll.
 
-    A whole check that would pass the tickets `passing` (each ahead of it, waiting on
-    its own figures) first decides for each of them by its own figures and these
-    readings, the first in line as its own try would (`load_wait_max_s` by every
-    ticket's wait), the rest by their own; when any of them would start now, it decides
-    nothing for itself and gives None, leaving that ticket the place at its own next
-    poll. A passer's gate counts only its own wait (`since`, its ticket's stamp) for
-    `load_wait_max_s`. No place is locked for a decision made for another ticket.
+    A whole check that would pass tickets is given as `passing` those of them that wait
+    on their own figures (`_passing`), the first in line first. It decides for each of
+    them before itself, by that ticket's figures and these readings, the first in line
+    as its own try would (`load_wait_max_s` by every ticket's wait), the rest by their
+    own; when any of them would start now, it decides nothing for itself and gives None,
+    leaving that ticket the place at its own next poll. A passer's gate counts only its
+    own wait (`since`, its ticket's stamp) for `load_wait_max_s`. No place is locked for a decision made for another ticket.
 
     For a lander (`first`) the places of pre-check parts and held commands are neither
     held nor free, every other place there is may be taken, one above `at_once` too, and
@@ -2353,7 +2357,9 @@ def _whole_figure(found: object) -> int | None:
     return found if isinstance(found, int) and not isinstance(found, bool) else None
 
 
-#: The reasons a ticket may be passed for: each a limit of its own figures.
+#: The reasons any ticket but a lander's may be passed for: each a limit of its own
+#: figures. One that never passes may be passed while it waits its turn too
+#: (`_waits_its_turn`).
 PASSABLE = ("disk", "memory", "pressure", "workers")
 #: The fields a waiting ticket writes at each poll of its own: the reason that held it
 #: (a `Decision.reason`; `order` when it made no decision of its own, `window` while the
@@ -2362,12 +2368,22 @@ WAITING_ON = "waiting_on"
 WAITING_SINCE = "waiting_since"
 
 
-def _passable(one: Ticket, pass_max_s: int, now_s: float) -> bool:
+def _waits_its_turn(one: Ticket) -> bool:
+    """Whether the ticket `one`, with another ahead of it, is held by its turn alone: a
+    part's, a plain pre-check's or a held command's, none of which ever passes, that made
+    no decision of its own at its last poll (`order`). It can't start before it is first,
+    whatever is free."""
+    return _fills_window(one.fields) and one.fields.get(WAITING_ON) == "order"
+
+
+def _passable(one: Ticket, pass_max_s: int, now_s: float, *, leads: bool) -> bool:
     """Whether a whole check may pass the live, fresh ticket `one` ahead of it: it is no
     lander's, its last decision (`WAITING_ON`) is a limit of its own figures
-    (`PASSABLE`), and with `pass_max_s` above 0 it has waited less than that since its
-    own `since`."""
-    if one.fields.get("first") or one.fields.get(WAITING_ON) not in PASSABLE:
+    (`PASSABLE`) or it waits its turn (`_waits_its_turn`), and with `pass_max_s` above 0
+    it has waited less than that since its own `since`. One that `leads` the line has its
+    turn: with `order` still written it has yet to decide, and is not passed."""
+    if one.fields.get("first") or not (one.fields.get(WAITING_ON) in PASSABLE
+                                       or (not leads and _waits_its_turn(one))):
         return False
     if pass_max_s <= 0:
         return True
@@ -2377,16 +2393,18 @@ def _passable(one: Ticket, pass_max_s: int, now_s: float) -> bool:
 
 def _passing(record: Mapping, ahead: list[Ticket], limits: Limits, *,
              first: bool = False) -> list[Ticket] | None:
-    """The tickets `ahead` the run `record` names may pass, when it may pass all of them:
-    it is a whole check, `limits` let whole checks pass, and every one is passable
-    (`_passable`). None otherwise; empty with none ahead."""
+    """When the run `record` names may pass every ticket `ahead` (it is a whole check,
+    `limits` let whole checks pass, and each is passable, `_passable`): those it first
+    decides for, all but the ones that only wait their turn (`_waits_its_turn`), so never
+    empty, as the first in line is one. None when it may not; empty with none ahead."""
     if not ahead:
         return []
     if first or not _whole_check(record) or not limits.passes:
         return None
     now_s = time.time()
-    if all(_passable(one, limits.pass_max_s, now_s) for one in ahead):
-        return ahead
+    if all(_passable(one, limits.pass_max_s, now_s, leads=n == 0)
+           for n, one in enumerate(ahead)):
+        return [one for one in ahead if not _waits_its_turn(one)]
     return None
 
 
