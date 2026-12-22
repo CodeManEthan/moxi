@@ -610,9 +610,8 @@ def _take_back(making: Path) -> None:
 def _rename_new(src: Path, dst: Path) -> None:
     """Rename folder `src` to `dst`, raising `FileExistsError` when anything is at
     `dst`, so the rename never replaces what is there. Windows' rename never replaces;
-    on Linux and macOS it is the kernel's own no-replace rename (`renameat2` with
-    `RENAME_NOREPLACE`, `renamex_np` with `RENAME_EXCL`); where the system has neither,
-    `dst` is looked at first and then renamed onto."""
+    on Linux and macOS it is the kernel's own no-replace rename (`_no_replace_rename`);
+    where the system has none, `dst` is looked at first and then renamed onto."""
     if sys.platform != "win32":
         renamed = _no_replace_rename(src, dst)
         if renamed is not None:
