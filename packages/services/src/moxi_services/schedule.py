@@ -1,8 +1,10 @@
-"""The schedule guard's judge (`services.schedule`): an agent's shell command that would
-make a command run later, again, or at login without the agent there is refused before it
-runs, and sent to the `moxi services` command that does the same as a registered service,
-which asks the operator's approval. Where services can't hold the thing, the refusal says
-to ask the operator to run the command. turns runs it through `moxi_services.guards`.
+"""The schedule guard's judge (`services.schedule` and `services.schedule-scripts`): an
+agent's shell command that would make a command run later, again, or at login without the
+agent there is refused before it runs, and sent to the `moxi services` command that does
+the same as a registered service, which asks the operator's approval. Where services can't
+hold the thing, the refusal says to ask the operator to run the command. turns runs it
+through `moxi_services.guards`: `judge` for a call whose own text may turn something on
+(`MATCH`), `judge_scripts` for any other call that may run a script file (`SCRIPT_MATCH`).
 
 **What it refuses** (`refusal`), each with its kind:
 
@@ -45,9 +47,10 @@ command. A command word that is a relative path (`./batch`) is the agent's own p
 `PowerShell`, Pi's `powershell` and Codex's `Bash` on Windows, as `sh` otherwise. Every
 command is read from its command word (`command_word_index`); so is each substitution, each
 script it hands a shell (`shell_scripts`), the command `xargs` or `find -exec` runs, and a
-script file it runs (a file given to a shell, `source` or `.`, `pwsh -File`, or a command
-word that is a path ending in `.sh` or `.ps1`), up to `SCRIPT_MAX_BYTES`, three levels deep
-at most (`SCRIPT_DEPTH`). An argument it can't read (a value, a substitution) counts as the
+script file it runs (a file given to a shell, `source` or `.`, a `.ps1` file given to
+`pwsh` with or without `-File`, or a command word that is a path ending in `.sh` or
+`.ps1`), opened from the call's folder when its path is relative, up to
+`SCRIPT_MAX_BYTES`, three levels deep at most (`SCRIPT_DEPTH`). An argument it can't read (a value, a substitution) counts as the
 kind its verb could reach. A lookup that finds nothing reads as none.
 
 Importing this module imports the standard library and services' own modules; turns'
@@ -56,6 +59,7 @@ API is loaded at the first read.
 
 from __future__ import annotations
 
+import functools
 import getpass
 import os
 import plistlib
@@ -71,6 +75,9 @@ from typing import Any
 #: on.
 NAME = "schedule"
 GUARD_ID = f"services.{NAME}"
+#: The second guard's name and id: the same judge, for calls that only run a script file.
+SCRIPTS_NAME = "schedule-scripts"
+SCRIPTS_GUARD_ID = f"services.{SCRIPTS_NAME}"
 SWITCH = "schedule_guard.enabled"
 #: The calls the guard covers, per harness.
 CALLS = {"claude": ("Bash", "Monitor", "PowerShell"), "codex": ("Bash",),
@@ -100,7 +107,7 @@ EDIT = "changes a timer's definition"
 OPERATOR = "Moxi can't register this. Ask the operator to run it."
 #: The fix for `at` and `batch`.
 AT_FIX = ("If this is your own later wake-up, use your harness's in-session scheduler. "
-          "Otherwise, " + OPERATOR[0].lower() + OPERATOR[1:])
+          "Otherwise, " + OPERATOR)
 BATCH_FIX = AT_FIX + " If it's your own script, run it by path (./batch)."
 #: The refusal of an approval aim.
 AIM = ("Refused before it ran (schedule guard): this would answer an approval request, "
@@ -146,13 +153,50 @@ def _pair(command: Sequence[str], verbs: Sequence[str]) -> str:
     return _word(*command) + _BETWEEN + _word(*verbs)
 
 
+def _all(*groups: Sequence[str]) -> str:
+    """A pre-filter for a text that holds a word of each group, in any order and anywhere:
+    for words the judge reads together across quotes and operators. Each group is looked
+    for once from the text's start, so the time grows with the text and no faster."""
+    first, *others = groups
+    return "^" + "".join(rf"(?=[\s\S]*{_word(*words)})" for words in others) + \
+        r"[\s\S]*" + _word(*first)
+
+
+def _spelled(*names: str) -> str:
+    return "(?:" + "|".join(_DROPS.join(re.escape(c) for c in name) for name in names) + ")"
+
+
+#: The words turns' reader looks past to the command word, and `xargs`, which the judge
+#: does: what follows one, its own flags included, may be the command.
+_PREFIXES = ("if", "then", "elif", "else", "while", "until", "do", "time", "coproc", "sudo",
+             "doas", "env", "nohup", "builtin", "exec", "command", "nice", "timeout",
+             "setsid", "stdbuf", "xargs")
+#: Where a command may start: the text's start, after an operator, a bracket, a line's
+#: end, `!`, PowerShell's `$x = `, `find -exec`, or the quote after a shell's `-c`.
+_START = (r"(?:^|[;&|(){}`!\r\n]|=[ \t]|-(?:exec|execdir|ok|okdir)[ \t]"
+          r"|-\w*c\w*[ \t]*[$]?['\"])[ \t]*")
+#: Assignments and redirects before a command word.
+_BEFORE = (r"""(?:(?:[A-Za-z_]\w*=(?:[^\s;&|"']|"[^"]*"|'[^']*')*"""
+           r"|[0-9]*[<>]+&?[ \t]*[^\s;&|]+)[ \t]+)*")
+_PATH_BEFORE = r"""(?:[^\s;&|()'"`]*[/\\])?"""
+
+
+def _command_word(*names: str) -> str:
+    """A pre-filter for these words where a command may start, past assignments,
+    redirects, `_PREFIXES` and a folder. A script an `echo` pipes to a shell isn't seen
+    here; the second guard reads that call."""
+    lead = r"""[\\'"^$]*""" + _PATH_BEFORE + r"""[\\'"`^$]*"""
+    return (_START + _BEFORE + rf"(?:{lead}{_spelled(*_PREFIXES)}[ \t](?:[^;&|\n]*?[ \t])?)?"
+            + lead + _spelled(*names) + r"(?=$|[^A-Za-z0-9_-])")
+
+
 #: The pre-filter's parts; `MATCH` joins them, read case-blind.
 MATCH_PARTS = (
     _pair(["systemctl"], ["enable", "reenable", "start", "restart", "reload-or-restart",
                           "link", "add-wants", "add-requires", "preset", "preset-all",
                           "isolate", "edit", "set-property", "revert"]),
     _word("systemd-run") + _BETWEEN + r"--(?:on-|timer-property)",
-    _word("at", "batch", "crontab"),
+    _command_word("at", "batch", "crontab"),
     _word("busctl", "dbus-send", "gdbus", "qdbus") + _BETWEEN + "systemd1",
     _pair(["loginctl"], ["enable-linger"]),
     _pair(["launchctl"], ["load", "bootstrap", "enable", "submit"]),
@@ -163,11 +207,19 @@ MATCH_PARTS = (
           "set-itemproperty"),
     _pair(["reg"], ["add", "import"]),
     _pair(["sc"], ["config", "create"]),
-    _word("approve", "decline"),
-    _word("tmux", "screen", "wezterm", "kitty", "kitten", "xdotool", "ydotool", "wtype",
-          "osascript", "sendkeys"),
+    _all(["moxi"], ["services"], ["approve", "decline"]),
+    _all(["tmux"], ["send-keys", "send", "set-buffer", "setb", "load-buffer", "loadb",
+                    "paste-buffer", "pasteb"]),
+    _all(["screen"], ["stuff"]),
+    _all(["wezterm", "kitty", "kitten"], ["send-text"]),
+    _all(["xdotool", "ydotool"], ["type"]),
+    _all(["osascript"], ["keystroke"]),
+    _word("wtype", "sendkeys"),
 )
 MATCH = "|".join(MATCH_PARTS)
+#: The second guard's pre-filter, read case-blind: a word ending in `sh` (`bash`, `x.sh`,
+#: `pwsh`), `source`, `ps1`, or a dot and a blank, so a call that may run a script file.
+SCRIPT_MATCH = r"sh\b|source|ps1|\.\s"
 
 
 # -- the judge ---------------------------------------------------------------------------
@@ -182,15 +234,36 @@ def judge(call: Any) -> Any:
     return modules.load("turns").api.Deny(reason)
 
 
+def judge_scripts(call: Any) -> Any:
+    """turns' judge for `services.schedule-scripts`: None for a call `MATCH` takes, which
+    `services.schedule` judges, else `judge`'s answer."""
+    command = _command_of(call)
+    if command is None or _match().search(command):
+        return None
+    return judge(call)
+
+
+@functools.cache
+def _match() -> re.Pattern:
+    """`MATCH` as turns' guard runner reads it."""
+    return re.compile(MATCH, re.ASCII | re.IGNORECASE)
+
+
+def _command_of(call: Any) -> str | None:
+    """The shell command of a tool call, or None when it has none."""
+    tool_input = getattr(call, "input", None)
+    command = tool_input.get("command") if isinstance(tool_input, Mapping) else None
+    return command if isinstance(command, str) else None
+
+
 def decide(call: Any, *, system: str | None = None) -> str | None:
     """The refusal for `call`, or None to let it run. `system` is the platform as
     `sys.platform` names it, this one's when None."""
     tool, harness = getattr(call, "tool", None), getattr(call, "harness", None)
     if tool not in CALLS.get(harness, ()):
         return None
-    tool_input = getattr(call, "input", None)
-    command = tool_input.get("command") if isinstance(tool_input, Mapping) else None
-    if not isinstance(command, str):
+    command = _command_of(call)
+    if command is None:
         return None
     cwd = getattr(call, "cwd", None)
     return refusal(command, dialect=shell_dialect(harness, tool, system=system),
@@ -359,13 +432,19 @@ class _Reader:
             return self.command(_Command(tuple(handed), (), cmd.dialect), depth - 1)
         script = _script_file(program, cmd.words, cmd.dialect)
         if script is not None:
-            return self.open_script(*script, depth)
+            path, dialect = script
+            if dialect == "powershell":
+                path = path.replace("\\", "/")  # pwsh takes either on every system
+            return self.open_script(path, dialect, depth)
         return None
 
     def open_script(self, path_text: str, dialect: str, depth: int) -> str | None:
         data = self.open(path_text)
-        return None if data is None else self.read(data.decode("utf-8", "replace"),
-                                                   dialect, depth - 1)
+        if data is None:
+            return None
+        # A script saved with Windows line ends reads the same.
+        script = data.decode("utf-8", "replace").replace("\r\n", "\n")
+        return self.read(script, dialect, depth - 1)
 
     def path(self, path_text: str) -> Path | None:
         if _unread(path_text):
@@ -850,9 +929,21 @@ def _options(words: Sequence[str], valued: frozenset[str], short_valued: frozens
     return flags, operands
 
 
+#: The parameters of the cmdlets read here that take no value.
+_PS_SWITCHES = ("asjob", "confirm", "debug", "force", "passthru", "usetransaction", "verbose",
+                "whatif")
+
+
+def _ps_switch(name: str) -> bool:
+    """Whether a parameter, in lower case and maybe shortened, takes no value."""
+    return name in ("cf", "db", "vb", "wi") or (
+        len(name) > 1 and any(s.startswith(name) for s in _PS_SWITCHES))
+
+
 def _ps_params(words: Sequence[str]) -> dict[str, str]:
     """A PowerShell cmdlet's named parameters, by lower-case name, and its first
-    positional value under ``""``. A parameter may be shortened."""
+    positional value under ``""``. A parameter may be shortened; a switch (`-Force`)
+    takes no value."""
     full = ("taskname", "taskpath", "user", "path", "literalpath", "name", "startuptype",
             "startmode")
     found: dict[str, str] = {}
@@ -864,6 +955,9 @@ def _ps_params(words: Sequence[str]) -> dict[str, str]:
             name = name.casefold()
             match = next((f for f in full if f == name), None) or \
                 next((f for f in full if f.startswith(name)), name)
+            if not colon and match not in full and _ps_switch(name):
+                index += 1
+                continue
             if not colon:
                 index += 1
                 value = words[index] if index < len(words) else ""
@@ -971,6 +1065,12 @@ def _script_file(program: str | None, words: Sequence[str],
             option = word.lstrip("-/").casefold()
             if word[:1] in ("-", "/") and option and "file".startswith(option):
                 return rest[index + 1], "powershell"
+        for word in rest:
+            option = word.lstrip("-/").casefold()
+            if word[:1] == "-" and option and "command".startswith(option):
+                return None  # what follows is a command, which turns' reader hands on
+            if word[:1] != "-" and word.casefold().endswith(".ps1"):
+                return word, "powershell"
         return None
     first = words[0].casefold() if words else ""
     if "/" not in first and "\\" not in first:
@@ -983,4 +1083,5 @@ def _script_file(program: str | None, words: Sequence[str],
 
 
 __all__ = ["AIM", "CALLS", "DEADLINE_MS", "GUARD_ID", "HANDERS", "MATCH", "OPERATOR",
-           "REFUSAL", "SWITCH", "decide", "judge", "refusal", "shell_dialect", "text"]
+           "REFUSAL", "SCRIPTS_GUARD_ID", "SCRIPT_MATCH", "SWITCH", "decide", "judge",
+           "judge_scripts", "refusal", "shell_dialect", "text"]

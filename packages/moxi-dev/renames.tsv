@@ -6127,6 +6127,7 @@ services	packages/services/tests/test_page_table.py	-	name	test_commands_are_red
 services	packages/services/tests/test_projects_link.py	test_a_read_that_fails_raises	name	holder	conn
 services	packages/services/tests/test_store.py	test_a_store_held_locked_past_the_wait_is_busy	name	holder	conn
 services	packages/services/tests/test_verdict.py	gate_.set()	keep	set	set
+services	packages/services/tests/test_schedule_guard.py	release.set()	keep	set	set
 sessions	packages/sessions/src/moxi_sessions/api.py	"sessions_folders", "session_opened", "session_facts"), "lists"),	use	sessions_folders	session_dirs
 sessions	packages/sessions/src/moxi_sessions/api.py	* `read_back(path, *, block, limit, head=False)`: a record read backwards, its lines	use	head=False	read_head=False
 sessions	packages/sessions/src/moxi_sessions/api.py	* `records_back(source, *, kinds=None, block=BLOCK, limit=BACK_LIMIT, head=False)`: the	use	head=False	read_head=False

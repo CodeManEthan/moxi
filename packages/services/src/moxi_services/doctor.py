@@ -23,9 +23,10 @@ services knows, and repeat none of those:
   config that doesn't read, with its own fix), a record that doesn't read, or a ring of
   the last day answered `off` or `failed`; `ok` otherwise, with the last day's alerts
   counted by reader.
-- `schedule guard`: `off` while turns isn't installed (needing turns) or the guard's
-  switch `schedule_guard.enabled` is off, each with its fix; `warn` when turns won't load
-  or the config doesn't read; `ok` while it is on.
+- `schedule guard`: `off` while turns isn't installed (needing turns) or nothing turns the
+  guard on, neither its switch `schedule_guard.enabled` nor turns' `guards.run`, each with
+  its fix; `warn` when turns won't load, the config doesn't read, or turns' guard loader
+  doesn't take a guard that is on; `ok` while it is on, naming what turned it on.
 
 They finish inside the doctor's limit whatever the row count: each supervisor read gets
 `STATUS_SECONDS` in a worker thread. A status read that overruns leaves every stored row
@@ -298,34 +299,67 @@ def alerts_row(*, now: float | None = None, comms=alerts.LOAD) -> Row:
 
 
 def schedule_guard_row() -> Row:
-    """The schedule guard's row: `off` without turns or with its switch off, `ok` on."""
+    """The schedule guard's row: `off` without turns or with nothing turning it on, `warn`
+    when it is on and turns didn't take it, else `ok`. The guard is two in turns, one for a
+    command and one for a script file (`moxi_services.guards`); the switch turns both on,
+    turns' `guards.run` the ones it names."""
     from moxi import modules
 
-    from .schedule import SWITCH
+    from .schedule import GUARD_ID, SCRIPTS_GUARD_ID, SWITCH
+
+    def row(state_: str, detail: str, fix: str | None = None, **more) -> Row:
+        return Row(MODULE, SCHEDULE_GUARD_ROW, state_, detail, fix, **more)
 
     turns = modules.load("turns")
     if turns.state == modules.ABSENT:
-        return Row(MODULE, SCHEDULE_GUARD_ROW, "off",
-                   "turns isn't installed, so a shell command that turns on a timer isn't "
-                   "refused", "moxi install turns", needs="turns")
+        return row("off", "turns isn't installed, so a shell command that turns on a timer "
+                          "isn't refused", "moxi install turns", needs="turns")
     if not turns.ok:
         why = turns.reason or f"turns is {turns.state}"
-        return Row(MODULE, SCHEDULE_GUARD_ROW, "warn",
-                   f"turns is broken ({why}), so a shell command that turns on a timer "
-                   f"isn't refused", "moxi doctor turns")
+        return row("warn", f"turns is broken ({why}), so a shell command that turns on a "
+                           "timer isn't refused", "moxi doctor turns")
     try:
         enabled = bool(moxi.config.load(MODULE, state.schema())[SWITCH])
     except moxi.config.ConfigError as exc:
-        return Row(MODULE, SCHEDULE_GUARD_ROW, "warn",
-                   f"services' config can't be read, so the guard's switch is unknown: "
-                   f"{exc.problem}", exc.fix)
-    if not enabled:
-        return Row(MODULE, SCHEDULE_GUARD_ROW, "off",
-                   f"{SWITCH} is off, so a shell command that turns on a timer isn't "
-                   f"refused", f"moxi config set services {SWITCH} true")
-    return Row(MODULE, SCHEDULE_GUARD_ROW, "ok",
-               "on: a shell command that turns on a timer or a login service is refused "
-               "and sent to moxi services")
+        return row("warn", "services' config can't be read, so the guard's switch is "
+                           f"unknown: {exc.problem}", exc.fix)
+    ids = (GUARD_ID, SCRIPTS_GUARD_ID)
+    on, problem = _in_turns(ids)
+    listed = [i for i in ids if i in on and "list" in on[i].by]
+    if not enabled and not listed:
+        return row("off", f"{SWITCH} is off, so a shell command that turns on a timer isn't "
+                          "refused", f"moxi config set services {SWITCH} true")
+    by = " and ".join([SWITCH] * enabled + ["turns' guards.run"] * bool(listed))
+    if problem is None and enabled and len(on) < len(ids):
+        problem = "it has no " + " or ".join(i for i in ids if i not in on)
+    if problem is not None:
+        return row("warn", f"on ({by}), but turns' guard loader reports: {problem}",
+                   "moxi doctor turns")
+    if GUARD_ID not in on:
+        return row("ok", f"on ({by}) for script files alone: a script that turns on a timer "
+                         "or a login service is refused, such a command isn't")
+    if SCRIPTS_GUARD_ID not in on:
+        return row("ok", f"on ({by}) for commands alone: one that turns on a timer or a "
+                         "login service is refused and sent to moxi services, a script "
+                         "file that does isn't")
+    return row("ok", f"on ({by}): a shell command that turns on a timer or a login service "
+                     "is refused and sent to moxi services")
+
+
+def _in_turns(ids: tuple[str, ...]) -> tuple[dict, str | None]:
+    """The guards of `ids` that turns' guard loader has on, by id, and what it reports
+    against them, or None. turns' public names offer no read of which guards are on, so
+    this imports its loader; one that can't be read is the problem."""
+    import importlib
+
+    try:
+        loaded = importlib.import_module("moxi_turns.guards").load()
+    except Exception as exc:  # noqa: BLE001 - a loader that can't be read is the problem
+        return {}, f"{type(exc).__name__}: {exc}"
+    problems = [p.reason for p in loaded.problems if p.id in (*ids, MODULE)]
+    found = {i: loaded.get(i) for i in ids}
+    return ({i: on for i, on in found.items() if on is not None},
+            "; ".join(problems) if problems else None)
 
 
 __all__ = ["ALERTS_ROW", "APPROVALS_NAMED", "APPROVALS_ROW", "RING_FAILED_FIX", "RING_OFF_FIX", "RING_WARN_S",

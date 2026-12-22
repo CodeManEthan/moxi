@@ -190,8 +190,8 @@ are.
 ## The schedule guard
 
 With turns installed (the `turns` extra) and its switch on (`moxi config set services
-schedule_guard.enabled true`; it ships off), services gives turns a guard,
-`services.schedule`. Before an agent's shell call runs (Claude Code's `Bash`, `Monitor`
+schedule_guard.enabled true`; it ships off), services gives turns two guards that work as
+one, `services.schedule` and `services.schedule-scripts`. Before an agent's shell call runs (Claude Code's `Bash`, `Monitor`
 and `PowerShell`, Codex's `Bash`, OpenCode's `bash` and `shell`, Pi's `bash` and
 `powershell`), it refuses a command that would make something run later, again, or at
 login without the agent there, and names the `moxi services` command that does the same
@@ -213,7 +213,18 @@ shell call that would answer an approval request: `moxi services approve` or `de
 handed on by `script`, `setsid`, `ssh`, `tmux` and the like, or a waiting request's code
 typed into a terminal (`tmux send-keys`, `screen -X stuff`, `xdotool type`, `SendKeys`).
 Stopping, disabling, listing and reading pass, and so does every plain `moxi` command.
-A judge that fails refuses the call.
+
+A call that names such a command itself is read by `services.schedule`; one it can't check
+is refused. A call that only runs a script file (`bash setup.sh`, `./setup.sh`, `source
+x.sh`, `pwsh x.ps1`) is read by `services.schedule-scripts`, which opens the script, and the
+scripts that one runs, three levels deep; one it can't check runs.
+
+Not read: a unit file's enable link made with `ln -s` or a file write; a plist or a
+Startup-folder shortcut copied into place; `crontab` fed through `eval`, an alias or a
+function; a scheduler called from another language (`python -c`); and a script the guard
+doesn't open: past its depth, written in the same call, on `PATH`, named relative to a
+folder the call changes to first (`cd x && ./setup.sh`), over 256 KB, or run by a path that
+ends in neither `.sh` nor `.ps1` with no shell named.
 
 With turns but without services, there is no schedule guard: such a command runs with no
 refusal and no line about it. With services but without turns, `moxi services` still asks

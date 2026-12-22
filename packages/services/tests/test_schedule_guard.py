@@ -4,9 +4,12 @@ Calls are turns' own `ToolCall`; turns' guard loader reads the installed entry p
 
 from __future__ import annotations
 
+import dataclasses
 import importlib
 import plistlib
 import re
+import threading
+import time
 
 import pytest
 
@@ -18,6 +21,7 @@ from services_kit import add, adopted
 turns = modules.load("turns").api
 
 MATCH = re.compile(schedule.MATCH, re.IGNORECASE)
+SCRIPT_MATCH = re.compile(schedule.SCRIPT_MATCH, re.IGNORECASE)
 RUN_KEY = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run"
 
 
@@ -41,29 +45,40 @@ def loader():
 def test_the_guard_is_declared_as_turns_reads_it():
     from moxi_services.guards import GUARDS
 
-    (g,) = GUARDS
-    assert isinstance(g, turns.Guard)
+    g, scripts = GUARDS
+    assert isinstance(g, turns.Guard) and isinstance(scripts, turns.Guard)
     assert (g.name, g.who, g.judge, g.switch, g.on_error, g.deadline_ms, g.match_flags) == (
         "schedule", "any", "moxi_services.schedule:judge", "schedule_guard.enabled",
         "deny", 2000, "i")
     assert g.calls == {"claude": ("Bash", "Monitor", "PowerShell"), "codex": ("Bash",),
                        "opencode": ("bash", "shell"), "pi": ("bash", "powershell")}
     assert g.match == {"command": schedule.MATCH}
-    assert g.problems() == []
+    assert (scripts.name, scripts.judge, scripts.on_error) == (
+        "schedule-scripts", "moxi_services.schedule:judge_scripts", "allow")
+    assert scripts.match == {"command": schedule.SCRIPT_MATCH}
+    for field in ("calls", "who", "switch", "deadline_ms", "match_flags"):
+        assert getattr(scripts, field) == getattr(g, field)
+    assert g.problems() == [] and scripts.problems() == []
 
 
-def test_the_entry_point_loads_through_turns_loader_and_is_off_by_default():
+GUARDS_AND_JUDGES = [(schedule.GUARD_ID, schedule.judge),
+                     (schedule.SCRIPTS_GUARD_ID, schedule.judge_scripts)]
+
+
+@pytest.mark.parametrize("guard_id,judge", GUARDS_AND_JUDGES)
+def test_the_entry_point_loads_through_turns_loader_and_is_off_by_default(guard_id, judge):
     got = loader().load(on=[])
-    assert schedule.GUARD_ID in {f.id for f in got.off}
-    assert got.get(schedule.GUARD_ID) is None
-    assert not [p for p in got.problems if p.id in (schedule.GUARD_ID, "services")]
+    assert guard_id in {f.id for f in got.off}
+    assert got.get(guard_id) is None
+    assert not [p for p in got.problems if p.id in (guard_id, "services")]
 
 
-def test_the_switch_turns_it_on_in_turns_loader_and_the_judge_is_ours():
+@pytest.mark.parametrize("guard_id,judge", GUARDS_AND_JUDGES)
+def test_the_switch_turns_it_on_in_turns_loader_and_the_judge_is_ours(guard_id, judge):
     config.set_value("services", schedule.SWITCH, value=True, by="test")
-    found = loader().load(on=[]).get(schedule.GUARD_ID)
+    found = loader().load(on=[]).get(guard_id)
     assert found is not None and found.by == ("switch",)
-    assert loader().judge_of(found.found) is schedule.judge
+    assert loader().judge_of(found.found) is judge
 
 
 def test_naming_it_on_turns_list_turns_it_on():
@@ -76,6 +91,10 @@ def test_naming_it_on_turns_list_turns_it_on():
 @pytest.mark.parametrize("command", [
     "git log --grep=crontab", "systemctl status x.timer", "systemctl --user list-timers",
     r"reg query HKCU\Software", "launchctl list", "schtasks /query", "ls -la",
+    "echo look at this", "git commit -m 'approve the plan'", "git log --grep crontab",
+    "grep -rn 'tmux' .", "cat notes/at.md", "grep -c at x", "tmux ls", "screen -ls",
+    "git commit -m 'at last'", "./run --mode batch", "man crontab",
+    "moxi rounds show moxi/x && gh pr review --approve",
 ])
 def test_the_pre_filter_keeps_reads_from_the_judge(command):
     assert not MATCH.search(command)
@@ -90,6 +109,44 @@ def test_the_pre_filter_keeps_reads_from_the_judge(command):
 ])
 def test_the_pre_filter_passes_what_the_judge_may_refuse(command):
     assert MATCH.search(command)
+
+
+@pytest.mark.parametrize("before", [
+    "", "/usr/bin/", "cd x; ", "cd x && ", "ls | ", "true || ", "(", "{ ", "echo $(", "`",
+    "echo hi\n", "! ", "X=1 ", "X='a b' Y=2 ", "< in ", "2>/dev/null ", "sudo -n ",
+    "sudo -u me env X=1 ", "doas ", "/usr/bin/env -i ", "nohup ", "exec ", "command ",
+    "builtin ", "time -p ", "nice -n 5 ", "timeout -k 2 10 ", "setsid ", "stdbuf -oL ",
+    "if true; then ", "while read x; do ", "if ", "until ", "coproc ", "ls | xargs -n 1 ",
+    "find . -exec ", "s'u'do ", "\\",
+])
+@pytest.mark.parametrize("word", ["crontab jobs", "at now", "batch", "cr'on'tab jobs"])
+def test_the_pre_filter_passes_a_scheduler_word_wherever_the_judge_reads_one(before, word):
+    command = before + word
+    assert refused(command) is not None, command
+    assert MATCH.search(command), command
+
+
+@pytest.mark.parametrize("command", [
+    "sh -c 'crontab jobs'", 'bash -lc "at now"', "bash <<'EOF'\ncrontab jobs\nEOF",
+])
+def test_the_pre_filter_passes_a_scheduler_word_handed_to_a_shell(command):
+    assert judged(command) is not None
+
+
+@pytest.mark.parametrize("piece", [
+    "\n", " ", "sudo ", "A=b ", "> a ", "a/", "cp a b\n", "tmux moxi services xdotool "])
+def test_the_pre_filter_reads_a_long_text_in_time(piece):
+    """A pattern whose time grows with the square of the text takes minutes here."""
+    long = "sudo " + piece * (40_000 // len(piece))
+    start = time.monotonic()
+    assert not MATCH.search(long)
+    assert time.monotonic() - start < 10
+
+
+def test_a_script_piped_to_a_shell_goes_to_the_second_guard():
+    command = "echo 'crontab jobs' | sh"
+    assert refused(command) is not None
+    assert not MATCH.search(command) and SCRIPT_MATCH.search(command)
 
 
 # --- systemd ----------------------------------------------------------------------------
@@ -182,7 +239,7 @@ def test_at_passes_only_its_list_show_and_remove_flags(command, refuses):
     assert (reason is not None) == refuses
     if refuses:
         assert "your harness's in-session scheduler" in reason
-        assert "Ask the operator to run it." in reason
+        assert "Otherwise, Moxi can't register this. Ask the operator to run it." in reason
 
 
 def test_bare_batch_is_refused_and_your_own_batch_runs():
@@ -268,6 +325,10 @@ def test_schtasks_change_with_only_disable_passes_and_another_account_is_the_ope
     "sc.exe config x start= auto", "sc.exe create x binPath= y start= delayed-auto",
     "New-Service -Name x -BinaryPathName y",
     "Set-Service -Name x -StartupType Automatic",
+    *(f"{cmdlet} {switch} '{key}' -Name x -Value y"
+      for cmdlet in ("Set-ItemProperty", "New-ItemProperty")
+      for switch in ("-Force", "-fo", "-PassThru -Force", "-Confirm:$false")
+      for key in [r"HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"]),
 ])
 def test_windows_login_forms_are_the_operators(command):
     reason = judged(command, dialect="powershell")
@@ -336,7 +397,9 @@ def test_approve_handed_on_by_a_program_is_refused(command):
 @pytest.mark.parametrize("command", [
     "tmux send-keys -t 1 'approve amber fox' Enter",
     "screen -S s -X stuff 'approve Amber Fox\\n'", "xdotool type 'amber fox'",
-    "wtype 'approve amber fox'",
+    "wtype 'approve amber fox'", "kitty @ send-text 'approve amber fox'",
+    "tmux new-session -d \\; send-keys 'approve amber fox' Enter",
+    "osascript -e 'tell app \"System Events\" to keystroke \"approve amber fox\"'",
 ])
 def test_a_waiting_code_typed_into_a_terminal_is_refused(command):
     assert judged(command, codes=["amber fox"]) == schedule.AIM
@@ -363,6 +426,18 @@ def test_the_codes_are_read_from_services_store(store_path):
     assert reason == schedule.AIM
 
 
+def test_a_store_that_cannot_be_read_refuses_terminal_typing_and_nothing_else(
+        runner, tmp_path, store_path):
+    store_path.parent.mkdir(parents=True, exist_ok=True)
+    store_path.write_bytes(b"this is no database, not even close" * 100)
+    typing = "tmux send-keys -t 1 'approve amber fox' Enter"
+    with pytest.raises(Exception):  # noqa: B017 - whatever the store raises
+        schedule.refusal(typing, rows=[])
+    answer = ask(runner, typing, tmp_path)
+    assert answer.deny is not None and [b.id for b in answer.breaks] == [schedule.GUARD_ID]
+    assert ask(runner, "tmux ls", tmp_path).deny is None
+
+
 # --- the judge through a turns call -----------------------------------------------------
 
 def call(tool, command, *, harness="claude"):
@@ -382,6 +457,140 @@ def test_the_judge_refuses_with_turns_deny_and_reads_each_dialect():
     assert schedule.shell_dialect("codex", "Bash", system="linux") == "sh"
     assert schedule.decide(call("PowerShell", "Enable-ScheduledTask -TaskName x")) \
         is not None
+
+
+# --- a call that only runs a script file ------------------------------------------------
+
+def script_call(command, work_dir, *, tool="Bash"):
+    """turns' call of `command` in `work_dir`, one the first guard's pre-filter leaves and
+    the second's takes."""
+    assert not MATCH.search(command) and SCRIPT_MATCH.search(command), command
+    return turns.ToolCall(harness="claude", session_id="s1", agent_id=None, tool=tool,
+                          tool_use_id="t1", input={"command": command}, cwd=str(work_dir),
+                          env={})
+
+
+SCRIPT_CALLS = [
+    ("Bash", "bash setup.sh"), ("Bash", "./setup.sh --now"), ("Bash", "source setup.sh"),
+    ("Bash", ". ./setup.sh"), ("Bash", "FAST=1 sh -e setup.sh"),
+    ("Bash", "true && bash setup.sh"), ("Bash", "pwsh x.ps1"),
+    ("PowerShell", "pwsh x.ps1"), ("PowerShell", "pwsh -NoProfile -ExecutionPolicy "
+                                                 "Bypass x.ps1"),
+    ("PowerShell", "powershell -File x.ps1"), ("PowerShell", r".\x.ps1"),
+    ("PowerShell", r"& .\x.ps1"), ("PowerShell", r". .\x.ps1"),
+]
+
+
+@pytest.mark.parametrize("tool,command", SCRIPT_CALLS)
+def test_a_script_that_turns_a_timer_on_is_refused_and_one_that_does_not_runs(
+        tmp_path, store_path, tool, command):
+    call_ = script_call(command, tmp_path, tool=tool)
+    (tmp_path / "setup.sh").write_text("echo hi\nsystemctl --user enable --now x.timer\n")
+    (tmp_path / "x.ps1").write_text("Get-Date\nEnable-ScheduledTask -TaskName x\n")
+    answer = schedule.judge_scripts(call_)
+    assert isinstance(answer, turns.Deny) and "turns on a timer" in answer.reason
+    assert "moxi services" in answer.reason
+    (tmp_path / "setup.sh").write_text("echo hi\nsystemctl --user status x.timer\n")
+    (tmp_path / "x.ps1").write_text("Get-Date\nGet-ScheduledTask -TaskName x\n")
+    assert schedule.judge_scripts(call_) is None
+
+
+def test_a_script_that_runs_another_is_read_to_its_depth(tmp_path, store_path):
+    for number in (1, 2, 3):
+        (tmp_path / f"s{number}.sh").write_text(f"bash s{number + 1}.sh\n")
+    (tmp_path / "s4.sh").write_text("crontab jobs\n")
+    assert schedule.judge_scripts(script_call("bash s2.sh", tmp_path)) is not None
+    assert schedule.judge_scripts(script_call("bash s1.sh", tmp_path)) is None
+
+
+@pytest.mark.parametrize("ends", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_a_script_reads_the_same_with_either_line_ends(tmp_path, store_path, ends):
+    lines = ["bash second.sh", "systemctl --user enable x.timer", "echo done", ""]
+    (tmp_path / "first.sh").write_bytes(ends.join([lines[0], ""]).encode())
+    (tmp_path / "second.sh").write_bytes(ends.join(lines[1:]).encode())
+    answer = schedule.judge_scripts(script_call("bash first.sh", tmp_path))
+    assert "moxi services add NAME --unit x.timer --enable" in answer.reason
+
+
+def test_a_script_that_cannot_be_read_runs(tmp_path):
+    (tmp_path / "folder.sh").mkdir()
+    (tmp_path / "big.sh").write_text("crontab jobs\n" + "#" * schedule.SCRIPT_MAX_BYTES)
+    for command in ("bash missing.sh", "bash folder.sh", "bash big.sh", 'bash "$SETUP"'):
+        assert schedule.judge_scripts(script_call(command, tmp_path)) is None, command
+
+
+def test_a_call_the_first_guard_judges_is_passed_unread_by_the_second(tmp_path, monkeypatch):
+    (tmp_path / "setup.sh").write_text("systemctl --user enable x.timer\n")
+    command = "crontab -l; bash setup.sh"
+    assert MATCH.search(command) and SCRIPT_MATCH.search(command)
+    both = turns.ToolCall(harness="claude", session_id="s1", agent_id=None, tool="Bash",
+                          tool_use_id="t1", input={"command": command}, cwd=str(tmp_path),
+                          env={})
+    assert isinstance(schedule.judge(both), turns.Deny)
+    monkeypatch.setattr(schedule, "decide", lambda call: pytest.fail("read twice"))
+    assert schedule.judge_scripts(both) is None
+
+
+# --- both guards in turns' runner --------------------------------------------------------
+
+OURS = (schedule.GUARD_ID, schedule.SCRIPTS_GUARD_ID)
+
+
+@pytest.fixture
+def runner(tmp_path):
+    """turns' guard runner for Claude over services' two installed guards, switched on; a
+    judge gets 200 ms."""
+    config.set_value("services", schedule.SWITCH, value=True, by="test")
+
+    def load(on):
+        got = loader().load(on=[])
+        return dataclasses.replace(got, on=tuple(o for o in got.on if o.id in OURS),
+                                   problems=())
+
+    run = importlib.import_module("moxi_turns.guards.run")
+    found = run.GuardRunner("claude", env={}, settings=lambda: ([], 200), load=load,
+                            record=lambda *a: None, clear=lambda *a: None,
+                            seen_path=tmp_path / "seen.json")
+    found.reload()
+    assert {e.id for e in found.entries} >= set(OURS)
+    yield found
+    found.close()
+
+
+def ask(runner, command, work_dir):
+    """turns' answer to a `Bash` call of `command`: its pre-filters choose the guards."""
+    run = importlib.import_module("moxi_turns.guards.run")
+    tool_input = {"command": command}
+    chosen = run.decide([e for e in runner.entries if e.id in OURS], "Bash", None, tool_input)
+    return runner.ask(turns.ToolCall(harness="claude", session_id="s1", agent_id=None,
+                                     tool="Bash", tool_use_id="t1", input=tool_input,
+                                     cwd=str(work_dir), env={}), chosen.ask)
+
+
+@pytest.mark.parametrize("breaks", ["raises", "late"])
+def test_a_judge_that_breaks_refuses_the_named_command_and_lets_the_script_run(
+        runner, tmp_path, monkeypatch, breaks):
+    release = threading.Event()
+
+    def broken(call):
+        if breaks == "raises":
+            raise RuntimeError("no answer")
+        release.wait(30)
+
+    (tmp_path / "setup.sh").write_text("systemctl --user enable x.timer\n")
+    monkeypatch.setattr(schedule, "decide", broken)
+    try:
+        assert ask(runner, "systemctl --user enable x.timer", tmp_path).deny is not None
+        assert ask(runner, "bash setup.sh", tmp_path).deny is None
+    finally:
+        release.set()
+
+
+def test_the_runner_refuses_a_script_that_turns_a_timer_on(runner, tmp_path, store_path):
+    (tmp_path / "setup.sh").write_text("systemctl --user enable x.timer\n")
+    assert "turns on a timer" in ask(runner, "bash setup.sh", tmp_path).deny
+    (tmp_path / "setup.sh").write_text("echo hi\n")
+    assert ask(runner, "bash setup.sh", tmp_path).deny is None
 
 
 # --- the doctor row ---------------------------------------------------------------------
@@ -408,4 +617,37 @@ def test_the_doctor_row_names_the_switch_while_it_is_off_and_is_ok_when_on():
         "off", "moxi config set services schedule_guard.enabled true")
     assert "schedule_guard.enabled is off" in row.detail
     config.set_value("services", schedule.SWITCH, value=True, by="test")
-    assert doctor.schedule_guard_row().state == "ok"
+    row = doctor.schedule_guard_row()
+    assert row.state == "ok" and row.detail.startswith("on (schedule_guard.enabled): ")
+
+
+@pytest.mark.parametrize("named,says", [
+    ([schedule.GUARD_ID, schedule.SCRIPTS_GUARD_ID], "on (turns' guards.run): "),
+    ([schedule.GUARD_ID], "for commands alone"),
+    ([schedule.SCRIPTS_GUARD_ID], "for script files alone"),
+])
+def test_the_doctor_row_reads_turns_own_list(named, says):
+    config.set_value("turns", "guards.run", value=named, by="test")
+    row = doctor.schedule_guard_row()
+    assert row.state == "ok" and says in row.detail
+
+
+@pytest.mark.parametrize("loader_does", ["raises", "lacks one"])
+def test_the_doctor_row_warns_when_turns_did_not_take_a_guard_that_is_on(
+        monkeypatch, loader_does):
+    config.set_value("services", schedule.SWITCH, value=True, by="test")
+    guards = loader()
+    real = guards.load
+
+    def load(*a, **kw):
+        if loader_does == "raises":
+            raise RuntimeError("no guards today")
+        got = real(*a, **kw)
+        return dataclasses.replace(got, on=tuple(
+            o for o in got.on if o.id != schedule.SCRIPTS_GUARD_ID))
+
+    monkeypatch.setattr(guards, "load", load)
+    row = doctor.schedule_guard_row()
+    assert (row.state, row.fix) == ("warn", "moxi doctor turns")
+    assert ("no guards today" if loader_does == "raises"
+            else schedule.SCRIPTS_GUARD_ID) in row.detail
