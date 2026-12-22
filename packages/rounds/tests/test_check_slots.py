@@ -2706,7 +2706,8 @@ def test_a_signal_at_any_line_of_a_change_leaves_the_lines_lock_free(signum, han
     """The signal is sent at the n-th line run in `changing` (its context manager's entry
     and exit and the core lock it takes included), for every n: it is raised, once, and
     the line's lock is left free, so a second change in the same thread works, puts the
-    handler back, and `leave` removes a ticket."""
+    handler back, and `leave` removes a ticket. Another signal's handler still gets its
+    signal at once, and is itself again after the second change."""
     import contextlib
 
     from moxi import files
@@ -2715,6 +2716,12 @@ def test_a_signal_at_any_line_of_a_change_leaves_the_lines_lock_free(signum, han
     ticket = check_line.take(path, fields())
     watched = {os.path.normcase(os.path.abspath(one))
                for one in (check_line.__file__, contextlib.__file__, files.__file__)}
+    other = signal.SIGTERM if signum == signal.SIGINT else signal.SIGINT
+    heard: list = []
+
+    def hears(got, _frame):
+        heard.append(got)
+
     n = 0
     while True:
         n += 1
@@ -2735,7 +2742,7 @@ def test_a_signal_at_any_line_of_a_change_leaves_the_lines_lock_free(signum, han
             name = os.path.normcase(os.path.abspath(frame.f_code.co_filename))
             return local if name in watched else None
 
-        with handled(signum, handler):
+        with handled(signum, handler), handled(other, hears):
             sys.settrace(tracer)
             try:
                 with check_line.changing(path):
@@ -2747,9 +2754,13 @@ def test_a_signal_at_any_line_of_a_change_leaves_the_lines_lock_free(signum, han
             assert raised == len(fired), (n, fired)
             assert check_line._line_thread is None and \
                 not check_line._LINE_GATE.locked(), (n, fired)
+            signal.raise_signal(other)
+            assert heard == [other], (n, fired)
+            heard.clear()
             with check_line.changing(path):
                 pass
             assert signal.getsignal(signum) is handler, (n, fired)
+            assert signal.getsignal(other) is hears, (n, fired)
         if not fired:
             break
     assert n > 10
