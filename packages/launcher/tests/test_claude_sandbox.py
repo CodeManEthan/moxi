@@ -134,9 +134,11 @@ def test_a_sandboxed_seat_is_stamped_and_a_caller_sandboxed_seat_passes_it_on(
                              "memory_snapshot_sandboxed": True},
                             request_id="r1", env={}, links=frozenset(), harness="claude")
     assert seat.sandboxed and seat.stamps["MOXI_MEMORY_SNAPSHOT_SANDBOXED"] == "1"
+    assert seat.stamps["DISABLE_UPDATES"] == "1"
     plain = memory_seat.plan({"cwd": str(tmp_path), "memory_snapshot": "s1"},
                              request_id="r2", env={}, links=frozenset(), harness="claude")
     assert not plain.sandboxed and "MOXI_MEMORY_SNAPSHOT_SANDBOXED" not in plain.stamps
+    assert "DISABLE_UPDATES" not in plain.stamps
     inside = memory_seat.plan({"cwd": str(tmp_path)}, request_id="r3",
                               env={"MOXI_MEMORY_SNAPSHOT": str(tmp_path / "run"),
                                    "MOXI_MEMORY_SNAPSHOT_SANDBOXED": "1"},
@@ -144,14 +146,21 @@ def test_a_sandboxed_seat_is_stamped_and_a_caller_sandboxed_seat_passes_it_on(
     assert inside.sandboxed
 
 
-def test_this_launcher_starts_no_sandboxed_seat_yet(monkeypatch, tmp_path):
-    monkeypatch.setattr(memory_seat, "memory_api", lambda: _api(tmp_path))
-    seat = memory_seat.Seat(name="s1", snapshot="s1", work_dir=str(tmp_path),
-                            seat_dir=str(tmp_path), run_dir=str(tmp_path / "run"),
-                            sandboxed=True)
-    with pytest.raises(memory_seat.SeatRefused) as exc:
+def test_a_sandboxed_seat_asks_memory_for_a_sandboxed_run(monkeypatch, tmp_path):
+    asked = []
+
+    def make_snapshot_run(name, **kwargs):
+        asked.append(kwargs.get("sandboxed"))
+        return SimpleNamespace(lock_path=str(tmp_path / "lock"), run_dir=tmp_path / "run")
+
+    monkeypatch.setattr(memory_seat, "memory_api",
+                        lambda: _api(tmp_path, make_snapshot_run=make_snapshot_run))
+    for sandboxed in (True, False):
+        seat = memory_seat.Seat(name="s1", snapshot="s1", work_dir=str(tmp_path),
+                                seat_dir=str(tmp_path), run_dir=str(tmp_path / "run"),
+                                sandboxed=sandboxed)
         memory_seat.make_run(seat, request_id="r1", env={})
-    assert "launch checks" in exc.value.problem
+    assert asked == [True, None]
 
 
 # -- the settings written ---------------------------------------------------------------

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `--memory-snapshot-sandboxed`, the `memory_snapshot_sandboxed` row (off by default):
+  a Claude Code seat on a memory snapshot runs its shell calls in Claude Code's own
+  sandbox on Linux and macOS, with memory's rules as its `sandbox` settings. Before the
+  seat starts, the launch checks the version (2.1.323 or later), reads every settings
+  source and refuses one that would widen the reach, and runs a headless probe turn whose
+  line must show the canary refused and the run written; the seat starts with Claude
+  Code's updates off.
 - Every launch and queued job now gets a scratch folder of its own under `<launcher cache
   dir>/scratch`, made last before its harness or command starts and named in
   `MOXI_LAUNCHER_SCRATCH`; Claude Code, Codex and Antigravity also get it as an added

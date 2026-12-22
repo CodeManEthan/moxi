@@ -123,6 +123,9 @@ from . import catalog
 ROW = "memory_snapshot"
 #: The launcher row that puts a seat's shell calls in its harness's OS sandbox.
 SANDBOXED_ROW = "memory_snapshot_sandboxed"
+#: Turns Claude Code's updates off in a sandboxed seat, so it runs the version its launch
+#: checks read.
+UPDATES_ENV = "DISABLE_UPDATES"
 #: memory's interface that publishes the seat calls (`snapshot_plan`, `make_snapshot_run`).
 MEMORY_INTERFACE = 5
 #: notes' interface whose `notes_dir` and `NOTES_DIR_ENV` a seat's notes stamp uses.
@@ -273,6 +276,7 @@ def plan(values: Mapping[str, object], *, request_id: str, env: Mapping[str, str
     sandboxed = bool(values.get(SANDBOXED_ROW)) or _caller_sandboxed(api, env)
     if sandboxed:
         stamps[str(api.SNAPSHOT_SANDBOXED_ENV)] = "1"
+        stamps[UPDATES_ENV] = "1"
     notes_dir = None
     if "notes" in links:
         stamped, notes_dir = _notes(values, live, found)
@@ -635,36 +639,53 @@ def make_run(seat: Seat, *, request_id: str, env: Mapping[str, str] | None,
 
         raise NotYet(ROW, f"{ROW} needs a memory that publishes its memory snapshot seat",
                      f"upgrade {names.distribution('memory')}, or leave {ROW} out")
-    if seat.sandboxed:
-        raise SeatRefused(SANDBOXED_ROW, "this launcher can't yet run a sandboxed seat's "
-                                         "launch checks (the version, the settings loaded, "
-                                         "the probe turn), so it starts no sandboxed seat",
-                          f"launch with {SANDBOXED_ROW} off")
+    extra = {"sandboxed": True} if seat.sandboxed else {}
     try:
         made = api.make_snapshot_run(seat.snapshot, launch_id=request_id,
                                      work_dir=seat.work_dir, notes_dir=seat.notes_dir,
-                                     env=None if env is None else dict(env))
+                                     env=None if env is None else dict(env), **extra)
     except api.SnapshotRefused as exc:
         raise SeatRefused(ROW, exc.what, exc.fix or f"leave {ROW} out") from None
     return Run(made, request_id, env, conn=conn, name=seat.name)
 
 
 def start_run(composition: Any, conn: Any, request_id: str, *,
-              env: Mapping[str, str] | None) -> tuple[Run | None, Any]:
+              env: Mapping[str, str] | None,
+              launch_env: Mapping[str, str] | None = None) -> tuple[Run | None, Any]:
     """Make the run of a launch on a memory snapshot, its row written: `(run, None)`, or
     `(None, failed)` with the target's `Started` for the row ended `failed`; `(None,
-    None)` for a launch on no snapshot."""
+    None)` for a launch on no snapshot. A sandboxed seat's run then has its launch checks
+    (`seat_sandbox.check`) run with the child's environment `launch_env`, and a check
+    that fails releases the run."""
     seat = getattr(composition, "seat", None)
     if seat is None:
         return None, None
     from . import targets
 
     try:
-        return make_run(seat, request_id=request_id, env=env, conn=conn), None
+        run = make_run(seat, request_id=request_id, env=env, conn=conn)
     except catalog.Refused as exc:
         why = f"the memory snapshot run could not be made: {exc.problem}; {exc.hint}"
+        return None, targets.fail(conn, request_id, targets.SPAWN_FAILED, why)
     except OSError as exc:
         why = f"the memory snapshot run could not be made: {exc}"
+        return None, targets.fail(conn, request_id, targets.SPAWN_FAILED, why)
+    if not seat.sandboxed:
+        return run, None
+    from . import seat_sandbox
+
+    try:
+        seat_sandbox.check(memory_api(), str(run.made.run_dir), seat_dir=seat.seat_dir,
+                           settings=getattr(composition, "settings_file", None),
+                           argv=list(getattr(composition, "argv", ()) or ()),
+                           env=dict(launch_env if launch_env is not None else env or {}))
+    except catalog.Refused as exc:
+        why = f"the sandboxed seat's launch checks refused it: {exc.problem}; {exc.hint}"
+    except OSError as exc:
+        why = f"the sandboxed seat's launch checks could not run: {exc}"
+    else:
+        return run, None
+    run.release()
     return None, targets.fail(conn, request_id, targets.SPAWN_FAILED, why)
 
 
