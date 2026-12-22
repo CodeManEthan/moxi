@@ -14,8 +14,10 @@ read-only.
 #: `acp_profile` and `acp_command`, the ACP host's profile and command as it reads them;
 #: interface 8 adds `restart_limit` on `Session.steer`, `Delivery.limit_restarted` and
 #: `Session.renew_life`; interface 9 adds the shell-path reader, `shell_paths` and
-#: `glob_links`; interface 10 adds `OLD_CODE_LINE_ENV`, the per-launch line turns gives a
-#: session's main agent once its process holds old Moxi code.
+#: `glob_links`, `acp_call_guards`, the call-step guards an ACP host would load for a
+#: harness, and the profile's `prompts_off_proved` and `no_ask_modes`; interface 10 adds
+#: `OLD_CODE_LINE_ENV`, the per-launch line turns gives a session's main agent once its
+#: process holds old Moxi code.
 INTERFACES = frozenset({
     2,
     3,

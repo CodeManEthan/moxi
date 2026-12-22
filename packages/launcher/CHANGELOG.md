@@ -9,6 +9,13 @@
   list` and `moxi launcher scratch remove` (with `--owner-gone`), a `scratch` doctor row
   for overdue removable and `owner gone` folders, and the four settings `scratch.enabled`,
   `scratch.keep_days`, `scratch.done_keep_days` and `scratch.quiet_hours`.
+- An unattended ACP launch whose preset sets the mode where the harness asks nobody can run
+  without `--off-posture` where turns' profile shows its guards see every call with
+  prompts off, its hook path runs on this system, the launch isn't from the launcher page
+  and a call-step guard judges its calls. The host gets `--needs-guards`, the row records
+  `needs_guards`, and a resume or relaunch passes it again. Where a condition fails, the
+  `off-posture` refusal names it. No harness qualifies yet, so nothing changes until one
+  does. The queue's three preset checks read the same grant. Needs turns interface 9.
 - `moxi doctor` has a row `session.clock`, with cache installed: it fails when a live launch
   with keep-warm on or a clear or compact at expiry set has a session cache's watcher
   doesn't cover, naming the launch, the setting and the folder. It warns when the launch log

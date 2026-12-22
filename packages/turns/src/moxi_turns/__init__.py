@@ -255,6 +255,7 @@ _RESULT_EXPORTS = (
 
 #: Each public name and the submodule that holds it.
 _WHERE = {
+    "acp_call_guards": "acp.profiles",
     "acp_command": "acp.profiles",
     "acp_profile": "acp.profiles",
     "adapter_capabilities": "adapters",
@@ -301,6 +302,7 @@ _WHERE = {
 }
 
 __all__ = [
+    "acp_call_guards",
     "acp_command",
     "acp_profile",
     "adapter_capabilities",
