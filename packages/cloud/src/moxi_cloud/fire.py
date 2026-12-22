@@ -41,7 +41,6 @@ from __future__ import annotations
 
 import http.client
 import json
-import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -312,9 +311,7 @@ def fire(name: str, text: str, *, tasks: Mapping[str, str] | None = None,
         try:
             tasks = read(env).tasks
         except ConfigError as exc:
-            # The check of `tasks` shows the URL it refuses, which may hold a password.
-            said = re.sub(r" = (['\"]).*\1, which ", " = <url>, which ", str(exc))
-            return _refused(f"fire: cloud's settings don't read: {said}")
+            return _refused(f"fire: cloud's settings don't read: {exc}")
     url = tasks.get(name)
     if not url:
         return _refused(f"fire: cloud's tasks setting names no task {name!r}: copy the "

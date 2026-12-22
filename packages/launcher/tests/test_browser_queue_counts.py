@@ -29,7 +29,7 @@ pytestmark = [
 ]
 
 #: Where the queue block stands, and the block itself on that page.
-QUEUE_PAGE = "/m/ui/modules"
+QUEUE_PAGE = "/m/ui/modules/launcher/components"
 QUEUE_BLOCK = 'section[data-block="launcher.queue"] moxi-launcher-queue'
 
 DESK = {"width": 1280, "height": 800}

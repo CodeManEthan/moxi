@@ -171,7 +171,9 @@ be read, including a run outside git. A run with one or more known commits recor
 `spent` false on `context_handoff` and spends nothing. Every other job spends on each
 such end. A record with no `spent` key counts as spent. A continuation starts fresh with
 the brief and the last run's hand-off when it wrote one (forking its fork base again
-where one serves it), never resuming the run it follows. A run is ended only by its one
+where one serves it), never resuming the run it follows. The run right after a `queue
+replace --fresh` reads no earlier run's hand-off, launched again with its request id too,
+and while that replace stands no run reads a hand-off the job took over (`queue.FRESH`). A run is ended only by its one
 `ended` event, written by a live process that saw it end; one gone with no such event
 and no live waiter is `lost`, headless or slot. A cut-off writes a `cut-off` event
 naming its reason, `limit` or `wall-clock` (with the bound, where it came from, `job` or
@@ -1939,9 +1941,10 @@ _NO_WORK_OUTCOMES = ("rate-limited", "synthetic-error")
 def _inherited_handoff(job: queue_store.Job, run_n: int) -> str | None:
     """The hand-off path a replacement fix job's run `run_n` inherits from the job it
     replaced: its first run's, and a later run's while every run before it ended
-    rate-limited or with only a synthetic error, as none of those carried the work on."""
+    rate-limited or with only a synthetic error, as none of those carried the work on.
+    None while the job stands replaced with `--fresh` (`queue.FRESH`)."""
     found = job.settings.get(queue.HANDOFF_OF)
-    if not isinstance(found, Mapping):
+    if not isinstance(found, Mapping) or queue.fresh_after(job.settings) is not None:
         return None
     if any((run.get("end") or {}).get("outcome") not in _NO_WORK_OUTCOMES
            for run in job.runs[:run_n - 1]):
@@ -1989,9 +1992,12 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
         "target": found.get("target") or item.target,
     }
     inherited_handoff = _inherited_handoff(job, int(run["n"]))
+    # The run right after a `queue replace --fresh` starts from its brief alone, also
+    # when it is launched again with its request id.
+    starts_fresh = queue.fresh_after(found) == int(run["n"]) - 1
     if inherited_handoff is not None and Path(inherited_handoff).is_file():
         typed["handoff"] = inherited_handoff
-    elif not first and run["n"] > 1:
+    elif not first and run["n"] > 1 and not starts_fresh:
         # The run before this one: on a launch made again with its request id, the job's
         # runs already hold this run, so it is not the last of them.
         prior = (job.runs[int(run["n"]) - 2]

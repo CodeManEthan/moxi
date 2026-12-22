@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- The release workflow's `siblings` job runs the published-siblings test at each
+  resolution in a job of its own, side by side (`ci siblings --resolution highest` and
+  `--resolution lowest-direct`), where one job used to run both in turn within one
+  60-minute limit. Neither stops the other when it fails, each has its own 60 minutes,
+  and `verify` waits for both. A repo with the older `release.yml` keeps working as it
+  is; the doctor says it differs from the template, and `moxi publishing workflows
+  write` brings the new text.
+
+- `ci notes` keeps the release notes within GitHub's limit on a release's text, where a
+  long CHANGELOG section used to make the release job's `gh release create` fail: the
+  section is cut after its last whole entry that fits and closed by a line linking the
+  package's CHANGELOG at the tag (named without a link when no GitHub repo is known).
+  The excused jobs and the siblings built from the tagged tree after it stay whole.
+  Notes that fit print as before.
+
 ## 0.1.0 (2026-12-18)
 
 - `ci siblings` installs an extra whose sibling is ready in the tagged tree at a

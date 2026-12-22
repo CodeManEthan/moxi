@@ -8,7 +8,8 @@ relaunches it flagged.
 |---|---|---|
 | `relaunched`, not flagged | new | nobody |
 | `relaunched`, flagged (its word the finding) | new, held on a screen or not ready | directors, then fallback |
-| `expired`, `held`, `not-held`, `stopped` | untouched | a self run's session, one note |
+| `expired` | untouched: the session never went quiet in time | a self run's session, one note once no turn is open, unless it asked again |
+| `held`, `not-held`, `stopped` | untouched | a self run's session, one note |
 | `changed` | untouched: a `/clear` since, the conversation that armed the run is gone | a self run's session, one note |
 | `changed`, word `later-turn` | untouched: a turn came after the one that asked | the session, one note once no turn is open, unless it asked again: bring the handoff up to date and ask again |
 | `refused` | untouched: its launch would have been refused | a self run's session, one note; a director's directors, then fallback |
@@ -25,12 +26,14 @@ past the session as `note-not-taken`. The run's own outcome stays what it ended 
 run was ended before the note, so the session can arm again at once); the note's fate is
 an event of the run.
 
-**The note of a run a later turn called off waits** (`waits_for_idle`). Sent at once it
-would queue behind the open turn and open the next one, which would call off the relaunch
-the agent asks for again in that turn. So the job sends it only while no turn is open
-(`note_if_idle`), and not at all once the agent has asked again, or past its bound; a note
-not sent is the run's `note` event with the verdict `not-sent` and the reason
-(`note_not_sent`), and nobody is told instead.
+**The note of a run a later turn called off, or of one that gave up waiting, waits**
+(`waits_for_idle`). Sent at once it would queue behind the open turn and open the next one,
+which would call off the relaunch the agent asks for again in that turn. So the job sends it
+only while no turn is open (`note_if_idle`), and not at all once the agent has asked again,
+or past its bound; a note not sent is the run's `note` event with the verdict `not-sent` and
+the reason (`note_not_sent`), and nobody is told instead. Whether a note waits and which
+words it has are asked apart: a run a later turn called off (`is_later_turn`) is told to
+bring its handoff up to date (`LATER_TURN_NOTE`), one that gave up waiting keeps `NOTE`.
 
 **A notice** goes through comms under the launcher's reserved send-only name, `console`,
 to the directors the launch named (`values_json["director"]`) and the box's policy
@@ -161,14 +164,22 @@ def note_text(run: store.Run) -> str:
     """The note a self run's session left in place is sent."""
     word = _own_word(run)
     detail = run.detail or "no detail"
-    template = LATER_TURN_NOTE if waits_for_idle(run) else NOTES.get(run.outcome or "", NOTE)
+    template = LATER_TURN_NOTE if is_later_turn(run) else NOTES.get(run.outcome or "", NOTE)
     return template.format(
         run=run.run_id, word=run.word or run.outcome or "ended", detail=detail,
         why=f" ({word})" if word else "", said=f"{word}: {detail}" if word else detail)
 
 
 def waits_for_idle(run: store.Run) -> bool:
-    """Whether the run's note waits until no turn is open: a later turn called the run off."""
+    """Whether the note of the self run `run` waits until no turn is open: a later turn
+    called the run off (`is_later_turn`), or it gave up waiting (`expired`). Sent at once,
+    either note could open the turn after the one the agent asks again in."""
+    return run.mode == "self" and (run.outcome == "expired" or is_later_turn(run))
+
+
+def is_later_turn(run: store.Run) -> bool:
+    """Whether a turn after the one the agent asked in called the run off: it ended
+    `changed`, word `LATER_TURN`. Its note is `LATER_TURN_NOTE`."""
     return run.outcome == "changed" and run.word == LATER_TURN
 
 
@@ -546,6 +557,7 @@ __all__ = [
     "directors",
     "hold_line",
     "is_flagged",
+    "is_later_turn",
     "note",
     "note_if_idle",
     "note_not_sent",
