@@ -1,0 +1,22 @@
+{
+  "tip": "ac31dc65ba0dcf01d186d294a28fd2d3d8db8e48",
+  "base": "5c1efcae1554473647340c092f1562ed313a7598",
+  "command": "uv run --locked moxi-dev check --base 5c1efcae1554473647340c092f1562ed313a7598",
+  "exit": 1,
+  "packages": {
+    "usage": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/usage/tests/test_browser_frame.py::test_the_page_keeps_the_contract_in_text_tokens"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "usage": 3
+  },
+  "duration_s": 344,
+  "failure_text": {
+    "packages/usage/tests/test_browser_frame.py::test_the_page_keeps_the_contract_in_text_tokens": "    def test_the_page_keeps_the_contract_in_text_tokens(seeded, seeded_page, ui_component_check):\n        # The page reads launcher's running launches, with launcher installed.\n        check = ui_component_check(seeded_page, \"usage\", \"page\", {\"route\": \"\"},\n                                   tokens=(\"text\", \"text-dim\"), keep=True, allow=(\"launcher\",))\n        assert check.element == \"moxi-usage-page\"\n        for read in (\"limits\", \"status\", \"daily?\", \"readings?\", \"models?\"):\n>           assert any(f\"/m/usage/api/{read}\" in url for url in check.requests), (read, check.requests)\nE           AssertionError: ('readings?', ['http://127.0.0.1:41063/m/usage/page.js', 'http://127.0.0.1:41063/m/usage/api/limits', 'http://127.0.0....0.1:41063/m/launcher/api/running', 'http://127.0.0.1:41063/m/usage/api/models?since=2026-11-23&until=2026-12-22', ...])\nE           assert False\nE            +  where False = any(<generator object test_the_page_keeps_the_contract_in_text_tokens.<locals>.<genexpr> at 0x7fe8cfc5da40>)\n\ntests/test_browser_frame.py:192: AssertionError"
+  },
+  "notes": "git 2.43.0 (PPA blocked by proxy; older than 2.54). Check exited 1 only for one browser test (readings? request not seen) that passed alone on rerun; all static steps passed, Chromium 1243 symlinked as 1248."
+}
