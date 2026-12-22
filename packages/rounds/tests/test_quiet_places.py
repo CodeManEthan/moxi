@@ -316,9 +316,10 @@ def test_an_update_waits_for_a_check_on_a_named_lane_and_a_new_one_asks_no_lane(
     procs: list[subprocess.Popen] = []
 
     def start(name: str, *words: str) -> subprocess.Popen:
-        with open(shared / f"{name}.txt", "w", encoding="utf-8") as out:
-            procs.append(subprocess.Popen([PY, "-m", "moxi", "rounds", *words], stdout=out,
-                                          stderr=subprocess.STDOUT, env=dict(os.environ)))
+        with open(shared / f"{name}.txt", "w", encoding="utf-8") as out_fh:
+            procs.append(subprocess.Popen([PY, "-m", "moxi", "rounds", *words],
+                                          stdout=out_fh, stderr=subprocess.STDOUT,
+                                          env=dict(os.environ)))
         return procs[-1]
 
     def began() -> int:
