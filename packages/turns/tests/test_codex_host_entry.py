@@ -874,8 +874,6 @@ def test_the_window_shares_the_hosts_terminal_and_its_close_ends_the_host(rig):
 
 # -- terminal shells ---------------------------------------------------------------------
 
-NO_UNIX = pytest.mark.skipif(sys.platform == "win32", reason="Windows: Python has no "
-                             "AF_UNIX there, and the Codex host's sockets are Unix sockets")
 REMOVAL_ON = "[guards]\nremoval = true\n"
 TTY_KEY = "features.unified_exec_tty"
 #: Words of a line about terminal shells a host could say.
@@ -908,7 +906,6 @@ def _never_asked(*_args, **_kwargs):
     raise AssertionError("Codex was asked about terminal shells")
 
 
-@NO_UNIX
 @pytest.mark.parametrize("how", [{}, {"resume": "thread-1"}, {"fork": "thread-9"}])
 @pytest.mark.parametrize("config", [
     "", REMOVAL_ON, '[guards]\nrun = ["turns.removal"]\n', "[guards\n"])
@@ -929,7 +926,6 @@ KEY_FORMS = [{"features": {"unified_exec_tty": True}}, {"features.unified_exec_t
              {"features": {"unified_exec_tty": False}}]
 
 
-@NO_UNIX
 @pytest.mark.parametrize("config", KEY_FORMS)
 @pytest.mark.parametrize("by", ["options", "additions"])
 def test_a_launch_that_sets_the_key_is_not_refused_with_the_guard_on(
