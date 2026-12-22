@@ -145,7 +145,7 @@ def one_part(name: str, stage: str, *, by: str, part: str | None = None, setting
     taken for it and let go when the call returns: a part it leaves running detached
     holds none. What would be refused, and a build checked elsewhere, waits for no
     place; inside a place this process's caller already holds it takes no second. A
-    parked build's part, which would take a ticket, is refused as its check is
+    parked build's part is refused as its check is, inside such a place too
     (`checking._LevelWatch.refuse`); the ticket carries the build's level.
 
     Where an update of the install is pending or was made, before the place is asked for,
@@ -170,12 +170,12 @@ def one_part(name: str, stage: str, *, by: str, part: str | None = None, setting
     found = prechecking._look(view, name=full, stage=stage, settings=settings, again=again)
     if found.unmet:
         return _with_line(run(), found.scratch_line)
-    if check_line.inside(checking.lock_file(env), env=env):
-        with gate.at_work():
-            return _with_line(run(), found.scratch_line)
     watch = checking._LevelWatch(write.Where(home.project, home.rounds_dir, slug), full,
                                  stage, settings, wait_s=wait_s, env=env, say=say)
     watch.refuse(view.state)
+    if check_line.inside(checking.lock_file(env), env=env):
+        with gate.at_work():
+            return _with_line(run(), found.scratch_line)
     held = checking._Held(say=say, again=again, env=env, name=full,
                           limits=checking.LockLimits(settings), quiet_gate=gate,
                           level=watch)

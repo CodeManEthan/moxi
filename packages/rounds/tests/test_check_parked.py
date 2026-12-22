@@ -16,6 +16,7 @@ import threading
 from pathlib import Path
 
 import pytest
+from moxi import proc
 from moxi_dev.testing import PROC_WAIT_S, wait_for
 from quiet_kit import update  # noqa: F401 -- fixture
 from test_check import PASS, ROUND, _WAITER, build, declare, ran, waiters  # noqa: F401 -- fixtures
@@ -225,6 +226,27 @@ def test_a_parked_builds_precheck_is_refused_with_no_ticket(build, kit, capsys):
     assert refusal()[0] in capsys.readouterr().err
     assert kit.calls() == [] and nothing_left()
     assert [one for one in log.read(path) if one["type"] == prechecking.RAN] == []
+
+
+def test_a_parked_builds_precheck_inside_a_held_place_is_refused_too(
+        build, kit, capsys, monkeypatch):
+    path, _tree, _made = build
+    kit.plan("tests:a")
+    park(path)
+    with check_line.slot(lock(), {**check_line.me(), "step": "hold", "name": "mine",
+                                  "repo": "proj-a"}) as taken:
+        monkeypatch.setenv(proc.RUN_TAG_ENV, taken.tag)
+
+        with pytest.raises(Refused) as caught:
+            precheck_owed.one_part(ROUND, "B1", by="coder")
+
+        assert (caught.value.unmet[0].reason, caught.value.unmet[0].fix) == refusal()
+        assert main(["precheck", ROUND, "B1"]) != 0
+        assert refusal()[0] in capsys.readouterr().err
+        assert kit.calls() == [] and check_line.tickets(lock()) == []
+        assert [one for one in log.read(path) if one["type"] == prechecking.RAN] == []
+        release(path)
+        assert precheck_owed.one_part(ROUND, "B1", by="coder").exit_code == prechecking.PASSED
 
 
 # -- the level on every ticket -------------------------------------------------------------
