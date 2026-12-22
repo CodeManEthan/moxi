@@ -1419,6 +1419,10 @@ launcher	packages/launcher/src/moxi_launcher/defaults.py	changed, and the launch
 launcher	packages/launcher/src/moxi_launcher/defaults.py	if op == "set":	keep	set	set
 launcher	packages/launcher/src/moxi_launcher/defaults.py	if op != "set":	keep	set	set
 launcher	packages/launcher/src/moxi_launcher/doctor.py	keep_warm_row	name	error	exc
+launcher	packages/launcher/src/moxi_launcher/doctor.py	if any(entry["folder"] is not None for entry in entries):	keep	folder	folder
+launcher	packages/launcher/src/moxi_launcher/doctor.py	unplaced = [entry["session"] for entry in entries if entry["folder"] is None]	keep	folder	folder
+launcher	packages/launcher/src/moxi_launcher/doctor.py	claude_dir = entry["folder"]	keep	folder	folder
+launcher	packages/launcher/src/moxi_launcher/doctor.py	+ cache.claude_dir_words(own[0]["folder"]) + ")"	keep	folder	folder
 launcher	packages/launcher/src/moxi_launcher/exits.py	-	name	_refused	_on_refused
 launcher	packages/launcher/src/moxi_launcher/exits.py	ExitRun.act	name	error	exc
 launcher	packages/launcher/src/moxi_launcher/exits.py	_exit	kwonly	dry_run	dry_run
@@ -1760,6 +1764,7 @@ launcher	packages/launcher/tests/test_compose_env.py	-	name	test_the_scrub_leave
 launcher	packages/launcher/tests/test_doctor.py	-	name	test_a_system_that_cannot_read_an_environment_is_off	test_a_system_that_cannot_read_an_env_is_off
 launcher	packages/launcher/tests/test_doctor.py	cache.ask	name	environ	env
 launcher	packages/launcher/tests/test_doctor.py	monkeypatch.setenv("HOME", str(tmp_path))	keep	HOME	HOME
+launcher	packages/launcher/tests/test_doctor.py	return {"session": session, "pid": pid, "folder": claude_dir}	keep	folder	folder
 launcher	packages/launcher/tests/test_exits.py	conn	name	connection	conn
 launcher	packages/launcher/tests/test_exits.py	facts	kwonly	draft	draft
 launcher	packages/launcher/tests/test_exits.py	facts	kwonly	stale	stale
@@ -9152,6 +9157,7 @@ directories	packages/directories/tests/dirs_kit.py	Every test runs inside the te
 directories	packages/directories/tests/dirs_kit.py	return moxi.config.change_table("directories", f"kinds.{row}", "set", value,	keep	set	set
 directories	packages/directories/tests/dirs_kit.py	file.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
 directories	packages/directories/tests/dirs_kit.py	path.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
+directories	packages/directories/tests/test_archives.py	code, out, err = moxi_cmd("config", "set", "directories", "archives.start_wait_ms", "-1")	keep	set	set
 directories	packages/directories/tests/test_backup.py	target.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
 directories	packages/directories/tests/test_backup.py	proc.wait(timeout=20)	keep	timeout	timeout
 directories	packages/directories/tests/test_backup.py	assert outcome.state == "refused"	keep	refused	refused
@@ -9234,6 +9240,14 @@ turns	packages/turns/tests/test_acp_chat.py	assert item["state"] == "closed" and
 turns	packages/turns/tests/test_acp_chat.py	self.closed = 0	keep	closed	closed
 turns	packages/turns/tests/test_acp_chat.py	self.closed += 1	keep	closed	closed
 turns	packages/turns/tests/test_acp_chat.py	until(lambda: found.closed == 1)	keep	closed	closed
+turns	packages/turns/tests/test_unix_link.py	self.closed = []	keep	closed	closed
+turns	packages/turns/tests/test_unix_link.py	self.closed.append(handle)	keep	closed	closed
+turns	packages/turns/tests/test_unix_link.py	self.closed = False	keep	closed	closed
+turns	packages/turns/tests/test_unix_link.py	self.closed = True	keep	closed	closed
+turns	packages/turns/tests/test_unix_link.py	assert sock.closed	keep	closed	closed
+turns	packages/turns/tests/test_unix_link.py	assert api.closed == []	keep	closed	closed
+turns	packages/turns/tests/test_unix_link.py	assert api.closed == [41]	keep	closed	closed
+turns	packages/turns/tests/test_unix_link.py	assert not sock.closed	keep	closed	closed
 turns	packages/turns/tests/test_acp_interactions.py	go_on.set()	keep	set	set
 turns	packages/turns/tests/test_acp_interactions.py	judging.set()	keep	set	set
 turns	packages/turns/tests/test_shipped_guards.py	"any", ("prompts",), "deny", "guards.question_mode")	keep	any	any

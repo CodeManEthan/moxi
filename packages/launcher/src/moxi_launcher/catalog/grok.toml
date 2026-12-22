@@ -65,19 +65,6 @@ label = "Sandbox profile"
 flag = "--sandbox"
 modes = ["interactive", "single"]
 
-[add_dir]
-type = "list"
-default = []
-items = "path"
-repeatable = true
-doc = "Another directory the session's tools may reach; may be given more than once."
-fork = "copy"
-group = "access"
-sub = "Reach"
-label = "Extra folders"
-flag = "--add-dir"
-modes = ["interactive", "single"]
-
 [subagents]
 type = "bool"
 default = true
@@ -184,7 +171,10 @@ others = [
 command = ["grok", "--help"]
 modes = ["interactive", "single"]
 others = [
-  "--agent", "--agents", "--continue", "--debug", "--debug-file", "--disable-web-search",
+  # Grok 1.0.92 lists --add-dir but refuses it at session start: a session works only in
+  # its cwd.
+  "--add-dir", "--agent", "--agents", "--continue", "--debug", "--debug-file",
+  "--disable-web-search",
   "--fork-session", "--fullscreen", "--help", "--include-partial-messages",
   "--json-schema", "--leader-socket", "--memory-flush", "--no-alt-screen",
   "--no-plan", "--oauth", "--prompt-json", "--restore-code", "--resume",

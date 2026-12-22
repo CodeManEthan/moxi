@@ -29,11 +29,33 @@ UNREADABLE = ("Directory kinds: none named here, the kinds file can't be read ({
 
 
 def _session_dir(value) -> str | None:
+    """An absolute session folder, or None.
+
+    A path related to an archive is returned without asking whether the folder exists:
+    that question would touch the archive. `kind_dirs` tests it, or blocks."""
+    from moxi.archives import absolute, archive_related
+
     if not isinstance(value, str) or not value or "\0" in value:
         return None
-    if not os.path.isabs(value) or not os.path.isdir(value):
+    text = os.path.expanduser(value)
+    if not absolute(text):
         return None
-    return os.path.normpath(value)
+    text = os.path.normpath(text)
+    from . import kinds
+
+    related = False
+    for kind in kinds.read():
+        for archive in kind.archives:
+            if archive_related(text, os.fspath(archive)):
+                related = True
+                break
+        if related:
+            break
+    if related:
+        return text
+    if not os.path.isdir(text):
+        return None
+    return text
 
 
 def session_path(event) -> str:
@@ -46,16 +68,41 @@ def session_path(event) -> str:
 
 def lines(path: str) -> list[str]:
     """The start lines for a session in `path`. Raises `moxi.config.ConfigError` when the
-    kinds file can't be read."""
-    from . import kinds, lookup, state
+    kinds file can't be read.
+
+    When a kind has archives, every unheld archive of an enabled kind is tested once,
+    within the start wait, before the lookup. The line names the root folder, then each
+    archive's place, and an offline archive is marked. No place folder is stated."""
+    from . import guard, kinds, lookup, state
 
     by_name = {kind.name: kind for kind in kinds.read()}
+    pairs = [(kind.name, os.fspath(archive)) for kind in by_name.values()
+             if kind.enabled and not kind.is_held for archive in kind.archives]
+    answers = {}
+    wait = None
+    if pairs:
+        wait = guard.start_wait_s()
+        answers = guard.judge(pairs, wait_s=wait)
     out = []
-    for name, found in lookup.kind_dirs(path).items():
+    for name, found in lookup.kind_dirs(path, wait_s=wait).items():
         kind = by_name[name]
+        if kind.is_held or found.rule in ("held", "blocked"):
+            continue
         if found.dir is None or not kind.start_line:
             continue
         line = kind.start_line.replace(kinds.DIR_FIELD, str(found.dir))
+        if kind.archives:
+            bits = []
+            for archive in kind.archives:
+                shown = guard.join_place(archive, found.place)
+                answer = answers.get(os.fspath(archive))
+                if answer is None or not answer.ok:
+                    why = answer.reason if answer is not None else "not tested"
+                    bits.append(f"{shown} (offline: {why})")
+                else:
+                    bits.append(shown)
+            line += " [archives: " + "; ".join(bits)
+            line += f"; moxi directories find {kind.name} ITEM]"
         if found.warning:
             line += f" [{found.warning}]"
         if kind.cap_mib > 0 and state.over_cap(
