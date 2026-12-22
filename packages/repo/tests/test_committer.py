@@ -11,6 +11,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -172,6 +173,28 @@ def test_a_held_lock_is_busy_and_wait_takes_it_once_freed(demo):
     assert result.status == "busy" and result.exit_code == 0
     assert staged(repo) == [] and "notes/a.md" not in in_head(repo)
     assert moxi_repo.commit(spec(repo), wait_s=5).status == "committed"
+
+
+def test_the_committer_lock_waits_again_when_a_timed_acquire_returns_early(
+        demo, monkeypatch):
+    """The lock retries on a test-owned clock when a timed acquire ends early."""
+    now_s = [100.0]
+    timeouts = []
+
+    class EarlyGate:
+        def acquire(self, *, timeout):
+            timeouts.append(timeout)
+            now_s[0] += timeout / 2 if len(timeouts) == 1 else timeout
+            return False
+
+    where = committer._where(demo.repo())
+    key = os.path.abspath(where.own / committer.LOCK)
+    monkeypatch.setattr(committer, "time", SimpleNamespace(monotonic=lambda: now_s[0]))
+    monkeypatch.setitem(committer._gates, key, EarlyGate())
+    with pytest.raises(files.LockTimeout), committer._take(where, 0.2):
+        pass
+    assert timeouts == pytest.approx([0.2, 0.1])
+    assert now_s[0] == pytest.approx(100.2)
 
 
 # -- what a pass takes ---------------------------------------------------------------------------
@@ -634,6 +657,111 @@ def test_a_failed_push_of_one_branch_is_retried_from_another_and_from_detached(d
     assert remote_head(bare, "a") == a_sha and "HEAD is detached" in detached.line()
 
 
+def _push_entry(repo: Path, name: str = "demo/snap") -> dict:
+    return committer.read_state(repo / ".git")["specs"][name]
+
+
+def test_a_push_run_keeps_when_it_began_and_a_push_that_goes_out_keeps_its_time(demo, clock):
+    repo = demo.repo()
+    bare = make_remote(demo, repo)
+    s = spec(repo, push="origin", push_backoff_s=300)
+    write(repo, "notes/a.md")
+    pushed_at = clock[0]
+    assert moxi_repo.commit(s).pushed == ("main",)
+    entry = _push_entry(repo)
+    assert entry["pushed_at"] == {"main": pushed_at} and entry["push"] == {}
+    # Three failed pushes in a row: `failed_at` moves on, `since` stays at the first.
+    deny(bare, enabled=True)
+    began = clock[0] = clock[0] + 60
+    write(repo, "notes/b.md")
+    assert moxi_repo.commit(s).push_error
+    for _ in range(2):
+        clock[0] += 400
+        write(repo, f"notes/{clock[0]}.md")
+        assert moxi_repo.commit(s).push_error
+    entry = _push_entry(repo)
+    assert entry["push"]["main"]["since"] == began
+    assert entry["push"]["main"]["failed_at"] == clock[0]
+    assert entry["pushed_at"] == {"main": pushed_at}
+    [listed] = committer.listing(repo)
+    assert listed["push"]["main"]["since"] == began
+    assert listed["pushed_at"] == {"main": pushed_at}
+    # A push that goes out ends the run: one entry per failing branch, gone once it clears.
+    deny(bare, enabled=False)
+    clock[0] += 400
+    assert moxi_repo.commit(s).pushed == ("main",)
+    entry = _push_entry(repo)
+    assert entry["push"] == {} and entry["pushed_at"] == {"main": clock[0]}
+    # The next run begins afresh.
+    deny(bare, enabled=True)
+    clock[0] += 10
+    write(repo, "notes/c.md")
+    assert moxi_repo.commit(s).push_error
+    assert _push_entry(repo)["push"]["main"]["since"] == clock[0]
+
+
+def test_a_push_run_begins_at_its_first_failures_own_time(demo, monkeypatch):
+    """A push that fails slowly ends well before the pass records it: the run's `since` is
+    that failure's `failed_at`, not the time the pass ends."""
+    ticks = [time.time()]
+
+    def tick() -> float:
+        ticks[0] += 30
+        return ticks[0]
+
+    monkeypatch.setattr(committer, "_now", tick)
+    repo = demo.repo()
+    bare = make_remote(demo, repo)
+    deny(bare, enabled=True)
+    write(repo, "notes/a.md")
+    assert moxi_repo.commit(spec(repo, push="origin")).push_error
+    failed = _push_entry(repo)["push"]["main"]
+    assert failed["since"] == failed["failed_at"] < ticks[0]
+
+
+def test_a_failing_push_an_older_repo_recorded_gets_no_since_until_it_clears(demo, clock):
+    repo = demo.repo()
+    bare = make_remote(demo, repo)
+    s = spec(repo, push="origin", push_backoff_s=0)
+    deny(bare, enabled=True)
+    write(repo, "notes/a.md")
+    assert moxi_repo.commit(s).push_error
+
+    def strip(specs: dict) -> None:
+        specs["demo/snap"]["push"]["main"].pop("since")
+
+    committer._change_state(repo / ".git", strip)
+    clock[0] += 10
+    write(repo, "notes/b.md")
+    assert moxi_repo.commit(s).push_error
+    assert "since" not in _push_entry(repo)["push"]["main"]
+
+
+def test_a_remote_not_configured_is_a_push_run_with_its_since(demo, clock):
+    repo = demo.repo()
+    s = spec(repo, push="origin")
+    write(repo, "notes/a.md")
+    began = clock[0]
+    assert "remote origin is not configured" in moxi_repo.commit(s).push_error
+    clock[0] += 10
+    write(repo, "notes/b.md")
+    moxi_repo.commit(s)
+    assert _push_entry(repo)["push"]["main"] == {"error": "remote origin is not configured",
+                                                  "since": began}
+
+
+def test_a_spec_that_stops_pushing_forgets_its_push_times(demo, clock):
+    repo = demo.repo()
+    make_remote(demo, repo)
+    write(repo, "notes/a.md")
+    assert moxi_repo.commit(spec(repo, push="origin")).pushed == ("main",)
+    assert "pushed_at" in _push_entry(repo)
+    write(repo, "notes/b.md")
+    moxi_repo.commit(spec(repo))
+    entry = _push_entry(repo)
+    assert "pushed_at" not in entry and "pushed_sha" not in entry
+
+
 # -- saved specs and the CLI --------------------------------------------------------------------
 
 def test_a_saved_spec_round_trips_through_git_config(demo):
@@ -648,6 +776,32 @@ def test_a_saved_spec_round_trips_through_git_config(demo):
     assert git(repo, "config", "moxi-repo.spec.demo/snap.min-interval-s").stdout == "90.5\n"
     with pytest.raises(committer.SpecError):
         moxi_repo.save_spec(spec(repo, prepare=lambda ctx: None))
+
+
+def test_a_specs_doc_and_timer_are_saved_read_back_and_listed(demo):
+    repo = demo.repo()
+    s = spec(repo, doc="commits the demo notes on its own", timer="demo/snap")
+    moxi_repo.save_spec(s)
+    assert committer.saved_spec(repo, "demo/snap") == s
+    assert git(repo, "config", "moxi-repo.spec.demo/snap.timer").stdout == "demo/snap\n"
+    [listed] = committer.listing(repo)
+    assert (listed["spec"]["doc"], listed["spec"]["timer"]) == (
+        "commits the demo notes on its own", "demo/snap")
+    # Saved again without them, neither is left in the section.
+    moxi_repo.save_spec(spec(repo))
+    [listed] = committer.listing(repo)
+    assert (listed["spec"]["doc"], listed["spec"]["timer"]) == (None, None)
+
+
+@pytest.mark.parametrize("field, value, says", [
+    ("doc", "", "doc is one line"), ("doc", "two\nlines", "doc is one line"),
+    ("doc", "x" * (committer.DOC_MAX_CHARS + 1), "doc is one line"),
+    ("timer", "snapshot", "timer is the <module>/<name>"),
+    ("timer", "Notes/snap shot", "timer is the <module>/<name>")])
+def test_a_doc_or_timer_that_isnt_one_is_refused(demo, field, value, says):
+    repo = demo.repo()
+    with pytest.raises(committer.SpecError, match=says):
+        moxi_repo.save_spec(spec(repo, **{field: value}))
 
 
 @pytest.mark.parametrize("old, new", [("min-interval", "min-interval-s"),

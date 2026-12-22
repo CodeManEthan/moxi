@@ -1,4 +1,5 @@
-"""The announcement and interface 1, as other modules reach them through `moxi.modules`."""
+"""The announcement and read interfaces, as other modules reach them through
+`moxi.modules`."""
 
 from __future__ import annotations
 
@@ -7,6 +8,7 @@ import json
 import os
 import re
 import subprocess
+import time
 import tomllib
 from importlib import metadata
 from pathlib import Path
@@ -15,7 +17,7 @@ import pytest
 
 from moxi import modules, paths as core_paths
 from moxi.config import Schema
-from moxi_cache import api, claude, clock, module, opencode, timer
+from moxi_cache import api, claude, clock, module, opencode, records, timer
 from moxi_sessions import api as sessions_api
 
 from conftest import claude_config, write_cache_config
@@ -23,8 +25,8 @@ from conftest import claude_config, write_cache_config
 SRC = Path(api.__file__).parent
 
 
-def test_the_announcement_offers_interface_1():
-    assert module.INTERFACES == frozenset({1})
+def test_the_announcement_offers_interfaces_1_and_2():
+    assert module.INTERFACES == frozenset({1, 2})
     assert module.API == "moxi_cache.api"
     assert module.CLI == "moxi_cache.cli:main"
     assert module.SETTINGS == "settings.toml"
@@ -38,7 +40,9 @@ def test_load_finds_the_module_and_its_api():
     assert found.ok, found
     assert found.api is api
     modules.reset()
-    assert not modules.load("cache", interface=2).ok
+    assert modules.load("cache", interface=2).api is api
+    modules.reset()
+    assert not modules.load("cache", interface=3).ok
 
 
 def test_interface_1_holds_its_names():
@@ -49,6 +53,10 @@ def test_interface_1_holds_its_names():
     assert "subagents-unreadable" in api.CODES
     assert api.KINDS == ("warm", "cold", "fresh", "no-cache", "unknown")
     assert repr(api.MISSING) == "MISSING"
+
+
+def test_interface_2_adds_lifetime_and_uncovered():
+    assert {"lifetime_s", "uncovered", "uncovered_fix", "claude_dir_words"} <= set(api.__all__)
 
 
 @pytest.mark.parametrize("public_module", [api, opencode])
@@ -158,7 +166,7 @@ def test_the_installed_version_is_the_one_the_pyproject_declares():
     pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
     declared = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["version"]
     assert metadata.version("moxi-cache") == declared
-    assert module.INTERFACES == frozenset({1})
+    assert module.INTERFACES == frozenset({1, 2})
 
 
 # --- asking -----------------------------------------------------------------------------------
@@ -241,6 +249,50 @@ def test_cache_publishes_the_harnesses_its_watcher_times():
     assert api.TIMED_HARNESSES == ("claude", "opencode")
     assert set(api.TIMED_HARNESSES) <= set(api.HARNESSES)
     assert "TIMED_HARNESSES" in api.__all__
+
+
+# --- uncovered --------------------------------------------------------------------------------
+
+def put_reading(*, tick_at: float, listed_at: float | None, **more) -> None:
+    path = records.reading_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"v": 1, "pid": 7, "tick_at": tick_at, "listed_at": listed_at,
+                                "stale_after": 30, **more}))
+
+
+def test_uncovered_is_the_readings_while_the_watcher_reads():
+    now = time.time()
+    entry = {"session": "s", "pid": 7, "folder": None}
+    put_reading(tick_at=now, listed_at=now, uncovered=[entry])
+    assert api.uncovered() == [entry]
+    put_reading(tick_at=now, listed_at=now, uncovered=[])
+    assert api.uncovered() == []
+
+
+def test_uncovered_is_none_while_the_watcher_does_not_read():
+    """Whether it covers a session isn't known then, which an empty list would hide."""
+    assert api.uncovered() is None
+    now = time.time()
+    entry = {"session": "s", "pid": 7, "folder": None}
+    for tick_at, listed_at in ((now, now - 600), (now, None), (now - 600, now - 600)):
+        put_reading(tick_at=tick_at, listed_at=listed_at, uncovered=[entry])
+        assert api.uncovered() is None
+def test_uncovered_fix_and_claude_dir_words_are_cache_s_own_row_s(monkeypatch):
+    """Another module's row names some of the entries; it gives cache's words for those."""
+    from moxi_cache import health
+
+    home = Path("/home/you").resolve()
+    monkeypatch.setattr(core_paths, "home", lambda env=None: home)
+    placed = {"session": "a", "pid": 7, "folder": str(home / ".claude-other")}
+    unplaced = {"session": "b", "pid": 8, "folder": None}
+    assert api.uncovered_fix([]) is None
+    assert api.uncovered_fix([placed]) == health.UNLISTED_FIX
+    assert api.uncovered_fix([placed, unplaced]) == health.uncovered_fix(
+        {records.UNCOVERED: [placed, unplaced]})
+    assert api.uncovered_fix([unplaced]).endswith("moxi cache read b")
+    assert api.claude_dir_words(placed["folder"]) == f"folder ~{os.sep}.claude-other"
+    assert api.claude_dir_words("/elsewhere/.claude") == "folder /elsewhere/.claude"
+    assert api.claude_dir_words(None) == "its folder can't be read"
 
 
 # --- lifetime_s -------------------------------------------------------------------------------

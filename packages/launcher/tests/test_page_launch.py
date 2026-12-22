@@ -21,8 +21,8 @@ from test_page import get, post, write_presets
 
 import launcher_fake_turns as fake_turns
 from launcher_fake_harness import Harness
-from moxi_launcher import (api, catalog, cli, first, job, page, pagehandlers, presets, slots,
-                           store, targets)
+from moxi_launcher import (api, catalog, cli, first, job, key_helper, page, pagehandlers, presets,
+                           slots, store, targets)
 from moxi_dev.testing import toml_string
 
 BRIEF = "Read the design and start the build."
@@ -878,6 +878,24 @@ def test_a_harness_not_on_the_servers_path_is_refused_naming_that_path(work, tmp
     assert refused["problem"] == pagehandlers.NOT_ON_PATH.format(command="claude",
                                                                  path=str(empty))
     assert said["argv"][:2] == ["claude", "-p"] and said["ticket"] is None
+
+
+def test_a_key_helper_beside_a_credential_the_server_holds_is_refused(work, harness,
+                                                                     monkeypatch):
+    for name in ("ANTHROPIC_AUTH_TOKEN", *key_helper.common.PROVIDER_SWITCHES):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "credential")
+    helper = {"settings": '{"apiKeyHelper": "helper-command"}'}
+    said = previewed(headless(work, **helper))
+    [refused] = said["refused"]
+    assert refused["row"] == "settings" and "ANTHROPIC_API_KEY" in refused["problem"]
+    assert said["argv"][:2] == ["claude", "-p"] and said["ticket"] is None
+    # A terminal launch runs in the terminal's environment, not the server's.
+    terminal = previewed({"values": {"harness": "claude", "target": "terminal",
+                                     "cwd": str(work), **helper}})
+    assert terminal["refused"] == [] and terminal["command"]
+    monkeypatch.delenv("ANTHROPIC_API_KEY")
+    assert previewed(headless(work, **helper))["refused"] == []
 
 
 def test_the_preview_shows_every_refusal_check_finds(tmp_path, harness):

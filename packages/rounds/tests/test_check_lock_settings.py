@@ -2,8 +2,9 @@
 `check_lock.reserve_growth`, `check_lock.by_package`, its two headroom figures
 (`reserve_mib`, `growth_mib`), its peak figures (`peak_runs`, `peak_min_runs`),
 `check_lock.by_memory` and `check_lock.workers_max`, read again by a waiting run
-(`checking.LockLimits`), and
-`memory_mib` in a project's `check` and in its `ci.local`, which fills `{memory_mib}` in
+(`checking.LockLimits`), its load gate (`start_spacing_s`, `load_wait_max_s`,
+`start_free_mib`, `hold_spacing_max_s`), the check table's `wait_for_verdict`, `precheck_before_verdict` and
+`precheck_workers`, and `memory_mib` in a project's `check` and in its `ci.local`, which fills `{memory_mib}` in
 that table's own command lines."""
 
 from __future__ import annotations
@@ -346,3 +347,116 @@ def test_the_estimate_keys_are_read_again_at_each_poll(write_config):
     found = limits()
     assert (found.by_package, found.peak_runs, found.peak_min_runs) == (True, 3, 2)
     assert "check_lock.peak_min_runs" in found.problem
+
+
+# -- the load gate ------------------------------------------------------------------------
+
+def test_the_load_gate_is_off_as_shipped(write_config):
+    write_config("")
+    read = settings.load()
+    assert read["check_lock.start_spacing_s"] == {}
+    assert read["check_lock.load_wait_max_s"] == 0
+    assert read["check_lock.start_free_mib"] == 0
+    assert read["check_lock.hold_spacing_max_s"] == 0
+    assert read["check_lock.between_checks_s"] == 0
+    assert checking.lock_limits(read).between_checks_s == 0
+
+
+def test_the_load_gate_reads_as_set_with_the_lowest_load_first(write_config):
+    write_config('[check_lock]\nstart_spacing_s = { "15" = 30, "9.5" = 0.5, 18 = 120 }\n'
+                 "load_wait_max_s = 5400\nstart_free_mib = 10000\nhold_spacing_max_s = 30\n"
+                 "between_checks_s = 600\n")
+    read = settings.load()
+    assert settings.start_spacing(read["check_lock.start_spacing_s"]) == (
+        (9.5, 0.5), (15.0, 30.0), (18.0, 120.0))
+    assert read["check_lock.load_wait_max_s"] == 5400
+    assert read["check_lock.start_free_mib"] == 10000
+    assert read["check_lock.hold_spacing_max_s"] == 30
+    assert checking.lock_limits(read).hold_spacing_max_s == 30
+    assert read["check_lock.between_checks_s"] == 600
+    assert checking.lock_limits(read).between_checks_s == 600
+
+
+@pytest.mark.parametrize("text, key, problem", [
+    ("start_spacing_s = 15", "check_lock.start_spacing_s", None),
+    ('start_spacing_s = { "busy" = 15 }', "check_lock.start_spacing_s", "'busy'"),
+    ('start_spacing_s = { "0" = 15 }', "check_lock.start_spacing_s", "above 0"),
+    ('start_spacing_s = { "nan" = 15 }', "check_lock.start_spacing_s", "above 0"),
+    ('start_spacing_s = { "inf" = 15 }', "check_lock.start_spacing_s", "above 0"),
+    ('start_spacing_s = { "10" = -1 }', "check_lock.start_spacing_s", "at least 0"),
+    ('start_spacing_s = { "10" = true }', "check_lock.start_spacing_s", "at least 0"),
+    ('start_spacing_s = { "10" = "15" }', "check_lock.start_spacing_s", "at least 0"),
+    ('start_spacing_s = { "10" = 1, "10.0" = 2 }', "check_lock.start_spacing_s",
+     "the same load"),
+    ("load_wait_max_s = -1", "check_lock.load_wait_max_s", "at least 0"),
+    ("load_wait_max_s = 1.5", "check_lock.load_wait_max_s", None),
+    ("start_free_mib = -1", "check_lock.start_free_mib", "at least 0"),
+    ("start_free_mib = true", "check_lock.start_free_mib", None),
+    ("hold_spacing_max_s = -1", "check_lock.hold_spacing_max_s", "at least 0"),
+    ("hold_spacing_max_s = 1.5", "check_lock.hold_spacing_max_s", None),
+    ("between_checks_s = -1", "check_lock.between_checks_s", "at least 0"),
+    ("between_checks_s = true", "check_lock.between_checks_s", None),
+    ("between_checks_s = 1.5", "check_lock.between_checks_s", None),
+])
+def test_the_load_gate_refuses_what_cant_be_read(text, key, problem):
+    error = refusal(f"[check_lock]\n{text}\n")
+    assert error.key == key
+    assert problem is None or problem in error.problem
+
+
+# -- the pre-check before the verdict -----------------------------------------------------
+
+THREE = (', precheck = "show", precheck_run = "run {part} {workers} {memory_mib}", '
+         'settings = "figures"')
+
+
+def test_the_pre_checks_new_keys_are_left_out_or_taken_as_written(write_config):
+    write_config(project(check=THREE))
+    table = settings.load()["projects"]["proj-a"]["check"]
+    assert not {"wait_for_verdict", "precheck_before_verdict", "precheck_workers"} & set(table)
+
+    write_config(project(check=THREE + ', wait_for_verdict = true, precheck_workers = 4, '
+                         'precheck_before_verdict = ["static:*", "lint"]'))
+    table = settings.load()["projects"]["proj-a"]["check"]
+    assert table["wait_for_verdict"] is True
+    assert table["precheck_before_verdict"] == ["static:*", "lint"]
+    assert table["precheck_workers"] == 4
+
+
+def test_wait_for_verdict_needs_no_pre_check():
+    settings.check_text(project(check=", wait_for_verdict = true"))
+
+
+@pytest.mark.parametrize("key, value", [("precheck_before_verdict", '["lint"]'),
+                                        ("precheck_workers", "4")])
+def test_the_keys_of_a_pre_check_the_table_doesnt_run_are_refused(key, value):
+    error = refusal(project(check=f", {key} = {value}"))
+    assert error.key == f"projects.proj-a.check.{key}"
+    assert "precheck_run" in error.fix
+
+
+@pytest.mark.parametrize("key, value, problem", [
+    ("wait_for_verdict", '"yes"', "not true or false"),
+    ("wait_for_verdict", "1", "not true or false"),
+    ("precheck_before_verdict", '"lint"', "not a list of strings"),
+    ("precheck_before_verdict", "[1]", "not a list of strings"),
+    ("precheck_before_verdict", '["lint", ""]', "an empty string"),
+    ("precheck_workers", "0", "at least 1"),
+    ("precheck_workers", "1.5", "at least 1"),
+    ("precheck_workers", "true", "at least 1"),
+])
+def test_the_pre_checks_new_keys_refuse_what_cant_be_read(key, value, problem):
+    error = refusal(project(check=f"{THREE}, {key} = {value}"))
+    assert error.key == f"projects.proj-a.check.{key}"
+    assert problem in error.problem
+
+
+@pytest.mark.parametrize("table, words", [
+    ({"precheck_workers": 4, "workers": 8, "memory_mib": 512}, ["4", "512", "{part}"]),
+    ({"workers": 8}, ["8", "{memory_mib}", "{part}"]),
+    ({}, ["{workers}", "{memory_mib}", "{part}"]),
+])
+def test_precheck_workers_fills_the_parts_command_and_falls_back_to_workers(table, words):
+    assert settings.fill_precheck(["{workers}", "{memory_mib}", "{part}"], table) == words
+    assert settings.precheck_workers(table) == table.get("precheck_workers",
+                                                         table.get("workers"))

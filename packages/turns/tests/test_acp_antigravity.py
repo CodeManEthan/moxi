@@ -132,7 +132,7 @@ def test_a_clear_keeps_the_mode_the_person_picked_over_the_launchs(turns_env, ho
         before = len(log())
         assert type(endpoint.command("clear")).__name__ == "Ran"
         assert sets(log()[before:])[-1] == ("mode", "plan")
-        assert host._current_mode() == "plan"  # noqa: SLF001
+        assert host.posture() == {"mode": "plan"}
 
 
 def test_a_resume_sets_the_launch_rows_options_again(turns_env, home, tmp_path):

@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- `moxi_dev.keep_sorted.check` skips the test that calls it, by raising
+  `unittest.SkipTest`, where the package is in no git repository: neither its directory
+  nor any above it holds a `.git`. It used to fail there with git's exit 128. Where there
+  is a `.git` and git fails, it still fails.
+- `moxi-dev shots` screenshots the pages the commits since `--since` change, through each
+  package's render tests (`pytest -m render --ui-shots DIR`), with an empty-shell shot of
+  a changed module that has none and a capped sample when ui's shared kit changes, and
+  writes the `index.json` that `moxi rounds render` reads. The README shows a Moxi
+  checkout's render command.
+- The contract check counts `code` among the core modules another module may import.
+- A tick whose run exits 3 exits 0, so services doesn't read a run with no failures and
+  some tests not measured as failed. Its tick file keeps `run_exit` and `not_measured`.
+  `TICK_VERSION` is 7: run `schedule` again on each machine.
+- Under `moxi-dev timed`, a timed test that passes without calling `timed_reading` fails
+  and says so. The timed record keeps a skip's and an xfail's reason, and
+  `moxi-dev timed show` prints a row's cause after "no reading".
+
+- `moxi-dev check`'s release step refuses a `CHANGELOG.md` with no `## Unreleased`
+  heading, and its fix says how to add one. Such a file used to pass when its first
+  version heading was the package's version.
 - `moxi-dev check --with-dependents`, and `--pick` with it, no longer carries a change
   past a dependency group. It follows dependencies and optional dependencies from package
   to package as before, then adds each package whose dependency groups name one it

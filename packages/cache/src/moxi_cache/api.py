@@ -1,8 +1,11 @@
-"""cache's interface 1, the module other Moxi modules reach (`moxi_cache.api`).
+"""cache's interfaces 1 and 2, the module other Moxi modules reach (`moxi_cache.api`).
 
 cache says what a session's cache is; the caller decides what to do about it. A caller
 that has cache as an optional module reaches this module only through
-`moxi.modules.load("cache", interface=1).api`.
+`moxi.modules.load("cache", interface=...).api`. Interface 2 is interface 1 plus
+`lifetime_s`, `uncovered`, `uncovered_fix` and `claude_dir_words`. cache 0.1.8 offers
+interface 1 and lacks them all, so a caller that uses any of them loads interface 2 and
+treats that release as absent.
 
 * `read(harness, session_id, ...)`: one session's `Clock`, for a Claude, Codex, OpenCode or
   Pi session (`HARNESSES`). Never raises.
@@ -17,12 +20,16 @@ that has cache as an optional module reaches this module only through
   its main conversation's (the clock's request) and each subagent's, as `Requests`
   (`read` or `unknown`, `REQUESTS_KINDS`; one `SubagentRequest` per subagent). Claude
   and OpenCode sessions. Never raises.
-* `lifetime_s(harness, provider, model)`: the seconds the lifetime table counts for a
-  model, 0 for a free one, None for one with no row.
+* `lifetime_s(harness, provider, model)` (interface 2): the seconds the lifetime table
+  counts for a model, 0 for a free one, None for one with no row.
 * `TIMED_HARNESSES`: the harnesses whose live sessions the watcher keeps clock records
   for, so the timer asks about them.
 * `clock_records()`: every clock record the watcher keeps, as written, for display
   (`moxi cache timers` and cache's page both list them through it).
+* `uncovered()` (interface 2): the live Claude sessions with no clock that no account the
+  watcher watches covers, or None while the watcher isn't reading.
+* `uncovered_fix(entries)` and `claude_dir_words(claude_dir)` (interface 2): cache's fix for some
+  uncovered entries and its words for one's folder, so a caller's row says what cache's does.
 * `asking(env)`: the names of the timer subscriptions a watcher started now would ask
   about a process with this environment, the list it would write as a clock record's
   `asks`. Starts nothing, writes nothing.
@@ -195,6 +202,38 @@ def clock_records() -> list[dict]:
     return sorted(found, key=lambda record: record["session"])
 
 
+def uncovered() -> list[dict] | None:
+    """The live Claude sessions turns lists that have no clock and that no watched account
+    holds, as the watcher's reading names them, so nothing the timer starts acts on them:
+    `{"session", "pid", "folder"}` each, `folder` the Claude folder the session uses, or
+    None when it can't be read. A list, empty when there is none, while the watcher reads
+    (`records.watching` says `fresh`); None when it has stopped, isn't reading or has
+    written no reading, since whether it covers a session isn't known then.
+    """
+    found = records.reading()
+    if found is None or (records.watching(found, clock_records(), time.time()).outcome
+                         != records.FRESH):
+        return None
+    return found[records.UNCOVERED]
+
+
+def uncovered_fix(entries) -> str | None:
+    """(interface 2) The fix for uncovered entries as `uncovered` gives them, the words
+    cache's own doctor row gives: for a session with a folder, one without, or both;
+    None for none. A caller that names some of them gives cache's fix for those."""
+    from . import health
+
+    return health.entries_fix(entries)
+
+
+def claude_dir_words(claude_dir) -> str:
+    """(interface 2) An uncovered entry's `folder` as cache's rows name it: `folder ~/...`
+    with the home written `~`, or that it can't be read for None."""
+    from . import health
+
+    return health.claude_dir_words(claude_dir)
+
+
 def asking(env) -> tuple[str, ...]:
     """What a watcher started now would write as `asks` for a process whose environment is
     `env`: the sorted names of the subscriptions the timer's own check (`timer.load`)
@@ -239,6 +278,7 @@ __all__ = [
     "SubagentRequest",
     "TIMED_HARNESSES",
     "asking",
+    "claude_dir_words",
     "clock_records",
     "last_requests",
     "lifetime_s",
@@ -246,4 +286,6 @@ __all__ = [
     "projects_root",
     "read",
     "segment",
+    "uncovered",
+    "uncovered_fix",
 ]

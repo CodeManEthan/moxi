@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import shutil
+import sqlite3
 import sys
 
 import pytest
@@ -35,6 +36,25 @@ def run(capsys, *argv):
     code = cli.main(list(argv))
     out, err = capsys.readouterr()
     return code, out, err
+
+
+def _set_user_version(path, version: int) -> None:
+    conn = sqlite3.connect(path)
+    try:
+        conn.execute(f"PRAGMA user_version = {version}")
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _refuse_loose(monkeypatch) -> None:
+    """This process is loose code, and the test fence does not own the store."""
+    import importlib
+
+    claim = importlib.import_module("moxi._store_claim")
+    monkeypatch.setattr(claim, "source", lambda: claim.Source("loose"))
+    monkeypatch.setattr(claim, "_test_owns", lambda path: False)
+    monkeypatch.setattr(claim, "_checkout_store_upgrade", False)
 
 
 # --- list -------------------------------------------------------------------------------
@@ -606,6 +626,19 @@ def test_an_agent_enabling_a_timer_is_refused_and_writes_nothing(fake, no_module
     # With no agent the timer is turned on as before.
     agent["harness"] = None
     assert run(capsys, "enable", "nightly")[0] == 0
+
+
+def test_a_refused_migration_is_exit_3_with_the_words_once(fake, capsys, store_path,
+                                                          monkeypatch):
+    add(**written())
+    _set_user_version(store_path, store.VERSION - 1)
+    _refuse_loose(monkeypatch)
+    code, _out, err = run(capsys, "enable", "web")
+    assert code == 3
+    assert err.count("Nothing was changed") == 1
+    assert "MOXI_CHECKOUT_STORE_UPGRADE=1" in err
+    assert "moxi install services" not in err
+    assert "  fix:" not in err
 
 
 def test_an_agent_enabling_a_module_timer_is_refused(fake, site, agent, capsys,

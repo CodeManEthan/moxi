@@ -44,9 +44,10 @@ CMD = codex_shell.HookShell(codex_shell.CMD, "cmd.exe", ("/c",))
 _FOUND_CODEX = shutil.which("codex")
 REAL_CODEX = codex_appserver.native_program(_FOUND_CODEX) if _FOUND_CODEX else None
 needs_codex = pytest.mark.skipif(REAL_CODEX is None, reason="no Codex program on PATH")
-#: The tests that reach an app-server or the host's hook server by a Unix socket.
-needs_unix_sockets = pytest.mark.skipif(sys.platform == "win32",
-                                        reason="no Unix socket paths on Windows")
+#: The tests that reach the host's hook server, which listens on a Unix socket.
+needs_hook_server = pytest.mark.skipif(sys.platform == "win32",
+                                       reason="Windows: the host's hook server needs "
+                                              "Python's AF_UNIX")
 RM = "cd /tmp/x && rm -rf *"
 #: A guard file of the user's own, data-only, covering Codex's patches.
 PATCH_GUARD = ('[[guard]]\nname = "patch"\ndeny = "no patches"\n'
@@ -425,7 +426,6 @@ def test_install_rewrite_and_removal_keep_every_user_hooks_trust(form, turns_env
 
 
 @needs_codex
-@needs_unix_sockets
 @pytest.mark.parametrize("form", ["json", "toml"])
 def test_codex_itself_reads_every_user_hooks_trust_as_before(form, tmp_path):
     _user_layout(form)
@@ -622,7 +622,6 @@ def test_setup_passes_when_the_written_hook_runs(monkeypatch, some_codex, tmp_pa
     assert "starts the ping there" in capsys.readouterr().out
 
 
-@needs_unix_sockets
 def test_the_row_passes_when_codex_lists_the_hook_trusted(stub_codex, here_ping):
     codex_user.place(ping=here_ping)
     row = doctor_row()
@@ -658,7 +657,6 @@ def test_a_hook_left_from_before_reads_off_while_codex_is_not_installed(files):
         assert "from before" in row.detail and str(config_dir() / HOOKS_FILE) in row.detail
 
 
-@needs_unix_sockets
 def test_the_row_fails_on_a_stale_hash_from_hooks_list(stub_codex, here_ping):
     codex_user.place(ping=here_ping)
     data = hooks_json()
@@ -668,7 +666,6 @@ def test_the_row_fails_on_a_stale_hash_from_hooks_list(stub_codex, here_ping):
     assert row.state == "fail" and "'modified'" in row.detail, row
 
 
-@needs_unix_sockets
 def test_the_row_fails_on_a_user_group_put_ahead_from_hooks_list(stub_codex, here_ping):
     codex_user.place(ping=here_ping)
     data = hooks_json()
@@ -678,7 +675,6 @@ def test_the_row_fails_on_a_user_group_put_ahead_from_hooks_list(stub_codex, her
     assert row.state == "fail" and "'untrusted'" in row.detail, row
 
 
-@needs_unix_sockets
 def test_the_row_fails_when_codex_lists_the_hook_disabled(stub_codex, here_ping):
     codex_user.place(ping=here_ping)
     key = codex_user.trust_key(config_dir() / HOOKS_FILE, 0)
@@ -691,7 +687,6 @@ def test_the_row_fails_when_codex_lists_the_hook_disabled(stub_codex, here_ping)
     assert "moxi install turns turns it back on" in row.detail
 
 
-@needs_unix_sockets
 def test_install_turns_its_own_disabled_hook_back_on_and_no_users(stub_codex, here_ping):
     config_dir().mkdir(parents=True)
     mine = user_group("mine")
@@ -719,20 +714,6 @@ def test_the_row_fails_on_a_hook_whose_ping_isnt_there(stub_codex):
     row = doctor_row()
     assert (row.state, row.fix) == ("fail", "moxi install turns"), row
     assert "isn't there" in row.detail and PING[0] in row.detail
-
-
-def test_without_unix_sockets_the_row_says_it_cannot_ask_codex(monkeypatch, stub_codex,
-                                                               here_ping):
-    monkeypatch.setattr(codex_user, "unix_sockets", lambda: False)
-    codex_user.place(ping=here_ping)
-    row = doctor_row()
-    assert row.state == "warn", row
-    assert codex_user.NO_UNIX_SOCKETS in row.detail and "trusted" in row.detail
-    data = hooks_json()
-    data["hooks"]["PreToolUse"][0]["matcher"] = "Bash"
-    (config_dir() / HOOKS_FILE).write_text(json.dumps(data))
-    row = doctor_row()
-    assert row.state == "fail" and "modified" in row.detail, row
 
 
 def test_with_no_home_the_row_fails_saying_so(monkeypatch, some_codex):
@@ -1297,7 +1278,7 @@ def _config(turns_env, text):
     write_config(turns_env, text)
 
 
-@needs_unix_sockets
+@needs_hook_server
 def test_a_call_the_hosts_matcher_names_is_left_to_the_host(turns_env, host_server):
     _config(turns_env, "[guards]\nremoval = true\n")
     sock = host_server()
@@ -1306,7 +1287,7 @@ def test_a_call_the_hosts_matcher_names_is_left_to_the_host(turns_env, host_serv
     assert _ping(_payload("Bash", {"command": RM}), env) is None
 
 
-@needs_unix_sockets
+@needs_hook_server
 def test_a_tool_the_hosts_matcher_doesnt_name_is_judged_by_the_ping(turns_env, tmp_path,
                                                                      host_server):
     sock = host_server(matcher="Bash")
@@ -1319,7 +1300,7 @@ def test_a_tool_the_hosts_matcher_doesnt_name_is_judged_by_the_ping(turns_env, t
     assert json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 
-@needs_unix_sockets
+@needs_hook_server
 @pytest.mark.parametrize("case", ["other thread", "no answer", "no socket"])
 def test_a_host_that_doesnt_answer_for_the_call_leaves_it_to_the_ping(case, turns_env,
                                                                       host_server,
@@ -1362,7 +1343,7 @@ def test_the_host_answers_only_for_the_thread_it_holds_and_its_matcher(short_run
     assert not h.answers_for("T1", "Bash")          # its connection ended
 
 
-@needs_unix_sockets
+@needs_hook_server
 def test_the_host_names_its_socket_to_the_hooks_on_its_app_server(short_runtime):
     from moxi_turns.codex import CodexHarness
 
@@ -1374,12 +1355,14 @@ def test_the_host_names_its_socket_to_the_hooks_on_its_app_server(short_runtime)
 
     h = CodexHarness(short_runtime, window=False, binary="codex", ping=["ping"],
                      app_server_factory=Server)
-    endpoint = type("E", (), {"dir": Path(short_runtime) / "ep", "env": dict(os.environ),
+    endpoint_env = {**os.environ, codex_hooks.IPC_HOST_ENV: "outer-acp-hooks"}
+    endpoint = type("E", (), {"dir": Path(short_runtime) / "ep", "env": endpoint_env,
                               "stop_wait_s": 1, "stop_bound_s": 1, "listen_wait_s": 1,
                               "prompt_wait_s": None, "after_tool_wait_s": 1,
                               "floors": type("F", (), {"rows": ()})()})()
     h.attach(endpoint)
     assert seen["env"][codex_hooks.HOST_ENV] == str(h.hook_server.socket_path)
+    assert codex_hooks.IPC_HOST_ENV not in seen["env"]
     assert codex_hooks.HOST_ENV not in h.env
 
 

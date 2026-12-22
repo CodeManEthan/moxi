@@ -20,6 +20,7 @@ from launcher_fake_harness import Harness
 from moxi_launcher import (api, catalog, cli, forkbase, live, presets, queue, queue_store,
                            rotation, store, targets, tick, wrapup)
 from moxi_launcher import brief as brief_result
+from moxi_launcher import round_step
 
 T0 = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
 FLAG = "--exclude-dynamic-system-prompt-sections"
@@ -925,6 +926,25 @@ def test_a_no_reuse_control_runs_fresh_beside_an_eligible_base_with_equal_rows(w
         assert ctl_row.values.get(name) == twin_row.values.get(name), name
 
 
+def test_a_forked_build_job_is_stamped_with_its_own_build_rows(world):
+    build = built(world)
+    root = world.root / "hand-in"
+    root.mkdir()
+    round_name = "p/r"
+    world.job_brief.write_text(
+        f"Brief for round {round_name}, stage B1, role build; lead planner; "
+        f"round folder {root}.\n\nBuild one slice.\n")
+    world.add("own", hand_in_root=str(root), stop_at_commit=True)
+    run(T0 + timedelta(seconds=120))
+    own = find("own")
+    assert own.last_run["fork_of"] == build.session_id
+    row = launch_row(own.last_run["request_id"])
+    assert (row.values["hand_in_root"], row.values["stop_at_commit"]) == (str(root), True)
+    assert row.env["MOXI_USAGE_STOP_ROOT"] == str(root)
+    assert row.env["MOXI_USAGE_STOP_AT_COMMIT"] == "1"
+    assert_queue_marks(row, own, own.last_run)
+
+
 def test_a_refused_fork_launches_the_same_run_fresh(world):
     built(world, ids=("a", "b", "c", "d", "e", "f"))
     world.add("g")
@@ -1418,7 +1438,7 @@ def test_one_free_lane_makes_only_one_of_two_demanded_bases(world):
     conn = store.connect()
     try:
         for work in ("check", "build"):
-            queue_store.demand(conn, ("c1", work, common_dir, ""), "first",
+            queue_store.demand(conn, ("c1", work, common_dir, "", ""), "first",
                                job=occupant, at=store.stamp(T0))
     finally:
         conn.close()
@@ -1440,7 +1460,7 @@ class NoRoom(Room):
 def ask(world: World, work: str, job: queue_store.Job, at: datetime) -> None:
     conn = store.connect()
     try:
-        queue_store.demand(conn, ("c1", work, forkbase.common_dir(str(world.repo)), ""),
+        queue_store.demand(conn, ("c1", work, forkbase.common_dir(str(world.repo)), "", ""),
                            "first", job=job, at=store.stamp(at))
     finally:
         conn.close()
@@ -1739,6 +1759,31 @@ def test_with_one_lane_a_running_base_is_displaced_and_the_job_starts_that_tick(
     assert [(b.state, b.cause) for b in builds()] == [("displaced", "first"),
                                                      ("building", "first")]
     assert base_job().state == "running"
+
+
+def test_a_base_is_not_ended_for_a_round_step_whose_tier_refuses_its_lane(world):
+    base = running_base(world)
+    job = world.add("j")
+    step = {"round": "p/r", "stage": "B2", "step": "check"}
+    conn = store.connect()
+    try:
+        queue_store.update(conn, job.seq, settings={
+            **job.settings, round_step.ROUND_STEP: step,
+            round_step.ROUND_TIER: {"tier": "second", "models": {"claude": "opus"}}})
+    finally:
+        conn.close()
+    asked = []
+
+    def step_launch(*named):
+        asked.append(named)
+        return {**step, "cwd": job.cwd, "branch": "b", "tier": "second",
+                "models": {"codex": "sol"}, "default_model": None, "role": "checker",
+                "lead": None, "work": "check"}
+
+    tick.tick(room_api=Room(), teller=None, at=T0 + timedelta(seconds=60),
+              rounds_api=SimpleNamespace(step_launch=step_launch, queue_work=list))
+    assert asked and find("j").state == "waiting"
+    assert find(base.job_id).state == "running"
 
 
 def test_with_one_lane_a_launching_base_is_cancelled_before_its_harness_starts(world):
@@ -2112,6 +2157,400 @@ def test_queue_add_no_reuse_is_a_setting_shown_and_refused_on_a_command(world, c
     assert cli.main(["queue", "add", "--brief-file", str(world.job_brief), "--id", "c2",
                      "--work", "check", "--cwd", str(world.root), "--no-reuse"]) == 0
     assert find("c2").settings["reuse"] is False
+
+
+# -- a base a job names ------------------------------------------------------------------------
+
+
+def base_file(world: World, name: str = "stage-base.md", text: str = "Read the stage.\n"
+              ) -> Path:
+    path = world.root / name
+    path.write_text(text)
+    return path
+
+
+def ready_named(world: World, file: Path, *, asker: str = "s1", **written) -> queue_store.Base:
+    """The base of `file`, asked for by job `asker` and built, ready at T0 + 60."""
+    world.write(**written)
+    world.add(asker, base_brief_file=str(file))
+    run()
+    finish(base_job())
+    run(T0 + timedelta(seconds=60))
+    [build] = builds()
+    assert build.state == "ready"
+    return build
+
+
+def test_jobs_naming_one_base_file_fork_one_base_made_of_the_file_alone(world):
+    file = base_file(world)
+    world.write()
+    world.add("s1", base_brief_file=str(file), notify="lead-s1")
+    run()
+    assert find("s1").state == "running"
+    assert find("s1").last_run["fresh_because"] == ["no base yet"]
+    base = base_job()
+    assert base.notify == "lead-s1" and base.cwd == str(world.repo)
+    assert base.brief.startswith("Read the stage.\n") and "state: done" in base.brief
+    assert "repository's rules" not in base.brief and str(world.rule) not in base.brief
+    finish(base)
+    # A copy of the file elsewhere is the same base: its bytes decide, not its path.
+    copy = base_file(world, "copy.md")
+    world.add("s2", base_brief_file=str(file))
+    world.add("s3", base_brief_file=str(copy))
+    run(T0 + timedelta(seconds=60))
+    [build] = builds()
+    assert build.state == "ready" and build.oid == ""
+    assert build.base_file == forkbase.read_named(str(file)).digest
+    for job_id in ("s2", "s3"):
+        assert find(job_id).last_run["fork_of"] == build.session_id
+        assert find(job_id).last_run["fork_base"]["base"] == build.id
+
+
+def test_jobs_naming_two_files_and_jobs_naming_none_never_share_a_base(world):
+    one, two = base_file(world), base_file(world, "other.md", "Read the other stage.\n")
+    mine = ready_named(world, one)
+    world.add("other", base_brief_file=str(two))
+    world.add("plain")
+    world.add("s2", base_brief_file=str(one))
+    run(T0 + timedelta(seconds=90))
+    assert find("s2").last_run["fork_of"] == mine.session_id
+    for job_id in ("other", "plain"):
+        assert find(job_id).last_run["fresh_because"] == ["no base yet"]
+    # One base is built at a time on an entry: the table's own, then the other file's.
+    for second in (120, 150, 180, 210):
+        if (base := base_job()).state == "running":
+            finish(base)
+        run(T0 + timedelta(seconds=second))
+    found = builds()
+    assert {b.state for b in found} == {"ready"} and asked() == []
+    assert {b.base_file for b in found} == {
+        "", *(forkbase.read_named(str(f)).digest for f in (one, two))}
+    of = {b.base_file: b.session_id for b in found}
+    world.add("other-2", base_brief_file=str(two))
+    world.add("plain-2")
+    run(T0 + timedelta(seconds=240))
+    assert find("other-2").last_run["fork_of"] == of[forkbase.read_named(str(two)).digest]
+    assert find("plain-2").last_run["fork_of"] == of[""]
+
+
+def test_a_commit_or_a_moved_ref_keeps_a_named_base_and_a_changed_file_does_not(world):
+    file = base_file(world)
+    build = ready_named(world, file)
+    stage = world.worktree("wt-s1")
+    (stage / "slice.md").write_text("slice one\n")
+    git(stage, "add", ".")
+    git(stage, "commit", "-q", "-m", "slice one")
+    git(world.repo, "update-ref", "refs/heads/main", git(stage, "rev-parse", "HEAD"))
+    world.add("s2", base_brief_file=str(file))
+    run(T0 + timedelta(seconds=90))
+    assert find("s2").last_run["fork_of"] == build.session_id
+    file.write_text("Read the stage again.\n")
+    world.add("s3", base_brief_file=str(file))
+    run(T0 + timedelta(seconds=120))
+    assert find("s3").last_run["fresh_because"] == ["no base yet"]
+    assert [b.state for b in builds()] == ["ready", "building"]
+    assert builds()[1].generation != build.generation
+
+
+def test_changed_rows_make_a_new_generation_of_a_named_base(world):
+    file = base_file(world)
+    ready_named(world, file)
+    world.write(extra='\n[defaults]\nmodel = "claude-sonnet-5-5"\n')
+    world.add("s2", base_brief_file=str(file))
+    run(T0 + timedelta(seconds=90))
+    assert find("s2").last_run["fresh_because"] == [
+        "its base is out of date: its resolved rows changed"]
+    assert [(b.state, b.cause) for b in builds()] == [("expired", "first"),
+                                                     ("building", "generation")]
+
+
+def test_a_named_base_needs_neither_the_tables_brief_inputs_nor_ref(world):
+    world.brief_file.unlink()
+    world.rule.unlink()
+    file = base_file(world)
+    build = ready_named(world, file, table=world.table(ref="refs/heads/gone"))
+    world.add("s2", base_brief_file=str(file))
+    run(T0 + timedelta(seconds=90))
+    assert find("s2").last_run["fork_of"] == build.session_id
+
+
+def test_a_job_naming_a_base_where_no_table_serves_its_work_starts_fresh(world):
+    world.write()
+    world.add("b1", work="build", base_brief_file=str(base_file(world)))
+    world.add("b2", work="build")
+    run()
+    assert find("b1").state == "running"
+    assert find("b1").last_run["fresh_because"] == ["no-fork-base-table"]
+    assert "fresh_because" not in find("b2").last_run
+    assert builds() == [] and asked() == []
+
+
+def test_a_continuation_forks_the_named_base_again_with_the_prior_hand_off(world):
+    file = base_file(world)
+    build = ready_named(world, file)
+    world.add("s2", base_brief_file=str(file))
+    run(T0 + timedelta(seconds=90))
+    first = find("s2").last_run
+    finish(find("s2"), "left")
+    run(T0 + timedelta(seconds=120))
+    job = find("s2")
+    assert job.state == "running" and len(job.runs) == 2
+    again = launch_row(job.last_run["request_id"])
+    assert again.fork_of == build.session_id != first["session_id"]
+    assert again.session_id not in (build.session_id, first["session_id"])
+    assert again.values.get("handoff") == str(tick.handoff_path(job, first))
+
+
+@pytest.mark.parametrize(("kind", "why"), [
+    ("building", "its base is building"),
+    ("cold", "its base expired: cache reads it cold"),
+    ("failed", "its last base build failed: its base job ended failed"),
+    ("gone", "can't be used"),
+])
+def test_a_job_whose_named_base_cant_be_forked_starts_fresh_at_once(
+        world, monkeypatch, kind, why):
+    file = base_file(world)
+    world.write()
+    world.add("s1", base_brief_file=str(file))
+    run()
+    if kind != "building":
+        finish(base_job(), "blocked: no" if kind == "failed" else "done")
+        run(T0 + timedelta(seconds=60))
+    world.add("s2", base_brief_file=str(file))
+    if kind == "cold":
+        monkeypatch.setattr(forkbase, "cache_clock", reads("cold"))
+    if kind == "gone":
+        file.unlink()
+    run(T0 + timedelta(seconds=180))
+    job = find("s2")
+    assert job.state == "running" and job.last_run.get("fork_of") is None
+    assert why in job.last_run["fresh_because"][0]
+    assert "hold" not in kinds("s2") and "waits" not in kinds("s2")
+
+
+def test_a_displaced_named_base_is_built_again_from_its_file(world):
+    file = base_file(world)
+    world.write(max_running=2)
+    world.add("s1", base_brief_file=str(file))
+    run()
+    displaced = base_job()
+    assert displaced.state == "running"
+    world.add("s2", base_brief_file=str(file))
+    run(T0 + timedelta(seconds=60))
+    assert find("s2").last_run["fresh_because"] == ["its base build was displaced"]
+    [ask_] = asked()
+    assert ask_.base_file == forkbase.read_named(str(file)).digest
+    finish(find("s1"))
+    run(T0 + timedelta(seconds=90))
+    assert [b.state for b in builds()] == ["displaced", "building"]
+    assert base_job().brief == displaced.brief
+
+
+def test_an_ask_no_unfinished_job_names_any_more_is_dropped(world):
+    file = base_file(world)
+    world.write(max_running=1)
+    world.add("s1", base_brief_file=str(file))
+    run()
+    assert [d.cause for d in asked()] == ["first"]
+    finish(find("s1"))
+    run(T0 + timedelta(seconds=30))
+    assert find("s1").state == "done"
+    assert asked() == [] and builds() == []
+
+
+def test_named_bases_spend_the_tables_builds_per_day(world):
+    files = [base_file(world, f"{n}.md", f"Read stage {n}.\n") for n in range(2)]
+    ready_named(world, files[0], table=world.table(builds_per_day=1))
+    world.add("other", base_brief_file=str(files[1]))
+    world.add("plain")
+    run(T0 + timedelta(seconds=90))
+    for job_id in ("other", "plain"):
+        assert find(job_id).last_run["fresh_because"] == ["builds_per_day spent"]
+    assert len(builds()) == 1
+
+
+def test_two_models_naming_one_base_file_get_two_bases_with_separate_budgets(
+        world, monkeypatch):
+    monkeypatch.setattr(api, "reuse_mismatch", lambda request, request_id, env=None: ())
+    monkeypatch.setattr(api, "_mismatches",
+                        lambda request, resolved, parent_request_id, env=None: ())
+    # Neither table's own brief, inputs nor ref is needed for a named base.
+    world.brief_file.unlink()
+    world.rule.unlink()
+    file = base_file(world, "shared.md", "Read the shared stage.\n")
+    other = base_file(world, "second.md", "Read the second stage.\n")
+    digest = forkbase.read_named(str(file)).digest
+    world.write(
+        table=(world.table(model="opus", builds_per_day=1, ref="refs/heads/gone")
+               + world.table(model="sonnet", builds_per_day=2, ref="refs/heads/gone")))
+
+    world.add("opus-1", model="opus", base_brief_file=str(file), notify="lead-opus")
+    world.add("sonnet-1", model="sonnet", base_brief_file=str(file), notify="lead-sonnet")
+    run()
+    for job_id in ("opus-1", "sonnet-1"):
+        assert find(job_id).last_run["fresh_because"] == ["no base yet"]
+    # One base builds at a time per entry; while sonnet-1 still runs, sonnet's ask stays
+    # alive and builds right after opus's base finishes.
+    finish(base_job())
+    run(T0 + timedelta(seconds=60))
+    finish(base_job())
+    for job_id in ("opus-1", "sonnet-1"):
+        finish(find(job_id))
+    run(T0 + timedelta(seconds=120))
+
+    found = builds()
+    assert [(b.model, b.base_file, b.state) for b in found] == [
+        ("opus", digest, "ready"), ("sonnet", digest, "ready")]
+    opus_base, sonnet_base = found
+    assert opus_base.session_id != sonnet_base.session_id
+
+    # Later jobs of each model naming the same file fork their own model's base.
+    world.add("opus-2", model="opus", base_brief_file=str(file))
+    world.add("sonnet-2", model="sonnet", base_brief_file=str(file))
+    run(T0 + timedelta(seconds=180))
+    assert find("opus-2").last_run["fork_of"] == opus_base.session_id
+    assert find("opus-2").last_run["fork_base"]["base"] == opus_base.id
+    assert find("sonnet-2").last_run["fork_of"] == sonnet_base.session_id
+    assert find("sonnet-2").last_run["fork_base"]["base"] == sonnet_base.id
+    for job_id in ("opus-2", "sonnet-2"):
+        finish(find(job_id))
+
+    # Budgets are per model: opus's named base spent its 1/day budget, while sonnet
+    # still has room for a second base (and each spent table gets its own budget notice).
+    world.add("opus-3", model="opus", base_brief_file=str(other), notify="lead-opus")
+    world.add("sonnet-3", model="sonnet", base_brief_file=str(other), notify="lead-sonnet")
+    run(T0 + timedelta(seconds=240))
+    assert find("opus-3").last_run["fresh_because"] == ["builds_per_day spent"]
+    assert find("sonnet-3").last_run["fresh_because"] == ["no base yet"]
+    finish(find("opus-3"))
+    finish(find("sonnet-3"))
+    finish(base_job())
+    run(T0 + timedelta(seconds=300))
+    assert [(b.model, b.state) for b in builds()] == [
+        ("opus", "ready"), ("sonnet", "ready"), ("sonnet", "ready")]
+
+    # Spending sonnet's budget too produces a second budget notice, even if both
+    # oldest builds had the same timestamp.
+    conn = store.connect()
+    try:
+        conn.execute("UPDATE queue_bases SET started_at = ?", (store.stamp(T0),))
+        conn.commit()
+    finally:
+        conn.close()
+    third = base_file(world, "third.md", "Read the third stage.\n")
+    world.add("sonnet-4", model="sonnet", base_brief_file=str(third), notify="lead-sonnet")
+    run(T0 + timedelta(seconds=360))
+    assert find("sonnet-4").last_run["fresh_because"] == ["builds_per_day spent"]
+    conn = store.connect()
+    try:
+        notes = [e for e in queue_store.events_log(conn) if e.kind == "notice"
+                 and (e.once_key or "").startswith("base-budget:")]
+    finally:
+        conn.close()
+    assert len(notes) == 2
+    assert {e.detail["to"][0] for e in notes} == {"lead-opus", "lead-sonnet"}
+
+
+def test_a_named_base_with_unmatched_model_names_model_without_reading_tables_ref(world):
+    world.brief_file.unlink()
+    world.rule.unlink()
+    file = base_file(world)
+    world.write(table=world.table(model="opus", ref="refs/heads/gone"))
+    world.add("wrong-model", model="sonnet", base_brief_file=str(file))
+    run()
+    assert find("wrong-model").last_run["fresh_because"] == ["model"]
+    assert builds() == [] and asked() == []
+
+    # A waiting named base job for opus is accepted without reading the table's ref,
+    # and refused once the opus table is replaced by one for sonnet.
+    world.add("opus-ask", model="opus", base_brief_file=str(file))
+    run(T0 + timedelta(seconds=60))
+    waiting = base_job()
+    conn = store.connect()
+    try:
+        waiting = queue_store.update(
+            conn, waiting.seq, state="waiting", entry=None, request_id=None, place=None,
+            runs=[])
+        ticking = tick._Tick(conn, env=None, room_api=Room(), teller=None, launch=None,
+                             at=T0 + timedelta(seconds=120))
+        ticking._load_rotation()
+        assert forkbase.Bases(ticking).refusal(waiting) is None
+        world.write(table=world.table(model="sonnet", ref="refs/heads/gone"))
+        ticking = tick._Tick(conn, env=None, room_api=Room(), teller=None, launch=None,
+                             at=T0 + timedelta(seconds=180))
+        ticking._load_rotation()
+        assert forkbase.Bases(ticking).refusal(waiting) == "no-entry-accepts check"
+    finally:
+        conn.close()
+
+
+def test_a_named_bases_failures_latch_it_alone(world):
+    file = base_file(world)
+    world.write()
+    for minute in (0, 10, 20):
+        # The last failure is read, then its wait passes before the next job asks.
+        run(T0 + timedelta(minutes=minute))
+        world.add(f"n{minute}", base_brief_file=str(file), notify="lead")
+        run(T0 + timedelta(minutes=minute + 6))
+        finish(base_job(), "blocked: no")
+    run(T0 + timedelta(minutes=30))
+    assert [b.state for b in builds()] == ["failed"] * 3
+    conn = store.connect()
+    try:
+        [told] = [e for e in queue_store.events_log(conn)
+                  if (e.once_key or "").startswith("base-latched:")]
+    finally:
+        conn.close()
+    assert "until the base brief the jobs name or the resolved rows change" \
+        in told.detail["text"]
+    world.add("late", base_brief_file=str(file))
+    world.add("plain")
+    run(T0 + timedelta(minutes=31))
+    assert find("late").last_run["fresh_because"] == ["generation latched"]
+    assert find("plain").last_run["fresh_because"] == ["no base yet"]
+
+
+def test_queue_add_base_is_a_setting_shown_and_copied(world, capsys):
+    file = base_file(world)
+    world.write()
+    assert cli.main(["queue", "add", "--brief-file", str(world.job_brief), "--id", "s1",
+                     "--work", "check", "--harness", "claude", "--cwd", str(world.root),
+                     "--base", str(file)]) == 0
+    job = find("s1")
+    assert job.settings["base_brief_file"] == str(file)
+    assert any(f"base_brief_file {file}" in line for line in queue.show("s1").lines)
+    queue.remove("s1")
+
+    def copy(job_id: str, again: str, **flags) -> dict:
+        said = queue.add(queue.Asked(again=again, job_id=job_id, **flags))
+        queue.remove(job_id)
+        return said.data["job"]["settings"]
+
+    assert copy("s2", "s1")["base_brief_file"] == str(file)
+    fresh = copy("s3", "s1", reuse=False)
+    assert fresh["reuse"] is False and "base_brief_file" not in fresh
+    named = copy("s4", "s3", base_brief_file=str(file))
+    assert named["base_brief_file"] == str(file) and "reuse" not in named
+
+
+@pytest.mark.parametrize(("flags", "code"), [
+    ({"command": True, "argv": ["true"]}, "command-takes-no-base-brief"),
+    ({"reuse": False}, "base-without-reuse"),
+    ({"base_brief_file": "gone.md"}, "no-base-brief"),
+    ({"base_brief_file": "empty.md"}, "no-base-brief"),
+    ({"base_brief_file": "huge.md"}, "no-base-brief"),
+])
+def test_queue_add_refuses_a_base_it_cant_use_and_writes_nothing(world, flags, code):
+    base_file(world, "empty.md", " \n")
+    base_file(world, "huge.md", "x" * store.CAP)
+    world.write()
+    with pytest.raises(queue.QueueRefused) as refused:
+        queue.add(queue.Asked(**{
+            "brief_file": None if "command" in flags else str(world.job_brief),
+            "base_brief_file": str(base_file(world)), "caller_cwd": str(world.root),
+            **flags}))
+    assert refused.value.code == code
+    assert jobs() == []
 
 
 # -- the paired gate ---------------------------------------------------------------------------

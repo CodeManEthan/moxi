@@ -2,8 +2,34 @@
 
 ## Unreleased
 
-- `api.lifetime_s(harness, provider, model)`: the seconds the lifetime table counts for a
-  model, 0 for a free one and None for one with no row.
+- A Claude session whose newest requests up to the read's bound are all synthetic reads
+  `unknown`, code `limit-blocked`, since when, not "no request found"; a read that can't
+  finish names the line it couldn't parse.
+- The watcher watches every Claude account the core lists (`moxi.accounts`): it runs
+  `claude agents --json` once per account with that account's environment, reads each
+  account's sessions folder, and finds a session's transcript under its account's projects
+  root first, then across every root sessions reads. Each clock record carries `account`,
+  its account's id. One account whose list can't be read leaves the others' records
+  written and its own kept as they stood; the reading's new `unread` names it with why,
+  the timer holds what it keeps of that account's sessions (`Timer.tick`'s `held`), and
+  `moxi cache doctor` and the watcher's doctor row name it. With no
+  `accounts` rows the watcher reads its own folder, as before. The watcher's
+  `claude_binary` and `install_place` are gone: it finds `claude` through the core
+  (`moxi.harnesses.binary`). `Watcher` takes `accounts` and no longer takes
+  `projects_root` or `session_files_dir`.
+- The watcher names each live Claude session turns lists that has no clock and that no
+  watched account holds, with the Claude folder the session uses, in its reading's new
+  `uncovered`. The watcher's doctor row and `moxi cache doctor` warn about them; they no
+  longer count as sessions without a clock, so the row doesn't fail for them.
+  Interface 2's `api.uncovered()` gives them to other modules, and None while the watcher
+  isn't reading; its `api.uncovered_fix(entries)` and `api.claude_dir_words(claude_dir)` give the
+  fix and folder words cache's own row uses, so another module's row says the same.
+  isn't reading.
+- cache's page names each account whose live list the watcher could not read: the
+  Watcher row says `Not listing <names>`, and the clocks answer's `reading` carries
+  `unread`, those accounts' names. Why is left out, since it may hold a path.
+- Interface 2 adds `api.lifetime_s(harness, provider, model)`: the seconds the lifetime
+  table counts for a model, 0 for a free one and None for one with no row.
 
 ## 0.1.8 (2026-12-18)
 

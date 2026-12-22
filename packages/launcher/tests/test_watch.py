@@ -84,17 +84,29 @@ class Said:
 class FakeTeller:
     def __init__(self):
         self.tells, self.operators, self.retried = [], [], []
+        self._keys = set()
 
     def tell(self, module_name, name, key, to, text, **options):
+        key = tuple(key)
+        if key in self._keys:
+            return Said(key)
+        self._keys.add(key)
         self.tells.append(SimpleNamespace(module=module_name, name=name, key=tuple(key),
                                           to=list(to), text=text, options=options))
         return Said(key)
+
+    def told_records(self, module_name, *, key=None, prefix=None):
+        return tuple(Said(kept) for kept in self._keys if kept == tuple(key))
 
     def retry_told(self, module_name, prefix=None):
         self.retried.append(tuple(prefix or ()))
         return ()
 
     def tell_operator(self, module_name, name, key, text, ring_line, *, ring=True):
+        key = tuple(key)
+        if key in self._keys:
+            return SimpleNamespace(copy_state="sent", ring_state="rung" if ring else "off")
+        self._keys.add(key)
         self.operators.append(SimpleNamespace(
             module=module_name, name=name, key=tuple(key), text=text,
             ring_line=ring_line, ring=ring))
@@ -116,13 +128,26 @@ def test_the_watch_timer_is_declared_at_run_time_with_no_switch():
     assert module.UNITS_FROM == "moxi_launcher.watch:declared"
     assert watch.declared() == {"timers": {"watch": {
         "command": "moxi-launcher-watch", "every": "5m",
-        "doc": "tell when the queue stops or a round's lead goes cold with work out"}}}
+        "doc": "tell when the queue stops, a round's lead goes cold with work out, or "
+               "keep-warm can't read a session's cache"}}}
     found = units.declarations("launcher")
     assert dict(found.timers["watch"]) == watch.declared()["timers"]["watch"]
     assert "switch" not in found.timers["watch"] and not found.rejected
     assert found.timers["queue"]["switch"] == "queue.enabled"
     assert units.switched_timers("launcher", "watch.enabled") == []
     assert units.switched_timers("launcher", "queue.enabled") == ["queue"]
+
+
+def test_each_help_of_the_watch_names_its_three_checks(capsys):
+    from moxi_launcher import cli
+
+    for call in (lambda: watch.main(["--help"]), lambda: cli.main(["watch", "--help"])):
+        with pytest.raises(SystemExit) as ended:
+            call()
+        assert ended.value.code == 0
+        said = " ".join(capsys.readouterr().out.split())
+        assert "the queue has stopped" in said and "cold with work out" in said
+        assert "keep-warm can't read" in said
 
 
 def test_its_console_script_and_stores_are_declared():
@@ -507,6 +532,17 @@ def test_a_broken_config_after_a_read_with_the_watch_off_tells_nothing():
     assert not queue_pass(comms).enabled and comms.api.tells == []
 
 
+def test_a_broken_config_still_tells_an_unread_keep_warm_cache():
+    break_config()
+    launch()
+    cache = FakeCache(kind="unknown")
+    cache.code, cache.reason = "read-failed", "the transcript is unreadable"
+    comms = teller(watch.OPERATOR_INTERFACE)
+    found = watch.run(now=NOW, comms=comms, rounds_api=None, cache=cache)
+    assert not found.enabled and found.source is None
+    assert len(comms.api.tells) == len(comms.api.operators) == 1
+
+
 def test_a_watch_value_of_the_wrong_type_reads_as_a_broken_config():
     turn_on()
     queue_pass(teller())
@@ -740,10 +776,13 @@ class FakeCache:
     """A cache whose clock went cold `cold_minutes` ago on a one-hour lifetime."""
 
     def __init__(self, cold_minutes=20.0, kind="cold"):
-        self.kind, self.age = kind, 3600.0 + cold_minutes * 60
+        self.kind, self.age, self.reads = kind, 3600.0 + cold_minutes * 60, 0
+        self.code, self.reason = None, None
 
     def read(self, harness, session_id, **options):
-        return SimpleNamespace(kind=self.kind, age_s=self.age, ttl_s=3600.0)
+        self.reads += 1
+        return SimpleNamespace(kind=self.kind, age_s=self.age, ttl_s=3600.0,
+                               code=self.code, reason=self.reason)
 
 
 class FakeRounds:
@@ -786,6 +825,168 @@ def cold_pass(comms, *, session=None, cache=None, leads=("rounds-lead",), now=NO
     return watch.run(now=now, comms=comms, rounds_api=FakeRounds(*leads),
                      cache=cache or FakeCache(), turns=FakeTurns(session or FakeSession()),
                      directing=directing, running=lambda: [item])
+
+
+def test_the_watch_tells_an_unread_keep_warm_cache_once_until_a_read_succeeds():
+    comms = teller(watch.OPERATOR_INTERFACE)
+    cache = FakeCache(kind="unknown")
+    cache.code, cache.reason = "read-failed", "the transcript is unreadable"
+    launch()
+
+    first = watch.run(now=NOW, comms=comms, rounds_api=None, cache=cache)
+    assert not first.enabled
+    conn = store.connect()
+    try:
+        [opened] = store.events(conn, "r1")
+        assert opened.kind == "keep-warm-unread"
+        assert opened.detail["reason"] == "the transcript is unreadable"
+    finally:
+        conn.close()
+    assert len(comms.api.tells) == len(comms.api.operators) == 1
+
+    watch.run(now=NOW + 300, comms=comms, rounds_api=None, cache=cache)
+    assert len(comms.api.tells) == len(comms.api.operators) == 1
+    cache.kind, cache.code, cache.reason = "warm", None, None
+    watch.run(now=NOW + 600, comms=comms, rounds_api=None, cache=cache)
+    cache.kind, cache.code, cache.reason = "unknown", "read-failed", "unread again"
+    watch.run(now=NOW + 900, comms=comms, rounds_api=None, cache=cache)
+    conn = store.connect()
+    try:
+        assert [event.kind for event in store.events(conn, "r1")] == [
+            "keep-warm-unread", "keep-warm-read", "keep-warm-unread"]
+    finally:
+        conn.close()
+    assert len(comms.api.tells) == len(comms.api.operators) == 2
+    assert cache.reads == 4
+
+
+def test_the_watch_does_not_read_a_launch_keep_warm_is_off_for():
+    cache = FakeCache(kind="unknown")
+    launch(keep_warm="off")
+    watch.run(now=NOW, comms=teller(watch.OPERATOR_INTERFACE), rounds_api=None,
+              cache=cache)
+    assert cache.reads == 0
+
+
+class DriftOnlyCache(FakeCache):
+    """A cache that reads a session warm only through a drift store, else unknown."""
+
+    def __init__(self):
+        super().__init__(kind="warm")
+        self.opened, self.stores = [], []
+
+    def open_store(self, *, learn):
+        made = SimpleNamespace(learn=learn)
+        self.opened.append(made)
+        return made
+
+    def read(self, harness, session_id, **options):
+        self.stores.append(options.get("store"))
+        clock = super().read(harness, session_id, **options)
+        if options.get("store") is None:
+            clock.kind, clock.code = "unknown", "no-store"
+        return clock
+
+
+def test_the_watch_reads_a_codex_cache_with_a_read_only_drift_store():
+    comms = teller(watch.OPERATOR_INTERFACE)
+    cache = DriftOnlyCache()
+    launch(harness="codex")
+    watch.run(now=NOW, comms=comms, rounds_api=None, cache=cache)
+    assert [made.learn for made in cache.opened] == [False]
+    assert cache.stores == cache.opened
+    assert spells() == [] and comms.api.tells == [] and comms.api.operators == []
+
+
+def unread_cache():
+    cache = FakeCache(kind="unknown")
+    cache.code, cache.reason = "read-failed", "the transcript is unreadable"
+    return cache
+
+
+def spells():
+    conn = store.connect()
+    try:
+        return [event.kind for event in store.events(conn, "r1")]
+    finally:
+        conn.close()
+
+
+def install(monkeypatch, **apis):
+    """Each module in `apis` as installed, with its API; the interfaces asked of each."""
+    asked = []
+    available, load = modules.available, modules.load
+
+    def loaded(name, *, interface=None):
+        if name not in apis:
+            return load(name, interface=interface)
+        asked.append((name, interface))
+        return SimpleNamespace(ok=True, api=apis[name], reason=None)
+
+    monkeypatch.setattr(modules, "available",
+                        lambda name: name in apis or available(name))
+    monkeypatch.setattr(modules, "load", loaded)
+    return asked
+
+
+def test_a_pass_left_to_look_cache_up_reads_the_installed_one(monkeypatch):
+    launch()
+    cache, comms = unread_cache(), teller(watch.OPERATOR_INTERFACE)
+    asked = install(monkeypatch, cache=cache)
+    said = []
+    watch.run(now=NOW, comms=comms, rounds_api=None, say=said.append)
+    assert asked == [("cache", 1)] and cache.reads == 1 and said == []
+    assert spells() == ["keep-warm-unread"]
+    assert len(comms.api.tells) == len(comms.api.operators) == 1
+
+
+def test_a_pass_with_the_watch_and_restart_off_looks_comms_up_to_tell_an_unread_cache(
+        monkeypatch):
+    launch()
+    api = FakeTeller()
+    asked = install(monkeypatch, comms=api)
+    current = watch.read_settings()
+    assert not current.enabled and current.relaunch_stuck == "off"
+    watch.run(now=NOW, rounds_api=None, cache=unread_cache())
+    assert asked == [("comms", watch.OPERATOR_INTERFACE)]
+    assert [told.to for told in api.tells] == [["director"]]
+    assert len(api.operators) == 1
+
+
+def test_an_unread_keep_warm_cache_dry_run_says_its_tells_and_sends_nothing():
+    comms, said = teller(watch.OPERATOR_INTERFACE), []
+    launch()
+    found = watch.run(dry_run=True, now=NOW, comms=comms, rounds_api=None,
+                      cache=unread_cache(), say=said.append)
+    assert spells() == [] and comms.api.tells == comms.api.operators == []
+    [directors, operator] = said
+    assert directors.startswith("would tell director: Moxi launcher: keep-warm can't read ")
+    assert operator.startswith("would tell the operator: Moxi launcher: keep-warm can't ")
+    assert all("(read-failed: the transcript is unreadable)" in line for line in said)
+    assert [(told.to, told.state) for told in found.told] == [
+        (("director",), "would-tell"), ((), "would-tell")]
+    assert [told["key"] for told in found.data()["tells"]] == [
+        ["keep-warm-unread", "r1", SID], ["keep-warm-unread", "r1", SID, "operator"]]
+
+
+def test_a_dry_run_says_nothing_of_an_unread_spell_already_told():
+    comms, said = teller(watch.OPERATOR_INTERFACE), []
+    launch()
+    watch.run(now=NOW, comms=comms, rounds_api=None, cache=unread_cache())
+    options = {"dry_run": True, "now": NOW + 300, "rounds_api": None,
+               "cache": unread_cache(), "say": said.append}
+    assert watch.run(comms=comms, **options).told == () and said == []
+    # A spell opened while comms could not take its tells is still owed them.
+    assert len(watch.run(comms=teller(watch.OPERATOR_INTERFACE), **options).told) == 2
+
+
+def test_a_dry_run_without_comms_says_an_unread_cache_s_tells_can_t_be_sent():
+    said = []
+    launch()
+    found = watch.run(dry_run=True, now=NOW, comms=None, rounds_api=None,
+                      cache=unread_cache(), say=said.append)
+    assert [told.state for told in found.told] == ["not-sent", "not-sent"]
+    assert said[0].startswith("would tell director, but comms is not available: ")
 
 
 def test_a_lead_cold_with_subagents_at_work_is_told_once_a_spell():
@@ -868,8 +1069,10 @@ def test_a_plain_harness_s_session_is_never_read():
     plain = next(h for h in catalog.HARNESSES if catalog.plain(h))
     turn_on()
     comms = teller()
-    cold_pass(comms, session=FakeSession([agent("a1")]), harness=plain)
+    cache = FakeCache()
+    cold_pass(comms, session=FakeSession([agent("a1")]), cache=cache, harness=plain)
     assert comms.api.tells == []
+    assert cache.reads == 0
 
 
 def test_a_lead_cold_for_less_than_the_bound_is_not_told():

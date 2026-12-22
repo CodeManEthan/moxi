@@ -757,6 +757,27 @@ def test_the_index_only_opens_what_it_has_not_held(rig):
     assert again is False and daemon.asks[msg.id]["open"] == {C}
 
 
+def test_an_answered_ask_stays_closed_when_its_row_is_released_again(rig, pair):
+    """Answering a live ask closes it in the ask index. If the recipient's connection
+    drops before acking and its next binding releases the same row again, the release
+    must not reopen the answered ask."""
+    _, reviewer = pair
+    ask = open_ask(rig)
+    wait_for_payload(reviewer, ask.id)
+    code, out = rig.cli(["reply", ask.id, "answered"], **REVIEWER)
+    assert code == 0, out
+    assert wait_until(lambda: R not in rig.daemon.asks.get(ask.id, {}).get("open", set()))
+
+    reviewer.stop()
+    assert wait_until(lambda: R not in rig.daemon.bindings)
+    rebound = rig.shim(**REVIEWER)
+    wait_for_payload(rebound, ask.id)
+
+    assert R not in rig.daemon.asks.get(ask.id, {}).get("open", set())
+    listed = rig.daemon._asks_query({"sender": R, "recipients": [P]})["asks"]
+    assert ask.id not in listed
+
+
 def test_a_send_during_the_boot_race_passes_and_is_refused_once_the_rescan_lands(
         rig, pair, monkeypatch):
     ask = open_ask(rig)
@@ -867,7 +888,7 @@ def test_the_payload_carries_the_posture_on_release_at_bind(rig):
 
 
 def test_the_payload_carries_the_posture_on_rescan(rig, pair):
-    """The rescan routes through `_deliver` like live routing. The shim drops an id it
+    """The rescan routes through `_payload` like live routing. The shim drops an id it
     already holds, so the push is read off the daemon's side of the socket; the rescan
     reads no routed mark, as on a home that has none yet, so it routes the ask again."""
     _, reviewer = pair

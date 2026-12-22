@@ -62,7 +62,7 @@ from datetime import datetime
 from moxi import store, times
 
 from . import (builds, checking, decisions, export, flows, folders, index, leads, log,
-               notices, open_builds, questions, steps, switches, waits)
+               notices, on_hold, open_builds, questions, steps, switches, waits)
 from . import numbers as counted
 from . import settings as own
 from . import state as states
@@ -181,6 +181,9 @@ class Round:
     lead: Mapping | None = None
     #: Each round obligation whose unchanged threshold was reached.
     stalls: tuple[Mapping, ...] = ()
+    #: Each stage of it on hold whose build has not finished, as `on_hold.listed` gives
+    #: them.
+    on_hold: tuple[Mapping, ...] = ()
 
     def data(self) -> dict:
         if self.unreadable is not None:
@@ -193,6 +196,7 @@ class Round:
                 "counts": dict(self.counts),
                 "standing": self.standing,
                 "stalls": [dict(one) for one in self.stalls],
+                "on_hold": [dict(one) for one in self.on_hold],
                 "ended": None if self.ended is None else dict(self.ended)}
 
 
@@ -256,6 +260,7 @@ def rounds(project: str | None = None, *, ended: bool = False, settings=None,
 
     listed = []
     for one in found:
+        own_log = index.read(one.home.project, one.home.rounds_dir)
         for summary in one.rounds:
             if summary.unreadable is not None:
                 listed.append(Round(summary.name, summary.project, str(summary.log_dir),
@@ -267,6 +272,7 @@ def rounds(project: str | None = None, *, ended: bool = False, settings=None,
                     lead=leads.chosen(summary.lead, one.home.lead),
                     stalls=tuple(notices.stalled_rows(summary.name,
                                                       settings=one.settings)),
+                    on_hold=() if ended else on_hold.listed(summary, own_log),
                     step=_step(summary, one, opened, seen=seen.get(summary.name),
                                on_closed=on_closed, read_git=read_git),
                     standing=next((item.body.get("standing")
@@ -300,7 +306,10 @@ def rounds_as_text(listing: Rounds) -> str:
         design = "" if one.standing is None else f"   design: {one.standing}"
         step = "" if one.ended is not None else f"   step {steps.said(one.step)}"
         stalled = "" if not one.stalls else f"   stalled: {len(one.stalls)}"
-        lines.append(f"{one.name}   {how}   flow {one.flow}{step}{design}{stalled}   {counts}")
+        waits = ("" if not one.on_hold
+                 else f"   {on_hold.WORDS}: {on_hold.listed_said(one.on_hold)}")
+        lines.append(f"{one.name}   {how}   flow {one.flow}{step}{design}{stalled}{waits}   "
+                     f"{counts}")
     if not listing.rounds:
         kind = "has ended" if listing.ended else "is open"
         where = "" if listing.project is None else f" of {listing.project}"

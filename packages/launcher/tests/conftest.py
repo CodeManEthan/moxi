@@ -12,7 +12,7 @@ import pytest
 from moxi import config
 
 import launcher_starts as starts
-from moxi_launcher import names, settings, startup, store
+from moxi_launcher import names, presets, settings, startup, store
 from moxi_launcher.compose import common
 
 #: Why a test marked `slot_target` is skipped on native Windows.
@@ -62,6 +62,20 @@ def pytest_collection_modifyitems(items):
 
 
 @pytest.fixture
+def ui_contexts(ui_contexts):
+    """ui's `ui_contexts`, with each context's reads of `/api/targets` answered with
+    `cloud_offered` false (`launcher_page_kit.without_cloud`), and each context and its
+    pages unrouted with errors ignored before ui closes them. Whether cloud is offered
+    depends on whether it installs and loads on the machine, so without this a browser
+    test would see a Cloud row in the button's menu on one machine and not another. A test
+    of the Cloud row answers the read on its page (`test_browser_home_cloud.py`)."""
+    import launcher_page_kit as kit
+
+    with kit.without_cloud_contexts(ui_contexts) as open_context:
+        yield open_context
+
+
+@pytest.fixture
 def ticking_store_clock(monkeypatch):
     """`store.now` that never gives one time twice. On Windows the wall clock moves in
     steps of about 15 ms, so writes a test makes at once can share a time, and a read of
@@ -101,6 +115,13 @@ def no_reaper(monkeypatch):
     from moxi import proc
 
     monkeypatch.setattr(proc, "reap", lambda: [])
+
+
+@pytest.fixture(autouse=True)
+def no_codex_host_refusal(monkeypatch):
+    """turns gives no reason its Codex host can't start, whatever system the test runs on:
+    a test of the refusal puts its own reason in."""
+    monkeypatch.setattr(presets, "codex_host_refusal", lambda: None)
 
 
 @pytest.fixture(autouse=True)

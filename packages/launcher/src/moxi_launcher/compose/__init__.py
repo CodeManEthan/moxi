@@ -41,8 +41,8 @@ from moxi import modules as moxi_modules
 from moxi import paths
 from moxi.paths import Layout
 
-from .. import (catalog, codex_trust, first, folder_trust, handoffs, identity, presets,
-                settings, skills, slots, store)
+from .. import (catalog, codex_trust, first, folder_trust, handoffs, identity, own_key,
+                presets, settings, skills, slots, store)
 from . import acp, claude, codex, common, opencode, pi, plain
 from .common import (Additions, Composition, Context, NoBrief, NotYet, PromptFile,
                      SettingsFile, TooLong, TurnsAdditions, Unreadable, child_env, first_turn,
@@ -227,8 +227,15 @@ def context(values: Mapping[str, object], *, request_id: str,
     host = (host_script() if harness == "codex"
             else opencode_host_script() if harness == "opencode" else None)
     acp_launch = values.get("target") == acp.TARGET
+    acp_warnings: tuple[str, ...] = ()
     if acp_launch:
         presets.acp_command(harness, launch_env)
+        # Read here and not with the posture rows, so a resume or a relaunch, which keeps
+        # its stored values, is checked against the files as they are now.
+        acp_cwd = str(values.get("cwd") or os.getcwd())
+        if not values.get("off_posture"):
+            presets.check_posture_files(harness, acp_cwd, launch_env)
+        acp_warnings = presets.check_acp_guards(harness, acp_cwd, launch_env)
     additions = None
     if harness in ADDITIONS and "turns" in links and not comms and not acp_launch:
         granted = common.commands(values)
@@ -250,6 +257,7 @@ def context(values: Mapping[str, object], *, request_id: str,
                    handoff_dir=handoff_dir, role_found=role_found, additions=additions,
                    settings=given, user_settings=user_settings,
                    compaction_enabled=compaction_enabled,
+                   own_key=own_key.kept(harness, launch_env),
                    codex_context_window=codex_context_window, codex_trust=trust,
                    pi_trust=pi_trust, pi_fork_file=pi_fork_file,
                    plain_trust=plain_trust, trusted_workspaces=trusted_workspaces,
@@ -260,6 +268,9 @@ def context(values: Mapping[str, object], *, request_id: str,
                    skills_dir=str(Layout(MODULE).state_dir(launch_env) / skills.SETTINGS_DIR),
                    moxi=moxi_command(), host=host,
                    acp_host=presets.acp_host() if acp_launch else None,
+                   acp_off_posture=(acp_launch and bool(values.get("off_posture"))
+                                    and presets.acp_takes_off_posture(harness)),
+                   acp_warnings=acp_warnings,
                    comms_wrapper=comms and presets.comms_wrapper(harness, comms_api),
                    comms_codex=codex_comms and presets.comms_codex(),
                    comms_codex_resume=(codex_comms and bool((replay or {}).get("resume"))

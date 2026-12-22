@@ -43,6 +43,7 @@ DEFAULTS = {
     "child.end_grace_s": 15,
     "records.keep_days": 90,
     "declare.rules": [],
+    "declare.names": [],
     "declare.new_name": "note",
     "declare_guard.enabled": False,
     "scope_guard.enabled": False,
@@ -51,6 +52,8 @@ DEFAULTS = {
     "queue.stall_notice_minutes": 60,
     "queue.keep_days": 90,
     "queue.commands_max": 4,
+    "queue.run_waits_max": 0,
+    "queue.watchers_max": 0,
     "queue.command_wall_clock_s": 14400,
     "queue.held_screen_end_s": 1800,
     "queue.wall_clock_cutoffs": 3,
@@ -66,6 +69,7 @@ DEFAULTS = {
     "memory.job_swap_mib": 0,
     "memory.session_max_mib": 0,
     "memory.session_swap_mib": 0,
+    "muse.use_api_key": False,
 }
 #: The list settings whose defaults are texts: checked for their count only.
 TEXTS = {"keep_warm.subagent_texts": 3, "keep_warm.director_texts": 2,
@@ -154,10 +158,12 @@ GROUPS = {
     "Keep warm": ["keep_warm.subagent_cap", "keep_warm.director_cap",
                   "keep_warm.subagent_texts", "keep_warm.director_texts",
                   "keep_warm.directing_texts", "asks.quiet_lines"],
-    "Declare": ["declare.rules", "declare.new_name", "declare_guard.enabled"],
+    "Declare": ["declare.rules", "declare.names", "declare.new_name",
+                "declare_guard.enabled"],
     "Memory cap": ["scope_guard.enabled"],
     "Queue": ["queue.enabled", "queue.on_switch_off", "queue.stall_notice_minutes",
-              "queue.keep_days", "queue.commands_max", "queue.command_wall_clock_s",
+              "queue.keep_days", "queue.commands_max", "queue.run_waits_max",
+              "queue.watchers_max", "queue.command_wall_clock_s",
               "queue.held_screen_end_s",
               "queue.wall_clock_cutoffs", "queue.context_handoffs",
               "queue.notify_default", "foreground_guard.enabled", "watch.enabled",
@@ -165,6 +171,7 @@ GROUPS = {
               "watch.queue_stop_to"],
     "Memory caps": ["memory.job_max_mib", "memory.job_swap_mib", "memory.session_max_mib",
                     "memory.session_swap_mib"],
+    "Muse": ["muse.use_api_key"],
 }
 #: The keys edited on another page, which carry no label here.
 TEMPLATES = {"name.template", "name.templates"}
@@ -239,14 +246,16 @@ def test_show_json_gives_each_wait_and_count_its_unit(capsys):
             assert key["unit"] is None, name
 
 
-def test_show_json_marks_the_ten_changes_that_can_hurt(capsys):
+def test_show_json_marks_the_eleven_changes_that_can_hurt(capsys):
     keys = show_json(capsys)
     hurts = {name: key["hurts"] for name, key in keys.items() if key["hurts"]}
     assert set(hurts) == {"startup.trust_dialog", "startup.dev_channels_dialog",
                           "startup.bypass_warning", "relaunch.pass_env",
                           "relaunch.director_pass_env", "wake_guard.enabled",
                           "declare_guard.enabled", "scope_guard.enabled",
-                          "queue.enabled", "foreground_guard.enabled"}
+                          "queue.enabled", "foreground_guard.enabled",
+                          "muse.use_api_key"}
+    assert hurts["muse.use_api_key"]["when"] == "on"
     assert hurts["queue.enabled"]["when"] == "on"
     trust = hurts["startup.trust_dialog"]
     assert (trust["when"], trust["stays"]) == ("on", True)

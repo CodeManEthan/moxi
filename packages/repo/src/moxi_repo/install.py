@@ -11,8 +11,11 @@ The core calls the listener for every module, repo included: `on_install(module,
 last in each module's install or upgrade, and `on_uninstall(module)` after that module's
 `TEARDOWN`, before its package is removed. So a module whose upgrade moves a piece's
 function, or drops a piece, and a module that is uninstalled, never leave a closed piece
-refusing commits. `TEARDOWN` runs first in `moxi uninstall repo` and takes out of every
-indexed repo what repo wrote there.
+refusing commits. `on_uninstall` first notes when the module went (`_uninstalls`), so a
+piece it can't take out of a repo says when its module left, and `on_install` forgets that
+time. The time is an extra: when repo's state can't be written, a line says so and the
+pieces are still taken out or rewritten. `TEARDOWN` runs first in `moxi uninstall repo`
+and takes out of every indexed repo what repo wrote there.
 """
 
 from __future__ import annotations
@@ -68,22 +71,39 @@ def teardown() -> int:
     return 0
 
 
+def _noted(change, module: str, verb: str) -> None:
+    """Run `change(module)`, a write of the uninstall times; when it fails, print why on
+    stderr and go on, so the pieces' own removal or rewrite still runs."""
+    try:
+        change(module)
+    except OSError as exc:
+        print(f"repo: couldn't {verb} when {module} was uninstalled ({exc}); its pieces "
+              "are seen to all the same", file=sys.stderr)
+
+
 def on_install(module: str, found) -> None:
     """Rewrite module `module`'s registered pieces in every indexed repo from its
     declarations as they now are, and remove each piece it no longer declares, with a line.
-    One repo's problem is printed and the rest go on; an index that can't be read raises."""
-    from moxi_repo import api
+    One repo's problem is printed and the rest go on; an index that can't be read raises.
+    A time noted when the module was last uninstalled is forgotten first."""
+    from moxi_repo import _uninstalls, api
     from moxi_repo.cli import print_report
 
+    if module != _uninstalls.MODULE:
+        _noted(_uninstalls.forget, module, "forget")
     print_report(api.install_module(module))
 
 
 def on_uninstall(module: str) -> None:
-    """Remove module `module`'s pieces and specs from every indexed repo. One repo's
-    problem is printed and the rest go on; an index that can't be read raises."""
-    from moxi_repo import api
+    """Note when module `module` was uninstalled, then remove its pieces and specs from
+    every indexed repo. One repo's problem is printed and the rest go on; an index that
+    can't be read raises. repo's own uninstall notes no time: its `TEARDOWN` already took
+    out everything it wrote."""
+    from moxi_repo import _uninstalls, api
     from moxi_repo.cli import print_report
 
+    if module != _uninstalls.MODULE:
+        _noted(_uninstalls.note, module, "note")
     print_report(api.uninstall_module(module))
 
 

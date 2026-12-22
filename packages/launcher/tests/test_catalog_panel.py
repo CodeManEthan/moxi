@@ -22,6 +22,10 @@ modes = ["interactive"]
 [catalog.help.exec]
 command = ["codex", "exec", "--help"]
 modes = ["exec"]
+
+[catalog.help.acp]
+command = ["moxi-turns-acp-host", "--help"]
+modes = ["acp"]
 """
 ROW = ('[x]\ntype = "string"\ndefault = ""\ndoc = "d"\nflag = "-x"\nmodes = ["interactive"]\n'
        'fork = "copy"\n')
@@ -33,7 +37,8 @@ SWITCH = ('[x]\ntype = "bool"\ndefault = false\ndoc = "d"\nflag = "-x"\n'
 ASSIGNED = {
     ("model", None): {"harness", "model", "effort", "max_budget_usd", "thinking", "variant",
                       "small_model"},
-    ("access", "Mode"): {"permission_mode", "sandbox", "approval", "sandbox_profile",
+    ("access", "Mode"): {"permission_mode", "sandbox", "approval", "access_mode",
+                           "sandbox_profile",
                            "approval_mode", "approval_judge", "permission_profile",
                            "session_mode",
                            "disable_approval", "disable_sandbox", "sandbox_network",
@@ -59,7 +64,8 @@ ASSIGNED = {
     ("runs-in", None): {"output_format", "emit_json", "minimal"},
     ("runs-in", "Remote"): {"remote_control"},
     ("lifecycle", None): {"max_turns", "max_model_steps"},
-    ("lifecycle", "Context"): {"warn_at", "recycle_at_limit", "stop_at"},
+    ("lifecycle", "Context"): {"warn_at", "recycle_at_limit", "stop_at", "stop_at_commit",
+                               "hand_in_root"},
     ("lifecycle", "Cache"): {"keep_warm", "recycle_on_expiry"},
     ("lifecycle", "Headless"): {"headless_exit"},
     ("lifecycle", "Run limit"): {"run_limit_s", "run_limit_calls"},
@@ -82,6 +88,7 @@ NOT_CARRIED = {"cwd", "project", "scratch", "inbox", "brief", "brief_file", "han
                "target", "slot", "name"}
 LABELS = {
     # keep-sorted start
+    "access_mode": "Access mode",
     "account": "Account",
     "add_dir": "Extra folders",
     "agent": "Agent role",
@@ -104,6 +111,7 @@ LABELS = {
     "emit_json": "JSON events",
     "exclude_tools": "Tool denylist",
     "extra_flags": "Extra harness flags",
+    "hand_in_root": "Hand-in folder",
     "handoff": "Handoff file as first turn",
     "handoff_to": "Write hand-off to",
     "harness": "Harness",
@@ -159,6 +167,7 @@ LABELS = {
     "small_model": "Small model",
     "steps": "Step cap",
     "stop_at": "Stop mark",
+    "stop_at_commit": "Stop at commit",
     "strict_mcp_config": "Only launch MCP servers",
     "subagent_depth": "Subagent depth",
     "subagents": "Subagents",

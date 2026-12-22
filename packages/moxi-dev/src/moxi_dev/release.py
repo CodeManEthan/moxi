@@ -32,9 +32,8 @@ It reads the root `pyproject.toml`'s workspace members and each member's own
 A CHANGELOG has one `## Unreleased` heading, above every version heading, where a build
 writes its lines; the first version heading after it is dated, `## V (YYYY-MM-DD)`, and
 the headings below that newest dated one are history, not read. `project.version` is the
-newest dated version, or an undated one above it, which the next release takes. A
-CHANGELOG with no `## Unreleased` is read the old way for now: its first version heading
-must be `version`. moxi-publishing's CHANGELOG reader reads both.
+newest dated version, or an undated one above it, which the next release takes.
+moxi-publishing's CHANGELOG reader reads it.
 
 Given the fork point of a change (`audit(root, fork=...)`, as `moxi-dev check` passes it
 when it reads changed paths), the step also compares each member's `pyproject.toml` at
@@ -333,18 +332,6 @@ def relative_links(text: str) -> list[tuple[int, str]]:
             if not _SCHEME.match(target) and not target.startswith("#")]
 
 
-def _first_version_heading(text: str) -> str | None:
-    heading = tags.first_version_heading(text)
-    return None if heading is None else heading.version
-
-
-def _same_version(heading: str, version: Version) -> bool:
-    try:
-        return Version(heading) == version
-    except InvalidVersion:
-        return False
-
-
 def _repository(member: _Member) -> str | None:
     urls = member.project.get("urls", {})
     repository = urls.get("Repository") if isinstance(urls, dict) else None
@@ -512,8 +499,7 @@ _RELEASE_SETS = "the release names the version"
 
 
 def _changelog(member: _Member) -> list[Problem]:
-    """The member's CHANGELOG against its version: the new shape when it has a
-    `## Unreleased` heading, else the old reading."""
+    """The member's CHANGELOG: its shape, and its version against the newest dated one."""
     from moxi_publishing.release import UNRELEASED
 
     version = member.version
@@ -526,27 +512,7 @@ def _changelog(member: _Member) -> list[Problem]:
                         f"add one that opens with {UNRELEASED} and a line on what the "
                         f"package does")]
     log = tags.read_changelog(text)
-    if not log.unreleased:
-        return _old_changelog(member, version, text)
     return _changelog_shape(member, log) + _version_against(member, version, log)
-
-
-def _old_changelog(member: _Member, version: Version, text: str) -> list[Problem]:
-    """A CHANGELOG with no `## Unreleased`: its first version heading is `version`."""
-    from moxi_publishing.release import UNRELEASED
-
-    heading = _first_version_heading(text)
-    if heading is None:
-        return [Problem(member.name, CHANGELOG, "has no version heading",
-                        f"add {UNRELEASED} above its entries; {_RELEASE_SETS}")]
-    if not _same_version(heading, version):
-        return [Problem(member.name, CHANGELOG,
-                        f"its first version heading is {heading}, but project.version is "
-                        f"{version}",
-                        "a build adds no version heading: move the first heading's lines "
-                        "under the heading below it, remove it, and leave the version "
-                        "alone")]
-    return []
 
 
 def _changelog_shape(member: _Member, log: tags.Changelog) -> list[Problem]:
@@ -554,6 +520,12 @@ def _changelog_shape(member: _Member, log: tags.Changelog) -> list[Problem]:
     it and the newest dated one."""
     from moxi_publishing.release import UNRELEASED
 
+    if not log.unreleased:
+        return [Problem(
+            member.name, CHANGELOG, f"has no {UNRELEASED} heading",
+            f"add {UNRELEASED} above the first version heading, move under it the lines of "
+            f"every version heading above the newest dated one, and remove those headings; "
+            f"{_RELEASE_SETS}")]
     problems = []
     if len(log.unreleased) > 1:
         lines = ", ".join(str(number) for number in log.unreleased)

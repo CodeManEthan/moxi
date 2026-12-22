@@ -1,0 +1,279 @@
+"""The doctor's `asking.<harness>` rows: what each harness's own saved settings let run."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+# keep-sorted start
+from moxi_launcher import doctor
+from moxi_launcher import presets
+# keep-sorted end
+
+SAVED = {saved.harness: saved for saved in doctor.SAVED}
+#: Each harness's variable and its file under that variable's folder.
+BY_VARIABLE = {"claude": ("CLAUDE_CONFIG_DIR", "settings.json"),
+               "codex": ("CODEX_HOME", "config.toml"),
+               "grok": ("GROK_HOME", "config.toml"),
+               "muse": ("XDG_CONFIG_HOME", "muse/settings.json")}
+#: Each harness's file under the home folder when no variable is set.
+BY_DEFAULT = {"claude": ".claude/settings.json", "codex": ".codex/config.toml",
+              "grok": ".grok/config.toml", "muse": ".config/muse/settings.json"}
+WARNS = [("claude", "acceptEdits"), ("claude", "auto"), ("claude", "bypassPermissions"),
+         ("codex", "danger-full-access"), ("codex", "workspace-write"),
+         ("grok", "always-approve"), ("grok", "auto"), ("grok", "bypassPermissions"),
+         ("muse", ":unrestricted")]
+ASKS = [("claude", "default"), ("claude", "dontAsk"), ("claude", "manual"),
+        ("claude", "plan"), ("codex", "read-only"), ("grok", "ask"), ("grok", "default"),
+        ("muse", ":ask-me"), ("muse", ":auto-review"), ("muse", ":read-only")]
+HARNESSES = sorted(SAVED)
+
+
+def holding(harness: str, value: object) -> str:
+    """The harness's file with its key set to `value`, beside a setting of its own."""
+    shown = json.dumps(value)
+    return {"claude": f'{{"model": "opus", "permissions": {{"defaultMode": {shown}}}}}',
+            "codex": f'model = "m"\napproval_policy = "never"\nsandbox_mode = {shown}\n',
+            "grok": f"[ui]\npermission_mode = {shown}\n",
+            "muse": f'{{"permissions": {{"schema_version": 1, "default_profile": {shown}}}}}',
+            }[harness]
+
+
+def home_env(tmp_path: Path) -> dict[str, str]:
+    return {"HOME": str(tmp_path), "USERPROFILE": str(tmp_path),
+            "MOXI_HOME": str(tmp_path / "moxi")}
+
+
+def saved_file(tmp_path: Path, harness: str, text: str) -> Path:
+    file = tmp_path / BY_DEFAULT[harness]
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(text, encoding="utf-8")
+    return file
+
+
+def row_of(tmp_path: Path, harness: str, *, system: str = "linux"):
+    return doctor.asking_row(SAVED[harness], env=home_env(tmp_path), system=system)
+
+
+def test_every_value_the_doctor_knows_is_tested_here():
+    assert {(s.harness, setting.key, value)
+            for s in doctor.SAVED for setting in doctor._saved_settings(s)
+            for value in setting.unasked} == {
+        ("claude", ("permissions", "defaultMode"), "acceptEdits"),
+        ("claude", ("permissions", "defaultMode"), "auto"),
+        ("claude", ("permissions", "defaultMode"), "bypassPermissions"),
+        ("codex", ("approvals_reviewer",), "auto_review"),
+        ("codex", ("default_permissions",), ":danger-full-access"),
+        ("codex", ("default_permissions",), ":workspace"),
+        ("codex", ("sandbox_mode",), "danger-full-access"),
+        ("codex", ("sandbox_mode",), "workspace-write"),
+        ("grok", ("permissions", "defaultMode"), "bypassPermissions"),
+        ("grok", ("ui", "approval_mode"), "always-approve"),
+        ("grok", ("ui", "permission_mode"), "always-approve"),
+        ("grok", ("ui", "permission_mode"), "auto"),
+        ("grok", ("ui", "permission_mode"), "bypassPermissions"),
+        ("grok", ("ui", "yolo"), True),
+        ("muse", ("permissions", "default_profile"), ":unrestricted"),
+    }
+    assert {(s.harness, setting.key, value)
+            for s in doctor.SAVED for setting in doctor._saved_settings(s)
+            for value in setting.asks} == {
+        ("claude", ("permissions", "defaultMode"), "default"),
+        ("claude", ("permissions", "defaultMode"), "dontAsk"),
+        ("claude", ("permissions", "defaultMode"), "manual"),
+        ("claude", ("permissions", "defaultMode"), "plan"),
+        ("codex", ("approvals_reviewer",), "user"),
+        ("codex", ("default_permissions",), ":read-only"),
+        ("codex", ("sandbox_mode",), "read-only"),
+        ("grok", ("ui", "approval_mode"), "ask"),
+        ("grok", ("ui", "permission_mode"), "ask"),
+        ("grok", ("ui", "permission_mode"), "default"),
+        ("grok", ("ui", "yolo"), False),
+        ("muse", ("permissions", "default_profile"), ":ask-me"),
+        ("muse", ("permissions", "default_profile"), ":auto-review"),
+        ("muse", ("permissions", "default_profile"), ":read-only"),
+    }
+
+
+@pytest.mark.parametrize(("harness", "value"), WARNS)
+def test_a_value_that_lets_calls_run_warns_with_its_file_key_and_fix(
+        tmp_path, harness, value):
+    file = saved_file(tmp_path, harness, holding(harness, value))
+    before = file.read_bytes()
+    row = row_of(tmp_path, harness)
+    key = ".".join(SAVED[harness].key)
+    assert (row.name, row.state) == (f"asking.{harness}", "warn")
+    assert f'{file} sets {key} = "{value}"' in row.detail
+    assert "launch defaults" not in row.detail
+    assert key in row.fix and str(file) in row.fix
+    assert file.read_bytes() == before
+
+
+@pytest.mark.parametrize(("harness", "value"), ASKS)
+def test_a_value_that_lets_nothing_more_run_is_ok(tmp_path, harness, value):
+    saved_file(tmp_path, harness, holding(harness, value))
+    row = row_of(tmp_path, harness)
+    assert row.state == "ok" and value in row.detail
+
+
+@pytest.mark.parametrize("harness", HARNESSES)
+def test_a_missing_file_and_a_missing_key_keep_the_harness_default(tmp_path, harness):
+    row = row_of(tmp_path, harness)
+    assert row.state == "ok" and "is not there" in row.detail
+    saved_file(tmp_path, harness, "" if harness in ("codex", "grok") else "{}")
+    row = row_of(tmp_path, harness)
+    assert row.state == "ok" and "sets no" in row.detail
+
+
+@pytest.mark.parametrize("harness", HARNESSES)
+def test_a_file_that_does_not_read_never_says_the_harness_asks(tmp_path, harness):
+    file = saved_file(tmp_path, harness, "{ not a settings file")
+    row = row_of(tmp_path, harness)
+    assert row.state == "warn" and "still asks is not known" in row.detail
+    file.write_bytes(b"\xff\xfe\x00")
+    assert row_of(tmp_path, harness).state == "warn"
+    file.unlink()
+    file.mkdir()
+    assert row_of(tmp_path, harness).state == "warn"
+
+
+@pytest.mark.parametrize(("harness", "text"), [
+    ("claude", "null"), ("claude", "[]"), ("claude", '{"permissions": []}'),
+    ("grok", "ui = 3"), ("muse", '{"permissions": "x"}')])
+def test_a_file_of_another_shape_is_not_read_as_asking(tmp_path, harness, text):
+    saved_file(tmp_path, harness, text)
+    row = row_of(tmp_path, harness)
+    assert row.state == "warn" and "still asks is not known" in row.detail
+
+
+@pytest.mark.parametrize("harness", HARNESSES)
+@pytest.mark.parametrize("value", ["sometimes", 3, ["auto"]])
+def test_a_value_nobody_tried_is_neither_a_warning_nor_ok(tmp_path, harness, value):
+    saved_file(tmp_path, harness, holding(harness, value))
+    row = row_of(tmp_path, harness)
+    assert row.state == "off" and "has not tried" in row.detail
+
+
+@pytest.mark.parametrize("harness", HARNESSES)
+def test_the_variable_wins_over_the_home_default(tmp_path, harness):
+    variable, name = BY_VARIABLE[harness]
+    saved_file(tmp_path, harness, holding(harness, SAVED[harness].asks[0]))
+    file = tmp_path / "own" / name
+    file.parent.mkdir(parents=True)
+    file.write_text(holding(harness, SAVED[harness].unasked[0]), encoding="utf-8")
+    env = {**home_env(tmp_path), variable: str(tmp_path / "own")}
+    row = doctor.asking_row(SAVED[harness], env=env, system="linux")
+    assert row.state == "warn" and str(file) in row.detail
+
+
+@pytest.mark.parametrize(("harness", "value", "defaults"), [
+    ("claude", "bypassPermissions", 'permission_mode = "bypassPermissions"'),
+    ("codex", "danger-full-access", 'sandbox = "danger-full-access"'),
+    ("grok", "always-approve", 'permission_mode = "bypassPermissions"'),
+    ("muse", ":unrestricted", "disable_approval = true")])
+def test_a_warning_says_when_the_launch_defaults_do_the_same(
+        tmp_path, harness, value, defaults):
+    saved_file(tmp_path, harness, holding(harness, value))
+    env = home_env(tmp_path)
+    file = presets.path(env)
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(f"[defaults]\n{defaults}\n", encoding="utf-8")
+    row = doctor.asking_row(SAVED[harness], env=env, system="linux")
+    assert row.state == "warn"
+    assert f"your launch defaults do the same ({defaults})" in row.detail
+    file.write_text("[defaults\n", encoding="utf-8")
+    row = doctor.asking_row(SAVED[harness], env=env, system="linux")
+    assert row.state == "warn" and "defaults could not be read" in row.detail
+
+
+def test_codex_workspace_write_still_asks_on_windows(tmp_path):
+    saved_file(tmp_path, "codex", holding("codex", "workspace-write"))
+    assert row_of(tmp_path, "codex", system="win32").state == "ok"
+    saved_file(tmp_path, "codex", holding("codex", "danger-full-access"))
+    assert row_of(tmp_path, "codex", system="win32").state == "warn"
+
+
+@pytest.mark.parametrize(("text", "state", "key"), [
+    ('sandbox_mode = "read-only"\ndefault_permissions = ":danger-full-access"\n',
+     "warn", "default_permissions"),
+    ('sandbox_mode = "danger-full-access"\ndefault_permissions = ":read-only"\n',
+     "ok", "default_permissions"),
+    ('default_permissions = ":workspace"\n', "warn", "default_permissions"),
+    ('default_permissions = "named-profile"\n', "off", "default_permissions"),
+])
+def test_codex_default_permissions_precedes_sandbox_mode(tmp_path, text, state, key):
+    saved_file(tmp_path, "codex", text)
+    row = row_of(tmp_path, "codex")
+    assert row.state == state and key in row.detail
+
+
+def test_codex_auto_reviewer_warns(tmp_path):
+    saved_file(tmp_path, "codex", 'approvals_reviewer = "auto_review"\n')
+    row = row_of(tmp_path, "codex")
+    assert row.state == "warn" and "approvals_reviewer" in row.detail
+
+
+@pytest.mark.parametrize(("text", "key"), [
+    ("[ui]\nyolo = true\n", "ui.yolo"),
+    ('[ui]\napproval_mode = "always-approve"\n', "ui.approval_mode"),
+])
+def test_grok_legacy_modes_that_turn_asking_off_warn(tmp_path, text, key):
+    saved_file(tmp_path, "grok", text)
+    row = row_of(tmp_path, "grok")
+    assert row.state == "warn" and key in row.detail
+
+
+@pytest.mark.parametrize(("harness", "text", "key"), [
+    ("codex", 'approvals_reviewer = "user"\n', "approvals_reviewer"),
+    ("grok", "[ui]\nyolo = false\n", "ui.yolo"),
+    ("grok", '[ui]\napproval_mode = "ask"\n', "ui.approval_mode"),
+    ("grok", '[ui]\nyolo = false\napproval_mode = "ask"\n', "ui.yolo"),
+])
+def test_a_second_key_that_keeps_asking_is_ok(tmp_path, harness, text, key):
+    saved_file(tmp_path, harness, text)
+    row = row_of(tmp_path, harness)
+    assert row.state == "ok" and key in row.detail
+
+
+@pytest.mark.parametrize(("value", "state"), [("always-approve", "warn"),
+                                              ("sometimes", "off")])
+def test_grok_yolo_off_does_not_hide_the_other_legacy_key(tmp_path, value, state):
+    saved_file(tmp_path, "grok", f'[ui]\nyolo = false\napproval_mode = "{value}"\n')
+    row = row_of(tmp_path, "grok")
+    assert row.state == state and f'ui.approval_mode = "{value}"' in row.detail
+
+
+def test_grok_permission_mode_precedes_legacy_modes(tmp_path):
+    saved_file(tmp_path, "grok", '[ui]\npermission_mode = "ask"\nyolo = true\n')
+    row = row_of(tmp_path, "grok")
+    assert row.state == "ok" and "ui.permission_mode" in row.detail
+
+
+def test_grok_warns_about_claude_codes_saved_bypass(tmp_path):
+    saved_file(tmp_path, "grok", '[ui]\npermission_mode = "ask"\n')
+    claude = saved_file(tmp_path, "claude",
+                        '{"permissions": {"defaultMode": "bypassPermissions"}}')
+    row = row_of(tmp_path, "grok")
+    assert row.state == "warn"
+    assert str(claude) in row.detail and "Grok also reads from Claude Code" in row.detail
+    assert str(claude) in row.fix and "permissions.defaultMode" in row.fix
+
+
+def test_grok_auto_names_its_terminal_default_and_matching_launch_default(tmp_path):
+    saved_file(tmp_path, "grok", '[ui]\npermission_mode = "auto"\n')
+    env = home_env(tmp_path)
+    file = presets.path(env)
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text('[defaults]\npermission_mode = "auto"\n', encoding="utf-8")
+    row = doctor.asking_row(SAVED["grok"], env=env, system="linux")
+    assert row.state == "warn"
+    assert "already Grok Build's default in a terminal window" in row.detail
+    assert 'launch defaults do the same (permission_mode = "auto")' in row.detail
+
+
+def test_muse_on_macos_says_it_was_not_looked_at(tmp_path):
+    saved_file(tmp_path, "muse", holding("muse", ":unrestricted"))
+    row = row_of(tmp_path, "muse", system="darwin")
+    assert row.state == "off" and "not looked at" in row.detail
