@@ -1,0 +1,17 @@
+{
+  "tip": "9fd4c312418dcaaa8d33c0d4028133164f2d457b",
+  "base": "9d93acdc606f27279f0780107da40695e95cdb55",
+  "command": "uv run --locked moxi-dev check --base 9d93acdc606f27279f0780107da40695e95cdb55",
+  "exit": 0,
+  "packages": {
+    "launcher": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "launcher": 1
+  },
+  "duration_s": 1302,
+  "notes": "All static steps and the launcher suite passed (12348 passed, 1 skipped), browser tests included. git 2.43.0 (git-core PPA blocked); Chromium 1243 symlinked as 1248."
+}
