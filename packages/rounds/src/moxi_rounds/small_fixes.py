@@ -37,7 +37,7 @@ that every fix still waits and no group of its packages is open, and write `fix.
 the same name, in the project's own repo. A run cut off after the claim leaves a group
 that is not whole, and the next run finishes it from the first step not done, with the
 fixes still in it. One whose fixes were all sent back before its build was commissioned
-is over: it is not built and holds its packages no longer. A refusal at the opening, the
+is over: it is not built, by hand neither, and holds its packages no longer. A refusal at the opening, the
 note or the commission is said, and the claim stands for the next run to finish. One
 run makes a project's groups at a time.
 
@@ -51,7 +51,8 @@ while that project's setting is still `grouped` and the round's flow has no desi
 Each refusal gives the `fix add` command to use instead.
 `--broken use|data|landings --proof PTR` is for a fix to something that is broken in
 use, that loses messages or data, or that stops other builds from landing now; never
-for something that may break later. Setting `small_fixes` back to `any` is for the
+for something that may break later. Setting `small_fixes` back to `any`, or
+`small_fixes_least` to 1 or `small_fixes_days` to 0 while it is `grouped`, is for the
 person at the keyboard (`rule_taken_off`, the announcement's `CONFIG_FENCE`).
 
 **By itself.** The notice timer's pass (`pass_due`) looks at each `grouped` project's
@@ -1041,24 +1042,33 @@ def is_grouped(settings, project: str) -> bool:
 
 def rule_taken_off(now, after) -> str | None:
     """What a change of rounds' config from the settings `now` to `after` does that only
-    the person at the keyboard may: it sets `small_fixes` from `grouped` back to `any`,
-    for a project or in `defaults`, which every project with none of its own reads.
-    None when it does not. The announcement's `CONFIG_FENCE` names this."""
-    def reads(settings, project: str | None):
+    the person at the keyboard may, for a project or in `defaults`, which every project
+    with none of its own reads: it sets `small_fixes` from `grouped` back to `any`, or
+    leaves it `grouped` and makes a group of one fix at once (`small_fixes_least` 1 or
+    `small_fixes_days` 0), where fixes waited for each other before. None when it does
+    neither. The announcement's `CONFIG_FENCE` names this."""
+    def reads(settings, project: str | None, key: str):
         table = {} if project is None else own.project_table(settings, project)
-        default = settings[f"defaults.{SETTING}"]
-        return table.get(SETTING, default) if isinstance(table, Mapping) else default
+        default = settings[f"defaults.{key}"]
+        return table.get(key, default) if isinstance(table, Mapping) else default
+
+    def alone(settings, project: str | None) -> bool:
+        return reads(settings, project, LEAST) == 1 or reads(settings, project, DAYS) == 0
 
     names = {one.casefold(): one for settings in (after, now)
              for one in settings["projects"]}
-    lost = [names[one] for one in sorted(names)
-            if reads(now, names[one]) == GROUPED and reads(after, names[one]) == ANY]
-    if reads(now, None) == GROUPED and reads(after, None) == ANY:
-        lost.append("every project with no setting of its own")
-    if not lost:
-        return None
-    return (f"Setting {SETTING} back to \"{ANY}\", so that a small fix of "
-            f"{', '.join(lost)} may have a round of its own,")
+    asked = [(names[one], names[one]) for one in sorted(names)]
+    asked.append((None, "every project with no setting of its own"))
+    asked = [(one, said) for one, said in asked if reads(now, one, SETTING) == GROUPED]
+    lost = [said for one, said in asked if reads(after, one, SETTING) == ANY]
+    if lost:
+        return (f"Setting {SETTING} back to \"{ANY}\", so that a small fix of "
+                f"{', '.join(lost)} may have a round of its own,")
+    lost = [said for one, said in asked if alone(after, one) and not alone(now, one)]
+    if lost:
+        return (f"Setting {LEAST} to 1 or {DAYS} to 0, so that each small fix of "
+                f"{', '.join(lost)} gets a group of its own at once,")
+    return None
 
 
 def _fix_only_flow(settings) -> str | None:
@@ -1189,16 +1199,29 @@ def broken_line(found: Mapping | None) -> str | None:
     return f"broken: {found.get('broken')}, proof {found.get('proof')}"
 
 
-def commission_unmet(state: states.State, *, project: str, repo: str | None,
+def _emptied(project: str, round_name: str, settings) -> bool:
+    """Whether the group's round `round_name` of `project` is over because every fix of
+    it was sent back before its build was commissioned."""
+    listed = read(project, settings=settings)[1]
+    return any(one.emptied and one.round_name == round_name for one in listed.claims)
+
+
+def commission_unmet(state: states.State, *, name: str, project: str, repo: str | None,
                      stage_id: str | None, settings) -> Unmet | None:
-    """What refuses a commission, in the round `state` of the project `project`, of a
-    build in the project `repo`: that project's setting is `grouped` now and was when
-    the round was opened, the flow the round follows now has no design step, its opening
-    carries no `--broken`, and it is no group's round, or is a group's and this is not
-    its one stage in its own project. None otherwise, and with no `repo` known."""
+    """What refuses a commission, in the round `name` of the project `project`, read as
+    `state`, of a build in the project `repo`. Whatever the setting: the round is a
+    group's, and every fix was sent back from it before it had a build. Else, that
+    project's setting is `grouped` now and was when the round was opened, the flow the
+    round follows now has no design step, its opening carries no `--broken`, and it is no
+    group's round, or is a group's and this is not its one stage in its own project. None
+    otherwise, and with no `repo` known."""
+    event = opened_event(state)
+    if event is not None and isinstance(event.get(OPENED_GROUP), list) and _emptied(
+            project, name, settings):
+        return Unmet("every small fix of this group was sent back, so it has nothing to "
+                     "build", f"moxi rounds drop {name} --by lead --record PTR")
     if repo is None or not is_grouped(settings, repo):
         return None
-    event = opened_event(state)
     recorded = None if event is None else event.get(OPENED_SETTING)
     if not isinstance(recorded, list) or repo.casefold() not in {
             str(one).casefold() for one in recorded}:

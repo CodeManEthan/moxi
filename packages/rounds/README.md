@@ -481,9 +481,11 @@ and `list` (`broken`, `{"broken", "proof"}` or null, in `show --json`'s head and
 list's JSON row), and told to the project's lead at once. `--broken` never speaks for
 something that may break later; that goes on the list.
 
-Setting `small_fixes` back to `"any"` is for the person at the keyboard: run inside an
-agent's session, a `moxi config set` or `unset` that would do it, for one project or in
-`defaults`, is refused. Turning it on is not.
+Setting `small_fixes` back to `"any"` is for the person at the keyboard, and so is
+setting `small_fixes_least` to 1 or `small_fixes_days` to 0 while it is `"grouped"`,
+which gives each fix a group of its own at once: run inside an agent's session, a `moxi
+config set` or `unset` that would do either, for one project or in `defaults`, is
+refused. Turning the rule on is not.
 
 **By itself.** Where `notices.timer` runs, its pass looks at each `"grouped"` project's
 list, makes each due group as `--open` does, and tells the project's lead which fixes

@@ -325,7 +325,8 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
     def not_a_small_fix(view):
         stage = stages.find(view.state, stage_id) if declaring is None else declaring
         return small_fixes.commission_unmet(
-            view.state, project=home.project, settings=settings, stage_id=stage_id,
+            view.state, name=name, project=home.project, settings=settings,
+            stage_id=stage_id,
             repo=look(view).repo or (None if stage is None else stage.repo))
 
     def make(view) -> tuple[str, Path, bool]:

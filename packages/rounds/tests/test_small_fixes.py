@@ -674,6 +674,12 @@ def test_a_cut_off_group_whose_fixes_were_all_sent_back_is_not_built(
     assert is_open == (attr != "open_round")
     assert ("moxi rounds drop proj-a/fixes-pkg-a-1 --by WHO --record PTR" in said) == is_open
     if is_open:
+        # Nor by hand.
+        assert main(["commission", "proj-a/fixes-pkg-a-1", "--repo", PROJ, "--branch",
+                     "by-hand", "--builder", "coder", "--as", "lead"]) == 3
+        refused = capsys.readouterr().err
+        assert "every small fix of this group was sent back" in refused
+        assert "moxi rounds drop proj-a/fixes-pkg-a-1 --by lead --record PTR" in refused
         assert round_events(project.rounds, "fixes-pkg-a-1", "build.commissioned") == []
 
     # Its package is free: the next fixes get a group under a name of its own.
@@ -956,7 +962,14 @@ def agent(monkeypatch):
      ["set", "rounds", "defaults.small_fixes", "any"], "every project with no setting"),
     ('[defaults]\nsmall_fixes = "grouped"\n',
      ["unset", "rounds", "defaults.small_fixes"], "every project with no setting"),
-], ids=["any", "left out", "table unset", "default any", "default unset"])
+    (GROUPED, ["set", "rounds", "projects",
+               '{proj-a = {small_fixes = "grouped", small_fixes_least = 1}}'], PROJ),
+    (GROUPED, ["set", "rounds", "defaults.small_fixes_least", "1"], PROJ),
+    (GROUPED, ["set", "rounds", "defaults.small_fixes_days", "0"], PROJ),
+    ('[defaults]\nsmall_fixes = "grouped"\n',
+     ["set", "rounds", "defaults.small_fixes_days", "0"], "every project with no setting"),
+], ids=["any", "left out", "table unset", "default any", "default unset", "groups of one",
+        "groups of one by default", "no wait by default", "no wait, all by default"])
 def test_an_agent_cannot_take_the_rule_off_and_the_person_can(
         project, capsys, write_config, agent, text, argv, whose):
     from moxi import cli
@@ -991,7 +1004,10 @@ def test_an_agent_turns_the_rule_on_and_changes_what_leaves_it(project, write_co
                  ["set", "rounds", "defaults.small_fixes", "grouped"],
                  # The default holds the rule, so the project's table may go.
                  ["unset", "rounds", "projects"],
-                 ["set", "rounds", "defaults.idle_days", "4"]):
+                 ["set", "rounds", "defaults.idle_days", "4"],
+                 # Fixes still wait for each other.
+                 ["set", "rounds", "defaults.small_fixes_least", "2"],
+                 ["set", "rounds", "defaults.small_fixes_days", "1"]):
         assert cli.main(["config", *argv]) == 0, argv
 
 
