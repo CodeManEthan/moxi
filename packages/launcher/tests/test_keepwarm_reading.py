@@ -393,8 +393,31 @@ def test_a_record_whose_asks_lacks_the_subscription_is_not_passed(case, asks):
     assert case.would() is False and case.reading().step == 3
 
 
-def test_a_codex_session_is_not_timed(case):
-    case.conn.execute("UPDATE launches SET harness = 'codex' WHERE request_id = 'r1'")
+def as_headless(case, harness):
+    """The case's launch and its clock record made a headless launch of `harness`."""
+    case.conn.execute("UPDATE launches SET harness = ?, target = 'headless', slot = NULL "
+                      "WHERE request_id = 'r1'", (harness,))
+    case.records[0]["harness"] = harness
+
+
+def test_a_headless_codex_session_the_watcher_lists_is_timed(case):
+    """By the harnesses the installed cache names, not a stand-in for them."""
+    as_headless(case, "codex")
+    assert case.reading() == keepwarm.Reading(None, keepwarm.SUBAGENTS)
+    case.records = []
+    assert case.reading().step == 3
+
+
+@pytest.mark.parametrize("harness", ["copilot", "pi"])
+def test_a_session_of_a_harness_cache_does_not_time_is_not_timed(case, harness):
+    as_headless(case, harness)
+    assert case.reading().step == 3
+
+
+def test_a_codex_session_is_not_timed_beside_a_cache_that_does_not_name_codex(
+        case, monkeypatch):
+    monkeypatch.setattr(catalog, "cache_timed", lambda: ("claude", "opencode"))
+    as_headless(case, "codex")
     assert case.reading().step == 3
 
 
