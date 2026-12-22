@@ -2316,8 +2316,12 @@ while jobs that gate nothing may still go. Once every gate has ended and one is 
 cancelled, the lander records a cancel of every run in the read that still goes. It
 waits for those runs to read completed, then on a later pass reruns their failed and
 cancelled jobs once. It asks again on the next pass after a cancel refusal, or after the
-recorded command bound after an accepted ask. The lander's own recorded cancel is not
-read as a cancelled gate. A run cancelled by someone else after its gates ended green
+recorded command bound after an accepted ask. The cancel keeps each run's attempt where
+`status` prints one (gh's `attempt`): a run read at a later attempt was run again by hand,
+so it is neither held as being cancelled nor asked again, and its own result counts; it
+is cancelled only as any red read with jobs going is, once, at its own attempt. With no
+attempt printed or recorded, a run is asked again as before. The lander's own recorded
+cancel is not read as a cancelled gate. A run cancelled by someone else after its gates ended green
 still reads green; a gating job cancelled elsewhere is rerun.
 A batch that ends without landing re-reads its candidate and asks GitHub to cancel
 every run that has not completed. A failed read or cancellation stays owed in the
@@ -3222,7 +3226,9 @@ directories):
 
 - `index.db` in its data directory, a cache of what the logs say so that a listing need
   not read every log. Deleting it loses nothing: `moxi rounds list` builds it again from
-  the logs.
+  the logs. Each write brings it up to date before it lets its lock go; a write that
+  other commands writing keep from it for 5 s tries once more, for up to 2 s, and only
+  then warns that what is kept was not brought up to date, which the next write does.
 - Lock files in its state directory, `locks/projects/<key>.lock` for a project's log,
   `locks/rounds/<key>/<slug>.lock` for a round's, matching locks under
   `locks/project-renders` and `locks/round-renders` for their generated files, and
@@ -4457,8 +4463,10 @@ to 2 s, and a rounds process killed outright may leave the last 2 s out of it.
 
 - An interrupt here (Ctrl-C or SIGINT) closes the session's input. The lane ends the
   command as an interrupt there would, SIGINT, 30 s, then SIGKILL to what is left, frees
-  its place and removes the tree. rounds waits up to 45 s for ssh, then kills it; a
-  second interrupt kills it at once, and the lane still ends its run the same way.
+  its place and removes the tree. rounds waits up to 45 s for ssh, then asks it to end
+  (SIGTERM), so it closes its connection and the lane's session goes at once, and kills
+  it only if it is still there after machines' grace for an ssh it stops (3 s); a second
+  interrupt does the same at once, and the lane still ends its run the same way.
   Nothing is recorded. A rounds process ended by SIGTERM or killed outright closes the
   session with it, and the lane ends its run the same way.
 - The time limit is applied on the lane, and the run is recorded as ended at its limit.

@@ -14,6 +14,7 @@ import pytest
 from moxi.config import ConfigError
 from test_check_by_ci import made, marker_command  # noqa: F401 -- fixture
 from test_ci import bare_remote  # noqa: F401 -- used by the made fixture
+from test_gitreads import ODD_NAME, with_files
 from test_queue_join import no_lander_process, repo  # noqa: F401 -- fixtures
 
 from moxi_rounds import (checking, cloud_check, commission_block, log, prechecking,
@@ -560,6 +561,24 @@ def test_a_byte_of_the_result_file_that_is_not_utf_8_is_replaced(
     assert ask().state == cloud_check.RED
     [ran] = events(path, checking.RAN)
     assert ran["failed_ids"] == ["t::\ufffd"]
+
+
+def test_a_result_commit_adding_a_file_whose_name_is_not_utf_8_is_unusable_and_names_it(
+        made, configure, repo):  # noqa: F811 -- fixtures
+    _path, tree, _bare = made()
+    branch = ask().branch
+    code = lane_push(tree, branch)
+    head = with_files(tree, code, {
+        cloud_check.RESULT_FILE.encode(): json.dumps(result(tree, repo)).encode(),
+        ODD_NAME: b"odd\n"}, message="cloud check result [skip ci]")
+    tree.git("push", "-q", "origin", f"{head}:refs/heads/{branch}")
+
+    found = cloud_check.read_result(tree.root, remote="origin", branch=branch,
+                                    tip=tree.rev(), base=repo.rev("main"))
+
+    assert found.state == cloud_check.UNUSABLE
+    assert found.why == (f"the result commit changes {cloud_check.RESULT_FILE}, "
+                         f"caf\\xe9.txt, not {cloud_check.RESULT_FILE} alone",)
 
 
 def test_a_result_on_other_code_is_unusable(made, configure, repo, tmp_path):  # noqa: F811
