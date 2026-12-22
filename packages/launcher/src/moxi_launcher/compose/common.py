@@ -10,8 +10,11 @@ environment every `CLAUDE*` name but the user's own Claude configuration and sig
 session carries none of that session's stamps. Then the launch's own
 stamps go in: `MOXI_LAUNCHER_REQUEST` always, `MOXI_TURNS_COMMANDS=exit` when turns is
 installed, the launch additions' environment, usage's warning mark and notes' directory
-when those rows are set, and a memory snapshot seat's variables (`memory_seat`). The stamps alone are what a launch records and `preview` shows;
-the whole environment goes to the child only.
+when those rows are set, a memory snapshot seat's variables (`memory_seat`), and
+`MOXI_LAUNCHER_SCRATCH`, the launch's own scratch folder (`Context.launch_scratch_dir`),
+for every harness and target. `TMPDIR`, `TEMP` and `TMP` stay as the launch's environment
+has them. The stamps alone are what a launch records and `preview` shows; the whole
+environment goes to the child only.
 
 **A value is never cut to fit.** A command line past the system's limit (on Windows the
 whole line, elsewhere one word), or a brief, `values_json` or `argv_json` past the launch
@@ -30,7 +33,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from moxi import files, harnesses, modules, names, paths
 from moxi.modules import CLAUDE_KEEP
@@ -42,7 +45,11 @@ from ..codex_trust import Trust
 from ..folder_trust import GitDirs
 from ..listeners import RELAUNCH_ENV, REQUEST_ENV
 from ..queue_foreground import QUEUE_JOB_ENV
+from ..scratch import SCRATCH_ENV
 from ..skills import Skill
+
+if TYPE_CHECKING:
+    from .codex import UserConfig as CodexUserConfig
 
 #: The first line of the identity block.
 HEADER = "--- LAUNCH IDENTITY (stamped at launch) ---"
@@ -76,6 +83,9 @@ CODEX_KEEP = frozenset({
     # How it connects.
     "CODEX_CA_CERTIFICATE",
 })
+
+#: The row a launch's scratch folder is added to, on each harness whose catalog has it.
+SCRATCH_ADD_DIR = "add_dir"
 
 #: The two classes of the keep-lists' names and the provider names, for a replay.
 RECORDED, CREDENTIAL = "recorded", "credential"
@@ -310,6 +320,12 @@ class Context:
     codex_trust: Trust | None = None
     pi_trust: Trust | None = None
     pi_fork_file: str | None = None
+    #: The launch's own scratch folder's absolute path (`scratch.place_of`), stamped as
+    #: `SCRATCH_ENV`; None stamps nothing.
+    launch_scratch_dir: str | None = None
+    #: What a Codex launch read of the user's `config.toml` for its scratch folder
+    #: (`codex.UserConfig`); None for every other launch.
+    codex_config: CodexUserConfig | None = None
     runs_dir: str = ""
     skills: tuple[Skill, ...] | None = None
     skills_dir: str = ""
@@ -355,11 +371,12 @@ class Context:
     def options(self, values: Mapping[str, object]) -> dict[str, str]:
         """The stamps beyond the request's own: the option rows', then the replay's, then
         a memory snapshot seat's (`memory_seat.Seat.stamps`), then a queued run's job
-        id."""
+        id, then the launch's scratch folder (`SCRATCH_ENV`)."""
         job = {QUEUE_JOB_ENV: self.queue_job} if self.queue_job else {}
         seat = dict(self.seat.stamps) if self.seat is not None else {}
+        scratch = {SCRATCH_ENV: self.launch_scratch_dir} if self.launch_scratch_dir else {}
         return {**option_stamps(values, queue_stop=self.queue_stop), **self.extra_stamps,
-                **seat, **job}
+                **seat, **job, **scratch}
 
 
 @dataclass(frozen=True)
@@ -452,6 +469,22 @@ def recorded(harness: str, values: Mapping[str, object], mode: str,
     kept = {name: value for name, value in values.items()
             if not (name in rows and rows[name].owned and name not in catalog.launcher())}
     return {**kept, "mode": mode, "not_applied": list(not_applied)}
+
+
+def with_launch_scratch(harness: str, mode: str, applied: Mapping[str, object],
+                     ctx: Context) -> dict[str, object]:
+    """`applied` with the launch's scratch folder (`ctx.launch_scratch_dir`) after its own
+    `add_dir` entries, once, where `harness`'s catalog has the row and `mode` takes it;
+    as it is otherwise. Composed only: the launch's values never hold it."""
+    out = dict(applied)
+    row = catalog.load(harness).rows.get(SCRATCH_ADD_DIR)
+    if not ctx.launch_scratch_dir or row is None or mode not in row.modes:
+        return out
+    given = [str(item) for item in out.get(SCRATCH_ADD_DIR) or ()]
+    if ctx.launch_scratch_dir not in given:
+        given.append(ctx.launch_scratch_dir)
+    out[SCRATCH_ADD_DIR] = given
+    return out
 
 
 def cwd_of(values: Mapping[str, object]) -> str:
@@ -1220,6 +1253,7 @@ __all__ = ["BASE_NAMES", "BASE_PREFIXES", "CALLER_FIRST_NAMES", "CODEX_KEEP", "C
            "instructions_path", "limit_mark", "locator", "no_credentials", "option_stamps",
            "options_path", "prompt_path", "relaunch_holds", "stop_holds",
            "launch_env", "replay_env", "scratch_dir", "scratch_name", "scratch_root",
+           "SCRATCH_ADD_DIR", "with_launch_scratch",
            "scratch_root_problem", "scrub", "seat_text",
            "settings_arg",
            "settings_content", "settings_file", "settings_path",

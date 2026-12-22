@@ -879,6 +879,24 @@ def test_if_due_sends_and_waits_and_yields_to_a_run_on_record(waits):
     assert isinstance(again, checking.NotRun) and again.exit_code == 0
 
 
+def test_if_due_asks_and_sends_afresh_when_a_later_green_here_no_longer_counts(
+        waits, start_set, write_config):
+    waits.on_sleep = lambda n: waits.answer()
+    assert waits.run().state == "green"
+    write_config('[projects.proj-a]\nland = "queue"\ncheck_by = "cloud"\n'
+                 f"check = {{ command = {toml(FAILS)}, scoped = {toml(PASSES + ' now')} }}\n")
+    assert checking.check(ROUND, "B1", by="coder", local=True).passed
+    start_set()
+    assert waits.run().already and len(waits.cloud.fires) == 1
+
+    done = waits.run(wait_for_result=False, if_due=True)
+    again = waits.run(wait_for_result=False, if_due=True)
+
+    assert (done.state, done.already, len(waits.cloud.fires)) == ("green", False, 2)
+    assert isinstance(again, checking.NotRun) and again.exit_code == 0
+    assert waits.kinds().count("check.requested") == 2
+
+
 def test_a_plain_check_asks_and_reads_and_never_sends(waits):
     first, second = waits.run(wait_for_result=False), waits.run(wait_for_result=False)
 

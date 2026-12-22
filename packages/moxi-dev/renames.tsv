@@ -6131,6 +6131,7 @@ services	packages/services/tests/test_page_table.py	-	name	test_commands_are_red
 services	packages/services/tests/test_projects_link.py	test_a_read_that_fails_raises	name	holder	conn
 services	packages/services/tests/test_store.py	test_a_store_held_locked_past_the_wait_is_busy	name	holder	conn
 services	packages/services/tests/test_verdict.py	gate_.set()	keep	set	set
+services	packages/services/tests/test_schedule_guard.py	release.set()	keep	set	set
 sessions	packages/sessions/src/moxi_sessions/api.py	"sessions_folders", "session_opened", "session_facts"), "lists"),	use	sessions_folders	session_dirs
 sessions	packages/sessions/src/moxi_sessions/api.py	* `read_back(path, *, block, limit, head=False)`: a record read backwards, its lines	use	head=False	read_head=False
 sessions	packages/sessions/src/moxi_sessions/api.py	* `records_back(source, *, kinds=None, block=BLOCK, limit=BACK_LIMIT, head=False)`: the	use	head=False	read_head=False
@@ -9330,6 +9331,11 @@ turns	packages/turns/tests/test_acp_interactions.py	judging.set()	keep	set	set
 turns	packages/turns/tests/test_shipped_guards.py	"any", ("prompts",), "deny", "guards.question_mode")	keep	any	any
 turns	packages/turns/src/moxi_turns/acp/grok.py	TABLE_RULE_KINDS = {"any": ASKED_KINDS, "bash": frozenset({"execute"}),	keep	any	any
 turns	packages/turns/src/moxi_turns/acp/grok.py	tool = rule.get("tool", "any")	keep	any	any
+turns	packages/turns/src/moxi_turns/claude_cloud.py	**The environment.** The check starts with an environment of its own: `HOME`, `PATH` and	keep	HOME	HOME
+turns	packages/turns/src/moxi_turns/claude_cloud.py	LOCATION_ENV = ("CLAUDE_CONFIG_DIR", "HOME", "MOXI_HOME", "XDG_CACHE_HOME",	keep	HOME	HOME
+turns	packages/turns/src/moxi_turns/claude_cloud.py	out.setdefault("HOME", str(paths.home(env)))	keep	HOME	HOME
+turns	packages/turns/tests/test_claude_cloud_check.py	self._over.set()	keep	set	set
+turns	packages/turns/tests/test_cloud_seal.py	moxi_config._change(s.module, s.key, "set", s.text, by="test", text=True)	keep	set	set
 turns	packages/turns/tests/test_shipped_guards.py	{"claude": ("AskUserQuestion",), "copilot": ("AskUserQuestion",)}, "any",	keep	any	any
 turns	packages/turns/tests/test_shipped_guards.py	"grok": ("ask_user_question",)}, "any",	keep	any	any
 ui	packages/ui/src/moxi_ui/shots.py	CHANGED = "changed"	keep	changed	changed

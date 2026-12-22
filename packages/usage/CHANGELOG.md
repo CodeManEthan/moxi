@@ -7,6 +7,11 @@
   are capped to. `moxi doctor usage`'s `models.unpriced` also names a model with no
   cache-read price of its own and says what each model's marks would go by, and
   interface 18 adds `session_estimates`, the models a session was told of.
+- Usage records an unscheduled reset, a window whose share fell from 5% or more to 1% or
+  less before its reset time, in a new `unscheduled_resets` table of the readings store,
+  shows it in `moxi usage limits`, its `--json` and the page, and tells it through a new
+  `[[notice]]` kind, `unscheduled-reset`, to the recipients its row names; with no such
+  row nobody is told.
 - A window's rate still turns `changed` when one of its climbs had no use on this machine:
   such a climb among the newest three counts as above any rate. A job whose requests
   reported no token count at all has no recorded tokens, so its cost is unknown, not 0.

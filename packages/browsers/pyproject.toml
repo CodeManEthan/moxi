@@ -22,6 +22,11 @@ classifiers = [
 ]
 dependencies = ["moxi>=0.1.15,<0.2"]
 
+[project.optional-dependencies]
+# Finding the agent session a browsers command runs in. browsers reaches turns only
+# through moxi.modules.load.
+turns = ["moxi-turns>=0.2.12,<0.3"]
+
 [project.urls]
 Homepage = "https://github.com/CodeManEthan/moxi"
 Repository = "https://github.com/CodeManEthan/moxi"
