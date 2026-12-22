@@ -16,6 +16,20 @@
   `needs_guards`, and a resume or relaunch passes it again. Where a condition fails, the
   `off-posture` refusal names it. No harness qualifies yet, so nothing changes until one
   does. The queue's three preset checks read the same grant. Needs turns interface 9.
+- A new launch row, `usage_cli` (`off`, the default, `own` or `all`), says which usage
+  commands a launched agent may run. Every launch stamps its level under usage's
+  `MOXI_USAGE_CLI` once the installed usage offers interface 16, and a launch made inside
+  a session takes none of its parent's. Interface 9 adds `own_sessions`, the session ids
+  of the caller's launch and of every run of its queued job, read from the launch log.
+- A Codex launch with live web search on (`--search`, a preset's or the page's `search`,
+  or a `web_search` override of `live` or `indexed`) starts without `--off-posture`, and
+  prints one warning saying Codex searches the web without asking and Moxi's guards don't
+  check its searches. Under turns' Codex host `--search` is now taken, as the host's
+  `--option web_search="live"`.
+- A `stop` listener (`listen_handoff.hold`) holds a build job's marked run once at a Stop
+  past its notice mark while its hand-off file's first line names no state, with a line
+  naming that file. `round_step.is_build_job` says whether a job is a build job: a build
+  or fix brief with a `hand_in_root` of its own.
 - `moxi doctor` has a row `session.clock`, with cache installed: it fails when a live launch
   with keep-warm on or a clear or compact at expiry set has a session cache's watcher
   doesn't cover, naming the launch, the setting and the folder. It warns when the launch log

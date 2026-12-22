@@ -2511,37 +2511,78 @@ appends a dropped row for every listed source without deleting history. After a 
 a result that reached someone is still recorded, so a later refusal doesn't list the
 notice again.
 
-The 15-minute rounds notice timer also watches the read-only result of `moxi
-rounds next`. Each round or stage obligation has its own semantic clock. After
-`defaults.stall_notice_minutes` (60 by default, project-overridable from 10 through
-1440), the owner and current round lead receive one notice for that unchanged revision.
+The 15-minute rounds notice timer tells work that started and then sat free. A stage
+has started when it has an open build, or when its lead recorded a start and its
+commission is ready. A round's own step (`design`, `verify-design`, a step of the
+user's own) has started when the round has a claim of it, or a frozen design; `retro`
+is never told. A switch the lead owes has started once its build has landed. A stage
+nobody commissioned or gave a start is not a stall.
+
+Started work is not told while a queue job of it is open, a launch runs in its
+worktree (a round's own step: in the round's folder), the merge queue has it waiting
+or in a batch, it was commissioned on another machine, it waits on another stage or
+round, it is marked held, or it waits for the operator. A member the lander handed
+back is not in hand.
+
+The wait starts when a pass first finds the work free, and only ever starts later.
+After `defaults.stall_notice_minutes` (60 by default, project-overridable from 10
+through 1440) with nothing touching it, the queue owner is told every stall of that
+pass in one message, and each round's lead is told its own, once. A lead who is the
+owner is told once. A touch is an event in the round's log that names the work
+(`act.agent` does not), a commit on the build's branch, the end of a queue job of it,
+or a new row about it in the merge queue's file. Touched work starts its wait over.
+Every message of a pass is written down before the first is sent, and a later pass
+sends one again only when comms holds nothing for it and no result was recorded. A
+stall counts as told for each recipient apart: a pass that stops after the owner's
+message and before a lead's tells that lead on the next pass, and the owner nothing
+more. A pass confirms the stalls it found still free in its own `pass` row; a stall
+gets a row of its own again only when its step changes. A stall no pass has confirmed
+for 45 minutes, as when its round can't be read, starts its wait over. The stalls and
+held jobs of a round that ended, or that its project no longer lists, end; those of a
+round or project that can't be listed stay.
+
 Where comms offers the heads-up (its interface 6), the tell names the stall's subject,
-`<round> <stage> <step> ready, not started`, and comms sends one heads-up to its
-heads-up name when the lead's copy is held because the lead's session is cold or no
-session holds the name.
-Durable operator work is exempt, a switch step that is the operator's or waits on the
-operator's answer among it. Open stalls appear in `moxi rounds list`, `moxi rounds
-next --json` and the Rounds page even when comms is unavailable. The timer is off until
-`notices.timer = true` is set in rounds' config. While it is off, a failed notice waits
-for a later lander to retry it, and no stall is found or told.
+`<round> <stage> stuck at <step>`, or `N stages stuck` for several, and comms sends
+one heads-up to its heads-up name when the lead's copy is held because the lead's
+session is cold or no session holds the name. Each stall names what to do next.
 
-An install step is not operator work. The timer keeps one clock for each install prefix
-and host that is behind, from its oldest open install step. Its one notice names every
-round and stage that install does not carry and both the recorded update line and `moxi
-rounds installed`. A later landing adds another step to `next` and `show` but sends no
-second notice. Once an installed run closes all of that install's steps, its next
-landing starts a new clock. Each step is owed by its project's director, or by its
-round's lead when no director is set, and every owner of a step there gets the notice
-once, as its named copy, with the queue owner. When the steps have more than one owner,
-the notice names each step's (`owed by <name>`). An owner whose first step there lands
-while the install is still behind starts its own clock and is told once; a later step
-for an owner already told sends nothing.
+```text
+2 stages are stuck: work started, and no job, session or queue has it now.
+- proj/accounts-list B4: put out of the merge queue, untouched since Dec 14, 3:25 AM. Next: moxi rounds finish proj/accounts-list B4
+```
 
-`notices.tell_stalls` (true by default) is the switch of the stall part alone. Set it to
-false and the timer still closes install steps, retries lander notices, Landed lines and
-the stall notices comms already accepted, and starts ready stages, but it reads no round
-for stalls and records none. `moxi rounds list`, `moxi rounds next` and the Rounds page
-then show no stall, those found before included.
+A stage whose only jobs have been held for over 3 days is marked in `moxi rounds
+list` as `job held since DATE`. No message is sent for it. Open stalls appear in
+`moxi rounds list`, `moxi rounds next --json` and the Rounds page even when comms is
+unavailable. The record is `stalls.jsonl` in rounds' state folder. `notices.jsonl` is
+an old store: nothing reads or writes it, and it may be deleted. The timer is off
+until `notices.timer = true` is set in rounds' config. While it is off, a failed
+notice waits for a later lander to retry it, and no stall is found or told.
+
+When the launcher, a repo's merge queue, a round's log or git can't be read, the pass
+neither tells nor ends a row that depends on it, and says so on its error output. No
+launcher installed means there are no jobs to read, and the rest of the rule holds.
+A launcher older than interface 7 is treated as unreadable. A job's folder or a
+session's folder is the work's place by the core's path rule: symlinks resolved, and
+case folded on macOS and Windows.
+
+An install step is not operator work, and it is not a stall. The timer keeps one wait
+for each install prefix and host that is behind, from its oldest open install step.
+Its one notice names every round and stage that install does not carry and both the
+recorded update line and `moxi rounds installed`. A later landing adds another step to
+`next` and `show` but sends no second notice. Once an installed run closes all of that
+install's steps, its next landing starts a new wait. Each step is owed by its project's
+director, or by its round's lead when no director is set, and every owner of a step
+there gets the notice once, as its named copy, with the queue owner. When the steps
+have more than one owner, the notice names each step's (`owed by <name>`). An owner
+whose first step there lands while the install is still behind starts its own wait and
+is told once; a later step for an owner already told sends nothing.
+
+`notices.tell_stalls` (true by default) is the switch of the stall part alone. Set it
+to false and the timer still closes install steps, retries lander notices, Landed
+lines and the stall notices comms already accepted, and starts ready stages, but it
+reads no round for stalls and records none. `moxi rounds list`, `moxi rounds next`
+and the Rounds page then show no stall, those found before included.
 
 ### Throughput
 

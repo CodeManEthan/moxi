@@ -422,7 +422,7 @@ line = "Retries queue notices and tells the queue owner about stalled rounds."
 [notices.tell_stalls]
 type = "bool"
 default = true
-doc = "Look for stalled round obligations in each notice pass, tell them, and show them. When false the pass still closes install steps, retries notices and starts ready stages, but reads no round for stalls, and next, the list and the page show none."
+doc = "Look for work that started and then sat free, tell it once it has been untouched for stall_notice_minutes, and show it. When false the pass still closes install steps, retries notices and starts ready stages, but reads no round for stalls and records none, and next, the list and the page show none."
 read = "use"
 label = "Tell stalled rounds"
 line = "Off, the notice timer does its other jobs and no stall is found or shown."

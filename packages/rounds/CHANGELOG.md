@@ -10,6 +10,24 @@
   which `show` and `list` show and the project's lead is told of; the notice timer's pass
   makes the due groups by itself. Five new keys: `small_fixes`, `small_fixes_files`,
   `small_fixes_most`, `small_fixes_least` and `small_fixes_days`.
+- The rounds notice pass tells work that started and then sat free, once it has been
+  untouched for `defaults.stall_notice_minutes`. A stage nobody has taken up is not a
+  stall. The queue owner gets every stall of a pass in one message, and each round's
+  lead gets its own, once; a lead who is the owner is told once. Where comms offers
+  the heads-up, the subject is `<round> <stage> stuck at <step>`, or `N stages stuck`
+  for several. The record is `stalls.jsonl`. `notices.jsonl` is no longer read or
+  written and may be deleted; it stays declared so uninstalling rounds still removes
+  it. `moxi rounds list` marks a stage whose only jobs have been held for over 3 days
+  (`job held since DATE`) and sends nothing for it. With the launcher installed, the
+  pass reads its jobs through interface 7; an older launcher tells no stall and ends
+  none. Every message of a pass is written before the first is sent, and a stall
+  counts as told for each recipient apart, so a pass that stops part way tells each
+  recipient once. The pass row confirms the stalls still free, so `stalls.jsonl` gains
+  a stall's row only when its step changes, and a pass folds the record once. A job or
+  session folder spelled in another case holds the work on macOS and Windows. The
+  stalls and held jobs of a round that ended or is no longer listed end. An install
+  that is behind still gets one notice per prefix, host and step owner, and its steps
+  are not stalls. The pass that tells reads each repo's open builds once.
 - A project with no shot runner of its own can set `render.command` to `moxi ui shots`
   (moxi-ui), whose index `moxi rounds render` takes as any command's. The README's "The
   render index" points to the line to copy.

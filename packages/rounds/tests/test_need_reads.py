@@ -181,6 +181,12 @@ def test_check_due_reads_the_needed_round_once(planned, reads):
 
 
 def test_a_timer_pass_reads_the_needed_round_once_for_its_needs(planned, reads):
+    # A stage nobody has started is not asked, so the pass reads nothing until a
+    # build of the needing round is open.
+    own, _other = planned
+    append(own, "build.commissioned",
+           {"stage": "B1", "repo": "proj-a", "branch": "w1", "base": BASE,
+            "target": "main", "builder": "coder", "build": "0123456789abcdef"})
     reads.needs = reads.all = 0
     notice_timer.scan(comms=None)
     assert reads.needs == 1

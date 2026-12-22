@@ -977,20 +977,18 @@ def test_a_package_of_another_project_is_untouched(project, write_config):
 
 def test_a_failure_in_the_pass_stops_neither_the_self_start_nor_the_stalls(
         project, write_config, monkeypatch):
-    from moxi_rounds import notices
-
     write_config(GROUPED)
     ran = []
     monkeypatch.setattr(small_fixes, "pass_due",
                         lambda **kwargs: (_ for _ in ()).throw(RuntimeError("placeholder")))
     monkeypatch.setattr(starting, "start_ready", lambda **kwargs: ran.append("start"))
-    real = notices.folded
-    monkeypatch.setattr(notices, "folded",
-                        lambda **kwargs: ran.append("stalls") or real(**kwargs))
+    real = notice_timer._tell_free
+    monkeypatch.setattr(notice_timer, "_tell_free",
+                        lambda *args, **kwargs: ran.append("stalls") or real(*args, **kwargs))
 
     scan(FakeComms())
 
-    assert "start" in ran and ran[ran.index("start") + 1:] == ["stalls"]
+    assert ran == ["start", "stalls"]
 
 
 def test_the_pass_works_with_tell_stalls_false(project, write_config):

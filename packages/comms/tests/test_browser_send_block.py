@@ -83,14 +83,31 @@ def test_a_placed_box_sends_once_and_says_how_it_went(page_shell, rig, ui_contex
     box.locator("textarea").fill("The parser change is yours.")
     expect(send_button).to_be_enabled()
     expect(send_button).to_have_class("go")
+    # The queue's first read after the send is refused (the page server's in-flight cap);
+    # the block reads it again. The send itself goes once.
+    reads, sends = [], []
+
+    def refuse_first(route) -> None:
+        reads.append(route.request.url)
+        if len(reads) == 1:
+            route.fulfill(status=503, body="")
+        else:
+            route.continue_()
+
+    page.route("**/m/comms/api/queue?*", refuse_first)
+    page.on("request", lambda request: sends.append(request.method)
+            if request.url.endswith("/m/comms/api/send") else None)
     send_button.click()
     expect(dry.locator(".k")).to_have_text(re.compile(rf"^Sent {T}$"))
     # The queue read after the answer says how many now wait. The block offers no Take back,
     # so its receipt doesn't promise one.
     expect(dry.locator(".d")).to_have_text("1 message now waits for it.")
+    assert len(reads) >= 2 and sends == ["POST"], (reads, sends)
     expect(box.locator("textarea")).to_have_value("")
     posted = machine_line.parse(last(rig).content)
     assert (posted.text, posted.recipients) == ("The parser change is yours.", ("planner",))
+    assert [m.content for m in rig.record.history(rig.names_channel)].count(
+        last(rig).content) == 1
     ui_width_check(page, width=390)
 
 
