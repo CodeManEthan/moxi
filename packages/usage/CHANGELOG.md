@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `moxi usage limits` says what a window's fill time rests on: `full by 7:40 PM on a
+  straight line over the last 60 minutes`, the minutes being `limits.projection_minutes`.
 - The model table knows Claude Opus 5.6 and Claude Sonnet 5.6: their prices, Opus 5.6's
   fast tier and their 1M-token windows. Before, a session on either had no context
   window and no restart point, so its context warning never came.
