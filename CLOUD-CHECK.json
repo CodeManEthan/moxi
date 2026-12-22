@@ -1,0 +1,21 @@
+{
+  "tip": "2ba6c689a2af363cef5da36580e9044eaab1961b",
+  "base": "a6afb15ee7e56193034b90db7648f156ccc40a96",
+  "command": "uv run --locked moxi-dev check --base 'a6afb15ee7e56193034b90db7648f156ccc40a96'",
+  "exit": 1,
+  "packages": {
+    "turns": "not run",
+    "launcher": "not run"
+  },
+  "failed_ids": [
+    "static: renames packages/turns/tests/test_shipped_guards.py:107 string lookup still names 'any'"
+  ],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {},
+  "duration_s": 283,
+  "failure_text": {
+    "static: renames packages/turns/tests/test_shipped_guards.py:107 string lookup still names 'any'": "moxi-dev check: renames: leftover: packages/turns/tests/test_shipped_guards.py:107: string lookup still names 'any'"
+  },
+  "notes": "Static step renames failed on a line the build added (not in BASE), so no suites ran (turns, launcher not run). git 2.43.0 (git-core PPA blocked by proxy)."
+}
