@@ -1,4 +1,10 @@
-"""Durable round-stall notices and their semantic obligation clocks."""
+"""The stall record, and the fingerprint of one obligation's inputs.
+
+Stalls are kept in `stalls.jsonl` (`STALLS`): a `free` row, a `told` row, a `sent`
+row for each result of telling it, an `ended` row, a `pass`, and a `job-held` row.
+`notices.jsonl` (`RECORD`) is an old store: nothing here reads or writes it.
+`stalled_rows` gives the stalls that were told and whose free row has not ended.
+"""
 
 from __future__ import annotations
 
@@ -6,7 +12,7 @@ import hashlib
 import json
 import time
 from collections.abc import Mapping
-from dataclasses import asdict, is_dataclass
+from dataclasses import asdict, dataclass, is_dataclass
 from datetime import UTC, datetime
 
 from moxi import files
@@ -15,15 +21,26 @@ from . import builds, decisions, flows, log, paths, questions, queue_file, switc
 from . import settings as own
 
 RECORD = "notices.jsonl"
+STALLS = "stalls.jsonl"
 SEEN = "seen"
 SENT = "sent"
 CLEARED = "cleared"
 DUE = "due"
+FREE = "free"
+TOLD = "told"
+ENDED = "ended"
+PASS = "pass"
+JOB_HELD = "job-held"
+WHOLE = "whole"
+#: A free row no pass has confirmed for this long ends, and a new one starts.
+CONFIRM_S = 45 * 60
+#: How long a stage's only jobs stay held before the list marks them.
+HELD_JOB_S = 3 * 86400
 
 
 def record_file(env=None):
-    """The non-rebuildable rounds notice record."""
-    return paths.state_dir(env) / RECORD
+    """The stall record. The page's change token follows this file."""
+    return paths.state_dir(env) / STALLS
 
 
 def read(*, env=None) -> list[dict]:
@@ -213,25 +230,198 @@ def open_rows(*, env=None) -> list[dict]:
     return [row for row in folded(env=env).values() if row.get("cleared") is None]
 
 
+@dataclass
+class FreeRow:
+    """One open free row: `at` is when it started, `confirmed` the last pass that
+    found it still free."""
+
+    id: str
+    name: str
+    scope: str
+    step: str
+    at: str
+    confirmed: str
+
+
+@dataclass
+@dataclass
+class ToldRow:
+    """One message written before it was sent."""
+
+    id: str
+    recipient: str
+    owner: bool
+    text: str
+    stalls: tuple
+    key: tuple
+    heads_up: str | None
+    at: str
+
+
+@dataclass
+class HeldJob:
+    """The first time a pass saw a stage whose only open jobs were held."""
+
+    id: str
+    name: str
+    scope: str
+    at: str
+
+
+@dataclass
+class Book:
+    """The stall record folded: open free rows, told messages, sent results, ended
+    ids, pass stamps and open job-held rows."""
+
+    free: dict[str, FreeRow]
+    told: dict[str, ToldRow]
+    sent: dict[str, list]
+    ended: set[str]
+    passes: list[str]
+    held: dict[str, HeldJob]
+
+
+def _stalls_of(event: dict) -> tuple:
+    raw = event.get("stalls")
+    if not isinstance(raw, list):
+        return ()
+    found = []
+    for one in raw:
+        if not isinstance(one, dict) or not one.get("free"):
+            continue
+        found.append({"name": str(one.get("name") or ""),
+                      "scope": str(one.get("scope") or WHOLE),
+                      "step": str(one.get("step") or ""),
+                      "free": str(one["free"]),
+                      "since": str(one.get("since") or "")})
+    return tuple(found)
+
+
+def book(*, env=None) -> Book:
+    """The stall record folded, oldest first. Events this record does not keep are
+    passed over."""
+    free: dict[str, FreeRow] = {}
+    told: dict[str, ToldRow] = {}
+    sent: dict[str, list] = {}
+    ended: set[str] = set()
+    passes: list[str] = []
+    held: dict[str, HeldJob] = {}
+    for event in read(env=env):
+        kind = event.get("event")
+        identity = str(event.get("id") or "")
+        if kind == ENDED and event.get("id"):
+            ended.add(identity)
+            free.pop(identity, None)
+            held.pop(identity, None)
+        elif kind == FREE and identity and identity not in ended:
+            row = free.get(identity)
+            at = str(event.get("at") or "")
+            if row is None:
+                free[identity] = FreeRow(
+                    identity, str(event.get("name") or ""),
+                    str(event.get("scope") or WHOLE), str(event.get("step") or ""),
+                    at, str(event.get("confirmed") or at))
+            else:
+                free[identity] = FreeRow(
+                    identity, row.name, row.scope,
+                    str(event.get("step") or row.step), row.at,
+                    str(event.get("confirmed") or row.confirmed))
+        elif kind == TOLD and identity:
+            key = event.get("key")
+            told[identity] = ToldRow(
+                identity, str(event.get("recipient") or ""),
+                bool(event.get("owner")), str(event.get("text") or ""),
+                _stalls_of(event),
+                tuple(key) if isinstance(key, list) else (),
+                event.get("heads_up") if isinstance(event.get("heads_up"), str) else None,
+                str(event.get("at") or ""))
+        elif kind == SENT and event.get("told"):
+            sent[str(event["told"])] = list(event.get("delivery") or [])
+        elif kind == PASS and event.get("at"):
+            passes.append(str(event["at"]))
+        elif kind == JOB_HELD and identity and identity not in ended:
+            if identity not in held:
+                held[identity] = HeldJob(
+                    identity, str(event.get("name") or ""),
+                    str(event.get("scope") or ""), str(event.get("at") or ""))
+    return Book(free, told, sent, ended, passes, held)
+
+
+def _delivery(rows: list[dict]) -> list[dict]:
+    """Delivery rows with the fields `next`, the list and the page read, one per
+    recipient."""
+    found = []
+    seen = set()
+    for one in rows:
+        if not isinstance(one, dict):
+            continue
+        who = one.get("to")
+        if who in seen:
+            continue
+        seen.add(who)
+        found.append({key: one.get(key) for key in
+                      ("to", "delivery", "owner", "why", "message_id")})
+    return found or [{"to": None, "delivery": "pending", "owner": True, "why": "",
+                      "message_id": None}]
+
+
 def stalled_rows(name: str | None = None, *, settings=None, env=None) -> list[dict]:
-    """Open clocks whose notice threshold was reached, optionally for one round; none
-    while `notices.tell_stalls` is false, whatever the record holds. `settings` is what
-    `settings.load()` gives, read now when left out."""
+    """Stalls that were told and whose free row has not ended, optionally for one
+    round; none while `notices.tell_stalls` is false, whatever the record holds.
+    `settings` is what `settings.load()` gives, read now when left out. Each row has
+    `name`, `scope`, `step`, `since` (the free row's time) and `delivery`."""
     settings = own.load() if settings is None else settings
     if not settings["notices.tell_stalls"]:
         return []
-    rows = [row for row in open_rows(env=env) if row.get("due") is not None]
-    if name is not None:
-        rows = [row for row in rows if row.get("obligation", [None])[0] == name]
-    return [{"name": row["obligation"][0], "scope": row["obligation"][1],
-             "step": row["obligation"][2], "since": row.get("at"),
-             "delivery": [{key: delivery.get(key) for key in
-                           ("to", "delivery", "owner", "why", "message_id")}
-                          for delivery in ((row.get("sent") or {}).get("delivery")
-                                           or [{"to": None, "delivery": "pending",
-                                                "owner": True, "why": "",
-                                                "message_id": None}])]}
-            for row in rows]
+    folded = book(env=env)
+    by_free: dict[str, dict] = {}
+    for told in folded.told.values():
+        delivery = _delivery(folded.sent.get(told.id) or [
+            {"to": told.recipient or None, "delivery": "pending", "owner": told.owner,
+             "why": "", "message_id": None}])
+        for stall in told.stalls:
+            row = folded.free.get(stall["free"])
+            if row is None:
+                continue
+            if name is not None and row.name != name:
+                continue
+            kept = by_free.get(row.id)
+            if kept is None:
+                by_free[row.id] = {"name": row.name, "scope": row.scope, "step": row.step,
+                                   "since": row.at, "delivery": list(delivery)}
+            else:
+                have = {one["to"] for one in kept["delivery"]}
+                kept["delivery"].extend(one for one in delivery if one["to"] not in have)
+                kept["step"] = row.step
+    return sorted(by_free.values(), key=lambda one: (one["since"], one["name"], one["scope"]))
+
+
+def held_job_rows(name: str | None = None, *, now: str, settings=None,
+                  env=None) -> list[dict]:
+    """Stages whose only jobs have been held since a time `HELD_JOB_S` before `now`.
+    None while `notices.tell_stalls` is false. `now` is the instant the list is
+    computed, an event stamp."""
+    settings = own.load() if settings is None else settings
+    if not settings["notices.tell_stalls"]:
+        return []
+    found = []
+    for row in book(env=env).held.values():
+        if name is not None and row.name != name:
+            continue
+        if elapsed(row.at, _instant(now) or 0) < HELD_JOB_S:
+            continue
+        found.append({"name": row.name, "scope": row.scope, "since": row.at})
+    return sorted(found, key=lambda one: (one["since"], one["name"], one["scope"]))
+
+
+def _instant(stamp: str | None) -> float | None:
+    """`stamp` as seconds since the epoch, or None when it is not a time."""
+    if not isinstance(stamp, str) or not stamp:
+        return None
+    try:
+        return datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
 
 
 def elapsed(first_at: str, now: float) -> float:
@@ -274,6 +464,35 @@ def operator_wait(group: dict, state, *, core: switches.Core | None = None) -> b
     return True
 
 
-__all__ = ["CLEARED", "DUE", "RECORD", "SEEN", "SENT", "append", "elapsed", "folded",
-           "obligation", "open_rows", "operator_wait", "read", "record_file", "revision",
-           "stalled_rows"]
+__all__ = [
+    "Book",
+    "CLEARED",
+    "CONFIRM_S",
+    "DUE",
+    "ENDED",
+    "FREE",
+    "FreeRow",
+    "HELD_JOB_S",
+    "HeldJob",
+    "JOB_HELD",
+    "PASS",
+    "RECORD",
+    "SEEN",
+    "SENT",
+    "STALLS",
+    "TOLD",
+    "ToldRow",
+    "WHOLE",
+    "append",
+    "book",
+    "elapsed",
+    "folded",
+    "held_job_rows",
+    "obligation",
+    "open_rows",
+    "operator_wait",
+    "read",
+    "record_file",
+    "revision",
+    "stalled_rows",
+]

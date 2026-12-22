@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- The rounds notice pass tells work that started and then sat free, once it has been
+  untouched for `defaults.stall_notice_minutes`. A stage nobody has taken up is not a
+  stall. The queue owner gets every stall of a pass in one message, and each round's
+  lead gets its own, once; a lead who is the owner is told once. Where comms offers
+  the heads-up, the subject is `<round> <stage> stuck at <step>`, or `N stages stuck`
+  for several. The record is `stalls.jsonl`. `notices.jsonl` is no longer read or
+  written and may be deleted; it stays declared so uninstalling rounds still removes
+  it. `moxi rounds list` marks a stage whose only jobs have been held for over 3 days
+  (`job held since DATE`) and sends nothing for it. With the launcher installed, the
+  pass reads its jobs through interface 7; an older launcher tells no stall and ends
+  none.
 - A check in a queued command job of the launcher tells the run queue when it waits
   for the check lock and when it runs (launcher interface 8), so with the launcher's
   `queue.run_waits_max` above 0 it waits outside `queue.commands_max`. It first tries

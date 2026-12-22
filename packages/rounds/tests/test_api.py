@@ -154,6 +154,7 @@ def test_the_calls_hold_what_the_rounds_hold(rounds):
         "step": {"step": "commission", "stage": "B1", "state": "waiting"},
         "counts": {"open": 1, "parked": 1}, "standing": None,
         "stalls": [],
+        "held_jobs": [],
         "ended": None}
     [ended] = api.rounds(status="closed")["rounds"]
     assert (ended["name"], ended["status"]) == (D, "dropped")

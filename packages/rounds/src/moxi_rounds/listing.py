@@ -179,8 +179,11 @@ class Round:
     #: Its lead, as `leads.of` gives it: `{"name", "from"}`, or None with neither its
     #: own nor its project's.
     lead: Mapping | None = None
-    #: Each round obligation whose unchanged threshold was reached.
+    #: Each stall that was told and has not ended.
     stalls: tuple[Mapping, ...] = ()
+    #: Stages whose only open jobs have been held long enough to mark, each
+    #: `{"name", "scope", "since"}`.
+    held_jobs: tuple[Mapping, ...] = ()
 
     def data(self) -> dict:
         if self.unreadable is not None:
@@ -193,6 +196,7 @@ class Round:
                 "counts": dict(self.counts),
                 "standing": self.standing,
                 "stalls": [dict(one) for one in self.stalls],
+                "held_jobs": [dict(one) for one in self.held_jobs],
                 "ended": None if self.ended is None else dict(self.ended)}
 
 
@@ -267,6 +271,8 @@ def rounds(project: str | None = None, *, ended: bool = False, settings=None,
                     lead=leads.chosen(summary.lead, one.home.lead),
                     stalls=tuple(notices.stalled_rows(summary.name,
                                                       settings=one.settings)),
+                    held_jobs=tuple(notices.held_job_rows(
+                        summary.name, now=now, settings=one.settings)),
                     step=_step(summary, one, opened, seen=seen.get(summary.name),
                                on_closed=on_closed, read_git=read_git),
                     standing=next((item.body.get("standing")
@@ -300,7 +306,13 @@ def rounds_as_text(listing: Rounds) -> str:
         design = "" if one.standing is None else f"   design: {one.standing}"
         step = "" if one.ended is not None else f"   step {steps.said(one.step)}"
         stalled = "" if not one.stalls else f"   stalled: {len(one.stalls)}"
-        lines.append(f"{one.name}   {how}   flow {one.flow}{step}{design}{stalled}   {counts}")
+        held = ""
+        if one.held_jobs:
+            held = "   " + ", ".join(
+                f"{row['scope']} job held since {times.moment(row['since'])}"
+                for row in one.held_jobs)
+        lines.append(
+            f"{one.name}   {how}   flow {one.flow}{step}{design}{stalled}{held}   {counts}")
     if not listing.rounds:
         kind = "has ended" if listing.ended else "is open"
         where = "" if listing.project is None else f" of {listing.project}"
