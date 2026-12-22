@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- While the connector module is installed, only a binding of adapter kind `connector`
+  binds the names `[connector] identity` and `identities` list: the daemon refuses
+  another kind `name-reserved`, reading the names at each bind, and mail for such a name
+  waits until the connector binds it. `identity_state` answers `reserved`, module
+  `connector`, for one that is not bound.
 - The connector's `send` tool and a session's comms `send` and `reply` tools take the
   operator's words as `words` (1 to 8 quotes, each exactly as heard) and `asked` (the
   question as it was put), which go on the message's `::words` line after its text and

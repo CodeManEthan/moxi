@@ -1645,8 +1645,9 @@ launch's session id is set at launch, so the session can always be found from it
 A launch made from inside a session drops that session's stamps from the environment it
 passes on: every `CLAUDE*` variable except your own Claude Code configuration and
 sign-in (`CLAUDE_CONFIG_DIR`, the provider switches such as `CLAUDE_CODE_USE_BEDROCK`,
-`CLAUDE_CODE_OAUTH_TOKEN` and the others in the launcher's keep-list), and each
-module's own session stamps. A scratch launch works in `/tmp/scratch-<uid>/<session
+`CLAUDE_CODE_OAUTH_TOKEN` and the others in the core's keep-list, `CLAUDE_KEEP` in
+`moxi.modules`, whose `scrub_claude` the launcher calls), `AI_AGENT`, and each module's own
+session stamps. A scratch launch works in `/tmp/scratch-<uid>/<session
 name>`: a folder named by its session name, under a parent of your own, by your numeric
 uid, made 0700 if missing, which only you may use. `TMPDIR` is not read. The folder's
 name is the session name folded to lowercase letters, digits and single dashes, at most
@@ -2260,7 +2261,14 @@ launcher never clears or compacts a session at a context limit.
   too late for that tool call, the line comes on its own with a later tool call or the
   next prompt, and usage's log says so if it is lost. An endpoint that runs an
   older launcher than the one that last moved the launch log on still tells its session: it
-  reads the log without writing it, and logs both schema versions once. A launch's self relaunch is accepted only where
+  reads the log without writing it, and logs both schema versions once. While the context
+  stays past the mark, each end of one of the main session's subagents brings a reminder
+  through usage: a line of its own, opening "A subagent finished, and you are still past
+  your context limit", that asks the agent to start no new subagents, let running ones
+  finish, and then hand off and relaunch itself, or finish as usual when its work is
+  nearly done. It comes with each such end, and needs no earlier line; none comes while
+  the launch has an open `relaunch` or `exit` run that isn't stale, since the session is
+  already on its way out. It stops nothing and starts nothing: the agent still chooses. A launch's self relaunch is accepted only where
   it is set to `relaunch` and its session can recycle itself: a Claude launch in a slot,
   where slots run, not in a scratch folder, with a handoff folder (with notes installed,
   a notes directory for its folder). It is told only where it is also warned at a mark,

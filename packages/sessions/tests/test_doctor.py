@@ -1,4 +1,4 @@
-"""sessions' doctor rows: one per harness root, then `retention` and `guard`."""
+"""sessions' doctor rows: one per harness root, then `retention`, `guard` and `cloud`."""
 
 from __future__ import annotations
 
@@ -33,10 +33,11 @@ def by_name() -> dict[str, doctor.Row]:
     """The root rows by name, without the `cowork` row, the `archives` row (see
     `test_archives.py`), the `retention` row (see `test_retention.py`), the shell tails,
     the `uploads` row (see `test_upload_formats.py`), the `guard` row (see
-    `test_guard.py`) and the `cut list` row."""
+    `test_guard.py`), the `cut list` row and the `cloud` row (see
+    `test_cloud_doctor.py`)."""
     return {row.name: row for row in doctor.rows()
             if row.name not in ("cowork", "archives", "retention", "shell tails", "uploads",
-                                "guard", "cut list")}
+                                "guard", "cut list", "cloud")}
 
 
 def test_the_rows_are_the_cores_doctor_rows():
@@ -57,7 +58,8 @@ def test_one_row_per_harness_off_when_no_root_is_there(home):
         ("sessions", "retention", "ok"),
         ("sessions", "shell tails", "off"),
         ("sessions", "uploads", "off"),
-        ("sessions", "guard", "off"), ("sessions", "cut list", "off")]
+        ("sessions", "guard", "off"), ("sessions", "cut list", "off"),
+        ("sessions", "cloud", "off")]
     assert str(home / ".claude" / "projects") in rows[0].detail
 
 
