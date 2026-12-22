@@ -3,7 +3,8 @@ place or runs, the other batches are read, built, pushed and landed, and only it
 batch waits for its result. One run of the lander is in the machine's check line at a
 time: a newer batch's check gives way to an older batch's run, and every start gets an
 end on its batch. The check at a red batch's base, each way a batch ends, a lander that
-ended, an install update, a run rerun by hand and the critical hold are here too."""
+ended, an install update, a run rerun by hand, a job cancelled before its try and the
+critical hold are here too."""
 
 from __future__ import annotations
 
@@ -19,8 +20,8 @@ from moxi import proc
 from moxi_dev.testing import PROC_WAIT_S, wait_for
 from test_critical_hold import alone_batches, decisions, history, kept_places, raise_alone
 from test_queue_batch import (  # noqa: F401 -- fixtures
-    IN_SCOPED, LOCAL_FAILED, OTHER, ROUND, Killed, configure, events, fake, lander_pass,
-    queue, ready, repo)
+    IN_SCOPED, LOCAL_FAILED, OTHER, ROUND, Killed, attempt, configure, events, fake,
+    lander_pass, queue, ready, repo, untried_reruns)
 from test_queue_retest import RETEST_SETTING, configure_retest, install_retest
 from test_queue_stack import pass_obj
 
@@ -1003,6 +1004,155 @@ def test_a_run_rerun_by_hand_while_the_check_waits_is_read_as_itself_and_lands_a
     assert fake.cancels == [("101",)] and fake.reruns == []
 
 
+# -- a job cancelled before its try ----------------------------------------------------------------
+
+IN_MACOS = {"job": "macos", "test": "tests/test_a.py::test_one"}
+
+
+def red_after_a_cancel(fake, lander_pass, at_s: float, commit: str | None = None) -> None:
+    """The candidate's CI (`commit`'s alone, when given) reads red with `macos` cancelled
+    before it ran, its one rerun is asked at `at_s` and read going a second later, and
+    then it reads red again, `linux` green and `macos` failed: `macos` is owed its try.
+    The next pass reads that."""
+    def reads(word: str) -> None:
+        if commit is None:
+            fake.word = word
+        else:
+            fake.words[commit] = word
+
+    asked = len(fake.reruns)
+    fake.failed = [IN_MACOS]
+    fake.jobs = [attempt("linux", "failure", 1), attempt("macos", "cancelled", 2)]
+    reads(ci.RED)
+    lander_pass(at_s)
+    assert fake.reruns[asked:] == [(("101",), True)]
+    fake.jobs = [attempt("linux", "", 3), attempt("macos", "", 4)]
+    reads(ci.PENDING)
+    lander_pass(at_s + 1.0)
+    fake.jobs = [attempt("linux", "success", 3), attempt("macos", "failure", 4)]
+    reads(ci.RED)
+
+
+@pytest.mark.parametrize("codes", [[0], [1, 0], [1, 1]],
+                         ids=["green", "red then green", "red twice"])
+def test_a_cancelled_jobs_try_is_asked_once_the_check_is_known_and_only_when_it_passed(
+        repo, ready, fake, lander_pass, configure, codes):
+    configure(LOCAL)
+    local_gated(fake)
+    ready()
+    ready(OTHER, branch="other", file="other.txt")
+    lander_pass(0.0)
+    batch = queue().running()
+    red_after_a_cancel(fake, lander_pass, 1.0)
+    now = batching.ABSENT_S + 3.0
+    for code in codes:
+        lander_pass(now)
+        lander_pass(now + 1.0)
+        assert fake.job_reruns == [] and batching.FAILURES not in kinds_of(batch.id)
+        assert not queue().batch(batch.id).ended and not held().handle.ended()
+        fake.local_code = code
+        let_go(fake)
+        local_gated(fake)
+        now += 2.0
+
+    lander_pass(now)
+
+    assert [one["exit_code"] for one in runs_of(batch.id, batching.LOCAL)] == codes
+    if codes[-1] != 0:
+        assert fake.job_reruns == [] and untried_reruns(batch.id) == []
+        assert [one["failures"] for one in runs_of(batch.id, batching.FAILURES)] == [
+            [IN_MACOS, LOCAL_FAILED]]
+        assert (held().batch, held().head) == (batch.id, True)
+        return
+    assert fake.job_reruns == [("101", "4")]
+    assert batching.FAILURES not in kinds_of(batch.id)
+    fake.word = ci.GREEN
+    fake.jobs[1] = attempt("macos", "success", 5)
+    lander_pass(now + 1.0)
+    assert queue().batch(batch.id).why == batching.LANDED_WHY
+    assert fake.local_starts == [batch.candidate] * len(codes)
+    assert fake.reruns == [(("101",), True)] and fake.job_reruns == [("101", "4")]
+
+
+def test_a_cancelled_jobs_try_and_a_newer_batchs_check_go_on_beside_each_other(
+        repo, ready, fake, lander_pass, configure):
+    lower, upper, _gate = stack_with_newer_check(ready, fake, lander_pass, configure)
+    waiting = held()
+    red_after_a_cancel(fake, lander_pass, 1.0, str(lower.candidate))
+    lander_pass(3.0)
+    lander_pass(4.0)
+    assert fake.job_reruns == [("101", "4")] and len(untried_reruns(lower.id)) == 1
+    assert held() is waiting and not waiting.handle.ended()
+
+    fake.words[str(lower.candidate)] = ci.GREEN
+    lander_pass(5.0)
+
+    assert queue().batch(lower.id).why == batching.LANDED_WHY
+    assert held() is waiting and not waiting.handle.ended()
+    assert batching.LOCAL_ENDED not in kinds_of(upper.id)
+
+
+def test_a_short_pass_asks_a_cancelled_jobs_try_within_the_short_bound(
+        repo, ready, fake, lander_pass, configure):
+    configure(LOCAL_STACK)
+    fake.word = ci.PENDING
+    ready()
+    lander_pass(0.0)
+    ready(OTHER, branch="other", file="other.txt")
+    lander_pass(0.0)
+    lander_pass(0.0)
+    lower, upper = queue().running_batches()
+    assert [one["exit_code"] for one in runs_of(upper.id, batching.LOCAL)] == [0]
+    red_after_a_cancel(fake, lander_pass, 1.0, str(upper.candidate))
+    repo.commit("hand.txt", "a hand commit on main")
+    fake.check_gate = threading.Event()
+    fake.words[str(lower.candidate)] = ci.GREEN
+
+    lander_pass(3.0)
+
+    assert batching.CARRY_CHECK in kinds_of(lower.id) and not fake.started[-1].ended()
+    assert fake.job_reruns == [("101", "4")] and len(untried_reruns(upper.id)) == 1
+    bound = ci.declared(settings.load(), "proj-a").status_timeout_s
+    assert [at for kind, at in fake.bounds if kind == "rerun job"] == [bound]
+
+
+def test_the_base_runs_cancelled_job_has_its_try_before_the_check_at_the_base_starts(
+        repo, ready, fake, lander_pass, configure):
+    configure(LOCAL)
+    main_head = repo.rev("main")
+    fake.local_code = 1
+    fake.full_word = ci.PENDING
+    ready()
+    for now in range(4):
+        lander_pass(float(now))
+    batch = queue().running()
+    assert [one["exit_code"] for one in runs_of(batch.id, batching.LOCAL)] == [1, 1]
+    fake.full_word = ci.RED
+    fake.jobs = [attempt("linux", "failure", 1, run="303"),
+                 attempt("macos", "cancelled", 2, run="303")]
+    lander_pass(4.0)
+    assert fake.reruns == [(("303",), True)]
+    fake.full_word = ci.PENDING
+    fake.jobs = [attempt("linux", "", 3, run="303"), attempt("macos", "", 4, run="303")]
+    lander_pass(5.0)
+    fake.full_word = ci.RED
+    fake.jobs = [attempt("linux", "success", 3, run="303"),
+                 attempt("macos", "failure", 4, run="303")]
+    lander_pass(6.0)
+    lander_pass(7.0)
+    assert fake.job_reruns == [("303", "4")] and main_head not in fake.local_starts
+
+    fake.full_word = ci.GREEN
+    fake.jobs[1] = attempt("macos", "success", 5, run="303")
+    for now in range(8, 11):
+        lander_pass(float(now))
+
+    assert fake.local_starts.count(main_head) == 1
+    assert queue().main_at(main_head)["event"] == queue_file.GREEN
+    assert queue().batch(batch.id).why == batching.LANDED_WHY
+    assert fake.job_reruns == [("303", "4")] and untried_reruns(batch.id) == []
+
+
 # -- the critical hold ---------------------------------------------------------------------------
 
 def alone_joins(ready, name: str = OTHER) -> None:
@@ -1114,6 +1264,63 @@ def test_a_check_that_passes_in_the_pass_the_hold_starts_counts_in_its_decision(
     else:
         assert record["decision"] == critical_hold.LAND
     assert queue().batch(batch.id).why == batching.LANDED_WHY
+
+
+@pytest.mark.parametrize("state", ["check waits", "rerun runs", "try runs"])
+def test_the_hold_ends_a_batch_with_a_job_owed_its_try_and_asks_nothing_more(
+        repo, ready, fake, lander_pass, configure, tmp_path, state):
+    batch = check_running(ready, fake, lander_pass, configure)
+    if state != "check waits":
+        let_go(fake)
+    red_after_a_cancel(fake, lander_pass, 1.0)
+    tries = []
+    if state == "try runs":
+        lander_pass(3.0)
+        tries = [("101", "4")]
+        fake.word = ci.PENDING
+        fake.jobs[1] = attempt("macos", "", 5)
+        lander_pass(4.0)
+    elif state == "rerun runs":
+        fake.word = ci.PENDING
+    assert fake.job_reruns == tries
+    alone_joins(ready)
+
+    lander_pass(60.0)
+
+    if state == "rerun runs":
+        assert decisions(batch.id)[0]["decision"] == critical_hold.FINISH
+        assert not queue().batch(batch.id).ended
+        fake.word = ci.RED
+        lander_pass(61.0)
+    else:
+        assert decisions(batch.id)[0]["decision"] == critical_hold.END
+    kept_places(tmp_path, batch.id, [ROUND])
+    assert len(runs_of(batch.id, batching.LOCAL_ENDED)) == (state == "check waits")
+    assert batching._IN_LINE == {} or held().batch != batch.id
+    assert fake.job_reruns == tries and fake.reruns == [(("101",), True)]
+    assert batching.FAILURES not in kinds_of(batch.id)
+
+
+def test_under_the_hold_the_alone_batchs_cancelled_job_has_its_try_once_its_check_passed(
+        repo, ready, fake, lander_pass, configure):
+    configure(LOCAL)
+    fake.word = ci.PENDING
+    local_gated(fake)
+    alone_joins(ready)
+    lander_pass(0.0)
+    (alone,) = alone_batches()
+    assert held().batch == alone.id
+    red_after_a_cancel(fake, lander_pass, 1.0)
+    lander_pass(3.0)
+    assert fake.job_reruns == [] and not queue().batch(alone.id).ended
+
+    let_go(fake)
+    lander_pass(4.0)
+
+    assert fake.job_reruns == [("101", "4")] and len(untried_reruns(alone.id)) == 1
+    fake.word = ci.GREEN
+    lander_pass(5.0)
+    assert queue().batch(alone.id).why == batching.LANDED_WHY
 
 
 def test_an_ended_batchs_check_that_still_stops_keeps_only_the_alone_batchs_check_waiting(
