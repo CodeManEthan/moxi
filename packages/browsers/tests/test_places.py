@@ -106,10 +106,23 @@ def test_an_account_with_no_entry_refuses(posix, monkeypatch):
         raise LookupError("no entry")
 
     monkeypatch.setattr(paths, "home", no_entry)
+    # Windows has no os.getuid, and this form's words name the uid.
+    monkeypatch.setattr(os, "getuid", lambda: 1234, raising=False)
     with pytest.raises(places.NoAccount) as caught:
         places.of_account()
-    assert "no home folder in the system's user database" in caught.value.reason
+    assert "(uid 1234) has no home folder in the system's user database" in caught.value.reason
     assert "give the account an entry with its home folder" in caught.value.fix
+
+
+def test_a_windows_account_with_no_profile_refuses(windows, monkeypatch):
+    def no_profile(env=None):
+        raise LookupError("no profile")
+
+    monkeypatch.setattr(paths, "home", no_profile)
+    with pytest.raises(places.NoAccount) as caught:
+        places.of_account()
+    assert caught.value.reason == "Windows gives this account no profile folder"
+    assert caught.value.fix == "sign in to an account with a profile of its own"
 
 
 def test_a_windows_account_with_no_appdata_refuses(windows, monkeypatch, home):
