@@ -181,6 +181,8 @@ ACCOUNTS = {**STANDING, "accounts": Out("list", items=ACCOUNT)}
 #: launcher row. `shown` is false for a row to leave undrawn here: one this install
 #: doesn't offer, or one drawn only with a module that is absent. `typed` is false for a
 #: row that takes only its listed values here, the module its typed values need absent.
+#: `needs_absent`, `shown` and `note` answer for a launch on a target no mode names its own
+#: `links` for; `targets` holds, by launch target, each target's answer that differs.
 FIELD = _table(
     name=_text(), type=_text(), doc=_text(),
     default=_text(nullable=True),
@@ -197,6 +199,8 @@ FIELD = _table(
     group=_text(nullable=True), sub=_text(nullable=True), label=_text(),
     danger=_texts(), carry=Out("bool"), modes=_texts(),
     shown=Out("bool"), typed=Out("bool"), not_yet=_texts(),
+    targets=Out("table", items=_table(needs_absent=Out("bool"), shown=Out("bool"),
+                                      note=_text(nullable=True))),
 )
 
 #: A harness's generated child form; null for a harness that runs no children.

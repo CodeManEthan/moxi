@@ -1,17 +1,28 @@
 """`check`: run a build's check, or a command step of the user's own, at its tip and
 record the run; and what a gate compares.
 
-**What a gate compares.** A step's gate reads the newest `check.ran` of the build whose
-`step` is that step's name, and no other record (`newest`). It passes at tip `T` when that
-record's commit is `T`, its exit code is 0, and its argv is the argv the step's command
-gives now, its placeholders filled for the build at `T` (`passes`, `why_not`), both read
-word by word through `places.expand_home`: a run recorded with a path under the home
-folder as `~` counts against the command that names the whole path. For the
-repo's check that command is the repo's `check.command` as the settings have it when the
-gate is read (`argv_now`); for a command step of the user's own (`check --step NAME`),
-the `argv` of the step's entry in the round's recorded flow (`step_entry`). A pass at an
-older commit, a run of another step, and a pass of a command the repo no longer declares
-do not count. A run of one step is never read for another.
+**What a gate compares.** The project's whole check has one rule, which every reader goes
+by (`why_not`, `passes`): the newest whole check at tip `T` that ran to its end decides
+(`deciding`), wherever it ran and whatever `check_by` reads. A cut, a run ended at its
+time limit, for memory, by a signal or with `TRY_AGAIN_EXIT` (`is_cut`), decides nothing,
+and neither does a `check.unfinished`. The deciding run meets the check when it exited 0
+and, for a run on this machine, when the words it was declared with (`declared` on its
+record: `check.scoped`, or `check.command` for a full run, before any placeholder or
+figure is filled in) are ones the settings give now (`declared_now`). A record with no
+`declared` is compared by its argv, as below, with the argv the check gives now
+(`argv_now`). A run on a lane or in the cloud is compared with nothing: its green stands
+when the lane's words or figures change, when the lane is removed and when `check_by`
+changes. A run by CI meets only CI's own gate (`ci.build_why_not`), and a later one of
+its reds hides an older green as any other's does.
+
+Any other step's gate reads the newest `check.ran` of the build whose `step` is that
+step's name (`newest`). It passes at `T` when that record's commit is `T`, its exit code
+is 0, and its argv is the argv the step's command gives now, its placeholders filled for
+the build at `T`: for a command step of the user's own (`check --step NAME`), the `argv`
+of the step's entry in the round's recorded flow (`step_entry`). A run of one step is
+never read for another. Words are compared one by one through `places.expand_home`: a run
+recorded with a path under the home folder as `~` counts against the command that names
+the whole path.
 
 **A queue project's check** (`land = "queue"`) is the repo's `check.scoped` command,
 `{base}` filled in with the merge-base of `T` and the target's head: the check of the
@@ -22,11 +33,11 @@ ticket, through `ci.run_packages`, with the merge-base filling `{base}`. A succe
 pick travels in the ticket, holder and `check.ran`; a failed one is said once and the
 check continues without it. A full check, command step and `ci.local` run no pick.
 `--full` runs the repo's `check.command` there instead, as in any other project, and
-records it; `land` is neither read for it nor changed. The step is met at `T` by the
-newest run passing with either argv as the settings give it now (`steps.Seen.check`,
-`steps.Seen.full_check`). The scoped gate's argv fills `{base}` with the newest run's
-own `merge_base` when that run is at `T`, and with the merge-base read from git
-otherwise; the merge-base of `T` and the target does not change as the target moves
+records it; `land` is neither read for it nor changed. The step is met at `T` by a pass of
+either command as the settings give it now (`steps.Seen.declared`; `steps.Seen.check` and
+`steps.Seen.full_check` for a record compared by its argv). The scoped argv fills `{base}`
+with the deciding run's own `merge_base`, and with the merge-base read from git where none
+is at `T`; the merge-base of `T` and the target does not change as the target moves
 forward, so the record stays good while the build waits in the queue.
 
 **A queue project's check by CI** (`check_by = "ci"`, read only where `land` is
@@ -43,8 +54,8 @@ gate and no `skip_passed` hand-on. It refuses a branch that is the target, one n
 (`queue_file.BRANCH_PREFIX`), since another workflow runs on CI's own ref of each.
 `--full` still runs the repo's `check.command` here, and a build checked by CI runs no
 pre-check gate before it either. The step is met by the newest such `check.ran` as
-`ci.build_why_not` reads it, or by a run here that `steps.Seen.check` or
-`steps.Seen.full_check` meets.
+`ci.build_why_not` reads it, or by a run here, on a lane or in the cloud that decides at
+the tip and meets the rule above.
 
 **The command line** is split as a shell would split it and run with no shell; a step of
 the user's own gives its words as a list. Each word may hold the placeholders `{round}`, `{stage}`, `{repo}`, `{root}`, `{branch}`, `{tip}`
@@ -231,9 +242,7 @@ lane; `lane` sends it by the ordinary protocol to that lane, waiting in that mac
 line. A run on a lane runs
 the lane's words (`lane_words`), holds no place here, and is recorded with `lane`,
 `lane_host` and `lane_check_lock` in place of `check_lock`, its argv filled with this
-machine's root. The gate compares it with the words that lane's table gives now, picked
-by the newest run's `lane` (`run_lane`, `argv_now`): a run on a lane the project no
-longer names counts for nothing.
+machine's root, for people: no gate compares it.
 """
 
 from __future__ import annotations
@@ -272,6 +281,12 @@ RAN = "check.ran"
 BY_CI = "ci"
 #: What a queue project's check in a cloud session writes there (`cloud_check`).
 BY_CLOUD = "cloud"
+#: The `place` of a run on this machine. A lane's run names the lane, one by CI `BY_CI`,
+#: one in a cloud session `BY_CLOUD`.
+HERE = "here"
+#: The exit code by which a command says that the machine ended it and another try may do
+#: better.
+TRY_AGAIN_EXIT = 75
 #: The branch name a check by CI refuses beside the target's and a queue candidate's:
 #: CI's own ref of it is the one the target's CI runs on.
 MAIN = "main"
@@ -345,6 +360,19 @@ def declared(settings, repo: str, lane: str | None = None) -> list[str] | None:
     if lane is not None:
         return lane_words(settings, repo, lane, "command")
     return own.fill_figures(shlex.split(found["command"]), found)
+
+
+def as_written(settings, repo: str, *, full: bool = False) -> list[str] | None:
+    """The words of the project's whole check as the settings have them now, split as a
+    shell would, with every placeholder and figure as written: `check.scoped` in a queue
+    project that names one, `check.command` with `full` and in any other; None when the
+    repo declares no check."""
+    found = own.build_setting(settings, repo, "check")
+    if not isinstance(found, Mapping) or not isinstance(found.get("command"), str):
+        return None
+    if not full and queued(settings, repo) and isinstance(found.get("scoped"), str):
+        return shlex.split(found["scoped"])
+    return shlex.split(found["command"])
 
 
 def lane_words(settings, repo: str, lane: str, key: str) -> list[str] | None:
@@ -439,23 +467,20 @@ def fill_base(words: Sequence[str], base: str | None) -> list[str]:
 def argv_now(settings, name: str, build: builds.Build, *, root: str | os.PathLike,
              tip: str, state: states.State | None = None,
              git: Git | None = None) -> list[str] | None:
-    """The argv the repo's check gives now for the build at `tip`, placeholders filled;
-    None when the repo declares no check. In a queue project it is the scoped command,
-    `{base}` filled in with the newest run's own merge-base when that run is at `tip`
-    and `state` is given, else with the merge-base git reads now. With `state`, the
-    words are picked by the newest run's `lane` (`run_lane`): that lane's words when the
-    project still names it, and an empty argv, which no run passes, when it names a lane
-    the project no longer names. `git` reads the target's head and the merge-base, the
-    repo at `root` read now when left out."""
-    lane = run_lane(state, build.stage)
-    words = scoped(settings, build.repo, lane) or declared(settings, build.repo, lane)
+    """The argv the repo's check gives now on this machine for the build at `tip`,
+    placeholders filled; None when the repo declares no check. In a queue project it is
+    the scoped command, `{base}` filled in with the merge-base of the run that decides at
+    `tip` (`deciding`) when `state` is given and holds one, else with the merge-base git
+    reads now. `git` reads the target's head and the merge-base, the repo at `root` read
+    now when left out."""
+    words = scoped(settings, build.repo) or declared(settings, build.repo)
     if words is None:
-        return None if lane is None or declared(settings, build.repo) is None else []
+        return None
     filled = fill(words, values(name, build, root=root, tip=tip))
     if not queued(settings, build.repo):
         return filled
-    run = None if state is None else newest(state, build.stage, CHECK)
-    if run is not None and run.get("commit") == tip and run.get("merge_base"):
+    run = None if state is None else deciding(state, build.stage, tip=tip)
+    if run is not None and run.get("merge_base"):
         return fill_base(filled, run["merge_base"])
     git = Git(root) if git is None else git
     target_head = git.branch(build.target)
@@ -463,12 +488,12 @@ def argv_now(settings, name: str, build: builds.Build, *, root: str | os.PathLik
     return fill_base(filled, bases[0] if len(bases) == 1 else None)
 
 
-def run_lane(state: states.State | None, stage: str) -> str | None:
-    """The lane the newest run of the stage's check ran on; None when it ran on this
-    machine, or with no run or no `state`."""
-    run = None if state is None else newest(state, stage, CHECK)
-    lane = None if run is None else run.get("lane")
-    return lane if isinstance(lane, str) else None
+def declared_now(settings, repo: str) -> tuple[tuple[str, ...], ...]:
+    """The words of each command of the project whose pass here meets its check now, as
+    written (`as_written`): the scoped one where a queue project names one, and the full
+    one; empty when the repo declares no check."""
+    found = (as_written(settings, repo, full=full) for full in (False, True))
+    return tuple(dict.fromkeys(tuple(words) for words in found if words is not None))
 
 
 def runs(state: states.State, stage: str, step: str) -> list[dict]:
@@ -488,17 +513,69 @@ def newest(state: states.State, stage: str, step: str) -> dict | None:
     return found[-1] if found else None
 
 
+def place_of(run: Mapping) -> str:
+    """Where a `check.ran` ran: the `place` it names, and for a record without one the
+    lane it names, `BY_CLOUD` or `BY_CI` for a run by either, else `HERE`."""
+    for said in (run.get("place"), run.get("lane"), run.get("by")):
+        if isinstance(said, str):
+            return said
+    return HERE
+
+
 def newest_by_ci(state: states.State, stage: str) -> dict | None:
     """The newest `check.ran` of the stage's last build recorded `by = "ci"`, or None."""
     found = [one for one in runs(state, stage, CHECK) if one.get("by") == BY_CI]
     return found[-1] if found else None
 
 
+def is_cut(run: Mapping) -> bool:
+    """Whether a `check.ran` says the run was ended rather than that it failed: at its
+    time limit (no exit code), by its memory cap or its watch (`cap_end`), by a signal (a
+    negative exit code) or by a command that asks for another try (`TRY_AGAIN_EXIT`). A
+    run that exited 0 passed, whatever else it says."""
+    code = run.get("exit_code")
+    return code is None or (code != 0 and (
+        code < 0 or code == TRY_AGAIN_EXIT or run.get("cap_end") is not None))
+
+
+def deciding(state: states.State, stage: str, *, tip: str | None) -> dict | None:
+    """The `check.ran` that says how the project's whole check of the stage's last build
+    stands at `tip`: the newest one there that ran to its end, on this machine, on a lane,
+    in the cloud or by CI. A cut (`is_cut`) decides nothing. None with none."""
+    return decides(runs(state, stage, CHECK), tip=tip)
+
+
+def decides(ran: Sequence[dict], *, tip: str | None) -> dict | None:
+    """The one of `ran`, runs of the whole check of one build, oldest first, that decides
+    at `tip` (`deciding`)."""
+    return next((one for one in reversed(ran) if tip is not None
+                 and one.get("commit") == tip and not is_cut(one)), None)
+
+
+def met(state: states.State, stage: str, seen) -> bool:
+    """Whether the project's whole check of the stage is met at `seen.head` (`why_not`),
+    by the commands `seen` (`steps.Seen`) gives: the check's, and in a queue project the
+    full one."""
+    return seen.head is not None and any(
+        argv is not None and passes(state, stage, CHECK, tip=seen.head, argv=argv,
+                                    declared=seen.declared)
+        for argv in (seen.check, seen.full_check))
+
+
 def why_not(state: states.State, stage: str, step: str, *, tip: str,
-            argv: Sequence[str]) -> str | None:
-    """Why the newest run of `step` for the stage does not pass at `tip` with `argv`,
-    in words; None when it passes."""
-    run = newest(state, stage, step)
+            argv: Sequence[str],
+            declared: Sequence[Sequence[str]] | None = None) -> str | None:
+    """Why `step` of the stage is not met at `tip`, in words; None when it is.
+
+    The project's whole check (`CHECK`) goes by the run that decides at `tip`
+    (`deciding`), which must have exited 0. From a lane or the cloud it counts then. From
+    here it counts while the words it was declared with are among `declared`, the ones the
+    settings give now (`declared_now`); a record that names none, or a call that gives
+    none, is compared by its argv, which must be `argv`, and so is a run by CI, whose own
+    gate is `ci.build_why_not`. Any other step goes by its newest run, which must be at
+    `tip`, exit 0 and have run `argv`."""
+    run = deciding(state, stage, tip=tip) if step == CHECK else None
+    run = newest(state, stage, step) if run is None else run
     if run is None:
         return f"{step} has no run on record for {stage}"
     if run.get("commit") != tip:
@@ -508,14 +585,18 @@ def why_not(state: states.State, stage: str, step: str, *, tip: str,
         code = run.get("exit_code")
         how = "was ended at its time limit" if code is None else f"exited {code}"
         return f"the newest run of {step} for {stage}, at {tip[:12]}, {how}"
-    lane = run.get("lane")
-    on = f" on lane {lane}" if lane else ""
-    if lane and not argv:
-        return (f"the newest run of {step} for {stage} passed at {tip[:12]} on lane "
-                f"{lane}, which the project no longer sends checks to")
+    if step == CHECK and (run.get("lane") or run.get("by") == BY_CLOUD):
+        return None
+    ran = run.get("declared")
+    if declared is not None and ran is not None:
+        if _words(ran) in [_words(one) for one in declared]:
+            return None
+        now = " or ".join(shlex.join(one) for one in declared) or "not declared"
+        return (f"the newest run of {step} for {stage} passed at {tip[:12]}, but its "
+                f"command was {shlex.join(ran)}, and the project's is now {now}")
     if _words(run.get("argv") or ()) != _words(argv):
-        return (f"the newest run of {step} for {stage} passed at {tip[:12]}{on}, but ran "
-                f"{shlex.join(run.get('argv') or ())}, and the command{on} is now "
+        return (f"the newest run of {step} for {stage} passed at {tip[:12]}, but ran "
+                f"{shlex.join(run.get('argv') or ())}, and the command is now "
                 f"{shlex.join(argv)}")
     return None
 
@@ -533,9 +614,10 @@ def recorded_argv(argv: Sequence[str]) -> list[str]:
 
 
 def passes(state: states.State, stage: str, step: str, *, tip: str,
-           argv: Sequence[str]) -> bool:
-    """Whether the newest run of `step` for the stage passed at `tip` with `argv`."""
-    return why_not(state, stage, step, tip=tip, argv=argv) is None
+           argv: Sequence[str],
+           declared: Sequence[Sequence[str]] | None = None) -> bool:
+    """Whether `step` of the stage is met at `tip` (`why_not`)."""
+    return why_not(state, stage, step, tip=tip, argv=argv, declared=declared) is None
 
 
 def finding_waits(state: states.State, build: builds.Build, *, name: str
@@ -773,8 +855,8 @@ def seen_of(state: states.State, name: str, *, settings,
             check=None if argv is None and declared(settings, build.repo) is None
             else tuple(argv or ()),
             values=None if head is None else values(name, build, root=root, tip=head),
-            full_check=_full_check(settings, name, build, root=root, tip=head,
-                                   state=state),
+            full_check=_full_check(settings, name, build, root=root, tip=head),
+            declared=declared_now(settings, build.repo),
             ci=(_ci_now(settings, build, name=name, root=root, tip=head, is_build=True)
                 if by_ci(settings, build.repo)
                 else None if queued(settings, build.repo)
@@ -795,17 +877,13 @@ def seen_of(state: states.State, name: str, *, settings,
 
 
 def _full_check(settings, name: str, build: builds.Build, *, root,
-                tip: str | None, state: states.State | None = None
-                ) -> tuple[str, ...] | None:
+                tip: str | None) -> tuple[str, ...] | None:
     """In a queue project, the argv the repo's `check.command` gives now at `tip`, which
-    meets the check step as the scoped argv does, picked by the newest run's lane as
-    `argv_now` picks it; None elsewhere, or with no tip or no such command."""
-    if tip is None or declared(settings, build.repo) is None or not queued(
-            settings, build.repo):
+    meets the check step as the scoped argv does; None elsewhere, or with no tip or no
+    such command."""
+    words = declared(settings, build.repo)
+    if tip is None or words is None or not queued(settings, build.repo):
         return None
-    words = declared(settings, build.repo, run_lane(state, build.stage))
-    if words is None:
-        return ()
     return tuple(fill(words, values(name, build, root=root, tip=tip)))
 
 
@@ -901,7 +979,7 @@ class Ran:
 class NotRun:
     """What `check` with `if_due` did when it found the stage checked already: nothing
     ran and nothing was recorded. `commit` is the tip it read (None where it read none),
-    `run` the `check.ran` it yielded to, the newest at the tip, or for a `finished`
+    `run` the `check.ran` it yielded to at the tip, or for a `finished`
     build with none there its build's newest (None with none at all)."""
 
     name: str
@@ -946,20 +1024,57 @@ class _AlreadyChecked(Exception):
 
 
 def _checked_already(state: states.State, stage: str, step: str, *, name: str,
-                     tip: str | None) -> NotRun | None:
-    """What a check with `if_due` yields to: the newest `check.ran` of `step` recorded
-    at `tip` for the stage's build, of any result, or the build being finished; None
-    when neither holds."""
+                     tip: str | None, settings) -> NotRun | None:
+    """What a check with `if_due` yields to: the run of the whole check that stands at
+    `tip` for the stage's build (`_stands`), or for another step its newest run there, of
+    any result; or the build being finished. None when neither holds."""
     build = builds.current(state, stage)
     every = runs(state, stage, step)
+    finished = build is not None and build.ended == builds.FINISHED
     at_tip = [one for one in every if tip is not None and one.get("commit") == tip]
-    if at_tip:
-        return NotRun(name=name, stage=stage, step=step, commit=tip, run=at_tip[-1],
-                      finished=build is not None and build.ended == builds.FINISHED)
-    if build is not None and build.ended == builds.FINISHED:
+    run = at_tip[-1] if at_tip else None
+    if step == CHECK and build is not None and not finished:
+        run = _stands(state, build, at_tip, name=name, tip=tip, settings=settings)
+    if run is not None:
+        return NotRun(name=name, stage=stage, step=step, commit=tip, run=run,
+                      finished=finished)
+    if finished:
         return NotRun(name=name, stage=stage, step=step, commit=tip,
                       run=every[-1] if every else None, finished=True)
     return None
+
+
+def _stands(state: states.State, build: builds.Build, at_tip: Sequence[dict], *,
+            name: str, tip: str | None, settings) -> dict | None:
+    """The one of `at_tip`, the build's runs of the whole check at its tip, oldest first,
+    that leaves nothing to run there: the one that decides (`decides`), or the newest
+    where every one was cut. None with none, and where the one that decides is a green
+    here that no longer counts (`met`), which `check_due` reads as due too; one whose
+    repo or command can't be read stands, as there. In a project checked by CI it is the
+    newest."""
+    from . import steps
+
+    if not at_tip:
+        return None
+    if by_ci(settings, build.repo):
+        return at_tip[-1]
+    run = decides(at_tip, tip=tip)
+    if run is None:
+        return at_tip[-1]
+    if (run.get("exit_code") != 0 or run.get("lane")
+            or run.get("by") in (BY_CLOUD, BY_CI)):
+        return run
+    try:
+        _key, root = folders.root(build.repo)
+        argv = argv_now(settings, name, build, root=root, tip=tip, state=state)
+    except RoundsError:
+        return run
+    if argv is None:
+        return run
+    now = steps.Seen(head=tip, check=tuple(argv),
+                     full_check=_full_check(settings, name, build, root=root, tip=tip),
+                     declared=declared_now(settings, build.repo))
+    return run if met(state, build.stage, now) else None
 
 
 @dataclass
@@ -971,6 +1086,7 @@ class _Look:
     tip: str | None = None
     merge_base: str | None = None
     argv: list[str] | None = None
+    declared: list[str] | None = None
     timeout_s: float | None = None
     values: dict | None = None
     ci: object = None
@@ -1439,7 +1555,8 @@ def _check_run(name: str, stage: str, *, by: str, step: str | None = None,
 
     With `if_due`, a run of `run_as` (the check, or `step`) recorded at the tip, of any
     result, or the build being finished, makes it run nothing and record nothing and
-    give a `NotRun`: read under the round's lock before it takes its place in the line,
+    give a `NotRun`; a green here by a command the project no longer declares does not
+    (`_stands`). It is read under the round's lock before it takes its place in the line,
     and read again once it holds a place of the check lock, or a lane it chose itself
     has placed it (`_Held.on_held`), so a check that ran while it waited in line is
     yielded to. Between the two, for the repo's own check, every part its pre-check still
@@ -1613,7 +1730,8 @@ def _check_run(name: str, stage: str, *, by: str, step: str | None = None,
 
     def checked(state: states.State) -> None:
         tip = looks[0].tip if looks else None
-        found = _checked_already(state, stage, run_as, name=name, tip=tip)
+        found = _checked_already(state, stage, run_as, name=name, tip=tip,
+                                 settings=settings)
         if found is not None:
             raise _AlreadyChecked(found)
 
@@ -1671,9 +1789,14 @@ def _check_run(name: str, stage: str, *, by: str, step: str | None = None,
         argv = taken.argv if on_lane else before.argv
         handed = {} if on_lane or before.handed is None else before.handed.fields()
         ran_argv.append(argv)
+        # Only a run of the project's check here names the words it was declared with: a
+        # step of the user's own is compared by its argv, and a lane's run with nothing.
+        words = ({} if on_lane or before.declared is None
+                 else {"declared": recorded_argv(before.declared)})
         return write.Entry(RAN, {
-            "stage": stage, "step": run_as, "commit": before.tip,
-            "merge_base": before.merge_base, "argv": recorded_argv(argv),
+            "stage": stage, "step": run_as, "place": taken.lane if on_lane else HERE,
+            "commit": before.tip, "merge_base": before.merge_base,
+            "argv": recorded_argv(argv), **words,
             "exit_code": code, "duration_s": duration_s,
             "output": places.contract_home(output),
             **_pick_fields(before),
@@ -2768,7 +2891,7 @@ def _ci_entries(before: _Look, result: _ByCi, *, stage: str, name: str,
     if result.local is not None:
         code, duration_s, output, taken, cap = result.local
         entries.append(write.Entry(RAN, {
-            "stage": stage, "step": ci.LOCAL, "commit": before.tip,
+            "stage": stage, "step": ci.LOCAL, "place": HERE, "commit": before.tip,
             "merge_base": before.merge_base, "argv": recorded_argv(before.local_argv),
             "exit_code": code, "duration_s": duration_s,
             "output": places.contract_home(output), **lock_fields(taken), **cap,
@@ -2789,7 +2912,8 @@ def _ci_entries(before: _Look, result: _ByCi, *, stage: str, name: str,
             # A finished run is the build's check: green exits 0, red 1. A pending or
             # absent one is only read.
             entries.append(write.Entry(RAN, {
-                "stage": stage, "step": CHECK, "by": BY_CI, "commit": before.tip,
+                "stage": stage, "step": CHECK, "by": BY_CI, "place": BY_CI,
+                "commit": before.tip,
                 "merge_base": before.merge_base,
                 "workflows": [dict(one) for one in found.workflows], **run,
                 "exit_code": 0 if found.whole == ci.GREEN else 1, **pushed,
@@ -2974,6 +3098,7 @@ def _look(view, *, name: str, stage: str, step: str | None, settings, again: str
         table = own.build_setting(settings, build.repo, "check")
         found.memory_mib, found.workers = own.memory_mib(table), own.workers(table)
         found.alone = own.alone(table)
+        found.declared = as_written(settings, build.repo, full=full)
         # A build checked by CI or in the cloud has no pre-check: the run there is it.
         if not checked_elsewhere(settings, build.repo):
             _gate_look(found, state, settings, root=root, name=name, stage=stage)
@@ -3544,15 +3669,24 @@ __all__ = ["CHECK", "RAN", "PLACEHOLDERS", "WITH_WORK", "OUTPUT", "DEFAULT_TIMEO
            "fill_base",
            "BY_CI",
            "BY_CLOUD",
+           "HERE",
            "MAIN",
+           "TRY_AGAIN_EXIT",
+           "as_written",
            "by_ci",
            "by_cloud",
            "checked_elsewhere",
+           "decides",
+           "deciding",
+           "declared_now",
            "first_at",
+           "is_cut",
            "look_build",
+           "met",
            "moved_since",
            "newest_by_ci",
-           "argv_now", "run_lane", "runs", "newest", "why_not", "passes",
+           "place_of",
+           "argv_now", "runs", "newest", "why_not", "passes",
            "finding_waits", "recorded_argv",
            "step_entry", "stage_entry", "done_when_after", "report_steps", "verdict_steps",
            "first_commit_at",

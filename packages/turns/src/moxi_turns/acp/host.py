@@ -15,7 +15,7 @@ import threading
 import time
 import unicodedata
 import uuid
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from concurrent.futures import Future, wait as wait_for
 from dataclasses import replace
 from pathlib import Path
@@ -32,6 +32,11 @@ from .hookcmd import form_command
 from .profiles import (GuardReach, HookLaunch, HookPath, HookUnplaced, ProcessConfig,
                        ProcessLaunch, Profile, get)
 from .wire import AcpError, Connection, ProtocolError, Reply
+
+try:
+    from moxi import mentions
+except ImportError:  # A released core from before the reading of `@` names.
+    mentions = None
 
 OUTCOMES = {
     "cancelled": "aborted",
@@ -57,6 +62,8 @@ PAGE = "page"
 STEP_WAIT_S = 30.0
 #: How long the start is quiet before it says what it waits for, in seconds.
 WAITING_AFTER_S = 5.0
+#: How often the start looks again for a plugin's mark that may come late, in seconds.
+PLUGIN_MARK_POLL_S = 0.05
 METADATA_UPDATES = frozenset({
     "available_commands_update",
     "config_option_update",
@@ -134,17 +141,21 @@ def _as_plain_text(text: str, by: str | None) -> str:
     return f"Message from {name}:\n\n{text}" if name else f"Message:\n\n{text}"
 
 
-def _prompt_texts(text: str, by: str | None, context: Iterable[str]) -> list[str]:
+def _prompt_texts(text: str, by: str | None, context: Iterable[str], *,
+                  plain: Callable[[str], str] | None = None) -> list[str]:
     """The texts of one prompt: what was sent, then Moxi's own `context`. An agent may read
     them joined with nothing between, so the first that isn't blank goes in as plain text
     where it starts with a slash, unless a person typed it on the page, and each one after
-    it starts after a blank line. What was sent is never changed at its end."""
-    texts = [text, *context]
+    it starts after a blank line. What was sent is never changed at its end. `plain`, where
+    given, rewrites each text but one typed on the page before the slash is looked for, and
+    the line put above it."""
+    keep = plain or (lambda one: one)
+    texts = [text if by == PAGE else keep(text), *(keep(one) for one in context)]
     first = next((at for at, one in enumerate(texts) if one.replace("\ufeff", "").strip()), None)
     if first is None:
         return texts
     if _starts_with_slash(texts[first]) and (first > 0 or by != PAGE):
-        texts[first] = _as_plain_text(texts[first], by if first == 0 else None)
+        texts[first] = keep(_as_plain_text(texts[first], by if first == 0 else None))
     return texts[:first + 1] + [f"\n\n{one}" for one in texts[first + 1:]]
 
 
@@ -285,7 +296,6 @@ class AcpHost(Harness):
         self._sessions_resolved = profile.sessions
         self.mcp = mcp.Plan()
         self.process_config = ProcessConfig()
-        self._process_launch: ProcessLaunch | None = None
         self._pre_tool_complete = profile.pre_tool_complete
         self.needs_guards = needs_guards
         self.off_posture = off_posture
@@ -573,10 +583,6 @@ class AcpHost(Harness):
         agent_env = self._configure(argv, servers, self._cli_env(settings), command=command)
         self._serve_plugin(agent_env)
         argv = (*argv, *self._register_hooks(agent_env))
-        self._process_launch = ProcessLaunch(
-            argv=argv, cwd=self.cwd, env=agent_env, runtime_dir=self.endpoint.dir,
-            command=command, servers=servers,
-            guards=self.guards.entries if self.guards is not None else ())
         process = proc.tie(
             argv,
             stdin=subprocess.PIPE,
@@ -621,7 +627,10 @@ class AcpHost(Harness):
         if self.profile.server_name and self.agent_info.get("name") != self.profile.server_name:
             raise ProtocolError(f"expected {self.profile.server_name}, got "
                                 f"{self.agent_info.get('name') or 'an unnamed agent'}")
-        self._confirm_plugin()
+        check = self.process_config.initialize_check
+        if check is not None and (why := check(self.agent_info)) is not None:
+            raise ValueError(why)
+        mark_due = self._confirm_plugin()
         self._write_agent_record()
         self._resolve_sessions()
         self.mcp = self._plan_mcp(servers, notes)
@@ -640,6 +649,8 @@ class AcpHost(Harness):
             if not isinstance(session_id, str) or not session_id:
                 raise ProtocolError("the session response has no sessionId")
         self.session_id = session_id
+        if mark_due:
+            self._await_plugin()
         self._apply_posture()
         self._write_agent_record()
         self._started = True
@@ -714,21 +725,42 @@ class AcpHost(Harness):
                 raise ValueError(self._signed_out()) from exc
             raise
 
-    def _confirm_plugin(self) -> None:
-        """Read and remove the per-launch mark turns' OpenCode plugin wrote at load."""
+    def _confirm_plugin(self) -> bool:
+        """Read and remove the per-launch mark turns' OpenCode plugin wrote at load. True
+        when it isn't there yet and the profile lets it come after `initialize`
+        (`Profile.plugin_mark_late`), so the start goes on looking (`_await_plugin`). There
+        a file that is empty or holds only the value's beginning isn't there yet: the plugin
+        is still writing it."""
         contact = self.process_config.plugin_contact
         if contact is None:
-            return
+            return False
         path, wanted = contact
         try:
             got = path.read_text(encoding="utf-8")
         except OSError:
+            if self.profile.plugin_mark_late:
+                return True
             got = None
+        if self.profile.plugin_mark_late and got != wanted and wanted.startswith(got):
+            return True
         with contextlib.suppress(OSError):
             path.unlink()
         if got != wanted:
             raise ValueError(self.process_config.plugin_failure
                              or "turns' OpenCode plugin did not load")
+        return False
+
+    def _await_plugin(self) -> None:
+        """Look for the plugin's mark until the start's deadline, with the session open and
+        not yet announced, and refuse the launch when it doesn't come."""
+        ends = time.monotonic() + self._start_left_s()
+        while self._confirm_plugin():
+            if time.monotonic() >= ends:
+                with contextlib.suppress(OSError):
+                    self.process_config.plugin_contact[0].unlink()
+                raise ValueError(self.process_config.plugin_failure
+                                 or "turns' OpenCode plugin did not load")
+            time.sleep(PLUGIN_MARK_POLL_S)
 
     def _initialize_params(self) -> dict:
         capabilities = {"elicitation": {"form": {}}, "plan": {}, "subagents": {}}
@@ -1052,9 +1084,31 @@ class AcpHost(Harness):
             self._first_prompt_context = "\n\n".join(more)
             more = []
         self._blocks = [{"type": "text", "text": one}
-                        for one in _prompt_texts(text, by, more)]
+                        for one in _prompt_texts(text, by, more, plain=self._plain)]
         self._busy_tries = 0
         self._send_blocks()
+
+    def _plain(self, text: str) -> str:
+        """`text` with each file of the session's folder that the harness would attach for
+        an `@` before its name written plain, by the profile's reading (`mentions`). A name
+        the folder can't be asked about counts as a file."""
+        if mentions is None or self.profile.mentions is None:
+            return text
+        from moxi import paths
+
+        try:
+            home = os.fspath(paths.home(self.env))
+        except LookupError:
+            home = None
+        on_disk = mentions.on_disk(self.cwd, home=home)
+
+        def lookup(path: str) -> str | None:
+            try:
+                return on_disk(path)
+            except Exception:  # noqa: BLE001 -- a name it can't look up goes plain
+                return "file"
+
+        return mentions.plain(text, self.profile.mentions, lookup)
 
     def _send_blocks(self) -> None:
         """Send the open prompt, as it was first put together. A session whose guards can't
@@ -1066,11 +1120,6 @@ class AcpHost(Harness):
             return
         try:
             self._check_hook_file()
-            if self._pre_tool_complete and self.profile.prompt_guard is not None \
-                    and self._process_launch is not None:
-                reason = self.profile.prompt_guard(self._process_launch)
-                if reason is not None:
-                    raise _GuardHooksLost(reason)
             self._check_hook_ping()
         except _GuardHooksLost as exc:
             with self._lock:
@@ -1232,7 +1281,7 @@ class AcpHost(Harness):
             self.endpoint.on_refused(delivery.id, "unsupported")
             return
         try:
-            text = _prompt_texts(delivery.text, delivery.by, ())[0]
+            text = _prompt_texts(delivery.text, delivery.by, (), plain=self._plain)[0]
             method, params = steer(self.session_id, text)
             self._call(method, params)
         except Exception:  # noqa: BLE001 -- the harness declined or lost the steer
@@ -2028,15 +2077,22 @@ class AcpHost(Harness):
         # The call-step entries judge the call as if at the tool call.
         call_step = decide(entries, tool, tc.agent_id, tool_input, step="call",
                            fallback_tool=fallback_tool, kind=kind)
+        breaks = ()
         if call_step.ask:
             answer = self.guards.ask(tc, call_step.ask, step="call")
+            breaks = answer.breaks
             if answer.deny is not None:
                 call_step = type(call_step)(call_step.covering, deny=answer.deny,
                                             ask=())
         deny = call_step.deny
-        if deny is None and tc.agent_id is None and reads_name \
+        # A subagent's request, one from a session this host did not open among them, is
+        # answered for the person only where the profile's stricter rule holds and every
+        # guard judged it.
+        child = tc.agent_id is not None
+        if deny is None and reads_name and not (child and breaks) \
                 and self.profile.policy_allows is not None \
-                and self.profile.policy_allows(self.process_config, tool, kind):
+                and self.profile.policy_allows(self.process_config, tool, kind,
+                                               subagent=child):
             # The person's config allows this call: no ask-step guard judges it.
             return self._allow_interaction(record)
         allowed = False

@@ -63,7 +63,8 @@ def write_brief(round_dir: Path, *keys: str, name: str = "brief.md") -> Path:
 def write_design(round_dir: Path, *stages_toml: str) -> Path:
     path = round_dir / "design.md"
     path.write_text(
-        "# Design\n\n```toml rounds\n" + "\n".join(stages_toml) + "\n```\n",
+        design_kit.with_rows("# Design\n\n```toml rounds\n" + "\n".join(stages_toml)
+                             + "\n```\n"),
         encoding="utf-8")
     return path
 
@@ -197,7 +198,8 @@ def test_step_launch_for_stage_steps_reuses_next_reads_tier_and_work_mapping(
     vd_report = round_dir / "verify-design-v1.md"
     vd_report.write_text(
         '# Report\n\n```toml rounds\nkind = "design"\ndesign = 1\npass = "full"\n'
-        'verdict = "publishable"\nmodel = "claude-second"\nby = "checker"\n```\n',
+        'verdict = "publishable"\nmodel = "claude-second"\nby = "checker"\n'
+        'exists = "searched"\n```\n',
         encoding="utf-8")
     verdicts.record(ROUND, vd_report, by="checker")
     made = commissioning.commission(ROUND, "B1", builder="coder", by="planner")
@@ -285,11 +287,11 @@ def test_step_launch_for_round_own_steps_uses_round_dir_and_tracks_design_rechec
     report.write_text(
         '# Report\n\n```toml rounds\nkind = "design"\ndesign = 1\npass = "full"\n'
         'verdict = "fold-first"\nmodel = "claude-second"\nby = "checker"\n'
-        '```\n', encoding="utf-8")
+        'exists = "searched"\n```\n', encoding="utf-8")
     verdicts.record(ROUND, report, by="checker")
-    (round_dir / "design.md").write_text(design_kit.with_round_line(
+    (round_dir / "design.md").write_text(design_kit.with_rows(design_kit.with_round_line(
         '# Design v2\n\n```toml rounds\n[[stage]]\nid = "B1"\nrepo = "proj-a"\n'
-        'branch = "work"\ndone_when = "tests"\n```\n'), encoding="utf-8")
+        'branch = "work"\ndone_when = "tests"\n```\n')), encoding="utf-8")
     freezing.freeze(ROUND, by="planner")
 
     vd_recheck = api.step_launch(ROUND, "verify-design")
@@ -415,9 +417,11 @@ def test_check_due_reads_a_failed_run_at_the_tip_with_its_exit_and_log(
     assert found["run"] == {"n": newest["n"], "exit": 4, "log": str(output)}
     assert newest["n"] > first["n"] and "exit 4" in found["detail"]
 
-    # A run that passed at the tip reads first, whatever failed there.
+    # The newest whole check at the tip decides, whatever ran before it there.
     ran_at(path, tip, 0, output)
     assert reason_of(api.check_due(ROUND, "B1")) == (False, "check-passed-at-tip")
+    ran_at(path, tip, 1, output)
+    assert reason_of(api.check_due(ROUND, "B1")) == (False, "check-failed-at-tip")
 
 
 def test_a_run_at_an_older_commit_leaves_the_check_due(checked_build, tmp_path):

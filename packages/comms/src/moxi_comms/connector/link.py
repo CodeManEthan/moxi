@@ -295,14 +295,16 @@ class Link:
                 self.buffer.pop(str(mid), None)
         return answer
 
-    def unread(self, params: dict | None = None) -> dict:
+    def unread(self, params: dict | None = None, *, timeout: float | None = None) -> dict:
         """Read this binding's handed and owed mail without changing it.
 
         A daemon from before the binding-owned read raises the same method refusal it
         gives any unsupported call. Callers can use `has_unread` to keep the older
         connector behavior during an update whose daemon has not restarted yet.
+        `timeout` bounds the call in seconds (None: the connection's own); a call past
+        it raises `DaemonTimeout`, keeps the connection, and its late answer is dropped.
         """
-        return self._require().call("unread", params or {})
+        return self._require().call("unread", params or {}, timeout=timeout)
 
     @property
     def has_unread(self) -> bool:

@@ -50,7 +50,9 @@ What is read is one dict (`read`), printed as lines (`as_text`) or as JSON
   build's steps the marks and their skills; where a round with no design step builds in
   a project it marked none of, `unweighed`, a table `{project, items}`. `brief`: in a verifying group (the design's
   verification, a build's, a report step of the user's own) each `verifier_brief` line
-  of its projects (`checklist.verifier_lines`). That group is the verifier's brief, as
+  of its projects (`checklist.verifier_lines`); in the design's verification, where the
+  version its pass reads declares `[[exists]]` rows, rounds' own line on the search of
+  the code first (`exists.search_line`), on a full pass and a re-check alike. That group is the verifier's brief, as
   the commission block is a builder's: the lead puts it first.
 - `search`: in the design group, the `moxi rounds search` command of the round's
   project, which the drafter runs for the design's subject and declares in the block's
@@ -107,7 +109,7 @@ from collections.abc import Callable, Mapping, Sequence
 from moxi import times
 
 from . import (answer_block, brake, builds, checking, checklist, ci, closing,
-               commission_block, decisions, drift, finish_gates, fix_step, flows, holds,
+               commission_block, decisions, drift, exists, finish_gates, fix_step, flows, holds,
                leads, log, model_tiers, notices, on_hold, places, questions, queue_file,
                queue_view, render_step, rendering, report_block, showing, sizing, skips,
                stages, steps, switches, tracing, versions, waits as waiting_items)
@@ -257,12 +259,15 @@ def _verify_design(found: showing.Shown, step: steps.Step) -> dict:
         said["files"] = [str(one) for one in pair]
         reads = [f"the diff from {pair[0]} to {pair[1]}, and the sections that "
                  "depend on it"]
+    told = _checklist_of(found, step, checklist.CHECKING, verifies=True)
+    searched = exists.search_line(found.state, asked)
+    if searched is not None:
+        told["brief"] = [searched, *told.get("brief", ())]
     return {**said, "reads": reads + _named(step),
             "write": (f"a report in {found.round_dir} with the block from: moxi rounds "
                       f"next --schema {report_block.DESIGN}"),
             "then": [f"moxi rounds verdict {found.name} <your report>"],
-            **_step_claim(found, step),
-            **_checklist_of(found, step, checklist.CHECKING, verifies=True)}
+            **_step_claim(found, step), **told}
 
 
 def _docket(found: showing.Shown, step: steps.Step) -> dict:

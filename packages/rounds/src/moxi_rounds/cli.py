@@ -276,8 +276,8 @@ duration; when the tip moved or the worktree changed while it ran, nothing is
 recorded. Run with no round in a build's worktree, it checks that build. A check
 counts for a gate only at the tip being finished, with the command the repo declares
 then.
-`check --if-due` runs nothing when the check already ran at the tip; else it runs every
-part the build's pre-check still owes, then the check. Where the project waits for a
+`check --if-due` runs nothing when a run of the check stands at the tip, green or red;
+else it runs every part the build's pre-check still owes, then the check. Where the project waits for a
 verdict it runs only the parts allowed before one until the build's verification counts,
 and `--early` runs those alone, never the check. `--first` puts the run's tickets ahead
 of every check waiting in the line.
@@ -1982,7 +1982,9 @@ def _declare_fold(verbs) -> None:
             "searches, [[search]], are run and stored with their hits. Where the "
             "project's trace setting is on, the version's trace rows are checked, "
             "and in a round whose opening holds it to the search each hit is owed a row "
-            "or a place in passed; what the check found is recorded with it.")
+            "or a place in passed; what the check found is recorded with it. Each "
+            "build stage still to finish needs an [[exists]] row where the project's "
+            "exists_check is on, and each path a row names is a file at exists_at.")
     parser = verbs.add_parser("fold", help=said, description=said)
     parser.add_argument("round", metavar="ROUND",
                         help="the round's name, <project>/<slug>")
@@ -2458,10 +2460,14 @@ def _declare_check(verbs) -> None:
                              "the proof run of the build's tip on those systems and "
                              "record the read, which the check step and finish need")
     parser.add_argument("--if-due", action="store_true", dest="if_due",
-                        help="run nothing and record nothing when a run is already "
-                             "recorded at the tip, of any result, or the build is "
-                             "finished, read before it takes its place in the check "
-                             "line and again once it holds the check lock; it then says "
+                        help="run nothing and record nothing when the build is finished "
+                             "or a run recorded at the tip stands, green or red: the "
+                             "newest that ran to its end, or the newest of all where "
+                             "every one was cut, but no green here that a change of the "
+                             "project's command has ended; with --step and for a check "
+                             "by CI, the newest run there, a cut included. It is read "
+                             "before the check takes its place in the check line and "
+                             "again once it holds the check lock; it then says "
                              "so and exits with that run's exit code (0 for a finished "
                              "build with no run at the tip). Else run every part the "
                              "build's pre-check owes, each in a place of its own in the "

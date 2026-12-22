@@ -67,7 +67,8 @@ TYPES = _types(
     # (`declared`), what of that was new to the record and is added by this event
     # (`added`), what the block took away, which waits for a verdict or a ruling
     # (`pending`), and each ruling search of the block as the freezing ran it, with
-    # its hits (`searches`).
+    # its hits (`searches`). `declared` holds the block's `exists_at` and `exists` rows,
+    # and a question's `rebuilds`, each only where the block gives it.
     EventType("design.frozen",
               ("version", "digest", "records_only", "record", "trace", "declared",
                "added", "pending", "searches"),
@@ -84,14 +85,16 @@ TYPES = _types(
     # the report and refuses nothing. A build report's `switches` are its `[[switch]]`
     # rows, each `{id, key, what, how, needs}`. A build or retro report's `done_when` is
     # its answer to the stage's or the round's done-when line, `{answer, ran, saw}` with
-    # `until` and the waiting item's `wait` id for an answer that waits. `launch` is the
-    # launcher's request id of the run that recorded it, set only when recorded inside a
-    # launch.
+    # `until` and the waiting item's `wait` id for an answer that waits. A design
+    # report's `exists` is its word that the code was searched for what the design
+    # adds, and a finding of one may carry `missed`, the existing feature the design's
+    # `[[exists]]` rows missed. `launch` is the launcher's request id of the run that
+    # recorded it, set only when recorded inside a launch.
     EventType("verdict.recorded",
               ("kind", "pass", "verdict", "design", "stage", "stages", "head",
                "merge_base", "step", "model", "by", "report", "sha256", "findings",
                "waits", "decisions", "switches", "applied", "not_applied", "flags",
-               "done_when", "launch")),
+               "done_when", "exists", "launch")),
     # A question was put: its id, sentence, origin and what it holds up, its state, and
     # who asked it and when, which outlive a move to another log. `record` is the
     # operator's pointer when the question is the operator's own; it is then the origin too.
@@ -300,10 +303,14 @@ TYPES = _types(
     # argv: the request's `branch`, the commit its result was read from
     # (`result_commit`), the result's own exit code (`result_exit`), the `packages` it
     # checked, its `failed_ids`, `flaky` tests and `environment_failures`, and the exit
-    # code 0 for a green result, 1 for any other.
+    # code 0 for a green result, 1 for any other. Every run names its `place`: `here`, the
+    # lane's name, `ci` or `cloud`; a record without one is read by its `lane` and `by`
+    # (`checking.place_of`). A run of the repo's check here names the words the settings
+    # gave for it before any placeholder or figure was filled in (`declared`), which is
+    # what the check's gate compares; one without them is compared by its argv.
     EventType("check.ran",
-              ("stage", "step", "by", "commit", "merge_base", "argv", "exit_code",
-               "workflows", "run", "branch", "result_commit", "result_exit", "packages",
+              ("stage", "step", "by", "place", "commit", "merge_base", "argv", "declared",
+               "exit_code", "workflows", "run", "branch", "result_commit", "result_exit", "packages",
                "failed_ids", "flaky", "environment_failures", "duration_s",
                "output", "pick", "pick_folder", "pushed", "candidate", "batch",
                "check_lock", "available_mib", "need_mib", "estimate_mib", "reserved_mib",

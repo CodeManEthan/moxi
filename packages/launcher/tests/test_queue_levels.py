@@ -13,7 +13,8 @@ from pathlib import Path
 import pytest
 from moxi import exit as codes
 
-from moxi_launcher import (cli, levels_read, queue, queue_store, round_step, store, tick)
+from moxi_launcher import (cli, levels_read, queue, queue_store, round_step, share, store,
+                           tick)
 from test_round_step import Rounds
 from test_tick import Launcher, Teller, Usage, end_row, write_rotation
 
@@ -116,6 +117,14 @@ def quiet(monkeypatch):
 
 #: The folder each test's jobs work in, one per job (`make`).
 WORK: dict[str, Path] = {}
+
+
+@pytest.fixture(autouse=True)
+def one_project(monkeypatch):
+    """Every folder is in project `p`, the project of `ROUND` and `OTHER`: the walk this
+    file pins is the order inside one project."""
+    monkeypatch.setattr(share, "installed_for_paths",
+                        lambda: lambda paths: dict.fromkeys(paths, "p"))
 
 
 @pytest.fixture(autouse=True)
@@ -480,8 +489,8 @@ def test_a_parked_builds_job_is_never_picked_nor_told_a_stall_and_shows_no_posit
     assert not any("wait on" in text for _, _, text in teller.sent)
     code, out, _ = cli_run(capsys, "list")
     assert waiting_lines(out) == [
-        "  sitting  waiting, no position, work build, harness claude: p/r B4 is at level "
-        "parked"]
+        "  sitting  waiting, no position, work build, harness claude, project p: p/r B4 is "
+        "at level parked"]
     row = tick.listing().data["waiting"][0]
     assert (row["position"], row["reason"], row["level"], row["rank"], row["level_read"]) \
         == (None, "p/r B4 is at level parked", "parked", 0, True)
@@ -626,11 +635,11 @@ def test_list_show_first_and_add_count_as_the_pick_walks(rounds, brief, tmp_path
     lines = waiting_lines(out)
     assert [line.split()[0] for line in lines] == [*walk[:6], "low", "parked"]
     assert lines[0] == ("  crit  waiting, critical, position 1 of 7, work build, harness "
-                        "claude")
+                        "claude, project p")
     assert lines[1] == ("  prio-2  waiting, priority/2, position 2 of 7, work build, "
-                        "harness claude")
+                        "harness claude, project p")
     assert lines[4] == ("  plain-2  waiting, urgent, position 5 of 7, work build, harness "
-                        "claude")
+                        "claude, project p")
     for n, job_id in enumerate(walk, start=1):
         assert queue.show(job_id).data["position"] == n
     assert "  level: priority, rank 2 (build p/r B2)" in queue.show("prio-2").lines
@@ -881,8 +890,12 @@ def test_a_tick_given_rounds_without_the_level_calls_walks_as_today(step_dir):
 # -- through the real rounds ---------------------------------------------------------------
 
 
-def test_the_level_rounds_records_for_a_build_is_the_one_the_queue_walks_by(tmp_path):
+def test_the_level_rounds_records_for_a_build_is_the_one_the_queue_walks_by(
+        tmp_path, monkeypatch):
     from moxi import cli as core_cli
+
+    monkeypatch.setattr(share, "installed_for_paths",
+                        lambda: lambda paths: dict.fromkeys(paths, "proj-a"))
 
     root = tmp_path / "roots" / "proj-a"
     root.mkdir(parents=True)

@@ -65,15 +65,16 @@ other, so its row says when the stage reads as skipped.
   `merged`, and done from then on, and once the build is finished. It is read from
   what `Asked.seen` says of the stage's build.
 - `check` of a stage: done with no open finding once the newest run of the repo's check
-  passed at the build's tip, with the argv the check gives now (`checking.passes`), or,
-  where the repo declares `ci`, once CI's form of the gate is met there apart from the
-  target (`ci.why_not`), in a queue project checked by CI (`Seen.check_by`), once the
+  at the build's tip that ran to its end passed, on this machine with the project's own
+  command as it is now, on a lane or in the cloud, by either `check_by` of those two
+  (`checking.passes`), or, where the repo declares `ci`, once CI's form of the gate is
+  met there apart from the target (`ci.why_not`), in a queue project checked by CI (`Seen.check_by`), once the
   newest check by CI passed at the tip under the build workflows named now
-  (`ci.build_why_not`), in a queue project checked in a cloud session, once the newest
-  check in the cloud read green at the tip (`cloud_check.why_not`; one that didn't run
-  to its end meets nothing, and `Step.owes` says so), and once the build
-  is finished. For a stage that names `systems`, each of these also needs the newest
-  read of its target systems at the tip to cover each one, each met
+  (`ci.build_why_not`), and once the build is finished. In a queue project checked in a
+  cloud session `Step.owes` says what the cloud's check still owes
+  (`cloud_check.why_not`), one that didn't run to its end included, or that a later run
+  elsewhere at the tip was red. For a stage that names `systems`, each of these also
+  needs the newest read of its target systems at the tip to cover each one, each met
   (`system_check.owed`), whatever `Seen.check_by` is; until then `Step.owes` names
   each system's problem and the read that meets it. A report that leaves a finding
   open after a run makes the check wait for its settlement. Where neither check form is
@@ -223,6 +224,8 @@ class Seen:
     nothing uncommitted; `check`, the argv the repo's check gives now at `head`, None
     when the repo declares no check; `full_check`, in a queue project, the argv its
     `check.command` gives now at `head`, which meets the check step too, else None;
+    `declared`, the words as written of each command whose pass here meets the check now
+    (`checking.declared_now`), None where the settings were not read;
     `values`, what the placeholders of a command read
     for the build at `head` (`checking.values`); `commands`, for each command step of
     the user's own, the argv that stands for its entry's filled one where `values` was
@@ -265,6 +268,7 @@ class Seen:
     clean: bool = False
     check: tuple[str, ...] | None = None
     full_check: tuple[str, ...] | None = None
+    declared: tuple[tuple[str, ...], ...] | None = None
     values: Mapping[str, str] | None = None
     commands: Mapping[str, tuple[str, ...]] | None = None
     ci: ci_reads.Now | None = None
@@ -541,11 +545,8 @@ def _check(state: states.State, about: Asked) -> Step:
         return Step(CHECK, WAITING, stage=stage, waits=finding_waits)
     # Read at the head: the tip, or the build's head once its branch is gone, which is
     # where a finish reads it.
-    # In a queue project the newest run passing with the full check's argv meets it too.
-    if seen.head is not None and any(
-            argv is not None and checking.passes(state, stage, CHECK, tip=seen.head,
-                                                 argv=argv)
-            for argv in (seen.check, seen.full_check)):
+    # In a queue project a pass of the full check meets it too.
+    if checking.met(state, stage, seen):
         return _checked(state, stage, seen, about.name)
     # A queue member the lander landed is met by its candidate's records at the tip.
     if (seen.land == own.LAND_QUEUE and seen.head is not None
@@ -561,6 +562,11 @@ def _check(state: states.State, about: Asked) -> Step:
         if in_cloud is None:
             return _checked(state, stage, seen, about.name)
         owes = (f"in the cloud: {in_cloud}",)
+        decides = checking.deciding(state, stage, tip=seen.head)
+        if decides is not None and decides.get("by") != checking.BY_CLOUD:
+            here = checking.why_not(state, stage, CHECK, tip=seen.head,
+                                    argv=seen.check or (), declared=seen.declared)
+            owes = (*(() if here is None else (here,)), *owes)
     elif seen.check_by == own.CHECK_BY_CI and seen.ci is not None and seen.head is not None:
         by_ci = ci_reads.build_why_not(state, stage, tip=seen.head, now=seen.ci)
         if by_ci is None:
@@ -570,7 +576,8 @@ def _check(state: states.State, about: Asked) -> Step:
         by_ci = ci_reads.why_not(state, stage, tip=seen.head, now=seen.ci)
         if by_ci is None:
             return _checked(state, stage, seen, about.name)
-        full = checking.why_not(state, stage, CHECK, tip=seen.head, argv=seen.check)
+        full = checking.why_not(state, stage, CHECK, tip=seen.head, argv=seen.check,
+                                declared=seen.declared)
         owes = (f"by the full check: {full}", f"by CI: {by_ci}")
     waits = _before_a_run(stage, seen, "check")
     return Step(CHECK, WAITING if waits else READY, stage=stage, waits=waits, owes=owes)
