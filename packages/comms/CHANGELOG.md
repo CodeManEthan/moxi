@@ -68,6 +68,10 @@
   own message. No command, tool or page writes the line in this version.
 - A send whose text ends in a `::words` line is refused (`words-line`), and nothing is
   sent.
+- Comms API interface 9 adds `replies_to(identity, reply_to, author)`: the replies one
+  name sent to another in answer to one message, each with its attribution, text and id,
+  read through the daemon's existing `replies_to` query, so nothing new is read. A
+  daemon older than the query raises `DaemonError`, with the restart that cures it.
 
 ## 0.3.3 (2026-12-19)
 
