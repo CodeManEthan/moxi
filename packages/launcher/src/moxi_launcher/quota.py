@@ -27,6 +27,7 @@ _RESET_ROW = re.compile(r"\bResets in\s+((?:\d+[dhms])+)\b")
 _CLOCK_ROW = re.compile(r"\bResets\s+(.+)\.\s*$")
 _CLOCK_12 = re.compile(r"(\d{1,2}):(\d{2})\s*([AaPp][Mm])")
 _CLOCK_24 = re.compile(r"(\d{1,2}):(\d{2})")
+_DAY_WORD = re.compile(r"(today|tomorrow)\s+at\s+", re.IGNORECASE)
 _DURATION = re.compile(r"(\d+)([dhms])")
 _SECONDS = {"d": 86400, "h": 3600, "m": 60, "s": 1}
 
@@ -104,13 +105,28 @@ def _clock_time(text: str) -> tuple[int, int] | None:
     return hour, minute
 
 
+def _clock_reset(text: str) -> tuple[int, int, bool] | None:
+    """A clock reset's hour and minute, and whether `tomorrow at` came before the time.
+    `today at` reads as no day word."""
+    words = text.strip()
+    day = _DAY_WORD.match(words)
+    if day is not None:
+        words = words[day.end():]
+    clock = _clock_time(words)
+    if clock is None:
+        return None
+    return clock[0], clock[1], day is not None and day.group(1).lower() == "tomorrow"
+
+
 def _next_clock(moment: datetime, hour: int, minute: int,
-                zone: tzinfo | None) -> datetime:
+                zone: tzinfo | None, *, tomorrow: bool = False) -> datetime:
+    """`hour`:`minute` in the local zone (or `zone`) at its next occurrence after
+    `moment`, or with `tomorrow` on the calendar day after `moment`'s, in UTC."""
     if zone is None:
         local = datetime.fromtimestamp(moment.timestamp()).astimezone()  # noqa: MX7 -- agy prints the machine's local time, not Moxi's shown zone
     else:
         local = moment.astimezone(zone)  # noqa: MX7 -- agy prints the machine's local time, not Moxi's shown zone
-    for offset in (0, 1):
+    for offset in (1,) if tomorrow else (0, 1):
         date = local.date() + timedelta(days=offset)
         if zone is None:
             naive = datetime(date.year, date.month, date.day, hour, minute)
@@ -129,8 +145,10 @@ def card(rows: Sequence[str], *, seen_at: datetime | None = None,
     """The quota card in pane `rows`; an unread reset holds for 24 hours.
 
     A duration (`Resets in <D>`) holds from the read for that long. A clock
-    time (`Resets <T>`) holds to its next occurrence in the machine's local
-    zone (or `zone`), stored in UTC. Any other reset holds for 24 hours."""
+    time (`Resets <T>`, or `Resets today at <T>`) holds to its next occurrence in
+    the machine's local zone (or `zone`), stored in UTC; `Resets tomorrow at <T>`
+    holds to that time on the next calendar day there, even when it is still to come
+    today. `<T>` is a 12-hour or a 24-hour time. Any other reset holds for 24 hours."""
     moment = seen_at or datetime.now(timezone.utc)
     if moment.tzinfo is None:
         moment = moment.replace(tzinfo=timezone.utc)
@@ -152,10 +170,11 @@ def card(rows: Sequence[str], *, seen_at: datetime | None = None,
             found = _CLOCK_ROW.search(row.strip())
             if found is not None and not found.group(1).strip().lower().startswith("in "):
                 candidate = found.group(1)
-        clock = _clock_time(candidate) if candidate is not None else None
+        clock = _clock_reset(candidate) if candidate is not None else None
         if clock is not None:
-            return Card(text, _next_clock(moment, clock[0], clock[1], zone).timestamp(),
-                        parsed=True)
+            hour, minute, tomorrow = clock
+            return Card(text, _next_clock(moment, hour, minute, zone,
+                                          tomorrow=tomorrow).timestamp(), parsed=True)
     fallback = moment + timedelta(hours=FALLBACK_HOURS)
     return Card(text, fallback.timestamp(), parsed=False)
 

@@ -107,7 +107,8 @@ def git_url_problem(value: str) -> str | None:
 
 
 def fire_url_problem(value: object) -> str | None:
-    """Why `value` is no Fire URL of a task's API trigger, or None."""
+    """Why `value` is no Fire URL of a task's API trigger, or None, in words that repeat
+    none of it."""
     if not isinstance(value, str):
         return "is no text"
     if any(ch.isspace() for ch in value):
@@ -166,7 +167,7 @@ def problem(settings: config.Settings) -> config.ConfigError | None:
                            "with a letter or digit")
         why = fire_url_problem(url)
         if why:
-            return refused("tasks", f"gives {name} = {url!r}, which {why}",
+            return refused("tasks", f"gives the task {name!r} a Fire URL that {why}",
                            "copy the Fire URL of the task's API trigger on "
                            "claude.ai/code/routines: https://.../fire")
     for name in settings[CHECK_TELL]:

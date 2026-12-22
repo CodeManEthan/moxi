@@ -72,5 +72,5 @@ def test_interface_18_exports_the_models_a_session_was_told_of():
     assert found.api.session_estimates is estimates.session_estimates
     assert found.api.SessionEstimate is estimates.SessionEstimate
     assert {"SessionEstimate", "session_estimates"} <= set(found.api.__all__)
-    for missing in (16, 17, 19):
+    for missing in (16, 17):
         assert not modules.load("usage", interface=missing).ok

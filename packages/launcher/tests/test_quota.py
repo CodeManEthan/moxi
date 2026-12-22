@@ -132,9 +132,50 @@ def test_card_reads_a_clock_time_reset(seen_at, reset, want):
     assert found.room_at == want_ts
 
 
+@pytest.mark.parametrize(
+    ("seen_at", "reset", "want"),
+    [
+        (_chicago(2026, 12, 17, 20, 31), "Resets tomorrow at 1:24 AM.",
+         _chicago(2026, 12, 18, 1, 24)),
+        (_chicago(2026, 12, 17, 0, 15), "Resets tomorrow at 1:24 AM.",
+         _chicago(2026, 12, 18, 1, 24)),
+        (_chicago(2026, 12, 17, 20, 31), "Resets Tomorrow at 01:24.",
+         _chicago(2026, 12, 18, 1, 24)),
+        (_chicago(2026, 12, 17, 0, 15), "Resets tomorrow at 01:24.",
+         _chicago(2026, 12, 18, 1, 24)),
+        (_chicago(2026, 12, 17, 21, 45), "Resets today at 10:47 PM.",
+         _chicago(2026, 12, 17, 22, 47)),
+        (_chicago(2026, 12, 17, 21, 45), "Resets today at 22:47.",
+         _chicago(2026, 12, 17, 22, 47)),
+        (_chicago(2026, 12, 17, 22, 50), "Resets today at 10:47 PM.",
+         _chicago(2026, 12, 18, 22, 47)),
+        (_chicago(2026, 12, 17, 22, 50), "Resets today at 22:47.",
+         _chicago(2026, 12, 18, 22, 47)),
+        (_chicago(2026, 3, 7, 20, 31), "Resets tomorrow at 2:30 AM.",
+         datetime(2026, 3, 8, 8, 30, tzinfo=timezone.utc)),
+    ],
+)
+def test_card_reads_a_day_word_before_its_clock_time(seen_at, reset, want):
+    found = quota.card(_clock_rows(reset), seen_at=seen_at, zone=CHICAGO)
+    assert found.parsed
+    assert found.text == "You've reached your Google AI Pro quota limit."
+    assert found.room_at == want.timestamp()
+
+
+def test_tomorrow_at_with_no_zone_is_the_next_day_in_the_machine_zone():
+    moment = datetime(2026, 12, 17, 3, 45, tzinfo=timezone.utc)
+    found = quota.card(_clock_rows("Resets tomorrow at 11:59 PM."), seen_at=moment)
+    assert found.parsed
+    local = datetime.fromtimestamp(moment.timestamp()).astimezone()  # noqa: MX7 -- the machine zone the parse must use
+    date = local.date() + timedelta(days=1)
+    want = datetime(date.year, date.month, date.day, 23, 59).astimezone(timezone.utc)  # noqa: MX7 -- the machine zone the parse must use
+    assert found.room_at == want.timestamp()
+
+
 @pytest.mark.parametrize("reset", [
     "Resets Dec 18, 10:47 PM.", "Resets 13:05 PM.", "Resets 25:00.",
-    "Resets 10:47 PM CST.",
+    "Resets 10:47 PM CST.", "Resets tomorrow at 25:00.", "Resets tomorrow at 13:05 PM.",
+    "Resets today at noon.", "Resets tomorrow.", "Resets tomorrow 1:24 AM.",
 ])
 def test_a_clock_reset_that_does_not_parse_holds_for_24_hours(reset):
     seen_at = _chicago(2026, 12, 17, 21, 45)

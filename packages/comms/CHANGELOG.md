@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- The connector's `send` tool and a session's comms `send` and `reply` tools take the
+  operator's words as `words` (1 to 8 quotes, each exactly as heard) and `asked` (the
+  question as it was put), which go on the message's `::words` line after its text and
+  questions. `api.send` and `api.check` take them as keywords, and the page's send box
+  sends its text as the operator's words, one quote per line, unless it is over 8 lines
+  or 1,800 characters. `moxi comms send` and `reply` take none. Words that can't go on
+  the line, `asked` without `words` among them, are refused (`words-shape`).
+- The retired standalone OpenCode server and window are gone. The OpenCode home check
+  starts its own bare server, while hosted sessions and their cross-platform console
+  handling live in turns.
 - The `send` block reads the address's queue again after a send when the read is refused,
   gets no answer, can't be read, or comes before comms has queued the message: a second
   apart and three times more at most, as the Comms page reads a 503 again. A held
@@ -16,6 +26,12 @@
   nothing; the ring row, `ring_chat`'s answer and the doctor's new `ring account` row say
   why. comms' config refuses an id that isn't written as one (`ring.ring_env` makes the
   listing check each time a ring reads the list).
+- On a connector with provider interface 6, comms' `mail` section of `startup` is keyed
+  on the chat's Moxi identifier and shows the line of the name the identifier picks, and
+  `startup` records the chat's session id as that name's chat address, which that
+  name's mail rings. An identifier that names no listed name, as a tool call's does,
+  picks `[connector] identity`. The README's "Several names" says how a chat picks its
+  name, and `docs/security.md` that the identifier is a selector, not a lock.
 - Home's Comms row sends the count of messages waiting as its figure `waiting`, in the
   shape ui's `docs/home.md` sets out, and no items.
 - `moxi comms acp` (also `moxi-comms-acp`) starts an ACP session with a comms name,
@@ -89,7 +105,7 @@
   connector's names (`connector.identity` and `connector.identities`) and the names in the
   new setting `words.from` (empty by default), each
   only for a message it sent while bound as a standing identity, and from the operator's
-  own message. No command, tool or page writes the line in this version.
+  own message.
 - A send whose text ends in a `::words` line is refused (`words-line`), and nothing is
   sent.
 - Comms API interface 9 adds `replies_to(identity, reply_to, author)`: the replies one

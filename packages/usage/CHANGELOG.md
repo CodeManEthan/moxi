@@ -7,6 +7,29 @@
   are capped to. `moxi doctor usage`'s `models.unpriced` also names a model with no
   cache-read price of its own and says what each model's marks would go by, and
   interface 18 adds `session_estimates`, the models a session was told of.
+- A window's rate still turns `changed` when one of its climbs had no use on this machine:
+  such a climb among the newest three counts as above any rate. A job whose requests
+  reported no token count at all has no recorded tokens, so its cost is unknown, not 0.
+- `moxi usage points` counts in points: a point is 1% of one usage account's window. A
+  job's, a burn's and a profile's figure is its cost at the model table's prices, turned
+  into points by the window's rate, the percent the provider moved per cost. The rate
+  collects until 5 complete intervals and 3 percentage points of movement, reads
+  typical, conservative (highest) and optimistic (lowest), and says `changed` when the
+  latest intervals fall outside its bounds. A model with no price makes the figure
+  unknown and is named with its fix; the cost itself is never shown. Text gives one
+  decimal and a table per window length, 5h, then 7d, then any other; JSON keeps full
+  precision. `points jobs` profiles 30 days by label and harness, leaves out runs that
+  failed to launch or ended in a synthetic error unless a model's tokens were recorded,
+  and counts runs with no end beside the profile. An account whose harness has no usage
+  reader (OpenCode, Pi) and an Antigravity group read with no rate and say why. Python
+  interface 19 exports the new shapes, and interfaces 14 and 15 load with them; the
+  fixed token bundle, its fingerprint, its class rates and `NormalizedTokenVector` are
+  gone, so a script reading `bundle`, `capacity` or class rates from the old JSON finds
+  them missing. A plan window's allowance is refused when usage loads its accounts,
+  naming the row, the window and the fix: remove `allowance` and `unit`, with its
+  `period` and `reset_anchor`. The plan's fingerprint changes with it, so a new plan
+  epoch starts and the window's rate collects again. Doctor's `points` row counts
+  accounts with no usage reader and the evidence the rates collect from.
 - The model table knows Claude Opus 5.6 and Claude Sonnet 5.6: their prices, Opus 5.6's
   fast tier and their 1M-token windows. Before, a session on either had no context
   window and no restart point, so its context warning never came.

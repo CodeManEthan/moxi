@@ -8,7 +8,9 @@ supervisor for the unit's start time only when it needs one. The row is, in this
    (`not-reading`) or has stopped (`stopped`), worded as `moxi cache doctor` words its
    watcher line; the not-reading fix names the unit's log and, for a system where Claude
    Code isn't used, how to stop the watcher or turn it off and that either one also stops
-   keep-warm and recycle on expiry for OpenCode launches;
+   keep-warm and recycle on expiry for OpenCode and Codex launches. A watcher that writes
+   a live record of a hosted OpenCode or Codex session reads, so the row passes with no
+   Claude Code while one runs;
 2. `warn` when there is no reading and no record (`no-reading`) and the unit has been
    active for more than `FIRST_READING_S`; a watcher that just started has written none
    yet, and one whose start time can't be read is not judged;
@@ -18,8 +20,10 @@ supervisor for the unit's start time only when it needs one. The row is, in this
    has a clock when it holds a `last_request` and a `ttl`, the timer's own test; without
    one the timer starts no ask about that session. A record whose verdict is the model's
    or the host's, not the watcher's, takes no part (`judged`): a `no-cache` one (a model
-   with no lifetime, or a free one) and an OpenCode one that reads `unknown` (its host
-   reported no database or model, or the database couldn't be read). `moxi cache read`
+   with no lifetime, or a free one), an OpenCode one that reads `unknown` (its host
+   reported no database or model, or the database couldn't be read) and a Codex one that
+   reads `unknown` (its host reported no sessions folder, or its rollout couldn't be read
+   as a clock). `moxi cache read`
    still shows each one's code. Nor does a session the reading names as uncovered, so it
    can neither make this case nor hide one. The text ends with what the fourth case says;
 4. `warn` when the reading names accounts whose live list could not be read (`unread`),
@@ -62,12 +66,15 @@ RESTART = ("moxi services restart cache/watch, or without services stop moxi cac
 NO_CLAUDE_CODE = ("where Claude Code isn't used the watcher has nothing to list: stop it "
                   "with moxi services stop cache/watch until the next login, or turn it "
                   "off for good with moxi uninstall cache; either one also stops "
-                  "keep-warm and recycle on expiry for OpenCode launches")
+                  "keep-warm and recycle on expiry for OpenCode and Codex launches")
 #: The fix when an account's live list can't be read.
 UNREAD_FIX = ("check the account's home in the core's accounts list (moxi config moxi) "
               "and that claude agents --json runs with its CLAUDE_CONFIG_DIR")
 #: The fix for an uncovered session whose folder is known.
 UNLISTED_FIX = "add the folder to the core's accounts list (moxi config moxi, accounts)"
+#: The harnesses whose `unknown` record is the host's or the rollout's verdict, not the
+#: watcher's (`judged`).
+_HOST_VERDICTS = ("codex", "opencode")
 #: At most this many uncovered sessions are named.
 NAMED_MAX = 5
 
@@ -229,9 +236,9 @@ def has_clock(record: Mapping) -> bool:
 
 def judged(record: Mapping) -> bool:
     """Whether a record's lack of a clock would be the watcher's fault: not for a
-    `no-cache` record, nor an OpenCode record that reads `unknown`."""
+    `no-cache` record, nor an OpenCode or Codex record that reads `unknown`."""
     kind = record.get("kind")
-    return kind != "no-cache" and not (record.get("harness") == "opencode"
+    return kind != "no-cache" and not (record.get("harness") in _HOST_VERDICTS
                                        and kind == "unknown")
 
 

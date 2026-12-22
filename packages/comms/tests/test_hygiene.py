@@ -300,7 +300,6 @@ def test_retired_vocabulary_scanner_rejects_an_extra_site_in_an_allowed_file(tmp
 _RETIRED_TEST_SLOT_FILES = {
     "test_binding_tokens.py",      # protocol frames intentionally exercise the old field
     "test_codex_roster.py",        # the retired roster-key refusal
-    "test_opencode_server.py",     # the retired roster-key refusal
     "test_settings.py",            # the retired config-key refusal
     "test_hygiene.py",             # this file contains the scanner's mutation sample
 }

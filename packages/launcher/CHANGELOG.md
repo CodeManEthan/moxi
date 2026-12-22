@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+- `moxi launcher queue replace JOB --brief-file FILE` (or `--command -- ARGV`) gives a
+  waiting, held or continuing job a new brief or argv and new settings in its own row: it
+  keeps its place, chain, urgency, rank, runs and state, and the jobs waiting `--after` it
+  keep waiting on it. It takes `queue add`'s settings flags, checks the job as add does,
+  and with `--fresh` starts its next run without an earlier run's hand-off.
+- The note of a self relaunch that gave up waiting (`expired`) now waits until no turn is
+  open, as the note of one a later turn called off does, and isn't sent once the agent has
+  asked again, so it no longer calls off a relaunch asked for in the turn still open. Its
+  words are unchanged.
+- `moxi doctor launcher` has a row `asking.opencode`: it warns when a settings file
+  OpenCode merges sets `permission` to `"allow"`, `{"*": "allow"}` or
+  `{"external_directory": "allow"}`, and says when one can't be read or parsed. It reads
+  the files in OpenCode's config folder, `~/.opencode`, `OPENCODE_CONFIG_DIR` and the
+  administrator's folder, and the one `OPENCODE_CONFIG` names.
+- A queued forked run whose only replies after its launch are synthetic API errors now
+  ends `synthetic-error`: the requests and replies its transcript copied from the session
+  it forked, dated before its harness started, no longer count as its own.
+- Agy's quota card `Resets tomorrow at 1:24 AM.` (and `today at`) is now read: `tomorrow`
+  holds to that time on the next calendar day in the machine's zone, where the card held
+  for 24 hours before.
+- Keep-warm, recycle on expiry and the other cache reads find the transcript of a Claude
+  launch whose recorded environment has no `CLAUDE_CONFIG_DIR` under `~/.claude` of its
+  recorded home, not under this process's own Claude home.
 - The launcher now sweeps owned scratch folders under `<launcher cache dir>/scratch` via
   `moxi.owned`: marker validation, read-only store and owner-end checks, keep and quiet
   windows, process-use checks, a trash log with retry (`scratch-sweep.jsonl`), an
@@ -30,6 +53,17 @@
   past its notice mark while its hand-off file's first line names no state, with a line
   naming that file. `round_step.is_build_job` says whether a job is a build job: a build
   or fix brief with a `hand_in_root` of its own.
+- A queued build job's run past its stop is ended by its waiter once it makes no hand-in
+  progress for `queue.stop_grace_minutes` (default 10), its tree ended and its `ended`
+  event caused `stop-idle` with `stop_end`; a hand-off is written for a run that wrote
+  none, and the run settles by it. A run whose hand-in usage can't see, and a run of any
+  other job, run to their wall clock, whose end of a latched build run carries
+  `in_hand_in`. A build job's unmarked run records `outside_marks` and is read from
+  outside; `queue.no_notice_text` tells such a run to keep its hand-off current.
+- An ACP launch (`--target acp`) refuses `keep_warm` on and `recycle_on_expiry` set, on
+  every harness, since turns' ACP host doesn't tell cache where the session is kept. From
+  `[defaults]` either is left out with a warning and the launch goes on; a resume, relaunch
+  or restore of an ACP launch whose row holds one leaves it out with the same warning.
 - `moxi doctor` has a row `session.clock`, with cache installed: it fails when a live launch
   with keep-warm on or a clear or compact at expiry set has a session cache's watcher
   doesn't cover, naming the launch, the setting and the folder. It warns when the launch log

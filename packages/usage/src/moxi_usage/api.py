@@ -1,4 +1,4 @@
-"""usage's interfaces 1 to 15 and 18, the module other Moxi modules import (`moxi_usage.api`).
+"""usage's interfaces 1 to 15, 18 and 19, the module other Moxi modules import (`moxi_usage.api`).
 
 Interface 2 is interface 1 plus four things, each marked below: `report`'s `work_dir`
 filter, the `projects` kind by folder, `saving` on a `terms` total, and `opened` on a
@@ -35,9 +35,8 @@ A caller that selects a usage account or brackets a queued run loads usage with
 `interface=12`. Interface 13 is interface 12 plus `STOP_AT_COMMIT_ENV`, the name of the
 commit switch's stamp, marked below. A caller that stamps the switch loads usage with
 `interface=13`.
-Interface 14 adds comparable usage points: the fixed bundle converter, account
-calibration and planner tables, and recent job profiles. A caller that plans work in
-the common unit loads usage with `interface=14`.
+Interface 14 adds usage points: `usage_points`, `job_usage_points`, `usage_point_jobs`
+and their result types, which now have interface 19's shape.
 Interface 15 is interface 14 plus the read-only stored sign-in reads,
 marked below: `signin_state`, `signin_states` and `SigninResult`. A caller that reads
 account sign-in state loads usage with `interface=15`.
@@ -45,6 +44,12 @@ This version doesn't offer interfaces 16 and 17.
 Interface 18 is interface 15 plus `session_estimates` and its `SessionEstimate`, marked
 below. A caller that reads which models a session was told have estimated marks loads
 usage with `interface=18`.
+Interface 19 is interface 15 with the usage points in their present shape: a point is one
+percent of one account's window, and a job's cost is the cost tracker's price of its
+requests times the window's percent per price. `job_usage_points` takes a job's request
+rows, and the results carry used and left points, burn, fill and costs per window. The
+fixed token bundle, its constants, the class rates and `NormalizedTokenVector` are gone,
+under 14 and 15 as well. A caller that reads usage points loads usage with `interface=19`.
 
 Model facts (`moxi_usage.models`):
 
@@ -140,17 +145,21 @@ Passive job observations (under interface 12; `moxi_usage.jobs`):
   failed read remains a recorded end and an unavailable or error state; repeating the
   same call retries safely.
 
-Comparable usage points (under interface 14; `moxi_usage.points`):
+Usage points (under interface 19; `moxi_usage.points`):
 
-* `job_usage_points(*, tokens)`: convert one `NormalizedTokenVector` under bundle v1,
-  preserving every absent class and the bundle fingerprint in `JobUsagePoints`.
 * `usage_points(*, usage_account=None, harness=None, window=None, fresh=True,
-  pull=True, now=None, env=None)`: account windows with provider percentage evidence,
-  calibrated common-point capacity and headroom, burn and fill time as `UsagePoints`.
-* `usage_point_jobs(*, work=None, since=None, env=None)`: recent queued jobs grouped by
-  work label as `UsagePointJobs`, with their source rows and exact model audit fields.
-* `BUNDLE_VERSION`, `BUNDLE_QUANTITIES`, and `BUNDLE_FINGERPRINT` are bundle v1's
-  immutable public provenance.
+  pull=True, now=None, env=None)`: every account's windows as `UsagePoints`: the
+  provider's percent, reset, age and pace, used and left points, burn per hour, fill
+  time and its reason, and the rate's `Calibration`, and the account's least left.
+* `job_usage_points(*, rows, usage_account=None, now=None, env=None)`: what one job
+  costs on every window of every account, or of one, as `JobUsagePoints`; `rows` are its
+  requests with their token classes, exact model, provider, tier and speed.
+* `usage_point_jobs(*, work=None, since=None, env=None)`: one `UsagePointProfile` per
+  work label and harness, its typical, low and high jobs' costs on every window, what
+  keeps them unknown, and the runs read as an audit log, as `UsagePointJobs`.
+* Every derived number is a `ProvenancedNumber` (value, provenance labels, uncertainty,
+  absent classes); a cost is a `PointBounds` (typical, conservative, optimistic). No
+  result carries a weighted size, a rate or a dollar figure.
 
 Launcher account selection (under interface 12; `moxi_usage.client`):
 
@@ -356,19 +365,17 @@ _HOMES: dict[str, str] = {
     **dict.fromkeys(("cost_multiple",), "thresholds"),
     **dict.fromkeys(("begin_job", "finish_job", "JobStart", "JobResult"), "jobs"),
     **dict.fromkeys((
-        "BUNDLE_FINGERPRINT",
-        "BUNDLE_QUANTITIES",
-        "BUNDLE_VERSION",
         "Calibration",
         "JobUsagePoints",
-        "NormalizedTokenVector",
+        "PointBounds",
+        "ProfileCost",
         "ProvenancedNumber",
-        "TOKEN_CLASSES",
         "UsageAccountPoints",
         "UsagePointJobs",
         "UsagePointProfile",
         "UsagePoints",
         "UsageWindowPoints",
+        "WindowCost",
         "job_usage_points",
         "usage_point_jobs",
         "usage_points",
