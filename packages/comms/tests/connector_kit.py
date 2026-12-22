@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -28,4 +29,17 @@ def check(worker, name, result) -> None:
                  clock=lambda: move_connector_clock(worker))
 
 
-__all__ = ["check"]
+def interface_3(api):
+    """The host's interface as a host older than interface 6 offers it: sections, the
+    session hand-off and the note, no `check_identifier`, no reply line, and a
+    `Provider` that takes no `on_identified_session`."""
+    def provider(**kw):
+        assert not {"on_identified_session", "reply_key", "reply_line"} & set(kw), kw
+        return api.Provider(**kw)
+
+    names = ("Ctx", "Gate", "NOTE_MAX_CHARS", "Reading", "Result", "Section", "StatusRow",
+             "Tool")
+    return SimpleNamespace(Provider=provider, **{n: getattr(api, n) for n in names})
+
+
+__all__ = ["check", "interface_3"]

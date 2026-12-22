@@ -298,7 +298,9 @@ launch to choose otherwise. Grok starts subagents unless you pass `--no-subagent
 shares the name of Claude's row, so a `[defaults] disallowed_tools` reaches Grok launches
 too, though Grok's tool names are its own. Grok's permission deny rules are `--deny`, which
 passes on. `minimal` (`--minimal`) turns on Grok's experimental scrollback-native
-rendering. A headless Grok launch's run log holds Grok's stderr
+rendering. Grok 1.0.92 lists `--add-dir` but refuses it at session start, so Grok's
+catalog does not offer `add_dir`; a Grok launch works only in its own directory. A
+headless Grok launch's run log holds Grok's stderr
 lines mixed in with its output, so with a JSON `--output-format` keep the lines that parse
 as JSON. A plain launch carries no comms name, seat instructions or start posture (each
 refused, `not-carried`), mints no session id, and starts no turns host; resume, fork,
@@ -2098,6 +2100,14 @@ itself, as that launch does. The launch stamps the mark as `MOXI_USAGE_STOP_AT` 
 leaves by the queue's next run, not a self relaunch (see "The queue"): only the queue
 asks for it, and no flag, preset or page can.
 
+Two more rows shape a stop, and do nothing on a launch without one; both need usage and
+turns, and a fork drops both. `--stop-at-commit`, off unless set, holds the session to
+wrapping up from its first commit past `warn_at`, before the stop mark: it stamps
+`MOXI_USAGE_STOP_AT_COMMIT=1` where usage offers interface 13. `--hand-in-root DIR` names
+one more folder a stopped session may write its `.md` notes in, stamped as
+`MOXI_USAGE_STOP_ROOT` where usage offers interface 11; a folder that doesn't exist is
+refused (`no-hand-in-root`).
+
 **Keep-warm.** `--keep-warm on` (needs turns and cache) nudges a session shortly before
 its prompt cache would expire while it waits on work it handed out. It is off unless a
 flag, a preset, `[defaults]` or the launch page sets it on, and `off` from any of them
@@ -2165,6 +2175,17 @@ directory. On `gpt-5.6-sol` and `gpt-5.6-terra`, once a session has started a su
 turns can't list that subagent for the rest of the thread: recycle on expiry then no
 longer clears or compacts the session, and keep-warm no longer nudges it for its own
 subagent. Open holds and directed agents still keep it warm.
+
+**A session cache's watcher doesn't cover.** Keep-warm and a clear or compact at expiry act
+only on a session cache keeps a clock for, and cache's watcher keeps none for a Claude
+session in a folder outside the core's accounts list. `moxi doctor`'s row `session.clock`
+fails for a live launch with either setting whose session cache names as uncovered: it
+names the launch, the setting and the folder, and no nudge, clear or compact happens by
+itself until the folder is added to the list (`moxi config moxi`, `accounts`). A hand-run
+`moxi launcher clear-expired` still works. The row warns when the launch log can't be
+read, when cache's watcher isn't reading, and when the installed moxi-cache is too old to
+say which sessions it doesn't cover; it is `ok` otherwise, and absent without cache, or
+with no live launch with either setting and no answer from cache.
 
 **What a timer ask writes.** cache's timer asks about every session it times,
 launched or not, and the launcher decides from its launch log whether the session is one
@@ -2563,6 +2584,8 @@ The settings, each a flag of `queue add`:
 | `--preset P` | the rotation entry's | `seat.NAME` or `project.NAME`; a rotation entry's own preset is refused (`entry-preset`), since the job-level preset would apply wherever the job lands; another preset whose posture rows differ from `[defaults]` is refused (`off-posture-preset`) |
 | `--max-budget-usd N` | the preset's | Claude's own dollar stop for a headless run |
 | `--run-limit-s N`, `--run-limit-calls N` | the preset's | turns' run limit for each of the run's turns: past either, turns refuses the turn's further tool calls (0 is no limit); a limit turns would not judge at the job's harness and target is refused (`run-limit-unreachable`) |
+| `--hand-in-root DIR` | the round's confirmed folder | an existing folder (`no-hand-in-root`) a run past its queue stop may still write its `.md` notes in, over the one the launcher finds for a round's job. Taken only by a build or fix job: one whose brief has the line `moxi rounds brief` writes, with role build or fix (`not-a-build-job`, naming the role read). A run on a harness that doesn't offer the row goes without it |
+| `--stop-at-commit` | off | hold a run to wrapping up from its first commit past its 1x notice, before its queue stop; taken and left out as `--hand-in-root` is |
 | `--keep-open` | off | a slot run stays open after its first turn, where without it its waiter exits the session once that turn has ended |
 | `--wall-clock-s N` | the rotation entry's `wall_clock_s` | how long each of the job's runs may last, in seconds, 60 to 86400, before its waiter ends it |
 | `--round R --step S [--stage B<n>]` | none | queue a round's step (below): its folder, work, notify name and tier's model come from rounds |
@@ -2718,11 +2741,15 @@ shell interpretation for native executables, so a pipe or `&&` is passed as an o
 argument, not run as syntax. Batch files are refused when an argument contains such
 syntax, as described above.
 
-A job's settings hold on every harness it may run on: each harness of its list, or, for
-`any`, each harness with a rotation entry in rotation that takes its work. A row one of
-them lacks, or a value one refuses, is refused naming that harness, even when another
-harness of the list offers it; the way round is a shorter list, or the row in the entry's
-preset. `--preset` names one harness's preset, so it too takes a one-harness list.
+A job's settings are checked on every harness it may run on: each harness of its list,
+or, for `any`, each harness with a rotation entry in rotation that takes its work. A
+harness that lacks a row, refuses its value, cannot compose it at the target or cannot
+enforce its run limit is skipped. When another harness can take all the settings, the job
+is added with a warning naming each harness it will skip and why. When none can, the add
+is refused naming each harness and what it cannot take. The add's checks of the
+rotation's entries, of their wall-clock bounds and of a round step's tier models read
+only the harnesses left.
+`--preset` names one harness's preset, so it still takes a one-harness list.
 
     moxi launcher queue add --brief-file flake-hunt.md --harness claude,codex
     queued flake-hunt-1 (work build, harness claude, then codex); 3 ahead of it
@@ -2884,7 +2911,8 @@ absolute hand-off file (`MOXI_USAGE_STOP_HANDOFF`), and needs no slot and no
 `recycle_at_limit = relaunch`. When the marked job belongs to a round, the launch also
 stamps that round's existing folder (`MOXI_USAGE_STOP_ROOT`) where usage offers interface
 11. An explicit `--round` identifies it; otherwise the launcher reads the fixed line of a
-rounds-written brief, and stamps nothing unless rounds confirms the folder. What the
+rounds-written brief, and stamps nothing unless rounds confirms the folder. A
+`--hand-in-root` the job carries decides over both. What the
 stopped run is told and may still do is usage's
 (usage's README, "The stop").
 
@@ -3952,10 +3980,10 @@ A refusal prints one line ending in a short code, such as `[off-posture]`, and a
 | turns | the first turn delivered once the session is ready; Codex session ids learned; a Codex seat's instructions in its start context; the handoff lines at a seat's start, resume or clear; a line for each child that starts only when asked; every act on a launched session; what each running session waits on, on Home's Sessions row | the brief is the opening prompt; no readiness, no pointer; a Codex seat gets only its `AGENTS.md`; Codex session ids unknown; no relaunch, exit-session, recycle or keep-warm; no session reads as waiting |
 | comms | identities, scopes, directors and the `with:` start posture; a headless launch with an identity, and the `headless_exit` row; a director's relaunch, and notices of a failed relaunch; the relaunch line under a held send to a cold session the sender directs; a director waiting on its agents, on Home's Sessions row; a keep-warm launch kept warm while its agents work | plain harness launches; `with:` and `director` refused; relaunch with `--self` only, its failures recorded only; a session waits on its subagents only |
 | slots | `--target slot`, `--slot`, and answering the startup screens you turn on; relaunch, and answering the exit dialog | `terminal` and `headless` only; no relaunch, and an exit stops at the exit dialog |
-| cache | the `keep_warm` and `recycle_on_expiry` rows, and a director's relaunch refused while the session's cache is warm; each running session's cache on Home's Sessions row; the doctor row `keep-warm.timer` | neither row is offered; no session reads as kept warm |
+| cache | the `keep_warm` and `recycle_on_expiry` rows, and a director's relaunch refused while the session's cache is warm; each running session's cache on Home's Sessions row; the doctor rows `keep-warm.timer` and `session.clock` | neither row is offered; no session reads as kept warm |
 | projects | `project` keys, a project's agent listing, a directory's project key; with ui, the launcher's facts on the Projects page; the Projects, Topics and Agents tabs of Home's place menu | `cwd` paths and scratch launches only; the place menu is One-offs' list alone |
 | notes | the `notes_dir` row, and notes' handoff folder; a launch notes gives no notes directory has none; the `inbox` row, a launch in a new inbox one-off, with `+ New inbox folder` and the kept inbox folders in Home's place menu, and its Topics tab | the launcher's own handoff folder; no `inbox` row, inbox folders or Topics tab |
-| usage | the `warn_at`, `recycle_at_limit` and `stop_at` rows; a queued run's 1x notice and harness-specific queue stop | the rows are not offered; queued runs run unmarked, the gap shown |
+| usage | the `warn_at`, `recycle_at_limit`, `stop_at`, `stop_at_commit` and `hand_in_root` rows; a queued run's 1x notice and harness-specific queue stop | the rows are not offered; queued runs run unmarked, the gap shown |
 | ui | Home's box, Sessions row, Queue row and Launches list, the sessions and queue blocks on the modules view, and its state views on other pages | the command line only |
 | sessions | the latest thing said in each running session, on Home's Sessions row; `Open` and `All sessions` go to the sessions page | the row shows when each session was launched; `Open` goes to the launch's row in Home's Launches list, and `All sessions` to turns' Live sessions, or without turns to Home's Launches list |
 | cloud | `Cloud` under the caret of Home's box: a session started on claude.ai from a link, through cloud's start | no `Cloud` choice |

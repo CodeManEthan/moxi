@@ -30,7 +30,9 @@ OPTIONAL = {
     "notes": "The notes a recall reads beside past sessions: the session's notes "
              "directory, or the notes root.",
     "repo": "The commit and push of a project's export (moxi memory export) through "
-            "repo's committer; without it the export writes its files for you to commit.",
+            "repo's committer, and a memory snapshot's clones of the repos it freezes. "
+            "Without it the export writes its files for you to commit, and a snapshot "
+            "freezes no repo.",
     "secrets": "secrets' personal-data set, by name. secrets is already one of memory's "
                "dependencies and the connector extra brings the set's validators, so "
                "search_memory redacts with every chat set without this extra.",

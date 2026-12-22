@@ -614,6 +614,17 @@ class FakeBackend:
 
         return Definition(ref, self.name, problem="the fake backend reads no definition")
 
+    def program(self, ref: str, fence: Fence, written):
+        from moxi.units import Program
+
+        return Program(ref, self.name, problem="the fake backend reads no program")
+
+    def put_back(self, written, keep: Path, fence: Fence):
+        from moxi.units import PutBack
+
+        return PutBack(written.module, written.name, self.name,
+                       problem="the fake backend puts no program back")
+
     def hold(self, ref: str, fence: Fence) -> Acted:
         self.holds.add(ref)
         return Acted(None, ref, "hold", ok=True)

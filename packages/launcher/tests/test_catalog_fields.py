@@ -392,7 +392,8 @@ def test_a_launcher_row_needing_a_module_outside_links_is_not_offered(monkeypatc
     kit.install(monkeypatch)
     rows = catalog.offered("toy", everything)
     for name in ("director", "notes_dir", "warn_at", "keep_warm", "recycle_at_limit",
-                 "headless_exit", "lead_fleet", "subconscious", "stop_at"):
+                 "headless_exit", "lead_fleet", "subconscious", "stop_at",
+                 "stop_at_commit", "hand_in_root"):
         assert name not in rows, name
     assert "slot" in rows and "project" in rows and "model" in rows
     assert "director" in catalog.offered("claude", everything)
