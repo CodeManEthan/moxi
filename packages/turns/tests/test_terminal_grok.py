@@ -734,11 +734,21 @@ def test_a_start_text_too_long_is_refused_with_its_size(fake):
 # -- the leader left behind ---------------------------------------------------------------------
 
 def run_host(fake: Fake, *words: str) -> subprocess.Popen:
+    """The host as a process whose pid is the host's own.
+
+    A virtual environment's `python.exe` on Windows is a launcher that keeps the real
+    interpreter as its child, so there the base interpreter is started, told of the
+    environment the way that launcher tells it.
+    """
+    python, env = sys.executable, None
+    if os.name == "nt":
+        python = getattr(sys, "_base_executable", None) or sys.executable
+        env = {**os.environ, "__PYVENV_LAUNCHER__": sys.executable}
     with open(fake.root / "host.log", "ab") as log_fh:
         return subprocess.Popen(
-            [sys.executable, "-c", HOST_CODE, "--harness", "grok", "--cwd", str(fake.cwd),
+            [python, "-c", HOST_CODE, "--harness", "grok", "--cwd", str(fake.cwd),
              "--", "grok", *words],
-            stdin=subprocess.DEVNULL, stdout=log_fh, stderr=log_fh,
+            stdin=subprocess.DEVNULL, stdout=log_fh, stderr=log_fh, env=env,
             start_new_session=os.name != "nt")
 
 
@@ -812,6 +822,8 @@ def test_a_leader_the_client_started_is_ended_too(fake):
     assert_cleaned(fake, socket)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="the fake's leader leaves its starter with fork, "
+                    "which Windows lacks: there it ends with the killed host")
 def test_a_killed_host_s_leader_is_listed_then_ended_by_the_next_start(fake, start):
     fake.control.case(leader_detach=True)
     process = run_host(fake)
