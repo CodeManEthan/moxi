@@ -71,11 +71,11 @@ path, the round's lock held only to read and to append:
    there or the project's `cloud_check.wait_s` have passed since the call began. A read
    git couldn't make (`ReadFailed`) is said once and made again at the next poll; the
    last one is refused when the time runs out.
-7. With `if_due`, given with `wait`, step 1 first looks, once, for a run of the check on
-   record at the tip, of any result and wherever it ran, or for a finished build, as an
-   `if_due` check here does (`checking.NotRun`): nothing is then asked or read. A newest
-   request that ended in a `check.unfinished` is said, as by any check, and nothing is
-   asked.
+7. With `if_due`, given with `wait`, step 1 first looks, once, for a run of the check that
+   stands at the tip, green or red and wherever it ran (`checking._stands`), or for a
+   finished build, as an `if_due` check here does (`checking.NotRun`): nothing is then
+   asked or read. A newest request that ended in a `check.unfinished` is said, as by any
+   check, and nothing is asked.
 
 **The gate** is the one rule of the project's whole check (`checking.why_not`): the
 newest whole check at the tip decides, wherever it ran, so a green recorded `by = "cloud"`

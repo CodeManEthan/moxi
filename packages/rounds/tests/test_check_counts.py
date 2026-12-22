@@ -326,25 +326,29 @@ def test_a_check_only_if_due_runs_after_a_green_here_by_another_command(built, c
     (("red", "cut"), 0),
     (("cut", "cut"), 1),
 ])
-@pytest.mark.parametrize("changed", [False, True])
-def test_a_check_only_if_due_yields_to_the_run_that_decides(built, configure, ran, changed,
-                                                            yields_to):
+@pytest.mark.parametrize("changed", [None, "command", "workers", "undeclared"])
+def test_a_check_only_if_due_yields_to_the_run_that_decides(built, configure, write_config,
+                                                            ran, changed, yields_to):
     make = {"here": lambda: built.here(0), "old": lambda: built.here(0, old=True),
             "red": lambda: built.here(1), "cut": lambda: built.here(None),
             "lane": lambda: built.lane(0), "cloud": lambda: built.cloud(0)}
     made = [make[one]() for one in ran]
-    if changed:
+    if changed == "command":
         configure(scoped="make other --base {base}")
+    elif changed == "workers":
+        configure(workers=8)
+    elif changed == "undeclared":
+        write_config("[projects.proj-a]\n")
 
     found = checking._checked_already(built.state, "B1", "check", name=ROUND,
                                       tip=built.tree.rev(), settings=own.load())
 
-    if changed and ran == ("here",):
+    # A record that names no words is compared by its argv, which the workers are part of.
+    if (changed, *ran) in {("command", "here"), ("command", "old"), ("workers", "old")}:
         assert found is None
     else:
         assert found.run["n"] == made[yields_to]["n"]
-    if ran != ("old",):  # a record that names no words is yielded to, whatever they are now
-        assert (found is None) == api.check_due(ROUND, "B1")["due"]
+    assert (found is None) == api.check_due(ROUND, "B1")["due"]
 
 
 @pytest.mark.parametrize("full", [False, True])

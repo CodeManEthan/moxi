@@ -1006,16 +1006,16 @@ class _AlreadyChecked(Exception):
 
 def _checked_already(state: states.State, stage: str, step: str, *, name: str,
                      tip: str | None, settings) -> NotRun | None:
-    """What a check with `if_due` yields to: a run of `step` on record at `tip` for the
-    stage's build, of any result (`_stands`), or the build being finished; None when
-    neither holds."""
+    """What a check with `if_due` yields to: the run of the whole check that stands at
+    `tip` for the stage's build (`_stands`), or for another step its newest run there, of
+    any result; or the build being finished. None when neither holds."""
     build = builds.current(state, stage)
     every = runs(state, stage, step)
     finished = build is not None and build.ended == builds.FINISHED
     at_tip = [one for one in every if tip is not None and one.get("commit") == tip]
     run = at_tip[-1] if at_tip else None
     if step == CHECK and build is not None and not finished:
-        run = _stands(at_tip, tip=tip, settings=settings, repo=build.repo)
+        run = _stands(state, build, at_tip, name=name, tip=tip, settings=settings)
     if run is not None:
         return NotRun(name=name, stage=stage, step=step, commit=tip, run=run,
                       finished=finished)
@@ -1025,26 +1025,37 @@ def _checked_already(state: states.State, stage: str, step: str, *, name: str,
     return None
 
 
-def _stands(at_tip: Sequence[dict], *, tip: str | None, settings,
-            repo: str) -> dict | None:
-    """The one of `at_tip`, a build's runs of the whole check at its tip, oldest first,
+def _stands(state: states.State, build: builds.Build, at_tip: Sequence[dict], *,
+            name: str, tip: str | None, settings) -> dict | None:
+    """The one of `at_tip`, the build's runs of the whole check at its tip, oldest first,
     that leaves nothing to run there: the one that decides (`decides`), or the newest
     where every one was cut. None with none, and where the one that decides is a green
-    here by words the project no longer declares, which `check_due` reads as due too. In a
-    project checked by CI it is the newest."""
+    here that no longer counts (`met`), which `check_due` reads as due too; one whose
+    repo or command can't be read stands, as there. In a project checked by CI it is the
+    newest."""
+    from . import steps
+
     if not at_tip:
         return None
-    if by_ci(settings, repo):
+    if by_ci(settings, build.repo):
         return at_tip[-1]
     run = decides(at_tip, tip=tip)
     if run is None:
         return at_tip[-1]
-    ran = run.get("declared")
-    if (run.get("exit_code") == 0 and ran is not None and not run.get("lane")
-            and run.get("by") not in (BY_CLOUD, BY_CI)
-            and _words(ran) not in [_words(one) for one in declared_now(settings, repo)]):
-        return None
-    return run
+    if (run.get("exit_code") != 0 or run.get("lane")
+            or run.get("by") in (BY_CLOUD, BY_CI)):
+        return run
+    try:
+        _key, root = folders.root(build.repo)
+        argv = argv_now(settings, name, build, root=root, tip=tip, state=state)
+    except RoundsError:
+        return run
+    if argv is None:
+        return run
+    now = steps.Seen(head=tip, check=tuple(argv),
+                     full_check=_full_check(settings, name, build, root=root, tip=tip),
+                     declared=declared_now(settings, build.repo))
+    return run if met(state, build.stage, now) else None
 
 
 @dataclass
@@ -3530,8 +3541,8 @@ __all__ = ["CHECK", "RAN", "PLACEHOLDERS", "WITH_WORK", "OUTPUT", "DEFAULT_TIMEO
            "declared_now",
            "first_at",
            "is_cut",
-           "met",
            "look_build",
+           "met",
            "moved_since",
            "newest_by_ci",
            "place_of",
