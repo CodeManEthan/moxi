@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The button's menu on Home offers `Sessions page`, a launch on turns' ACP host (the
+  `acp` target), while the form names a command for the harness there; the button, the
+  preview and the lines on a running launch, a preset's seat and a resume address name it
+  so. The box and `Options` draw the rows the catalog gives for the harness and the
+  button's launch target, built again when it changes. `/api/catalog`'s fields carry
+  `targets`, each launch target's `needs_absent`, `shown` and `note` where they differ,
+  and `/api/form` lays the rows some target of the harness takes.
 - A launch an agent makes itself that types a seat's comms name without `--seat` is
   refused (`seat-name`, exit 3), naming the seat's command; a person's launch, a launch
   asked on Home and one the launcher makes are not. Interface 10 adds `seat_name`, whether
