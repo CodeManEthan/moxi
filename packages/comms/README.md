@@ -318,8 +318,9 @@ sent and the answer says so. While the chat's recorded address is stale the ring
 Comms API interface 8 adds `moxi_comms.api.chat_link(identity=None)`. It reads whether
 the connector can reach that identity's chat now, defaulting to `[connector] identity`.
 Its `ChatLink` result says whether the connector holds the identity, whether an address
-is recorded, the address's wake state and whether the chat is linked. `works`, `untried`
-and `fell-back` can be linked; `failing`, `missing`, `no-command` and `stale` cannot.
+is recorded, the address's wake state and whether the chat is linked. A chat is linked
+only once a ring to it has worked: `works` can be linked, and `untried`, `fell-back`,
+`failing`, `missing`, `no-command` and `stale` cannot.
 Each name the connector acts for has its own address, and any other name reads as
 `missing`. The read contains no session id, rings nothing and writes nothing.
 

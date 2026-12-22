@@ -1297,8 +1297,9 @@ class ChatLink:
     `held` says the connector, rather than another adapter, holds the identity.
     `recorded` says its address is on record. `wake` is the address's wake state.
     `linked` is true only when ringing is on, the connector holds the identity, an
-    address is recorded and that wake state can reach the chat. The result contains no
-    session id.
+    address is recorded and a ring to it has worked: the wake state is `works` and a ring
+    was accepted. An address nothing has rung yet isn't linked, nor is one that fell back
+    to an earlier chat. The result contains no session id.
     """
 
     identity: str | None
@@ -1374,8 +1375,9 @@ def chat_link(identity: str | None = None, *,
         doc = None
     recorded = bool(doc and doc.get("identity") == identity and doc.get("session"))
     wake = _chat_address.wake_state(doc, identity)
+    # A file with no wake word reads as `works`, so the accepted ring is asked for too.
     linked = bool(connector.ring_chat and held and recorded
-                  and wake not in _chat_address.CANT_WAKE)
+                  and wake == _chat_address.WORKS and doc.get("worked") is True)
     return ChatLink(identity, held, recorded, wake, linked)
 
 

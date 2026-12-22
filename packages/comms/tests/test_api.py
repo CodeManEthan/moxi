@@ -344,6 +344,7 @@ def _record_chat(wake="untried"):
     if wake != "untried":
         def change(doc):
             doc["wake"] = wake
+            doc["worked"] = wake in ("works", "fell-back")
             if wake == "stale":
                 doc["stale"] = {"at": "2026-01-01T00:00:00Z", "reason": "archived"}
             return doc
@@ -352,8 +353,8 @@ def _record_chat(wake="untried"):
 
 @pytest.mark.parametrize(("wake", "linked"), [
     ("works", True),
-    ("untried", True),
-    ("fell-back", True),
+    ("untried", False),
+    ("fell-back", False),
     ("failing", False),
     ("missing", False),
     ("no-command", False),
@@ -370,17 +371,47 @@ def test_chat_link_reads_each_wake_state(rig, bind, wake, linked):
     assert not chat_address.SESSION_ID.search(repr(got))
 
 
+def test_chat_link_is_linked_once_a_ring_to_the_chat_was_accepted(rig, bind):
+    bind(name=CHAT, global_=True, adapter="connector")
+    _record_chat()
+    assert not api.chat_link().linked
+
+    def accept(doc):
+        chat_address.ended(doc, CHAT_SESSION, chat_address.ACCEPTED, 1.0)
+        return doc
+    chat_address.update(accept, name=CHAT, names=(CHAT,))
+    assert api.chat_link() == api.ChatLink(
+        CHAT, held=True, recorded=True, wake="works", linked=True)
+
+
+@pytest.mark.parametrize("worked", [None, False])
+def test_chat_link_is_not_linked_by_a_works_word_with_no_accepted_ring(
+        rig, bind, worked):
+    bind(name=CHAT, global_=True, adapter="connector")
+    _record_chat()
+
+    def old_file(doc):
+        doc.pop("wake", None)
+        doc.pop("worked", None)
+        if worked is not None:
+            doc["worked"] = worked
+        return doc
+    chat_address.update(old_file, name=CHAT, names=(CHAT,))
+    assert api.chat_link() == api.ChatLink(
+        CHAT, held=True, recorded=True, wake="works", linked=False)
+
+
 def test_chat_link_requires_the_connector_to_hold_the_name(rig, bind):
     bind(name=CHAT, global_=True, adapter="claude-shim")
-    _record_chat()
+    _record_chat("works")
     assert api.chat_link() == api.ChatLink(
-        CHAT, held=False, recorded=True, wake="untried", linked=False)
+        CHAT, held=False, recorded=True, wake="works", linked=False)
 
 
 def test_chat_link_is_not_linked_while_the_daemon_is_down(env):
-    _record_chat()
+    _record_chat("works")
     assert api.chat_link() == api.ChatLink(
-        CHAT, held=False, recorded=True, wake="untried", linked=False)
+        CHAT, held=False, recorded=True, wake="works", linked=False)
 
 
 def test_chat_link_counts_an_unreadable_address_as_missing(rig, bind):
@@ -392,10 +423,10 @@ def test_chat_link_counts_an_unreadable_address_as_missing(rig, bind):
 
 def test_chat_link_requires_ringing_to_be_on(rig, bind):
     bind(name=CHAT, global_=True, adapter="connector")
-    _record_chat()
+    _record_chat("works")
     write_config(None, "[connector]\nring_chat = false\n")
     assert api.chat_link() == api.ChatLink(
-        CHAT, held=True, recorded=True, wake="untried", linked=False)
+        CHAT, held=True, recorded=True, wake="works", linked=False)
 
 
 def test_chat_link_takes_an_identity_and_defaults_to_the_configured_one(rig, bind):
@@ -404,7 +435,7 @@ def test_chat_link_takes_an_identity_and_defaults_to_the_configured_one(rig, bin
     bind(name=identity, global_=True, adapter="connector")
     chat_address.record_session(identity, CHAT_SESSION, names=(identity,))
     expected = api.ChatLink(identity, held=True, recorded=True, wake="untried",
-                            linked=True)
+                            linked=False)
     assert api.chat_link() == expected
     assert api.chat_link(identity) == expected
 
@@ -416,7 +447,7 @@ def test_chat_link_reads_each_connector_names_own_address(rig, bind):
         bind(name=name, global_=True, adapter="connector")
     chat_address.record_session(second, CHAT_SESSION, names=names)
     assert api.chat_link(second) == api.ChatLink(
-        second, held=True, recorded=True, wake="untried", linked=True)
+        second, held=True, recorded=True, wake="untried", linked=False)
     assert api.chat_link() == api.ChatLink(
         CHAT, held=True, recorded=False, wake="missing", linked=False)
 
