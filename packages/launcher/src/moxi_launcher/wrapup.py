@@ -1041,8 +1041,9 @@ class StopClock:
         self.due_at: float | None = watch.clock()
         #: The latch's time, epoch seconds, once read.
         self.latched_at: float | None = None
-        #: Whether an earlier poll read the run past its 1x mark (an outside reading).
-        self.past_1x = False
+        #: The first poll that read the run past its 1x mark (an outside reading): the
+        #: session it read and how many compactions with no count its record held then.
+        self.past_1x: tuple[str, int] | None = None
         #: When a poll first saw each open step that has no start time.
         self.first_seen: dict[str, float] = {}
         #: The session found for a row that holds no id, and its record.
@@ -1190,14 +1191,19 @@ class StopClock:
         one = usage.stop_state(session, harness=row.harness,
                                stamps={str(usage.WARN_AT_ENV): one_mark},
                                record_path=path, env=env, session_roots=roots)
-        before = self.past_1x
-        self.past_1x = self.past_1x or bool(one.past_mark)
-        for pre_tokens in self._compactions(row, session, path, roots, records):
-            if pre_tokens is None:
-                if before:
-                    return now
-            elif one.threshold is not None and pre_tokens >= one.threshold:
+        found = self._compactions(row, session, path, roots, records)
+        if one.threshold is not None and any(
+                pre_tokens is not None and pre_tokens >= one.threshold
+                for pre_tokens in found):
+            return now
+        # One that gives no count is past 1x only when it came after a reading past 1x.
+        uncounted = found.count(None)
+        if self.past_1x is not None:
+            read_session, held = self.past_1x
+            if uncounted > (held if read_session == session else 0):
                 return now
+        elif one.past_mark:
+            self.past_1x = (session, uncounted)
         return None
 
     @staticmethod

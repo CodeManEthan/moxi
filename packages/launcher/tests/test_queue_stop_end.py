@@ -653,6 +653,39 @@ def test_a_compaction_with_no_count_and_no_earlier_1x_reading_latches_nothing(
     assert not [c for c in usage.calls if c[0] == "hand_in"]
 
 
+def test_a_compaction_with_no_count_before_the_1x_reading_latches_nothing(
+        tmp_path, monkeypatch):
+    """Only one that comes after the reading does."""
+    unmarked(monkeypatch)
+    job = build(tmp_path)
+    row = row_of(job)
+    usage = FakeUsage()
+    at = time.time()
+
+    def compact() -> None:
+        t.system("compact_boundary", content="Conversation compacted", level="info",
+                 isMeta=False, compactMetadata={"trigger": "auto"})
+        t.write()
+
+    t = claude_record(row, Path(job.runs[-1]["cwd"]))
+    t.clock = at
+    t.user("go")
+    compact()
+    clock = Clock(at)
+    watch = a_watch(job, clock, usage=usage)
+    assert poll(watch, clock, at + 60) is None
+    usage.one = True  # the run climbs past 1x after it
+    for minutes in range(2, 30, 4):
+        assert poll(watch, clock, at + 60 * minutes) is None
+    assert not [c for c in usage.calls if c[0] == "hand_in"]
+    usage.one = False
+    compact()
+    latch = at + 60 * 40
+    assert poll(watch, clock, latch) is None
+    assert [c for c in usage.calls if c[0] == "hand_in"], watch.lines
+    assert poll(watch, clock, latch + GRACE_S)["cause"] == waiter.STOP_IDLE
+
+
 class Records:
     """sessions as the stop clock asks it for a row with no session id: `sources`
     lists `entries`."""
