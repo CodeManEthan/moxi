@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Interface 17 is interface 15 plus `observed_account`: the account a launch's own
+  sessions root belongs to, with no home variable, or None when the root is no one
+  account's or the launch stamps another account. The launcher uses it to log a queued
+  run that selects no account under that account, so every queued run of a harness
+  usage reads has a job row. This version does not offer interface 16.
 - The model table knows Claude Opus 5.6 and Claude Sonnet 5.6: their prices, Opus 5.6's
   fast tier and their 1M-token windows. Before, a session on either had no context
   window and no restart point, so its context warning never came.

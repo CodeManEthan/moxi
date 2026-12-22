@@ -375,6 +375,17 @@ responses, credentials, environment values, or configured home paths. Repeating 
 call is safe. `moxi doctor usage` prints the canonical usage store and warns if the
 launcher last observed another one.
 
+A queued run whose launch selects no account (its harness has no row in the core
+accounts list, or its preset names a home no account holds) is bracketed too, under the
+account whose configured source root is the one its launch's own environment gives
+(`observed_account`); when that root is no one account's, the run is not observed. This
+only watches: the launch's environment, account and stamps are what they would be
+without usage, and a fault in usage's begin or finish call is kept on the run as
+`usage_error`. A run whose session the launcher learns is joined to it. A run that learns
+none (a headless Grok or Muse run, an Antigravity slot run) is logged with its rotation
+entry, work label and outcome and its session unknown, and its tokens stay in the row
+usage makes for that unqueued source session.
+
 ### Comparable usage points
 
 `moxi usage points` measures work in one fixed unit across every harness and account.
@@ -1699,9 +1710,13 @@ api.job_usage_points(tokens=vector)            # one point, with bundle provenan
 api.usage_points(fresh=False, pull=False)       # account capacities and headroom
 api.usage_point_jobs(work="check")             # past job-cost profiles
 api.BUNDLE_VERSION, api.BUNDLE_FINGERPRINT
+
+# interface 17: modules.load("usage", interface=17)
+child_env = {**os.environ, "CODEX_HOME": "/home/you/.codex-spare"}
+api.observed_account("codex", launch_env=child_env)  # AccountHome, or None
 ```
 
-usage offers interfaces 1 to 15. Interface 2 is interface 1 plus those four: a limits
+usage offers interfaces 1 to 15 and 17. Interface 2 is interface 1 plus those four: a limits
 row's `opened`, `report`'s `folder` filter, the `projects` report by folder, and `saving`
 on a `terms` total. Interface 3 adds the multiple marks (`<k>x`, read by `cost_multiple`)
 and the stop's stamp names. Interface 4 adds `session_restart_point`, a session's own
@@ -1730,6 +1745,9 @@ Interface 14 adds the fixed usage-point bundle, converter, account planner table
 recent job profiles: `job_usage_points`, `usage_points`, `usage_point_jobs`, their
 result types, and the bundle version, quantities and fingerprint.
 Interface 15 adds the sign-in reads: `signin_state`, `signin_states` and `SigninResult`.
+Interface 17 is interface 15 plus `observed_account`, the account a launch's own
+sessions root belongs to (see Accounts and queued jobs). This version does not offer
+interface 16.
 Interface 1's `threshold(model, mark, population)` and `restart_point()`
 answered from the measure of past sessions, which is retired: `threshold` is always
 unavailable with that reason, and `restart_point()` has no measure and no rows. A module

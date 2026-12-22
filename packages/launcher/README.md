@@ -2608,6 +2608,13 @@ harness, every entry of that harness must name one. An account-bearing entry is 
 when usage or the account is unavailable; an accountless entry keeps working without
 usage. Every selected run is bracketed in usage's passive job log from before launch
 until settlement, and its room checks use the account the run will launch on (above).
+A run that selects no account is bracketed too, under the usage account whose source
+root its launch's own environment gives, when that root is one account's (usage's
+`observed_account`, interface 17); a command job, and a run of a harness usage reads no
+sessions of, are not. Watching changes nothing of the launch: its environment, account,
+stamps and launch row are what they would be without usage. A usage fault while
+watching never fails or holds the run; it is kept on the run as `usage_error`. A
+selected run whose begin fails still fails, with `usage-begin`.
 
 A rotation entry's `[rotation.NAME.limit]` table may set `plan = "HARNESS"`. The key
 names the harness whose plan readings the rule reads and defaults to the entry harness.

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A queued run whose launch selects no account (its harness has no row in the core
+  accounts list, or its preset names a home no account holds) is now logged in usage's
+  job log too, under the account whose source root its launch's own environment gives
+  (usage's `observed_account`, interface 17). This only watches: the launch is what it
+  would be without usage, and a usage fault is kept on the run as `usage_error`.
 - The launcher now sweeps owned scratch folders under `<launcher cache dir>/scratch` via
   `moxi.owned`: marker validation, read-only store and owner-end checks, keep and quiet
   windows, process-use checks, a trash log with retry (`scratch-sweep.jsonl`), an
