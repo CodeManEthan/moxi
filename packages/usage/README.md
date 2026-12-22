@@ -1744,7 +1744,7 @@ api.room("claude", rule, usage_account=account.usage_account_id)
 # interface 13: modules.load("usage", interface=13)
 api.STOP_AT_COMMIT_ENV                         # "MOXI_USAGE_STOP_AT_COMMIT"
 
-# interface 16: modules.load("usage", interface=16)
+# interface 19: modules.load("usage", interface=19)
 api.usage_points(fresh=False, pull=False)      # used and left points, burn, fill
 api.job_usage_points(rows=[{"model": "example-model", "input": 12000,
                             "cache_read": 10000, "cache_write": 800,
@@ -1752,7 +1752,7 @@ api.job_usage_points(rows=[{"model": "example-model", "input": 12000,
 api.usage_point_jobs(work="check")             # work profiles by label and harness
 ```
 
-usage offers interfaces 1 to 16. Interface 2 is interface 1 plus those four: a limits
+usage offers interfaces 1 to 15 and 19. Interface 2 is interface 1 plus those four: a limits
 row's `opened`, `report`'s `folder` filter, the `projects` report by folder, and `saving`
 on a `terms` total. Interface 3 adds the multiple marks (`<k>x`, read by `cost_multiple`)
 and the stop's stamp names. Interface 4 adds `session_restart_point`, a session's own
@@ -1780,13 +1780,14 @@ Interface 13 adds `STOP_AT_COMMIT_ENV`, the stamp of the commit switch (see The 
 Interface 14 adds usage points: `usage_points`, `job_usage_points`, `usage_point_jobs`
 and their result types.
 Interface 15 adds the sign-in reads: `signin_state`, `signin_states` and `SigninResult`.
-Interface 16 gives usage points their present shape (see Usage points): a point is one
+This version doesn't offer interfaces 16, 17 and 18.
+Interface 19 gives usage points their present shape (see Usage points): a point is one
 percent of one account's window and a job's cost its priced requests times the window's
 rate. `job_usage_points` takes a job's request `rows` (token classes by the index's names,
 exact model, provider, tier and speed); the results carry used and left points, burn,
 fill, `PointBounds` costs per window (`WindowCost`, `ProfileCost`) and the rate's
 `Calibration`. Interface 14's fixed token bundle, its constants, its class rates and
-`NormalizedTokenVector` are retired: what 14 added has 16's shape under 14 and 15 too,
+`NormalizedTokenVector` are retired: what 14 added has 19's shape under 14 and 15 too,
 and nothing outside usage loaded them.
 Interface 1's `threshold(model, mark, population)` and `restart_point()`
 answered from the measure of past sessions, which is retired: `threshold` is always

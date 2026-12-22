@@ -14,7 +14,7 @@
   failed to launch or ended in a synthetic error unless a model's tokens were recorded,
   and counts runs with no end beside the profile. An account whose harness has no usage
   reader (OpenCode, Pi) and an Antigravity group read with no rate and say why. Python
-  interface 16 exports the new shapes, and interfaces 14 and 15 load with them; the
+  interface 19 exports the new shapes, and interfaces 14 and 15 load with them; the
   fixed token bundle, its fingerprint, its class rates and `NormalizedTokenVector` are
   gone, so a script reading `bundle`, `capacity` or class rates from the old JSON finds
   them missing. A plan window's allowance is refused when usage loads its accounts,

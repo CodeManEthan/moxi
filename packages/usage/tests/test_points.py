@@ -931,9 +931,9 @@ def test_points_holds_no_token_split_class_weight_or_bundle():
         assert text not in source
 
 
-def test_interface_16_loads_with_the_new_shapes():
-    assert 16 in module.INTERFACES
-    found = modules.load("usage", interface=16)
+def test_interface_19_loads_with_the_new_shapes():
+    assert 19 in module.INTERFACES
+    found = modules.load("usage", interface=19)
     assert found.ok, found.state
     assert found.api.usage_points is points.usage_points
     assert found.api.job_usage_points is points.job_usage_points

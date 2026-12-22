@@ -1,4 +1,4 @@
-"""usage's interfaces 1 to 16, the module other Moxi modules import (`moxi_usage.api`).
+"""usage's interfaces 1 to 15 and 19, the module other Moxi modules import (`moxi_usage.api`).
 
 Interface 2 is interface 1 plus four things, each marked below: `report`'s `work_dir`
 filter, the `projects` kind by folder, `saving` on a `terms` total, and `opened` on a
@@ -36,16 +36,17 @@ A caller that selects a usage account or brackets a queued run loads usage with
 commit switch's stamp, marked below. A caller that stamps the switch loads usage with
 `interface=13`.
 Interface 14 adds usage points: `usage_points`, `job_usage_points`, `usage_point_jobs`
-and their result types, which now have interface 16's shape.
+and their result types, which now have interface 19's shape.
 Interface 15 is interface 14 plus the read-only stored sign-in reads,
 marked below: `signin_state`, `signin_states` and `SigninResult`. A caller that reads
 account sign-in state loads usage with `interface=15`.
-Interface 16 gives the usage points their present shape: a point is one percent of one
-account's window, and a job's cost is the cost tracker's price of its requests times the
-window's percent per price. `job_usage_points` takes a job's request rows, and the
-results carry used and left points, burn, fill and costs per window. The fixed token
-bundle, its constants, the class rates and `NormalizedTokenVector` are gone, under 14
-and 15 as well. A caller that reads usage points loads usage with `interface=16`.
+This version doesn't offer interfaces 16, 17 and 18.
+Interface 19 is interface 15 with the usage points in their present shape: a point is one
+percent of one account's window, and a job's cost is the cost tracker's price of its
+requests times the window's percent per price. `job_usage_points` takes a job's request
+rows, and the results carry used and left points, burn, fill and costs per window. The
+fixed token bundle, its constants, the class rates and `NormalizedTokenVector` are gone,
+under 14 and 15 as well. A caller that reads usage points loads usage with `interface=19`.
 
 Model facts (`moxi_usage.models`):
 
@@ -141,7 +142,7 @@ Passive job observations (under interface 12; `moxi_usage.jobs`):
   failed read remains a recorded end and an unavailable or error state; repeating the
   same call retries safely.
 
-Usage points (under interface 16; `moxi_usage.points`):
+Usage points (under interface 19; `moxi_usage.points`):
 
 * `usage_points(*, usage_account=None, harness=None, window=None, fresh=True,
   pull=True, now=None, env=None)`: every account's windows as `UsagePoints`: the
