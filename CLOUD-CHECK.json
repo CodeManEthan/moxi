@@ -1,0 +1,17 @@
+{
+  "tip": "1844ad1b3c97ad449c041d88ebad16f705b359c9",
+  "base": "87d4d69cde5770602a1775846aa4f6ce2ec0c346",
+  "command": "uv run --locked moxi-dev check --base 87d4d69cde5770602a1775846aa4f6ce2ec0c346",
+  "exit": 0,
+  "packages": {
+    "memory": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "memory": 0
+  },
+  "duration_s": 385,
+  "notes": "All static steps and the memory suite passed (1142 passed). Sandbox git is 2.43.0 (git-core PPA blocked by proxy); Playwright Chromium 1248 symlinked to preinstalled 1243."
+}
