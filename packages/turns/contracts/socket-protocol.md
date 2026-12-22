@@ -1053,10 +1053,15 @@ replay once, so the chat shows what came before; a replay that fails is asked ag
 the next read. An item is `{id, kind, at, cursor, ...}`, `kind` being `message` (with
 `role` `user` or `agent`, and for a delivery its `delivery` and `state`: `queued`,
 `delivered`, `steered`, `held` or `failed`, with `reason`), `thought`, `plan`, `tool`
-(its `status`, `input`, `content` and `locations`), `interaction` (the whole interaction
+(its `status`, `input`, `content` and `locations`; `status` reads `unknown` for a
+subagent's call still open when the prompt's response comes, or when a turn the agent began
+is released, where the harness tells no more of a subagent after its prompt (OpenCode 2):
+it says neither that the call finished nor that it runs, and a later update for the call
+changes it again), `interaction` (the whole interaction
 record) or `moxi` (what Moxi did: `event` `stop-held`, `cancel` or `release`; or `retry`,
 one line for a failed model request the harness retries, whose `state` is `retrying`,
-then `retried` once the retry is under way, or `ended` when the prompt's response came
+then `retried` once the retry is under way, or `ended` when the prompt's response, or the
+release of a turn the agent began, came
 first, with the `agent_id` of the subagent whose request it is). Agent text
 streams into one item while its chunks come one after another. `chat.items {items,
 cursor}` tells a watcher which items changed.

@@ -16,7 +16,7 @@ import pytest
 from moxi_turns import additions, doctor, guards_ping, opencode, opencode_plugin
 from moxi_turns.acp import opencode as profile_of
 from moxi_turns.acp import profiles
-from moxi_turns.acp.host import launch
+from moxi_turns.acp.host import WORK_UPDATES, launch
 from moxi_turns.acp.opencode import CONFIG_ENV, PROFILE, process_config, tool_input
 from moxi_turns.acp.profiles import ProcessConfig, ProcessLaunch
 from moxi_turns.guards import Found, Guard, Loaded, On
@@ -1204,3 +1204,361 @@ def test_a_replay_lists_no_child_and_shows_no_retry(hosted):
     host._replaying = False  # noqa: SLF001
     assert children(host) == {} and retry_lines(host) == []
     finish(host, endpoint, delivery)
+
+
+# -- OpenCode 2's ways, by the version `initialize` reports
+
+
+V2 = {"FAKE_ACP_AGENT_VERSION": json.dumps("2.4.5")}
+WORK = {
+    "agent_message_chunk": chunk("on its own"),
+    "agent_thought_chunk": {"sessionUpdate": "agent_thought_chunk",
+                            "content": {"type": "text", "text": "thinking"}},
+    "plan": {"sessionUpdate": "plan", "entries": []},
+    "tool_call": {"sessionUpdate": "tool_call", "toolCallId": "call_ROOT_1", "title": "bash",
+                  "kind": "execute", "status": "pending"},
+}
+#: The main agent's call that starts a subagent, frame by frame, as OpenCode 2.4.5 sent it.
+SUBAGENT_FRAMES = [
+    {"sessionUpdate": "tool_call", "toolCallId": "call_ROOT_0", "name": "subagent",
+     "title": "subagent", "kind": "think", "status": "pending", "locations": [],
+     "rawInput": {}},
+    {"sessionUpdate": "tool_call_update", "toolCallId": "call_ROOT_0",
+     "status": "in_progress", "kind": "think", "title": "subagent",
+     "rawInput": {"agent": "general", "description": "Look around", "prompt": "Look."}},
+    {"sessionUpdate": "tool_call_update", "toolCallId": "call_ROOT_0", "status": "completed",
+     "content": [{"type": "content", "content": {"type": "text", "text": "started"}}],
+     "rawOutput": {"metadata": {"sessionID": "ses_CHILD", "status": "running",
+                                "truncated": False}}},
+]
+
+
+def version_env(version):
+    return {"FAKE_ACP_AGENT_VERSION": json.dumps(version)}
+
+
+def own(host, update):
+    """`update` as it arrives at the host from the agent, with no process between, for a
+    test that sets the time the last turn closed."""
+    host._update(update, session_id=host.session_id)  # noqa: SLF001 -- seam test
+
+
+def tool_items(host):
+    return {item["id"]: item for item in latest(host) if item["kind"] == "tool"}
+
+
+def question(host, number, message, **more):
+    emit_request(host, number, "elicitation/create",
+                 {"mode": "form", "message": message, "requestedSchema": SCHEMA, **more})
+
+
+@pytest.mark.parametrize(("version", "v2"), [
+    ("2.4.5", True), ("2.0.0", True), ("2.0.0-beta.1", True), ("2.11.3+build.7", True),
+    ("2.4", True), ("1.19.5", False), ("3.0.0", False), ("20.1.0", False), ("2", False),
+    ("v2.4.5", False), (" 2.4.5", False), ("2.x", False), ("", False), (None, False),
+    (2, False), (2.4, False)])
+def test_only_a_2x_version_changes_the_profiles_fields(version, v2):
+    info = {"name": "OpenCode"} if version is None else {"name": "OpenCode", "version": version}
+    changed = profile_of.agent_fields(info)
+    assert bool(changed) is v2
+    if v2:
+        assert changed == {"self_start": True, "late_grace_ms": 500,
+                           "child_started": profile_of.child_started,
+                           "children_told_in_prompt": True}
+
+
+def test_the_profile_as_shipped_keeps_its_tested_ways():
+    assert PROFILE.tested == "1.19.5"
+    assert (PROFILE.self_start, PROFILE.late_grace_ms, PROFILE.child_started,
+            PROFILE.children_told_in_prompt) == (False, 2000, None, False)
+    assert PROFILE.agent_fields is profile_of.agent_fields
+    assert [p for p in profiles.names() if profiles.get(p).agent_fields] == ["opencode"]
+
+
+def test_v2_settles_its_ways_at_start_and_offers_turn_end(hosted):
+    host, _endpoint, _ = hosted(agent_env=V2)
+    assert host.agent_info["version"] == "2.4.5"
+    assert (host.profile.self_start, host.profile.late_grace_ms,
+            host.profile.children_told_in_prompt) == (True, 500, True)
+    assert "turn-end" in host.can
+
+
+def test_every_kind_of_work_is_one_the_v2_tests_open_a_turn_with():
+    assert set(WORK) == WORK_UPDATES
+
+
+@pytest.mark.parametrize("kind", sorted(WORK))
+def test_v2_work_with_no_prompt_in_flight_opens_a_turn(hosted, kind):
+    host, endpoint, _ = hosted(agent_env=V2)
+    emit(host, WORK[kind])
+    turn = until(lambda: endpoint.ledger.open)
+    assert host.chat()["turn_self_started"] is True
+    assert host.release(turn.turn_id)
+    assert endpoint.ledger.open is None
+
+
+@pytest.mark.parametrize("what", ["metadata", "tool_call_update", "child_update",
+                                  "child_permission", "child_question"])
+def test_v2_what_is_not_the_main_agents_work_opens_no_turn(hosted, what):
+    host, endpoint, delivery = held(hosted, agent_env=V2)
+    emit(host, chunk("child text", child_mark(host.session_id, title="Look around")))
+    finish(host, endpoint, delivery)
+    host._last_closed_at = time.monotonic() - 1  # noqa: SLF001 -- long past the grace
+    if what == "metadata":
+        for update in ({"sessionUpdate": "available_commands_update", "availableCommands": []},
+                       {"sessionUpdate": "usage_update", "used": 5, "size": 1000},
+                       {"sessionUpdate": "session_info_update", "title": "A title"},
+                       {"sessionUpdate": "current_mode_update", "currentModeId": "build"}):
+            emit(host, update)
+    elif what == "tool_call_update":
+        emit(host, {"sessionUpdate": "tool_call_update", "toolCallId": "call_ROOT_5",
+                    "status": "in_progress"})
+    elif what == "child_update":
+        emit(host, chunk("more child text", child_mark(host.session_id, title="Look around")))
+        emit(host, child_call(host))
+    elif what == "child_permission":
+        emit_request(host, 1, "session/request_permission", {
+            "toolCall": {"toolCallId": "ses_child:call_1", "title": "ls", "kind": "execute",
+                         "name": "bash", "rawInput": {"command": "ls"},
+                         "_meta": child_mark(host.session_id)}, "options": OPTIONS})
+    else:
+        question(host, 1, "Look around: Questions")
+    if what.startswith("child_"):
+        assert children(host)["ses_child"].state == "unknown"
+    if what in ("child_permission", "child_question"):
+        [record] = opened(endpoint)
+        assert (record["agent_id"], record["turn_id"]) == ("ses_child", None)
+        answer = {"option": "no"} if what == "child_permission" else {"action": "decline"}
+        assert endpoint.answer_interaction(record["interaction"], answer)
+    assert endpoint.ledger.open is None and host._turn_id is None  # noqa: SLF001
+
+
+@pytest.mark.parametrize("how", ["answer", "cancel"])
+def test_v2_work_right_after_a_response_opens_its_turn_past_the_grace(hosted, how):
+    host, endpoint, delivery = held(hosted, agent_env=V2)
+    emit(host, chunk("answered."))
+    ended = finish(host, endpoint, delivery, how)
+    assert ended.outcome == ("answer" if how == "answer" else "aborted")
+    # The agent goes on at once: what comes inside the grace opens no turn.
+    host._last_closed_at = time.monotonic()  # noqa: SLF001 -- it closed just now
+    own(host, chunk("late. "))
+    host._last_closed_at = time.monotonic() - 0.4  # noqa: SLF001 -- still inside it
+    own(host, {"sessionUpdate": "tool_call", "toolCallId": "call_ROOT_7", "title": "bash",
+               "kind": "execute", "status": "pending"})
+    assert endpoint.ledger.open is None and host.late_pieces == 0
+    # Its first piece past the grace opens the turn.
+    host._last_closed_at = time.monotonic() - 0.6  # noqa: SLF001 -- just past it
+    own(host, chunk("own."))
+    turn = endpoint.ledger.open
+    assert turn is not None and turn.turn_id == host._turn_id  # noqa: SLF001
+    turns = {item.get("text") or item["id"]: item.get("turn_id") for item in latest(host)
+             if item["kind"] in ("message", "tool") and item.get("role") != "user"}
+    assert turns == {"answered.": ended.turn_id, "late. ": None,
+                     f"tool:{host.session_id}:call_ROOT_7": None, "own.": turn.turn_id}
+    assert host.release(turn.turn_id)
+
+
+def test_v2_a_turn_the_agent_began_takes_cancel_and_stays_open_until_release(
+        hosted, tmp_path):
+    log = tmp_path / "agent.jsonl"
+    host, endpoint, _ = hosted(agent_env={**V2, "FAKE_ACP_LOG": str(log)})
+    emit(host, chunk("on its own"))
+    turn = until(lambda: endpoint.ledger.open)
+    assert host.cancel() == "sent"
+    until(lambda: any(json.loads(line).get("method") == "session/cancel"
+                      for line in log.read_text().splitlines()))
+    assert endpoint.ledger.open is not None
+    assert endpoint.ledger.open.turn_id == turn.turn_id
+    idle = endpoint.deliver("first", only_if_idle=True)
+    assert endpoint.wait(idle.id, "ended", 5).reason == "busy-turn"
+    waiting = endpoint.deliver("second", by="test")
+    time.sleep(0.05)
+    assert endpoint.ledger.open.turn_id == turn.turn_id
+    assert host.release(turn.turn_id)
+    assert endpoint.wait(waiting.id, "ended", 5).answer == "answer:second"
+    idle = endpoint.deliver("third", only_if_idle=True)
+    assert endpoint.wait(idle.id, "ended", 5).answer == "answer:third"
+
+
+@pytest.mark.parametrize("how", ["answer", "cancel", "error", "release"])
+def test_v2_a_subagents_open_call_is_settled_with_it(hosted, how):
+    host, endpoint, delivery = held(hosted, agent_env=V2)
+    if how == "release":
+        finish(host, endpoint, delivery)
+        host._last_closed_at = time.monotonic() - 1  # noqa: SLF001 -- past the grace
+        emit(host, chunk("on its own"))
+        turn = until(lambda: endpoint.ledger.open)
+    emit(host, child_call(host))
+    emit(host, {"sessionUpdate": "tool_call", "toolCallId": "call_ROOT_2", "title": "bash",
+                "kind": "execute", "status": "in_progress"})
+    assert children(host)["ses_child"].state == "running"
+    if how == "release":
+        assert host.release(turn.turn_id)
+    else:
+        finish(host, endpoint, delivery, how)
+    assert children(host)["ses_child"].state == "unknown"
+    items = tool_items(host)
+    assert items[f"tool:{host.session_id}:ses_child:call_1"]["status"] == "unknown"
+    assert items[f"tool:{host.session_id}:call_ROOT_2"]["status"] == "in_progress"
+    # A later update for the settled call changes its item again.
+    emit(host, {"sessionUpdate": "tool_call_update", "toolCallId": "ses_child:call_1",
+                "status": "completed", "_meta": child_mark(host.session_id)})
+    assert tool_items(host)[f"tool:{host.session_id}:ses_child:call_1"]["status"] == \
+        "completed"
+    assert endpoint.ledger.open is None
+
+
+def test_v2_release_ends_an_open_retry_line(hosted):
+    host, endpoint, _ = hosted(agent_env=V2)
+    emit(host, chunk("on its own"))
+    turn = until(lambda: endpoint.ledger.open)
+    emit(host, {"sessionUpdate": "session_info_update", "_meta": retry_mark(1)})
+    assert [line["state"] for line in retry_lines(host)] == ["retrying"]
+    assert host.release(turn.turn_id)
+    assert [line["state"] for line in retry_lines(host)] == ["ended"]
+
+
+def test_v2_a_subagent_that_sent_nothing_is_listed_from_the_call_that_starts_it(hosted):
+    host, endpoint, delivery = held(hosted, agent_env=V2)
+    for frame in SUBAGENT_FRAMES[:2]:
+        emit(host, frame)
+    assert children(host) == {}
+    emit(host, SUBAGENT_FRAMES[2])
+    child = children(host)["ses_CHILD"]
+    assert (child.kind, child.state, child.description, child.parent_id, child.busy) == (
+        "subagent", "running", "Look around", None, True)
+    finish(host, endpoint, delivery)
+    child = children(host)["ses_CHILD"]
+    assert (child.state, child.final, child.busy) == ("unknown", None, False)
+
+
+@pytest.mark.parametrize("case", ["failed", "no-id", "id-elsewhere", "childs-call",
+                                  "replay", "session-itself"])
+def test_v2_a_subagent_call_that_names_no_new_subagent_lists_none(hosted, case):
+    host, endpoint, delivery = held(hosted, agent_env=V2)
+    frames = copy_frames()
+    if case == "failed":
+        frames[2]["status"] = "failed"
+    elif case == "no-id":
+        frames[2]["rawOutput"] = {"metadata": {"status": "running"}}
+    elif case == "id-elsewhere":
+        frames[2]["rawOutput"] = {"sessionID": "ses_CHILD"}
+    elif case == "childs-call":
+        for frame in frames:
+            frame["_meta"] = child_mark(host.session_id)
+    elif case == "session-itself":
+        frames[2]["rawOutput"]["metadata"]["sessionID"] = host.session_id
+    if case == "replay":
+        host._replaying = True  # noqa: SLF001 -- seam test
+        for frame in frames:
+            own(host, frame)
+        host._replaying = False  # noqa: SLF001
+    else:
+        for frame in frames:
+            emit(host, frame)
+    assert "ses_CHILD" not in children(host)
+    assert host.session_id not in children(host)
+    finish(host, endpoint, delivery)
+
+
+def copy_frames():
+    return json.loads(json.dumps(SUBAGENT_FRAMES))
+
+
+def test_v2_a_subagent_already_listed_keeps_its_title_and_parent(hosted):
+    host, endpoint, delivery = held(hosted, agent_env=V2)
+    emit(host, chunk("deeper", child_mark("ses_other", child="ses_CHILD", title="Earlier")))
+    for frame in SUBAGENT_FRAMES:
+        emit(host, frame)
+    child = children(host)["ses_CHILD"]
+    assert (child.state, child.description, child.parent_id) == (
+        "running", "Earlier", "ses_other")
+    finish(host, endpoint, delivery)
+
+
+@pytest.mark.parametrize(("titles", "message", "placed"), [
+    (["Look around"], "Look around: Questions", "ses_a"),
+    (["Look around", "Other"], "Look around: Questions", "ses_a"),
+    (["Look: around"], "Look: around: Questions", "ses_a"),
+    ([], "Look around: Questions", None),
+    (["Look around", "Look around"], "Look around: Questions", None),
+    (["Look", "Look: around"], "Look: around: Questions", None),
+    (["Look around"], "Look around asks", None),
+    (["Look around"], "look around: Questions", None),
+    (["Look"], "Look around: Questions", None),
+])
+def test_v2_a_question_naming_no_call_is_placed_by_its_title(hosted, titles, message, placed):
+    host, endpoint, delivery = held(hosted, agent_env=V2)
+    for child, title in zip(("ses_a", "ses_b"), titles):
+        emit(host, chunk("x", child_mark(host.session_id, child=child, title=title)))
+    finish(host, endpoint, delivery)
+    question(host, 1, message)
+    [record] = opened(endpoint)
+    assert (record["agent_id"], record["session_id"], record["turn_id"]) == (
+        placed, host.session_id, None)
+    assert endpoint.ledger.open is None
+    assert endpoint.answer_interaction(record["interaction"], {"action": "decline"})
+
+
+def test_v2_a_question_with_its_call_is_placed_by_the_call(hosted):
+    host, endpoint, delivery = held(hosted, agent_env=V2)
+    emit(host, child_call(host, call="call_q", tool="question"))
+    emit(host, chunk("x", child_mark(host.session_id, child="ses_a", title=CHILD_TITLE)))
+    question(host, 1, f"{CHILD_TITLE}: Which colour?", toolCallId="ses_child:call_q")
+    [record] = opened(endpoint)
+    assert record["agent_id"] == "ses_child"
+    assert endpoint.answer_interaction(record["interaction"], {"action": "decline"})
+    finish(host, endpoint, delivery)
+
+
+@pytest.mark.parametrize("who", ["agents", "main"])
+@pytest.mark.parametrize("message", ["Look around: Questions", "Questions"])
+def test_v2_a_question_placed_by_its_title_is_judged_as_the_main_agents(
+        hosted, who, message):
+    host, endpoint, delivery = held(
+        hosted, agent_env=V2, question_tool="question",
+        deny=[found({"opencode": ("question",)}, who=who, step="ask")])
+    emit(host, chunk("x", child_mark(host.session_id, title="Look around")))
+    finish(host, endpoint, delivery)
+    question(host, 1, message)
+    [record] = until(lambda: list(host._interactions.values()))  # noqa: SLF001
+    if who == "main":
+        until(lambda: host._interactions[record["interaction"]]["closed_at"])  # noqa: SLF001
+    else:
+        time.sleep(0.05)
+    record = dict(host._interactions[record["interaction"]])  # noqa: SLF001
+    assert record["agent_id"] == ("ses_child" if ": " in message else None)
+    assert (record["by"], record["how"]) == (
+        ("policy", "answered") if who == "main" else (None, None))
+
+
+# -- any other version keeps the tested ways
+
+
+@pytest.mark.parametrize("version", ["1.19.5", None, "two", 2, "3.0.0"])
+def test_any_other_version_keeps_the_tested_ways(hosted, version):
+    host, endpoint, delivery = held(hosted, agent_env=version_env(version))
+    assert (host.profile.self_start, host.profile.late_grace_ms, host.profile.child_started,
+            host.profile.children_told_in_prompt) == (False, 2000, None, False)
+    assert "turn-end" not in host.can
+    for frame in SUBAGENT_FRAMES:
+        emit(host, frame)
+    emit(host, chunk("x", child_mark(host.session_id, title="Look around")))
+    emit(host, child_call(host))
+    finish(host, endpoint, delivery)
+    assert "ses_CHILD" not in children(host)
+    assert tool_items(host)[f"tool:{host.session_id}:ses_child:call_1"]["status"] == "pending"
+    question(host, 1, "Look around: Questions")
+    [record] = opened(endpoint)
+    assert record["agent_id"] is None
+    assert endpoint.answer_interaction(record["interaction"], {"action": "decline"})
+    # Work inside the old grace is no late piece; past it, a late piece opens nothing.
+    late = host.late_pieces
+    host._last_closed_at = time.monotonic() - 0.6  # noqa: SLF001
+    for update in WORK.values():
+        own(host, update)
+    assert host.late_pieces == late and endpoint.ledger.open is None
+    host._last_closed_at = time.monotonic() - 2.5  # noqa: SLF001
+    own(host, chunk("later"))
+    assert host.late_pieces == late + 1 and endpoint.ledger.open is None
+    assert host.chat()["turn_self_started"] is False
