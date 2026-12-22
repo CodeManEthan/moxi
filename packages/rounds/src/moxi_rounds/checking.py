@@ -1917,12 +1917,13 @@ def _check_run(name: str, stage: str, *, by: str, step: str | None = None,
 def _count_kept(count: queue_count.Count | None) -> Iterator[None]:
     """End the check's wait outside the launcher's command count (`Count.end`) where the
     block raises, so a check that ends there leaves no mark; else keep it as it is."""
+    raised = True
     try:
         yield
-    except BaseException:
-        if count is not None:
+        raised = False
+    finally:
+        if raised and count is not None:
             count.end()
-        raise
 
 
 def _names_places(where: write.Where, stage: str, settings, *, wait_s: float, env) -> bool:
