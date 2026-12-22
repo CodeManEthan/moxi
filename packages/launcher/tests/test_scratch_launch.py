@@ -325,6 +325,95 @@ def test_a_marker_that_cant_be_written_leaves_nothing_behind(monkeypatch):
     assert list(scratch.scratch_root().iterdir()) == []
 
 
+class Crash(BaseException):
+    """The process dying at that step: no cleanup of `make`'s runs."""
+
+
+def _crashing(monkeypatch, step: str) -> None:
+    def crash(*args, **kw):
+        raise Crash
+
+    target = scratch.files if step == "atomic_write" else scratch
+    monkeypatch.setattr(target, step, crash)
+
+
+@pytest.mark.parametrize("step", ["atomic_write", "_rename_new"])
+def test_a_crash_while_making_leaves_no_folder_under_the_jobs_name(monkeypatch, step):
+    store.connect().close()
+    owner = scratch.JobOwner(3, "j", CREATED)
+    place = scratch.place_of("r1", owner)
+    with monkeypatch.context() as patched:
+        _crashing(patched, step)
+        with pytest.raises(Crash):
+            scratch.make("r1", owner)
+    assert not os.path.lexists(place)
+    [left] = list(scratch.scratch_root().iterdir())
+    assert scratch.making_of(left.name) == place.name
+    assert scratch.make("r2", owner) == place
+    assert_scratch_dir(place, kind=scratch.KIND_JOB, owner={"seq": 3, "job_id": "j"})
+    settings = scratch.Settings()
+    listed = {entry.name: entry for entry in scratch.inspect(current=settings).entries}
+    assert listed[left.name].owner_state == scratch.STATE_UNFINISHED
+    assert not listed[left.name].not_ours and listed[left.name].fate == scratch.KEPT
+    assert "the making of " + place.name in listed[left.name].line()
+    soon = time.time() + 2 * 3600.0
+    assert not scratch.sweep(current=settings, now=soon).removed
+    later = time.time() + (settings.keep_days + 1) * 86400.0
+    swept = scratch.sweep(current=settings, now=later)
+    assert [entry.name for entry in swept.removed] == [left.name]
+    assert not os.path.lexists(left) and place.is_dir()
+    assert list(scratch.trash_dir().iterdir()) == []
+
+
+@pytest.mark.parametrize("what", ["their-file", "other-host"])
+def test_a_making_named_folder_holding_what_isnt_ours_is_never_removed(what):
+    store.connect().close()
+    root = scratch.scratch_root()
+    place = root / f"making-{scratch.job_dir_name(3, CREATED)}-0123abcd"
+    place.mkdir(parents=True)
+    if what == "their-file":
+        (place / "notes.txt").write_text("theirs")
+    else:
+        (place / scratch.MARKER_NAME).write_text(json.dumps(
+            {"kind": "job", "name": scratch.job_dir_name(3, CREATED), "host": "elsewhere",
+             "made_at": "2035-06-15T12:00:00.000000Z", "seq": 3, "job_id": "j",
+             "created_at": CREATED}))
+    before = tree(place)
+    later = time.time() + 40 * 86400.0
+    swept = scratch.sweep(current=scratch.Settings(), now=later)
+    [entry] = swept.entries
+    assert entry.not_ours and entry.fate == scratch.KEPT
+    assert tree(place) == before
+
+
+def test_the_rename_into_place_never_replaces_what_is_there(tmp_path):
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    src.mkdir()
+    (src / "a").write_text("ours")
+    dst.mkdir()
+    with pytest.raises(FileExistsError):
+        scratch._rename_new(src, dst)
+    assert (src / "a").read_text() == "ours" and list(dst.iterdir()) == []
+
+
+@pytest.mark.parametrize("job", [None, scratch.JobOwner(3, "j", CREATED)])
+def test_a_place_taken_while_making_is_left_and_the_unfinished_folder_taken_back(
+        monkeypatch, job):
+    real = scratch._rename_new
+    place = scratch.place_of("r1", job)
+
+    def taken_first(src, dst):
+        place.mkdir()
+        real(src, dst)
+
+    monkeypatch.setattr(scratch, "_rename_new", taken_first)
+    with pytest.raises(scratch.NotMade) as raised:
+        scratch.make("r1", job)
+    assert raised.value.code == scratch.SCRATCH_TAKEN
+    assert list(scratch.scratch_root().iterdir()) == [place]
+    assert list(place.iterdir()) == []
+
+
 # -- each launch path makes or reuses its folder -------------------------------------------
 
 

@@ -164,7 +164,6 @@ def test_an_include_only_policy_in_the_launchs_own_items_warns():
     '[shell_environment_policy.filters]\nTOKEN = "exclude"\n',
     '[shell_environment_policy]\ninclude_only = []\n',
     '[shell_environment_policy]\ninherit = "none"\n',
-    "this is [not toml",
     None,
 ])
 def test_no_warning_and_no_doctor_row_without_an_include_only_policy(tmp_path, text):
@@ -174,6 +173,117 @@ def test_no_warning_and_no_doctor_row_without_an_include_only_policy(tmp_path, t
     got = codex.compose(codex_values(), ctx(mode="interactive", codex_config=found))
     assert not [w for w in got.warnings if "shell_environment_policy" in w]
     assert doctor.scratch_policy_row(env) is None
+
+
+POLICY = '[shell_environment_policy]\ninclude_only = ["PATH"]\n'
+
+
+def policy_warnings(got) -> list[str]:
+    return [w for w in got.warnings if "shell_environment_policy" in w]
+
+
+def test_a_profiles_include_only_policy_warns_for_a_launch_naming_it(tmp_path):
+    env = codex_home(tmp_path, "")
+    work_file = Path(env["CODEX_HOME"]) / "work.config.toml"
+    work_file.write_text(POLICY, encoding="utf-8")
+    assert codex.user_config(env).include_only is None
+    found = codex.user_config(env, profile="work")
+    assert (found.include_only, found.include_from) == ("include_only", (str(work_file),))
+    got = codex.compose(codex_values(profile="work"),
+                        ctx(mode="interactive", codex_config=found))
+    [line] = policy_warnings(got)
+    assert str(work_file) in line and POSIX in line
+    row = doctor.scratch_policy_row(env)
+    assert row is not None and "profile work" in row.detail and str(work_file) in row.detail
+
+
+def test_a_profile_that_clears_the_policy_or_another_that_keeps_it(tmp_path):
+    env = codex_home(tmp_path, POLICY)
+    home = Path(env["CODEX_HOME"])
+    (home / "open.config.toml").write_text(
+        '[shell_environment_policy]\ninclude_only = []\n', encoding="utf-8")
+    assert codex.user_config(env, profile="open").include_only is None
+    assert codex.user_config(env, profile="missing").include_only == "include_only"
+
+
+def project(top: Path, text: str, *, sub: str = "") -> Path:
+    folder = top / sub if sub else top
+    (folder / ".codex").mkdir(parents=True, exist_ok=True)
+    (folder / ".codex" / "config.toml").write_text(text, encoding="utf-8")
+    return folder / ".codex" / "config.toml"
+
+
+def trusting(tmp_path: Path, *folders: Path, level: str = "trusted",
+             head: str = "") -> dict[str, str]:
+    return codex_home(tmp_path, head + "".join(
+        f"[projects.'{folder}']\ntrust_level = \"{level}\"\n" for folder in folders))
+
+
+def test_a_trusted_projects_own_config_is_read_and_an_untrusted_ones_is_not(tmp_path, work):
+    found_in = project(work, POLICY)
+    plain = codex_home(tmp_path, "")
+    assert codex.user_config(plain, cwd=str(work)).include_only is None
+    by_launch = codex.user_config(plain, cwd=str(work), cwd_trusted=True)
+    assert by_launch.include_from == (str(found_in),)
+    by_entry = codex.user_config(trusting(tmp_path, work), cwd=str(work))
+    assert by_entry.include_only == "include_only"
+    untrusted = codex.user_config(trusting(tmp_path, work, level="untrusted"), cwd=str(work))
+    assert untrusted.include_only is None
+
+
+def test_a_repos_configs_are_read_from_its_root_down_the_nearer_winning(tmp_path, work):
+    (work / ".git").mkdir()
+    (work / "sub").mkdir()
+    project(work, POLICY)
+    env = trusting(tmp_path, work)
+    assert codex.user_config(env, cwd=str(work / "sub")).include_only == "include_only"
+    project(work, '[shell_environment_policy]\ninclude_only = []\n', sub="sub")
+    assert codex.user_config(env, cwd=str(work / "sub")).include_only is None
+    no_root = trusting(tmp_path, work, head="project_root_markers = []\n")
+    (work / "sub" / ".codex" / "config.toml").unlink()
+    assert codex.user_config(no_root, cwd=str(work / "sub")).include_only is None
+
+
+def test_codex_host_keeps_the_profiles_and_projects_writable_roots(tmp_path, work):
+    env = codex_home(tmp_path, '[sandbox_workspace_write]\nwritable_roots = ["/srv/own"]\n')
+    (Path(env["CODEX_HOME"]) / "work.config.toml").write_text(
+        '[sandbox_workspace_write]\nwritable_roots = ["/srv/work"]\n', encoding="utf-8")
+    project(work, '[sandbox_workspace_write]\nwritable_roots = ["/srv/project"]\n')
+    found = codex.user_config(env, cwd=str(work), profile="work")
+    assert found.writable_roots == ("/srv/work",)
+    found = codex.user_config(env, cwd=str(work), profile="work", cwd_trusted=True)
+    got = codex.compose(codex_values(cwd=str(work), profile="work"),
+                        ctx(mode="host", host=HOST, modules=frozenset({"turns"}),
+                            codex_config=found))
+    assert host_roots(got) == ["/srv/project", POSIX]
+
+
+@pytest.mark.parametrize("broken", ["config", "profile", "project"])
+def test_a_layer_that_cant_be_read_is_said_never_taken_as_empty(tmp_path, work, broken):
+    env = codex_home(tmp_path, "this is [not toml" if broken == "config" else "")
+    if broken == "profile":
+        (Path(env["CODEX_HOME"]) / "work.config.toml").write_text("x = [", encoding="utf-8")
+    if broken == "project":
+        project(work, "x = [")
+    found = codex.user_config(env, cwd=str(work), profile="work", cwd_trusted=True)
+    assert found.problem is not None and "can't be read" in found.problem
+    got = codex.compose(codex_values(cwd=str(work), profile="work"),
+                        ctx(mode="interactive", codex_config=found))
+    [line] = policy_warnings(got)
+    assert "can't be told" in line and POSIX in line
+    if broken != "project":
+        row = doctor.scratch_policy_row(env)
+        assert row is not None and "can't be told" in row.detail
+
+
+def test_a_launchs_composition_reads_its_trusted_projects_policy(work, monkeypatch, tmp_path):
+    env = codex_home(tmp_path, "")
+    monkeypatch.setenv("CODEX_HOME", env["CODEX_HOME"])
+    project(work, POLICY)
+    shown = api.preview(LaunchRequest(
+        typed={"harness": "codex", "target": "terminal", "trust_cwd": True},
+        cwd=str(work), request_id="r1", session_id=SID))
+    assert any(str(work / ".codex" / "config.toml") in w for w in policy_warnings(shown))
 
 
 # -- add_dir -------------------------------------------------------------------------------

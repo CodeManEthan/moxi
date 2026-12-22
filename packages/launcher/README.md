@@ -1719,7 +1719,11 @@ nothing written under it for `scratch.quiet_hours`, with no process of yours usi
 the `scratch` timer while `scratch.enabled` is on. A process the session left running
 carries the variable and keeps the folder while it uses it. `moxi launcher scratch list`
 shows every folder, its owner and what keeps it; `moxi launcher scratch remove` sweeps now
-under the same checks, and `--owner-gone` also removes folders whose owner row is gone.
+under the same checks, and `--owner-gone` also removes folders whose owner row is gone. A folder is
+made under a name of its own, `making-<name>-<8 hex>`, holding its marker, and then takes
+its name in one rename that never replaces anything, so a folder under a launch's or
+job's name always has its marker; one a crash left half made, holding nothing but its
+marker, is listed `unfinished` and removed `scratch.keep_days` after its last change.
 
 Two refusals end the launch `failed` with exit 3, its row saying why: `no-scratch` when
 the root or the folder can't be made or its marker can't be written (the folder just made
@@ -1731,12 +1735,16 @@ is left as it is.
 Where a harness offers `add_dir` the launch adds the folder after the launch's own:
 Claude Code, Codex and Antigravity (after its reach folders). A Codex launch also sets
 `shell_environment_policy.set.MOXI_LAUNCHER_SCRATCH`, since Codex may filter the
-variable out of its shell; a policy with an `include_only` list or an include filter,
-in your `config.toml` or the launch's own items, still keeps it out, which the launch
-warns of and `moxi doctor` shows as `scratch.codex-policy`. A Codex `host` launch's
-`sandbox_workspace_write.writable_roots` replaces your list, so the launch gives your
-`config.toml`'s roots (or the launch's own `add_dir`) and then the folder; with a
-`config.toml` it can't read it leaves the folder out and warns. A read-only sandbox gets
+variable out of its shell; a policy with an `include_only` list or an include filter
+still keeps it out. The launch reads the settings Codex reads for it: your `config.toml`,
+the profile it names (`<CODEX_HOME>/<name>.config.toml`), then each `.codex/config.toml`
+from the project's root down to its folder where Codex trusts that folder, the nearer
+winning; and its own items. It warns of such a policy, and `moxi doctor` shows one in
+your `config.toml` or a profile as `scratch.codex-policy`; a file of these it can't read
+is said too. A Codex `host` launch's `sandbox_workspace_write.writable_roots` replaces
+your list, so the launch gives the roots those settings give (or the launch's own
+`add_dir`) and then the folder; when one of them can't be read it leaves the folder out
+and warns. A read-only sandbox gets
 no folder added, and the variable still. Harnesses without `add_dir`, and ACP sessions,
 get the variable alone. A launch on another machine through `--machine` makes no folder
 here and sends no path: the launcher there makes the folder on that machine.
