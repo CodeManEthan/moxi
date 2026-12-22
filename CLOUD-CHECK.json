@@ -1,0 +1,24 @@
+{
+  "tip": "12b14b3336813ac22824b2f5e425d7e91f1cebcb",
+  "base": "d05cf9a394e7a947038ee76564112c51f2439f61",
+  "command": "uv run --locked moxi-dev check --base d05cf9a394e7a947038ee76564112c51f2439f61",
+  "exit": 1,
+  "packages": {
+    "turns": "passed",
+    "moxi-dev": "failed"
+  },
+  "failed_ids": [
+    "packages/moxi-dev/tests/test_kit_names.py::test_no_module_but_the_kit_imports_pytest"
+  ],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "turns": 17,
+    "moxi-dev": 16
+  },
+  "duration_s": 745,
+  "failure_text": {
+    "packages/moxi-dev/tests/test_kit_names.py::test_no_module_but_the_kit_imports_pytest": "    def test_no_module_but_the_kit_imports_pytest():\n        done = subprocess.run([sys.executable, \"-c\", PROBE], capture_output=True, text=True,\n                              timeout=120, check=False)\n        assert done.returncode == 0, done.stderr\n        found = json.loads(done.stdout)\n        assert {\"check\", \"kit_names\", \"schedule\", \"tick\", \"timed\"} <= set(found)\n        errors = {name: seen[\"error\"] for name, seen in found.items() if \"error\" in seen}\n        assert not errors, errors\n        loaded = sorted(name for name, seen in found.items() if seen[\"pytest\"] or seen[\"kit\"])\n>       assert not loaded, f\"pytest or the kit loaded after importing {loaded}\"\nE       AssertionError: pytest or the kit loaded after importing ['setting_keys', 'shots', 'stamp', 'tags', 'temp', 'tick', 'timed', 'timed_record', 'timed_show', 'times']\nE       assert not ['setting_keys', 'shots', 'stamp', 'tags', 'temp', 'tick', ...]\n\ntests/test_kit_names.py:51: AssertionError"
+  },
+  "notes": "All static steps passed; moxi-dev test_no_module_but_the_kit_imports_pytest failed and failed again when rerun alone. git 2.43.0 (git-core PPA blocked by proxy); Chromium 1243 symlinked as 1248 and launched fine."
+}
