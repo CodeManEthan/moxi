@@ -22,8 +22,8 @@ from moxi import exit as codes, modules
 from moxi_dev.testing import time_settings
 
 from moxi_launcher import (api, brief as brief_result, catalog, cli, module, presets,
-                           queue, queue_store, quota, rotation, round_step, store, targets,
-                           tick, usage_client, waiter)
+                           queue, queue_store, quota, rotation, round_step, scratch, store,
+                           targets, tick, usage_client, waiter)
 
 REAL_UNDER_WAITER = targets._under_waiter
 CLAUDE_SUPPORT = tick.claude_stable_prefix_supported
@@ -969,8 +969,9 @@ def test_an_antigravity_run_composes_its_hand_off_parent_dir_as_an_added_dir(
     job = find("j")
     handoff_dir = tick.handoff_path(job, job.runs[0]).parent
     argv = launcher.composition.argv
-    assert argv.count("--add-dir") == 1
-    assert argv[argv.index("--add-dir") + 1] == str(handoff_dir)
+    own = scratch.place_of("x", scratch.JobOwner(job.seq, job.job_id, job.created_at))
+    assert [argv[at + 1] for at, word in enumerate(argv) if word == "--add-dir"] == [
+        str(handoff_dir), str(own)]
     assert launcher.composition.values["reach"]["dirs"] == [str(handoff_dir)]
 
 
@@ -3054,7 +3055,7 @@ def test_queue_list_shows_entries_then_jobs(usage, brief, tmp_path, capsys):
     assert "  b1  codex, in rotation, running 0 of 1, no room: 5h at 93%, room " \
            "expected 14:20" in out
     assert "  j  on a1" in out and "  k  waiting, position 1 of 1, work build, " \
-        "harness codex: no-room b1" in out
+        "harness codex, project (none): no-room b1" in out
     assert cli.main(["queue", "list", "--json"]) == codes.OK
     data = json.loads(capsys.readouterr().out)
     assert [e["name"] for e in data["entries"]] == ["a1", "b1"]

@@ -70,6 +70,10 @@ MARK_TEXT = "{harness} {window} usage is at {percent}% (resets {reset})."
 RESET_TEXT = "{harness} {window} window has reset."
 MARK_COPY_TEXT = MARK_TEXT + " Told {told}."
 RESET_COPY_TEXT = RESET_TEXT + " Told {told}."
+UNSCHEDULED_RESET = "unscheduled-reset"
+UNSCHEDULED_RESET_TEXT = ("{harness} {account} {window} window reset early at {seen}, "
+                          "from {percent}% used.")
+UNSCHEDULED_RESET_COPY_TEXT = UNSCHEDULED_RESET_TEXT + " Told {told}."
 
 PRICE_FIELDS = ("input", "output", "cache_read", "cache_write_5m", "cache_write_1h")
 LIMIT_FIELDS = ("window", "max_output")
@@ -162,7 +166,8 @@ def check(text: str) -> None:
 
 _NOTICE_FIELDS = frozenset({"harness", "window", "kind", "percent", "max_age_s",
                             "to", "tell_live_agents", "tell_directors", "tell_queue_owner",
-                            "interrupt", "expires", "text", "copy_to", "copy_text"})
+                            "interrupt", "expires", "text", "copy_to", "copy_text",
+                            "usage_account"})
 _DURATION = re.compile(r"^(?:[1-9]\d*[smhd]|never)$", re.IGNORECASE)
 
 
@@ -185,28 +190,31 @@ class Notice:
     copy_to: tuple[str, ...] = ()
     copy_text: str = ""
     number: int = 0
+    usage_account: str | None = None
 
     @property
-    def identity(self) -> tuple[str, str, str, float | None]:
+    def identity(self) -> tuple[str, str, str, float | None, str | None]:
         """The fields that make a configured row unique."""
-        return self.harness, self.window, self.kind, self.percent
+        return self.harness, self.window, self.kind, self.percent, self.usage_account
 
 
 def notices(settings: Settings, *, file: Any = None) -> list[Notice]:
     """The checked `[[notice]]` rows, in config order, with their defaults filled.
 
     A row must name a window its harness's reader can give, at least one first-message
-    recipient, and a unique `(harness, window, kind, percent)` identity.
+    recipient, and a unique `(harness, window, kind, percent, usage_account)` identity.
+    An `unscheduled-reset` row tells each reset ahead of schedule of its window, of its
+    `usage_account` or, without one, of every account of the harness.
     """
     where = file if file is not None else settings.file
     out: list[Notice] = []
-    seen: set[tuple[str, str, str, float | None]] = set()
+    seen: set[tuple[str, str, str, float | None, str | None]] = set()
     for n, row in enumerate(settings[NOTICE_KEY], start=1):
         notice = _notice(row, n, where)
         if notice.identity in seen:
-            raise _notice_refusal(where, n, "repeats another row's harness, window, kind "
-                                  "and percent", "give every notice a different window, "
-                                  "kind or percent")
+            raise _notice_refusal(where, n, "repeats another row's harness, window, kind, "
+                                  "percent and usage account", "give every notice a "
+                                  "different window, kind, percent or usage account")
         seen.add(notice.identity)
         out.append(notice)
     return out
@@ -229,14 +237,21 @@ def _notice(row: Any, n: int, where: Any) -> Notice:
     harness = _notice_text(row.get("harness"), "harness", n, where)
     window = _notice_text(row.get("window"), "window", n, where)
     kind = row.get("kind")
-    if kind not in ("mark", "reset"):
+    if kind not in ("mark", "reset", UNSCHEDULED_RESET):
         raise _notice_refusal(where, n, f"has kind {kind!r}",
-                              'set kind to "mark" or "reset"')
+                              f'set kind to "mark", "reset" or "{UNSCHEDULED_RESET}"')
+    usage_account = None
+    if "usage_account" in row:
+        if kind != UNSCHEDULED_RESET:
+            raise _notice_refusal(where, n, f"is {_a(kind)} row with usage_account",
+                                  "remove usage_account, which only an "
+                                  f"{UNSCHEDULED_RESET} row takes")
+        usage_account = _notice_text(row["usage_account"], "usage_account", n, where)
     percent = row.get("percent")
-    if kind == "reset":
+    if kind != "mark":
         if "percent" in row:
-            raise _notice_refusal(where, n, "is a reset row with percent",
-                                  "remove percent from a reset row")
+            raise _notice_refusal(where, n, f"is {_a(kind)} row with percent",
+                                  f"remove percent from {_a(kind)} row")
         parsed_percent = None
     else:
         if (isinstance(percent, bool) or not isinstance(percent, (int, float))
@@ -270,15 +285,22 @@ def _notice(row: Any, n: int, where: Any) -> Notice:
                                 or not _DURATION.fullmatch(expires.strip())):
         raise _notice_refusal(where, n, f"has expires {expires!r}",
                               "set expires to a whole number with s, m, h or d, or never")
-    default_text = MARK_TEXT if kind == "mark" else RESET_TEXT
-    default_copy = MARK_COPY_TEXT if kind == "mark" else RESET_COPY_TEXT
+    default_text, default_copy = {
+        "mark": (MARK_TEXT, MARK_COPY_TEXT), "reset": (RESET_TEXT, RESET_COPY_TEXT),
+        UNSCHEDULED_RESET: (UNSCHEDULED_RESET_TEXT, UNSCHEDULED_RESET_COPY_TEXT)}[kind]
     text = _notice_text(row.get("text", default_text), "text", n, where)
     copy_text = _notice_text(row.get("copy_text", default_copy), "copy_text", n, where)
     return Notice(harness=harness, window=window, kind=kind, percent=parsed_percent,
                   max_age_s=max_age_s, to=to, tell_live_agents=live,
                   tell_directors=directors, tell_queue_owner=owner,
                   interrupt=interrupt, expires=expires,
-                  text=text, copy_to=copy_to, copy_text=copy_text, number=n)
+                  text=text, copy_to=copy_to, copy_text=copy_text, number=n,
+                  usage_account=usage_account)
+
+
+def _a(word: str) -> str:
+    """``word`` after its article: `a reset`, `an unscheduled-reset`."""
+    return f"{'an' if word[:1] in 'aeiou' else 'a'} {word}"
 
 
 def _notice_text(value: Any, name: str, n: int, where: Any) -> str:

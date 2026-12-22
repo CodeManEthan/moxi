@@ -25,7 +25,7 @@ from conftest import LAUNCHES, wait_for_queue, wait_until, write_config
 import bind_kit
 from moxi import modules
 from moxi import exit as moxi_exit
-from moxi_comms import adapter, api, chat_address, cli, module, sending
+from moxi_comms import adapter, api, chat_address, cli, module, name_holders, sending
 from moxi_comms.api import tokens as api_tokens
 from moxi_comms.claimhold import ClaimServer
 from moxi_dev.testing import toml_string
@@ -41,10 +41,10 @@ def backend():
 
 # --------------------------------------------------------------------------- the pins
 
-def test_the_announcement_offers_interfaces_2_through_9():
-    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9})
+def test_the_announcement_offers_interfaces_2_through_9_and_11():
+    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9, 11})
     assert module.API == "moxi_comms.api"
-    assert api.INTERFACE == 9
+    assert api.INTERFACE == 11
 
 
 def test_the_codex_wrapper_takes_a_resume():
@@ -166,6 +166,11 @@ def test_load_finds_comms_and_its_api():
     modules.reset()
     assert not modules.load("comms", interface=10).ok
     modules.reset()
+    found = modules.load("comms", interface=11)
+    assert found.api is api and callable(found.api.keeps_person_mark)
+    modules.reset()
+    assert not modules.load("comms", interface=12).ok
+    modules.reset()
     assert not modules.load("comms", interface=1).ok
 
 
@@ -194,7 +199,8 @@ def test_interface_2_holds_its_names():
         "tell", "retry_told", "told_records", "Told", "Send", "Try", "TELL_BOUND_S",
         "TELL_KEEP_DAYS", "SENDING_S", "TOLD_STATES", "SEND_STATES", "RETRIED",
         "tell_operator", "OperatorTell", "OPERATOR_RING_WAIT_MAX_S",
-        "chat_link", "ChatLink", "operator_words", "OperatorWords"}
+        "chat_link", "ChatLink", "operator_words", "OperatorWords",
+        "keeps_person_mark"}
     for name in api.__all__:
         assert hasattr(api, name), name
     assert api.ClaimServer is ClaimServer
@@ -217,6 +223,16 @@ def test_interface_9_is_the_read_of_the_replies_to_one_message():
     assert list(params) == ["identity", "reply_to", "author", "timeout_s"]
     assert params["timeout_s"].kind is inspect.Parameter.KEYWORD_ONLY
     assert params["timeout_s"].default == api.READ_DEADLINE
+
+
+def test_interface_11_is_the_person_mark():
+    params = inspect.signature(api.keeps_person_mark).parameters
+    assert list(params) == ["timeout_s"]
+    assert params["timeout_s"].kind is inspect.Parameter.KEYWORD_ONLY
+    assert params["timeout_s"].default == api.READ_DEADLINE
+    # Every public send takes no mark: only the page's server and the terminal set one.
+    assert "person" not in inspect.signature(api.send).parameters
+    assert "person" not in inspect.signature(api.check).parameters
 
 
 def test_interfaces_4_and_5_are_the_teller_and_owner_route():
@@ -437,7 +453,9 @@ def test_chat_link_is_not_linked_after_a_ring_that_was_not_accepted(rig, bind):
         CHAT, held=True, recorded=True, wake="works", linked=False)
 
 
-def test_chat_link_requires_the_connector_to_hold_the_name(rig, bind):
+def test_chat_link_requires_the_connector_to_hold_the_name(rig, bind, monkeypatch):
+    # Another kind binds the chat's name as the daemon lets it without the connector module.
+    monkeypatch.setattr(name_holders, "connector_installed", lambda: False)
     bind(name=CHAT, global_=True, adapter="claude-shim")
     _record_chat("works")
     assert api.chat_link() == api.ChatLink(

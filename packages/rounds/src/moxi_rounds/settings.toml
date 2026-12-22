@@ -203,6 +203,14 @@ read = "use"
 label = "Run the trace check"
 line = "A design says where it carries, amends or cuts each ruling in its scope."
 
+[defaults.exists_check]
+type = "bool"
+default = true
+doc = "Ask a design for an [[exists]] row naming every build stage it has still to finish: for each mechanism the design adds, the existing code or command that does the same or nearly the same. Read at each freezing of the design, for the round's home project. A project turns it off with exists_check = false in its own table."
+read = "use"
+label = "Ask for what exists"
+line = "A design names the existing code for each build stage it has still to finish."
+
 [defaults.check_on]
 type = "enum"
 values = ["merged", "tip"]
@@ -264,6 +272,15 @@ label = "Round step stall notice after"
 line = "One notice per unchanged obligation revision."
 unit = "minutes"
 
+[defaults.ready_notice_days]
+type = "int"
+default = 7
+doc = "Days a stage of an open round may read ready with nobody on it, and not on hold, before the round notice pass names it, once, in a list to the queue owner and to the round's lead, at most one list a day to each. From 0 through 90; 0 sends no list, and moxi rounds list still shows each such stage."
+read = "use"
+label = "Ready stage list after"
+line = "0 sends no list; the list of rounds still shows each such stage."
+unit = "days"
+
 [defaults.sitting_at]
 type = "int"
 default = 10
@@ -272,6 +289,51 @@ read = "use"
 label = "Suggest a sitting at"
 line = "0 never suggests one."
 unit = "open questions"
+
+[defaults.small_fixes]
+type = "enum"
+values = ["any", "grouped"]
+default = "any"
+doc = "How a project takes small fixes. any: a fix may have a round of its own. grouped: opening or commissioning a round in a flow with no design step is refused unless moxi rounds fix group makes it, or the opening says with --broken and --proof that something is broken now; the notice timer's pass makes each due group of the small fixes' list and tells the project's lead. A commission goes by the project the build is in. Setting it back to any, or having it grouped with small_fixes_least 1 or small_fixes_days 0, is for the person at the keyboard: moxi config set refuses it inside an agent's session."
+read = "use"
+label = "Small fixes"
+choices = { any = "may each have a round of their own", grouped = "go on the list, and group builds take them" }
+
+[defaults.small_fixes_days]
+type = "int"
+default = 7
+doc = "The days the oldest waiting small fix of a package waits before a group of fewer than small_fixes_least is made of what waits. 0 makes a group of what waits at once."
+read = "use"
+label = "Group fewer small fixes after"
+line = "The oldest fix's wait. 0: at once."
+unit = "days"
+
+[defaults.small_fixes_files]
+type = "int"
+default = 15
+doc = "The most different files the small fixes of one group name. A whole number, at least 1."
+read = "use"
+label = "Most files in a group of small fixes"
+line = "At least 1."
+unit = "files"
+
+[defaults.small_fixes_least]
+type = "int"
+default = 3
+doc = "The least small fixes a group is made with, until its oldest has waited small_fixes_days. A whole number, at least 1, and no more than small_fixes_most."
+read = "use"
+label = "Least small fixes in a group"
+line = "At least 1, no more than the most."
+unit = "fixes"
+
+[defaults.small_fixes_most]
+type = "int"
+default = 10
+doc = "The most small fixes one group holds. A whole number, at least 1."
+read = "use"
+label = "Most small fixes in a group"
+line = "At least 1."
+unit = "fixes"
 
 [defaults.stage_files]
 type = "int"
@@ -377,7 +439,7 @@ unit = "hours"
 [notices.timer]
 type = "bool"
 default = false
-doc = "Run the 15-minute pass that retries lander notices and detects stalled round obligations. Off until set to true in rounds' config."
+doc = "Run the 15-minute pass that retries lander notices, makes the due groups of small fixes in each project whose small_fixes is grouped, and detects stalled round obligations. Off until set to true in rounds' config."
 read = "use"
 label = "Round notice timer"
 line = "Retries queue notices and tells the queue owner about stalled rounds."
@@ -385,7 +447,7 @@ line = "Retries queue notices and tells the queue owner about stalled rounds."
 [notices.tell_stalls]
 type = "bool"
 default = true
-doc = "Look for work that started and then sat free, tell it once it has been untouched for stall_notice_minutes, and show it. When false the pass still closes install steps, retries notices and starts ready stages, but reads no round for stalls and records none, and next, the list and the page show none."
+doc = "Look for work that started and then sat free, tell it once it has been untouched for stall_notice_minutes, and show it; the same goes for the stages that read ready with nobody on them for ready_notice_days. When false the pass still closes install steps, retries notices and starts ready stages, but reads no round for stalls and records none, and next, the list and the page show none."
 read = "use"
 label = "Tell stalled rounds"
 line = "Off, the notice timer does its other jobs and no stall is found or shown."

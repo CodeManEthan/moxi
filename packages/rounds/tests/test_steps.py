@@ -81,7 +81,7 @@ SEARCH = '[[search]]\nwords = "zebrafinch"'
 def fold(round_dir, *entries):
     text = (f"# A design\n\nDraft {next(_folds)}.\n\n```toml rounds\n"
             + "\n\n".join([*entries, SEARCH]) + "\n```\n")
-    (round_dir / "design.md").write_text(design_kit.with_round_line(text), encoding="utf-8")
+    (round_dir / "design.md").write_text(design_kit.with_rows(design_kit.with_round_line(text)), encoding="utf-8")
     return freezing.freeze(ROUND, by="scout")
 
 
@@ -92,6 +92,7 @@ def verdict(round_dir, word="fold-first", *, design=1, pass_="full"):
     count = next(_reports)
     keys = ['kind = "design"', f'verdict = "{word}"', f'pass = "{pass_}"',
             'by = "critic"', 'model = "a-model"', f"design = {design}"]
+    keys += ['exists = "searched"'] if pass_ == "full" else []
     path = round_dir / f"report-{count}.md"
     path.write_text(f"# A report\n\nPass {count}.\n\n```toml rounds\n"
                     + "\n".join(keys) + "\n```\n", encoding="utf-8")

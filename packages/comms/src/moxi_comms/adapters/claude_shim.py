@@ -17,6 +17,16 @@ mid-turn means the call never comes; the binding's end puts the rows back to wai
 and the whole digest replays at the next bind. Replay is the safe direction. The idle
 tick is not a turn and sends no `kind`.
 
+What the shim put in its session belongs to the launch, not to the connection
+(`binding.InHand`, kept in memory across binds). When a daemon restart or a dropped
+connection puts a digest's rows back to waiting while its turn runs or after it was
+answered, the new binding hands them again and the shim keeps each as a copy. `reopen`,
+at the Claude adapter's tick (or at each boundary for a shim without it), takes each copy
+into a digest of the new binding: still in its turn, that turn's end acks it; answered,
+it is acked at once, marked `hand_in_failed`; its turn failed, it goes in as new mail. A
+`turn_ended` refused or not answered while the connection stays is sent again by the same
+step, after `binding.REOPEN_RETRY_S`, with the marks it was owed.
+
 Authority: the frame line is where a recipient's directors become visible: the
 launch-declared ones and the box's policy ones, a policy one only once provisioned. They
 arrive as `--director` (qualified by `moxi-comms-claude`) or the `MOXI_COMMS_DIRECTORS`
@@ -656,9 +666,18 @@ class ClaudeShim:
         #: A real turn end that has not reached the daemon yet. A later settle-only
         #: report carries that boundary and is therefore left unmarked.
         self.boundary_owed = False
+        #: Whether that owed turn end was answered: the report that carries it says so.
+        self.answered_owed = False
+        #: The daemon refused or didn't answer the last `turn_ended` of this binding, so
+        #: `reopen` sends it again. One still under way is not owed yet.
+        self.turn_refused = False
+        #: One `turn_ended` at a time: the next names only what the last one left. Taken
+        #: before `_lock`, never under it.
+        self._turn_sending = threading.Lock()
         #: The digests handed apart from the boundary digest above (interrupt mail steered into
-        #: a running turn), by digest id: their message ids and the hold they went in
-        #: under. Each settles on its own, from its own outcome.
+        #: a running turn), by the digest id they were handed as: their message ids and
+        #: the hold they went in under. Each settles on its own, from its own outcome,
+        #: by message id; a bind keeps them, since their turns go on.
         self.steered: dict[int, tuple[tuple[str, ...], object]] = {}
         #: A SessionStart that came while this shim was not bound: `{"source": ...}`,
         #: sent once right after the next register answer. None when nothing is
@@ -673,6 +692,8 @@ class ClaudeShim:
         #: One of "offline" / "online" / "refused"; None until anything is reported.
         self._last_reported_state: str | None = None
         self._lock = threading.RLock()
+        #: What this launch has in hand, kept across binds (`binding.InHand`).
+        self.in_hand = binding.InHand(self._lock)
         self._client: DaemonClient | None = None
         self._stop = threading.Event()
         self._supervisor: threading.Thread | None = None
@@ -856,14 +877,15 @@ class ClaudeShim:
             with self._lock:
                 # A new binding, before its first hand-over can land: the last one's
                 # rows went back to waiting when it ended, and its digests with it. The
-                # daemon hands the rows again, so what this shim held or queued under
-                # it goes, and so do the turn ends it had not reported: the digests
-                # they name have ended.
+                # daemon hands the rows again, so what this shim queued under it goes,
+                # and so do the turn ends it had not reported: the digests they name
+                # have ended. What the launch has in hand stays, the steered digests
+                # with it: the rows handed again for it are its copies.
                 self.queue = []
                 self.held_ids = set()
                 self.awaiting_digest = None
-                self.steered = {}
                 self._forget_turns()
+                self.in_hand.bind()
                 session_id, projects_root, turned = (self.session_id, self.projects_root,
                                                      self.turned)
                 endpoint = self.endpoint
@@ -1064,6 +1086,8 @@ class ClaudeShim:
                     return       # nothing is injected addressed to a claim not held
                 if payload["message_id"] in self.held_ids:
                     return
+                if self.in_hand.on_push(payload["message_id"], payload):
+                    return       # a copy of what the launch has in hand
                 self.held_ids.add(payload["message_id"])
                 self.queue.append(payload)
         elif method == "replay_complete":
@@ -1095,7 +1119,12 @@ class ClaudeShim:
         `idle` is the adapter's idle tick, which injects queued mail into a
         session standing at its prompt. It is not a turn: it ends nothing, sets no
         `turned`, and its notify carries no `kind`, so it releases nothing held.
+
+        A shim with no Claude adapter behind it (no `handover`) reopens its copies here
+        first (`reopen`); the adapter does it at its tick.
         """
+        if self.handover is None:
+            self.reopen()
         self._clear_block()
         if idle:
             self.stall.witness()
@@ -1239,6 +1268,8 @@ class ClaudeShim:
         """The name's unreported turn ends, when another binding starts."""
         self.unreported_handled, self.unreported_unhandled = [], []
         self.boundary_owed = False
+        self.answered_owed = False
+        self.turn_refused = False
 
     def _complete_turn(self, *, failed: bool = False, answered: bool = False,
                        hand_in_failed: bool = False) -> None:
@@ -1249,47 +1280,52 @@ class ClaudeShim:
         self._send_turn(answered=answered, hand_in_failed=hand_in_failed)
 
     def _settle_awaiting(self, *, failed: bool = False) -> None:
-        """The boundary digest's turn ended: put it on the next `turn_ended`, handled, or
-        unhandled when `failed`. Sends nothing."""
+        """The boundary digest's turn ended: put the digests its ids have on this
+        binding on the next `turn_ended`, handled, or unhandled when `failed`. Its ids
+        leave the launch's hand, answered unless `failed`; an answered one with no digest
+        here yet is acked when the daemon hands it again. Sends nothing."""
         # A boundary proves the turn both started and ended, so it answers the timer too.
         self.stall.witness()
         with self._lock:
             through = self.awaiting_completion
             ids, self.awaiting_ids = self.awaiting_ids, ()
             mark, self.awaiting_mark = self.awaiting_mark, None
-            digest, self.awaiting_digest = self.awaiting_digest, None
+            self.awaiting_digest = None
             self.awaiting_completion = None
             identity = self.identity
             self.held_ids.difference_update(ids)
+            digests = self.in_hand.end(ids, answered=not failed)
             if through and not self.claims.may_advance(mark):
                 # The digest went in under a hold this shim no longer has (the name
                 # went elsewhere and the claim is standby): not this binding's to report.
                 log.info("turn ended after %s was released; its digest is not reported",
                          identity)
-            elif digest is not None and failed:
-                if digest not in self.unreported_unhandled:
-                    self.unreported_unhandled.append(digest)
-            elif digest is not None:
-                if digest not in self.unreported_handled:
-                    self.unreported_handled.append(digest)
+                return
+            target = self.unreported_unhandled if failed else self.unreported_handled
+            for digest in sorted(digests):
+                if digest not in target:
+                    target.append(digest)
 
     def settle_steered(self, digest, *, handled: bool) -> bool:
-        """A digest handed apart from the boundary digest settled: put it on the next
-        `turn_ended`, `handled` or not. False when this shim holds no such digest (a
-        new binding forgot it, or it settled already). Sends nothing."""
+        """A digest handed apart from the boundary digest settled: put the digests its
+        ids have on this binding on the next `turn_ended`, `handled` or not. `digest` is
+        the id it was handed as, kept across a bind. False when this shim holds no such
+        digest (it settled already). Sends nothing."""
         with self._lock:
             entry = self.steered.pop(digest, None)
             if entry is None:
                 return False
             ids, mark = entry
             self.held_ids.difference_update(ids)
+            digests = self.in_hand.end(ids, answered=handled)
             if not self.claims.may_advance(mark):
                 log.info("a steered digest settled after %s was released; it is not "
                          "reported", self.identity)
                 return True
             target = self.unreported_handled if handled else self.unreported_unhandled
-            if digest not in target:
-                target.append(digest)
+            for settled in sorted(digests):
+                if settled not in target:
+                    target.append(settled)
         return True
 
     def _send_turn(self, *, answered: bool = False,
@@ -1299,14 +1335,33 @@ class ClaudeShim:
         `answered` marks a turn that ended with the model's answer (`answered: true`),
         which the daemon takes as proof the session's cache is warm. `hand_in_failed`
         marks a settle with no turn boundary, unless an earlier real boundary is still
-        owed to the daemon."""
+        owed to the daemon: the frame then carries that boundary, unmarked, and
+        `answered` when it was answered. A refused or unanswered frame is owed to this
+        binding, and `reopen` sends it again after `binding.REOPEN_RETRY_S`; a handled
+        digest it took settles its answered ids (`InHand.acked`). One frame goes at a
+        time: `reopen` runs on another thread than the turn ends."""
+        with self._turn_sending:
+            self._send_turn_now(answered=answered, hand_in_failed=hand_in_failed)
+
+    def _send_turn_again(self) -> None:
+        """The `turn_ended` the daemon refused or didn't answer, once more with its marks,
+        unless a turn's end carried it meanwhile."""
+        with self._turn_sending:
+            if self.turn_refused:
+                self._send_turn_now(answered=False, hand_in_failed=True)
+
+    def _send_turn_now(self, *, answered: bool, hand_in_failed: bool) -> None:
+        """One `turn_ended`, under `_turn_sending`."""
         with self._lock:
             if not hand_in_failed:
                 self.boundary_owed = True
+                self.answered_owed = self.answered_owed or answered
             settle_only = hand_in_failed and not self.boundary_owed
+            answered = not settle_only and self.answered_owed
             handled = list(self.unreported_handled)
             unhandled = list(self.unreported_unhandled)
             identity, client = self.identity, self._client
+            binds = self.in_hand.binds
             session_id, projects_root, turned = (self.session_id, self.projects_root,
                                                  self.turned)
             endpoint = self.endpoint
@@ -1326,27 +1381,40 @@ class ClaudeShim:
             fields["projects_root"] = projects_root
         try:
             answer = client.call("turn_ended", fields)
-        except (DaemonOffline, DaemonError) as exc:
+        except DaemonOffline as exc:
             log.warning("turn end for %s not reported: %s", identity, exc)
             return
+        except DaemonError as exc:
+            log.warning("turn end for %s not reported: %s; it is sent again", identity,
+                        exc)
+            with self._lock:
+                if binds == self.in_hand.binds:
+                    self.turn_refused = True
+                    self.in_hand.wait(binding.REOPEN_RETRY_S)
+            return
         with self._lock:
-            self.unreported_handled = [d for d in self.unreported_handled
-                                       if d not in handled]
-            self.unreported_unhandled = [d for d in self.unreported_unhandled
-                                         if d not in unhandled]
-            if not settle_only:
-                self.boundary_owed = False
+            if binds == self.in_hand.binds:
+                self.turn_refused = False
+                self.unreported_handled = [d for d in self.unreported_handled
+                                           if d not in handled]
+                self.unreported_unhandled = [d for d in self.unreported_unhandled
+                                             if d not in unhandled]
+                if not settle_only:
+                    self.boundary_owed = False
+                    self.answered_owed = False
+        self.in_hand.acked(handled, binds)
         log.info("turn ended for %s: %d digest(s) handled, %d unhandled; cursor %s",
                  identity, len(handled), len(unhandled), answer.get("cursor"))
 
-    def _open(self, batch: list) -> tuple[list, int | None]:
-        """`open_digest` for a batch: the payloads the answer keeps and the digest's
-        id. With the daemon gone the batch is dropped (its rows wait again with the
-        binding's end); a refused or unanswered open puts it back for the next
-        boundary."""
+    def _open(self, batch: list, client, binds: int) -> tuple[list, int | None]:
+        """`open_digest` for a batch, on `client`, the connection read with the bind
+        count `binds` when the batch left the queue: the payloads the answer keeps and
+        the digest's id, the kept ids held by the launch (`in_hand`). With the daemon
+        gone the batch is dropped (its rows wait again with the binding's end); a refused
+        or unanswered open puts it back for the next boundary. After a bind since, the
+        batch is dropped unsent and changes nothing of the new binding's, which hands
+        its rows again."""
         ids = [str(p["message_id"]) for p in batch]
-        with self._lock:
-            client = self._client
         try:
             if client is None or not client.connected:
                 raise DaemonOffline("comms offline: not connected to the daemon")
@@ -1354,21 +1422,135 @@ class ClaudeShim:
         except DaemonOffline as exc:
             log.info("digest not opened (%s); its rows wait again for the next binding", exc)
             with self._lock:
-                self.held_ids.difference_update(ids)
+                if binds == self.in_hand.binds:
+                    self.held_ids.difference_update(ids)
             return [], None
         except DaemonError as exc:
             log.warning("digest not opened: %s; the batch waits for the next boundary", exc)
             with self._lock:
-                self.queue = batch + self.queue
+                if binds == self.in_hand.binds:
+                    self.queue = batch + self.queue
             return [], None
         kept = {str(mid) for mid in opened.get("ids") or ()}
         dropped = [mid for mid in ids if mid not in kept]
+        digest = opened.get("digest")
+        with self._lock:
+            if not self.in_hand.take(kept, digest, binds):
+                log.info("a bind came since the batch left the queue; it is dropped, and "
+                         "the new binding hands its rows")
+                return [], None
+            if dropped:
+                self.held_ids.difference_update(dropped)
         if dropped:
             log.info("digest leaves out %s: withdrawn, expired or already acked",
                      ", ".join(dropped))
+        return [p for p in batch if str(p["message_id"]) in kept], digest
+
+    def _hand_failed(self, ids) -> None:
+        """A render or hand-over of `ids` raised: they leave the launch's hand, so a
+        copy of one goes in as new mail, and stop being held."""
+        with self._lock:
+            self.held_ids.difference_update(ids)
+            self.in_hand.release(ids)
+
+    def _notify_injected(self, identity, digest, text, high) -> None:
+        """`injected` for a digest whose high id is `high`, with its text, on the
+        connection now. When `high` is below a copy whose text-less `injected` went out
+        on this binding, that one goes once more behind it: the daemon keeps the last
+        id reported."""
+        with self._lock:
+            client = self._client
+            if client is None:
+                return
+            self.in_hand.injected(high)
+            behind = self.in_hand.lowered(high)
+        client.notify("injected", {"identity": identity, "digest": digest, "text": text})
+        if behind is not None:
+            client.notify("injected", {"identity": identity, "digest": behind[1]})
+
+    def reopen(self) -> None:
+        """Settle what the daemon handed again of what this launch has in hand, and send
+        again a turn end it refused or didn't answer. Nothing while offline: at a
+        reconnect the daemon hands the rows before the new connection is installed.
+
+        The owed turn end goes first, as `_send_turn` joins it, with the marks it was
+        owed. Then each copy, one message at a time, is taken into a digest of this
+        binding (`open_digest`), and its message is looked up where it stands now, since
+        its turn may have ended meanwhile: still held, the digest is its own and its
+        turn's end acks it; answered, `turn_ended` acks the digest at once, marked
+        `hand_in_failed` unless it carries an owed boundary; neither, the copy goes in
+        as new mail, without asking the daemon when that is known first. A copy the
+        daemon leaves out is forgotten. A held or answered copy is reported `injected`
+        with no text when it is above every id reported on this binding.
+
+        An answer read under an earlier bind does not count. No connection, a refusal or
+        no answer keeps the copy, and the next try waits `binding.REOPEN_RETRY_S`; this
+        never sleeps."""
+        with self._lock:
+            if self.offline or self._stop.is_set() or not self.in_hand.may_try():
+                return
+            client, binds, identity = self._client, self.in_hand.binds, self.identity
+            refused = self.turn_refused
+            copies = self.in_hand.copy_ids()
+        if refused:
+            self._send_turn_again()
+        failed = False
+        for mid in copies:
             with self._lock:
-                self.held_ids.difference_update(dropped)
-        return [p for p in batch if str(p["message_id"]) in kept], opened.get("digest")
+                if binds != self.in_hand.binds:
+                    return
+                payload = self.in_hand.take_copy(mid)
+                if payload is not None:
+                    self._queue_new(payload)
+                    continue
+                if mid not in self.in_hand.copies:
+                    continue
+            try:
+                if client is None or not client.connected:
+                    raise DaemonOffline("comms offline: not connected to the daemon")
+                opened = client.call("open_digest", {"ids": [mid]}) or {}
+            except DaemonOffline as exc:
+                log.info("copy %s not reopened (%s); kept", mid, exc)
+                failed = True
+                break
+            except DaemonError as exc:
+                log.warning("copy %s not reopened: %s; kept", mid, exc)
+                failed = True
+                continue
+            digest = opened.get("digest")
+            with self._lock:
+                outcome = self.in_hand.reopened(mid, opened, binds)
+                if outcome == binding.STALE:
+                    return
+                if outcome == binding.NEW:
+                    payload = self.in_hand.take_copy(mid)
+                    if payload is not None:
+                        self._queue_new(payload)
+                    continue
+                if outcome == binding.GONE:
+                    log.info("copy %s is left out: withdrawn, expired or acked", mid)
+                    continue
+                if outcome == binding.ANSWERED and digest not in self.unreported_handled:
+                    self.unreported_handled.append(digest)
+                tell = self.in_hand.injected(mid, copy_digest=digest)
+            if tell and client.connected:
+                client.notify("injected", {"identity": identity, "digest": digest})
+            if outcome == binding.ANSWERED:
+                log.info("copy %s was answered already; it is acked", mid)
+                self._send_turn(hand_in_failed=True)
+            else:
+                log.info("copy %s is still in its turn; that turn's end acks digest %s",
+                         mid, digest)
+        if failed:
+            self.in_hand.wait(binding.REOPEN_RETRY_S)
+
+    def _queue_new(self, payload) -> None:
+        """A copy whose message is neither held nor answered goes in as new mail. Called
+        under the lock."""
+        if payload["message_id"] in self.held_ids:
+            return
+        self.held_ids.add(payload["message_id"])
+        self.queue.append(payload)
 
     def _flush(self) -> str | None:
         """The queue as one digest, opened with the daemon and injected. Nothing goes
@@ -1383,24 +1565,31 @@ class ClaudeShim:
             self.queue = []
             notice, self.replay_notice = self.replay_notice, None
             identity = self.identity
+            client, binds = self._client, self.in_hand.binds
         batch, rest = first_hand(batch)
         if rest:
             with self._lock:
-                self.queue = rest + self.queue
-                if invocation_of(batch[0]) is not None and notice is not None:
-                    self.replay_notice = notice
+                if binds == self.in_hand.binds:
+                    self.queue = rest + self.queue
+                    if invocation_of(batch[0]) is not None and notice is not None:
+                        self.replay_notice = notice
             if invocation_of(batch[0]) is not None:
                 notice = None
-        batch, digest = self._open(batch)
+        batch, digest = self._open(batch, client, binds)
         if not batch:
             return None
-        text = render_digest(batch, notice, self.directors, clock=self.clock,
-                             policy=self.policy_directors)
-        if self.handover is not None:
-            self.handover(text, digest, steer=False, senders=digest_senders(batch),
-                          **report_kw(self.handover, batch))
-        else:
-            self.injector(text)
+        ids = tuple(str(p["message_id"]) for p in batch)
+        try:
+            text = render_digest(batch, notice, self.directors, clock=self.clock,
+                                 policy=self.policy_directors)
+            if self.handover is not None:
+                self.handover(text, digest, steer=False, senders=digest_senders(batch),
+                              **report_kw(self.handover, batch))
+            else:
+                self.injector(text)
+        except BaseException:
+            self._hand_failed(ids)
+            raise
         high = max(int(p["message_id"]) for p in batch)
         with self._lock:
             # The ledger opens at injection, after the injector returned: the
@@ -1416,13 +1605,10 @@ class ClaudeShim:
         with self._lock:
             self.injected.append(text)
             self.awaiting_completion = str(high)
-            self.awaiting_ids = tuple(str(p["message_id"]) for p in batch)
+            self.awaiting_ids = ids
             self.awaiting_digest = digest
             self.awaiting_mark = self.claims.hold_mark()
-            client = self._client
-        if client:
-            client.notify("injected", {"identity": identity, "digest": digest,
-                                       "text": text})
+        self._notify_injected(identity, digest, text, high)
         log.info("injected %d message(s) for %s through %s (digest %s)", len(batch),
                  identity, high, digest)
         return text
@@ -1450,20 +1636,27 @@ class ClaudeShim:
             self.queue = [p for p in self.queue if not p.get("interrupt")]
             batch.sort(key=lambda p: int(p["message_id"]))
             identity = self.identity
+            client, binds = self._client, self.in_hand.binds
         batch, rest = first_hand(batch)
         if rest:
             with self._lock:
-                self.queue = rest + self.queue
-        batch, digest = self._open(batch)
+                if binds == self.in_hand.binds:
+                    self.queue = rest + self.queue
+        batch, digest = self._open(batch, client, binds)
         if not batch:
             return None
-        text = render_digest(batch, None, self.directors, clock=self.clock, steered=True,
-                             policy=self.policy_directors)
-        if self.handover is not None:
-            self.handover(text, digest, steer=True, senders=digest_senders(batch),
-                          **report_kw(self.handover, batch))
-        else:
-            self.injector(text)
+        ids = tuple(str(p["message_id"]) for p in batch)
+        try:
+            text = render_digest(batch, None, self.directors, clock=self.clock,
+                                 steered=True, policy=self.policy_directors)
+            if self.handover is not None:
+                self.handover(text, digest, steer=True, senders=digest_senders(batch),
+                              **report_kw(self.handover, batch))
+            else:
+                self.injector(text)
+        except BaseException:
+            self._hand_failed(ids)
+            raise
         with self._lock:
             now = self.clock()
             for p in batch:
@@ -1471,12 +1664,8 @@ class ClaudeShim:
                                  policy=self.policy_directors)
             self.injected.append(text)
             if digest is not None:
-                self.steered[digest] = (tuple(str(p["message_id"]) for p in batch),
-                                        self.claims.hold_mark())
-            client = self._client
-        if client:
-            client.notify("injected", {"identity": identity, "digest": digest,
-                                       "text": text})
+                self.steered[digest] = (ids, self.claims.hold_mark())
+        self._notify_injected(identity, digest, text, max(int(mid) for mid in ids))
         log.info("steered %d interrupt message(s) for %s (digest %s)", len(batch),
                  identity, digest)
         return text

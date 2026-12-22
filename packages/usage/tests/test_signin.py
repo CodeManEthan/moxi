@@ -1128,7 +1128,7 @@ def test_a_store_at_step_seven_opens_at_eight_with_its_rows_as_they_were(
 
     conn = readings.open_store()
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 8 == len(readings.STEPS)
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == len(readings.STEPS)
         after = {name: conn.execute(f"SELECT * FROM {name}").fetchall() for name in before}
         assert conn.execute("SELECT count(*) FROM signin_spans").fetchone() == (0,)
     finally:

@@ -102,6 +102,7 @@ from .machine_line import COLD_AT_LIVE, POSTURE_ONCE, parse as parse_machine_lin
 from .record import AUTHOR_IDENTITY, AUTHOR_OPERATOR, Message
 from . import kinds as kinds_mod
 from . import grants as grants_mod
+from . import name_holders as name_holders_mod
 from . import reserved as reserved_mod
 from . import scoped as scoped_mod
 from . import unseen as unseen_mod
@@ -1728,6 +1729,19 @@ class Daemon:
             return False
 
     # ------------------------------------------------------------------ register
+    def _held_names(self) -> frozenset:
+        """The qualified names held for the connector now (`name_holders`), read from
+        comms' config file at this bind. A config that can't be read, or any other
+        failure here, holds nothing for this bind and logs one line."""
+        try:
+            if not name_holders_mod.connector_installed():
+                return frozenset()
+            return name_holders_mod.held_names(config.load(), installed=True)
+        except Exception as exc:  # noqa: BLE001 - a failure here never refuses a bind
+            log.warning("no name is held for the connector at this bind: comms' config or the "
+                        "connector module's state can't be read (%s)", exc)
+            return frozenset()
+
     def _register(self, conn, frame: dict) -> dict:
         adapter = frame.get("adapter") or "claude-shim"
         if adapter not in self.kinds:
@@ -1753,6 +1767,12 @@ class Daemon:
         # a name that is already bound is refused with the daemon's own words even
         # when the record is also broken, exactly as when the call sat below those checks.
         hwm, hwm_error = self._high_water_mark()
+        # The names held for the connector, read before the lock as the boundary is:
+        # comms' config and the module's state. A bind of kind `connector`, and an
+        # auto-named one, asks nothing.
+        asked = frame.get("name")
+        connector_names = (frozenset() if adapter == kinds_mod.CONNECTOR_KIND
+                           or not asked or asked == "auto" else self._held_names())
         with self._lock, self._db() as db:
             if self._stopping:
                 # Checked under the lock the freeze took, so a register is either
@@ -1798,6 +1818,11 @@ class Daemon:
             if grant is not None:
                 # An unrevoked grant holds the name for one launch. No session binds it.
                 raise Refusal(grants_mod.bind_refusal(grant), code=wire.NAME_RESERVED,
+                              name=q)
+            if name_holders_mod.is_held(q, connector_names):
+                # While the connector module is installed, only the connector binds its
+                # names. A binding that holds one already keeps it until it ends.
+                raise Refusal(name_holders_mod.bind_refusal(q), code=wire.NAME_RESERVED,
                               name=q)
             if q in self.bindings:
                 held = self.bindings[q]
@@ -1887,6 +1912,14 @@ class Daemon:
             # checked against the operator's credential whoever holds the name.
             operator = who == OPERATOR_NAME and (params.get("user") is not None
                                                  or who not in self.bindings)
+        # The person mark: the sender says the person test held where it sent. It is
+        # kept for the operator's lane alone; beside any other name it is refused.
+        person = params.get("person")
+        if person is not None and not isinstance(person, bool):
+            raise Refusal("send: `person` is true or false", code=wire.INVALID_PARAMS)
+        if person and not operator:
+            raise Refusal("send: only the operator's lane carries the person mark",
+                          code=wire.INVALID_PARAMS)
         if operator:
             return self._send_as_operator(params, token, content)
         with self._lock, self._db() as db:
@@ -2203,7 +2236,8 @@ class Daemon:
         try:
             message = self.record.post_as_user(user, self._names_channel(), content,
                                                token=token if isinstance(token, str)
-                                               else None)
+                                               else None,
+                                               person=params.get("person") is True)
         except Forbidden as exc:
             raise Refusal(f"the operator's credential was refused: {exc}",
                           code=wire.CREDENTIAL, credential=True) from None
@@ -2614,7 +2648,7 @@ class Daemon:
                            "attribution": "verified"},
                 "recipients": ["operator"], "resolved": ["operator"],
                 "text": "the body, line zero removed",
-                "timestamp": "2026-01-01T12:00:00Z"}
+                "timestamp": "2026-01-01T12:00:00Z", "person": false}
 
         `author` is `attribute(msg, live=False)`: the record and the binding history,
         the function replay delivers by and `moxi comms history` and `moxi comms reply` print. It
@@ -2625,7 +2659,9 @@ class Daemon:
         payload carries them; `resolved` is each tag as the daemon resolves it now,
         by the one rule (null for a tag that does not resolve). A message with
         no machine line has no recipients, and its `text` is the whole body. `room` is the
-        room's name; only `#names` is routed.
+        room's name; only `#names` is routed. `person` is the person mark the message
+        was sent with, true only for a message on the operator's lane whose sender said
+        the person test held there; a message from before the mark was kept has none.
 
         An id the record does not hold is refused `unknown-message`, naming the id. An
         id that is not a message id is refused as a bad param.
@@ -2656,7 +2692,9 @@ class Daemon:
                            "attribution": author.attribution},
                 "recipients": tags, "resolved": resolved,
                 "text": ml.text if ml is not None else msg.content,
-                "timestamp": msg.timestamp}
+                "timestamp": msg.timestamp,
+                "person": msg.author_kind == AUTHOR_OPERATOR
+                and self.record.person_of(msg.id) is True}
 
     def _explain_query(self, frame: dict) -> dict:
         """Every live fact behind one identity's classification.

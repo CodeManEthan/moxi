@@ -10,9 +10,10 @@ import os
 import pytest
 from moxi import modules
 
+from moxi_comms import api as comms_api
 from moxi_comms import chat_address as address
-from moxi_comms import connector, directory
-from moxi_comms.client import DaemonClient
+from moxi_comms import cli, connector, directory, machine_line, name_holders, wire
+from moxi_comms.client import DaemonClient, DaemonError
 from moxi_comms.connector import mail
 from moxi_comms.connector import tools as tools_mod
 from moxi_comms.connector.link import BOUND, HELD, WAITING, Link
@@ -171,6 +172,175 @@ def test_each_name_reads_only_its_own_mail_and_settles_on_its_own_binding(rig):
     assert rig.record.get_message(mid).author_id == CALL
 
 
+PLANNER = "planner@proj-a"
+
+
+def ask_as(rig, name, text="status?"):
+    body = machine_line.compose([PLANNER], text, posture=machine_line.POSTURE_ONCE)
+    return str(rig.record.post_as_identity(name, rig.names_channel, body).id)
+
+
+def post_to(rig, names, text, *, reply_to=None, interrupt=False):
+    body = machine_line.compose(list(names), text, reply_to=reply_to, interrupt=interrupt)
+    return str(rig.record.post_as_identity(PLANNER, rig.names_channel, body).id)
+
+
+def seed_front(rig):
+    """For each name: a late reply to its own ask, its own urgent mail and an ordinary
+    message; `claude-call` gets a second urgent one, so the two names' counts differ."""
+    seeded = {}
+    for name, urgent in ((ME, 1), (CALL, 2)):
+        asked = ask_as(rig, name)
+        seeded[name] = {
+            "reply": post_to(rig, [name], f"the answer for {name}", reply_to=asked),
+            "urgent": [post_to(rig, [name], f"look now, {name}", interrupt=True)
+                       for _ in range(urgent)],
+            "plain": post_to(rig, [name], f"ordinary for {name}")}
+    return seeded
+
+
+def front_ids(seeded, name):
+    return {seeded[name]["reply"], *seeded[name]["urgent"]}
+
+
+def all_ids(seeded, name):
+    return front_ids(seeded, name) | {seeded[name]["plain"]}
+
+
+def settled(comms, seeded):
+    """Whether each name's binding holds all its seeded mail, handed."""
+    for name in (ME, CALL):
+        got = comms.links[name].unread({"brief": True})
+        if {m["message_id"] for m in got["messages"]} != all_ids(seeded, name):
+            return False
+    return True
+
+
+def shown_ids(value):
+    """Every message id a tool's structured value carries."""
+    ids = set()
+    for key in ("front", "messages"):
+        ids |= {str(m["id"]) for m in value.get(key) or ()}
+    reply = value.get("reply")
+    if reply:
+        ids.add(str(reply["id"]))
+    return ids
+
+
+@pytest.mark.parametrize("first", [ME, CALL])
+@pytest.mark.parametrize("tool", ["send", "send_and_wait", "check_messages"])
+def test_each_names_front_mail_stays_its_own_whichever_name_calls_first(rig, tool, first):
+    # A recipient that ran and stopped: a send to it waits for its next session, so
+    # `send_and_wait` answers at once, with no reply to wait for.
+    planner = rig.shim(name="planner", scope="proj-a", project="proj-a")
+    assert wait_until(lambda: PLANNER in rig.daemon.bindings)
+    planner.stop()
+    assert wait_until(lambda: PLANNER not in rig.daemon.bindings)
+    write_config(None, QUIET)
+    comms, provider, tools = built()
+    other = CALL if first == ME else ME
+
+    async def go():
+        await provider.start(dict(os.environ))
+        try:
+            assert wait_until(lambda: all(link.bound for link in comms.links.values()))
+            seeded = seed_front(rig)
+            assert wait_until(lambda: settled(comms, seeded))
+            counted = {}
+            for name in (ME, CALL):
+                got, _ = await call(comms, tools, "agents", {"identifier": name})
+                counted[name] = (got.structured["front"], got.structured["late_replies"],
+                                 got.structured["urgent"])
+            assert counted == {ME: (2, 1, 1), CALL: (3, 1, 2)}
+
+            got, ctx = await call(comms, tools, tool, {**ARGS[tool], "identifier": first},
+                                  written=False)
+            assert not got.is_error, got.text
+            assert ctx.fields["identity"] == first
+            assert {str(m["id"]) for m in got.structured["front"]} == front_ids(seeded, first)
+            assert not shown_ids(got.structured) & all_ids(seeded, other)
+            theirs = comms.links[other].unread({"front": "only", "brief": True})
+            assert {m["message_id"] for m in theirs["messages"]} == front_ids(seeded, other)
+            assert theirs["front_total"] == len(front_ids(seeded, other))
+
+            # The write failed: only the first name's front mail repeats.
+            again, _ = await call(comms, tools, "check_messages", {"identifier": first})
+            assert {str(m["id"]) for m in again.structured["front"]} == front_ids(seeded,
+                                                                                 first)
+            assert all(m["may_repeat"] for m in again.structured["front"])
+            got, _ = await call(comms, tools, "check_messages", {"identifier": other})
+            assert {str(m["id"]) for m in got.structured["front"]} == front_ids(seeded, other)
+            assert not any(m["may_repeat"] for m in got.structured["front"])
+            assert not shown_ids(got.structured) & all_ids(seeded, first)
+        finally:
+            await provider.stop()
+
+    asyncio.run(go())
+
+
+def test_mail_to_both_names_is_front_only_for_the_name_whose_ask_it_answers(rig):
+    write_config(None, QUIET)
+    comms, provider, tools = built()
+
+    async def go():
+        await provider.start(dict(os.environ))
+        try:
+            assert wait_until(lambda: all(link.bound for link in comms.links.values()))
+            asked = ask_as(rig, ME)
+            both = post_to(rig, [ME, CALL], "the answer, to both", reply_to=asked)
+
+            def listed(name, **params):
+                got = comms.links[name].unread({"brief": True, **params})
+                return {m["message_id"]: m.get("kind") for m in got["messages"]}
+
+            assert wait_until(lambda: both in listed(ME) and both in listed(CALL))
+            assert listed(ME, front="only") == {both: "reply"}
+            assert listed(CALL, front="only") == {}
+            assert listed(CALL) == {both: None}
+
+            got, _ = await call(comms, tools, "check_messages", {"identifier": ME})
+            assert [str(m["id"]) for m in got.structured["front"]] == [both]
+            assert listed(ME) == {}
+            assert listed(CALL) == {both: None}
+            got, _ = await call(comms, tools, "check_messages", {"identifier": CALL})
+            assert got.structured["front"] == []
+            assert [str(m["id"]) for m in got.structured["messages"]] == [both]
+        finally:
+            await provider.stop()
+
+    asyncio.run(go())
+
+
+def test_each_names_startup_line_counts_its_own_mail_and_front_mail(rig):
+    write_config(None, QUIET)
+    comms, provider, _tools = built()
+
+    async def go():
+        await provider.start(dict(os.environ))
+        try:
+            assert wait_until(lambda: all(link.bound for link in comms.links.values()))
+            seeded = seed_front(rig)
+            assert wait_until(lambda: settled(comms, seeded))
+            return {i: comms.read_mail_for(i) for i in (ME, CALL, "grok")}
+        finally:
+            await provider.stop()
+
+    got = asyncio.run(go())
+    if got[ME].state == "off":
+        pytest.skip("secrets can't redact here")
+    assert got[ME].lines == (
+        f"You are {ME} in comms. 3 messages wait, the oldest under a minute old, from "
+        f"{PLANNER}.", "First on your next send or check_messages: 1 late reply and 1 "
+        "urgent message.")
+    assert got[ME].counts == {"waiting": 3, "front": 2}
+    assert got[CALL].lines == (
+        f"You are {CALL} in comms. 4 messages wait, the oldest under a minute old, from "
+        f"{PLANNER}.", "First on your next send or check_messages: 1 late reply and 2 "
+        "urgent messages.")
+    assert got[CALL].counts == {"waiting": 4, "front": 3}
+    assert got["grok"] == got[ME]
+
+
 def test_both_names_are_standing_and_bound_as_connector_on_interface_6(rig):
     write_config(None, QUIET)
     comms, provider, _tools = built()
@@ -278,7 +448,7 @@ def test_on_interface_6_the_mail_section_is_keyed_and_reads_the_picked_names_lin
     if got[ME].state == "off":
         pytest.skip("secrets can't redact here")
     assert got[CALL].lines[0].startswith(f"You are {CALL} in comms. 1 message waits")
-    assert got[CALL].counts == {"waiting": 1}
+    assert got[CALL].counts == {"waiting": 1, "front": 0}
     assert got[ME].lines == (f"You are {ME} in comms. No mail waits.",)
     assert got["grok"].lines == got[ME].lines
     assert got["BAD!"].lines == (mail.NO_NAME,) and got["BAD!"].counts == {}
@@ -459,6 +629,47 @@ def test_on_an_older_host_only_identity_is_bound_and_the_others_wait(rig):
         assert directory.standing_row(db, CALL, "global") is not None
     finally:
         db.close()
+
+
+def test_on_an_older_host_the_listed_name_that_waits_unbound_is_held_too(rig):
+    write_config(None, LISTED)
+    comms, provider, _tools = built(interface_3(api))
+
+    async def go():
+        await provider.start(dict(os.environ))
+        try:
+            assert wait_until(lambda: comms.link.bound)
+            assert comms.links[CALL].state == WAITING
+            other = DaemonClient(daemon_socket()).connect()
+            try:
+                with pytest.raises(DaemonError) as caught:
+                    other.bind(name=CALL, global_=True, adapter="claude-shim")
+            finally:
+                other.close()
+            return caught.value, comms_api.identity_state(CALL)
+        finally:
+            await provider.stop()
+
+    refused, state = asyncio.run(go())
+    assert refused.code == wire.NAME_RESERVED
+    assert str(refused) == name_holders.bind_refusal(CALL)
+    assert CALL not in rig.daemon.bindings
+    assert (state.state, state.module) == ("reserved", "connector")
+
+
+def test_a_provisioned_connector_name_cant_be_registered_send_only(rig, capsys):
+    from moxi import exit as moxi_exit
+
+    write_config(None, LISTED)
+    _comms, provider, _tools = built(interface_3(api))
+
+    async def go():
+        await provider.start(dict(os.environ))
+        await provider.stop()
+
+    asyncio.run(go())
+    assert cli.main(["send-only", "add", CALL]) == moxi_exit.REFUSED
+    assert "it is a standing identity" in capsys.readouterr().out
 
 
 def test_the_older_hosts_refusal_says_why_and_that_nothing_was_done(rig):

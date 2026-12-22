@@ -51,6 +51,16 @@ test("the head's read time is the last report of the figures", () => {
   assert.match(head.sub, /Read today 06:40\.$/);
 });
 
+test("a period that began with a reset ahead of schedule says so in the head and on another window's line", () => {
+  const unscheduled_reset = { observed_at: "2026-11-18T22:01:00Z", used_percent: 0, before_observed_at: "2026-11-18T21:51:00Z",
+                              before_percent: 88, scheduled_reset_at: "2026-11-22T00:52:00Z" };
+  const head = headModel({ lead: window({ unscheduled_reset }), recentMinutes: null, reader: null, now: NOW, today: TODAY }, UTC);
+  assert.equal(head.sub, "Resets today at 23:00, in 16 h 51 m. Reset early Wed 22:01 from 88% used, ahead of Sun 00:52. "
+    + "Read today 06:06.");
+  const [line] = otherLines([window({ unscheduled_reset })], new Map(), NOW, TODAY, UTC);
+  assert.equal(line.when, "resets 23:00, reset early Wed 22:01 from 88% used, ahead of Sun 00:52");
+});
+
 test("the switch offers the day basis only when a reading a day old starts it", () => {
   assert.deepEqual(basesOffered(readings()), ["recent", "day", "window"]);
   const young = readings({ paces: [pace("recent", { per_hour: null }), pace("day", { since: "2026-11-13T23:00:00Z" }),

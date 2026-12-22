@@ -17,7 +17,9 @@ read-only.
 #: `glob_links`, `acp_call_guards`, the call-step guards an ACP host would load for a
 #: harness, and the profile's `prompts_off_proved` and `no_ask_modes`; interface 10 adds
 #: `OLD_CODE_LINE_ENV`, the per-launch line turns gives a session's main agent once its
-#: process holds old Moxi code.
+#: process holds old Moxi code; interface 11 adds `cloud_guards`, what the guards that are
+#: on need in a Claude Code cloud session, and `cloud_hook`, whether they decide in this
+#: one.
 INTERFACES = frozenset({
     2,
     3,
@@ -28,6 +30,7 @@ INTERFACES = frozenset({
     8,
     9,
     10,
+    11,
     12,
 })
 API = "moxi_turns"
@@ -107,7 +110,8 @@ SETTINGS = "settings.toml"
 QUESTIONS = {
     "guards.removal": "the removal guard (refuse a shell command with a cd, an rm and a "
                       "*, in Claude Code, Codex and OpenCode sessions alike; while it is "
-                      "on, Codex agents can't answer prompts or use terminal programs)",
+                      "on, a Codex Moxi started can't open a plain shell, and programs "
+                      "that need a terminal still open in one)",
     "kill_guard.enabled": "the kill guard (stop agents from ending the session manager, "
                           "the login, another session or a process they did not start)",
     "guards.no_nested_agents": "the no-nested-agents guard (stop subagents from starting "
@@ -157,6 +161,12 @@ DOCTOR = "moxi_turns.doctor:check"
 #: A hook may cost the agent at most twice the floor, `python -I -c pass`.
 BUDGETS = {"hook_ms": 2.0}
 STORES = {
+    "claude-settings": {"root": "state", "path": "claude-settings", "kind": "dir",
+                        "private": True, "retention": "keep", "rebuildable": False,
+                        "lazy": True},
+    "cloud-seal": {"root": "state", "path": "cloud-seal.json", "kind": "file",
+                   "private": True, "retention": "keep", "rebuildable": False,
+                   "lazy": True},
     "commands": {"root": "state", "path": "commands", "kind": "dir", "private": True,
                  "retention": "14d", "rebuildable": False, "lazy": True},
     "hook-times": {"root": "state", "path": "hook-times.jsonl", "kind": "jsonl",

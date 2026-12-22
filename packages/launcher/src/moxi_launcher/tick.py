@@ -46,6 +46,14 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
    build's level runs `never` is passed over, keeping its state, its stale wait words
    dropped; one whose level can't be read is passed over and keeps its place, each cause
    written and told once (`levels-unread`).
+   That order is merged project by project, so each lane's places are shared between
+   projects (`moxi_launcher.share`, `queue_store.shared_order`): the jobs at a level that
+   runs `alone` first, then, by turns, the next job of the project with the fewest jobs
+   running. A job that would take an entry or the command lane passes it over
+   (`share <entry>`, `share commands`) while another project with fewer jobs running
+   there has a job waiting that it can take; after the walk, the jobs passed over only
+   for that are walked again, without the jobs that were walked and could not start, until
+   a pass changes nothing more.
    Those places are the positions `queue list` prints. A command job needs no rotation
    entry and runs on its own lane, up to `queue.commands_max`; past it, or while a job
    out of the count wants in, the job waits `commands-full` (`counting`). A watcher
@@ -225,6 +233,16 @@ pre-merge), which its later runs carry; where that was 0, each run's end records
 uncommitted (`uncommitted`), and a job that ends `done` with any tells its notify name
 once. Every headless run carries its job id (`queue_job`).
 
+Every run of a job, agent or command, works with the job's one scratch folder,
+`job-<seq>-<created_at digits>` under the launcher's scratch root (`scratch.make`): its
+first run that gets past every refusal makes it, and a later run, or the same run made
+again, reuses it, making it again when it is gone. An agent run's request names the job
+(`scratch_job`) and `api.launch` makes the folder; a command job's run makes it after its
+launch row is written, just before its waiter starts, and sets `MOXI_LAUNCHER_SCRATCH` in
+the command's environment over any the tick's own process carries. A folder that can't
+be made, or something else at its place, fails the run and the job (`no-scratch`,
+`scratch-taken`).
+
 Each retry writes an event with the attempt, error and delay. Every rate-limited attempt
 also writes the lane's backoff, including the final attempt after the job exhausts its
 retries. Its rotation entry launches nothing new during that delay: 60 seconds for the
@@ -295,7 +313,7 @@ from moxi.config import ConfigError
 
 from . import (accounts, catalog, counting, jobcap, levels_read, live, own_key, presets,
                queue, queue_store, queued_check, quota, room, rotation, round_pull,
-               round_step, run_limit, store, targets, usage_client, waiter)
+                round_step, run_limit, scratch, share, store, targets, usage_client, waiter)
 from .tick_stamp import LOCK_NAME, STAMP_NAME, read_stamp, stamp_path, state_dir
 
 #: The warning an entry gets whose own preset's run limit its wall-clock bound would cut
@@ -927,6 +945,10 @@ class _Tick:
         if self.entries_read:
             bases.reconcile()
         order = self._by_level(queue_store.jobs(self.conn, queue_store.PICKABLE))
+        sharing = self.share = share.Share(
+            [*order, *queue_store.jobs(self.conn, ("launching", "running"))],
+            levels=self._level_reader().place(order),
+            is_held=lambda one: bool(self._holds(one, held_places)))
         self._displace(order, running, held_places)
         for job, item, request_id in self.relaunch:
             now = queue_store.get(self.conn, job.seq)
@@ -935,16 +957,19 @@ class _Tick:
                 self.lines.append(f"{job.job_id}: launching again with its request id")
                 self._admitted(admission, self._start(now, item, request_id=request_id))
         stalled: list[tuple[queue_store.Job, list[str]]] = []
-        for job in order:
+        for job in sharing.walk(order):
             if job.settings.get("base"):
                 continue
             holds = self._holds(job, held_places)
             if holds:
+                sharing.note_held(job)
                 job = self._waits(job, holds)
                 stalled.append((job, holds))
                 continue
             if job.is_command:
-                full = _count_full(job, found, caps)
+                full = _count_full(job, found, caps) or sharing.passes(job, None)
+                if sharing.walked(job, [full] if full else [], to_start=not full):
+                    continue
                 if full:
                     reasons = [full]
                     job = self._waits(job, reasons)
@@ -955,6 +980,7 @@ class _Tick:
                     stalled.append(self.gate_held)
                     continue
                 started = self._admitted(admission, self._start_command(job))
+                sharing.note_started(started, None)
                 if started is not None and started.state in ("launching", "running"):
                     found = counting.counts(self.conn, caps)
                     if started.place:
@@ -962,7 +988,9 @@ class _Tick:
                 elif self.not_admitted is not None:
                     stalled.append(self.not_admitted)
                 continue
-            reasons, item, job = self._walk(job, running, ask_tier=True)
+            reasons, item, job = self._walk(job, running, ask_tier=True, shared=True)
+            if sharing.walked(job, reasons, lane=item, to_start=item is not None):
+                continue
             if item is None:
                 job = self._waits(job, reasons)
                 stalled.append((job, reasons))
@@ -976,7 +1004,9 @@ class _Tick:
                 job, item,
                 fork=decided.base if decided is not None and decided.kind == "fork" else None,
                 fresh_because=decided.why if decided is not None else ())
-            self._started(self._admitted(admission, started), item, running, held_places)
+            started = self._admitted(admission, started)
+            sharing.note_started(started, item)
+            self._started(started, item, running, held_places)
         self._stalls(stalled)
         self._base_pass(bases, running, held_places)
 
@@ -1394,13 +1424,14 @@ class _Tick:
         return started
 
     def _walk(self, job: queue_store.Job, running: Mapping[str, int], *,
-              ask_tier: bool = False,
+              ask_tier: bool = False, shared: bool = False,
               ) -> tuple[list[str], rotation.Entry | None, queue_store.Job]:
         """Why each entry passed over can't take `job`, the first that can, or None, and
         the job. Without `ask_tier` the tier kept on a round step's job stands. With it,
         rounds is asked once, at the first entry with a place that has room or that only the
         kept tier keeps from the job; when the tier changed, the job comes back with it and
-        the answer is a new walk's."""
+        the answer is a new walk's. With `shared`, an entry with a place and room is passed
+        over for another project's contender (`share.Share.passes`)."""
         reasons: list[str] = []
         usable = self._usable()
         own = (job.settings.get("base") or {}).get("entry")
@@ -1436,7 +1467,7 @@ class _Tick:
                     fresh, ask_tier = self._fresh_tier(job), False
                     if fresh.settings.get(round_step.ROUND_TIER) \
                             != job.settings.get(round_step.ROUND_TIER):
-                        return self._walk(fresh, running)
+                        return self._walk(fresh, running, shared=shared)
                 if refused_tier:
                     reasons.append(no_model)
                     continue
@@ -1445,6 +1476,9 @@ class _Tick:
                     expected = (f" (room expected {room.expected(answer.room_at)})"
                                 if answer.room_at else "")
                     reasons.append(f"no-room {item.name}: {why}{expected}")
+                    continue
+                if shared and (passed := self.share.passes(job, item)):
+                    reasons.append(passed)
                     continue
                 return reasons, item, job
         return reasons, None, job
@@ -1716,6 +1750,15 @@ class _Tick:
                                           **_ends_by(self.conn, job, request_id)) or job
         output = Path(_run_log(request_id, self.env))
         output.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            made = scratch.make(request_id, scratch.JobOwner(job.seq, job.job_id,
+                                                             job.created_at), env=self.env)
+        except scratch.NotMade as exc:
+            targets.fail(self.conn, request_id, exc.code, exc.problem)
+            self._fail_command(job, exc.code, exc.problem, expect=("launching",),
+                               request_id=request_id)
+            return None
+        child_env[scratch.SCRATCH_ENV] = str(made)
         launch = SimpleNamespace(request_id=request_id, deliverer_env=self.env,
                                  cwd=job.cwd, conn=self.conn, env=child_env)
         try:
@@ -2079,7 +2122,8 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
     harness, and its row records its mark. A round job on a harness whose catalog
     names a `reach` row also carries its scratch folder (`queue_dirs`): its stage's
     for a staged job, its step's for a round's own step, or why none was passed
-    (`queue_dirs_line`); a harness with no `reach` row is not read for it."""
+    (`queue_dirs_line`); a harness with no `reach` row is not read for it. Every run
+    names its job (`scratch_job`), whose one scratch folder it works with."""
     from . import api
     from .compose import plain
 
@@ -2141,6 +2185,7 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
         context_handoff=CONTEXT_HANDOFF if marked else _unmarked_handoff(job),
         queue_stop=str(typed["handoff_to"]) if marked else None,
         queue_job=job.job_id if typed["target"] == "headless" else None,
+        scratch_job=scratch.JobOwner(job.seq, job.job_id, job.created_at),
         queued=True,
         stamps=stamps,
         round_step=found.get(round_step.ROUND_STEP),
@@ -4477,11 +4522,13 @@ def _running_facts(conn: Any, job: queue_store.Job) -> dict[str, Any]:
 def listing(*, env: Mapping[str, str] | None = None, room_api: Any = ...,
             levels: levels_read.Reader | None = None) -> queue.Said:
     """`queue list`: each rotation entry, then the jobs running, waiting in pick order
-    with their reasons and positions, and the last ended. The waiting jobs walk as the
-    pick walks them: by the level each stands at (`levels`, read from the installed
-    rounds when left out, once the launch log is closed), its rank, continuations before
-    waiting jobs, each urgent first, then by `queue first`'s order and added order; a
-    held job by the group it waits in. Writes nothing."""
+    with their reasons, positions and projects, and the last ended. The waiting jobs walk
+    as the pick walks them: by the level each stands at (`levels`, read from the
+    installed rounds when left out, once the launch log is closed), its rank,
+    continuations before waiting jobs, each urgent first, then by `queue first`'s order
+    and added order; a held job by the group it waits in; that order merged project by
+    project (`queue_store.shared_order`, the projects read once, `share.read`). Writes
+    nothing."""
     lines: list[str] = ["entries:"]
     entries_data: list[dict[str, Any]] = []
     presets_error: str | None = None
@@ -4598,12 +4645,13 @@ def listing(*, env: Mapping[str, str] | None = None, room_api: Any = ...,
         if conn is not None:
             conn.close()
     placed = _listed_levels(jobs, levels)
-    waiting = sorted(
+    projects = share.read(jobs)
+    waiting = queue_store.shared_order(
         (j for j in jobs if j.state in queue_store.PICKABLE or (
             j.state == "held"
             and (j.settings.get("held_from") or "waiting") in queue_store.PICKABLE)),
-        key=lambda j: queue_store.walk_key(j, placed))
-    pos = queue_store.positions(jobs, placed)
+        placed, projects)
+    pos = queue_store.positions(jobs, placed, projects)
     lines.append(f"running: {counting.header(found_counts)}")
     lines += [f"  {j.job_id}  on {j.entry}, {_job_kind(j)}, "
               + ("no folder held" if j.is_command and not j.place and not holds_place(j)
@@ -4628,6 +4676,7 @@ def listing(*, env: Mapping[str, str] | None = None, room_api: Any = ...,
               + (f", position {pos[j.seq]} of {len(pos)}" if j.seq in pos
                  else ", no position")
               + f", work {j.work}, {_job_kind(j)}"
+              + f", project {projects.of.get(j.seq) or share.NO_PROJECT}"
               + (f": {_listed_reason(j, placed)}" if _listed_reason(j, placed) else "")
               for j in waiting] or ["  none"]
     lines.append("ended:")
@@ -4644,7 +4693,8 @@ def listing(*, env: Mapping[str, str] | None = None, room_api: Any = ...,
                          "moved_first": j.first_rank is not None,
                          "urgent": j.urgent, "reason": _listed_reason(j, placed),
                          "level": placed[j.seq].level, "rank": placed[j.seq].rank,
-                         "level_read": placed[j.seq].read} for j in waiting],
+                         "level_read": placed[j.seq].read,
+                         "project": projects.of.get(j.seq)} for j in waiting],
             "walked": len(pos),
             "ended": [j.as_json() for j in ended]}
     return queue.Said(tuple(lines), data)

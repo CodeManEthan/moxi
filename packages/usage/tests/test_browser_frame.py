@@ -227,6 +227,61 @@ def test_each_other_tab_shows_the_leading_windows_meter(times_page, name, ui_tim
     ui_times.check(seeded_page.locator("#moxi-panel"))
 
 
+#: How long a test waits for a route it holds to reach its handler.
+HELD_MS = 10_000
+
+
+def until_held(page, held: list, what: str) -> None:
+    """Wait, inside Playwright calls so its route handlers run, until `held` holds a route;
+    fail naming `what` after `HELD_MS`."""
+    for _ in range(HELD_MS // 50):
+        if held:
+            return
+        page.wait_for_timeout(50)
+    raise AssertionError(f"{what} was not held")
+
+
+@pytest.mark.parametrize("up", ["where it went down", "dragged off"])
+def test_a_press_on_a_tab_that_straddles_the_limits_answer(seeded, seeded_page, up):
+    """The limits answer draws the band above the strip, so the strip moves down under a
+    press that went down on `Windows` before it landed. Coming up where it went down
+    selects `Windows` once; dragged off the tab's old box first, nothing."""
+    held: list = []
+    limits = re.compile(r".*/m/usage/api/limits$")
+    seeded_page.route(limits, lambda route: held.append(route))
+    panel = open_page(seeded_page)
+    windows = tab(panel, "Windows")
+    expect(windows).to_be_visible()
+    until_held(seeded_page, held, "the limits read")
+    expect(band_of(panel)).to_have_count(0)
+    panel.locator("[data-part=strip]").evaluate(
+        "strip => { window.__usageSelected = 0; strip.addEventListener('moxi-tab-select', "
+        "() => { window.__usageSelected += 1; }); }")
+    box = windows.bounding_box()
+    assert box is not None
+    seeded_page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    seeded_page.mouse.down()
+
+    for route in held:
+        route.continue_()
+    seeded_page.unroute(limits)
+    expect(band_of(panel)).to_be_visible()
+    moved = windows.bounding_box()
+    assert moved is not None and moved["y"] >= box["y"] + box["height"], (box, moved)
+
+    if up == "dragged off":
+        seeded_page.mouse.move(box["x"] + box["width"] / 2, box["y"] - box["height"])
+        seeded_page.mouse.up()
+        assert seeded_page.evaluate("window.__usageSelected") == 0
+        expect(tab(panel, "Overview")).to_have_attribute("aria-selected", "true")
+        expect(seeded_page).to_have_url(re.compile(r"/m/usage/$"))
+        return
+    seeded_page.mouse.up()
+    expect(seeded_page).to_have_url(re.compile(r"/m/usage/windows$"))
+    expect(windows).to_have_attribute("aria-selected", "true")
+    assert seeded_page.evaluate("window.__usageSelected") == 1
+
+
 # --- the leading window --------------------------------------------------------------------
 
 def test_codex_leads_when_its_reading_is_the_newest(seeded, seeded_page):

@@ -171,6 +171,10 @@ def check(settings):
                       settings["defaults.sitting_at"])
     for cap in STAGE_CAPS:
         _check_stage_cap(settings.file, f"defaults.{cap}", settings[f"defaults.{cap}"])
+    for key, least in SMALL_FIXES_COUNTS.items():
+        _check_small_fixes_count(settings.file, f"defaults.{key}",
+                                 settings[f"defaults.{key}"], least)
+    _check_small_fixes_range(settings, "defaults", {})
     _check_disposable(settings.file, "defaults.disposable",
                       settings["defaults.disposable"])
     _check_grace(settings.file, "sweep.grace_hours", settings["sweep.grace_hours"])
@@ -185,6 +189,8 @@ def check(settings):
                               settings["defaults.let_finish_minutes"])
     _check_stall_minutes(settings.file, "defaults.stall_notice_minutes",
                          settings["defaults.stall_notice_minutes"])
+    _check_ready_days(settings.file, "defaults.ready_notice_days",
+                      settings["defaults.ready_notice_days"])
     _check_need(settings.file, "check_lock.need_mib", settings["check_lock.need_mib"])
     _check_peaks(settings)
     _check_workers_max(settings.file, "check_lock.workers_max",
@@ -221,6 +227,7 @@ def check(settings):
                 "matched ignoring case, so the two tables are one project's",
                 f"keep the project's settings in one table, [projects.{first}]")
         _check_project(settings.file, name, table)
+        _check_small_fixes_range(settings, f"projects.{name}", table)
         if isinstance(table, dict) and LANES_KEY in table:
             _check_project_lanes(settings.file, f"projects.{name}.{LANES_KEY}",
                                  table[LANES_KEY])
@@ -231,8 +238,14 @@ def check(settings):
 # --- a setting, for a round or for a build ----------------------------------------------
 
 #: The keys read for a round, from its home project.
-ROUND_KEYS = ("flow", "dir", "ratify", "trace", "idle_days", "dormant_days",
+ROUND_KEYS = ("flow", "dir", "ratify", "trace", "exists_check", "idle_days", "dormant_days",
               "slice_minutes", "sitting_at", "stall_notice_minutes",
+              "ready_notice_days",
+              "small_fixes",
+              "small_fixes_days",
+              "small_fixes_files",
+              "small_fixes_least",
+              "small_fixes_most",
               "stage_files",
               "stage_packages",
               "start_when_ready")
@@ -242,6 +255,11 @@ STAGE_CAPS = (
     "stage_files",
     "stage_packages",
 )
+#: The small fixes' numbers, each with the least it takes: the most files and fixes a
+#: group holds and the least it is made with, from 1, and the days its oldest waits
+#: before a group is made with fewer, from 0.
+SMALL_FIXES_COUNTS = {"small_fixes_files": 1, "small_fixes_most": 1,
+                      "small_fixes_least": 1, "small_fixes_days": 0}
 #: The keys read for a build, from the build's repo.
 BUILD_KEYS = ("into", "land", "check", "check_by", "cloud_check", "ci", "finish", "check_on",
               "shared_paths",
@@ -719,6 +737,8 @@ def _check_project(file, name, table) -> None:
             _check_as_default(file, where, other, value)
         if other == "stall_notice_minutes":
             _check_stall_minutes(file, where, value)
+        if other == "ready_notice_days":
+            _check_ready_days(file, where, value)
     if "ci" in table and "check" not in table:
         raise ConfigError(
             file, f"{key}.ci", "is set in a project that declares no check, and the full "
@@ -752,6 +772,9 @@ def _check_project(file, name, table) -> None:
     for cap in STAGE_CAPS:
         if cap in table:
             _check_stage_cap(file, f"{key}.{cap}", table[cap])
+    for count, least in SMALL_FIXES_COUNTS.items():
+        if count in table:
+            _check_small_fixes_count(file, f"{key}.{count}", table[count], least)
     if "director" in table:
         _check_director(file, f"{key}.director", table["director"])
     if "landed_to" in table:
@@ -877,6 +900,26 @@ def _check_stage_cap(file, where, value) -> None:
     if value < 0:
         raise ConfigError(file, where, f"is {value}, below 0",
                           "give the most a stage may declare, or 0 for no cap")
+
+
+def _check_small_fixes_count(file, where, value, least: int) -> None:
+    if value < least:
+        raise ConfigError(file, where, f"is {value}, below {least}",
+                          f"give a whole number from {least}")
+
+
+def _check_small_fixes_range(settings, where: str, table) -> None:
+    """Refuse a least number of small fixes above the most, as a project reads the
+    two: its own value, else the default's."""
+    least = table.get("small_fixes_least", settings["defaults.small_fixes_least"])
+    most = table.get("small_fixes_most", settings["defaults.small_fixes_most"])
+    if least > most:
+        key = ("small_fixes_least" if "small_fixes_least" in table or not table
+               else "small_fixes_most")
+        raise ConfigError(settings.file, f"{where}.{key}",
+                          f"makes the least small fixes of a group ({least}) more "
+                          f"than the most ({most})",
+                          "give small_fixes_least no more than small_fixes_most")
 
 
 def _check_director(file, where, value) -> None:
@@ -1244,6 +1287,15 @@ def _check_stall_minutes(file, where, value) -> None:
                           f"is {value!r}, not a whole number from 10 through 1440",
                           "give how many unchanged minutes make a round step stalled, "
                           "from 10 through 1440")
+
+
+def _check_ready_days(file, where, value) -> None:
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 90:
+        raise ConfigError(file, where,
+                          f"is {value!r}, not a whole number from 0 through 90",
+                          "give how many days a stage may read ready with nobody on it "
+                          "before the ready list names it, from 0 through 90, where 0 "
+                          "sends no list")
 
 
 def _check_need(file, where, value) -> None:

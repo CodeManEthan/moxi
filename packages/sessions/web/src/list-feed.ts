@@ -52,6 +52,11 @@ export interface ListRow {
   /** The kind of root holding this session (`live`, `cowork`, `cloud`, `uploaded`,
    * `archive`). Absent from an older server, where it reads as `live`. */
   held_in?: string;
+  /** True for a stored copy of a cloud Claude Code session. Absent from an older server. */
+  is_cloud?: boolean;
+  /** A stored copy's claude.ai/code link; null on every other row. Absent from an older
+   * server. */
+  link?: string | null;
 }
 
 /** One group of a list. Every group has `key`, `count` and `before`; `recent`, a day and
@@ -181,7 +186,8 @@ function isRow(value: unknown): boolean {
   if (!isTable(value) || !isText(value.harness) || !isText(value.session)) return false;
   return orNull(value.changed, isNumber) && orNull(value.started, isNumber) && orNull(value.subagents, isNumber)
     && orNull(value.folder, isText) && orNull(value.name, isText) && orNull(value.prompt, isMessage)
-    && orNull(value.project, isText) && orNull(value.held_in, isText);
+    && orNull(value.project, isText) && orNull(value.held_in, isText) && orNull(value.link, isText)
+    && orNull(value.is_cloud, (is) => typeof is === "boolean");
 }
 
 function isGroup(value: unknown): boolean {

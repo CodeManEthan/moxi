@@ -41,6 +41,12 @@ projects = ["moxi-projects>=0.1.5,<0.2"]
 # step. sessions reaches the host only through moxi.modules.load("connector",
 # interface=1).
 connector = ["moxi-connector>=0.1.2,<0.2", "python-stdnum>=2.2", "moxi-sessions[secrets]"]
+# comms' teller at interface 5: the notice that copying cloud sessions stopped, sent to the
+# queue owner. sessions reaches it only through moxi.modules.load("comms", interface=5).
+comms = ["moxi-comms>=0.3.2,<0.4"]
+
+[project.scripts]
+moxi-sessions-cloud = "moxi_sessions.cloudcli:timer_main"
 
 [project.urls]
 Homepage = "https://github.com/CodeManEthan/moxi"

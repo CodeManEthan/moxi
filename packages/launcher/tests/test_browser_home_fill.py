@@ -29,7 +29,7 @@ from moxi_dev.testing import PROC_WAIT_S, wait_for
 from playwright.sync_api import expect
 
 import launcher_page_kit as kit
-from moxi_launcher import presets
+from moxi_launcher import presets, scratch
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
               pytest.mark.skipif(not sys.platform.startswith("linux"),
@@ -256,7 +256,9 @@ def test_a_value_the_last_launch_typed_fills_its_row_and_clear_puts_the_forms_ba
     body = launch(page, piece, "say the word second")
     assert body["filled"] == ["add_dir"], body
     assert body["values"]["add_dir"] == [extra] and body["values"]["native_name"] == "helper-2", body
-    assert flagged(argv_of(harness, "say the word second"), "--add-dir") == [extra]
+    second = argv_of(harness, "say the word second")
+    own = scratch.place_of(kit.newest_launch(shell).request_id, env=shell.env)
+    assert flagged(second, "--add-dir") == [extra, str(own)]
     # A filled value stays after a launch; Clear puts the form's value back.
     expect(item(piece)).to_have_text("Extra folders▾")
     came.get_by_role("button", name="Clear Extra folders").click()

@@ -114,7 +114,7 @@ def test_a_second_answer_that_names_the_first_replaces_it(rounds):
 
     ruled = rule("Q1", text=OTHER, said="the operator's words", chose="b", supersedes="C1")
 
-    assert last(rounds) == {"said": "the operator's words"} | {
+    assert last(rounds) == {"said": "the operator's words", "said_from": "message"} | {
         "actor": "planner", "type": "ruling.recorded", "id": "C2", "text": OTHER,
         "chose": "b", "question": "Q1", "state": "ruled", "stages": "all",
         "record": "comms:12", "kind": "substance", "rules": "Q1", "supersedes": "C1"}
@@ -226,7 +226,8 @@ def test_a_plain_ruling_is_taken_back(rounds):
     assert last(rounds) == {
         "actor": "planner", "type": "ruling.recorded", "id": "C2",
         "text": "The operator took it back.", "revokes": "C1", "record": "comms:13",
-        "kind": "process", "rules": "revoke:C1"} | {"said": "the operator's words"}
+        "kind": "process", "rules": "revoke:C1"} | {"said": "the operator's words",
+                                                    "said_from": "message"}
     assert marks(rounds) == [("C1", None, "C2"), ("C2", None, None)]
     assert [one.id for one in corrections.live(held(rounds).rulings)] == ["C2"]
 
