@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- A command rounds prints for recording the operator's words at a comms message holds no
+  `--said SAID`, since `rule` copies the words from that message: the command in the
+  message that tells an agent of an answer or a reply, the fix of a question marked
+  answered already, a reply's mark that failed, and the command for a correction or own
+  words that the page sends with its message as the pointer, with the text around each
+  saying so. One at any other pointer keeps `--said SAID` and its line. With comms not
+  installed, the command a correction is kept with, and the one the page's tray shows,
+  read `--text TEXT [--said SAID unless PTR is comms:<digits>]`.
 - A green check lasts as long as what it checked. The newest whole check at a build's tip
   now decides, on this machine, on a lane or in the cloud and by either `check_by`, for the
   check step, finish, join, the read API's `check_due` and what `show` and the board
