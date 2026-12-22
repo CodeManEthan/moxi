@@ -10,7 +10,8 @@
   the cloud after the project goes back to `check_by = "local"`. A later red at the same
   tip now also ends a green from the cloud. A green here still ends when the project's own
   `check.scoped` or `check.command` changes; `check_due` then reads due, and `moxi rounds
-  check --if-due` runs the check again. A run that
+  check --if-due` runs the check again, or asks the cloud afresh in a project checked
+  there. A run that
   was cut (its time limit, memory, a signal, exit 75) hides no earlier result. Every
   `check.ran` names its `place`, a run here also the words it was declared with
   (`declared`), and a build's `check` in `show --json` its `place`; records without them

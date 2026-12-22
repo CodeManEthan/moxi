@@ -2120,7 +2120,8 @@ its result as `--wait` does: it asks if nothing was asked, reads every 60 s, and
 `wait_s`. First, once, it looks for the run that stands at the tip, green or red and
 wherever it ran, and then runs nothing and exits with that run's code. A green here that no
 longer counts, because the project's command has changed since, doesn't stand, as in
-`check_due`. Where the newest request at the tip ended unfinished it says so, asks for
+`check_due`; the cloud is then asked afresh, though an older result from there is on
+record. Where the newest request at the tip ended unfinished it says so, asks for
 nothing and exits 1. `--again` beside `--if-due` asks afresh and ends, or waits where
 `--wait` is given too.
 

@@ -77,8 +77,10 @@ path, the round's lock held only to read and to append:
 7. With `if_due`, given with `wait`, step 1 first looks, once, for a run of the check that
    stands at the tip, green or red and wherever it ran (`checking._stands`), or for a
    finished build, as an `if_due` check here does (`checking.NotRun`): nothing is then
-   asked or read. A newest request that ended in a `check.unfinished` is said, as by any
-   check, and nothing is asked.
+   asked or read. Where none stands though the newest request has its result, that
+   request is spent (`is_spent`): a green here came after it and no longer counts, so a
+   new one is asked. A newest request that ended in a `check.unfinished` is said, as by
+   any check, and nothing is asked.
 
 **The gate** is the one rule of the project's whole check (`checking.why_not`): the
 newest whole check at the tip decides, wherever it ran, so a green recorded `by = "cloud"`
@@ -207,6 +209,17 @@ def result_of(state: states.State, stage: str, request: Mapping) -> dict | None:
     found = [one for one in recorded(state, stage)
              if one["n"] > request["n"] and one.get("branch") == request.get("branch")]
     return found[-1] if found else None
+
+
+def is_spent(state: states.State, stage: str, request: Mapping, *, name: str, tip: str,
+             settings) -> bool:
+    """Whether `request` has its result, green or red, and yet no run of the check stands
+    at `tip` (`checking._stands`): a green here came after it and no longer counts. A check
+    with `if_due` then asks afresh, since `check_due` reads the check as due."""
+    ended = result_of(state, stage, request)
+    return (ended is not None and ended["type"] == checking.RAN
+            and checking._checked_already(state, stage, checking.CHECK, name=name, tip=tip,
+                                          settings=settings) is None)
 
 
 def unfinished(state: states.State, stage: str, *, tip: str | None = None) -> dict | None:
@@ -705,6 +718,13 @@ def _once(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
     command = f"moxi rounds check {name} {stage}"
     found = _Found()
 
+    def newest(state, look):
+        request = asked_at(state, stage, tip=look.tip, base=look.merge_base)
+        if if_due and request is not None and is_spent(
+                state, stage, request, name=name, tip=look.tip, settings=settings):
+            return None
+        return request
+
     def gate(view):
         look = checking.look_build(view, name=name, stage=stage, settings=settings,
                                    again=command)
@@ -718,7 +738,7 @@ def _once(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
         if look.unmet or look.tip is None or look.merge_base is None:
             return look.unmet
         if not again:
-            found.request = asked_at(view.state, stage, tip=look.tip, base=look.merge_base)
+            found.request = newest(view.state, look)
         if pinned is not None and (found.request is None or
                                    pinned != (look.tip, look.merge_base)):
             return Unmet(f"the build is no longer at {pinned[0][:12]} with a check asked "
@@ -753,7 +773,7 @@ def _once(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
         fields = {"stage": stage, "commit": look.tip, "merge_base": look.merge_base}
         if found.request is None and not again:
             # Another check may have asked while the pick ran: this one joins its request.
-            found.request = asked_at(view.state, stage, tip=look.tip, base=look.merge_base)
+            found.request = newest(view.state, look)
             if found.request is not None:
                 found.recorded = result_of(view.state, stage, found.request)
                 return None
@@ -849,7 +869,7 @@ def refuse_elsewhere(*, urgent: bool, lane: str | None) -> None:
 __all__ = ["REQUESTED", "UNFINISHED_EVENT", "AGAIN", "NOTES_CHARS", "RESULT_FILE", "SKIP_CI", "RERUN_PASSED", "GREEN_EXITS",
            "FETCH_TIMEOUT_S", "POLL_S", "PENDING", "UNUSABLE", "RESULT", "ASKED", "GREEN",
            "RED", "UNFINISHED", "branch_of", "requests", "results", "asked_at",
-           "recorded", "result_of", "unfinished",
+           "recorded", "result_of", "is_spent", "unfinished",
            "open_request", "open_requests", "every_open_request", "why_not", "Read",
            "ReadFailed", "read_result", "not_green", "is_unfinished", "why_unfinished",
            "not_run_there", "KeptHere", "why_here", "CloudChecked",

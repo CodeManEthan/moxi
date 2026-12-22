@@ -90,7 +90,8 @@ request's state and acts on it, again and again until it ends:
   row (`refused_since`).
 - running: it reads again in `POLL_S`.
 - answered: it records the result (`cloud_check`).
-- done or unusable: it says so and ends.
+- done or unusable: it says so and ends. With `if_due`, one found spent at the start
+  (`cloud_check.is_spent`) is replaced by a new request instead.
 - dead after it waited for it: it ends with exit 75, as it does when the service, the
   remote or the round's lock fail it for `wait_s` (`NoResult`), and the next run asks afresh.
 
@@ -558,6 +559,8 @@ class Checked:
         #: wait for the turn.
         self._mine: set[int] = set()
         self._joined: Standing | None = None
+        #: The request `begin` found spent (`cloud_check.is_spent`), by its line in the log.
+        self._spent: int | None = None
         #: When the newest send went on record, on the monotonic clock; and the request whose
         #: sends are refused, by its line in the log, and when its row of refusals began.
         self._sent_s = 0.0
@@ -862,10 +865,16 @@ class Checked:
 
     def begin(self, *, if_due: bool = False) -> None:
         """Read the build and its pick, before anything is asked. Raises what `read_build`
-        does and `cloud_check.KeptHere` for a build its pick keeps on this machine."""
-        self.read_build(write.look(self.where, wait_s=self.lock_wait_s, env=self.env),
-                        if_due=if_due)
+        does and `cloud_check.KeptHere` for a build its pick keeps on this machine. With
+        `if_due` it notes a newest request that is spent, which `_pass` asks anew."""
+        view = write.look(self.where, wait_s=self.lock_wait_s, env=self.env)
+        self.read_build(view, if_due=if_due)
         cloud_check._refuse_kept(self.look, settings=self.settings, say=self.say)
+        newest = self.newest(view.state) if if_due else None
+        if newest is not None and cloud_check.is_spent(
+                view.state, self.stage, newest, name=self.name, tip=self.look.tip,
+                settings=self.settings):
+            self._spent = newest["n"]
 
     def _at_tip(self, state: states.State) -> list[dict]:
         return [one for one in cloud_check.requests(state, self.stage)
@@ -1102,6 +1111,9 @@ class Checked:
             self.send(found.request)
         elif found.state == ANSWERED:
             return self._record()
+        elif found.state == DONE and found.request["n"] == self._spent:
+            self.cloud()
+            self.ask(found)
         else:
             return self._ended(found)
         return None
