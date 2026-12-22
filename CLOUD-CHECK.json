@@ -1,0 +1,20 @@
+{
+  "tip": "4f5c4de0f61be115af9591e0f6afb0d20e87da87",
+  "base": "70bf32a6adc089b9177c0de19c17b4896c8c8833",
+  "command": "uv run --locked moxi-dev check --base '70bf32a6adc089b9177c0de19c17b4896c8c8833'",
+  "exit": 1,
+  "packages": {
+    "rounds": "not run"
+  },
+  "failed_ids": [
+    "static: renames packages/rounds/src/moxi_rounds/cloud_send.py:822 string lookup still names 'round'"
+  ],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {},
+  "duration_s": 297,
+  "notes": "Static step renames failed (cloud_send.py is new in this build), so no suites ran; rounds not run. git 2.43.0 (git-core PPA blocked by proxy); Chromium 1243 symlinked as 1248 and launched fine; npm ci ok.",
+  "failure_text": {
+    "static: renames packages/rounds/src/moxi_rounds/cloud_send.py:822 string lookup still names 'round'": "moxi-dev check: renames: leftover: packages/rounds/src/moxi_rounds/cloud_send.py:822: string lookup still names 'round'"
+  }
+}
