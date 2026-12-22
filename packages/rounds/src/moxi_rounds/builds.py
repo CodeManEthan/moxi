@@ -17,9 +17,9 @@ repo and target of its build.
 
 **Its readings.** Each record that read the build at a commit holds that commit `h` and
 `x`, the merge-base of `h` and the target's head at that moment: a check's run, a request
-for a check in a cloud session, a result there that says the check didn't finish, a read
-of CI, a read of the target systems' proof run, a pre-check part's result or start and a
-verdict on a report of the build.
+for a check in a cloud session, its send there and what became of the send, a result there
+that says the check didn't finish, a read of CI, a read of the target systems' proof run, a
+pre-check part's result or start and a verdict on a report of the build.
 `READINGS` names the field of each. The operator's credit of a fast-forward
 (`credit:B<n>`, a ruling naming the build by its commission's line) is one more, while
 it stands: `h` is the head it recorded and `x` the build's
@@ -166,6 +166,8 @@ FAST_FORWARD = "a fast-forward"
 READINGS = {
     "check.ran": ("commit", "merge_base"),
     "check.requested": ("commit", "merge_base"),
+    "check.sending": ("commit", "merge_base"),
+    "check.sent": ("commit", "merge_base"),
     "check.unfinished": ("commit", "merge_base"),
     "verdict.recorded": ("head", "merge_base"),
     "ci.read": ("commit", "merge_base"),

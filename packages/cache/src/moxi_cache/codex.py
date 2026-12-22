@@ -50,6 +50,17 @@ thread's newest turns: a turn whose first request found the cache cold (cached t
 under half of the previous request's input) at a gap the row still counted warm lowers
 that model's lifetime (`judge_drift`). The read reports the observation on the `Clock`; a
 learning drift store writes it before the read returns.
+
+**The newest requests** (`last_requests`). The main thread's is the clock's request, read
+under the clock's rule: line 1 shows the whole history, and every line on the way back to
+it is recognised. A subagent is a thread with a rollout of its own in the same sessions
+folder, which sessions' `subagents` lists from its parent's spawn items, one level at a
+time; each is read once, at any depth. Its request is a `token_usage_record` whose
+`thread_id` is its own id, whatever `session_id` says (a spawned thread's records carry
+its parent's there), the newest one back from the end, every line on the way recognised.
+A forked subagent's rollout holds its parent's earlier lines after line 1; none of them
+is a request of its own. No lifetime is looked up, so a model with no row gives its
+times too.
 """
 
 from __future__ import annotations
@@ -62,11 +73,13 @@ from moxi import times
 from moxi_sessions.api import claude as transcripts
 from moxi_sessions.api import codex as rollouts
 from moxi_sessions.api import find, records_back
+from moxi_sessions.api import subagents as sessions_subagents
 
 from . import clock as _clock
 from . import table as _table
-from .clock import (COLD, FRESH, MISSING, NO_CACHE, WARM, Clock, bad_id, free_reason,
-                    future_stamp, no_row, pair_text, span, unknown)
+from .clock import (COLD, FRESH, MISSING, NO_CACHE, READ, WARM, Clock, Requests,
+                    SubagentRequest, bad_id, free_reason, future_stamp, no_row, pair_text,
+                    span, unknown, unknown_requests)
 from .drift import DriftView
 
 HARNESS = "codex"
@@ -385,7 +398,7 @@ def _no_record(scan: Scan, thread_id, turned) -> Clock:
 #: The lines a new thread writes before its first response, by sessions' `raw_kind`, that
 #: are fresh whatever they hold.
 FRESH_KINDS = ("turn_context", "world_state", "event_msg/task_started",
-               "event_msg/user_message")
+               "event_msg/user_message", "response_item/additional_tools")
 
 
 def _fresh_kind(rec, thread_id) -> bool:
@@ -664,4 +677,174 @@ def _observe(lines, meta, thread_id, s, r, *, row, pair, bound_at, whole):
     return gap, prev_rec, rec
 
 
-__all__ = ["HARNESS", "read", "judge_drift", "lower_to"]
+# --------------------------------------------------------------------------- the newest requests
+
+#: sessions' `subagents` states this reader acts on.
+LISTED, NONE = "listed", "none"
+
+
+class Unread(Exception):
+    """Why a thread's newest request can't be read: `code` (from `CODES`) and the reason."""
+
+    def __init__(self, reason: str, code: str):
+        super().__init__(reason)
+        self.code = code
+
+
+def _rollout(thread_id: str, root: Path, what: str):
+    """The one uncompressed rollout of `thread_id` under `root`, as sessions' `find` gives
+    its source. Raises Unread."""
+    found = find(HARNESS, thread_id, root=root)
+    if not found.found:
+        if found.probes and found.probes[0].outcome == transcripts.MISS:
+            raise Unread(f"no rollout for {what} {thread_id} under {root}", _clock.NO_RECORD)
+        raise Unread(f"the Codex sessions directory {root} is missing or unreadable",
+                     _clock.SOURCE_UNREADABLE)
+    if len(found.hits) > 1:
+        raise Unread(f"{what} {thread_id}: {SPLIT}", _clock.SPLIT)
+    if found.hits[0].compressed:
+        raise Unread(f"{what} {thread_id}: {COMPRESSED}, and a compressed rollout is not "
+                     "read", _clock.COMPRESSED)
+    return found.hits[0].source
+
+
+def _stamp_of(rec, now: float, what: str) -> float:
+    ts = _ts(rec)
+    if ts is None:
+        raise Unread(f"the newest request of {what} has no readable time", _clock.NO_STAMP)
+    skew = future_stamp(ts, now)
+    if skew:
+        raise Unread(skew, _clock.FUTURE_STAMP)
+    return ts
+
+
+def _skip(rec, what: str) -> bool:
+    """Whether the scan passes over `rec`: the line Codex is still writing. Raises Unread
+    for any other line the reader does not recognise."""
+    if not _unrecognised(rec):
+        return False
+    if rec.kind == "malformed" and rec.unterminated and rec.why == BEING_WRITTEN:
+        return True
+    raise Unread(f"{what}: {UNRECOGNISED}", _clock.UNRECOGNISED)
+
+
+def _main_at(source, thread_id: str, now: float) -> float | None:
+    """The main thread's newest request, the one the clock counts from, by the clock's
+    rule; None when its whole rollout holds no request at all. Raises Unread."""
+    passed = []
+    with records_back(source, read_head=True, block=_clock.CLOCK_BLOCK,
+                      limit=_clock.CLOCK_SCAN_LIMIT) as back:
+        if _whole_history(back.first, thread_id) is None:
+            raise Unread(NOT_WHOLE, _clock.NOT_WHOLE)
+        for rec in back:
+            if _skip(rec, "the thread's rollout"):
+                continue
+            if _marker(rec, "session_meta"):
+                raise Unread(NOT_WHOLE, _clock.NOT_WHOLE)
+            if _is_tsa(rec) and rec.extra.get("thread_id") != thread_id:
+                raise Unread(OTHER_THREAD, _clock.OTHER_THREAD)
+            if _own(rec, thread_id):
+                return _stamp_of(rec, now, f"thread {thread_id}")
+            passed.append(rec)
+        ended = back.ended
+    if ended != "start":
+        raise Unread(f"no request found in the last {_limit_mb()} MB of the rollout",
+                     _clock.SCAN_LIMIT)
+    if any(_is_record(rec) for rec in passed):
+        raise Unread(NOT_OWN, _clock.NOT_OWN)
+    if any(_is_token_count(rec) for rec in passed):
+        raise Unread(OLDER_CODEX, _clock.OLDER_HARNESS)
+    return None
+
+
+def _subagent_at(source, thread_id: str, now: float) -> float | None:
+    """A subagent thread's newest request: the newest `token_usage_record` whose
+    `thread_id` is its own; None when its rollout, read to its start with every line
+    recognised, holds none. Raises Unread."""
+    what = f"subagent {thread_id}"
+    with records_back(source, block=_clock.CLOCK_BLOCK, limit=_clock.CLOCK_SCAN_LIMIT) as back:
+        for rec in back:
+            if _skip(rec, f"{what}'s rollout"):
+                continue
+            if _is_record(rec) and rec.extra.get("thread_id") == thread_id:
+                return _stamp_of(rec, now, what)
+        ended = back.ended
+    if ended != "start":
+        raise Unread(f"no request found in the last {_limit_mb()} MB of {what}'s rollout",
+                     _clock.SCAN_LIMIT)
+    return None
+
+
+def _listed(source):
+    """The direct children sessions' `subagents` lists for a rollout. Raises Unread for a
+    listing that is `unreadable`, or that holds `unreadable_parts`."""
+    listing = sessions_subagents(source)
+    if listing.state == NONE:
+        return ()
+    if listing.state != LISTED:
+        raise Unread("the thread's subagents could not be listed "
+                     f"({listing.reason or listing.state})", _clock.SUBAGENTS_UNREADABLE)
+    if listing.unreadable_parts:
+        thread, why = listing.unreadable_parts[0]
+        raise Unread(f"part of the thread's subagents could not be listed ({thread}: {why})",
+                     _clock.SUBAGENTS_UNREADABLE)
+    return tuple(listing)
+
+
+def _read_unread(read, source, thread_id: str, now: float, what: str):
+    try:
+        return read(source, thread_id, now)
+    except OSError as exc:
+        cause = exc.__cause__ if isinstance(exc.__cause__, OSError) else exc
+        raise Unread(f"the rollout of {what} could not be read "
+                     f"({cause.strerror or cause})", _clock.UNREADABLE) from None
+
+
+def last_requests(thread_id, *, cache_source, now) -> Requests:
+    """The times of a Codex thread's newest requests: the main thread's (the clock's
+    request; None when its rollout holds none) and each subagent thread's, at any depth
+    through sessions' `subagents`, each thread once. Raises nothing the caller does not
+    catch.
+
+    `unknown` when a request can't be ruled out: no thread id or a bad one, no
+    `cache_source`, a folder that can't be read, no rollout, more than one rollout for a
+    thread, a compressed one, a file that can't be read, a scan that reaches the limit
+    first, a line the reader does not recognise, a main rollout that is not the thread's
+    whole history or holds requests under another key alone, a request with no readable
+    time or stamped too far after `now`, or a listing that is `unreadable` or holds
+    `unreadable_parts`."""
+    if not thread_id:
+        return unknown_requests(_clock.NO_SESSION_YET, NO_SESSION_YET)
+    if not isinstance(thread_id, str) or not transcripts.SAFE_ID_RE.match(thread_id):
+        return unknown_requests(_clock.BAD_ID, f"the thread id {thread_id!r} is not one "
+                                               "that can be looked up")
+    if not cache_source:
+        return unknown_requests(_clock.NO_SOURCE, NO_ROOT)
+    root = Path(cache_source)
+    try:
+        source = _rollout(thread_id, root, "thread")
+        main_at = _read_unread(_main_at, source, thread_id, now, f"thread {thread_id}")
+        times = []
+        pending, seen = [source], {thread_id}
+        while pending:
+            for entry in _listed(pending.pop(0)):
+                if entry.agent_id in seen:
+                    continue
+                seen.add(entry.agent_id)
+                child = _rollout(entry.agent_id, root, "subagent")
+                times.append(SubagentRequest(entry.agent_id, _read_unread(
+                    _subagent_at, child, entry.agent_id, now, f"subagent {entry.agent_id}")))
+                pending.append(child)
+    except Unread as exc:
+        return unknown_requests(exc.code, str(exc))
+    return Requests(READ, main_at=main_at, subagents=tuple(times))
+
+
+__all__ = [
+    "HARNESS",
+    "Unread",
+    "judge_drift",
+    "last_requests",
+    "lower_to",
+    "read",
+]

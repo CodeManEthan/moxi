@@ -4,11 +4,12 @@ mark wins, what ends a hold, and the pointer every one of them carries."""
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 
-from moxi_rounds import (commissioning, freezing, index, log, marking, on_hold, opening,
-                         ruling, state)
+from moxi_rounds import (commissioning, freezing, index, log, marking, notices, on_hold,
+                         opening, ruling, state)
 from moxi_rounds.cli import main
 
 ROUND = "proj-a/a-round"
@@ -339,6 +340,20 @@ def test_next_shows_whose_mark_holds_each_stage_and_its_pointer(built, capsys):
     mark(ROUND, "B1", "--release", record=NEXT)
     capsys.readouterr()
     assert "on hold" not in shown(capsys, "next", ROUND)
+
+
+def test_the_list_shows_a_held_job_and_a_hold_side_by_side(built, capsys):
+    notices.append({"event": notices.JOB_HELD, "id": "held-b1", "name": ROUND,
+                    "scope": "B1"}, now=0)
+    mark(ROUND, "B1", "--hold")
+    capsys.readouterr()
+
+    said = shown(capsys, "list")
+    assert re.search(r"   B1 job held since [^,;]+   on hold: B1 \(stage's mark, record "
+                     + re.escape(PTR) + r"\)   ", said), said
+    [one] = json.loads(shown(capsys, "list", "--json"))["rounds"]
+    assert [row["scope"] for row in one["held_jobs"]] == ["B1"]
+    assert [row["stage"] for row in one["on_hold"]] == ["B1"]
 
 
 def test_the_list_shows_each_mark_once_with_the_stages_it_holds(built, capsys):
