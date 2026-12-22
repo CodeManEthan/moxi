@@ -634,9 +634,9 @@ def user_config(env: Mapping[str, str], *, cwd: str | None = None,
         projects = known.get("projects")
         projects = projects if isinstance(projects, Mapping) else {}
         here = Path(os.path.abspath(cwd))
-        for folder in _project_folders(here, known.get("project_root_markers")):
-            if codex_trust.level_of(projects, str(folder))[0] == codex_trust.TRUSTED:
-                read(folder / PROJECT_DIR / codex_trust.CONFIG_FILE)
+        for project_dir in _project_dirs(here, known.get("project_root_markers")):
+            if codex_trust.level_of(projects, str(project_dir))[0] == codex_trust.TRUSTED:
+                read(project_dir / PROJECT_DIR / codex_trust.CONFIG_FILE)
     merged = _merged(config for _, config in layers)
     found = include_only(merged.get(SHELL_POLICY))
     where = tuple(path for path, config in layers
@@ -667,7 +667,7 @@ def _merge_into(into: dict, config: Mapping) -> None:
             into[key] = _merged([value]) if isinstance(value, Mapping) else value
 
 
-def _project_folders(cwd: Path, markers: object) -> list[Path]:
+def _project_dirs(cwd: Path, markers: object) -> list[Path]:
     """The folders from the project's root down to `cwd`, root first."""
     names = (tuple(markers) if isinstance(markers, list)
              and all(isinstance(name, str) for name in markers) else ROOT_MARKERS)
@@ -676,10 +676,10 @@ def _project_folders(cwd: Path, markers: object) -> list[Path]:
         if any(os.path.lexists(candidate / name) for name in names):
             root = candidate
             break
-    folders = [cwd]
-    while folders[-1] != root:
-        folders.append(folders[-1].parent)
-    return folders[::-1]
+    found = [cwd]
+    while found[-1] != root:
+        found.append(found[-1].parent)
+    return found[::-1]
 
 
 def include_only(policy: object) -> str | None:

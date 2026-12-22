@@ -207,16 +207,16 @@ def test_a_profile_that_clears_the_policy_or_another_that_keeps_it(tmp_path):
 
 
 def project(top: Path, text: str, *, sub: str = "") -> Path:
-    folder = top / sub if sub else top
-    (folder / ".codex").mkdir(parents=True, exist_ok=True)
-    (folder / ".codex" / "config.toml").write_text(text, encoding="utf-8")
-    return folder / ".codex" / "config.toml"
+    codex_dir = (top / sub if sub else top) / ".codex"
+    codex_dir.mkdir(parents=True, exist_ok=True)
+    (codex_dir / "config.toml").write_text(text, encoding="utf-8")
+    return codex_dir / "config.toml"
 
 
-def trusting(tmp_path: Path, *folders: Path, level: str = "trusted",
+def trusting(tmp_path: Path, *dirs: Path, level: str = "trusted",
              head: str = "") -> dict[str, str]:
     return codex_home(tmp_path, head + "".join(
-        f"[projects.'{folder}']\ntrust_level = \"{level}\"\n" for folder in folders))
+        f"[projects.'{one}']\ntrust_level = \"{level}\"\n" for one in dirs))
 
 
 def test_a_trusted_projects_own_config_is_read_and_an_untrusted_ones_is_not(tmp_path, work):

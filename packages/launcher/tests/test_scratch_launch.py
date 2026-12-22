@@ -338,7 +338,7 @@ def _crashing(monkeypatch, step: str) -> None:
 
 
 @pytest.mark.parametrize("step", ["atomic_write", "_rename_new"])
-def test_a_crash_while_making_leaves_no_folder_under_the_jobs_name(monkeypatch, step):
+def test_a_crash_while_making_leaves_nothing_under_the_jobs_name(monkeypatch, step):
     store.connect().close()
     owner = scratch.JobOwner(3, "j", CREATED)
     place = scratch.place_of("r1", owner)
@@ -366,7 +366,7 @@ def test_a_crash_while_making_leaves_no_folder_under_the_jobs_name(monkeypatch, 
 
 
 @pytest.mark.parametrize("what", ["their-file", "other-host"])
-def test_a_making_named_folder_holding_what_isnt_ours_is_never_removed(what):
+def test_an_unfinished_place_holding_what_isnt_ours_is_never_removed(what):
     store.connect().close()
     root = scratch.scratch_root()
     place = root / f"making-{scratch.job_dir_name(3, CREATED)}-0123abcd"
@@ -397,7 +397,7 @@ def test_the_rename_into_place_never_replaces_what_is_there(tmp_path):
 
 
 @pytest.mark.parametrize("job", [None, scratch.JobOwner(3, "j", CREATED)])
-def test_a_place_taken_while_making_is_left_and_the_unfinished_folder_taken_back(
+def test_a_place_taken_while_making_is_left_and_the_unfinished_one_taken_back(
         monkeypatch, job):
     real = scratch._rename_new
     place = scratch.place_of("r1", job)

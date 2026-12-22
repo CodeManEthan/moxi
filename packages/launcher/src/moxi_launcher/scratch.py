@@ -428,9 +428,9 @@ def read_marker(place: Path, *, expected_host: str | None = None,
     name = data.get("name")
     if not isinstance(name, str) or not name:
         return Kept(place, D2, f"{MARKER_NAME} has no folder name")
-    folder = place.name if named is None else named
-    if name != folder:
-        return Kept(place, D2, f"{MARKER_NAME} names {name!r}, not {folder!r}")
+    own_name = place.name if named is None else named
+    if name != own_name:
+        return Kept(place, D2, f"{MARKER_NAME} names {name!r}, not {own_name!r}")
     marker_host = data.get("host")
     if not isinstance(marker_host, str) or not marker_host:
         return Kept(place, D2, f"{MARKER_NAME} has no host")
