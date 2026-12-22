@@ -859,11 +859,13 @@ class HostedAdapter(headless_mod.HeadlessEnding, HarnessAdapter):
             taken = {id(p) for p in batch}
             self.queue = [p for p in self.queue if id(p) not in taken]
             identity = self.identity
+            binds = self.in_hand.binds
         batch, rest = first_hand(batch)
         if rest:
             with self._lock:
-                self.queue = rest + self.queue
-        batch = self._open_batch(batch, None)
+                if binds == self.in_hand.binds:
+                    self.queue = rest + self.queue
+        batch = self._open_batch(batch, None, binds=binds)
         if not batch:
             return None
         ids = tuple(str(p["message_id"]) for p in batch)
@@ -909,6 +911,8 @@ class HostedAdapter(headless_mod.HeadlessEnding, HarnessAdapter):
         call, so a turn that names it before the call returns still finds it."""
         with self._lock:
             digest = self.digest_of.get(str(high))
+            if digest is None:             # a bind since the open cleared the map
+                digest = self.hand_name(high)
             ref = str(digest) if digest is not None else f"message-{high}"
             hand = Hand(ref, digest, ids, text, steer=steer, senders=senders,
                         report=report, report_kind=report_kind)

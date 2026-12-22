@@ -25,6 +25,17 @@ is the port's call, on its harness's own evidence that the turn completed.
 in message ids (`report_turn_end`); the base sends `turn_ended` with the digests that hold
 them. The adapter writes no comms state of its own: a digest whose turn can't be
 identified is reported unhandled and replays.
+
+**In hand across a bind.** A message put in the session belongs to this launch, not to
+its connection (`binding.InHand`, kept in memory). A daemon restart or a dropped
+connection puts its row back to waiting, and the new binding hands it again; the adapter
+keeps that hand-over as a copy and does not queue it. Before each flush, `reopen` takes
+each copy into a digest of the new binding: one still in its turn is acked at that turn's
+end, one whose turn ended with an answer is acked at once (`hand_in_failed`, which
+settles only), and one whose turn failed goes in as new mail. Whatever it can't tell was
+read goes in again: a repeat is right and a loss is wrong. A `turn_ended` the daemon
+refused or didn't answer while the connection stayed is sent again by the same step,
+with its own marks, after `FLUSH_RETRY`.
 """
 
 from __future__ import annotations
@@ -52,7 +63,8 @@ from .claude_shim import (ACTIVITY_METHODS, OFFLINE_MESSAGE, first_hand,
 #: The one value of `deliver` that puts a batch back on the queue.
 REQUEUE = object()
 
-#: How long a port that doesn't answer `retry_delay` waits after a `REQUEUE`.
+#: How long a port that doesn't answer `retry_delay` waits after a `REQUEUE`, and how long
+#: `reopen` waits after a refused or unanswered try.
 FLUSH_RETRY = 1.0
 #: How long `reregister` waits for the daemon to drop the registration it replaces.
 REREGISTER_WAIT = 5.0
@@ -245,6 +257,9 @@ class HarnessAdapter:
         #: port could not identify, and whose digests the next `turn_ended` names
         #: `unhandled`.
         self.unhandled_owed: list[str] = []
+        #: The `turn_ended` reports of this binding the daemon refused or didn't answer,
+        #: each with its own marks, in order: `reopen` sends them again.
+        self._owed_reports: list[dict] = []
         #: A `ready` whose moment came while the adapter was not bound: its `source`,
         #: sent once right after the next register's answer.
         self._owed_ready: str | None = None
@@ -252,6 +267,8 @@ class HarnessAdapter:
 
         self._daemon: DaemonClient | None = None
         self._lock = threading.RLock()
+        #: What this launch has in hand, kept across binds (`binding.InHand`).
+        self.in_hand = binding.InHand(self._lock)
         self._wake = threading.Event()
         self._stop = threading.Event()
         #: The exception type the supervisor last reported, so it says each once.
@@ -378,13 +395,16 @@ class HarnessAdapter:
             with self._lock:
                 # A new binding, before its first hand-over can land: the last one's
                 # rows went back to waiting when it ended, and its digests with it. The
-                # daemon hands the rows again, so what this adapter held or queued
-                # under it goes.
+                # daemon hands the rows again, so what this adapter queued under it goes,
+                # and so do its digests and the reports it owed them. What the launch
+                # has in hand stays: the rows handed again for it are its copies.
                 self.queue = []
                 self.held_ids = set()
                 self.digest_of = {}
                 self._opened = {}
                 self.unhandled_owed = []
+                self._owed_reports = []
+                self.in_hand.bind()
             return client.bind(name=self.agent.name, scope=self.agent.scope,
                                global_=self.agent.scope == "global",
                                project=self.agent.scope, adapter=self.KIND,
@@ -450,6 +470,9 @@ class HarnessAdapter:
                 mid = str(payload["message_id"])
                 if mid in self.held_ids:
                     return     # queued or injected already: a replay handed it again
+                if self.in_hand.on_push(mid, payload):
+                    self._wake.set()       # a copy of what the launch has in hand
+                    return
                 self.held_ids.add(mid)
                 self.queue.append(payload)
             self._wake.set()
@@ -540,15 +563,22 @@ class HarnessAdapter:
 
     def notify_injected(self, identity, through, digest) -> None:
         """Tell the daemon a digest went in, with its text. `through` is the digest's
-        high message id, which names the daemon's digest."""
-        daemon = self._daemon
+        high message id, which names the daemon's digest. When it is below a copy whose
+        text-less `injected` went out on this binding, that one goes once more behind
+        it: the daemon keeps the last id reported."""
         with self._lock:
+            daemon = self._daemon
             opened = self._opened.pop(str(through), None)
             if opened is None:
                 opened = self.digest_of.get(str(through))
+            if daemon is not None and opened is not None:
+                self.in_hand.injected(through)
+                behind = self.in_hand.lowered(through)
         if daemon is not None and opened is not None:
             daemon.notify("injected", {"identity": identity, "digest": opened,
                                        "text": digest})
+            if behind is not None:
+                daemon.notify("injected", {"identity": identity, "digest": behind[1]})
 
     def notify_activity(self, identity, kind: str | None = None, **fields) -> bool:
         """Tell the daemon the agent did something, with the port's session report.
@@ -689,12 +719,15 @@ class HarnessAdapter:
         """A turn of the agent ended: the ids of the digests it completed (`handled`)
         and of those it ended without completing (`unhandled`), the owed ones included.
 
-        `turn_ended` goes out with the digests that hold them, and the daemon acks the
-        handled ones and puts the others' rows back to waiting. The ids stop being held
-        first, so the daemon may hand an unhandled one again at once. A digest named in
-        both lists is unhandled: replay is the safe direction. An id no digest of this
-        binding holds is left out. A `turn_ended` that can't be sent is dropped: the
-        binding's end puts every row it held back to waiting."""
+        `turn_ended` goes out with the digests that hold them on this binding, and the
+        daemon acks the handled ones and puts the others' rows back to waiting. The ids
+        stop being held first, so the daemon may hand an unhandled one again at once. A
+        digest named in both lists is unhandled, and so is every id of it: replay is the
+        safe direction. An id no digest of this binding holds is left out; a handled one
+        stays answered, and is acked when the daemon hands it again (`reopen`). A
+        `turn_ended` that can't be sent is dropped: the binding's end puts every row it
+        held back to waiting. One the daemon refused or didn't answer is owed, and
+        `reopen` sends it again with the same marks."""
         handled = [str(m) for m in handled]
         with self._lock:
             owed = list(self.unhandled_owed)
@@ -704,34 +737,60 @@ class HarnessAdapter:
             identity = self.identity
             self.held_ids.difference_update(handled)
             self.held_ids.difference_update(unhandled)
-            back = {self.digest_of[m] for m in unhandled if m in self.digest_of}
-            acked = {self.digest_of[m] for m in handled if m in self.digest_of} - back
-            for mid in (*handled, *unhandled):
+            back = {self.in_hand.digest[m] for m in unhandled if m in self.in_hand.digest}
+            back |= {self.digest_of[m] for m in unhandled if m in self.digest_of}
+            failed = [m for m in handled
+                      if m in unhandled or self.in_hand.digest.get(m) in back
+                      or self.digest_of.get(m) in back]
+            handled = [m for m in handled if m not in failed]
+            self.in_hand.end([*unhandled, *failed], answered=False)
+            acked = self.in_hand.end(handled, answered=True) - back
+            acked |= {self.digest_of[m] for m in handled if m in self.digest_of} - back
+            for mid in (*handled, *unhandled, *failed):
                 self.digest_of.pop(mid, None)
+            client, binds = self._daemon, self.in_hand.binds
         for mid in handled:
             self.marks.pop(mid, None)
         if identity:
-            self.send_turn_ended(identity, sorted(acked), sorted(back),
-                                 hand_in_failed=hand_in_failed and not owed)
+            self._send_report(identity, {"handled": sorted(acked), "unhandled": sorted(back),
+                                         "hand_in_failed": hand_in_failed and not owed},
+                              client, binds)
         self._wake.set()
 
-    def send_turn_ended(self, identity, handled, unhandled, *,
-                        hand_in_failed: bool = False) -> dict | None:
-        """`turn_ended` with digest ids, and the session report: the daemon's answer
-        (`cursor`), or None when it could not be sent or was refused."""
-        daemon = self._daemon
-        if daemon is None or not daemon.connected:
-            return None
-        fields = {"identity": identity, "handled": list(handled),
-                  "unhandled": list(unhandled), **self.session_report(register=False)}
-        if hand_in_failed:
+    def _send_report(self, identity, report: dict, client, binds: int) -> bool:
+        """`turn_ended` for one report (`handled` and `unhandled` digest ids, and its
+        marks `hand_in_failed` and `answered`), on `client`, the connection of the
+        binding whose bind count was `binds`, with the session report. True when the
+        daemon took it: its handled digests' answered ids are settled. With no
+        connection it is dropped (the binding's end puts its rows back); refused or
+        unanswered, it is owed to this binding and `reopen` sends it again."""
+        if client is None or not client.connected:
+            self.log.info("turn end for %s not reported: not connected; the binding's "
+                          "end puts its rows back", identity)
+            return False
+        fields = {"identity": identity, "handled": list(report["handled"]),
+                  "unhandled": list(report["unhandled"]),
+                  **self.session_report(register=False)}
+        if report.get("hand_in_failed"):
             fields["hand_in_failed"] = True
+        if report.get("answered"):
+            fields["answered"] = True
         try:
-            return daemon.call("turn_ended", fields)
-        except (DaemonOffline, DaemonError) as exc:
-            self.log.warning("turn end for %s not reported: %s; the binding's end puts "
-                             "its rows back", identity, exc)
-            return None
+            client.call("turn_ended", fields)
+        except DaemonOffline as exc:
+            self.log.info("turn end for %s not reported: %s; the binding's end puts its "
+                          "rows back", identity, exc)
+            return False
+        except DaemonError as exc:
+            self.log.warning("turn end for %s not reported: %s; it is sent again",
+                             identity, exc)
+            with self._lock:
+                if binds == self.in_hand.binds:
+                    self._owed_reports.append(dict(report))
+                    self.in_hand.wait(self.retry_delay() or FLUSH_RETRY)
+            return False
+        self.in_hand.acked(report["handled"], binds)
+        return True
 
     # ------------------------------------------------------------------ reply enforcement
     @property
@@ -801,9 +860,109 @@ class HarnessAdapter:
             if self._stop.is_set():
                 return
             try:
+                self.reopen()
+            except Exception:      # nor does a bad reopen
+                self.log.exception("reopen failed for %s", self.agent.qualified)
+            try:
                 self.flush()
             except Exception:      # a bad flush never takes the adapter down with it
                 self.log.exception("flush failed for %s", self.agent.qualified)
+
+    def reopen(self) -> None:
+        """Settle what the daemon handed again of what this launch has in hand, and send
+        again the turn ends it refused or didn't answer. Nothing while offline: at a
+        reconnect the daemon hands the rows before the new connection is installed.
+
+        The owed reports go first, in order, each with its own marks. Then each copy,
+        one message at a time, is taken into a digest of this binding (`open_digest`),
+        and its message is looked up where it stands now, since its turn may have ended
+        meanwhile: still held, the digest is its own and its turn's end acks it;
+        answered, `turn_ended` acks the digest at once, marked `hand_in_failed`, which
+        settles only; neither, the copy goes in as new mail, without asking the daemon
+        when that is known first. A copy the daemon leaves out is forgotten. A held or
+        answered copy is reported `injected` with no text, so `explain` and the reply
+        reminders see it as in, when it is above every id reported on this binding.
+
+        An answer read under an earlier bind does not count. No connection, a refusal or
+        no answer keeps the copy or the report, and the next try waits `retry_delay()`."""
+        with self._lock:
+            if self.offline or self._stop.is_set() or not self.in_hand.may_try():
+                return
+            client, binds, identity = self._daemon, self.in_hand.binds, self.identity
+            owed, self._owed_reports = self._owed_reports, []
+            copies = self.in_hand.copy_ids()
+        for report in owed:
+            self._send_report(identity, report, client, binds)
+        failed = False
+        for mid in copies:
+            with self._lock:
+                if binds != self.in_hand.binds:
+                    return
+                payload = self.in_hand.take_copy(mid)
+                if payload is not None:
+                    self._queue_new(payload)
+                    continue
+                if mid not in self.in_hand.copies:
+                    continue
+            try:
+                if client is None or not client.connected:
+                    raise DaemonOffline("comms offline: not connected to the daemon")
+                opened = client.call("open_digest", {"ids": [mid]})
+            except DaemonOffline as exc:
+                self.log.info("copy %s of %s not reopened (%s); kept", mid, identity, exc)
+                failed = True
+                break
+            except DaemonError as exc:
+                self.log.warning("copy %s of %s not reopened: %s; kept", mid, identity,
+                                 exc)
+                failed = True
+                continue
+            if not self._settle_copy(identity, mid, opened or {}, client, binds):
+                return
+        if failed:
+            self.in_hand.wait(self.retry_delay() or FLUSH_RETRY)
+
+    def _settle_copy(self, identity, mid: str, opened: dict, client, binds: int) -> bool:
+        """The daemon opened a digest for the copy of `mid`: act on where its message
+        stands now. False when a bind came since and the step must end."""
+        digest = opened.get("digest")
+        with self._lock:
+            outcome = self.in_hand.reopened(mid, opened, binds)
+            if outcome == binding.STALE:
+                return False
+            if outcome == binding.NEW:
+                payload = self.in_hand.take_copy(mid)
+                if payload is not None:
+                    self._queue_new(payload)
+                return True
+            if outcome == binding.GONE:
+                self.log.info("copy %s of %s is left out: withdrawn, expired or acked",
+                              mid, identity)
+                return True
+            if outcome == binding.HELD:
+                self.digest_of[mid] = digest
+            tell = self.in_hand.injected(mid, copy_digest=digest)
+        if tell and client is not None and client.connected:
+            client.notify("injected", {"identity": identity, "digest": digest})
+        if outcome == binding.ANSWERED:
+            self.log.info("copy %s of %s was answered already; it is acked", mid,
+                          identity)
+            self._send_report(identity, {"handled": [digest], "unhandled": [],
+                                         "hand_in_failed": True}, client, binds)
+        else:
+            self.log.info("copy %s of %s is still in its turn; that turn's end acks "
+                          "digest %s", mid, identity, digest)
+        return True
+
+    def _queue_new(self, payload) -> None:
+        """A copy whose message is neither held nor answered goes in as new mail. Called
+        under the lock."""
+        mid = str(payload["message_id"])
+        if mid in self.held_ids:
+            return
+        self.held_ids.add(mid)
+        self.queue.append(payload)
+        self._wake.set()
 
     def flush(self) -> str | None:
         """ONE flush path. Backlog coalesces into one digest; live messages arrive one
@@ -835,18 +994,20 @@ class HarnessAdapter:
             self.queue = [p for p in self.queue if not takes_held and p.get("held")]
             notice, self.replay_notice = self.replay_notice, None
             identity = self.identity
+            binds = self.in_hand.binds
             if self.ONE_AT_A_TIME:
                 self._running = True
         batch, rest = first_hand(batch)
         if rest:
             with self._lock:
-                self.queue = rest + self.queue
-                if invocation_of(batch[0]) is not None and notice is not None:
-                    self.replay_notice = notice
+                if binds == self.in_hand.binds:
+                    self.queue = rest + self.queue
+                    if invocation_of(batch[0]) is not None and notice is not None:
+                        self.replay_notice = notice
             if invocation_of(batch[0]) is not None:
                 notice = None
             self._wake.set()
-        batch = self._open_batch(batch, notice)
+        batch = self._open_batch(batch, notice, binds=binds)
         if not batch:
             if self.ONE_AT_A_TIME:
                 with self._lock:
@@ -883,8 +1044,10 @@ class HarnessAdapter:
             return None
         if receipt is REQUEUE:
             with self._lock:               # nothing was delivered: put it back, in order
-                self.queue = batch + self.queue
-                self.replay_notice = notice or self.replay_notice
+                self.in_hand.release(ids)
+                if binds == self.in_hand.binds:
+                    self.queue = batch + self.queue
+                    self.replay_notice = notice or self.replay_notice
             delay = self.retry_delay()
             if delay:
                 time.sleep(delay)
@@ -905,25 +1068,41 @@ class HarnessAdapter:
             self.release_held(ids)         # the digest's turn ended inside `deliver`
         return text
 
-    def _open_batch(self, batch: list, notice) -> list:
+    def _open_batch(self, batch: list, notice, *, binds: int | None = None) -> list:
         """`open_digest` for a taken batch: the payloads the answer keeps, each id
-        mapped to the digest. Empty when nothing is left to render: the daemon dropped
-        every id, the daemon is gone (the batch is dropped), or the open was refused or
-        unanswered (the batch is put back, after the retry wait)."""
+        mapped to the digest and held by the launch (`in_hand`). Empty when nothing is
+        left to render: the daemon dropped every id, the daemon is gone (the batch is
+        dropped), or the open was refused or unanswered (the batch is put back, after
+        the retry wait).
+
+        `binds` is the bind count read when the batch left the queue (now, when not
+        given). After a bind since, the batch is dropped unsent and changes nothing of
+        the new binding's, which hands its rows again."""
         ids = [str(p["message_id"]) for p in batch]
+        with self._lock:
+            if binds is None:
+                binds = self.in_hand.binds
+            stale = binds != self.in_hand.binds
+        if stale:
+            self.log.info("a bind came since the batch for %s left the queue; it is "
+                          "dropped, and the new binding hands its rows", self.identity)
+            return []
         try:
             opened = self.open_digest(ids)
         except DaemonOffline as exc:
             self.log.info("digest for %s not opened (%s); its rows wait again for the "
                           "next binding", self.identity, exc)
-            self.release_held(ids)
+            with self._lock:
+                if binds == self.in_hand.binds:
+                    self.release_held(ids)
             return []
         except (DaemonError, DaemonTimeout) as exc:
             self.log.warning("digest for %s not opened: %s; the batch is put back",
                              self.identity, exc)
             with self._lock:
-                self.queue = batch + self.queue
-                self.replay_notice = notice or self.replay_notice
+                if binds == self.in_hand.binds:
+                    self.queue = batch + self.queue
+                    self.replay_notice = notice or self.replay_notice
             delay = self.retry_delay()
             if delay:
                 time.sleep(delay)
@@ -932,17 +1111,23 @@ class HarnessAdapter:
         kept = {str(mid) for mid in opened.get("ids") or ()}
         digest = opened.get("digest")
         dropped = [mid for mid in ids if mid not in kept]
-        if dropped:
-            self.log.info("digest for %s leaves out %s: withdrawn, expired or already "
-                          "acked", self.identity, ", ".join(dropped))
-            self.release_held(dropped)
         with self._lock:
+            if not self.in_hand.take(kept, digest, binds):
+                self.log.info("a bind came since the batch for %s left the queue; it "
+                              "is dropped, and the new binding hands its rows",
+                              self.identity)
+                return []
+            if dropped:
+                self.held_ids.difference_update(dropped)
             for mid in kept:
                 self.digest_of[mid] = digest
             if kept:
                 self._opened[max(kept, key=int)] = digest
                 while len(self._opened) > 64:
                     self._opened.pop(next(iter(self._opened)))
+        if dropped:
+            self.log.info("digest for %s leaves out %s: withdrawn, expired or already "
+                          "acked", self.identity, ", ".join(dropped))
         return [p for p in batch if str(p["message_id"]) in kept]
 
     # ------------------------------------------------------------------ the held ids
@@ -955,11 +1140,19 @@ class HarnessAdapter:
         """The payloads of the digest whose high id is `high`, while `deliver` runs."""
         return list(self._batches.get(str(high), ()))
 
+    def hand_name(self, high) -> int | None:
+        """The digest the batch whose high id is `high` was opened as, while the launch
+        holds it: the name its hand keeps, whatever bind came since."""
+        return self.in_hand.name_of(high)
+
     def release_held(self, ids) -> None:
-        """A digest's turn ended, completed or not, or its batch was dropped: exactly
-        its ids stop being held, so the daemon may hand any of them again."""
+        """A digest's turn ended, completed or not, or its batch was dropped, raised or
+        put back: exactly its ids stop being held, so the daemon may hand any of them
+        again, and the launch no longer has them in hand (a copy of one goes in as new
+        mail)."""
         with self._lock:
             self.held_ids.difference_update(str(mid) for mid in ids)
+            self.in_hand.release(ids)
 
     # ------------------------------------------------------------------ the port's hooks
     def mirror_session(self) -> str | None:
