@@ -195,7 +195,11 @@ checkout's top with the subfolder as a path; only commits that touch a source's 
 count as its being behind. The record keeps the old record's file mode, or the umask's
 for a new one. `--update TEXT` gives the one line the doctor names as the fix (by default "update this
 environment from <root>"); `--state updating` before an update and `--state failed` after
-one that stopped keep the last finished record's sources. `moxi.source.carries(repo,
+one that stopped keep the last finished record's sources. `--run ID` names the run that
+writes, kept in the record: an updating record keeps the start of the update only from
+one updating by the same run, so an update started after one that was killed starts its
+own clock and the doctor doesn't take it for stalled; with no `--run` the start is kept
+from any record that is updating. `moxi.source.carries(repo,
 commit)` answers whether the install holds a commit, and `moxi.source.behind()` how many
 commits on each source's branch since its commit change its paths, each by asking git in
 the source repo.
