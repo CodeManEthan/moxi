@@ -1224,6 +1224,10 @@ session; a child interaction with no row keeps its id as plain text. Permission 
 show every option the agent supplied, including an `always` option. Questions use the
 agent's flat object schema for string, number, boolean and enum fields, with Answer,
 Decline and Cancel request.
+A chat item or request a subagent sent says whose it is: its label, a request's heading
+and each `Waiting on you` row beside the session's link carry ` · ` and the subagent's
+title from the session's list of agents, or its id where the list has no title for it.
+On the phone the title arrives redacted, as in the list of agents, so the id shows.
 
 A main session's page puts turns' live chat before sessions' stored transcript. Chat
 items stay in creation order when a later update changes a tool call or interaction.
