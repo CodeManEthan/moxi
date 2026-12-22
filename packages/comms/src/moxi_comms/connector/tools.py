@@ -283,21 +283,27 @@ def render_agents(value: Mapping[str, Any]) -> str:
         else:
             lines.append(f"{row['name']:<24} not running")
     if value.get("front"):
-        parts = []
-        if value.get("late_replies"):
-            count = value["late_replies"]
-            parts.append(f"{count} late repl{'y' if count == 1 else 'ies'}")
-        if value.get("urgent"):
-            count = value["urgent"]
-            parts.append(f"{count} urgent message{'' if count == 1 else 's'}")
-        other = max(0, int(value["front"]) - int(value.get("late_replies") or 0)
-                    - int(value.get("urgent") or 0))
-        if other:
-            parts.append(f"{other} late repl{'y' if other == 1 else 'ies'} or urgent "
-                         f"message{'' if other == 1 else 's'}")
-        lines.append(f"{' and '.join(parts)} wait for you; your next send or "
+        words = front_words(value["front"], value.get("late_replies") or 0,
+                            value.get("urgent") or 0)
+        lines.append(f"{words} wait for you; your next send or "
                      "check_messages returns them first.")
     return "\n".join(lines) if lines else NO_BINDINGS
+
+
+def front_words(front: int, late_replies: int, urgent: int) -> str:
+    """Front mail counted by kind, as `agents` and the `Mail for you` section say it: `2
+    late replies and 1 urgent message`, and what `front` counts beyond the two listed
+    kinds as `1 late reply or urgent message`."""
+    parts = []
+    if late_replies:
+        parts.append(f"{late_replies} late repl{'y' if late_replies == 1 else 'ies'}")
+    if urgent:
+        parts.append(f"{urgent} urgent message{'' if urgent == 1 else 's'}")
+    other = max(0, int(front) - int(late_replies or 0) - int(urgent or 0))
+    if other:
+        parts.append(f"{other} late repl{'y' if other == 1 else 'ies'} or urgent "
+                     f"message{'' if other == 1 else 's'}")
+    return " and ".join(parts)
 
 
 @_with_wake
@@ -1244,4 +1250,4 @@ def _did(ctx, text: str, *, key) -> None:
 
 
 __all__ = ["ANNOTATIONS", "DESCRIPTIONS", "LIMIT", "NAMES", "OUTPUTS", "RENDERS",
-           "Tools", "UNTRUSTED", "WAITERS", "inputs"]
+           "Tools", "UNTRUSTED", "WAITERS", "front_words", "inputs"]

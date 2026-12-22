@@ -227,8 +227,14 @@ shell commands with no request, and `auto` has Grok judge each shell command wit
 of its own and refuse one it finds unsafe, with no question to you. Your hooks and Moxi's
 guard hook are still asked about each call in both.
 
-On Grok Build, a file named with `@` in a message is still attached, including when an agent
-wrote the message. The plain-text command protection below does not stop that yet.
+On Grok Build, a file named with `@` in a text you didn't type on the Sessions page (a
+delivery, a steer, the start context and instructions on a first prompt)
+reaches Grok as plain text, written by the core's `moxi.mentions`, so Grok attaches nothing
+for it. That holds for a file of the session's folder and for one outside it, named from the
+root, from `~/` or with `../`. A name that is no file, a folder and an address such as `me@example.com`
+go as written, and so does what you type on the page. Where the host can't look a name up,
+as in a folder it may not read, the name counts as a file: `@missing.txt` then goes as
+`missing.txt`.
 
 Text a person didn't type reaches an ACP agent as plain text. On every ACP harness, a
 delivery that isn't from the Sessions page and starts with `/`, after any white space, goes
@@ -314,19 +320,26 @@ without asking, the host has OpenCode ask, judges the call, and answers "allow o
 when no guard refuses. You are asked nothing new, and your own asks and denies stay as you
 set them: where any agent a session can run (its mode `primary` or `all`) already asks for
 that permission, Moxi sets it for no agent and never answers it. It reads OpenCode's
-resolved rules before the session starts, which adds two short `opencode agent list` runs,
-and leaves a tool as it is where an ask would change more than that. A refusal at that ask
-ends OpenCode's turn.
+resolved rules before the session starts, which adds `opencode --version` and two short
+runs of `opencode agent list` (on 2.x, `opencode --standalone debug agents`), and leaves a
+tool as it is where an ask would change more than that. A refusal at that ask ends
+OpenCode's turn. After you pick "always" at an ask, OpenCode asks no more for that command
+(on 2.4.5 in the folder's later sessions too), and turns' plugin still judges it.
 
 A guard can read these fields of such a request; one that matches another field doesn't
 cover the call there:
 
-| call | fields |
-|---|---|
-| `bash` | `command` |
-| `webfetch` | `url` |
-| `edit`, `apply_patch` | `filePath` (also `filepath`), `diff`, and the added lines as `newString` |
-| `write` | `filePath` (also `filepath`), `diff`, and the added lines as `content` |
+| call | fields on 1.x | fields on 2.x |
+|---|---|---|
+| `bash` (2.x `shell`) | `command` | `command`, `cwd`, and `description` where the model gave one |
+| `webfetch` | `url` | `url`, `format` |
+| `edit` | `filePath` (also `filepath`), `diff`, and the added lines as `newString` | `path` (also `filePath`), `oldString`, `newString` |
+| `write` | `filePath` (also `filepath`), `diff`, and the added lines as `content` | `path` (also `filePath`), `content` |
+| `apply_patch` (2.x `patch`) | as `edit` | `patchText` |
+
+On 2.x turns gives an edit's and a write's path as `filePath` too, in the plugin as well, so
+a guard that reads `filePath` works on both. No 2.x call has a `diff`: a guard that matches
+one covers nothing there, and the launch and `moxi doctor turns` say so.
 
 **`read`, `glob`, `grep` and MCP tools aren't judged by a permission request**, because
 theirs carries no usable input or can't be told from one about a folder outside the project.
@@ -354,8 +367,8 @@ OpenCode 2 adds two marks of its own to what it sends, read in its source; 1.19.
 neither. One says that an update or a permission request comes from a subagent, a child
 session: the host then lists the subagent in `agents` with its title, puts its chat items and
 requests under its `agent_id`, keeps its text out of the turn's answer, and judges its
-request as a subagent's call by the tool's own name, so the forced ask's "allow once" is
-never given for it and it reaches the guards, then you. A later request that names one of
+request as a subagent's call by the tool's own name: it reaches the guards, then you, but
+for the forced asks on 2.x below. A later request that names one of
 that subagent's calls without the mark is the subagent's too, until the call ends, and a
 question goes under the subagent whose call it names. A subagent reads `running` while a
 prompt runs, except one working on in a later prompt, which reads `unknown`; once the prompt's
@@ -384,6 +397,31 @@ whose title comes before a `: ` of its message, and is judged as the main agent'
 version, one that can't be read included, works as 1.19.5 does. A 1.x begins work of its own
 only with `OPENCODE_EXPERIMENTAL_BACKGROUND_SUBAGENTS=true` in its environment, and the host
 opens no turn for it.
+
+OpenCode names its shell tool `bash` on 1.x and `shell` on 2.x, its tool that starts a
+subagent `task` and `subagent`, and its patch tool `apply_patch` and `patch`. A guard that names either name covers the tool under both,
+on every version: at the forced ask, in the plugin, in the check before a launch and in the
+doctor. So a guard on `shell` alone needs turns' plugin on 1.x too, and a launch without it
+is refused. The call keeps the name OpenCode gave it. A guard naming a tool that is neither
+one of OpenCode's own nor one of those names is named at launch and by `moxi doctor turns`
+in one line, since turns can't tell whether it covers anything there; an MCP tool's guard is
+named so too. For a guarded launch the host reads `opencode --version` before it writes the
+config, and sets a forced ask under the permission that version asks by (`shell` on 2.x);
+a launch whose `initialize` then reports another major version is refused. A 2.x may load
+its plugins after it has answered `initialize`: the host then opens the session and looks
+for the plugin's mark until the start's deadline, and no prompt goes and the session isn't
+announced before it is there; a mark that never comes, or stays half written, refuses the
+launch. On 2.x a
+subagent's request reaches the host, and an agent that may run as a subagent is forced as
+a primary one is. The host answers such a request "allow once" only where the guards pass,
+it forced the permission and every agent the session can run allows the whole permission;
+anything else, a guard that couldn't judge among it, goes to you. A call no rule matches is
+an ask on 2.x. A rule in 2.x's own `permissions` list that names a tool as 1.x did (`bash`)
+decides nothing in OpenCode, but where it asks, the host forces no ask for that tool and
+answers none for you.
+**Where one agent's rules ask for or deny part of a tool, you are asked about a subagent's
+other calls of that tool too**, for as long as a guard covers it. No 2.x version is tested
+yet: the doctor warns on 2.x.
 
 Muse Code runs as `muse acp` (tested on 1.5.1). For each launch the host writes a
 hook file of its own and names it with `-c managed_hooks_path`, beside your hooks and the
@@ -1715,7 +1753,7 @@ Limits:
 - After `/resume`, or a switch to a session that is still loaded, Grok tells no one until
   you type there. A message before that runs in the session you left: it counts as seen,
   but you find it only there.
-- A file named with `@` in a message is attached by Grok, as over ACP.
+- A file named with `@` in a message is attached by Grok.
 - It runs only on the systems it was tried on: Linux.
 
 ## Requirements

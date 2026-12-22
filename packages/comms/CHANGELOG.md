@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The connector's `startup` line counts each of the name's unread messages once, from
+  the daemon's `unread` read, mail held back or in an open digest included, instead of
+  at most the 64 pushed to the connector, and a second line counts its late replies and
+  urgent messages. The count is bounded to a second; when it fails, the line counts the
+  pushed mail as `N or more`. `Link.unread` takes an optional `timeout`.
 - While the connector module is installed, only a binding of adapter kind `connector`
   binds the names `[connector] identity` and `identities` list: the daemon refuses
   another kind `name-reserved`, reading the names at each bind, and mail for such a name
