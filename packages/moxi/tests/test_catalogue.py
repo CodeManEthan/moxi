@@ -29,12 +29,12 @@ def text(version=2, extra=""):
 
 def test_the_shipped_catalogue_lists_every_first_party_module():
     shipped = catalogue.shipped()
-    assert shipped.version == 13 and shipped.source == "shipped"
-    assert shipped.names() == ["cache", "cloud", "comms", "connector", "directories", "fleet",
-                               "launcher", "loadout", "machines", "memory", "notes",
-                               "projects", "publishing", "remote", "repo", "rounds",
-                               "secrets", "services", "sessions", "slots", "statusline",
-                               "tunnel", "turns", "ui", "usage"]
+    assert shipped.version == 14 and shipped.source == "shipped"
+    assert shipped.names() == ["browsers", "cache", "cloud", "comms", "connector",
+                               "directories", "fleet", "launcher", "loadout", "machines",
+                               "memory", "notes", "projects", "publishing", "remote", "repo",
+                               "rounds", "secrets", "services", "sessions", "slots",
+                               "statusline", "tunnel", "turns", "ui", "usage"]
     for entry in shipped.entries:
         assert entry.distribution == f"moxi-{entry.name}"
         assert entry.summary and "\n" not in entry.summary
