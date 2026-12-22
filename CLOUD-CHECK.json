@@ -1,0 +1,28 @@
+{
+  "tip": "c9ff9ab2b8103b30d49dfdeee78dc8363c4d77d1",
+  "base": "28bfe4fa1e451fe4e1a09ac9a663bc8c1e49071f",
+  "command": "uv run --locked moxi-dev check --base 28bfe4fa1e451fe4e1a09ac9a663bc8c1e49071f",
+  "exit": 1,
+  "packages": {
+    "moxi": "not run",
+    "moxi-dev": "not run",
+    "rounds": "not run"
+  },
+  "failed_ids": [
+    "static: renames packages/moxi/src/moxi/cli.py:1427 comment still cites 'set'",
+    "static: renames packages/moxi/src/moxi/config.py:1226 string lookup still names 'set'",
+    "static: renames packages/moxi/tests/test_config_set.py:1145 string lookup still names 'set'",
+    "static: renames packages/moxi/tests/test_config_set.py:1146 string lookup still names 'set'",
+    "static: renames packages/moxi/tests/test_config_set.py:1151 string lookup still names 'set'",
+    "static: renames packages/moxi/tests/test_config_set.py:1161 string lookup still names 'set'",
+    "static: renames packages/moxi/tests/test_config_set.py:1171 string lookup still names 'set'",
+    "static: renames packages/moxi/tests/test_config_set.py:1174 string lookup still names 'set'",
+    "static: renames packages/rounds/src/moxi_rounds/cli.py:3887 unresolved attribute still uses 'closed'",
+    "static: renames packages/rounds/src/moxi_rounds/small_fixes.py:1090 string lookup still names 'NAME'"
+  ],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {},
+  "duration_s": 364,
+  "notes": "Static step renames failed (9 leftovers shown plus 16 more; `uv run moxi-dev rename --dry-run` lists all); the flagged lines are new in this build, not in BASE. Check stopped before suites, so no package suite ran. git 2.43.0 (PPA blocked)."
+}
