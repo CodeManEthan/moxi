@@ -116,6 +116,7 @@ class SnapshotPlan:
     """What a seat on a snapshot runs with, as `snapshot_plan` read it.
 
     * `name`, `snapshot_id`, `snapshot_dir`, `at`: the snapshot, its folder and its moment.
+    * `cut_list`: sessions' cut list in the snapshot, the transcripts as they stood then.
     * `launch_id`, `run_dir`: the launch and the run folder `make_snapshot_run` makes.
     * `work_dir`: the launch's working folder, as the launch named it.
     * `seat_dir`: the seat's working folder: the matching place in the run's clone of the
@@ -136,6 +137,10 @@ class SnapshotPlan:
     env: Mapping[str, str]
     notes: Mapping[str, Path] = field(default_factory=dict)
     caller_run_dir: Path | None = None
+
+    @property
+    def cut_list(self) -> Path:
+        return self.snapshot_dir / snapshot.CUT_LIST
 
 
 @dataclass(frozen=True)
@@ -510,7 +515,7 @@ def protected_paths(plan: SnapshotPlan, *, notes_dir: str | os.PathLike | None =
     for kind, path in snapshot_repo.protected_places(plan.snapshot_dir):
         add(kind, path)
     roots, history = _harness_places(env)
-    for root in (*roots, *cut_list_roots(plan.snapshot_dir / snapshot.CUT_LIST)):
+    for root in (*roots, *cut_list_roots(plan.cut_list)):
         add(KIND_TRANSCRIPTS, root)
     for path in history:
         add(KIND_HISTORY, path)

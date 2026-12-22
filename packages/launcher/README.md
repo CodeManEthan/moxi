@@ -781,9 +781,10 @@ and so its seats, run on Linux, macOS and Windows.
 `memory_snapshot`, and sessions at interface 19) starts the seat's main session as a
 resumed copy of session ID as the snapshot's cut list holds it, so a fork forks a real
 lead-up; empty, the main session starts fresh. The launch has sessions copy the session's
-entries, each up to its byte, into the live harness home under a new id, where the
-harness looks for the sessions of the seat's folder in the run's clone, then resumes the
-copy there; the row records the copy's id as the launch's session, which memory's start
+entries, each up to its byte, under a new id into the home the launch's harness runs with
+(its account's or `profile_dir`'s when it has one), where the harness looks for the
+sessions of the seat's folder in the run's clone, then resumes the copy there. The session
+copied may lie in another home, such as another account's; the row records the copy's id as the launch's session, which memory's start
 listener records as the run's. A preview copies nothing and shows the resume of ID, with a
 line saying the copy is made at launch. Before anything is written the launch is refused,
 with its fix, when the cut list holds no entry of the launch's harness for ID, a file of

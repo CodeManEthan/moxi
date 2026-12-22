@@ -53,10 +53,11 @@ none in the file the file's last-modified time; for a `tool-results` file the fi
 last-modified time. Cut at that time, a session keeps no hit's line.
 
 **A copy of a cut session (`copy_cut_session`).** A session's entries, each up to its byte
-and checked against its hash, written into the harness's live home under a new session id,
-where the harness looks for the sessions of a working folder, so the harness can resume the
-copy: its main file last, through a staging folder, whole or not at all, never over a file
-that is there.
+and checked against its hash, written under a new session id into the live home the harness
+has in a given environment, where it looks for the sessions of a working folder, so the
+harness started with that environment can resume the copy: its main file last, through a
+staging folder, whole or not at all, never over a file that is there. `cut_list_holds` says
+whether a list holds a session of a harness to copy.
 
 Nothing else here writes anywhere but the cut list's own path; every transcript, account
 and archive file is opened read only.
@@ -820,24 +821,36 @@ def _thread_of(entry: CutEntry) -> str | None:
     return found.group("thread") if found else None
 
 
-def copy_cut_session(cut_list: str | os.PathLike, session: str, *, work_dir: str) -> str:
-    """Copy the cut list's entries for `session`, each up to its byte, into the harness's
-    live home under a new session id, where the harness looks for the sessions of
-    `work_dir`, and return the new id.
+def cut_list_holds(cut_list: str | os.PathLike, session: str, *, harness: str) -> bool:
+    """Whether the cut list at `cut_list` holds an entry for `session` (its id in any case)
+    of `harness`. Reads the list alone, not the files it names. Raises OSError when the list
+    can't be read and `BadCutList` when it isn't one."""
+    wanted = _key(session)
+    return any(entry.harness == harness and _key(entry.session) == wanted
+               for entry in load(cut_list).entries)
+
+
+def copy_cut_session(cut_list: str | os.PathLike, session: str, *, work_dir: str,
+                     env: Mapping[str, str] | None = None) -> str:
+    """Copy the cut list's entries for `session`, each up to its byte, under a new session
+    id into the live home the harness has in `env`, where it looks for the sessions of
+    `work_dir`, and return the new id. `env` is the environment the harness that resumes
+    the copy starts with, this process's with None.
 
     * Claude Code: `<projects root>/<project>/<new>.jsonl` (`claude_project_name`), its
       subagents and saved tool output under `<new>/` at the places they have under the
       session's folder.
     * Codex: `<sessions root>/YYYY/MM/DD/rollout-<time>-<new>.jsonl`, the date and time
-      the source rollout's name gives; each spawned thread's rollout the same way, under a
-      new thread id of its own.
+      the source rollout's name gives. Only the session's own entries are copied: a thread
+      Codex spawned is a session of its own in the list, copied by its own id.
     * Pi: `<time>_<new>.jsonl` in the folder Pi looks in for `work_dir`
       (`moxi_sessions.source.pi_session_dir`).
 
-    The roots are the harness's own rule over this process's environment. A new id has the
-    shape of the old one (time-ordered for a version 7 UUID). In each record the old
-    session id, and each spawned thread's, become the new ones wherever a value is exactly
-    one, and a working folder (`cwd`, a Codex line's `payload.cwd`) at or under the one the
+    The roots are the harness's own rule over `env`. The source is read where its entry
+    says it lies, whatever home that is in. A new id has the shape of the old one
+    (time-ordered for a version 7 UUID). In each record the old session id, and the thread
+    id a copied rollout's name gives, become the new ones wherever a value is exactly one,
+    and a working folder (`cwd`, a Codex line's `payload.cwd`) at or under the one the
     session's first record names moves to `work_dir`; a line that changes is written again
     as compact JSON, and every other line keeps its bytes. Saved tool output is copied as
     it is.
@@ -856,6 +869,7 @@ def copy_cut_session(cut_list: str | os.PathLike, session: str, *, work_dir: str
 
     if not isinstance(work_dir, str) or not work_dir:
         raise CopyRefused("a copy needs the working folder it is for")
+    env = os.environ if env is None else env
     listed = load(cut_list)
     wanted = _key(str(session))
     entries = [e for e in listed.entries if _key(e.session) == wanted]
@@ -882,14 +896,14 @@ def copy_cut_session(cut_list: str | os.PathLike, session: str, *, work_dir: str
         raise CopyRefused(f"the cut list {cut_list} holds no main file of session {session}")
     base = _cwd_of(datas[main_index])
     if harness == CLAUDE:
-        root = claude.projects_root(os.environ)
+        root = claude.projects_root(env)
         project_dir = root / claude_project_name(work_dir)
         dests = [_claude_dest(entry, new, project_dir) for entry in entries]
     elif harness == CODEX:
-        root = codex_root(os.environ)
+        root = codex_root(env)
         dests = [_codex_dest(entry, ids, root) for entry in entries]
     else:
-        root = session_dir = pi_session_dir(work_dir)
+        root = session_dir = pi_session_dir(work_dir, env)
         dests = [_pi_dest(entry, new, session_dir) for entry in entries]
     if len(set(dests)) != len(dests):
         raise CopyRefused(f"two files of session {session} would be copied to one place")
@@ -1142,5 +1156,6 @@ __all__ = ["BadCutList", "CHANGED", "CLAUDE_PROJECT_NAME_CHARS", "COPY_STAGE", "
            "CutListMade", "EntryCheck", "GONE", "MAIN", "MTIME_SLACK_S", "MarkerHit", "MarkerHits", "ROLES",
            "SUBAGENT", "TAIL_BYTES", "TOOL_RESULT", "TOOL_RESULTS_DIR", "VERSION",
            "check_cut_list", "check_entry", "claude_project_name", "copy_cut_session", "cut_byte",
+           "cut_list_holds",
            "find_markers", "load", "make_cut_list", "moment_of",
            "tail_sha256"]

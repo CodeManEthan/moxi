@@ -8,6 +8,7 @@ and the guard's warning line. Every harness is a stand-in."""
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import importlib
 import itertools
@@ -24,7 +25,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from moxi import files, modules, proc
+from moxi import config, files, modules, proc
 from moxi.paths import Layout
 from moxi_dev.testing import console_script, wait_for
 
@@ -1054,6 +1055,137 @@ def test_with_the_row_empty_the_launch_composes_as_without_it(
     assert copies("claude") == live
 
 
+#: The variable that names each harness's home.
+HOME_ENVS = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME",
+             "pi": "PI_CODING_AGENT_DIR"}
+
+
+def _held_session(harness_name: str, root: Path, cwd: Path) -> str:
+    """A session of `harness_name` under `root`, said before and after the moment."""
+    if harness_name == "claude":
+        session = "0190b000-0000-7000-8000-00000000c0a1"
+        kept = T.ClaudeTranscript(root, session_id=session, start=START, cwd=str(cwd))
+    elif harness_name == "codex":
+        session = THREAD
+        kept = T.CodexRollout(root, thread_id=session, start=START, cwd=str(cwd))
+    else:
+        session = "0190d000-0000-7000-8000-0000000000e1"
+        kept = T.PiSession(root, session_id=session, start=START, cwd=str(cwd))
+    kept.user(f"{BEFORE} before the moment")
+    kept.clock = AT + 30
+    kept.user(f"{AFTER} after it")
+    kept.write()
+    return session
+
+
+def _accounts(harness_name: str, **homes: Path) -> None:
+    """The core's accounts list: one account of the harness for each home, the last the
+    list's default."""
+    last = list(homes)[-1]
+    config.set_value("moxi", "accounts", [
+        {"id": name, "harness": harness_name, "name": name.title(), "home": str(home),
+         **({"default": True} if name == last else {})}
+        for name, home in homes.items()], by="test")
+
+
+def _copied_to(start: dict, harness_name: str, home: Path, session: str) -> Path:
+    """The copy the started harness resumes, found under the home it was started with,
+    which is `home`."""
+    assert start["env"][HOME_ENVS[harness_name]] == str(home)
+    flag = "--session" if harness_name == "pi" else "--resume"
+    new = start["argv"][start["argv"].index(flag) + 1]
+    assert new != session and row("r1").session_id == new
+    root = sessions.root(harness_name, start["env"])
+    [hit] = sessions.find(harness_name, new, root=root).hits
+    text = Path(hit.source.path).read_text(encoding="utf-8")
+    assert Path(hit.source.path).is_relative_to(home)
+    assert BEFORE in text and AFTER not in text
+    return Path(hit.source.path)
+
+
+# The core's accounts list takes Claude Code and Codex; Pi's home moves by profile_dir.
+@pytest.mark.parametrize(("harness_name", "how"), [
+    *((name, how) for name in ("claude", "codex")
+      for how in ("account", "list-default", "profile_dir", "rotation")),
+    ("pi", "profile_dir")])
+def test_the_copy_lies_in_the_home_the_launch_gives_its_harness(
+        homes, snap, recorded, harness, harness_name, how):
+    if harness_name == "pi":
+        console_script(harness.out.parent / "bin", "pi", WAITING)
+    session = _held_session(harness_name, sessions.root(harness_name), snap.repo)
+    snapshot.add(snapshot.Ask(name="p7", at=AT, repo_dirs=(str(snap.repo),)))
+    other, spare = homes / "other home", homes / "spare home"
+    typed, asked = {}, {}
+    if how == "account":
+        _accounts(harness_name, other=other, spare=spare)
+        typed = {"account": "other"}
+    elif how == "rotation":
+        _accounts(harness_name, other=other, spare=spare)
+        asked = {"rotation_account": "other"}
+    elif how == "list-default":
+        _accounts(harness_name, spare=spare, other=other)
+    else:
+        typed = {"profile_dir": str(other)}
+    live = copies(harness_name)
+    wanted = dataclasses.replace(
+        request(snap.repo, "r1", memory_snapshot="p7", memory_snapshot_session=session,
+                harness=harness_name, **typed), **asked)
+
+    api.preview(wanted)
+    assert not other.exists()
+    got = api.launch(wanted)
+
+    assert got.state == "started"
+    [start] = recorded
+    _copied_to(start, harness_name, other, session)
+    assert copies(harness_name) == live and not spare.exists()
+
+
+@pytest.mark.parametrize("harness_name", ["claude", "codex"])
+def test_a_session_of_one_account_is_copied_into_the_home_of_another(
+        homes, snap, recorded, harness, harness_name):
+    one, other = homes / "one home", homes / "other home"
+    _accounts(harness_name, one=one, other=other)
+    source_root = sessions.root(harness_name, {**os.environ,
+                                               HOME_ENVS[harness_name]: str(one)})
+    session = _held_session(harness_name, source_root, snap.repo)
+    snapshot.add(snapshot.Ask(name="p7", at=AT, repo_dirs=(str(snap.repo),)))
+    live, held = copies(harness_name), tree(one)
+
+    launch(snap.repo, "r1", memory_snapshot="p7", memory_snapshot_session=session,
+           harness=harness_name, account="other")
+
+    [start] = recorded
+    _copied_to(start, harness_name, other, session)
+    assert tree(one) == held and copies(harness_name) == live
+
+
+def test_a_launch_its_target_refuses_makes_no_copy(homes, snap, harness, monkeypatch):
+    other = homes / "other home"
+    _accounts("claude", other=other)
+    live = copies("claude")
+
+    def absent(composition, env):
+        raise targets.NoCommand(composition.argv[0], "the harness")
+
+    monkeypatch.setattr(targets, "command_of", absent)
+    _refused(snap.repo, memory_snapshot_session=SESSION)
+    assert not other.exists()
+    _nothing_written(snap, live)
+
+
+def test_a_cut_list_sessions_cant_read_is_refused_in_its_words(homes, snap, harness):
+    path = snap.path / snapshot.CUT_LIST
+    os.chmod(path, 0o600)
+    # memory reads each entry's root alone; sessions reads the whole of it.
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write('{"root": "/gone", "rel_path": "a.jsonl"}\n')
+    live = copies("claude")
+    refused = _refused(snap.repo, memory_snapshot_session=SESSION)
+    assert refused.row == memory_seat.SESSION_ROW and str(path) in refused.problem
+    _nothing_written(snap, live)
+
+
 def _nothing_written(snap, live: dict[str, str], harness_name: str = "claude") -> None:
     assert runs_of(snap) == [] and copies(harness_name) == live
 
@@ -1156,8 +1288,8 @@ def test_the_copy_is_asked_for_the_seat_dir_as_the_harness_sees_it(
     (tmp_path / "linked").symlink_to(tmp_path / "real place")
     asked = []
 
-    def copy_cut_session(cut_list, session, *, work_dir):
-        asked.append((cut_list, session, work_dir))
+    def copy_cut_session(cut_list, session, *, work_dir, env):
+        asked.append((cut_list, session, work_dir, env))
         return "0190b000-0000-7000-8000-00000000c0ff"
 
     monkeypatch.setattr(memory_seat, "sessions_api",
@@ -1165,17 +1297,18 @@ def test_the_copy_is_asked_for_the_seat_dir_as_the_harness_sees_it(
     seat = memory_seat.Seat(name="p5", snapshot="p5", work_dir="/live",
                             seat_dir=str(tmp_path / "linked" / "work dir"), run_dir="/run",
                             copy_of=SESSION, cut_list="/snap/cut-list.jsonl")
-    got = memory_seat.copy_session(seat)
+    env = {"CLAUDE_CONFIG_DIR": "/accounts/other"}
+    got = memory_seat.copy_session(seat, env=env)
     assert got.copy_id == "0190b000-0000-7000-8000-00000000c0ff"
-    assert asked == [("/snap/cut-list.jsonl", SESSION, str(real))]
+    assert asked == [("/snap/cut-list.jsonl", SESSION, str(real), env)]
 
-    def refuse(cut_list, session, *, work_dir):
+    def refuse(cut_list, session, *, work_dir, env):
         raise ValueError("/x/a.jsonl: changed since the snapshot")
 
     monkeypatch.setattr(memory_seat, "sessions_api",
                         lambda: SimpleNamespace(copy_cut_session=refuse))
     with pytest.raises(memory_seat.SeatRefused) as caught:
-        memory_seat.copy_session(seat)
+        memory_seat.copy_session(seat, env=env)
     assert "/x/a.jsonl: changed since the snapshot" in caught.value.problem
 
 

@@ -887,10 +887,12 @@ Both read transcript, account and archive files read only, and write nothing but
 
 ### A copy to resume
 
-`copy_cut_session(cut_list, session, *, work_dir)` copies one session's entries of the cut
-list at `cut_list`, each up to its byte, into the harness's live home under a new session
-id, where the harness looks for the sessions of `work_dir`, and returns the new id. A
-harness resumed with that id in `work_dir` starts from the session as the list holds it.
+`copy_cut_session(cut_list, session, *, work_dir, env=None)` copies one session's entries of
+the cut list at `cut_list`, each up to its byte, under a new session id into the live home
+the harness has in `env`, where it looks for the sessions of `work_dir`, and returns the
+new id. A harness resumed with that id in `work_dir`, started with `env`, begins from the
+session as the list holds it. `cut_list_holds(cut_list, session, *, harness)` says whether
+the list holds an entry for the session of that harness, and writes nothing.
 
 - Claude Code: `<projects root>/<project>/<new id>.jsonl`, the project folder named from
   `work_dir` as Claude Code names it (each character but an ASCII letter or digit made
@@ -903,8 +905,10 @@ harness resumed with that id in `work_dir` starts from the session as the list h
   session folder `PI_CODING_AGENT_SESSION_DIR` or Pi's `sessionDir` setting names, else
   `--<work_dir>--` under its agent folder's `sessions`.
 
-The roots are each harness's own rule over the calling process's environment, not
-sessions' `claude.projects`, `codex.sessions` or `pi.root`. The new id has the old one's
+The roots are each harness's own rule over `env` (the calling process's environment when it
+is not given), not sessions' `claude.projects`, `codex.sessions` or `pi.root`. The source
+is read at the path its entry names, so it may lie in another home than the copy, an
+account's for one. The new id has the old one's
 shape: time-ordered (UUID version 7) for a version 7 id, random (version 4) otherwise. In
 each record every value that is exactly the old session id, or a copied rollout's thread
 id, becomes the new one, and a working folder (a line's `cwd`, a Codex line's
@@ -1834,7 +1838,7 @@ the later of two about one id decides, and an id is a `<task-id>`, never a
 result that isn't a background start's acknowledgement (`async_launched`), else None.
 Both read Claude Code's forms alone, in the one decoding the subagents' ends of a
 transcript are read by, and never raise; whether a task id is a subagent's is found in
-`subagents()`. Interface 19 also has `copy_cut_session` (see [A copy to
+`subagents()`. Interface 19 also has `cut_list_holds` and `copy_cut_session` (see [A copy to
 resume](#a-copy-to-resume)). A module that calls them loads sessions with
 `interface=19`.
 

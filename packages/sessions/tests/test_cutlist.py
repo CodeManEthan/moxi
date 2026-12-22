@@ -568,9 +568,56 @@ def test_copy_cut_session_is_on_the_api_with_its_signature():
     assert "copy_cut_session" in api.__all__
     assert api.copy_cut_session is cutlist.copy_cut_session
     assert list(inspect.signature(api.copy_cut_session).parameters) == [
-        "cut_list", "session", "work_dir"]
-    parameter = inspect.signature(api.copy_cut_session).parameters["work_dir"]
-    assert parameter.kind is inspect.Parameter.KEYWORD_ONLY
+        "cut_list", "session", "work_dir", "env"]
+    for name in ("work_dir", "env"):
+        parameter = inspect.signature(api.copy_cut_session).parameters[name]
+        assert parameter.kind is inspect.Parameter.KEYWORD_ONLY
+
+
+def test_cut_list_holds_a_session_of_its_own_harness_alone(roots, tmp_path):
+    claude_session(roots["claude"]).write()
+    api.make_cut_list(START + 60, tmp_path / "c.jsonl")
+    assert "cut_list_holds" in api.__all__
+    assert api.cut_list_holds(tmp_path / "c.jsonl", SESSION_A.upper(), harness="claude")
+    assert not api.cut_list_holds(tmp_path / "c.jsonl", SESSION_A, harness="codex")
+    assert not api.cut_list_holds(tmp_path / "c.jsonl", THREAD, harness="claude")
+    with pytest.raises(OSError):
+        api.cut_list_holds(tmp_path / "none.jsonl", SESSION_A, harness="claude")
+    (tmp_path / "bad.jsonl").write_text("{}\n", encoding="utf-8")
+    with pytest.raises(cutlist.BadCutList):
+        api.cut_list_holds(tmp_path / "bad.jsonl", SESSION_A, harness="claude")
+
+
+@pytest.mark.parametrize(("harness", "variable"), [
+    ("claude", "CLAUDE_CONFIG_DIR"), ("codex", "CODEX_HOME"),
+    ("pi", "PI_CODING_AGENT_DIR"), ("pi", "PI_CODING_AGENT_SESSION_DIR")])
+def test_a_copy_lies_in_the_home_env_names_and_its_source_is_read_where_it_lies(
+        roots, tmp_path, harness, variable):
+    if harness == "claude":
+        session, kept = SESSION_A, claude_session(roots["claude"])
+    elif harness == "codex":
+        session = THREAD
+        kept = CodexRollout(roots["codex"], thread_id=THREAD, start=START,
+                            cwd="/work/project")
+        kept.user("one")
+    else:
+        session = PI_SESSION
+        kept = PiSession(roots["pi"], session_id=PI_SESSION, start=START,
+                         cwd="/work/project")
+        kept.user("one")
+    kept.write()
+    api.make_cut_list(START + 60, tmp_path / "c.jsonl")
+    before = {name: files_under(root) for name, root in roots.items()}
+    other = tmp_path / "other home"
+    env = {**os.environ, "PI_CODING_AGENT_SESSION_DIR": "", variable: str(other)}
+
+    new = api.copy_cut_session(tmp_path / "c.jsonl", session, work_dir=WORK, env=env)
+
+    assert {name: files_under(root) for name, root in roots.items()} == before
+    [copy] = files_under(other)
+    assert copy.endswith(f"{new}.jsonl")
+    [hit] = api.find(harness, new, root=api.root(harness, env)).hits
+    assert hit.source.path == str(other / copy)
 
 
 def test_a_claude_copy_lies_in_the_project_dir_of_work_dir_cut_at_each_byte(

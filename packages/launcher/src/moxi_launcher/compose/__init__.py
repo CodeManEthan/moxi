@@ -339,7 +339,8 @@ def launch_additions(*, cwd: str, env: Mapping[str, str], session_id: str | None
 def build(request, resolved, *, env: Mapping[str, str] | None = None,
           child_env: Mapping[str, str] | None = None,
           modules: frozenset[str] | None = None, create: bool = False,
-          fork_of_name: str | None = None) -> Composition:
+          fork_of_name: str | None = None,
+          seat: memory_seat.Seat | None = None) -> Composition:
     """Compose the launch `request` asks for, from its `resolved` values
     (`presets.resolve`'s `Resolved`). `fork_of_name` is the comms name the session a
     fresh fork forks ran as (`identity.shown`'s form), read from that session's
@@ -362,8 +363,9 @@ def build(request, resolved, *, env: Mapping[str, str] | None = None,
     fork carries its mark's stamps too (`api.ChildMark`).
 
     A seat launch whose main session is a copy of a cut session (`memory_snapshot_session`)
-    composes as the resume of that session, refused when its composer can't resume one; with
-    `create` (a launch) sessions then makes the copy, and the launch resumes the copy.
+    composes as the resume of that session, refused when its composer can't resume one.
+    Nothing is copied here: a launch makes the copy (`memory_seat.copy_session`) and
+    composes again with `seat`, the seat that names it, as the resume of the copy.
     """
     values = dict(resolved.values)
     children = tuple(getattr(resolved, "children", ()) or ())
@@ -400,16 +402,12 @@ def build(request, resolved, *, env: Mapping[str, str] | None = None,
                  create=create, replay=_with_fork_name(
                      replay if replay is not None else _stamped(request), fork_of_name),
                  given=getattr(resolved, "settings", None))
-    ctx = context(values, session_id=session_id, **asked)
+    ctx = context(values, session_id=session_id, seat=seat, **asked)
     if ctx.seat is None:
         return compose(values, ctx)
-    if not ctx.seat.copy_of:
-        return _on_seat(values, ctx)
-    composition = _resuming(values, ctx, session_id)
-    if not create:
-        return composition
-    seat = memory_seat.copy_session(ctx.seat)
-    return _on_seat(values, context(values, session_id=seat.copy_id, seat=seat, **asked))
+    if ctx.seat.copy_of and ctx.seat.copy_id is None:
+        return _resuming(values, ctx, session_id)
+    return _on_seat(values, ctx)
 
 
 def _resuming(values: dict[str, object], ctx: Context,

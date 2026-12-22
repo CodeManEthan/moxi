@@ -2,13 +2,14 @@
 
 ## Unreleased
 
-- Interface 19 adds `copy_cut_session(cut_list, session, *, work_dir)`: a session's
-  entries of a cut list, each up to its byte and checked against its hash, copied into
-  the harness's live home under a new id, where Claude Code, Codex or Pi looks for the
-  sessions of `work_dir`, its ids and working folder made the copy's; the new id is
+- Interface 19 adds `copy_cut_session(cut_list, session, *, work_dir, env=None)`: a
+  session's entries of a cut list, each up to its byte and checked against its hash,
+  copied under a new id into the live home the harness has in `env`, where Claude Code,
+  Codex or Pi looks for the sessions of `work_dir`, its ids and working folder made the copy's; the new id is
   returned. It is written whole or not at all, never over a file that is there, and a
   session with no entry or an entry changed or gone since the cut is refused with
-  nothing written.
+  nothing written. `cut_list_holds(cut_list, session, *, harness)` says whether a list
+  holds a session.
 - The live chat and `Waiting on you` name the subagent a chat item or request came from:
   its title from the session's list of agents, or its id where there is none, after the
   item's label, in a request's heading and beside a waiting row's session link. The main
