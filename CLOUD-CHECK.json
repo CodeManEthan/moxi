@@ -1,0 +1,19 @@
+{
+  "tip": "a5403ed0ac19a93e259e7ffab3b7af1cb76690e0",
+  "base": "0819c23ce705d9d32ea3a2c80dcfdb7df2b44107",
+  "command": "uv run --locked moxi-dev check --base 0819c23ce705d9d32ea3a2c80dcfdb7df2b44107",
+  "exit": 1,
+  "packages": {
+    "rounds": "not run"
+  },
+  "failed_ids": [
+    "static: renames packages/rounds/tests/test_check_driver.py:189 string lookup still names 'round'",
+    "static: renames packages/rounds/tests/test_check_driver.py:190 string lookup still names 'round'",
+    "static: renames packages/rounds/tests/test_check_driver.py:226 string lookup still names 'round'"
+  ],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {},
+  "duration_s": 555,
+  "notes": "renames static step failed on lines new in this build, so the check stopped before suites (rounds suite not run; stamps/web/sync/lint not run). git 2.43.0 (git-core PPA blocked by proxy); Chromium 1243 symlinked as 1248 and launches."
+}
