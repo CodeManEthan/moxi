@@ -37,8 +37,6 @@ from typing import Any
 
 from moxi import config as moxi_config
 
-from .testing import short_dir
-
 #: What a judge may do with a sample call: let it run, let it run with a line for the
 #: model, refuse it, or raise.
 ANSWERS = ("pass", "line", "refuse", "raise")
@@ -127,6 +125,9 @@ class _Reads:
 def _new_home() -> Iterator[dict[str, str]]:
     """A new empty home as this process's environment, put back after."""
     before = dict(os.environ)
+    # The kit imports pytest, which only a test that runs this has loaded.
+    from .testing import short_dir
+
     with short_dir("sk-") as home_dir:
         env = {k: v for k, v in before.items()
                if not (k.startswith("MOXI_") and k.endswith(("_HOME", "_RUNTIME_DIR")))
