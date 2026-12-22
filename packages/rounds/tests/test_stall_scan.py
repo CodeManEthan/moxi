@@ -69,7 +69,9 @@ class World:
         monkeypatch.setattr(notice_timer.folders, "homes", self._homes)
         monkeypatch.setattr(notice_timer.folders, "slugs", self._slugs)
         monkeypatch.setattr(notice_timer.showing, "show", self._show)
-        monkeypatch.setattr(notice_timer.next_step, "read", self._next)
+        monkeypatch.setattr(notice_timer.next_step, "groups_of", self._next)
+        monkeypatch.setattr(notice_timer.open_builds, "read",
+                            lambda *_args, **_kwargs: SimpleNamespace(builds=()))
         monkeypatch.setattr(notice_timer.queue_file, "read", self._queue)
         monkeypatch.setattr(notice_timer, "_commit_time", self._commit)
         if launcher == "stub":
@@ -121,11 +123,9 @@ class World:
             if name in self.project_blind else None,
             round_dir=f"/rounds/{name}", unreadable=None)
 
-    def _next(self, name, **_kwargs):
-        self.next_reads.append(name)
-        if name in self.broken:
-            return {"groups": [], "unreadable": "the log can't be read"}
-        return {"groups": self.groups.get(name, [])}
+    def _next(self, found, **_kwargs):
+        self.next_reads.append(found.name)
+        return self.groups.get(found.name, [])
 
     def _queue(self, repo, env=None):
         found = self.queues.get(repo)
@@ -401,7 +401,7 @@ def test_each_kind_of_touch_starts_a_new_wait_and_an_act_does_not(monkeypatch):
     assert len(again.calls) == 2
 
     state.history.append({"v": 1, "n": 10, "at": log.stamp(WAIT + WAIT + 100),
-                          "actor": "planner", "type": "finding.marked", "id": "B1.L1"})
+                          "actor": "planner", "type": "finding.marked", "id": "B1." + "L" + "1"})
     third = FakeComms()
     drive(world, third, until=WAIT + WAIT + WAIT + WAIT, start=WAIT + WAIT + WAIT + STEP)
     assert third.calls == []
@@ -646,3 +646,311 @@ def test_a_heads_up_is_left_off_when_comms_has_no_room_for_one_or_the_round_has_
     for at in range(0, WAIT + 1, STEP):
         world.scan(at, short, interface=5)
     assert short.calls and all("heads_up" not in call[5] for call in short.calls)
+
+
+class Killed(BaseException):
+    """A pass killed outright, not a comms error the pass catches."""
+
+
+@pytest.mark.parametrize("point", ["before-owner-send", "after-owner-send",
+                                   "before-lead-told-row", "before-owner-sent-row"])
+def test_a_pass_killed_at_any_point_of_the_sending_tells_owner_and_lead_once_each(
+        monkeypatch, point):
+    world = World(monkeypatch)
+    world.add(NAME, fold(opened(), stage(2), commissioned(3)), check("B1"))
+    comms = FakeComms()
+    real_append, real_tell = notices.append, comms.tell
+    armed = {"on": True}
+
+    def kill():
+        armed["on"] = False
+        raise Killed()
+
+    def append(event, **kwargs):
+        if armed["on"] and point == "before-lead-told-row" and (
+                event.get("event") == notices.TOLD and event.get("recipient") == "lead-a"):
+            kill()
+        if armed["on"] and point == "before-owner-sent-row" and (
+                event.get("event") == notices.SENT):
+            kill()
+        return real_append(event, **kwargs)
+
+    def tell(module, sender, key, to, text, **options):
+        if armed["on"] and point == "before-owner-send" and to == ["owner-a"]:
+            kill()
+        found = real_tell(module, sender, key, to, text, **options)
+        if armed["on"] and point == "after-owner-send" and to == ["owner-a"]:
+            kill()
+        return found
+
+    monkeypatch.setattr(notice_timer.notices, "append", append)
+    comms.tell = tell
+    for at in range(0, 4 * WAIT + 1, STEP):
+        try:
+            world.scan(at, comms)
+        except Killed:
+            pass
+    assert not armed["on"]
+    assert sorted(call[3] for call in comms.calls) == [("lead-a",), ("owner-a",)]
+
+
+def test_every_told_row_of_a_pass_is_written_before_the_first_send(monkeypatch):
+    world = World(monkeypatch)
+    world.add(NAME, fold(opened(), stage(2), commissioned(3)), check("B1"))
+    comms = FakeComms()
+    real_tell = comms.tell
+    written_first = []
+
+    def tell(module, sender, key, to, text, **options):
+        written_first.append(sorted(one["recipient"] for one in notices.read()
+                                    if one["event"] == notices.TOLD))
+        return real_tell(module, sender, key, to, text, **options)
+
+    comms.tell = tell
+    drive(world, comms)
+    assert written_first == [["lead-a", "owner-a"], ["lead-a", "owner-a"]]
+
+
+def test_a_pass_writes_no_confirm_row_for_a_row_whose_step_is_unchanged(monkeypatch):
+    world = World(monkeypatch)
+    world.add(NAME, fold(opened(), stage(2), commissioned(3)), check())
+    comms = FakeComms()
+    drive(world, comms, until=WAIT - STEP)
+    assert comms.calls == []
+    frees = [one for one in notices.read() if one["event"] == notices.FREE]
+    assert len(frees) == 1
+    [row] = notices.book().free.values()
+    assert row.confirmed == log.stamp(WAIT - STEP)
+
+
+def test_a_round_that_cannot_be_read_for_the_confirm_gap_restarts_its_wait(monkeypatch):
+    world = World(monkeypatch)
+    world.add(NAME, fold(opened(), stage(2), commissioned(3)), check())
+    plant(at=0, confirmed=0)
+    world.broken.add(NAME)
+    comms = FakeComms()
+    for at in range(STEP, notices.CONFIRM_S + 1, STEP):
+        world.scan(at, comms)
+    assert notices.book().free["free-1"].confirmed == log.stamp(0)
+    world.broken.clear()
+    world.scan(notices.CONFIRM_S + STEP, comms)
+    assert comms.calls == []
+    assert "free-1" not in notices.book().free and len(notices.book().free) == 1
+
+
+def test_a_pass_folds_the_stall_record_once(monkeypatch):
+    world = World(monkeypatch)
+    for name, stage_id in ((NAME, "B1"), ("proj-a/two", "B2")):
+        world.add(name, fold(opened(), stage(2, stage_id), commissioned(3, stage_id)),
+                  check(stage_id))
+    comms = FakeComms()
+    drive(world, comms, until=WAIT - STEP)
+    reads = []
+    real_read = notices.read
+    monkeypatch.setattr(notices, "read", lambda **kwargs: reads.append(1) or real_read(**kwargs))
+    world.scan(WAIT, comms)
+    assert comms.calls and len(reads) == 1
+
+
+def test_the_list_folds_the_stall_record_once(monkeypatch, tmp_path, add_project):
+    add_project("proj-a", notes_root=tmp_path / "notes")
+    for slug in ("one", "two", "three"):
+        opening.open_round(f"proj-a/{slug}", description="a round", by="planner", flow="fix")
+    reads = []
+    real_read = notices.read
+    monkeypatch.setattr(notices, "read", lambda **kwargs: reads.append(1) or real_read(**kwargs))
+    assert len(listing.rounds().rounds) == 3
+    assert len(reads) == 1
+
+
+def test_a_job_or_launch_in_the_worktree_spelled_in_another_case_holds_it_where_case_folds(
+        monkeypatch):
+    monkeypatch.setattr(notice_timer.accounts, "_CASELESS", True)
+    world = World(monkeypatch)
+    world.add(NAME, fold(opened(), stage(2), commissioned(3, worktree="/work/Proj-A")),
+              check())
+    world.jobs.append(job(name=None, stage=None, work_dir="/WORK/proj-a"))
+    comms = FakeComms()
+    quiet(comms, drive(world, comms, until=2 * WAIT))
+
+    world.jobs.clear()
+    world.launches.append({"cwd": "/work/PROJ-A"})
+    quiet(comms, drive(world, comms, until=4 * WAIT, start=2 * WAIT + STEP))
+
+
+def test_a_job_held_row_ends_when_its_round_ends(monkeypatch):
+    world = World(monkeypatch)
+    world.add(NAME, fold(opened(), stage(2), commissioned(3)), check())
+    world.jobs.append(job("held"))
+    comms = FakeComms()
+    world.scan(0, comms)
+    assert notices.book().held
+    world.states[NAME] = fold(opened(), stage(2), commissioned(3), event(4, "round.closed"))
+    world.scan(STEP, comms)
+    assert notices.book().held == {}
+
+
+def test_rows_of_a_round_no_longer_listed_end_and_rows_of_an_unreadable_listing_stay(
+        monkeypatch):
+    world = World(monkeypatch)
+    world.add("proj-a/kept", fold(opened(), stage(2)), check())
+    world.add("proj-a/broken", fold(opened(), stage(2), commissioned(3)), check())
+    world.broken.add("proj-a/broken")
+    plant(name=NAME, identity="gone-free")
+    plant(name="proj-a/broken", identity="broken-free")
+    plant(name="proj-z/elsewhere", identity="elsewhere-free")
+    notices.append({"event": notices.JOB_HELD, "id": "held-gone", "name": NAME,
+                    "scope": "B1"}, now=0)
+    world.scan(STEP, FakeComms())
+    folded = notices.book()
+    assert set(folded.free) == {"broken-free", "elsewhere-free"}
+    assert folded.held == {}
+
+
+def installs_of(monkeypatch, current):
+    """Stub `switch_steps` to give each round's install steps from `current`."""
+    def switch_steps(state, **_kwargs):
+        name = next(name for name, one in world_states.items() if one is state)
+        return tuple((one, SimpleNamespace(by="director")) for one in current.get(name, ()))
+
+    world_states = {}
+    monkeypatch.setattr(notice_timer.next_step, "switch_steps", switch_steps)
+    return world_states
+
+
+def switch_id(n):
+    return "N" + str(n)
+
+
+def install_step(switch_one, stage_id, *, prefix="/opt/app", host="build-host",
+                 at="2026-12-20T00:00:00Z", raised=1):
+    return SimpleNamespace(id=switch_one, stage=stage_id, kind="install", prefix=prefix,
+                           host=host, at=at, raised=raised,
+                           how="update the install with the runbook")
+
+
+class Installs:
+    """Open rounds whose install steps come from `current`, by round name."""
+
+    def __init__(self, monkeypatch, current, *, directors=None):
+        self.current = current
+        self.world = World(monkeypatch)
+        self.states = installs_of(monkeypatch, current)
+        self.settings = settings()
+        self.settings["projects"] = {project: {"director": name}
+                                     for project, name in (directors or {}).items()}
+        self.add("proj-a/plain")
+
+    def add(self, name, *steps_owed):
+        state = fold(opened(lead=f"{name.rsplit('/', 1)[1]}-lead"))
+        self.states[name] = state
+        self.world.add(name, state)
+        if steps_owed:
+            self.current[name] = list(steps_owed)
+
+    def scan(self, at, comms):
+        return notice_timer.scan(settings=self.settings, comms=comms, clock=lambda: at)
+
+
+def kinds(written, kind):
+    return [one for one in written if one["event"] == kind]
+
+
+def test_each_behind_install_gets_one_notice_until_it_is_current(monkeypatch):
+    current = {}
+    rounds = Installs(monkeypatch, current, directors={"proj-a": "director-a"})
+    rounds.add("proj-a/one", install_step("N1", "B1", raised=1))
+    rounds.add("proj-a/two", install_step("N2", "B2", raised=2))
+    rounds.add("proj-a/three", install_step("N3", "B3", raised=3))
+    rounds.add("proj-a/other", install_step("N1", "B4", prefix="/srv/moxi", raised=1))
+    comms = FakeComms()
+
+    assert len(kinds(rounds.scan(0, comms), notices.BEHIND)) == 2
+    rounds.scan(3600, comms)
+    assert len(comms.calls) == 2
+    main_call = next(one for one in comms.calls if "/opt/app" in one[4])
+    assert main_call[3] == ("director-a", "owner-a")
+    assert main_call[5]["to_queue_owner"] is True
+    assert all(words in main_call[4] for words in (
+        "The install at /opt/app on build-host has been behind for 60 minutes",
+        *(f"proj-a/{name} B{n} ({switch_id(n)})"
+          for n, name in ((1, "one"), (2, "two"), (3, "three"))),
+        "update the install with the runbook", "moxi rounds installed")), main_call[4]
+    assert all("stuck" not in one[4] for one in comms.calls)
+    assert notices.stalled_rows("proj-a/one") == []
+
+    rounds.add("proj-a/four", install_step("N4", "B4", at="2026-12-20T01:00:00Z", raised=4))
+    assert kinds(rounds.scan(3660, comms), notices.BEHIND) == []
+    assert len(comms.calls) == 2
+
+    current.clear()
+    for name in ("proj-a/one", "proj-a/two", "proj-a/three", "proj-a/other", "proj-a/four"):
+        rounds.world.states.pop(name)
+    assert len(kinds(rounds.scan(3720, comms), notices.ENDED)) == 2
+
+    rounds.add("proj-a/new", install_step("N1", "B5", at="2026-12-21T00:00:00Z", raised=5))
+    assert len(kinds(rounds.scan(4000, comms), notices.BEHIND)) == 1
+    rounds.scan(7600, comms)
+    assert len(comms.calls) == 3
+
+
+def test_a_behind_install_tells_each_owner_of_its_steps_once(monkeypatch):
+    current = {}
+    rounds = Installs(monkeypatch, current, directors={
+        "proj-a": "director-a", "proj-b": "director-b", "proj-c": "director-c"})
+    rounds.add("proj-a/one", install_step("N1", "B1", raised=1))
+    rounds.add("proj-b/two", install_step("N1", "B1", raised=2))
+    comms = FakeComms()
+
+    assert len(kinds(rounds.scan(0, comms), notices.BEHIND)) == 2
+    rounds.scan(3600, comms)
+    assert sorted(one[3] for one in comms.calls) == [
+        ("director-a", "owner-a"), ("director-b", "owner-a")]
+    assert len({one[2] for one in comms.calls}) == 2
+    (text,) = {one[4] for one in comms.calls}
+    assert "proj-a/one B1 (N1, owed by director-a)" in text
+    assert "proj-b/two B1 (N1, owed by director-b)" in text
+
+    rounds.add("proj-a/three", install_step("N2", "B2", at="2026-12-20T01:00:00Z", raised=3))
+    assert kinds(rounds.scan(3660, comms), notices.BEHIND) == []
+    rounds.scan(7300, comms)
+    assert len(comms.calls) == 2
+
+    rounds.add("proj-c/four", install_step("N1", "B1", at="2026-12-20T02:00:00Z", raised=4))
+    assert len(kinds(rounds.scan(7400, comms), notices.BEHIND)) == 1
+    rounds.scan(11000, comms)
+    rounds.scan(14700, comms)
+    assert len(comms.calls) == 3
+    told_c = comms.calls[2]
+    assert told_c[3] == ("director-c", "owner-a")
+    assert "proj-c/four B1 (N1, owed by director-c)" in told_c[4]
+    assert "proj-a/three B2 (N2, owed by director-a)" in told_c[4]
+
+
+def test_an_install_step_with_no_director_tells_its_own_round_lead(monkeypatch):
+    current = {}
+    rounds = Installs(monkeypatch, current)
+    rounds.add("proj-a/one", install_step("N1", "B1", raised=1))
+    rounds.add("proj-a/two", install_step("N1", "B2", raised=2))
+    comms = FakeComms()
+    rounds.scan(0, comms)
+    rounds.scan(3600, comms)
+    assert sorted(one[3] for one in comms.calls) == [
+        ("one-lead", "owner-a"), ("two-lead", "owner-a")]
+    assert all(one[5]["heads_up"] == "install at /opt/app on build-host behind"
+               for one in comms.calls)
+
+
+def test_an_install_notice_that_was_not_sent_is_sent_once_by_a_later_pass(monkeypatch):
+    current = {}
+    rounds = Installs(monkeypatch, current, directors={"proj-a": "director-a"})
+    rounds.add("proj-a/one", install_step("N1", "B1"))
+    comms = FakeComms()
+    comms.outcome["director-a"] = "raises"
+    rounds.scan(0, comms)
+    rounds.scan(3600, comms)
+    assert comms.calls == []
+    comms.outcome.clear()
+    rounds.scan(4500, comms)
+    rounds.scan(5400, comms)
+    assert [one[3] for one in comms.calls] == [("director-a", "owner-a")]

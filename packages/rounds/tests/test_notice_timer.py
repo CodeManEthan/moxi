@@ -480,7 +480,8 @@ def test_without_stalls_a_pass_does_its_other_jobs_and_reads_no_round(monkeypatc
     def read_no_round(*_args, **_kwargs):
         pytest.fail("a pass that looks for no stall read a round")
 
-    for module, name in ((notice_timer.next_step, "read"), (notice_timer.showing, "show"),
+    for module, name in ((notice_timer.next_step, "groups_of"),
+                         (notice_timer.next_step, "read"), (notice_timer.showing, "show"),
                          (notice_timer.folders, "slugs")):
         monkeypatch.setattr(module, name, read_no_round)
     monkeypatch.setattr(install_steps, "installed", lambda **_kwargs: done.append("installed"))

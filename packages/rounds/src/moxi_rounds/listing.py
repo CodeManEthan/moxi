@@ -258,8 +258,17 @@ def rounds(project: str | None = None, *, ended: bool = False, settings=None,
                 settings=found[0].settings if found else settings, now=now))
         return looked[0]
 
+    record: list[notices.Book] = []
+
+    def stall_record() -> notices.Book:
+        # Fold the stall record once for the whole list, the first time it is asked.
+        if not record:
+            record.append(notices.book())
+        return record[0]
+
     listed = []
     for one in found:
+        stalls_on = one.settings is None or bool(one.settings["notices.tell_stalls"])
         for summary in one.rounds:
             if summary.unreadable is not None:
                 listed.append(Round(summary.name, summary.project, str(summary.log_dir),
@@ -269,10 +278,12 @@ def rounds(project: str | None = None, *, ended: bool = False, settings=None,
                     summary.name, summary.project, str(summary.log_dir),
                     status=summary.status, flow=summary.flow, ended=summary.ended,
                     lead=leads.chosen(summary.lead, one.home.lead),
-                    stalls=tuple(notices.stalled_rows(summary.name,
-                                                      settings=one.settings)),
+                    stalls=tuple(notices.stalled_rows(
+                        summary.name, settings=one.settings,
+                        folded=stall_record() if stalls_on else None)),
                     held_jobs=tuple(notices.held_job_rows(
-                        summary.name, now=now, settings=one.settings)),
+                        summary.name, now=now, settings=one.settings,
+                        folded=stall_record() if stalls_on else None)),
                     step=_step(summary, one, opened, seen=seen.get(summary.name),
                                on_closed=on_closed, read_git=read_git),
                     standing=next((item.body.get("standing")

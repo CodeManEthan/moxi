@@ -4328,6 +4328,11 @@ rounds	packages/rounds/src/moxi_rounds/next_step.py	said = {"round": found.name,
 rounds	packages/rounds/src/moxi_rounds/next_step.py	lines += [line for one in group.get("changed", ())	keep	changed	changed
 rounds	packages/rounds/src/moxi_rounds/next_step.py	shots_dir = places.expand_home(str(move.run.get("folder")))	keep	folder	folder
 rounds	packages/rounds/src/moxi_rounds/next_step.py	shots_dir = places.expand_home(str(run.get("folder")))	keep	folder	folder
+rounds	packages/rounds/src/moxi_rounds/notice_timer.py	if event.get("round") not in (None, piece.name):	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/notice_timer.py	if one.round == name})	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/notice_timer.py	if stage.round is not None:	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/notice_timer.py	recorded_round = _field(job, "round")	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/notice_timer.py	return event.get("round") == piece.name and not event.get("stage")	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/open_builds.py	"""One open build: `round`, the name of the round that holds it, the `build` as its	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/open_builds.py	"own_commits", "hand_merge")	use	"own_commits"	"has_own_commits"
 rounds	packages/rounds/src/moxi_rounds/open_builds.py	"unreadable": list(self.unreadable), "no_folder": list(self.unplaced)}	keep	no_folder	no_folder
@@ -5696,6 +5701,7 @@ rounds	packages/rounds/tests/test_stages.py	test_the_step_up_a_refusal_names_let
 rounds	packages/rounds/tests/test_stages.py	test_the_work_of_a_stage_that_left_is_planned_again_under_a_new_id	name	folder	round_dir
 rounds	packages/rounds/tests/test_stages.py	test_what_a_stages_build_is_follows_the_log	name	folder	round_dir
 rounds	packages/rounds/tests/test_stages.py	test_why_a_stage_stays_says_what_its_build_is	name	folder	round_dir
+rounds	packages/rounds/tests/test_stall_scan.py	return {"job_id": "job-1", "state": state, "round": name, "stage": stage,	keep	round	round
 rounds	packages/rounds/tests/test_state.py	assert [(one.id, one.repo, one.branch, one.round, one.after, one.why, one.version,	keep	round	round
 rounds	packages/rounds/tests/test_state.py	assert after.ended == state.Ended(how="closed", by=None, record=None,	keep	closed	closed
 rounds	packages/rounds/tests/test_state.py	{"id": "B2", "round": "proj-a/a-child", "after": ["B1"]}],	keep	round	round

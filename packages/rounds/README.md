@@ -2398,8 +2398,15 @@ pass in one message, and each round's lead is told its own, once. A lead who is 
 owner is told once. A touch is an event in the round's log that names the work
 (`act.agent` does not), a commit on the build's branch, the end of a queue job of it,
 or a new row about it in the merge queue's file. Touched work starts its wait over.
-One message is written down before it is sent, and a later pass sends it again only
-when comms holds nothing for it and no result was recorded.
+Every message of a pass is written down before the first is sent, and a later pass
+sends one again only when comms holds nothing for it and no result was recorded. A
+stall counts as told for each recipient apart: a pass that stops after the owner's
+message and before a lead's tells that lead on the next pass, and the owner nothing
+more. A pass confirms the stalls it found still free in its own `pass` row; a stall
+gets a row of its own again only when its step changes. A stall no pass has confirmed
+for 45 minutes, as when its round can't be read, starts its wait over. The stalls and
+held jobs of a round that ended, or that its project no longer lists, end; those of a
+round or project that can't be listed stay.
 
 Where comms offers the heads-up (its interface 6), the tell names the stall's subject,
 `<round> <stage> stuck at <step>`, or `N stages stuck` for several, and comms sends
@@ -2422,7 +2429,21 @@ notice waits for a later lander to retry it, and no stall is found or told.
 When the launcher, a repo's merge queue, a round's log or git can't be read, the pass
 neither tells nor ends a row that depends on it, and says so on its error output. No
 launcher installed means there are no jobs to read, and the rest of the rule holds.
-A launcher older than interface 7 is treated as unreadable.
+A launcher older than interface 7 is treated as unreadable. A job's folder or a
+session's folder is the work's place by the core's path rule: symlinks resolved, and
+case folded on macOS and Windows.
+
+An install step is not operator work, and it is not a stall. The timer keeps one wait
+for each install prefix and host that is behind, from its oldest open install step.
+Its one notice names every round and stage that install does not carry and both the
+recorded update line and `moxi rounds installed`. A later landing adds another step to
+`next` and `show` but sends no second notice. Once an installed run closes all of that
+install's steps, its next landing starts a new wait. Each step is owed by its project's
+director, or by its round's lead when no director is set, and every owner of a step
+there gets the notice once, as its named copy, with the queue owner. When the steps
+have more than one owner, the notice names each step's (`owed by <name>`). An owner
+whose first step there lands while the install is still behind starts its own wait and
+is told once; a later step for an owner already told sends nothing.
 
 `notices.tell_stalls` (true by default) is the switch of the stall part alone. Set it
 to false and the timer still closes install steps, retries lander notices, Landed

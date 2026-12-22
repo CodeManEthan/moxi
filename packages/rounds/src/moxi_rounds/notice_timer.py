@@ -8,7 +8,14 @@ ready, a round's own step that was claimed or whose design is frozen, or a switc
 lead owes), that nothing has in hand, and that nothing has touched for the whole set
 time. The wait starts when a pass first finds it free. The queue owner is told every
 stall of the pass in one message, and each round's lead is told its own, once; a lead
-who is the owner is told once. Where comms offers the heads-up
+who is the owner is told once. A stall counts as told for each recipient apart, and
+every message of a pass is written before the first is sent, so a pass that dies
+part way loses none and sends none twice.
+
+An install step is not a stall. An install that is behind keeps one wait for each
+owner of its steps (the project's director, or the round's lead with none), and once
+the set time has passed tells the queue owner, with that owner as a named copy, every
+round and stage the install lacks and how to update it. Where comms offers the heads-up
 (`telling.HEADS_UP_INTERFACE`), that tell carries `subject`: `<round> <stage> stuck at
 <step>`, or `N stages stuck` for several, so comms sends one heads-up when the lead's
 session is cold.
@@ -23,11 +30,12 @@ import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from moxi import modules, times
+from moxi import accounts, modules, times
 
 from . import (builds, ending, flows, folders, gitreads, landed, leads, log, needs,
-               next_step, notices, on_hold, places, queue_file, showing, stages, starting,
-               steps, switches, telling, versions, write)
+               next_step, notices, on_hold, open_builds, places, queue_file, showing, stages,
+               starting, steps, switches, telling, versions, write)
+from .gitreads import Snapshots
 from . import state as states
 from . import settings as own
 from .errors import RoundsError, UnfencedTest
@@ -155,11 +163,12 @@ def _comms(comms, interface: int) -> tuple:
 
 
 def _retry_stalls(comms, *, env=None, now: float | None = None,
-                  resend: bool = False, interface: int = telling.HEADS_UP_INTERFACE
-                  ) -> list[dict]:
+                  resend: bool = False, interface: int = telling.HEADS_UP_INTERFACE,
+                  folded: notices.Book | None = None) -> list[dict]:
     """Finish teller keys already handed to comms, and, with `resend`, send again each
     told stall message comms holds nothing for. A told row that already has a sent row
-    is left as it is."""
+    is left as it is. `folded` is the pass's book, read now when left out; each sent
+    row written is folded into it."""
     if comms is None:
         return []
     try:
@@ -171,9 +180,9 @@ def _retry_stalls(comms, *, env=None, now: float | None = None,
         raise
     except Exception:  # a later timer pass retries the same durable teller keys
         pass
-    folded = notices.book(env=env)
+    folded = notices.book(env=env) if folded is None else folded
     written = []
-    for told in folded.told.values():
+    for told in list(folded.told.values()):
         if told.id in folded.sent:
             continue
         held = _held_tell(comms, told.key)
@@ -184,6 +193,7 @@ def _retry_stalls(comms, *, env=None, now: float | None = None,
         event = notices.append({"event": notices.SENT, "told": told.id,
                                 "delivery": _deliveries(comms, held)},
                                env=env, now=now)
+        folded.add(event)
         written.append(event)
     return written
 
@@ -255,12 +265,24 @@ def _held_tell(comms, key) -> object | None:
 
 def _send_told(comms, told: notices.ToldRow, *, interface: int):
     """Send the message `told` already wrote, under its own key. None when comms
-    raises or holds no result: no sent row is written for that."""
-    if comms is None or not told.recipient:
+    raises or holds no result: no sent row is written for that. An install notice goes
+    to the queue owner, with its recipient as a named copy."""
+    if comms is None or not (told.recipient or told.install):
         return None
     heads = {}
     if told.heads_up and interface >= telling.HEADS_UP_INTERFACE:
         heads["heads_up"] = told.heads_up
+    if told.install:
+        try:
+            return comms.tell(telling.MODULE, telling.SENDER, tuple(told.key),
+                              [told.recipient] if told.recipient else [], told.text,
+                              to_queue_owner=True, split=True, retry_reserved=True,
+                              fields={"recipient": told.recipient, "told": told.id,
+                                      "install": told.install}, **heads)
+        except UnfencedTest:
+            raise
+        except Exception:  # the told row stays, and the next pass sends it once
+            return None
     fields = {"recipient": told.recipient, "told": told.id}
     if len(told.stalls) == 1:
         fields["scope"] = told.stalls[0]["scope"]
@@ -278,12 +300,13 @@ def _send_told(comms, told: notices.ToldRow, *, interface: int):
 
 
 def _same_place(left, right) -> bool:
-    """Whether two paths are the same place, case-folded where the system folds it."""
+    """Whether two paths are the same place by the core's path rule
+    (`moxi.accounts.path_key`): symlinks resolved, and case folded where the file
+    system folds it, macOS and Windows."""
     if not left or not right:
         return False
     try:
-        return (os.path.normcase(os.path.realpath(left))
-                == os.path.normcase(os.path.realpath(right)))
+        return accounts.path_key(str(left)) == accounts.path_key(str(right))
     except OSError:
         return (os.path.normcase(os.path.abspath(str(left)))
                 == os.path.normcase(os.path.abspath(str(right))))
@@ -418,9 +441,19 @@ def _own_started(state, step: str) -> bool:
     return claimed or frozen
 
 
-def _pieces(shown, settings) -> tuple[list[_Piece], bool, bool]:
-    """Started work of one open round, whether its switch steps could not be read,
-    and whether its project's log could not be read."""
+@dataclass
+class _Install:
+    """One install step a round owes: the switch, its round, and the step's owner."""
+
+    switch: switches.Switch
+    name: str
+    owner: str
+
+
+def _pieces(shown, settings) -> tuple[list[_Piece], list[_Install], bool, bool]:
+    """Started work of one open round, its install steps, whether its switch steps
+    could not be read, and whether its project's log could not be read. An install
+    step is not a piece: it is told by its install."""
     state = shown.state
     lead = _lead_name(state, shown)
     project_blind = getattr(shown, "register_unreadable", None) is not None
@@ -443,19 +476,24 @@ def _pieces(shown, settings) -> tuple[list[_Piece], bool, bool]:
             found.append(_Piece(shown.name, notices.WHOLE, step, lead,
                                 places=(str(shown.round_dir),)))
     if project_blind:
-        return found, True, True
+        return found, [], True, True
     try:
         due = next_step.switch_steps(state)
     except UnfencedTest:
         raise
     except Exception:
-        return found, True, False
+        return found, [], True, False
+    installs = []
     for one, _owed in due:
+        if getattr(one, "kind", None) == switches.INSTALL:
+            director = own.build_setting(settings, shown.name.split("/", 1)[0], "director")
+            installs.append(_Install(one, shown.name, str(director or lead or "")))
+            continue
         if one.stage and stages.build_of(state, one.stage) != stages.FINISHED:
             continue
         found.append(_Piece(shown.name, one.stage or notices.WHOLE, f"switch {one.id}",
                             lead))
-    return found, False, False
+    return found, installs, False, False
 
 
 def _stage_piece(shown, state, stage, lead, register, settings, *,
@@ -596,6 +634,8 @@ def _begin(piece: _Piece, *, env, now: float) -> dict:
 
 
 def _confirm(row: notices.FreeRow, step: str, *, env, now: float) -> dict:
+    """A free row whose step changed: the new step, confirmed now. A row whose step is
+    unchanged is confirmed by the pass row."""
     return notices.append({"event": notices.FREE, "id": row.id, "name": row.name,
                            "scope": row.scope, "step": step,
                            "confirmed": log.stamp(now)}, env=env, now=now)
@@ -605,19 +645,21 @@ def _end(identity: str, *, env, now: float) -> dict:
     return notices.append({"event": notices.ENDED, "id": identity}, env=env, now=now)
 
 
-def _ended_since(env, now: float) -> str:
-    rows = list(notices.book(env=env).free.values())
+def _ended_since(folded: notices.Book, now: float) -> str:
+    rows = list(folded.free.values())
     if not rows:
         return log.stamp(now)
     return min(row.at for row in rows)
 
 
-def _load_rounds(settings) -> tuple[list, list[str]]:
-    """Each round `showing.show` can see, and a line for each project or round whose
-    log could not be read."""
+def _load_rounds(settings) -> tuple[list, list[str], dict[str, set[str]]]:
+    """Each round `showing.show` can see, a line for each project or round whose log
+    could not be read, and, for each project whose rounds were listed, every round
+    listed there, readable or not."""
     homes, failed = folders.homes(settings)
     problems = [f"{one.project}: {one.reason}" for one in failed]
     found = []
+    listed: dict[str, set[str]] = {}
     for home in homes:
         try:
             slugs = folders.slugs(home.rounds_dir)
@@ -626,15 +668,17 @@ def _load_rounds(settings) -> tuple[list, list[str]]:
         except RoundsError as exc:
             problems.append(f"{home.project}: {exc.reason}")
             continue
+        names = listed.setdefault(home.project, set())
         for slug in slugs:
             name = f"{home.project}/{slug}"
+            names.add(name)
             try:
                 found.append(showing.show(name, settings=settings, refresh=False))
             except UnfencedTest:
                 raise
             except RoundsError as exc:
                 problems.append(f"{name}: {exc.reason}")
-    return found, problems
+    return found, problems, listed
 
 
 def _open_pairs(loaded) -> list[tuple[str, object]]:
@@ -653,10 +697,11 @@ def _jobs_of(piece: _Piece, jobs) -> list:
     return [job for job in jobs if _job_of(job, piece) and _open_job(job)]
 
 
-def _mark_held_jobs(by_key, hands, jobs, folded: notices.Book, *, seen: set,
+def _mark_held_jobs(by_key, hands, jobs, folded: notices.Book, *, settled,
                     blind_names: set, env, now: float) -> list[dict]:
     """Write a job-held row the first time a stage's only open jobs are held, and
-    end it when that stops. No message."""
+    end it when that stops, or when its round ended or is no longer listed
+    (`settled` says which rounds were read). No message."""
     open_held = {(row.name, row.scope): row for row in folded.held.values()}
     still = set()
     written = []
@@ -674,7 +719,7 @@ def _mark_held_jobs(by_key, hands, jobs, folded: notices.Book, *, seen: set,
                     {"event": notices.JOB_HELD, "id": "held-" + secrets.token_hex(8),
                      "name": piece.name, "scope": piece.scope}, env=env, now=now))
     for (name, scope), row in open_held.items():
-        if name in blind_names or name not in seen:
+        if name in blind_names or not settled(name):
             continue
         if (name, scope) not in still:
             written.append(_end(row.id, env=env, now=now))
@@ -725,9 +770,39 @@ def _heads(items) -> str:
     return f"{len(items)} stages stuck"
 
 
-def _send_ready(ready, *, comms, interface: int, env, now: float) -> list[dict]:
-    """Write one told row per message, then send it. The queue owner gets every
-    stall; each lead gets its own rounds, unless that lead is the owner."""
+@dataclass
+class _Told:
+    """Who has been told each free row: `to` the recipients by free id, `owner` the
+    free ids the queue owner has been told."""
+
+    to: dict[str, set[str]]
+    owner: set[str]
+
+    @classmethod
+    def of(cls, folded: notices.Book) -> _Told:
+        to: dict[str, set[str]] = {}
+        owner: set[str] = set()
+        for one in folded.told.values():
+            for stall in one.stalls:
+                to.setdefault(stall["free"], set()).add(one.recipient)
+                if one.owner:
+                    owner.add(stall["free"])
+        return cls(to, owner)
+
+    def owner_told(self, free_id: str) -> bool:
+        return free_id in self.owner
+
+    def lead_told(self, free_id: str, lead: str | None) -> bool:
+        return not lead or lead in self.to.get(free_id, ())
+
+    def all_told(self, free_id: str, lead: str | None) -> bool:
+        return self.owner_told(free_id) and self.lead_told(free_id, lead)
+
+
+def _stall_messages(ready, *, comms, told: _Told) -> list[dict]:
+    """The told rows of this pass's stalls, not yet written. The queue owner gets every
+    stall it has not been told; each lead gets its own rounds' stalls it has not been
+    told, unless that lead is the owner."""
     if not ready or comms is None:
         return []
     try:
@@ -747,42 +822,160 @@ def _send_ready(ready, *, comms, interface: int, env, now: float) -> list[dict]:
         lines.append((row, piece, group, _line(row, group)))
     by_lead: dict[str | None, list] = {}
     for item in lines:
-        by_lead.setdefault(item[1].lead, []).append(item)
-    messages = [(owner, lines)]
+        if not told.lead_told(item[0].id, item[1].lead):
+            by_lead.setdefault(item[1].lead, []).append(item)
+    messages = [(owner, [item for item in lines if not told.owner_told(item[0].id)])]
     for lead, theirs in by_lead.items():
         if lead and lead != owner:
             messages.append((lead, theirs))
-    written = []
+    found = []
     for recipient, items in messages:
+        if not items:
+            continue
         stalls = [{"name": row.name, "scope": row.scope, "step": row.step,
                    "free": row.id, "since": row.at} for row, _piece, _group, _line in items]
         heads = (_heads(items) if any(piece.lead == recipient
                                       for _row, piece, _group, _line in items) else None)
         told_id = secrets.token_hex(8)
-        event = notices.append(
-            {"event": notices.TOLD, "id": told_id, "recipient": recipient,
-             "owner": recipient == owner, "text": _words(items), "stalls": stalls,
-             "key": ["stalls", recipient, told_id], "heads_up": heads},
-            env=env, now=now)
-        written.append(event)
-        told = notices.book(env=env).told.get(told_id)
-        if told is None:
-            continue
+        found.append({"event": notices.TOLD, "id": told_id, "recipient": recipient,
+                      "owner": recipient == owner, "text": _words(items),
+                      "stalls": stalls, "key": ["stalls", recipient, told_id],
+                      "heads_up": heads})
+    return found
+
+
+def _missing(steps_owed: list[dict]) -> str:
+    """The install's steps as a notice lists them, each with its owner when they are
+    not all one owner's."""
+    named = len({one["owner"] for one in steps_owed}) > 1
+
+    def owed(one) -> str:
+        whose = f", owed by {one['owner']}" if named and one["owner"] else ""
+        stage = f" {one['stage']}" if one["stage"] else ""
+        return f"{one['round_name']}{stage} ({one['id']}{whose})"
+
+    return ", ".join(owed(one) for one in steps_owed)
+
+
+def _behind(installs: list[_Install], folded: notices.Book, settled, *, settings, env,
+            now: float) -> tuple[list[dict], list[dict]]:
+    """The installs that are behind: begin a wait for each install prefix, host and
+    owner of a step there, end the wait of one no step is owed for any more once the
+    rounds it named were read, and give the told row, not yet written, of each wait
+    that has run the set time and was not told. The notice names every round and stage
+    the install lacks, and how to update it."""
+    by_place: dict[tuple[str, str], list[_Install]] = {}
+    for one in installs:
+        place = (str(one.switch.prefix or ""), str(one.switch.host or ""))
+        by_place.setdefault(place, []).append(one)
+    open_rows = {(row.prefix, row.host, row.owner): row for row in folded.behind.values()}
+    told = {one.install for one in folded.told.values() if one.install}
+    written: list[dict] = []
+    messages: list[dict] = []
+    current = set()
+    for (prefix, host), rows in by_place.items():
+        rows.sort(key=lambda one: (str(one.switch.at or ""), one.name,
+                                   int(one.switch.raised or 0)))
+        owners: dict[str, list[_Install]] = {}
+        for one in rows:
+            owners.setdefault(one.owner, []).append(one)
+        for owner, theirs in owners.items():
+            current.add((prefix, host, owner))
+            row = open_rows.get((prefix, host, owner))
+            if row is None:
+                written.append(notices.append(
+                    {"event": notices.BEHIND, "id": "behind-" + secrets.token_hex(8),
+                     "prefix": prefix, "host": host, "owner": owner,
+                     "rounds": sorted({one.name for one in theirs})}, env=env, now=now))
+                continue
+            minutes = own.round_setting(settings, theirs[0].name.split("/", 1)[0],
+                                        "stall_notice_minutes")
+            waited = notices.elapsed(row.at, now)
+            if row.id in told or waited < float(minutes) * 60:
+                continue
+            steps_owed = [{"id": one.switch.id, "stage": one.switch.stage,
+                           "round_name": one.name, "owner": one.owner} for one in rows]
+            how = "; ".join(dict.fromkeys(
+                str(one.switch.how or "update the install").rstrip(".") for one in rows))
+            text = (f"The install at {prefix} on {host} has been behind for "
+                    f"{max(int(minutes), int(waited // 60))} minutes. It does not carry: "
+                    f"{_missing(steps_owed)}. {how}. Then close the steps with: "
+                    "moxi rounds installed")
+            told_id = secrets.token_hex(8)
+            messages.append({"event": notices.TOLD, "id": told_id, "recipient": owner,
+                             "owner": False, "text": text, "stalls": [],
+                             "key": ["stalls", "install", told_id],
+                             "heads_up": (f"install at {prefix} on {host} behind"
+                                          if owner else None),
+                             "install": row.id})
+    for key, row in open_rows.items():
+        if key not in current and all(settled(name) for name in row.rounds):
+            written.append(_end(row.id, env=env, now=now))
+    return written, messages
+
+
+def _send_all(messages: list[dict], *, comms, interface: int, env,
+              now: float) -> list[dict]:
+    """Write every told row of the pass, then send each under its own key and write
+    its sent row. A pass that dies part way leaves told rows the next pass sends."""
+    written = [notices.append(one, env=env, now=now) for one in messages]
+    sent = []
+    for event in written:
+        told = notices.told_row(event)
         held = _send_told(comms, told, interface=interface)
         if held is None or _trying(held):
             continue
-        written.append(notices.append(
-            {"event": notices.SENT, "told": told_id,
+        sent.append(notices.append(
+            {"event": notices.SENT, "told": told.id,
              "delivery": _deliveries(comms, held)}, env=env, now=now))
-    return written
+    return written + sent
 
 
-def _tell_free(loaded, *, settings, env, comms, interface: int, now: float) -> list[dict]:
-    """Judge the loaded rounds and tell the stalls that have waited. A source that
-    can't be read leaves the rows that depend on it, and is named on stderr."""
+class _BuildsOnce:
+    """Each repo's open builds, read once in a pass (`open_builds.read`), and given by
+    round as `next` would read them for itself."""
+
+    def __init__(self, settings):
+        self.settings = settings
+        self.heads = Snapshots()
+        self.repos: dict[str, object] = {}
+
+    def of(self, name: str, state) -> dict:
+        opened = [one for one in builds.builds(state) if one.ended is None
+                  and builds.current(state, one.stage) == one]
+        found: dict = {}
+        for repo in dict.fromkeys(one.repo for one in opened):
+            if repo not in self.repos:
+                try:
+                    self.repos[repo] = open_builds.read(repo, settings=self.settings,
+                                                        heads=self.heads)
+                except RoundsError:
+                    self.repos[repo] = None
+            listed = self.repos[repo]
+            if listed is not None:
+                found.update({one.build.stage: one for one in listed.builds
+                              if one.round == name})
+        return found
+
+
+def _tell_free(loaded, *, settings, env, comms, interface: int, now: float,
+               folded: notices.Book | None = None,
+               listed: dict[str, set[str]] | None = None) -> list[dict]:
+    """Judge the loaded rounds and tell the stalls that have waited, and the installs
+    that are behind. A source that can't be read leaves the rows that depend on it,
+    and is named on stderr. `folded` is the record as the pass read it, read now when
+    left out; `listed` is each project's rounds as `_load_rounds` listed them, so the
+    rows of a round no longer listed end."""
     written: list[dict] = []
+    folded = notices.book(env=env) if folded is None else folded
+    listed = {} if listed is None else listed
+
+    def gone(name: str) -> bool:
+        project = name.split("/", 1)[0]
+        return project in listed and name not in listed[project]
+
     try:
-        jobs, launches = _read_launcher(_ended_since(env, now))
+        jobs, launches = _read_launcher(_ended_since(folded, now))
     except UnfencedTest:
         raise
     except Exception as exc:
@@ -797,27 +990,27 @@ def _tell_free(loaded, *, settings, env, comms, interface: int, now: float) -> l
         if not isinstance(state, states.State):
             if getattr(shown, "unreadable", None) is not None or state is None:
                 _say(f"{name}: its log can't be read")
-                prepared.append((shown, None, False, False))
+                prepared.append((shown, None, [], False, False))
             continue
         if getattr(shown, "unreadable", None) is not None:
             _say(f"{name}: its log can't be read")
-            prepared.append((shown, None, False, False))
+            prepared.append((shown, None, [], False, False))
             continue
         if ending.how(state) is not None or state.status != states.OPEN:
-            prepared.append((shown, [], False, False))
+            prepared.append((shown, [], [], False, False))
             continue
         try:
-            pieces, switches_blind, project_blind = _pieces(shown, settings)
+            pieces, installs, switches_blind, project_blind = _pieces(shown, settings)
         except UnfencedTest:
             raise
         except Exception as exc:
             _say(f"{name}: its log can't be read ({exc})")
-            prepared.append((shown, None, False, False))
+            prepared.append((shown, None, [], False, False))
             continue
         for piece in pieces:
             if piece.repo:
                 repos.add(piece.repo)
-        prepared.append((shown, pieces, switches_blind, project_blind))
+        prepared.append((shown, pieces, installs, switches_blind, project_blind))
     queues = {}
     for repo in sorted(repos):
         try:
@@ -827,15 +1020,16 @@ def _tell_free(loaded, *, settings, env, comms, interface: int, now: float) -> l
         except Exception as exc:
             queues[repo] = exc
             _say(f"{repo}: its merge queue can't be read ({exc})")
-    folded = notices.book(env=env)
     open_rows = dict(folded.free)
-    told = {stall["free"] for one in folded.told.values() for stall in one.stalls}
+    told = _Told.of(folded)
     seen: set[str] = set()
+    switches_read: set[str] = set()
     ended_rounds: set[str] = set()
     blind_names: set[str] = set()
     by_key: dict[tuple, tuple] = {}
     hands: dict[tuple, str] = {}
-    for shown, pieces, switches_blind, project_blind in prepared:
+    installs_owed: list[_Install] = []
+    for shown, pieces, installs, switches_blind, project_blind in prepared:
         name = shown.name
         if pieces is None:
             blind_names.add(name)
@@ -845,6 +1039,9 @@ def _tell_free(loaded, *, settings, env, comms, interface: int, now: float) -> l
             ended_rounds.add(name)
             continue
         seen.add(name)
+        installs_owed.extend(installs)
+        if not switches_blind and not project_blind:
+            switches_read.add(name)
         if project_blind:
             for row in open_rows.values():
                 if row.name == name and row.scope != notices.WHOLE:
@@ -858,13 +1055,32 @@ def _tell_free(loaded, *, settings, env, comms, interface: int, now: float) -> l
             by_key[key] = (piece, shown)
             if hands.get(key) != "blind":
                 hands[key] = _apply_hand(piece, jobs, launches, queues)
+
+    def settled(name: str) -> bool:
+        return name in seen or name in ended_rounds or gone(name)
+
     written.extend(_mark_held_jobs(
-        by_key, hands, jobs, folded, seen=seen, blind_names=blind_names, env=env, now=now))
+        by_key, hands, jobs, folded, settled=settled, blind_names=blind_names,
+        env=env, now=now))
+    confirmed_now: set[str] = set()
+
+    def restart(row: notices.FreeRow, piece: _Piece) -> None:
+        written.append(_end(row.id, env=env, now=now))
+        open_rows.pop(row.id, None)
+        begun = _begin(piece, env=env, now=now)
+        written.append(begun)
+        _park(open_rows, piece, begun)
+        confirmed_now.add(begun["id"])
+
     candidates = []
     for row in list(open_rows.values()):
         key = _row_key(row)
-        if (row.name in blind_names or hands.get(key) == "blind"
-                or (row.name not in seen and row.name not in ended_rounds)):
+        if row.name in blind_names or hands.get(key) == "blind":
+            continue
+        if row.name not in seen and row.name not in ended_rounds:
+            if gone(row.name):
+                written.append(_end(row.id, env=env, now=now))
+                open_rows.pop(row.id, None)
             continue
         found = by_key.get(key)
         if row.name in ended_rounds or found is None or hands.get(key) == "held":
@@ -874,23 +1090,18 @@ def _tell_free(loaded, *, settings, env, comms, interface: int, now: float) -> l
         piece, shown = found
         queue = queues.get(piece.repo) if piece.repo else None
         if _touched(piece, shown.state, row.at, jobs, queue):
-            written.append(_end(row.id, env=env, now=now))
-            open_rows.pop(row.id, None)
             if hands.get(key) == "free":
-                begun = _begin(piece, env=env, now=now)
-                written.append(begun)
-                _park(open_rows, piece, begun)
+                restart(row, piece)
+            else:
+                written.append(_end(row.id, env=env, now=now))
+                open_rows.pop(row.id, None)
             continue
         if notices.elapsed(row.confirmed, now) >= notices.CONFIRM_S:
-            written.append(_end(row.id, env=env, now=now))
-            open_rows.pop(row.id, None)
-            begun = _begin(piece, env=env, now=now)
-            written.append(begun)
-            _park(open_rows, piece, begun)
+            restart(row, piece)
             continue
         minutes = own.round_setting(settings, row.name.split("/", 1)[0],
                                     "stall_notice_minutes")
-        due = (row.id not in told
+        due = (not told.all_told(row.id, piece.lead)
                and notices.elapsed(row.at, now) >= float(minutes) * 60)
         if due and piece.repo and piece.branch:
             try:
@@ -901,57 +1112,68 @@ def _tell_free(loaded, *, settings, env, comms, interface: int, now: float) -> l
                 _say(f"{piece.repo}: git can't be read ({exc})")
                 continue
             if committed is not None and notices.elapsed(row.at, float(committed)) > 0:
-                written.append(_end(row.id, env=env, now=now))
-                open_rows.pop(row.id, None)
-                begun = _begin(piece, env=env, now=now)
-                written.append(begun)
-                _park(open_rows, piece, begun)
+                restart(row, piece)
                 continue
         if due:
             candidates.append((row, piece, shown))
             continue
-        confirmed = _confirm(row, row.step, env=env, now=now)
-        written.append(confirmed)
-        open_rows[row.id] = notices.FreeRow(
-            row.id, row.name, row.scope, row.step, row.at, confirmed["confirmed"])
+        confirmed_now.add(row.id)
     open_keys = {_row_key(row) for row in open_rows.values()}
     for key, (piece, _shown) in by_key.items():
         if hands.get(key) == "free" and key not in open_keys:
-            written.append(_begin(piece, env=env, now=now))
+            begun = _begin(piece, env=env, now=now)
+            written.append(begun)
+            confirmed_now.add(begun["id"])
     by_round: dict[str, list] = {}
     for item in candidates:
         if item[0].id in open_rows:
             by_round.setdefault(item[0].name, []).append(item)
     ready = []
+    builds_of = _BuildsOnce(settings)
     for name, items in by_round.items():
+        shown = items[0][2]
         try:
-            data = next_step.read(name, settings=settings, run_trial=False)
+            groups = next_step.groups_of(shown, settings=settings,
+                                         read=builds_of.of(name, shown.state),
+                                         run_trial=False) or ()
         except UnfencedTest:
             raise
         except Exception as exc:
             _say(f"{name}: its next step can't be read ({exc})")
             continue
-        if data.get("unreadable"):
-            _say(f"{name}: its log can't be read")
-            continue
-        groups = data.get("groups") or ()
-        state = items[0][2].state
+        state = shown.state
         for row, piece, shown in items:
             group = _group_for(groups, piece)
             if group is None:
                 written.append(_end(row.id, env=env, now=now))
+                open_rows.pop(row.id, None)
                 continue
             if notices.operator_wait(group, state):
                 written.append(_end(row.id, env=env, now=now))
-                written.append(_begin(piece, env=env, now=now))
+                open_rows.pop(row.id, None)
+                begun = _begin(piece, env=env, now=now)
+                written.append(begun)
+                confirmed_now.add(begun["id"])
                 continue
             step = str(group.get("step") or row.step)
-            confirmed = _confirm(row, step, env=env, now=now)
-            written.append(confirmed)
+            stamp = log.stamp(now)
+            if step != row.step:
+                confirmed = _confirm(row, step, env=env, now=now)
+                written.append(confirmed)
+                stamp = confirmed["confirmed"]
+            confirmed_now.add(row.id)
             ready.append((notices.FreeRow(row.id, row.name, row.scope, step, row.at,
-                                          confirmed["confirmed"]), piece, group))
-    written.extend(_send_ready(ready, comms=comms, interface=interface, env=env, now=now))
-    written.append(notices.append({"event": notices.PASS}, env=env, now=now))
+                                          stamp), piece, group))
+    behind_rows, install_messages = _behind(installs_owed, folded, lambda name: (
+        name in switches_read or name in ended_rounds or gone(name)),
+        settings=settings, env=env, now=now)
+    written.extend(behind_rows)
+    messages = _stall_messages(ready, comms=comms, told=told) + (
+        install_messages if comms is not None else [])
+    written.extend(_send_all(messages, comms=comms, interface=interface, env=env, now=now))
+    unconfirmed = sorted(one for one in open_rows if one not in confirmed_now)
+    written.append(notices.append({"event": notices.PASS, "unconfirmed": unconfirmed},
+                                  env=env, now=now))
     return written
 
 
@@ -991,7 +1213,8 @@ def scan(*, settings=None, env=None, comms=telling.LOAD,
     the ones that have been free for the set time. Return the notice events this pass
     appended. While `notices.tell_stalls` is false it reads no round for stalls and
     records none. `comms` is comms' API at `interface` (None for none), `LOAD` to load
-    it. The whole pass reads each needed round's log once while it is unchanged."""
+    it. The whole pass reads each needed round's log once while it is unchanged, and
+    folds the stall record once."""
     with needs.reading():
         return _scan(settings=settings, env=env, comms=comms, interface=interface,
                      clock=clock)
@@ -1003,22 +1226,26 @@ def _scan(*, settings, env, comms, interface: int, clock) -> list[dict]:
     now = clock()
     opened = None
     loaded: list = []
+    listed: dict[str, set[str]] = {}
     if settings["notices.tell_stalls"]:
-        loaded, problems = _load_rounds(settings)
+        loaded, problems, listed = _load_rounds(settings)
         for line in problems:
             _say(line)
         opened = _open_pairs(loaded)
     _close_installed(settings=settings, opened=opened)
     api, interface = _comms(comms, interface)
     _lander_retries(env=env, comms=api, settings=settings)
+    folded = (notices.book(env=env)
+              if api is not None or settings["notices.tell_stalls"] else None)
     written = _retry_stalls(api, env=env, now=now,
                             resend=bool(settings["notices.tell_stalls"]),
-                            interface=interface)
+                            interface=interface, folded=folded)
     _start_ready(settings=settings, env=env, comms=api)
     if not settings["notices.tell_stalls"]:
         return written
     written.extend(_tell_free(loaded, settings=settings, env=env, comms=api,
-                              interface=interface, now=now))
+                              interface=interface, now=now, folded=folded,
+                              listed=listed))
     return written
 
 
