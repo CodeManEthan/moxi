@@ -49,8 +49,9 @@ hard marker is there and can't be read and the record doesn't show the refusal i
 on any other error of its own. An agent the ceiling hasn't read before, whose session's
 listing of subagents read whole and doesn't hold it yet, is no fault: its record isn't
 written yet (`_agent_source`). A refusal already earned stands: an agent latched in
-memory, or by its hard marker on disk where the latch is read before the record, is
-refused even when its record can't be read now. A marker that can't be written is no
+memory, or by the plain rule's hard marker on disk, is refused even when its record can't
+be read now. A scope's hard marker is named by a mark that only the record gives, so in a
+new process it holds once the record reads. A marker that can't be written is no
 fault: the verdict stands, held in memory. Each fault is logged once per kind and process.
 The guard's `on_error` is `allow`, so where someone is asked turns lets the call run with
 one line that says it was not checked.
@@ -361,12 +362,12 @@ def decide(call, *, now: float | None = None, env=None):
                 scoped = _scope_read(agent, call, r, harness, session_id, agent_id, env,
                                      where)
             except Exception:
-                if agent.latched is not None and agent.scope is not None:
-                    # A refusal already earned stands while the record can't be read.
-                    return _wrap_up(call, r, agent.latched[1], None, scope=agent.scope,
-                                    handoff_root=agent.handoff_root,
-                                    estimate=agent.estimate)
-                raise
+                # A refusal already earned stands while the record can't be read.
+                held = _held_growth(agent, r, where)
+                if held is None:
+                    raise
+                return _wrap_up(call, r, held, None, scope=agent.scope,
+                                handoff_root=agent.handoff_root, estimate=agent.estimate)
             if scoped is not None:
                 return _scope_decide(agent, call, r, where, scoped, now=now, env=env)
             if not agent.scope_checked:
@@ -410,6 +411,21 @@ def decide(call, *, now: float | None = None, env=None):
         if first:
             return _allow(fill(r.warning_text, growth=growth, current=current, hard=r.hard))
     return None
+
+
+def _held_growth(agent: _Agent, r: Rules, where) -> int | None:
+    """The growth an agent already refused was latched with, when its record can't be read:
+    held in memory, whether a scope or the plain rule latched it, else in the plain rule's
+    hard marker. None when neither shows it; a scope's marker is named by a mark that only
+    the record gives."""
+    if agent.latched is not None:
+        return agent.latched[1]
+    if where is None or r.warn <= 0 or r.hard <= 0:
+        return None
+    try:
+        return read_hard(where, r.hard)
+    except Unchecked:                        # the caller raises what the record's read met
+        return None
 
 
 def _wrap_up(call, r: Rules, growth: int, current: int | None, *, scope: Scope | None = None,

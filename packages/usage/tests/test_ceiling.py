@@ -1272,6 +1272,29 @@ def test_a_latched_scoped_agent_stays_refused_while_its_record_cannot_be_read(
     assert isinstance(ceiling.judge(a.call()), turns.Deny)
 
 
+@pytest.mark.parametrize("new_process", [False, True])
+def test_an_agent_the_plain_rule_latched_stays_refused_with_scopes_set_and_its_record_gone(
+        new_process):
+    write_config(scope_config(default=True))
+    a = started()
+    a.context(20_000 + 600_000)
+    assert isinstance(ceiling.judge(a.call()), turns.Deny)
+    os.remove(a.child.path)
+    if new_process:
+        ceiling.reset()
+    assert isinstance(ceiling.judge(a.call()), turns.Deny)
+
+
+def test_an_agent_no_rule_latched_still_raises_with_scopes_set_and_its_record_gone():
+    write_config(scope_config(default=True))
+    a = started()
+    a.context(20_000)
+    assert ceiling.judge(a.call()) is None
+    os.remove(a.child.path)
+    with pytest.raises(Exception, match="cannot be read"):
+        ceiling.judge(a.call())
+
+
 # --- through turns' runner, as the user's machine has it -------------------------------------
 
 def test_through_turns_runner_a_raising_judge_lets_the_call_run_with_one_line(monkeypatch):

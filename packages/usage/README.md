@@ -1063,14 +1063,21 @@ config doesn't read, when the session's or the agent's record can't be found or 
 when a scope's mark can't be worked out (no price and no estimate, a price row that gives
 none or doesn't read), when a hard marker that is there can't be read, and on any other
 fault; the log says so once per kind and process. A fault that lasts lasts all session,
-so that line comes on every one of the agent's calls. A latched agent stays refused
-wherever its marker or this process's memory shows it, and an agent the record shows past
+so that line comes on every one of the agent's calls. An agent already refused stays
+refused when its record can't be read: this process's memory shows it, or the marker of
+`ceiling.hard_tokens` on disk. A scope's marker is named by a mark that only the record
+gives, so a new process refuses by it once the record reads. An agent the record shows past
 its hard mark is refused even when its marker can't be read or written. The ceiling off,
 both marks at 0, a return tool, the main session's own calls, an agent below its marks
 and a new agent whose record isn't written yet are let through as before: on Claude Code
 an agent counts as not written yet when the session's list of subagents reads whole, the
-agent isn't on it and this process hasn't read the agent before. The guard waits up to 2
-seconds for a check, since a new process reads the whole record.
+agent isn't on it, this process hasn't read the agent before and no marker of it is on
+disk.
+
+The guard waits up to 2 seconds for a check. With `ceiling.scopes` a new process reads the
+agent's whole record, which takes about that long at 80 MB; past the limit the call runs
+unchecked, with turns' line. Without scopes only the end of the record is read, whatever its
+size.
 
 ## Settings
 
