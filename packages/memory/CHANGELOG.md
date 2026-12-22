@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `moxi memory snapshot add NEW --like NAME` warns of each repo and notes folder read
+  from git that gives another commit for the moment than the one NAME recorded, or that
+  is in no git work tree now; a commit made after the moment gives no warning.
+- A seat on a snapshot protects the harness history files (Claude Code's `history.jsonl`
+  and `file-history/`, Codex's `history.jsonl`) in the folder of every account the core
+  `accounts` setting lists, beside the harness's own folder.
 - The snapshot-read guard covers Copilot and Muse. It reads Copilot's `Bash`, `Read`,
   `Grep`, `Glob`, `Write` and `Edit` by Copilot's fields, and Muse's `bash`,
   `bash_input`, `monitor`, `powershell`, `powershell_input`, `read_file`, `search`,

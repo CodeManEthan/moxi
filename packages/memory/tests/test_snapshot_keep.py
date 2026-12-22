@@ -19,9 +19,6 @@ from moxi_sessions import api as sessions
 
 from moxi_memory import cli, index, links, snapshot, snapshot_seat
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32",
-                                reason="Windows: memory's index locks with fcntl, so memory doesn't run there")
-
 T = sessions.testing
 #: When the made-up transcripts start, a day before the test runs.
 START = float(int(time.time()) - 86_400)
@@ -247,6 +244,7 @@ def test_a_run_lock_that_cant_be_read_counts_as_held(capsys):
         os.chmod(lock, 0o600)
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_remove_refuses_a_snapshot_dir_that_is_a_link_and_leaves_its_target(
         capsys, tmp_path):
     plant()
@@ -263,6 +261,7 @@ def test_remove_refuses_a_snapshot_dir_that_is_a_link_and_leaves_its_target(
     snapshot.remove_tree(outside)
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_remove_takes_a_link_in_the_runs_dir_away_and_not_what_it_points_at(
         capsys, tmp_path):
     plant()
@@ -363,6 +362,67 @@ def test_like_warns_of_each_file_that_changed_since_the_first_cut(capsys, tmp_pa
             "this cut reviews it as it is now\n") in out
 
 
+def rewrite(repo, when):
+    """Drop `repo`'s last commit and amend the one beneath it, keeping its date `when`, so
+    the moment that commit stood for gives another commit."""
+    env = os.environ | {"GIT_AUTHOR_DATE": f"{int(when)} +0000",
+                        "GIT_COMMITTER_DATE": f"{int(when)} +0000"}
+    for args in (("reset", "-q", "--hard", "HEAD~1"),
+                 ("-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                  "commit", "-q", "--amend", "-m", "rewritten")):
+        subprocess.run(["git", "-C", str(repo), *args], check=True, env=env)
+
+
+def test_like_warns_of_each_repo_and_notes_whose_commit_for_the_moment_changed(capsys, tmp_path):
+    plant()
+    repo = commit(tmp_path / "repo", "a.md", START)
+    notes = commit(tmp_path / "notes", "a.md", START)
+    cut(repo_dirs=(str(repo),), notes_dirs=(str(notes),))
+    code, out, err = run(["snapshot", "add", "p6", "--like", "p5"], capsys)
+    assert code == 0 and "warning" not in out, err
+    commit(repo, "b.md", AT + 50)
+    commit(notes, "b.md", AT + 50)
+    code, out, err = run(["snapshot", "add", "p7", "--like", "p5"], capsys)
+    assert code == 0 and "warning" not in out, err
+    rewrite(repo, START)
+    rewrite(notes, START)
+
+    code, out, err = run(["snapshot", "add", "p8", "--like", "p5"], capsys)
+
+    assert code == 0, err
+    p5, p8 = manifest_of("p5"), manifest_of("p8")
+    (notes_then,), (notes_now,) = (
+        [f for f in m["notes"]["folders"] if f["live"] == str(notes)] for m in (p5, p8))
+    (repo_then,), (repo_now,) = (m["repos"]["folders"] for m in (p5, p8))
+    assert notes_now["commit"] != notes_then["commit"]
+    assert repo_now["commit"] != repo_then["commit"]
+    assert [line for line in out.splitlines() if line.startswith("warning")] == [
+        f"warning: the notes folder {notes} gives commit {notes_now['commit'][:12]} for "
+        f"the moment, not {notes_then['commit'][:12]} as when p5 was cut; this cut copies "
+        f"{notes_now['commit'][:12]}",
+        f"warning: the repo {repo_now['live']} gives commit {repo_now['commit'][:12]} for "
+        f"the moment, not {repo_then['commit'][:12]} as when p5 was cut; this cut clones "
+        f"{repo_now['commit'][:12]}",
+    ]
+
+
+def test_like_warns_of_notes_read_from_git_that_are_in_no_git_tree_now(
+        capsys, tmp_path):
+    plant()
+    notes = commit(tmp_path / "notes", "a.md", START)
+    cut(notes_dirs=(str(notes),))
+    (first,) = [f for f in manifest_of("p5")["notes"]["folders"] if f["live"] == str(notes)]
+    os.replace(notes / ".git", tmp_path / "git-moved-away")
+
+    code, out, err = run(["snapshot", "add", "p6", "--like", "p5"], capsys)
+
+    assert code == 0, err
+    assert [line for line in out.splitlines() if line.startswith("warning")] == [
+        f"warning: the notes folder {notes} was read from commit {first['commit'][:12]} "
+        "when p5 was cut and is in no git work tree now; this cut copies its files by "
+        "their times"]
+
+
 def test_like_takes_the_lists_the_first_cut_recorded_not_todays_config(capsys, tmp_path):
     plant()
     first_markers, later_markers = tmp_path / "first.txt", tmp_path / "later.txt"
@@ -374,12 +434,12 @@ def test_like_takes_the_lists_the_first_cut_recorded_not_todays_config(capsys, t
         (notes_dir / "a.md").write_text("a note")
     config = Layout("memory").config_file()
     config.parent.mkdir(parents=True, exist_ok=True)
-    config.write_text(f'[snapshot]\nexclude_notes = ["drafts/**"]\n'
-                      f'marker_files = ["{first_markers}"]\nnotes_dirs = ["{first_notes}"]\n')
+    config.write_text("[snapshot]\nexclude_notes = ['drafts/**']\n"
+                      f"marker_files = ['{first_markers}']\nnotes_dirs = ['{first_notes}']\n")
     cut()
-    config.write_text('[snapshot]\nexclude_notes = ["drafts/**", "later/**"]\n'
-                      f'marker_files = ["{first_markers}", "{later_markers}"]\n'
-                      f'notes_dirs = ["{first_notes}", "{later_notes}"]\n')
+    config.write_text("[snapshot]\nexclude_notes = ['drafts/**', 'later/**']\n"
+                      f"marker_files = ['{first_markers}', '{later_markers}']\n"
+                      f"notes_dirs = ['{first_notes}', '{later_notes}']\n")
 
     code, out, err = run(["snapshot", "add", "p6", "--like", "p5"], capsys)
 
