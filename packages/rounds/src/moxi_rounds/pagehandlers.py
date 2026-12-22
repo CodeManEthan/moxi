@@ -376,6 +376,8 @@ class Board:
                   if one.unreadable is None}
         stalls = {one.name: one.stalls for one in listed.rounds
                   if one.unreadable is None}
+        held = {one.name: one.on_hold for one in listed.rounds
+                if one.unreadable is None}
         columns = board.columns([one.state.steps for one in open_parts])
         # A claim in any round read moves a worker off a build of another.
         known = board.known_workers([*open_parts, *(kept.part for kept in closed.values())])
@@ -385,7 +387,7 @@ class Board:
                 rounds.append(board.round_value(
                     kept.part, columns, board.items_of(waiting, name),
                     step=board.step_of(kept.part), counts=counts.get(name, {}),
-                    stalls=stalls.get(name, ()),
+                    stalls=stalls.get(name, ()), on_hold=held.get(name, ()),
                     known=known))
             except UnfencedTest:
                 raise

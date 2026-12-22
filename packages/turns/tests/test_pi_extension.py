@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import re
+from pathlib import Path
 
 import pytest
 
@@ -92,6 +93,16 @@ def test_the_doctor_reads_the_extension_shipped():
     assert EXTENSION.is_file()
 
 
+def spawned(r, start: str) -> str:
+    """One recorded start's arguments after the endpoint's own, with the extension copy it
+    names (the one the run loaded) checked and cut."""
+    args = start.split(" ", 1)[1]
+    found = re.search(r" --plugin-file (.+?)(?= --|$)", args)
+    assert found is not None, start
+    assert Path(found[1]).resolve() == (r.work / "ext" / EXTENSION.name).resolve(), start
+    return args[:found.start()] + args[found.end():]
+
+
 # -- ready, reload, copies and quit ------------------------------------------------------
 
 def test_a_start_reports_the_session_and_its_ready_context_goes_in(tmp_path, turns_env):
@@ -111,8 +122,8 @@ def test_a_start_reports_the_session_and_its_ready_context_goes_in(tmp_path, tur
     assert [(m["role"], m["customType"], m["content"]) for m in r["result"]] == [
         ("custom", "moxi-turns", "turns says hello")]
     starts = r.starts
-    assert len(starts) == 2 and starts[0].endswith("--harness pi") and starts[1].endswith(
-        "ended")
+    assert len(starts) == 2 and spawned(r, starts[0]).endswith("--harness pi")
+    assert starts[1].endswith("ended")
 
 
 def test_a_reload_keeps_one_endpoint_and_reports_no_ready(tmp_path, turns_env):
@@ -140,7 +151,7 @@ def test_print_mode_spawns_a_headless_endpoint(tmp_path, turns_env):
         await pi.start('startup')
         await pi.quit()
     """)
-    assert r.starts[0].endswith("--harness pi --headless")
+    assert spawned(r, r.starts[0]).endswith("--harness pi --headless")
 
 
 def test_an_endpoint_named_only_in_the_settings_file_is_spawned(tmp_path, turns_env):
@@ -148,7 +159,8 @@ def test_an_endpoint_named_only_in_the_settings_file_is_spawned(tmp_path, turns_
         await pi.start('startup')
         await pi.quit()
     """, endpoint="settings")
-    assert r.starts[0].endswith("--harness pi") and len(r.reports("session")) == 1
+    assert spawned(r, r.starts[0]).endswith("--harness pi")
+    assert len(r.reports("session")) == 1
 
 
 # -- the prompt's hold -----------------------------------------------------------------
@@ -939,7 +951,7 @@ def test_turns_own_endpoint_holds_a_prompt_and_answers_the_hold(tmp_path, turns_
     assert r["status"] == [["moxi-turns", "waiting for sub, up to 0.5 s"],
                            ["moxi-turns", None]]
     assert r["notices"] == []
-    assert r.starts[0].endswith("--harness pi")
+    assert spawned(r, r.starts[0]).endswith("--harness pi")
 
 
 def test_turns_own_endpoint_sees_a_refused_stop_as_one_turn_and_one_end(

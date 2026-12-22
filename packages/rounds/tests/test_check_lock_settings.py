@@ -404,6 +404,45 @@ def test_the_load_gate_refuses_what_cant_be_read(text, key, problem):
     assert problem is None or problem in error.problem
 
 
+# -- the pass -----------------------------------------------------------------------------
+
+def test_the_pass_is_on_and_unbounded_as_shipped(write_config):
+    write_config("")
+    read = settings.load()
+    assert (read["check_lock.pass"], read["check_lock.pass_max_s"]) == (True, 0)
+    found = checking.lock_limits(read)
+    assert (found.passing, found.pass_max_s) == (True, 0)
+    assert checking.lock_setting(read, "passing") is True
+
+
+def test_the_pass_reads_as_set_and_again_at_each_poll(write_config):
+    write_config("[check_lock]\nat_once = 2\npass = false\npass_max_s = 3600\n")
+    limits = checking.LockLimits(settings.load())
+    assert limits() == check_line.Limits(at_once=2, need_mib=0, passing=False,
+                                         pass_max_s=3600)
+    assert not limits().passes
+
+    rewrite(write_config, "[check_lock]\nat_once = 2\npass_max_s = 86400\n")
+    assert limits() == check_line.Limits(at_once=2, need_mib=0, pass_max_s=86400)
+    assert limits().passes
+    rewrite(write_config, "[check_lock]\nat_once = 1\n")
+    assert not limits().passes
+
+
+@pytest.mark.parametrize("text, key, problem", [
+    ("pass = 1", "check_lock.pass", None),
+    ('pass = "yes"', "check_lock.pass", None),
+    ("pass_max_s = true", "check_lock.pass_max_s", None),
+    ("pass_max_s = 1.5", "check_lock.pass_max_s", None),
+    ("pass_max_s = -1", "check_lock.pass_max_s", "from 0 to 86400"),
+    ("pass_max_s = 86401", "check_lock.pass_max_s", "from 0 to 86400"),
+])
+def test_the_pass_refuses_what_cant_be_read(text, key, problem):
+    error = refusal(f"[check_lock]\n{text}\n")
+    assert error.key == key
+    assert problem is None or problem in error.problem
+
+
 # -- the pre-check before the verdict -----------------------------------------------------
 
 THREE = (', precheck = "show", precheck_run = "run {part} {workers} {memory_mib}", '
