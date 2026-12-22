@@ -420,7 +420,7 @@ def _tell_installed(marked: list[Closed], to: list[str], *, comms: Any) -> None:
 
 
 def installed(*, by: str, prefix: str | None = None, settings=None,
-              comms: Any = telling.LOAD) -> Close:
+              comms: Any = telling.LOAD, opened=None) -> Close:
     """Mark done each open install switch this environment carries, and return what
     was closed.
 
@@ -429,7 +429,9 @@ def installed(*, by: str, prefix: str | None = None, settings=None,
     nothing and `pending` says why. A switch is carried when `carry` says so. The
     mark is `switches.mark` under that round's write lock, so a switch closed
     already is written once. Raises `UnfencedTest`. One round that can't be
-    written is named in `skipped` and the walk goes on."""
+    written is named in `skipped` and the walk goes on. `opened` is the open rounds
+    already read, each `(name, state)`; with it given, those are the rounds walked
+    and an empty list walks none."""
     settings = own.load() if settings is None else settings
     held = _held(prefix)
     try:
@@ -442,7 +444,10 @@ def installed(*, by: str, prefix: str | None = None, settings=None,
         return Close(marked=(), pending="this environment has no source record")
     if record.get("state") != source.DONE:
         return Close(marked=(), pending=f"the source record is {record.get('state')}")
-    rounds, skipped = _open_rounds(settings)
+    if opened is None:
+        rounds, skipped = _open_rounds(settings)
+    else:
+        rounds, skipped = list(opened), []
     marked: list[Closed] = []
     recipients: list[str] = []
     for name, state in rounds:

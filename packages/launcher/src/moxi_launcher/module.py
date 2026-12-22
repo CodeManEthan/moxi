@@ -31,12 +31,13 @@ is an optional link, asked through `moxi.modules.load` where the feature needs i
 #: run, and `leave_count`, `rejoin_count` and `end_count_wait`, by which a process of
 #: that run tells the queue it waits outside the command count, can start its work, and
 #: its wait ended, each answered with a `CountAnswer`.
+#: Interface 9 adds `own_sessions`: every session id of the launch a process runs in, read
+#: from the launch log by its request stamp, and of every run of its queued job.
 #: Interface 10 adds `seat_name`: whether a comms name is a seat's (None when no seat
 #: takes it, else a `SeatName` with the seats, and `same`, `other`, `unlaunched` or
 #: `unknown` for the launch a request id names, with the name it took); it raises `Busy`,
-#: `moxi.store.StoreTooNew` or `moxi.config.ConfigError` when it can't read. This version
-#: offers no interface 9.
-INTERFACES = frozenset({1, 2, 3, 4, 5, 6, 7, 8, 10})
+#: `moxi.store.StoreTooNew` or `moxi.config.ConfigError` when it can't read.
+INTERFACES = frozenset({1, 2, 3, 4, 5, 6, 7, 8, 9, 10})
 API = "moxi_launcher.api"
 #: What `moxi launcher` runs, in process, as `main(argv, prog="moxi launcher")`.
 CLI = "moxi_launcher.cli:main"
@@ -278,6 +279,8 @@ SESSION_ENV = {
                                        "session around its cache's expiry",
     "MOXI_USAGE_ACCOUNT": "usage's account id, set on a selected queue run; scrubbed "
                           "even without usage installed",
+    "MOXI_USAGE_CLI": "usage's level of usage commands a launched agent may run, set from "
+                      "usage_cli; scrubbed even without usage installed",
     "MOXI_USAGE_CROSSING_AT": "usage's crossing mark, set when the launch recycles at its "
                               "limit; scrubbed even without usage installed",
     "MOXI_USAGE_WARN_AT": "usage's warning mark, set from warn_at; scrubbed even without "

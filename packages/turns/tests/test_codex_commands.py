@@ -3,8 +3,6 @@ them (`stop_shells`), against synthetic app-server answers and the host's own ho
 
 from __future__ import annotations
 
-import socket
-import sys
 import threading
 import time
 
@@ -13,15 +11,13 @@ import pytest
 from moxi_dev.testing import PROC_WAIT_S
 from moxi_turns import codex as codex_module
 from moxi_turns import codex_protocol as proto
-from moxi_turns import protocol
 from moxi_turns.client import Session, TurnsError
 from moxi_turns.codex import CodexHarness
 from moxi_turns.endpoint import Endpoint
 from moxi_turns.results import Failed, LeftShell, Ran, Refused, Shells
+import hook_asks
 from conftest import end_endpoint
 from test_codex_host import FakeAppServer, FakeClient
-
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="no pipe server yet")
 
 UNLISTED = LeftShell(None, "unlisted")
 
@@ -32,15 +28,8 @@ def missing(method):
 
 def post_compact(harness):
     """Codex's PostCompact hook, as its ping sends it."""
-    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    sock.connect(str(harness.hook_server.socket_path))
-    conn = protocol.LineConn(sock)
-    try:
-        conn.send({"event": "PostCompact", "session_id": harness.session_id,
-                   "source": "compact"})
-        return conn.recv(3.0)
-    finally:
-        conn.close()
+    return hook_asks.ask(harness.hook_server, {
+        "event": "PostCompact", "session_id": harness.session_id, "source": "compact"})
 
 
 class CompactClient(FakeClient):
@@ -488,14 +477,8 @@ def readies(events):
 
 def session_start(harness, source, session_id):
     """Codex's SessionStart hook, as its ping sends it: the context it is answered."""
-    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    sock.connect(str(harness.hook_server.socket_path))
-    conn = protocol.LineConn(sock)
-    try:
-        conn.send({"event": "SessionStart", "session_id": session_id, "source": source})
-        return conn.recv(3.0).get("context")
-    finally:
-        conn.close()
+    return hook_asks.ask(harness.hook_server, {
+        "event": "SessionStart", "session_id": session_id, "source": source}).get("context")
 
 
 def start_listener():

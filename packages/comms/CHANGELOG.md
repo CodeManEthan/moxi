@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The `send` block reads the address's queue again after a send when the read is refused,
+  gets no answer, can't be read, or comes before comms has queued the message: a second
+  apart and three times more at most, as the Comms page reads a 503 again. A held
+  message's receipt then says how many now wait. The message is still sent once.
 - Comms API interface 8 adds `api.chat_link(identity=None)`, a read of whether the
   connector holds the identity, an address is recorded and a ring to that chat has
   worked. Its result contains no session id, rings nothing and writes nothing.
@@ -12,6 +16,12 @@
   nothing; the ring row, `ring_chat`'s answer and the doctor's new `ring account` row say
   why. comms' config refuses an id that isn't written as one (`ring.ring_env` makes the
   listing check each time a ring reads the list).
+- On a connector with provider interface 6, comms' `mail` section of `startup` is keyed
+  on the chat's Moxi identifier and shows the line of the name the identifier picks, and
+  `startup` records the chat's session id as that name's chat address, which that
+  name's mail rings. An identifier that names no listed name, as a tool call's does,
+  picks `[connector] identity`. The README's "Several names" says how a chat picks its
+  name, and `docs/security.md` that the identifier is a selector, not a lock.
 - Home's Comms row sends the count of messages waiting as its figure `waiting`, in the
   shape ui's `docs/home.md` sets out, and no items.
 - `moxi comms acp` (also `moxi-comms-acp`) starts an ACP session with a comms name,

@@ -910,6 +910,18 @@ def read(name: str, *, settings=None, run_trial: bool = True) -> dict:
             "stalls": notices.stalled_rows(found.name, settings=settings)}
 
 
+def groups_of(found: showing.Shown, *, settings,
+              read: Mapping[str, object] | None = None,
+              run_trial: bool = True) -> list[dict]:
+    """The `groups` `read` gives for the round `found`, a readable round as
+    `showing.show` gave it, and nothing else of what `read` gives. `read` is the
+    round's open builds by stage as `open_builds` read them, read here when left out
+    (`checking.seen_of`); a caller that asks of several rounds reads each repo's once."""
+    seen = checking.seen_of(found.state, found.name, settings=settings, read=read,
+                            run_trial=run_trial)
+    return _groups(found, settings["models"], seen, settings)
+
+
 # -- as lines ----------------------------------------------------------------------------
 
 def _head(said: dict, group: dict) -> str:
@@ -1093,7 +1105,7 @@ def as_json(said: dict) -> str:
 
 
 __all__ = ["ANSWER", "SCHEMAS", "LINES", "OPERATOR", "schema", "model_of", "group",
-           "groups", "lead_steps", "read", "stage_lines", "switch_command",
+           "groups", "groups_of", "lead_steps", "read", "stage_lines", "switch_command",
            "switch_group", "switch_steps",
            "as_text", "as_json", "DESIGN_MOVED", "BELOW_TIER", "STALE_ROW",
            "HOLDS_STAGE", "PROJECT_LOG_UNREADABLE", "RENDER_CRITERIA", "RENDER_UNJUDGED"]

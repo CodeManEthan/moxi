@@ -10,7 +10,11 @@ file; that file's parent is its sole hand-off root. Either may stamp
 usage's warn-at listener (`moxi_usage.mark`) measures the main session
 against the mark's threshold, and the first reading at or above it fires the stop: it
 writes the latch, `STATE/usage/stop/<harness>-<session_id>.json`, and adds one line for
-the model, the stop text. A fired stop never re-arms: a compaction that shrinks the context
+the model, the stop text. For a model the table can't price the threshold is an estimate
+(`moxi_usage.estimates`), never capped by an assumed window; the latch then keeps what it
+rested on under `ESTIMATE_KEY`, and the stop text and every refusal after it add the
+sentence that says so (`estimate_sentence`), without its half on how the real numbers get
+in once the table prices the model. A latch without that key latched at an exact mark. A fired stop never re-arms: a compaction that shrinks the context
 leaves it latched, the endpoint's `gone` leaves the file in place, so a resume of the same
 session stays stopped, and only the doctor's `marks` sweep removes it, after
 `marks.max_age_days`.
@@ -64,7 +68,8 @@ With no latch it allows. Latched, it allows only:
   and none of whose files forks. A skill with no file found (Claude Code's own bundled
   skills, a managed or `--add-dir` one) can't be told, and is refused.
 
-Everything else is refused with the mode's words and the allowlist's reason in brackets.
+Everything else is refused with the mode's words, the estimate's sentence where the latch
+keeps one, and the allowlist's reason in brackets.
 Self-relaunch keeps `stop.deny_text`, its `{mark}` and `{folder}` filled in. Queue mode
 tells the model to return for a new queue run and omits self-relaunch from its command
 allowlist. A subagent's calls are not the guard's: the stop
@@ -78,7 +83,8 @@ the calls this guard would let it make once stopped, judged by the same allowlis
 the run's own roots and commands, so a waiter outside the run can tell whether it is
 still handing in. It reads Claude's, Codex's and OpenCode's records (`SEEN_HARNESSES`); an
 OpenCode call runs in the folder its assistant message names (`path.cwd`). `stop_state` says whether a run has passed its stop mark: latched, or
-a request at or past its notice mark (`MOXI_USAGE_WARN_AT`) in its record.
+a request at or past its notice mark (`MOXI_USAGE_WARN_AT`) in its record, the mark read
+as the notice reads it, an estimate included.
 
 **Fail open.** A latch that can't be read is no latch, and the guard's breaks let the call
 run; each is logged once per kind.
@@ -113,6 +119,8 @@ ALLOW_COMMANDS_KEY = "stop.allow_commands"
 #: The latches' directory under usage's state directory, and a latch's schema.
 STATE_DIR = "stop"
 SCHEMA = 1
+#: The latch's key for what an estimated mark rested on.
+ESTIMATE_KEY = "estimate"
 #: The prefix of comms' MCP tools in a Claude session (`mcp__<server>__<tool>`).
 COMMS_TOOL_PREFIX = "mcp__comms__"
 #: The tools a stopped session may call: they load a skill or a tool's schema and act on
@@ -271,9 +279,12 @@ def latched(harness: str, session_id: str, env=None) -> dict | None:
 
 
 def latch(harness: str, session_id: str, *, mark: str, tokens: int, threshold: int,
-          model: str | None, at: float, purpose: str = RELAUNCH, env=None) -> bool:
+          model: str | None, at: float, purpose: str = RELAUNCH, env=None,
+          estimate: dict | None = None) -> bool:
     """Write the session's latch unless a readable one is there; True only for the call
-    that wrote it. The latch is held in memory either way."""
+    that wrote it. The latch is held in memory either way. `estimate` is what an
+    estimated mark rested on (`moxi_usage.estimates.record`), kept under `estimate`; a
+    latch without that key latched at an exact mark."""
     path = latch_file(harness, session_id, env)
     if path is None:
         return False
@@ -284,6 +295,8 @@ def latch(harness: str, session_id: str, *, mark: str, tokens: int, threshold: i
     body = {"schema": SCHEMA, "harness": harness, "session_id": session_id, "mark": mark,
             "tokens": tokens, "threshold": threshold, "model": model, "fired_at": at,
             "purpose": purpose if purpose in (QUEUE, RELAUNCH) else RELAUNCH}
+    if estimate is not None:
+        body[ESTIMATE_KEY] = dict(estimate)
     made: list[bool] = []
 
     def create(old: bytes | None) -> bytes:
@@ -411,6 +424,18 @@ def stop_text(session_env, env=None) -> str:
                 handoff_dir=session_env.get(STOP_HANDOFFS_ENV) or NO_HANDOFF_DIR)
 
 
+def estimate_sentence(held) -> str:
+    """For a latch `held` at an estimated mark, a space and the sentence that says what
+    the mark rested on (`moxi_usage.estimates.sentence_of`); else nothing."""
+    kept = held.get(ESTIMATE_KEY) if isinstance(held, dict) else None
+    if kept is None:
+        return ""
+    from .estimates import sentence_of
+
+    said = sentence_of(kept)
+    return f" {said}" if said else ""
+
+
 def way_out(session_env) -> str:
     """The stop's purpose: `queue` only when stamped, else the existing `relaunch`."""
     return QUEUE if session_env.get(STOP_WAY_OUT_ENV) == QUEUE else RELAUNCH
@@ -476,10 +501,10 @@ def decide(call, *, env=None) -> str | None:
         if hard_mark is not None:
             cause = _read_cause(call, hard_mark, session_env, env)
             if cause is not None:
-                mark_name, tokens, threshold, model, at = cause
+                mark_name, tokens, threshold, model, at, kept = cause
                 latch(harness, session_id, mark=mark_name, tokens=tokens,
                       threshold=threshold, model=model, at=at,
-                      purpose=way_out(session_env), env=env)
+                      purpose=way_out(session_env), env=env, estimate=kept)
                 held = latched(harness, session_id, env)
     if held is None:
         return None
@@ -495,7 +520,9 @@ def decide(call, *, env=None) -> str | None:
         if tool == SKILL_TOOL:
             why = skill_refusal(getattr(call, "input", None), getattr(call, "cwd", None),
                                 session_env)
-            return None if why is None else f"{stop_text(session_env, env)} ({why})"
+            if why is None:
+                return None
+            return f"{stop_text(session_env, env)}{estimate_sentence(held)} ({why})"
         if isinstance(tool, str) and (tool.startswith(COMMS_TOOL_PREFIX)
                                       or tool in WRAP_UP_TOOLS):
             return None
@@ -511,12 +538,23 @@ def decide(call, *, env=None) -> str | None:
     if tool == "Bash" and isinstance(tool_input, Mapping) and comms_verb(
             tool_input.get("command"), home):
         return None
-    text = stop_text(session_env, env)
+    text = stop_text(session_env, env) + estimate_sentence(held)
     return f"{text} ({why})" if why else text
 
 
+def _kept(point, provider) -> dict | None:
+    """What `point`'s mark rested on when it is an estimate (`estimates.record`)."""
+    if point.estimate is None or point.estimate.words is None:
+        return None
+    from .estimates import record
+
+    return record(point, provider)
+
+
 def _read_cause(call, hard_mark: str, session_env, env) -> tuple | None:
-    """The first hard request or post-warn compaction in the record gained by `call`."""
+    """The first hard request or post-warn compaction in the record gained by `call`, as
+    `(mark, tokens, threshold, model, at, estimate)`, `estimate` what an estimated mark
+    rested on (`moxi_usage.estimates.record`) or None."""
     harness = call.harness
     session_id = call.session_id
     key = (harness, session_id)
@@ -596,7 +634,7 @@ def _read_cause_locked(reader: _RecordReader, call, hard_mark: str, session_env,
             limit = point.marks[hard_mark].tokens
             if cause is None and limit is not None and folded.context >= limit:
                 cause = (hard_mark, folded.context, limit, point.model,
-                         _record_time(record))
+                         _record_time(record), _kept(point, reader.provider))
             if watch is not None and not watch.crossed:
                 warn = thresholds.point(reader.fold, marks=(warn_mark,), env=env)
                 bound_thresholds(warn, hard_mark=None,
@@ -604,7 +642,8 @@ def _read_cause_locked(reader: _RecordReader, call, hard_mark: str, session_env,
                                  provider=reader.provider, env=env)
                 warn_limit = warn.marks[warn_mark].tokens
                 crossed = warn_limit is not None and folded.context >= warn_limit
-                watch.request((folded.context, warn_limit, warn.model) if crossed else None)
+                watch.request((folded.context, warn_limit, warn.model,
+                               _kept(warn, reader.provider)) if crossed else None)
             continue
         if record.kind == "marker" and record.marker == "compaction" and warn_mark:
             point = thresholds.point(reader.fold, marks=(warn_mark,), env=env)
@@ -615,15 +654,16 @@ def _read_cause_locked(reader: _RecordReader, call, hard_mark: str, session_env,
             if not _positive_int(before):
                 before = reader.fold.last_context or None
             if cause is None and limit is not None and before is not None and before >= limit:
-                cause = (warn_mark, before, limit, point.model, _record_time(record))
+                cause = (warn_mark, before, limit, point.model, _record_time(record),
+                         _kept(point, reader.provider))
     for request_id in batch.closed:
         reader.open_ids.discard(request_id)
     reader.cursor = batch.cursor
     if cause is None and watch is not None and watch.record_head(head):
-        tokens, limit, model = watch.crossing
+        tokens, limit, model, kept = watch.crossing
         import time
 
-        cause = (warn_mark, tokens, limit, model, time.time())
+        cause = (warn_mark, tokens, limit, model, time.time(), kept)
     return cause
 
 # --- the commit switch ------------------------------------------------------------------
@@ -666,7 +706,8 @@ class CommitWatch:
     `before_call` keeps the `HEAD` read before each call by the call's id. The record's
     tool calls (`call`) wait for the request that made them (`request`): a call comes
     before its request in both Claude's and Codex's records. A request with a `crossing`
-    (context, threshold, model) at or past the stop mark is the crossing request; until
+    (context, threshold, model and, for the stop guard, what an estimated mark rested on)
+    at or past the stop mark is the crossing request; until
     then the reads of the calls each request made are dropped. `record_head` fixes one
     baseline per git directory: the first read in that directory before a call of the
     crossing request or a later one, else the first read there it is given. It answers
@@ -1354,9 +1395,10 @@ def _warn(kind: str, message: str, *, exc_info: bool = False) -> None:
 
 __all__ = ["GUARD_ID", "NAME", "DENY_TEXT_KEY", "STATE_DIR", "SCHEMA", "COMMS_TOOL_PREFIX",
            "WRAP_UP_TOOLS", "SKILL_TOOL", "CONTEXT_KEY", "FORK", "PROJECT_DEPTH",
-           "COMMS_VERBS", "COMMANDS", "NO_HANDOFF_DIR", "state_dir", "latch_file",
+           "COMMS_VERBS", "COMMANDS", "ESTIMATE_KEY", "NO_HANDOFF_DIR", "state_dir", "latch_file",
            "read_latch", "latched", "latch", "sweep", "reset", "deny_text", "stop_text",
-           "fill", "on_for", "judge", "decide", "comms_verb", "skill_refusal",
+           "fill", "on_for", "judge", "decide", "comms_verb", "estimate_sentence",
+           "skill_refusal",
            "skill_files", "skill_forks",
            "ALLOW_COMMANDS_KEY",
            "CHECK_LIMIT_S",

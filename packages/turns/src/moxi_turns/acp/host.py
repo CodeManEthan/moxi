@@ -75,6 +75,8 @@ HOOK_WAIT_S, HOOK_MARGIN_S = 3.0, 5.0
 IDLE_WAIT_S = 0.3
 #: The fields of a tool call a permission request may leave to the call's own updates.
 CALL_FIELDS = ("name", "title", "kind", "rawInput", "locations")
+#: The most of a retried request's failure message a retry line shows.
+RETRY_MESSAGE_CHARS = 200
 
 
 class _GuardHooksLost(RuntimeError):
@@ -268,6 +270,12 @@ class AcpHost(Harness):
         self._chat_replayed = False
         self._seen_tool_calls: set[str] = set()
         self._children: dict[str, Agent] = {}
+        #: The subagents a profile's child mark showed, and the calls it gave each, by call
+        #: id, until they end.
+        self._marked_children: set[str] = set()
+        self._child_calls: dict[str, str] = {}
+        #: The open prompt's retry lines, by chat item id.
+        self._retry_lines: dict[str, dict] = {}
         self._own_session_ids: set[str] = set()
         self._opening_updates: list[tuple[dict, str]] | None = None
         self._sessions_resolved = profile.sessions
@@ -1108,6 +1116,7 @@ class AcpHost(Harness):
     def _prompt_done(self, future: Future) -> None:
         if not self._take_prompt(future):
             return
+        self._settle_marks()
         try:
             response = future.result()
         except BaseException as exc:  # noqa: BLE001 -- a request failure ends its turn
@@ -1159,7 +1168,7 @@ class AcpHost(Harness):
         with self._lock:
             self._stop_held = True
             self._prompts.append(("stop", reason))
-        self.endpoint.prompt(reason, "stop", opens=False)
+        self.endpoint.prompt(reason, "stop", opens=False, passed_on=False)
         self._chat.add("moxi", text=reason, event="stop-held",
                        session_id=self.session_id, turn_id=self._turn_id)
         self._send_prompt(reason, None)
@@ -1429,7 +1438,7 @@ class AcpHost(Harness):
             self._stop_held = bool(reason)
             self._stop_passed = not reason
         if reason:
-            self.endpoint.prompt(reason, "stop", opens=False)
+            self.endpoint.prompt(reason, "stop", opens=False, passed_on=False)
             self._chat.add("moxi", text=reason, event="stop-held",
                            session_id=self.session_id, turn_id=facts.turn_id)
         return reason or None
@@ -1672,6 +1681,8 @@ class AcpHost(Harness):
                 name = None
             if isinstance(name, str) and name:
                 return name, True
+        if (child_name := self._child_tool_name(call)) is not None:
+            return child_name, True
         if self.profile.names_call_by_title:
             name = self._call_titles.get(str(call.get("toolCallId")))
             if name is not None:
@@ -1905,6 +1916,7 @@ class AcpHost(Harness):
         detail = {"title": call.get("title"), "kind": call.get("kind"),
                   "locations": call.get("locations"),
                   "rawInput": call.get("rawInput")}
+        self._note_child(call)
         record = self._open_interaction(
             "permission", str(call.get("title") or "permission"), detail,
             [_option(o) for o in options if isinstance(o, dict)], None,
@@ -1923,7 +1935,7 @@ class AcpHost(Harness):
         record = self._open_interaction(
             "question", str(params.get("message") or "question"), {},
             None, schema if isinstance(schema, dict) else {},
-            params.get("sessionId"))
+            params.get("sessionId"), self._question_child(params))
         reply = Reply()
         with self._lock:
             self._replies[str(record["interaction"])] = reply
@@ -1981,7 +1993,8 @@ class AcpHost(Harness):
 
     def _agent_of(self, given: Mapping[str, object]) -> str | None:
         """The subagent an update or call belongs to, where the profile can tell."""
-        if self.profile.agent_of is not None and (agent := self.profile.agent_of(given)):
+        if self.profile.agent_of is not None and (agent := self.profile.agent_of(given)) \
+                and not self._own_child(agent):
             return agent
         with self._lock:
             seen = self._hook_calls.get(str(given.get("toolCallId")))
@@ -2024,6 +2037,7 @@ class AcpHost(Harness):
         queued, turn_id = self._route_update(update, session_id=session_id)
         if not queued and (not self._replaying or self._recording_replay):
             self._chat_update(update, session_id=session_id, turn_id=turn_id)
+        self._note_retry(update, session_id)
 
     def _remember_call(self, update: dict) -> None:
         """Keep what a call's updates say of it until it ends, for a permission request
@@ -2076,6 +2090,7 @@ class AcpHost(Harness):
                         and child not in self._own_session_ids:
                     self._register_child(child, update)
                 return False, turn_id
+            self._note_child(update)
             if (child := self._agent_of(update)) is not None:
                 if child not in self._children:
                     self._register_child(child, {})
@@ -2122,6 +2137,138 @@ class AcpHost(Harness):
                 self._last_closed_at = time.monotonic()
                 self.endpoint.turn_ended(turn_id, "answer")
         return False, turn_id
+
+    # -- a profile's child and retry marks ---------------------------------------
+
+    def _own_child(self, agent: str) -> bool:
+        """Whether a child mark names one of this host's own sessions, which is no child."""
+        with self._lock:
+            return self.profile.child_of is not None and (
+                agent == self.session_id or agent in self._own_session_ids)
+
+    def _note_child(self, given: Mapping[str, object]) -> None:
+        """List the subagent a profile's child mark on an update or a tool call names:
+        `running` while a prompt runs, else `unknown`. The title and the parent it was
+        first given stay; a call's title is never its description."""
+        if self.profile.child_of is None:
+            return
+        found = self.profile.child_of(given)
+        if found is None:
+            return
+        child, title, parent = found
+        with self._lock:
+            if self._replaying or self._own_child(child):
+                return
+            if parent == self.session_id or parent in self._own_session_ids:
+                parent = None
+            old = self._children.get(child)
+            running = self._turn_id is not None
+            self._marked_children.add(child)
+            self._children[child] = Agent(
+                child, "subagent", "running" if running else "unknown",
+                final=False if running else None,
+                description=(old.description if old else None) or title,
+                parent_id=(old.parent_id if old else None) or parent)
+            call_id = given.get("toolCallId")
+            if isinstance(call_id, str) and call_id \
+                    and given.get("sessionUpdate") in ("tool_call", "tool_call_update"):
+                if given.get("status") in ("completed", "failed"):
+                    self._child_calls.pop(call_id, None)
+                else:
+                    self._child_calls[call_id] = child
+
+    def _child_tool_name(self, call: Mapping[str, object]) -> str | None:
+        """The tool's own name for a call a child mark gives a subagent: the standard
+        `name` of its request or of its updates, else its first update's title without the
+        subagent's own title before it. None for any other call."""
+        if self.profile.child_of is None:
+            return None
+        call_id = str(call.get("toolCallId"))
+        with self._lock:
+            child = self._agent_of(call) or self._child_calls.get(call_id)
+            if child is None:
+                return None
+            named = (call.get("name"), self._calls.get(call_id, {}).get("name"))
+            title = self._call_titles.get(call_id)
+            entry = self._children.get(child)
+        name = next((one for one in named if isinstance(one, str) and one), None)
+        if name is not None or title is None:
+            return name
+        prefix = f"{entry.description}: " if entry is not None and entry.description else None
+        return title[len(prefix):] if prefix and title.startswith(prefix) \
+            and len(title) > len(prefix) else title
+
+    def _question_child(self, params: Mapping[str, object]) -> str | None:
+        """The subagent a question comes from: the one a child mark gave the open call its
+        `toolCallId` names, or None."""
+        call_id = params.get("toolCallId")
+        with self._lock:
+            child = self._child_calls.get(call_id) if isinstance(call_id, str) else None
+            return child if child in self._children else None
+
+    def _retry_text(self, state: str, attempt: int, message: str) -> str:
+        first = next((line.strip() for line in message.splitlines() if line.strip()), "")
+        what = {"retrying": "is retrying a failed request (attempt {n})",
+                "retried": "retried a failed request (attempt {n})",
+                "ended": "was retrying a failed request (attempt {n}) when the turn ended",
+                }[state].format(n=attempt)
+        return f"{self.profile.title} {what}: {first[:RETRY_MESSAGE_CHARS]}"
+
+    def _note_retry(self, update: Mapping[str, object], session_id: object) -> None:
+        """Show what a profile's retry mark says while a prompt runs: one line per retried
+        request, of the main agent or a subagent, that a higher attempt changes back to
+        `retrying` and the mark's end makes `retried`."""
+        if self.profile.retry_of is None:
+            return
+        said = self.profile.retry_of(update)
+        if said != "over" and not isinstance(said, tuple):
+            return
+        with self._lock:
+            turn_id = self._turn_id
+            if self._replaying or turn_id is None \
+                    or (isinstance(session_id, str) and session_id != self.session_id):
+                return
+            agent = self._agent_of(update)
+            last_id = next((item_id for item_id, line in reversed(self._retry_lines.items())
+                            if line["agent"] == agent), None)
+            last = None if last_id is None else self._retry_lines[last_id]
+            if not isinstance(said, tuple):
+                if last is None or last["state"] != "retrying":
+                    return
+                last["state"] = "retried"
+                new = False
+            elif last is not None and said[0] > last["attempt"]:
+                last.update(attempt=said[0], message=said[1], state="retrying")
+                new = False
+            else:
+                last_id = f"retry:{uuid.uuid4().hex}"
+                last = self._retry_lines[last_id] = {
+                    "agent": agent, "attempt": said[0], "message": said[1],
+                    "state": "retrying"}
+                new = True
+            line = dict(last)
+        text = self._retry_text(line["state"], line["attempt"], line["message"])
+        if new:
+            self._chat.add("moxi", item_id=last_id, text=text, event="retry",
+                           state=line["state"], session_id=self.session_id,
+                           agent_id=agent, turn_id=turn_id)
+        else:
+            self._chat.change(last_id, text=text, state=line["state"])
+
+    def _settle_marks(self) -> None:
+        """At a prompt's response nothing more is told of the subagents a child mark
+        showed: each still running reads `unknown`, as one that may still run. A retry
+        line still open ends with the turn."""
+        with self._lock:
+            for child in self._marked_children & self._children.keys():
+                entry = self._children[child]
+                if entry.state == "running":
+                    self._children[child] = replace(entry, state="unknown", final=None)
+            lines, self._retry_lines = self._retry_lines, {}
+        for item_id, line in lines.items():
+            if line["state"] == "retrying":
+                self._chat.change(item_id, state="ended", text=self._retry_text(
+                    "ended", line["attempt"], line["message"]))
 
     # -- chat and options -------------------------------------------------------
 

@@ -1,5 +1,5 @@
 """The watcher, `moxi-cache-watch`: it keeps a clock record for every live Claude session
-and every OpenCode session turns' OpenCode host runs.
+and every OpenCode and Codex session turns' OpenCode and Codex hosts run.
 
 **The watcher writes what the clock read, for display and for the timer. No
 verdict is made from its records; a caller that decides about a cache calls `api.read`.**
@@ -29,9 +29,11 @@ At each tick (`watch.tick_s`, 10 s by default):
    tick asks turns again.
    turns' list also names the OpenCode sessions its OpenCode host runs, each with the
    host's pid and the host's report of its database (`cache_source`) and its default
-   agent's model (`agent_model`). That list is turns' alone: a tick that reads it writes
-   OpenCode's records whether or not `claude agents` can be read, and a tick whose turns
-   list raised writes or removes no OpenCode record.
+   agent's model (`agent_model`), and the Codex sessions its Codex host runs, each with
+   the host's pid and the sessions folder of the Codex home its app-server uses
+   (`cache_source`). That list is turns' alone: a tick that reads it writes OpenCode's and
+   Codex's records whether or not `claude agents` can be read, and a tick whose turns list
+   raised writes or removes no OpenCode or Codex record.
 2. For each live Claude session it finds the transcript through sessions, first under its
    account's projects root (under each watched account's, for a session of none) and then
    across every root sessions reads with no root named, and stats it. When its size or
@@ -42,15 +44,27 @@ At each tick (`watch.tick_s`, 10 s by default):
    the last read was `unknown`, or when it has not read for `OPENCODE_EVERY - 1` ticks
    (Windows can stamp a write late while the server holds the file open). A session the
    host reported nothing for reads `unknown`, so its record has no clock and the timer
-   asks nothing about it.
+   asks nothing about it. For each live Codex session it finds the rollout through
+   sessions under the folder the host reported, keeps the path found until the file goes,
+   and reads the clock with that folder and a read-only drift store (`api.open_store`
+   with `learn=False`, which writes nothing and follows its file) when the session is
+   new, when the rollout's path, size or modification time or the reported folder
+   changed, when the drift record's size or modification time changed, or when the last
+   read was `unknown`. A store that won't open is logged once, the reads go on without
+   one, so a model on a measured row reads `unknown`, and the next tick opens it again.
+   A Codex session the host reported no folder for reads `unknown`, so its record has no
+   clock.
 3. It writes `RUNTIME/cache/clock/<session>.json` by atomic replace
    (`moxi.files.atomic_write`, in a private directory: `records`), with `seen_at` at this
    tick whether it read or not, `account`, the id of the session's account (below; null
    for a session no watched account holds), and `process_started`, the start time of the
    session's process by `moxi.proc.identity`, read when the session or its pid is first
    seen (null when it can't be read), and removes the record of a session that left its
-   own live list, never while that list can't be read. Every record it writes carries
-   `warn_before` (the effective `segment.warn_before_s`) and `stale_after` (three times the effective tick), both in
+   own harness's live list, never while that list can't be read: Claude's sessions leave
+   by the accounts' lists, OpenCode's and Codex's by turns' list. A record whose harness
+   the watcher doesn't know, or that can't be read, leaves with Claude's. Every record it
+   writes carries `warn_before` (the effective `segment.warn_before_s`) and `stale_after`
+   (three times the effective tick), both in
    seconds, from the config as read at this tick, so a config change reaches every record
    within one tick (`records`). The tick that sets `stale_after` is the one the watcher
    then waits, so a fresh record never shows dim. Every record also carries `asks`, the
@@ -78,12 +92,12 @@ it does not know, or a list it cannot read at all (no `claude`, an exit, a timeo
 that account's writes, with one log line naming the shape or the reason, and the next
 tick asks that account again. The records of the sessions that account's last good list
 named are kept as they stand, neither rewritten nor removed, so they show dim, even when
-turns lists them; the other accounts' sessions and OpenCode's are read and written as
-usual. When no account's list can be read, the tick writes no Claude record. Either way
-the reading's `tick_at` moves, and its `listed_at` stands still when no account was
-listed, so a reader can tell a watcher that runs and cannot list from one that stopped.
-Each log line is written once per change of what it says. Codex sessions, and OpenCode
-sessions no turns host runs, get no records.
+turns lists them; the other accounts' sessions, OpenCode's and Codex's are read and
+written as usual. When no account's list can be read, the tick writes no Claude record.
+Either way the reading's `tick_at` moves, and its `listed_at` stands still when no account
+was listed, so a reader can tell a watcher that runs and cannot list from one that stopped.
+Each log line is written once per change of what it says. OpenCode and Codex sessions no
+turns host runs get no records.
 
 **A live Claude session turns lists that no watched account holds is named, never passed
 over.** A session in an account's list, a failed account's last good one included, is that
@@ -149,6 +163,7 @@ from moxi_sessions.api import find
 from . import api, health, records
 from . import timer as _timer
 from .clock import MISSING, UNKNOWN, Clock
+from .drift import Store
 from .settings import MODULE, default, schema
 
 log = logging.getLogger("moxi.cache")
@@ -161,9 +176,15 @@ AGENTS_TIMEOUT = 20
 INTERACTIVE = "interactive"
 #: The harnesses whose sessions the watcher keeps records for, by turns' name.
 CLAUDE = "claude"
+CODEX = "codex"
 OPENCODE = "opencode"
+#: The harnesses whose live sessions only turns' list names: each record of theirs
+#: leaves by that list alone.
+HOSTED = (OPENCODE, CODEX)
 #: An OpenCode session's clock is read at least every this many ticks.
 OPENCODE_EVERY = 3
+#: How the log names a session of each harness turns lists.
+HARNESS_WORDS = {CLAUDE: "a Claude", CODEX: "a Codex", OPENCODE: "an OpenCode"}
 #: The shortest tick the watcher keeps, whatever the config says.
 MIN_TICK = 1
 
@@ -181,7 +202,9 @@ class Live:
     """One live session: an interactive one as `claude agents --json` lists it, or one
     turns hosts. An OpenCode session carries its host's report: `cache_source`, the
     database (None when the host reported none), and `agent_model`, the default agent
-    and its model (`MISSING` when the host reported none)."""
+    and its model (`MISSING` when the host reported none). A Codex session carries
+    `cache_source`, the sessions folder of the Codex home its host's app-server uses
+    (None when the host reported none)."""
 
     pid: int
     session: str
@@ -284,11 +307,17 @@ def run_agents(account: Account | None = None, timeout: float = AGENTS_TIMEOUT):
         raise AgentsUnreadable(f"`claude agents --json` printed no JSON ({exc})") from None
 
 
+def _text(value) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
 def hosted_sessions() -> list[Live]:
-    """turns' live Claude and OpenCode sessions, each with its endpoint's pid (the host's,
-    for a session a turns host runs); an OpenCode one also with its host's report of
-    `cache_source` and `agent_model`, from the session's info. [] without turns. Raises
-    what `turns.sessions()` raises."""
+    """turns' live Claude, OpenCode and Codex sessions, each with its endpoint's pid (the
+    host's, for a session a turns host runs); an OpenCode one also with its host's report
+    of `cache_source` and `agent_model`, and a Codex one with its host's `cache_source`,
+    from the session's info (None when it reported none, an empty one or one that is no
+    text). One with no id or no pid, or of another harness, is passed over. Each session
+    is closed. [] without turns. Raises what `turns.sessions()` raises."""
     found = modules.load("turns")
     if not found.ok:
         return []
@@ -296,20 +325,29 @@ def hosted_sessions() -> list[Live]:
     for session in found.api.sessions():
         try:
             pid, session_id, harness = session.pid, session.session_id, session.harness
-            if (harness not in (CLAUDE, OPENCODE) or not isinstance(session_id, str)
+            if (harness not in (CLAUDE, *HOSTED) or not isinstance(session_id, str)
                     or not session_id or not isinstance(pid, int) or isinstance(pid, bool)):
                 continue
             if harness == CLAUDE:
                 live.append(Live(pid, session_id))
                 continue
             info = session.info
-            source = info.get("cache_source")
-            live.append(Live(pid, session_id, OPENCODE,
-                             cache_source=source if isinstance(source, str) and source else None,
+            source = _text(info.get("cache_source"))
+            if harness == CODEX:
+                live.append(Live(pid, session_id, CODEX, cache_source=source))
+                continue
+            live.append(Live(pid, session_id, OPENCODE, cache_source=source,
                              agent_model=info.get("agent_model", MISSING)))
         finally:
             session.close()
     return live
+
+
+def read_only_store() -> Store:
+    """The drift store the watcher's Codex reads take: read-only (`api.open_store` with
+    `learn=False`), so it writes nothing, takes no lock and reads the record again when
+    its file changes. comms' daemon is the one learner."""
+    return api.open_store(learn=False)
 
 
 def process_claude_dir(pid: int) -> Path | None:
@@ -409,7 +447,8 @@ class Seen:
 
     pid: int
     path: Path | None = None
-    #: The root that held the transcript at `path`, as sessions' `find` names it.
+    #: The root that held the transcript at `path`, as sessions' `find` names it; for a
+    #: Codex session, the folder its host reported, which `path` was found under.
     root: str | None = None
     stat: tuple | None = None
     clock: Clock | None = None
@@ -463,9 +502,10 @@ class Watcher:
     directory), `asking` (what the timer asks about a session and its pid, written as
     the record's `asks`; `run` sets it to its timer's `Timer.asking`, and by default it
     gives None), `started` (a pid's start time, `process_started`), `hosted` (turns'
-    live Claude and OpenCode sessions, `hosted_sessions`), `claude_dir` (the Claude folder
-    a pid uses, `process_claude_dir`) and `alive` (whether a pid that started at a time still
-    runs, `timer.process_alive`).
+    live Claude, OpenCode and Codex sessions, `hosted_sessions`), `claude_dir` (the Claude
+    folder a pid uses, `process_claude_dir`), `alive` (whether a pid that started at a time
+    still runs, `timer.process_alive`) and `open_store` (the read-only drift store the
+    Codex reads take, `read_only_store`; it may raise).
 
     `warn_before` and `stale_after` are what the next tick writes into every record;
     `run` sets them from the config before each tick. They start at the keys' defaults."""
@@ -480,13 +520,15 @@ class Watcher:
                  started: Callable[[int], float | None] = process_started,
                  hosted: Callable[[], Sequence[Live]] = hosted_sessions,
                  claude_dir: Callable[[int], Path | None] = process_claude_dir,
-                 alive: Callable[[int, float], bool] = _timer.process_alive):
+                 alive: Callable[[int, float], bool] = _timer.process_alive,
+                 open_store: Callable[[], Store] | None = None):
         self.agents = agents
         self.accounts = accounts
         self.started = started
         self.hosted = hosted
         self.claude_dir = claude_dir
         self.alive = alive
+        self.open_store = read_only_store if open_store is None else open_store
         self.asking = asking or (lambda session, pid: None)
         self.read = read
         self.now = now
@@ -507,8 +549,13 @@ class Watcher:
         self.held: set[str] = set()
         #: Each watched account's listing, by account id, in the accounts' order.
         self.listings: dict[str, Listing] = {}
-        #: turns' live OpenCode sessions, as last read; None while turns' list is unread.
-        self.opencode: list[Live] | None = None
+        #: turns' live sessions of each harness in `HOSTED`, as last read; None while
+        #: turns' list is unread.
+        self.turns_hosted: dict[str, list[Live]] | None = None
+        #: The drift store the Codex reads take, None until one opens; and the tick that
+        #: last tried to open one.
+        self.store: Store | None = None
+        self._store_tried: int | None = None
         #: The live Claude sessions with no clock that no watched account covers.
         self.uncovered: list[Uncovered] = []
         self.seen: dict[str, Seen] = {}
@@ -556,9 +603,11 @@ class Watcher:
         self._drop_gone({*named, *kept, *(live.session for live in alone)},
                         readable=readable)
         written: list[Live] = []
-        if readable or self.opencode:
+        hosted_live = [live for harness in HOSTED
+                       for live in (self.turns_hosted or {}).get(harness, ())]
+        if readable or hosted_live:
             claude = [*(live for live, _account in named.values()), *alone] if readable else []
-            written = self._write_records([*claude, *(self.opencode or ())], named, now)
+            written = self._write_records([*claude, *hosted_live], named, now)
         self.held = set(self.seen) - set(self.current or ())
         if readable:
             self.listed_at = now
@@ -631,26 +680,27 @@ class Watcher:
         return named, kept - set(named)
 
     def _drop_gone(self, live: set[str], *, readable: bool) -> None:
-        """Forget every session that left its own live list, and remove its record. `live`
-        are Claude's sessions, a failed account's last good list included, and `readable`
-        whether some account's list could be read. Nothing of an account whose list failed
-        goes, nor any Claude session while no list can be read, nor an OpenCode session
-        while turns' list can't be."""
-        opencode = None if self.opencode is None else {each.session for each in self.opencode}
+        """Forget every session that left its own harness's live list, and remove its
+        record. `live` are Claude's sessions, a failed account's last good list included,
+        and `readable` whether some account's list could be read. Nothing of an account
+        whose list failed goes, nor any Claude session while no list can be read, nor a
+        session of a harness in `HOSTED` while turns' list can't be."""
+        hosted = None if self.turns_hosted is None else {
+            each.session for lives in self.turns_hosted.values() for each in lives}
         failed = {listing.account.id for listing in self.listings.values()
                   if listing.failure is not None}
         for session, seen in list(self.seen.items()):
-            if seen.harness == OPENCODE:
-                gone = opencode is not None and session not in opencode
+            if seen.harness in HOSTED:
+                gone = hosted is not None and session not in hosted
             else:
                 # One with no clock read has no record and no timer state to keep.
                 gone = session not in live and (
                     seen.clock is None or (readable and seen.account not in failed))
             if gone:
                 del self.seen[session]
-        if readable or opencode is not None:
-            self._remove_others(live | (opencode or set()), failed=failed,
-                                claude=readable, opencode=opencode is not None)
+        read = {*((CLAUDE,) if readable else ()), *(HOSTED if hosted is not None else ())}
+        if read:
+            self._remove_others(live | (hosted or set()), failed=failed, read=read)
 
     def _write_records(self, listed: Sequence[Live],
                        named: Mapping[str, tuple[Live, Account]], now: float) -> list[Live]:
@@ -727,9 +777,10 @@ class Watcher:
             self.say("reading", f"cannot write the watcher's reading {self.reading}: {exc}")
 
     def _refresh_hosted(self) -> bool:
-        """Ask turns for its live Claude and OpenCode sessions. False when its list
+        """Ask turns for its live Claude, OpenCode and Codex sessions. False when its list
         raised, which is logged once until it answers again and asks again at the next
-        tick; the tick then has none of them, and leaves OpenCode's records as they are."""
+        tick; the tick then has none of them, and leaves OpenCode's and Codex's records as
+        they are."""
         try:
             hosted = list(self.hosted())
         except Exception as exc:                              # noqa: BLE001
@@ -737,25 +788,25 @@ class Watcher:
             if "turns" not in self._said:
                 self.say("turns", f"turns' live sessions could not be listed ({exc}); "
                                   "the tick keeps claude agents' list and writes no "
-                                  "OpenCode record")
-            self.opencode, self._hosted = None, []
+                                  "OpenCode or Codex record")
+            self.turns_hosted, self._hosted = None, []
             return False
         self._ask_turns = False
         self.say("turns", None)
-        found: dict[str, dict[str, Live]] = {CLAUDE: {}, OPENCODE: {}}
-        unsafe: dict[str, set[str]] = {CLAUDE: set(), OPENCODE: set()}
+        found: dict[str, dict[str, Live]] = {harness: {} for harness in (CLAUDE, *HOSTED)}
+        unsafe: dict[str, set[str]] = {harness: set() for harness in found}
         for live in hosted:
             if records.record_path(live.session, self.records_dir) is None:
                 unsafe[live.harness].add(live.session)
                 continue
             found[live.harness].setdefault(live.session, live)
-        for harness, name in ((CLAUDE, "a Claude"), (OPENCODE, "an OpenCode")):
+        for harness in found:
             ids = ", ".join(map(repr, sorted(unsafe[harness])))
             self.say(f"unsafe-{harness}", None if not ids else
-                     f"turns listed {name} session id that cannot name a record file "
-                     f"({ids}); it gets no clock record")
+                     f"turns listed {HARNESS_WORDS[harness]} session id that cannot name a "
+                     f"record file ({ids}); it gets no clock record")
         self._hosted = list(found[CLAUDE].values())
-        self.opencode = list(found[OPENCODE].values())
+        self.turns_hosted = {harness: list(found[harness].values()) for harness in HOSTED}
         pids = {live.pid for live in self._hosted}
         self._claude_dirs = {key: found_dir for key, found_dir in self._claude_dirs.items()
                          if key[0] in pids}
@@ -784,13 +835,12 @@ class Watcher:
         listing.ask, listing.failure, listing.live = False, None, listed
         self.say(topic, None)
 
-    def _remove_others(self, keep: set[str], *, failed: set[str], claude: bool,
-                       opencode: bool) -> None:
-        """Remove the record of every session not in `keep` whose own live list could be
-        read, and stray temporary files: an OpenCode one with `opencode`, a Claude one
-        with `claude` unless its account is one of `failed`. While some account is, a
-        record that names no account because an older watcher wrote it stays too. One
-        whose harness can't be read is Claude's."""
+    def _remove_others(self, keep: set[str], *, failed: set[str], read: set[str]) -> None:
+        """Remove the record of every session not in `keep` whose own harness's live list
+        could be read (its harness is in `read`), and stray temporary files; a Claude one
+        not while its account is one of `failed`. While some account is, a record that
+        names no account because an older watcher wrote it stays too. One whose harness
+        can't be read, or is none of the watcher's, is Claude's."""
         try:
             entries = list(self.records_dir.iterdir())
         except FileNotFoundError:
@@ -805,9 +855,11 @@ class Watcher:
             if not stray:
                 record = records.load(path)
                 harness = record["harness"] if record is not None else CLAUDE
-                if not (opencode if harness == OPENCODE else claude):
+                if harness not in HOSTED:
+                    harness = CLAUDE
+                if harness not in read:
                     continue
-                if harness != OPENCODE and failed and (
+                if harness == CLAUDE and failed and (
                         record is None or records.ACCOUNT not in record
                         or record[records.ACCOUNT] in failed):
                     continue
@@ -906,6 +958,9 @@ class Watcher:
         if live.harness == OPENCODE:
             self._observe_opencode(live, seen, now)
             return
+        if live.harness == CODEX:
+            self._observe_codex(live, seen, now)
+            return
         self._locate(live, seen)
         stat = None
         if seen.path is not None:
@@ -935,6 +990,54 @@ class Watcher:
             self._took(seen, clock, stat, now)
         else:
             seen.unread_ticks += 1
+
+    def _drift_store(self) -> Store | None:
+        """The read-only drift store, opened at the first Codex read and, while it won't
+        open, tried again at each tick, the failure logged once; None while it won't."""
+        if self.store is None and self._store_tried != self.ticks:
+            self._store_tried = self.ticks
+            try:
+                self.store = self.open_store()
+                self.say("store", None)
+            except Exception as exc:      # noqa: BLE001 -- a store that won't open must not stop the tick
+                self.say("store", "cannot open the cache drift record "
+                                  f"({type(exc).__name__}: {exc}); Codex sessions on a "
+                                  "measured model read unknown until it opens")
+        return self.store
+
+    def _locate_rollout(self, live: Live, seen: Seen) -> None:
+        """Find a Codex session's rollout under the folder its host reported, when none
+        is known for that folder or the file has gone."""
+        if (seen.path is not None and seen.root == live.cache_source
+                and seen.path.is_file()):
+            return
+        seen.path, seen.root = None, live.cache_source
+        if not live.cache_source:
+            return
+        try:
+            found = find(CODEX, live.session, root=Path(live.cache_source))
+        except (ConfigError, OSError, ValueError) as exc:
+            self.say("codex-root", f"cannot find Codex rollouts under "
+                                   f"{live.cache_source}: {exc}")
+            return
+        self.say("codex-root", None)
+        if found.found:
+            seen.path = Path(found.hits[0].source.path)
+
+    def _observe_codex(self, live: Live, seen: Seen, now: float) -> None:
+        """Find and stat one Codex session's rollout; read its clock with the reported
+        folder and the read-only drift store when the session is new, the rollout, the
+        folder or the drift record changed, or the last read was `unknown`."""
+        self._locate_rollout(live, seen)
+        store = self._drift_store()
+        rollout = None if seen.path is None else _file_stat(str(seen.path))
+        drift = None if store is None else _file_stat(str(store.path))
+        stat = (live.cache_source, None if seen.path is None else str(seen.path), rollout,
+                drift)
+        if seen.clock is None or stat != seen.stat or seen.clock.kind == UNKNOWN:
+            clock = self.read(CODEX, live.session, now=now, cache_source=live.cache_source,
+                              store=store)
+            self._took(seen, clock, stat, now)
 
 
 # --- running it ---------------------------------------------------------------------------
@@ -974,7 +1077,7 @@ def run(*, watcher: Watcher | None = None, stop: threading.Event | None = None,
     watcher = watcher or Watcher()
     timer = timer or _timer.Timer(config_entries=lambda: config.use(_timer.CONFIG_KEY))
     stop = stop or threading.Event()
-    log.info("watching live Claude and hosted OpenCode sessions; records under %s",
+    log.info("watching live Claude and hosted OpenCode and Codex sessions; records under %s",
              watcher.records_dir)
     watcher.asking = timer.asking
     try:
@@ -1028,4 +1131,4 @@ __all__ = ["Watcher", "Live", "Listing", "Seen", "Uncovered", "ShapeError",
            "AgentsUnreadable", "parse_agents", "run_agents", "listed_accounts", "own_account",
            "account_env", "process_claude_dir", "process_started", "AGENTS_ARGS", "sessions_dir",
            "sessions_stamp", "make_record", "database_stat", "write_record", "run", "main",
-           "AGENTS_EVERY", "AGENTS_TIMEOUT", "OPENCODE_EVERY"]
+           "AGENTS_EVERY", "AGENTS_TIMEOUT", "OPENCODE_EVERY", "HOSTED", "read_only_store"]
