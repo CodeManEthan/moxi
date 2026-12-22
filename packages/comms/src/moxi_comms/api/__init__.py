@@ -356,7 +356,8 @@ def send(sender: Sender, to, text: str, *, posture, reply_to=None, new: bool = F
          audience=None, held: bool = False, cap=None, no_cap: bool = False,
          timeout_s: float = 30.0, standing: bool = False,
          new_name: bool = False, interrupt: bool = False,
-         expires=None, ask=(), asks=(), see=(), on=None) -> SendResult:
+         expires=None, ask=(), asks=(), see=(), on=None, words=None,
+         asked=None) -> SendResult:
     """Send `text` to `to` as `sender`, with every check `moxi comms send` makes.
 
     `to` is a name, a comma-separated list of names, or a sequence of names. With `to`
@@ -378,32 +379,44 @@ def send(sender: Sender, to, text: str, *, posture, reply_to=None, new: bool = F
     questions. A post whose questions weren't recorded is `sent` with `exit_code` 1. `timeout_s` is seconds,
     passed to every daemon call, to the claim socket and to the record's busy timeout.
 
+    `words` (a list of quotes) and `asked` (a string) are the operator's own words and
+    the question they answered, which go on the message's last line
+    (`moxi_comms.words`), after `text` and its questions: each quote exactly as the
+    operator said it, nobody's reading of it. Leave both None when there is nothing the
+    operator said to carry. Words that can't go on the line, `asked` without `words`
+    among them, are refused `words-shape`; a `text` that ends in a words line of its own
+    is refused `words-line`. Whether the words count is `operator_words`' call, not the
+    sender's.
+
     The result says whether it posted (`message_id`), and a post either commits or does
     not. Raises only on arguments the verb's parser would refuse (`ValueError`,
     `TypeError`)."""
     return _run(sender, to, text, posture=posture, reply_to=reply_to, new=new,
                 audience=audience, held=held, cap=cap, no_cap=no_cap, deadline=timeout_s,
                 standing=standing, new_name=new_name, interrupt=interrupt,
-                expires=expires, ask=ask, asks=asks, see=see, on=on, check=False)
+                expires=expires, ask=ask, asks=asks, see=see, on=on, words=words,
+                asked=asked, check=False)
 
 
 def check(sender: Sender, to, text: str, *, posture, reply_to=None, new: bool = False,
           audience=None, held: bool = False, cap=None, no_cap: bool = False,
           timeout_s: float = 30.0, standing: bool = False,
           new_name: bool = False, interrupt: bool = False,
-          expires=None, ask=(), asks=(), see=(), on=None) -> SendResult:
+          expires=None, ask=(), asks=(), see=(), on=None, words=None,
+          asked=None) -> SendResult:
     """`send`'s every check, stopping before the post: outcome `would-send`, with the
     recipients and notes the post would have, or the refusal the send would give.
     Posts, nudges and records nothing."""
     return _run(sender, to, text, posture=posture, reply_to=reply_to, new=new,
                 audience=audience, held=held, cap=cap, no_cap=no_cap, deadline=timeout_s,
                 standing=standing, new_name=new_name, interrupt=interrupt,
-                expires=expires, ask=ask, asks=asks, see=see, on=on, check=True)
+                expires=expires, ask=ask, asks=asks, see=see, on=on, words=words,
+                asked=asked, check=True)
 
 
 def _run(sender, to, text, *, posture, reply_to, new, audience, held, cap, no_cap,
-         deadline, standing, new_name, interrupt, expires, ask, asks, see, on,
-         check) -> SendResult:
+         deadline, standing, new_name, interrupt, expires, ask, asks, see, on, words,
+         asked, check) -> SendResult:
     if not isinstance(sender, Sender):
         raise TypeError(f"sender must be an api.Sender, not {type(sender).__name__}")
     if expires is not None:
@@ -418,6 +431,7 @@ def _run(sender, to, text, *, posture, reply_to, new, audience, held, cap, no_ca
                            ask=_texts(ask, "ask"), asks=_texts(asks, "asks"),
                            see=_texts(see, "see"),
                            on=None if on is None else str(on),
+                           words=words, asked=asked,
                            check=check, reply_to=None, message_id=None)
     tags = None
     if to is None:
@@ -915,6 +929,13 @@ def _words_refusal(name: str, tier: str, attribution: str, text: str, words,
                     "message again.")
     if words is not None:
         return None
+    if verified and tier == _attribution.TIER_OPERATOR and _words.too_long(text):
+        return (f"it doesn't end in a {_words.SIGIL} line: the operator's message is "
+                f"longer than one carries ({_words.SAID_MAX} lines, "
+                f"{_words.WORDS_MAX_CHARS} characters), so a message of this length "
+                "carries none of their words. Have the operator say what they decided "
+                "in a shorter message from the page's send box; the command's messages "
+                "carry none at any length.")
     if _words.last_line(text).startswith(_words.SIGIL):
         return f"its last line starts as a {_words.SIGIL} line but isn't a valid one."
     return f"it doesn't end in a {_words.SIGIL} line."

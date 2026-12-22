@@ -1,14 +1,18 @@
-"""Codex over ACP: its process config, hooks, guard completeness and doctor rows."""
+"""Codex over ACP: its process config, hooks, guard completeness and doctor rows.
+
+A Codex that Moxi started keeps its live terminal. With a shell-command guard on, the
+guard runner's plain-shell check (`guards.plain_shell`) refuses a call that opens a plain
+shell, and the launch says `UNSEEN` in one line.
+"""
 
 from __future__ import annotations
 
 import json
-import os
 import shutil
 import sys
 from collections.abc import Iterator, Mapping, MutableMapping
 
-from moxi_turns import codex_hooks, codex_tty
+from moxi_turns import codex_hooks
 
 from .profiles import HookLaunch, HookPath, HookUnplaced, Mcp, ProcessConfig, ProcessLaunch, Profile
 
@@ -36,6 +40,16 @@ AIR = {
         },
     },
 }
+#: What no guard sees in a Codex session, whatever is on.
+UNSEEN = ("no guard sees text typed into a program that was allowed to open (Python, vim, "
+          "a debugger, ssh, tmux, screen, script), and a shell opened from inside one runs "
+          "whatever is typed; in full-access mode Codex asks nothing either")
+#: The line a launch says while a shell-command guard is on.
+GUARD_WARNING = f"a shell-command guard is on, and Codex keeps its live terminal: {UNSEEN}"
+#: What the doctor says of Codex's terminal.
+TERMINAL = ("a Codex Moxi started keeps its live terminal; with a shell-command guard on, a "
+            "call that opens a plain shell is refused and the agent is told to run each "
+            f"command directly; {UNSEEN}")
 _LABELS = {event.event: event.label for event in (*codex_hooks.EVENTS,
                                                    *codex_hooks.TOOL_EVENTS)}
 
@@ -106,32 +120,10 @@ def _shell_guarded(guards) -> bool:
     return any(entry.step == "call" and entry.names("Bash", "execute") for entry in guards)
 
 
-def _terminal_answer(launch: ProcessLaunch):
-    # `codex features list` doesn't read CODEX_CONFIG, so what it sets goes as a flag.
-    flags = codex_tty.ON_FLAGS if codex_tty.turned_on(_config(launch.env)) \
-        else codex_tty.OFF_FLAGS
-    program = launch.env.get(PATH_ENV)
-    if program:
-        return codex_tty.terminal_shells(program, env=launch.env, cwd=launch.cwd,
-                                         flags=flags)
-    adapter = launch.command or launch.argv
-    if not adapter:
-        return codex_tty.Answer(codex_tty.UNKNOWN, "the Codex ACP command is empty")
-    return codex_tty.terminal_shells(
-        adapter[0], env=launch.env, cwd=launch.cwd,
-        program_args=(*adapter[1:], "cli"), flags=flags)
-
-
-def _terminal_reason(answer) -> str | None:
-    why = codex_tty.why_unjudged(answer)
-    if why is None:
-        return None
-    return (f"a guard cannot see text typed into a running shell because {why[0]}; "
-            f"in full-access mode Codex asks nothing either; {why[1]}")
-
-
 def process_config(launch: ProcessLaunch) -> ProcessConfig:
-    """Lay Moxi's references and terminal-shell setting over the exported object."""
+    """Lay Moxi's references over the exported object. A shell-command guard that is on
+    makes the launch say `GUARD_WARNING`; what the exported object sets of Codex's own
+    features goes through as given."""
     from moxi_turns.additions import codex_server
 
     config = _without_outer_hooks(_config(launch.env))
@@ -148,30 +140,12 @@ def process_config(launch: ProcessLaunch) -> ProcessConfig:
             raise ValueError(f"{CONFIG_ENV}.shell_environment_policy.exclude must be a list")
         policy["exclude"] = list(dict.fromkeys([*excluded, *token_names]))
 
-    guarded = _shell_guarded(launch.guards)
-    if guarded and not codex_tty.turned_on(config):
-        features = _table(config, codex_tty.TABLE)
-        features[codex_tty.FEATURE] = False
     encoded = json.dumps(config, separators=(",", ":"))
-    env = {**launch.env, CONFIG_ENV: encoded}
-    answer = _terminal_answer(ProcessLaunch(
-        argv=launch.argv, cwd=launch.cwd, env=env, command=launch.command,
-        guards=launch.guards)) if guarded else None
-    reason = None if answer is None else _terminal_reason(answer)
     return ProcessConfig(
         env={CONFIG_ENV: encoded},
         unset=(CONFIG_ENV,),
-        pre_tool_complete=not guarded or reason is None,
-        guard_warning=reason,
+        guard_warning=GUARD_WARNING if _shell_guarded(launch.guards) else None,
     )
-
-
-def prompt_guard(launch: ProcessLaunch) -> str | None:
-    """Before each prompt, confirm a guarded shell still has no terminal input path."""
-    if not _shell_guarded(launch.guards):
-        return None
-    reason = _terminal_reason(_terminal_answer(launch))
-    return None if reason is None else f"Codex's guarded launch changed: {reason}"
 
 
 def place(launch: HookLaunch) -> tuple[str, ...]:
@@ -257,19 +231,7 @@ def doctor_rows(env: Mapping[str, str]) -> Iterator[tuple[str, str, str]]:
     program = argv[0] if argv else shutil.which("codex", path=env.get("PATH"))
     if not program:
         yield "ACP codex CLI", "off", "codex is not on PATH; use acp.bundled_cli or install it"
-    else:
-        program_args = (*argv[1:], "cli") if argv else ()
-        answer = codex_tty.terminal_shells(program, env=env, cwd=os.getcwd(),
-                                           program_args=program_args,
-                                           flags=codex_tty.OFF_FLAGS)
-        reason = _terminal_reason(answer)
-        if reason is None:
-            yield ("ACP codex terminal shells", "ok",
-                   "case 1: a guarded launch turns terminal shells off; prompts, REPLs, "
-                   "debuggers and full-screen terminal programs are unavailable, while long "
-                   "commands, polling, Ctrl-C and large output remain")
-        else:
-            yield "ACP codex terminal shells", "warn", f"case 2: {reason}"
+    yield "ACP codex terminal shells", "ok", TERMINAL
     yield ("ACP codex permissions", "ok",
            "a deny at a permission ask cancels the turn, for a shell command as for an edit")
     yield "ACP codex lost hook", "ok", LOST_HOOK
@@ -309,14 +271,14 @@ PROFILE = Profile(
     reject_fallback="cancel",
     pre_tool_complete=True,
     no_ask_modes=("agent-full-access",),
-    prompt_guard=prompt_guard,
     idle_question_prompt=True,
     agents=("shell",),
     modes=MODES,
     doctor_rows=doctor_rows,
+    guard_note=UNSEEN,
 )
 
 
-__all__ = ["AIR", "CONFIG_ENV", "MODES", "PATH_ENV", "PROFILE", "SYSTEMS",
-           "command", "doctor_rows", "own_program", "place", "process_config",
-           "prompt_guard", "reference", "tool_kind", "tool_name"]
+__all__ = ["AIR", "CONFIG_ENV", "GUARD_WARNING", "MODES", "PATH_ENV", "PROFILE", "SYSTEMS",
+           "TERMINAL", "UNSEEN", "command", "doctor_rows", "own_program", "place",
+           "process_config", "reference", "tool_kind", "tool_name"]

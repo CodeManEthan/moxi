@@ -19,7 +19,8 @@ from dataclasses import dataclass, replace
 from urllib.parse import urlsplit
 
 from . import KILL_COMMAND_WORDS
-from .shell import ShellCommand, ShellWord, command_word_index, read_shell, shell_scripts
+from .shell import (ShellCommand, ShellWord, call_dialects, command_word_index, read_shell,
+                    shell_scripts)
 
 SESSION_ENDING = "session-ending verb"
 RUNTIME_PID = "a pid fed at run time, which can't be checked"
@@ -1044,7 +1045,7 @@ def decide(
         return None
     found_system = system or sys.platform
     actions: list[KillAction] = []
-    for dialect in _dialects(call, found_system):
+    for dialect in call_dialects(call, found_system):
         for action in classify(text, dialect=dialect, system=found_system):
             if action not in actions:
                 actions.append(action)
@@ -1076,20 +1077,6 @@ def decide(
             if decision.refused:
                 return _process_refusal(decision)
     return None
-
-
-def _dialects(call: object, system: str) -> tuple[str, ...]:
-    harness = str(getattr(call, "harness", ""))
-    tool = str(getattr(call, "tool", ""))
-    if tool.lower() == "powershell":
-        return ("powershell",)
-    if system != WINDOWS:
-        return ("sh",)
-    if harness == "codex":
-        return ("powershell",)
-    if harness == "opencode":
-        return ("powershell", "cmd")
-    return ("sh",)
 
 
 def _is_stop(action: KillAction) -> bool:

@@ -105,7 +105,9 @@ def test_a_placed_box_sends_once_and_says_how_it_went(page_shell, rig, ui_contex
     assert len(reads) >= 2 and sends == ["POST"], (reads, sends)
     expect(box.locator("textarea")).to_have_value("")
     posted = machine_line.parse(last(rig).content)
-    assert (posted.text, posted.recipients) == ("The parser change is yours.", ("planner",))
+    assert (posted.text, posted.recipients) == (
+        'The parser change is yours.\n::words {"said": ["The parser change is yours."]}',
+        ("planner",))
     assert [m.content for m in rig.record.history(rig.names_channel)].count(
         last(rig).content) == 1
     ui_width_check(page, width=390)

@@ -53,7 +53,8 @@ def test_secrets_alone_runs_group_3_on_both_systems_and_its_windows_job():
 
 def test_cache_alone_runs_its_group_every_os_part_and_browser_rows():
     assert jobs(["cache"]) == {
-        "browser (*)": ["cache"],
+        "browser (*)": ["browser (cache, chromium)", "browser (cache, firefox)",
+                        "browser (every part)"],
         "scoped (*)": ["cache"],
         "other (*)": ["other (windows-latest, group-1)", "other (macos-latest, group-1)"],
         "every-os (*)": ["every-os (windows-latest, cache)", "every-os (macos-latest, cache)"],
@@ -74,13 +75,47 @@ def test_only_ui_s_webkit_browser_row_sets_its_workers_and_durations():
 
 def test_rounds_alone_runs_its_six_legs():
     assert jobs(["rounds"]) == {
-        "browser (*)": ["rounds"],
+        "browser (*)": ["browser (rounds, chromium)", "browser (rounds, firefox)",
+                        "browser (every part)"],
         "scoped (*)": ["rounds"],
         "rounds-windows (*)": ["rounds-windows (first)", "rounds-windows (second)",
                               "rounds-windows (rest)"],
         "rounds-macos (*)": ["rounds-macos (first)", "rounds-macos (second)",
                             "rounds-macos (rest)"],
     }
+
+
+def test_a_split_package_s_parts_are_named_and_numbered_from_1_to_n_per_engine():
+    assert PICK.picked_for(["launcher"])["browser (*)"] == [
+        "browser (launcher, chromium, 1 of 2)", "browser (launcher, chromium, 2 of 2)",
+        "browser (launcher, firefox, 1 of 3)", "browser (launcher, firefox, 2 of 3)",
+        "browser (launcher, firefox, 3 of 3)", "browser (every part)"]
+    assert [(row["engine"], row["part"], row["traces"])
+            for row in PICK.rows(["launcher"])["browser"]] == [
+        ("chromium", "1/2", "ui-traces-launcher-chromium-1-of-2"),
+        ("chromium", "2/2", "ui-traces-launcher-chromium-2-of-2"),
+        ("firefox", "1/3", "ui-traces-launcher-firefox-1-of-3"),
+        ("firefox", "2/3", "ui-traces-launcher-firefox-2-of-3"),
+        ("firefox", "3/3", "ui-traces-launcher-firefox-3-of-3")]
+
+
+def test_a_package_in_one_part_keeps_its_job_name_and_traces_name_and_sets_no_part():
+    assert PICK.rows(["ui"])["browser"][0] == {
+        "package": "ui", "engine": "chromium", "name": "browser (ui, chromium)",
+        "part": "", "traces": "ui-traces-ui-chromium"}
+    assert PICK.rows(["cache"])["browser"] == [
+        {"package": "cache", "engine": engine, "name": f"browser (cache, {engine})",
+         "part": "", "traces": f"ui-traces-cache-{engine}"}
+        for engine in PICK.BROWSER_ENGINES]
+
+
+def test_the_parts_table_names_browser_packages_and_engines_with_two_parts_or_more():
+    for (package, engine), parts in PICK.BROWSER_PARTS.items():
+        assert package in PICK.BROWSER and engine in (None, *PICK.BROWSER_ENGINES)
+        assert isinstance(parts, int) and parts >= 2, (package, engine)
+    # An entry for one engine wins over the package's entry for both.
+    assert PICK.browser_parts("launcher", "firefox") == 3
+    assert PICK.browser_parts("cache", "firefox") == 1
 
 
 def test_nothing_picked_runs_no_job_and_names_every_pattern():
@@ -184,6 +219,10 @@ def test_main_ci_and_plain_ci_full_are_whole_without_the_check_s_pick(scratch, r
         [group for _system in PICK.SYSTEMS for group in PICK.GROUPS]
     names_every_pattern(log)
     assert f"picked: {json.dumps(every)}" in log
+    rows = PICK.rows(every)["browser"]
+    assert json.loads(outputs["browser"]) == rows
+    names = [row["name"] for row in rows]
+    assert f"picked for browser (*): {json.dumps([*names, PICK.EVERY_PART])}" in log
 
 
 @pytest.mark.parametrize("form", ["ci-full/{b12}-foo", "ci/queue-{b12}-3"])

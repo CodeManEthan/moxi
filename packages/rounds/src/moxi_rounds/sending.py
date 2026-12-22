@@ -38,8 +38,10 @@ lifeline; every part of the exchange is a frame (`frames`). In order:
 
 **How it ends.** After the result, stdin is closed and ssh is waited for. An interrupt
 (`KeyboardInterrupt`) closes stdin, which ends the far run by the far side's own end,
-waits for ssh up to `checking.GRACE_S` plus `END_WAIT_S`, then kills it; a second
-interrupt kills it at once. Once the far side has answered with a place, a session that
+waits for ssh up to `checking.GRACE_S` plus `END_WAIT_S`, then asks it to end (SIGTERM),
+so it closes its connection and the far side's session goes at once, and kills it only
+when it is still there after machines' `SSH_END_GRACE_S` (`_end_grace_s`); a second
+interrupt asks it to end the same way at once, and is raised. Once the far side has answered with a place, a session that
 ends with no result raises `Lost`, and so does one with no result by the time limit plus
 `checking.GRACE_S` plus `BACKSTOP_S` after the command started: the run may have started
 there, so it is never sent anywhere else. `Busy`, `Unreachable` and `NotReady` mean
@@ -84,8 +86,14 @@ LOG_EVERY_S = 2.0
 #: result before the session is ended, in seconds.
 BACKSTOP_S = 60.0
 #: How long past `checking.GRACE_S` an interrupted session's ssh is waited for, in
-#: seconds, before it is killed.
+#: seconds, before it is asked to end.
 END_WAIT_S = 15.0
+#: How long ssh, asked to end, may take to end by itself before it is killed, in seconds,
+#: where the machines at hand names no figure: one that offers no `GRACE_INTERFACE`.
+END_GRACE_S = 3.0
+#: The machines interface that names `SSH_END_GRACE_S`. rounds still loads machines at
+#: `settings.MACHINES_INTERFACE`, so an older machines keeps its lanes.
+GRACE_INTERFACE = 2
 #: How long an unreachable session gets to report the status it reaches after its input
 #: closes, even where its caller was polling and asked for no prior wait; and, once ssh
 #: has exited, how long its stderr gets to be read to its end.
@@ -169,6 +177,20 @@ def _machines():
         raise RoundsError("machines isn't installed, so no lane is used",
                           "moxi install machines")
     return api
+
+
+def _end_grace_s() -> float:
+    """How long ssh, asked to end, may take to end by itself before it is killed, in
+    seconds: machines' `SSH_END_GRACE_S` where the machines at hand offers
+    `GRACE_INTERFACE`, else `END_GRACE_S`."""
+    from moxi import modules
+
+    from . import settings
+
+    found = modules.load(settings.MACHINES, interface=settings.MACHINES_INTERFACE)
+    if found.ok and found.api is not None and GRACE_INTERFACE in found.interfaces:
+        return float(found.api.SSH_END_GRACE_S)
+    return END_GRACE_S
 
 
 def request_of(*, name: str, stage: str, step: str, repo: str, branch: str, tip: str,
@@ -316,21 +338,37 @@ class _Session:
             pass
 
     def end(self, wait_s: float) -> int | None:
-        """Close stdin, wait up to `wait_s` for ssh, kill it after; its exit code. A
-        second interrupt during the wait kills it at once."""
+        """Close stdin and wait up to `wait_s` for ssh to end, then stop it (`_stop`);
+        its exit code. A second interrupt during the wait stops it the same way at once
+        and is raised."""
         self.close_stdin()
         try:
             self.popen.wait(timeout=wait_s)
+        except subprocess.TimeoutExpired:
+            self._stop()
+        except KeyboardInterrupt:
+            self._stop()
+            raise
+        code = self.popen.wait()
+        for thread in self.threads:
+            thread.join(timeout=5)
+        return code
+
+    def _stop(self) -> None:
+        """Ask ssh to end (`terminate`, SIGTERM), so it tells the far side it is leaving
+        and the session there goes at once, and kill it only when it is still there after
+        `_end_grace_s`. An interrupt during that wait kills it at once and is raised. On
+        Windows the two are the same call."""
+        self.popen.terminate()
+        try:
+            self.popen.wait(timeout=_end_grace_s())
         except subprocess.TimeoutExpired:
             self.popen.kill()
         except KeyboardInterrupt:
             self.popen.kill()
             self.popen.wait()
             raise
-        code = self.popen.wait()
-        for thread in self.threads:
-            thread.join(timeout=5)
-        return code
+        self.popen.wait()
 
     def close_now(self) -> None:
         """Close the lifeline without waiting for ssh or its readers (`wait_ended`)."""

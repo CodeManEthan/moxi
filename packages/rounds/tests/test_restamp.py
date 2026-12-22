@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 
+import design_kit
 import pytest
 
 from moxi_rounds import (brake, dropping, ending, freezing, index, log, opening, repairs,
@@ -17,7 +18,7 @@ from moxi_rounds.errors import Refused
 
 ROUND = "proj-a/a-round"
 POINTER = "comms:4242"
-PLAN = '[[stage]]\nid = "B1"\nrepo = "proj-a"\nbranch = "work"\nafter = []\n'
+PLAN = '[[stage]]\nid = "B1"\nrepo = "proj-a"\nbranch = "work"\ndone_when = "tests"\nafter = []\n'
 
 
 @pytest.fixture
@@ -36,7 +37,7 @@ def fold(round_dir, text: str | None = None):
     """Write `design.md`, a new draft when `text` is None, and freeze it."""
     if text is None:
         text = f"# A design\n\nDraft {next(_drafts)}.\n\n```toml rounds\n{PLAN}```\n"
-    (round_dir / "design.md").write_text(text, encoding="utf-8")
+    (round_dir / "design.md").write_text(design_kit.with_round_line(text), encoding="utf-8")
     return freezing.freeze(ROUND, by="scout")
 
 
@@ -51,7 +52,7 @@ def edit_alike(round_dir, *numbers: int) -> None:
         copy = versions.file(round_dir, n)
         copy.write_text(copy.read_text(encoding="utf-8") + "Moved.\n", encoding="utf-8")
     newest = versions.file(round_dir, max(numbers)).read_text(encoding="utf-8")
-    (round_dir / "design.md").write_text(newest, encoding="utf-8")
+    (round_dir / "design.md").write_text(design_kit.with_round_line(newest), encoding="utf-8")
 
 
 _reports = iter(range(1, 1000))

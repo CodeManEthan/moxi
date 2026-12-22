@@ -194,3 +194,18 @@ provider = "meta"
 window = 1048576
 source = "Meta's Muse Wonder page (dev.meta.ai/docs/muse-wonder): Muse Wonder (muse-wonder-1.0) has a 1,048,576-token window and runs in Muse Code in Standard and Contributor mode; the pricing page (dev.meta.ai/docs/pricing-rate-limits) gives no Contributor-mode price for it"
 as_of = "2026-11-29"
+
+# Gemini 4 Neon, which Antigravity records with its thinking level at the end
+# (`gemini-4-neon-low`, `-medium`, `-high`, `-xhigh`), so a prefix row. Output includes
+# thinking tokens. The pricing page lists no cache-write price for it, so the row gives
+# none.
+
+[[model]]
+id = "gemini-4-neon"
+match = "prefix"
+provider = "gemini"
+input = 3.0
+output = 15.0
+cache_read = 0.15
+source = "Google AI Studio's pricing page (aistudio.google.com/docs/pricing): Gemini Neon (gemini-4-neon), Standard, $3 input, $0.15 cached input and $15 output, thinking tokens included, per million tokens; implicit caching only, and no cache-write price"
+as_of = "2026-12-22"
