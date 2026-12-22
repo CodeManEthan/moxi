@@ -3718,6 +3718,13 @@ page never opens it), with its address under it, or cloud's refusal. The box kee
 text, and nothing goes in the launch log, `Run again` or `Sessions`: the session runs on
 claude.ai once you open the link and send the task.
 
+Where cloud can take a notes pick, a `Notes` line under the box opens cloud's choices for
+the project or folder on the line: its own notes first and picked, each one cloud can't
+give dim with its reason, and the button waits until they are read. A press sends only
+what you changed from cloud's default; the picks start there each time the box is drawn,
+and a move to another place picks its own notes again and keeps the other picks it can
+still give.
+
 `Options` beside the chip opens a panel with the form's other rows, in groups, with a
 find field. Each row you change there is named on a `Changed` line under the box, with
 `Reset`. A value that can do harm (skipping permission checks, no sandbox) is drawn in
@@ -4044,7 +4051,7 @@ A refusal prints one line ending in a short code, such as `[off-posture]`, and a
 | usage | the `warn_at`, `recycle_at_limit`, `stop_at`, `stop_at_commit` and `hand_in_root` rows; a queued run's 1x notice and harness-specific queue stop | the rows are not offered; queued runs run unmarked, the gap shown |
 | ui | Home's box, Sessions row, Queue row and Launches list, the sessions and queue blocks on the modules view, and its state views on other pages | the command line only |
 | sessions | the latest thing said in each running session, on Home's Sessions row; `Open` and `All sessions` go to the sessions page | the row shows when each session was launched; `Open` goes to the launch's row in Home's Launches list, and `All sessions` to turns' Live sessions, or without turns to Home's Launches list |
-| cloud | `Cloud` under the caret of Home's box: a session started on claude.ai from a link, through cloud's start | no `Cloud` choice |
+| cloud | `Cloud` under the caret of Home's box: a session started on claude.ai from a link, through cloud's start; with interface 2, its `Notes` line | no `Cloud` choice |
 | connector | the `work` section of the connector's `startup` tool in the Claude apps; it brings the `secrets` extra (see "In the Claude apps") | no section |
 | secrets | the chat redaction the `work` section's lines go through | the `work` section is off |
 | rounds | the watch tells a round's lead whose launched session went cold with work out (see "The watch"); a marked job gets its confirmed round folder as a usage stop root; the queue's memory gate counts a running check's scopes up to the peak the check line expects of it (a rounds that offers interface 3); `--round`, `--step` and `--stage` launch a round's step, and each tick pulls round work into the queue (interface 2, see "A round's step") | no round stop root is stamped; the watch tells no lead, though it still tells a queue stop; the gate counts each check's scopes up to their own bounds; `--round` is refused (`needs-rounds`) and the tick pulls nothing |

@@ -132,7 +132,7 @@ def test_the_api_has_its_calls_and_no_other():
                            "check_runs", "launch_results", "levels", "make_step_scratch",
                            "operator_items", "questions", "queue_work", "reading",
                            "round_data", "rounds", "stage_build", "step_launch", "waiting"]
-    for interface in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11):
+    for interface in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12):
         assert modules.load("rounds", interface=interface).api is api
 
 
@@ -153,7 +153,7 @@ def test_the_calls_hold_what_the_rounds_hold(rounds):
         "status": "open", "flow": "fix", "lead": None,
         "step": {"step": "commission", "stage": "B1", "state": "waiting"},
         "counts": {"open": 1, "parked": 1}, "standing": None,
-        "stalls": [],
+        "stalls": [], "on_hold": [],
         "ended": None}
     [ended] = api.rounds(status="closed")["rounds"]
     assert (ended["name"], ended["status"]) == (D, "dropped")

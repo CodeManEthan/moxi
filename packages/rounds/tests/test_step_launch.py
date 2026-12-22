@@ -14,8 +14,8 @@ from moxi import modules
 from test_check_slots import refuse_holder_reads
 
 from moxi_rounds import (api, check_line, checking, commissioning, dropping, freezing,
-                         leads, log, opening, paths, places, step_launch, step_workers,
-                         verdicts)
+                         leads, log, opening, paths, places, ruling, step_launch,
+                         step_workers, verdicts)
 from moxi_rounds.errors import BadArgument, NoRound, Refused
 
 ROUND = "proj-a/a-round"
@@ -32,16 +32,24 @@ def project_env(git_repo, tmp_path, write_config, capsys):
     notes_dir = tmp_path / "notes"
     assert cli.main(["projects", "set", "proj-a", "--notes-root", str(notes_dir)]) == 0
     assert cli.main(["projects", "set", "proj-a", "--lead", "proj-lead"]) == 0
+    configure(write_config)
+    capsys.readouterr()
+    return git_repo, notes_dir
+
+
+def configure(write_config, *check: str, more: str = "") -> None:
+    """Write the models and `proj-a`'s check table, with `check`'s keys added to the
+    table, and `more` after it."""
+    table = ", ".join([f"command = {json.dumps(shlex.join(CHECK_OK))}", *check])
     write_config(
         '[models]\n'
         'first = { claude = "claude-first", codex = "codex-first" }\n'
         'second = { claude = "claude-second", codex = "codex-second" }\n'
         'third = "model-three"\n'
         '[projects.proj-a]\n'
-        f'check = {{ command = {json.dumps(shlex.join(CHECK_OK))} }}\n'
+        f'check = {{ {table} }}\n'
+        f'{more}'
     )
-    capsys.readouterr()
-    return git_repo, notes_dir
 
 
 def write_brief(round_dir: Path, *keys: str, name: str = "brief.md") -> Path:
@@ -80,6 +88,15 @@ def test_rounds_announces_interface_4_with_check_due():
     found = modules.load("rounds", interface=4)
     assert found.ok
     assert found.api.check_due is api.check_due
+
+
+def test_rounds_announces_interface_12_with_check_due_beside_4_10_and_11():
+    found = modules.load("rounds", interface=12)
+    assert found.ok
+    assert found.api.check_due is api.check_due
+    for iface in (4, 10, 11):
+        assert modules.load("rounds", interface=iface).ok
+    assert not modules.load("rounds", interface=13).ok
 
 
 # -- queue_work() ------------------------------------------------------------------------
@@ -344,13 +361,13 @@ def test_check_due_reads_due_with_the_worktree_the_lead_and_the_tip_and_writes_n
     assert snapshot(tmp_path) == before
     assert found == {"round": ROUND, "stage": "B1", "due": True, "reason": None,
                      "detail": None, "cwd": str(worktree), "lead": "proj-lead",
-                     "tip": tip, "run": None}
+                     "tip": tip, "run": None, "early": False}
 
 
 def test_check_due_names_its_reasons_in_their_order():
     assert step_launch.DUE_REASONS == (
         "build-ended", "check-passed-at-tip", "check-failed-at-tip", "check-not-ready",
-        "check-in-line", "check-step-owned")
+        "check-in-line", "check-step-owned", "check-waits-verdict")
 
 
 def test_check_due_reads_build_ended_for_a_stage_with_no_open_build(project_env, capsys):
@@ -631,3 +648,188 @@ def test_launch_results_skips_an_unreadable_round_and_writes_nothing(
 
     assert found["req-9"]["result"]["verdict"] == "fold-first"
     assert snapshot(tmp_path) == before
+
+
+# -- check_due() and the verdict a project waits for ---------------------------------------
+
+#: The pre-check's three command lines, which `precheck_before_verdict` needs; no read of
+#: `check_due` runs them.
+PRECHECK = tuple(f"{key} = {json.dumps(shlex.join(CHECK_OK))}"
+                 for key in ("precheck", "precheck_run", "settings"))
+WAITS = (*PRECHECK, "wait_for_verdict = true",
+         'precheck_before_verdict = ["static:*", "lint"]')
+
+
+def verdict_at(path: Path, tip: str, base: str, said: str = "publishable",
+               findings=()) -> None:
+    """Record a verdict on B1's build at `tip`, as its verifier would."""
+    log.append(path, "verdict.recorded", {
+        "kind": "build", "verdict": said, "pass": "full", "stage": "B1", "head": tip,
+        "merge_base": base, "model": "a-model", "by": "critic", "report": "a-report.md",
+        "sha256": "a" * 64, "findings": list(findings)}, by="critic")
+
+
+def waits_of(found: dict) -> tuple:
+    return found["due"], found["reason"], found["early"]
+
+
+def test_with_parts_named_a_build_with_no_verdict_waits_for_one_early_and_writes_nothing(
+        checked_build, write_config, tmp_path):
+    _path, worktree, tip = checked_build
+    configure(write_config, *WAITS)
+    before = snapshot(tmp_path)
+
+    found = api.check_due(ROUND, "B1")
+
+    assert snapshot(tmp_path) == before
+    assert waits_of(found) == (False, "check-waits-verdict", True)
+    assert found["detail"] == (
+        f"the check of B1 waits for a publishable verdict at its tip {tip[:12]}")
+    assert (found["cwd"], found["tip"], found["run"], found["lead"]) == (
+        str(worktree), tip, None, "proj-lead")
+
+
+@pytest.mark.parametrize("parts", [(), ("precheck_before_verdict = []",)],
+                         ids=["left out", "empty"])
+def test_with_no_part_named_a_build_waits_for_its_verdict_with_early_false(
+        checked_build, write_config, parts):
+    configure(write_config, *PRECHECK, "wait_for_verdict = true", *parts)
+
+    assert waits_of(api.check_due(ROUND, "B1")) == (False, "check-waits-verdict", False)
+
+
+def test_a_publishable_verdict_at_the_tip_makes_it_due_until_a_new_commit(
+        checked_build, project_env, write_config):
+    path, worktree, tip = checked_build
+    git_repo, _notes_dir = project_env
+    configure(write_config, *WAITS)
+    verdict_at(path, tip, git_repo.rev("main"))
+
+    found = api.check_due(ROUND, "B1")
+    assert waits_of(found) == (True, None, False)
+    assert found["detail"] is None
+
+    (worktree / "more.txt").write_text("more\n", encoding="utf-8")
+    git_repo.git("-C", str(worktree), "add", "more.txt")
+    git_repo.git("-C", str(worktree), "commit", "-m", "more")
+    found = api.check_due(ROUND, "B1")
+    assert waits_of(found) == (False, "check-waits-verdict", True)
+    assert found["tip"] == git_repo.rev("work") != tip
+
+
+def test_a_flow_with_no_verify_build_step_counts_as_verified(project_env, write_config,
+                                                             capsys):
+    git_repo, notes_dir = project_env
+    configure(write_config, *WAITS, more=(
+        '[flows.bare]\n'
+        'steps = [{ step = "build", by = "coder" }, { step = "finish", by = "coder" }]\n'))
+    opening.open_round(ROUND, description="a bare round", by="planner", flow="bare")
+    log.append(log.round_log(notes_dir / "rounds" / "a-round"), "stage.declared",
+               {"id": "B1", "repo": "proj-a", "branch": "work", "after": []},
+               by="planner")
+    made = commissioning.commission(ROUND, "B1", builder="coder", by="planner")
+    type(git_repo)(made.worktree).commit("work.txt", "work")
+    capsys.readouterr()
+
+    assert waits_of(api.check_due(ROUND, "B1")) == (True, None, False)
+
+
+def test_a_stage_whose_verify_build_step_is_skipped_counts_as_verified(
+        checked_build, write_config):
+    configure(write_config, *WAITS)
+    ruling.rule(ROUND, item="skip:verify-build:B1", record="comms:12",
+                by="planner")
+
+    assert waits_of(api.check_due(ROUND, "B1")) == (True, None, False)
+
+
+def _never_built(path, worktree, tip, git_repo, tmp_path, taken):
+    """A stage declared and never commissioned; the check reads `build-ended`."""
+    log.append(path, "stage.declared",
+               {"id": "B2", "repo": "proj-a", "branch": "other", "after": []},
+               by="planner")
+    return "B2"
+
+
+def _passed(path, worktree, tip, git_repo, tmp_path, taken):
+    ran_at(path, tip, 0, tmp_path / "check-1.log")
+    return "B1"
+
+
+def _failed(path, worktree, tip, git_repo, tmp_path, taken):
+    ran_at(path, tip, 3, tmp_path / "check-1.log")
+    return "B1"
+
+
+def _uncommitted(path, worktree, tip, git_repo, tmp_path, taken):
+    (worktree / "left.txt").write_text("not committed\n", encoding="utf-8")
+    return "B1"
+
+
+def _findings_open(path, worktree, tip, git_repo, tmp_path, taken):
+    verdict_at(path, tip, git_repo.rev("main"), "fold-first", [
+        {"id": "L" + "1", "severity": "major", "state": "open", "text": "a fault"}])
+    return "B1"
+
+
+def _in_line(path, worktree, tip, git_repo, tmp_path, taken):
+    lock = checking.lock_file()
+    ticket = check_line.take(lock, {**check_line.me(), "round": ROUND, "stage": "B1",
+                                    "step": "check"})
+    taken.append(ticket)
+    return "B1"
+
+
+def _owned(path, worktree, tip, git_repo, tmp_path, taken):
+    step_workers.mark(ROUND, "check", stage="B1", worker="checker-1", by="planner")
+    return "B1"
+
+
+#: Each reason read before `check-waits-verdict`, with what gives it.
+OLDER = {"build-ended": _never_built, "check-passed-at-tip": _passed,
+         "check-failed-at-tip": _failed, "check-not-ready": _uncommitted,
+         "check-not-ready, findings open": _findings_open, "check-in-line": _in_line,
+         "check-step-owned": _owned}
+
+
+@pytest.mark.parametrize("how", sorted(OLDER))
+def test_each_older_reason_wins_over_the_wait_for_a_verdict(
+        checked_build, project_env, write_config, tmp_path, how):
+    path, worktree, tip = checked_build
+    git_repo, _notes_dir = project_env
+    configure(write_config, *WAITS)
+    taken: list[Path] = []
+    stage = OLDER[how](path, worktree, tip, git_repo, tmp_path, taken)
+    try:
+        found = api.check_due(ROUND, stage)
+    finally:
+        for ticket in taken:
+            check_line.leave(checking.lock_file(), ticket)
+
+    assert waits_of(found) == (False, how.split(",")[0], False)
+
+
+@pytest.mark.parametrize("table", [(), ("wait_for_verdict = false",),
+                                   (*PRECHECK, "wait_for_verdict = false",
+                                    'precheck_before_verdict = ["lint"]')],
+                         ids=["left out", "false", "false with parts"])
+@pytest.mark.parametrize("how", [None, *sorted(OLDER)])
+def test_with_no_wait_for_a_verdict_every_answer_reads_as_before_with_early_false(
+        checked_build, project_env, write_config, tmp_path, table, how):
+    path, worktree, tip = checked_build
+    git_repo, _notes_dir = project_env
+    taken: list[Path] = []
+    stage = "B1" if how is None else OLDER[how](path, worktree, tip, git_repo, tmp_path, taken)
+    configure(write_config)
+    try:
+        before = api.check_due(ROUND, stage)
+        configure(write_config, *table)
+        found = api.check_due(ROUND, stage)
+    finally:
+        for ticket in taken:
+            check_line.leave(checking.lock_file(), ticket)
+
+    assert found == before
+    assert found["early"] is False
+    assert (found["due"], found["reason"]) == (
+        (True, None) if how is None else (False, how.split(",")[0]))

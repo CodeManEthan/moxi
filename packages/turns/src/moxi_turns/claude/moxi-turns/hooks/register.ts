@@ -1846,8 +1846,10 @@ async function spawn($: Dollar): Promise<void> {
     endpointEnded($, 'no endpoint command')
     return
   }
-  // A headless session's endpoint leaves question mode out of its table.
-  const argv = headless === true ? [...command, HEADLESS] : command
+  // The endpoint compares the runner file this session loaded, named as its own argument;
+  // a headless session's endpoint leaves question mode out of its table.
+  const pluginFile = `${$.plugin.root}/hooks/register.ts`
+  const argv = [...command, '--plugin-file', pluginFile, ...(headless === true ? [HEADLESS] : [])]
   void (async () => {
     let buf = ''
     try {

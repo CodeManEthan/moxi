@@ -1,4 +1,4 @@
-"""The rounds read API, interfaces 1 to 11: what the rounds on this machine say, read in
+"""The rounds read API, interfaces 1 to 12: what the rounds on this machine say, read in
 process.
 
 A module that takes rounds as optional reaches this through the core, `available()`
@@ -95,6 +95,9 @@ launcher's queue:
   `order`, `rank`, `configured`), or for a build marked urgent before levels the plain
   level at rank 0 with `old_urgent` true, or None for a stage whose open build has
   neither, or that has no open build.
+
+Interface 12 adds to interface 4's call, for a queue that waits for a build's verdict:
+`check_due` may answer `check-waits-verdict`, and every answer carries `early`.
 
 A read never writes: no log, no generated file, and not the index either, the one
 exception being `make_step_scratch`, which makes a step's scratch folder and its
@@ -405,16 +408,19 @@ def check_due(name: str, stage: str) -> dict:
     4), as `moxi rounds next` and the check's own records read it.
 
     Returns `{"round", "stage", "due", "reason", "detail", "cwd", "lead", "tip",
-    "run"}`. With `due` false, `reason` is the first that applies of, in this order,
+    "run", "early"}`. With `due` false, `reason` is the first that applies of, in this order,
     `build-ended` (no open build), `check-passed-at-tip`, `check-failed-at-tip` (a run
     at the tip failed and none passed there), `check-not-ready` (`next` reads the check
     step as other than ready), `check-in-line` (a check of the stage waits in the
-    machine's check line or holds a place of its lock) and `check-step-owned` (the
-    check step has a worker record, a name or `queued`), and `detail` says it in a
-    line; both are None when due. `cwd` is the build's worktree, `lead` the round's
+    machine's check line or holds a place of its lock), `check-step-owned` (the
+    check step has a worker record, a name or `queued`) and, from interface 12,
+    `check-waits-verdict` (the project's check table sets `wait_for_verdict` and the
+    stage's verification does not count at the tip), and `detail` says it in a line; both are None when due. `cwd` is the build's worktree, `lead` the round's
     lead's name and `tip` the branch's tip, each None where it can't be read. `run` is
     `{"n", "exit", "log"}` for the run a `-at-tip` reason names (its event number, exit
-    code, None when it was ended at its time limit, and output file), else None. Takes
+    code, None when it was ended at its time limit, and output file), else None.
+    `early` (interface 12) is true with `check-waits-verdict` where the table's
+    `precheck_before_verdict` names any part, and false on every other answer. Takes
     no lock and writes nothing.
 
     Raises `BadArgument` or `BadName` for invalid arguments, and `UnknownProject`,
@@ -518,9 +524,9 @@ def check_requests(project: str | None = None) -> dict:
     """Each open request for a check in a cloud session (interface 6), across every
     open round or those of `project`: `{"requests", "unreadable"}`. Each request is
     `{"round", "stage", "repo", "tip", "merge_base", "branch", "n", "at", "worktree"}`:
-    the newest request of an open build with no result recorded for its branch yet, `n`
-    its line in the round's log and `worktree` the build's. A request stays here until
-    `moxi rounds check` reads its result. `unreadable` names each round whose log can't
+    the newest request of an open build whose result `moxi rounds check` has not
+    recorded yet, one that says the check didn't finish included, `n` its line in the
+    round's log and `worktree` the build's. `unreadable` names each round whose log can't
     be read. Takes no lock, reads no git and writes nothing.
 
     Raises `UnknownProject` or `NoFolder` for a `project` with no rounds folder.

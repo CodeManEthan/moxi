@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- New `moxi.units.armed_timers()`: a read-only inventory of this account's armed timers,
+  with supervisor refs, and a problem when the inventory cannot be read in full (one
+  LaunchAgents plist that can't be parsed, for example). It covers user
+  and transient systemd timers, scheduled LaunchAgents, and this user's time-triggered
+  Task Scheduler tasks outside the Microsoft folder.
+- `moxi.owned` gains `tree_problem`, which names the first thing that makes a folder's tree
+  unsafe to remove (a nested mount, an entry on another device, a junction or an entry that
+  can't be read), and `mount_points`, the mounts inside a folder. `TrashLog.retry` now also
+  deletes again an entry whose delete left parts behind. On Windows `delete` clears the
+  read-only attribute that stopped a removal and tries once more.
 - The core now records the exact text, declaration digest, resolved program and time of
   every module daemon and timer write in `unit-writes.json`; uninstall removes that
   module's rows. A yes to one of install's four timer questions is marked only when the

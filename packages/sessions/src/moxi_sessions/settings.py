@@ -1,10 +1,9 @@
 """sessions' config, read through `moxi.config` at each use.
 
-Three keys name a root read when the caller hands none in: `claude.projects` (Claude
-Code's projects root), `codex.sessions` (Codex's sessions root) and `opencode.database`
-(OpenCode's database). Unset, each is the harness's own default in the reading process's
-environment. `claude.account_dirs` names every Claude Code account folder on the machine;
-the reading process's own account comes first and duplicates are dropped.
+Root settings such as `claude.projects`, `codex.sessions` and `opencode.database` name the
+first root read when the caller hands none in. Unset, each is the harness's own default in
+the reading process's environment. The retired `claude.account_dirs` key is left out with
+the fix to move its folders to the core `accounts` list.
 `guard.transcript_read` is the transcript-read guard's switch
 (`moxi_sessions.readguard`), off by default, and `guard.transcript_read_escapes` names the
 `moxi` verbs that guard lets through (`["sessions"]` by default). `list.recent_s` is how
@@ -44,11 +43,6 @@ def current() -> Settings:
 def configured_projects() -> Path | None:
     """`claude.projects` when the file or its default sets it, else None."""
     return current()["claude.projects"]
-
-
-def claude_account_dirs() -> tuple[str, ...]:
-    """`claude.account_dirs` as configured, before environment-relative tilde expansion."""
-    return tuple(current()["claude.account_dirs"])
 
 
 def configured(key: str) -> Path | None:
