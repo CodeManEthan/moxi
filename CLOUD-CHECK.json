@@ -1,0 +1,21 @@
+{
+  "tip": "910937f1fb19c6635fe83719411a6989501de014",
+  "base": "5c1efcae1554473647340c092f1562ed313a7598",
+  "command": "uv run --locked moxi-dev check --base 5c1efcae1554473647340c092f1562ed313a7598",
+  "exit": 1,
+  "packages": {
+    "moxi": "not run",
+    "usage": "not run"
+  },
+  "failed_ids": [
+    "static: renames packages/usage/tests/test_signin.py:946 string lookup still names 'set'"
+  ],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {},
+  "duration_s": 404,
+  "failure_text": {
+    "static: renames packages/usage/tests/test_signin.py:946 string lookup still names 'set'": "moxi-dev check: renames: leftover: packages/usage/tests/test_signin.py:946: string lookup still names 'set'\n(line: assert core_cli.main([\"config\", \"set\", \"moxi\", \"accounts\", \"--add\", row[1]]) == 0)"
+  },
+  "notes": "Static step renames failed on a line the build added (not in BASE), so no suites ran (moxi, usage not run). git 2.43.0 (PPA blocked); Chromium 1243 symlinked as 1248 and launched fine; npm ci ok."
+}
