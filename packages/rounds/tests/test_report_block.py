@@ -580,10 +580,11 @@ FILL = {
     ("", "verdict"): '"fold-first"', ("", "pass"): '"full"', ("", "by"): '"critic"',
     ("", "model"): '"a-model"', ("", "design"): "2", ("", "stage"): '"B1"',
     ("", "head"): f'"{HEAD}"', ("", "step"): '"render"', ("", "stages"): '["B1"]',
-    ("[[finding]]", "id"): '"L1"', ("[[finding]]", "severity"): '"blocker"',
+    ("[[finding]]", "id"): '"L1"', ("[[finding]]", "severity"): '"major"',
     ("[[finding]]", "state"): '"open"', ("[[finding]]", "text"): '"it loses a note"',
     ("[[finding]]", "page"): '"rounds"', ("[[finding]]", "before"): "true",
-    ("[[finding]]", "goes"): '"fix"',
+    ("[[finding]]", "goes"): '"fix"', ("", "exists"): '"searched"',
+    ("[[finding]]", "missed"): '"src/queue.py:12"',
     ("[[wait]]", "id"): '"W1"', ("[[wait]]", "text"): '"look at the page"',
     ("[done_when]", "answer"): '"wait"', ("[done_when]", "ran"): '"the page, opened"',
     ("[done_when]", "saw"): '"it loads"', ("[done_when]", "until"): '"a phone is at hand"',
@@ -645,6 +646,9 @@ def test_the_empty_block_of_each_kind_is_read_once_filled(tmp_path, kind):
     answered = read.done_when and (read.done_when.answer, read.done_when.until)
     assert answered == (("wait", "a phone is at hand") if kind in ("build", "retro")
                         else None)
+    assert (read.exists, [one.missed for one in read.findings]) == (
+        ("searched", ["src/queue.py:12"]) if kind == "design"
+        else (None, [None] * len(read.findings)))
 
 
 def test_the_empty_block_of_a_retro_report_needs_who_wrote_it_and_its_answer(tmp_path):

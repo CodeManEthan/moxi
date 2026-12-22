@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from moxi_comms.adapters import binding as binding_mod
 from moxi_comms.adapters import harness
 from moxi_comms.adapters.harness import TURN_COMPLETED, HarnessAdapter, TurnLedger
 
@@ -374,3 +375,203 @@ def test_a_ready_that_cannot_be_sent_is_owed_to_the_next_register():
     unbound.identity = None
     unbound.report_ready("startup")
     assert unbound._owed_ready == "startup"
+
+
+# ------------------------------------------------------------------ in hand across a bind
+
+class BooksDaemon(FakeDaemon):
+    """A connection that also answers `open_digest` (digests from 200), and refuses the
+    next `refuse` calls whose method is in `refusing`."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.refusing: dict[str, int] = {}
+        self._numbers = itertools.count(200)
+
+    def call(self, method, params=None, **kw):
+        from moxi_comms.client import DaemonError
+
+        self.frames.append(dict(params or {}, op=method))
+        if self.refusing.get(method):
+            self.refusing[method] -= 1
+            raise DaemonError(f"{method} refused by the test")
+        if method == "open_digest":
+            return {"digest": next(self._numbers), "ids": list(params["ids"]),
+                    "dropped": []}
+        return {"cursor": None}
+
+
+def rebind(port, daemon=None):
+    """A new binding, as `connect_daemon`'s register makes it, then its install."""
+    with port._lock:
+        port.queue, port.held_ids, port.digest_of = [], set(), {}
+        port._opened, port.unhandled_owed, port._owed_reports = {}, [], []
+        port.in_hand.bind()
+    port._daemon = daemon or BooksDaemon()
+    return port._daemon
+
+
+def frames(daemon, op):
+    return [f for f in daemon.frames if f["op"] == op]
+
+
+def in_turn(port, *mids):
+    """`mids` handed and put in one digest whose turn runs."""
+    push(port, *mids)
+    assert port.flush() is not None
+    return port
+
+
+def test_a_handled_turn_end_with_no_connection_leaves_its_ids_answered():
+    """Nothing is owed with no connection, but the handled ids stay answered: when the
+    next binding hands one again, it is acked, not put in."""
+    port = bound_port(connected=False)
+    in_turn(port, 5)
+    port.report_turn_end(handled=["5"])
+    assert port.in_hand.answered == {"5"} and port._owed_reports == []
+    daemon = rebind(port)
+    push(port, 5)
+    assert port.queue == [] and "5" in port.in_hand.copies
+    port.reopen()
+    acks = frames(daemon, "turn_ended")
+    assert [(f["handled"], f.get("hand_in_failed")) for f in acks] == [([200], True)]
+    assert port.in_hand.answered == set() and port.in_hand.copies == {}
+
+
+def test_a_copy_still_in_its_turn_takes_the_new_digest_and_its_end_acks_that():
+    port = bound_port()
+    in_turn(port, 5)
+    daemon = rebind(port)
+    push(port, 5)
+    port.reopen()
+    assert port.in_hand.digest == {"5": 200} and port.digest_of == {"5": 200}
+    injected = [f for f in daemon.frames if f["op"] == "injected"]
+    assert injected and "text" not in injected[0], "a copy's `injected` has no text"
+    port.report_turn_end(handled=["5"])
+    assert frames(daemon, "turn_ended")[-1]["handled"] == [200]
+    assert "hand_in_failed" not in frames(daemon, "turn_ended")[-1]
+
+
+def test_reopen_does_nothing_while_offline():
+    port = bound_port()
+    in_turn(port, 5)
+    daemon = rebind(port)
+    push(port, 5)
+    port.offline = True
+    port.reopen()
+    assert daemon.frames == [] and "5" in port.in_hand.copies
+
+
+def test_a_copy_whose_turn_failed_goes_in_as_new_mail_without_asking():
+    port = bound_port()
+    in_turn(port, 5)
+    daemon = rebind(port)
+    push(port, 5)
+    port.report_turn_end(unhandled=["5"])
+    port.reopen()
+    assert frames(daemon, "open_digest") == []
+    assert queued(port) == ["5"] and held(port) == ["5"]
+
+
+def test_a_second_hand_over_on_the_binding_that_has_its_digest_is_dropped():
+    port = bound_port()
+    in_turn(port, 5)
+    rebind(port)
+    push(port, 5)
+    port.reopen()
+    push(port, 5)
+    assert port.queue == [] and port.in_hand.copies == {}
+
+
+def test_one_refused_copy_holds_no_other_back_and_waits_before_its_next_try(monkeypatch):
+    """A refused copy is kept and the step goes on to the next; the refused one is
+    tried again only once the wait is over, so the step never spins."""
+    clock = [1000.0]
+    monkeypatch.setattr(binding_mod.time, "monotonic", lambda: clock[0])
+    port = bound_port()
+    in_turn(port, 5, 6)
+    daemon = rebind(port)
+    daemon.refusing["open_digest"] = 1
+    push(port, 5, 6)
+    port.reopen()
+    assert port.in_hand.copy_ids() == ["5"] and port.in_hand.digest == {"6": 200}
+    port.reopen()
+    assert len(frames(daemon, "open_digest")) == 2, "not before the wait"
+    clock[0] += harness.FLUSH_RETRY
+    port.reopen()
+    assert port.in_hand.copy_ids() == [] and port.in_hand.digest == {"6": 200, "5": 201}
+
+
+def test_refused_reports_are_sent_again_in_order_each_with_its_marks(monkeypatch):
+    """Two reports refused while the connection stays: a failed hand-in, then a real turn
+    end. The step sends them again in that order, each with its own marks, and an ack
+    that went through settles the answered ids."""
+    clock = [1000.0]
+    monkeypatch.setattr(binding_mod.time, "monotonic", lambda: clock[0])
+    port = bound_port()
+    port._daemon = daemon = BooksDaemon()
+    in_turn(port, 5)
+    in_turn(port, 7)
+    daemon.refusing["turn_ended"] = 2
+    port.report_turn_end(unhandled=["5"], hand_in_failed=True)
+    port.report_turn_end(handled=["7"])
+    assert [r["hand_in_failed"] for r in port._owed_reports] == [True, False]
+    assert port.in_hand.answered == {"7"}
+    port.reopen()
+    assert len(frames(daemon, "turn_ended")) == 2, "not before the wait"
+    clock[0] += harness.FLUSH_RETRY
+    port.reopen()
+    first, second = frames(daemon, "turn_ended")[2:]
+    assert (first["unhandled"], first.get("hand_in_failed")) == ([100], True)
+    assert (second["handled"], second.get("hand_in_failed")) == ([101], None)
+    assert port._owed_reports == [] and port.in_hand.answered == set()
+
+
+def test_an_ack_read_under_an_earlier_bind_settles_nothing():
+    """An ack the daemon answered but that named a digest of the binding before (the
+    daemon ignores it): the message stays answered for its copy."""
+    port = bound_port()
+    in_turn(port, 5)
+    port.report_turn_end(handled=["5"])
+    port.in_hand.answered.add("5")
+    port.in_hand.digest["5"] = 100
+    binds = port.in_hand.binds
+    rebind(port)
+    port.in_hand.acked([100], binds)
+    assert port.in_hand.answered == {"5"}
+
+
+def test_a_requeued_batch_leaves_the_hand_and_goes_back_only_without_a_bind():
+    class Requeue(TurnPort):
+        def __init__(self):
+            super().__init__()
+            self.rebind_in_deliver = False
+
+        def deliver(self, text, high, identity, count):
+            if self.rebind_in_deliver:
+                rebind(self)
+            return harness.REQUEUE
+
+        def retry_delay(self):
+            return 0
+
+    port = online_port(Requeue)
+    push(port, 5)
+    port.flush()
+    assert queued(port) == ["5"] and port.in_hand.held == {}
+    port.rebind_in_deliver = True
+    port.flush()
+    assert port.queue == [] and port.in_hand.held == {}, "dropped after a bind"
+
+
+def test_a_port_that_holds_nothing_past_deliver_repeats_after_a_bind():
+    """A port without `HOLDS_UNTIL_TURN_ENDS` has ended the digest's turn when `deliver`
+    returns, with no answer reported: nothing is in hand, so the next binding's hand-over
+    goes in again."""
+    plain = online_port(RecordingPort)
+    push(plain, 6)
+    plain.flush()
+    assert plain.in_hand.held == {}
+    rebind(plain)
+    push(plain, 6)
+    assert queued(plain) == ["6"]

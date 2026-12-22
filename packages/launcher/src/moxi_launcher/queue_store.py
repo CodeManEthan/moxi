@@ -17,6 +17,8 @@ set at add, ahead of the jobs of the same level, rank and group that have none, 
 stored value through every other settings write, as it keeps a running command job's
 `count_wait` and `count_apart`, which only `counting` writes. A job id is held by at most one job not
 yet ended, compared without case; an ended job's id may be taken again.
+`shared_order` merges the walk's order project by project, so each lane's places are
+shared between projects (`share`), and `positions` numbers the walked jobs in it.
 
 A job's states: `waiting`, `held` (by hand), `launching` (its request id stored, its
 launch not yet known to have started), `running`, `continuing` (waiting again to go on),
@@ -487,13 +489,82 @@ def _walks(levels: Mapping[int, Any] | None, job: Job) -> bool:
     return placed is None or bool(getattr(placed, "walks", True))
 
 
-def positions(jobs: Iterable[Job], levels: Mapping[int, Any] | None = None
-              ) -> dict[int, int]:
-    """Each walked job's sequence number mapped to its one-based position. A job
-    `levels` says the walk passes over (parked, or its level unread) has none and isn't
-    counted."""
+def _alone(levels: Mapping[int, Any] | None, job: Job) -> bool:
+    placed = (levels or {}).get(job.seq)
+    return placed is not None and getattr(placed, "alone", False) is True
+
+
+def waiting_since(job: Job) -> datetime:
+    """Since when `job` has waited: the end of its last run, for a job that ran before
+    (a continuation, or a job waiting again), else when it was added. A stamp that
+    can't be read counts as the latest."""
+    end = (job.last_run or {}).get("end")
+    for text in ((end.get("at") if isinstance(end, Mapping) else None), job.created_at):
+        if isinstance(text, str) and text:
+            try:
+                return store.parse_time(text)
+            except ValueError:
+                continue
+    return datetime.max.replace(tzinfo=timezone.utc)
+
+
+def shared_order(jobs: Iterable[Job], levels: Mapping[int, Any] | None = None,
+                 projects: Any = None) -> list[Job]:
+    """`jobs` sorted by `walk_key`, then merged project by project. `projects` is a read
+    of the jobs' projects (`share.read`): `of` maps each job that counts for a project
+    by its `seq` to that project, and `running` each project to its launching and
+    running jobs. Without it, or with every job of one project, the order is
+    `walk_key`'s.
+
+    The walked jobs (continuing or waiting, at a level the walk takes) at a level that
+    runs `alone` go first, in their order. Then, repeatedly, the next walked job of the
+    project with the fewest running jobs, each job already placed counted as one more,
+    a tie to the project whose next job has waited longest (`waiting_since`), then to
+    the job added first. Each project's jobs keep their own order; a job not walked
+    (held, parked, or its level unread) goes with its project's next walked job, and
+    those left after the last are added in their order. A job `of` doesn't name (a fork
+    base) counts for no project and comes last, in its order."""
+    listed = sorted(jobs, key=lambda job: walk_key(job, levels))
+    of = getattr(projects, "of", None)
+    if of is None or len({of[job.seq] for job in listed if job.seq in of}) <= 1:
+        return listed
+    walked = {job.seq for job in listed if job.state in PICKABLE and _walks(levels, job)}
+    first = [job for job in listed if job.seq in of and job.seq in walked
+             and _alone(levels, job)]
+    counts = dict(getattr(projects, "running", None) or {})
+    for job in first:
+        counts[of[job.seq]] = counts.get(of[job.seq], 0) + 1
+    taken = {job.seq for job in first}
+    lines: dict[str, list[Job]] = {}
+    for job in listed:
+        if job.seq in of and job.seq not in taken:
+            lines.setdefault(of[job.seq], []).append(job)
+    out = list(first)
+    while True:
+        heads = {name: head for name, line in lines.items()
+                 if (head := next((job for job in line if job.seq in walked), None))}
+        if not heads:
+            break
+        name = min(heads, key=lambda one: (counts.get(one, 0), waiting_since(heads[one]),
+                                           heads[one].seq))
+        line = lines[name]
+        upto = line.index(heads[name]) + 1
+        out += line[:upto]
+        del line[:upto]
+        counts[name] = counts.get(name, 0) + 1
+    out += sorted((job for line in lines.values() for job in line),
+                  key=lambda job: walk_key(job, levels))
+    return out + [job for job in listed if job.seq not in of]
+
+
+def positions(jobs: Iterable[Job], levels: Mapping[int, Any] | None = None,
+              projects: Any = None) -> dict[int, int]:
+    """Each walked job's sequence number mapped to its one-based position, in the order
+    `shared_order` gives by `projects`. A job `levels` says the walk passes over
+    (parked, or its level unread) has none and isn't counted."""
     walked = [job for job in walk_order(jobs, levels) if _walks(levels, job)]
-    return {job.seq: n for n, job in enumerate(walked, start=1)}
+    return {job.seq: n for n, job in enumerate(shared_order(walked, levels, projects),
+                                               start=1)}
 
 
 def events(conn: sqlite3.Connection, seq: int) -> list[QueueEvent]:
@@ -877,10 +948,12 @@ class Ranked:
 
 def write_first_ranks(conn: sqlite3.Connection, job_ids: Sequence[str], *,
                       clear: bool = False, at: str | None = None,
-                      levels: Mapping[int, Any] | None = None) -> list[Ranked]:
+                      levels: Mapping[int, Any] | None = None,
+                      projects: Any = None) -> list[Ranked]:
     """Move jobs ahead of their walk group in the order named, or clear their ranks.
-    Validate, write settings and add events in one transaction. `levels`, read before,
-    says where each job stands for the positions (`positions`)."""
+    Validate, write settings and add events in one transaction. `levels` and
+    `projects`, read before, say where each job stands for the positions
+    (`positions`)."""
     with store._writing(conn):
         when = at or store.now()
         seen: set[str] = set()
@@ -928,7 +1001,7 @@ def write_first_ranks(conn: sqlite3.Connection, job_ids: Sequence[str], *,
                              (_encode({**job.settings, FIRST_RANK: rank}), job.seq))
                 written[job.seq] = rank
 
-        walk = positions(jobs(conn, PICKABLE), levels)
+        walk = positions(jobs(conn, PICKABLE), levels, projects)
         walked = len(walk)
         for job in named:
             if job.seq not in written:
@@ -1303,12 +1376,14 @@ __all__ = [
     "pull_refused",
     "replace",
     "set_told",
+    "shared_order",
     "stage_jobs",
     "sweep",
     "table_bases",
     "trying",
     "untold",
     "update",
+    "waiting_since",
     "walk_key",
     "walk_order",
     "write_first_ranks",

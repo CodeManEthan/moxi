@@ -194,6 +194,26 @@ def _one_distribution(name: str):
     return importlib.metadata.distribution(name)
 
 
+def _installed(name: str) -> bool:
+    try:
+        _one_distribution(name)
+    except importlib.metadata.PackageNotFoundError:
+        return False
+    return True
+
+
+def _file_loaded(package: str) -> bool:
+    """Whether this process has loaded a file of the import package ``package``.
+
+    A folder an uninstall left behind imports as a package with no file.
+    """
+    if package not in sys.modules:
+        return False
+    return any((name == package or name.startswith(package + "."))
+               and isinstance(getattr(module, "__file__", None), str)
+               for name, module in sys.modules.copy().items())
+
+
 @dataclass(frozen=True)
 class _Package:
     name: str
@@ -304,7 +324,11 @@ class Held:
         self._compare_again_at = 0.0
         self._comparison_held: dict[str, set[str]] = {}
         self._capture_loads = False
+        #: Packages not in ``_packages`` that the next comparison looks for.
         self._discover: set[str] = set()
+        #: Import packages asked for while not installed.  One is no sign of an update
+        #: until a file of it is loaded, so it owes no comparison before that.
+        self._absent: set[str] = set()
         self._finder = _Finder(self)
 
         try:
@@ -416,13 +440,21 @@ class Held:
             if top.startswith("moxi_"):
                 name = _normalized("moxi-" + top.removeprefix("moxi_"))
                 if name not in self._packages:
-                    self._discover.add(name)
+                    if _installed(name):
+                        self._absent.discard(top)
+                        self._discover.add(name)
+                    else:
+                        self._absent.add(top)
             self._observe()
 
     def _observe(self) -> None:
         """Notice changed stamps and start comparison without reading a RECORD."""
         if self._state == _OLD or self._unrecoverable:
             return
+        for top in tuple(self._absent):
+            if _file_loaded(top):
+                self._absent.discard(top)
+                self._discover.add(_normalized(top))
         observed = self._observed()
         changed = self._changed_stamps(observed)
         if not self._pending and not self._discover and not changed:
@@ -508,7 +540,7 @@ class Held:
         # A RECORD dated in the future is looked at again each minute.
         return min(max(waits, default=0.0), SETTLE_S)
 
-    def _compare(self, packages: dict[str, _Package], missing: set[str], wall: float) -> None:
+    def _compare(self, packages: dict[str, _Package], wall: float) -> None:
         changed: set[str] = set()
         since: list[float] = []
         for name, old in self._packages.items():
@@ -544,11 +576,13 @@ class Held:
             self._old(changed, min(since) if since else None)
             return
 
+        # A noted package that is gone is forgotten.  One whose files are loaded with no
+        # RECORD keeps its age, so a later import of it doesn't start its minute again.
+        self._missing_at = {key: value for key, value in self._missing_at.items()
+                            if key not in self._packages}
         self._packages = packages
         self._placed_hashes = new_placed_hashes
         self._placed_stamps = new_placed_stamps
-        self._missing_at = {key: value for key, value in self._missing_at.items()
-                            if key in missing}
         self._pending = False
         self._compared_from = None
         self._comparison_held = {}
@@ -595,9 +629,9 @@ class Held:
                         records_stable = False
                     if not records_stable or before[1] != placed_after:
                         continue
-                    # A name with no package by now was an import of one not installed.
+                    # A name with no package by now has files loaded and no RECORD.
                     self._discover.difference_update(names)
-                    self._compare(again, again_missing, wall)
+                    self._compare(again, wall)
                 return
         except Exception as exc:  # noqa: BLE001 -- observation must not break its caller
             self._failed("the installed Moxi records could not be compared", exc,

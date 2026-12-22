@@ -45,6 +45,20 @@ def test_the_skill_states_the_recycle_steps():
         "moxi launcher relaunch --self")
 
 
+def test_the_skill_gives_both_reasons_to_recycle_with_the_same_steps():
+    text = skill_text()
+    front = re.match(r"---\n(.*?)\n---\n", text, re.S).group(1)
+    assert "context warning" in front and "updated while your session ran" in front
+    section = text.split("## Recycling yourself", 1)[1]
+    reasons = section.split("1. Reach a pause point", 1)[0]
+    assert "the context warning has said this launch lets you recycle yourself" in reasons
+    assert "Moxi was updated while your session ran" in reasons
+    assert "still runs the old" in reasons and "if the person is talking with you" in reasons
+    assert "not by the person" in reasons
+    # One list of steps serves both reasons.
+    assert section.count("moxi launcher relaunch --self --handoff <file>") == 1
+
+
 def test_the_skill_gives_each_reason_a_session_has_no_handoff_dir():
     text = skill_text()
     section = text.split("## Where it goes", 1)[1].split("## The file name", 1)[0]

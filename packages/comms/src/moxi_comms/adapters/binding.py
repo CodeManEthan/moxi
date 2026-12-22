@@ -1,5 +1,6 @@
 """The daemon steps the Claude shim and the harness adapters share: the register, the
-registration of the session's tool token, and the `owed` query.
+registration of the session's tool token, the `owed` query, and what the launch has in
+hand (`InHand`).
 
 One register is: arm `replaying`, open a `DaemonClient`, register, and, when the
 answer came back on a connection that is still open and the owner has not stopped,
@@ -219,6 +220,230 @@ def register_and_install(owner, *, client_type, on_close, register, install, led
     return resp
 
 
+#: How long the step that reopens copies and repeats refused reports waits after a try
+#: the daemon refused or didn't answer, as a batch that goes back waits
+#: (`harness.FLUSH_RETRY`).
+REOPEN_RETRY_S = 1.0
+
+#: What `InHand.status` answers for an id put in the session and not settled.
+HELD = "held"
+#: For an id whose turn ended with an answer that no ack of this binding has taken.
+ANSWERED = "answered"
+#: What `InHand.reopened` answers when a bind came since the step read its binding.
+STALE = "stale"
+#: For an id the daemon left out of the copy's digest (withdrawn, expired or gone).
+GONE = "gone"
+#: For a copy whose turn failed meanwhile: it goes into the queue as new mail.
+NEW = "new"
+
+
+class InHand:
+    """What this launch has put in its session, by message id, kept in memory across
+    binds. A message handed to a session belongs to the launch, not to its connection:
+    when the daemon hands its row again after a restart or a dropped connection, the
+    adapter takes the row into a digest of the new binding instead of passing the message
+    on again. Nothing is written to disk, so an adapter that ended repeats what it had.
+
+    `held` maps each id put in the session to the digest it was handed under, which
+    stays its hand's name, from the `open_digest` answer (taken only when no bind came
+    since the batch left the queue) until its turn ends, or its hand-in fails, raises or
+    is put back. `answered` holds the ids whose turn ended with an answer, until a
+    `turn_ended` that names their digest goes through on that digest's own binding.
+    `digest` is each such id's digest on this binding, and `copies` the payloads the
+    daemon handed again for ids held or answered with no digest on this binding. A bind
+    clears `digest` and `copies`, never `held` or `answered`, and counts itself in
+    `binds`: an answer read under an earlier count does not count.
+
+    `injected_high` is the highest id reported `injected` on this binding, and
+    `copy_injected` the (id, digest) of the copy whose text-less `injected` set it, if
+    one did. `due` is when the step that reopens copies and repeats refused reports may
+    try again (`time.monotonic`), None for at once.
+
+    Every method takes the owner's lock (`lock`, reentrant) itself."""
+
+    def __init__(self, lock):
+        self._lock = lock
+        self.held: dict[str, int | None] = {}
+        self.answered: set[str] = set()
+        self.digest: dict[str, int] = {}
+        self.copies: dict[str, dict] = {}
+        self.binds = 0
+        self.injected_high = 0
+        self.copy_injected: tuple[str, int] | None = None
+        self.due: float | None = None
+
+    def __repr__(self) -> str:
+        return (f"InHand(held={sorted(self.held, key=int)}, "
+                f"answered={sorted(self.answered, key=int)}, "
+                f"copies={sorted(self.copies, key=int)}, binds={self.binds})")
+
+    def bind(self) -> None:
+        """A new binding starts: its digests and copies start empty."""
+        with self._lock:
+            self.binds += 1
+            self.digest.clear()
+            self.copies.clear()
+            self.injected_high = 0
+            self.copy_injected = None
+            self.due = None
+
+    def status(self, mid) -> str | None:
+        """`HELD`, `ANSWERED`, or None for an id this launch has nothing of."""
+        mid = str(mid)
+        with self._lock:
+            if mid in self.held:
+                return HELD
+            return ANSWERED if mid in self.answered else None
+
+    def on_push(self, mid, payload) -> bool:
+        """The daemon handed `mid`. True when it is taken here and must not be queued:
+        held or answered with a digest on this binding (a second hand-over, dropped), or
+        held or answered with none (kept as a copy, one per id)."""
+        mid = str(mid)
+        with self._lock:
+            if mid not in self.held and mid not in self.answered:
+                return False
+            if mid not in self.digest:
+                self.copies.setdefault(mid, payload)
+            return True
+
+    def take(self, ids, digest, binds: int) -> bool:
+        """The `open_digest` answer for a batch taken from the queue when the bind count
+        was `binds`: its ids are held under `digest`. False, and nothing taken, when a
+        bind came since."""
+        with self._lock:
+            if binds != self.binds:
+                return False
+            for mid in (str(m) for m in ids):
+                self.held[mid] = digest
+                self.answered.discard(mid)
+                self.copies.pop(mid, None)
+                if digest is not None:
+                    self.digest[mid] = digest
+            return True
+
+    def name_of(self, mid) -> int | None:
+        """The digest a held id was handed under, its hand's name; None when not held."""
+        with self._lock:
+            return self.held.get(str(mid))
+
+    def end(self, ids, *, answered: bool) -> set:
+        """The turn of `ids` ended: they stop being held, and become answered when it
+        ended with an answer. Returns their digests on this binding, which the turn's
+        end names. An unanswered id's digest is forgotten: its row waits again."""
+        digests = set()
+        with self._lock:
+            for mid in (str(m) for m in ids):
+                was = mid in self.held or mid in self.answered
+                self.held.pop(mid, None)
+                if answered and was:
+                    self.answered.add(mid)
+                    if mid in self.digest:
+                        digests.add(self.digest[mid])
+                    continue
+                self.answered.discard(mid)
+                if mid in self.digest:
+                    digests.add(self.digest.pop(mid))
+        return digests
+
+    def release(self, ids) -> None:
+        """A hand-in of `ids` failed, raised, or was put back: they stop being held, and
+        a copy of any of them goes in as new mail."""
+        with self._lock:
+            for mid in (str(m) for m in ids):
+                if self.held.pop(mid, "absent") != "absent":
+                    self.digest.pop(mid, None)
+
+    def acked(self, digests, binds: int) -> None:
+        """A `turn_ended` naming `digests` as handled went through on the binding whose
+        bind count was `binds`: their answered ids are settled. An ack read under an
+        earlier count named digests the daemon ignored, and settles nothing."""
+        named = set(digests)
+        with self._lock:
+            if binds != self.binds or not named:
+                return
+            for mid, digest in list(self.digest.items()):
+                if digest in named and mid in self.answered:
+                    self.answered.discard(mid)
+                    del self.digest[mid]
+
+    def copy_ids(self) -> list[str]:
+        """The copies waiting to be reopened, lowest id first."""
+        with self._lock:
+            return sorted(self.copies, key=int)
+
+    def take_copy(self, mid) -> dict | None:
+        """The payload of a copy whose message is neither held nor answered now: it
+        leaves the copies to go into the queue as new mail. None otherwise."""
+        mid = str(mid)
+        with self._lock:
+            if mid not in self.copies or mid in self.held or mid in self.answered:
+                return None
+            return self.copies.pop(mid)
+
+    def reopened(self, mid, opened: dict, binds: int) -> str:
+        """The daemon answered `open_digest` for the copy of `mid`, asked under bind
+        count `binds`. Where the message stands now: `STALE` (a bind came since; the
+        answer does not count), `GONE` (the daemon left it out; the copy is forgotten),
+        `HELD` or `ANSWERED` (the new digest is its digest on this binding), or `NEW`
+        (its turn failed meanwhile; the copy stays for `take_copy`)."""
+        mid = str(mid)
+        with self._lock:
+            if binds != self.binds:
+                return STALE
+            if mid not in {str(i) for i in opened.get("ids") or ()}:
+                self.copies.pop(mid, None)
+                return GONE
+            status = HELD if mid in self.held else (
+                ANSWERED if mid in self.answered else None)
+            if status is None:
+                return NEW
+            self.copies.pop(mid, None)
+            self.digest[mid] = opened.get("digest")
+            return status
+
+    def injected(self, high, *, copy_digest=None) -> bool:
+        """An `injected` naming `high` goes out on this binding. A copy's text-less one
+        (`copy_digest` given) goes only above the highest reported: True when it may.
+        Any other is always sent, and True."""
+        high = int(high)
+        with self._lock:
+            if copy_digest is not None:
+                if high <= self.injected_high:
+                    return False
+                self.injected_high = high
+                self.copy_injected = (str(high), copy_digest)
+                return True
+            self.injected_high = max(self.injected_high, high)
+            return True
+
+    def lowered(self, high) -> tuple[str, int] | None:
+        """After an `injected` naming `high` went out: the copy's (id, digest) whose
+        text-less `injected` must go once more behind it, because the daemon keeps the
+        last id reported and `high` is below that copy's."""
+        with self._lock:
+            copy = self.copy_injected
+            if copy is None or int(high) >= int(copy[0]):
+                return None
+            return copy
+
+    def wait(self, delay: float) -> None:
+        """A try failed: the next is due `delay` seconds from now, unless one is due
+        sooner."""
+        due = time.monotonic() + delay
+        with self._lock:
+            if self.due is None or due < self.due or self.due <= time.monotonic():
+                self.due = due
+
+    def may_try(self) -> bool:
+        """Whether the step may try now; a due time that has passed is cleared."""
+        with self._lock:
+            if self.due is not None and time.monotonic() < self.due:
+                return False
+            self.due = None
+            return True
+
+
 def query_owed(socket_path, identity: str, authors: dict, referents: list, *,
                client_type) -> dict:
     """The daemon's `owed` query on a short connection of its own, with a 0.5 s timeout.
@@ -232,4 +457,17 @@ def query_owed(socket_path, identity: str, authors: dict, referents: list, *,
         client.close()
 
 
-__all__ = ["DROPPED", "STOPPED", "ToolToken", "query_owed", "register_and_install"]
+__all__ = [
+    "ANSWERED",
+    "DROPPED",
+    "GONE",
+    "HELD",
+    "InHand",
+    "NEW",
+    "REOPEN_RETRY_S",
+    "STALE",
+    "STOPPED",
+    "ToolToken",
+    "query_owed",
+    "register_and_install",
+]

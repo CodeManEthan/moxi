@@ -8,7 +8,9 @@ rank: the plain level at rank 0 for a build with no level (or one marked urgent 
 levels), and parked while the level its build was given runs `never`, read from what the
 level declared then (`as_set`), never from the config. A job with no tie stands at the
 level `queue add --level` gave it, at the plain level while that level is no longer
-configured or now runs `never`, and at the plain level without one.
+configured or now runs `never`, and at the plain level without one. A job stands
+`alone` while its level runs `alone`: a tied job's as its build's level declared it then,
+an untied job's as its own level is configured.
 
 `Reader` reads `levels()` once, the first time a job needs it, and each round once with
 every stage asked of it then, keeping each answer for its own life; a stage asked later
@@ -38,8 +40,10 @@ LEVEL = "level"
 RANK = "rank"
 #: The ranks a level takes, lowest and highest.
 RANK_LOW, RANK_HIGH = -99, 99
-#: What a level declares in `runs` for a level that never runs.
+#: What a level declares in `runs` for a level that never runs, and for one that runs
+#: alone.
 NEVER = "never"
+ALONE = "alone"
 #: The key of the cause for `levels()` itself.
 LEVELS_CAUSE = "levels"
 
@@ -48,9 +52,10 @@ LEVELS_CAUSE = "levels"
 class Placed:
     """Where one job stands: `level` the name the walk uses (None where none is read),
     `order` relative to the plain level, `rank` within it, whether its build's level
-    runs `never` (`parked`) and whether it could be read (`read`). `build` is the
-    `(round, stage)` a tied job is tied to; `own` says the level is the job's own, from
-    its add; `note` says why a job's own level is not the one it stands at."""
+    runs `never` (`parked`), whether its level runs `alone` (`alone`) and whether it
+    could be read (`read`). `build` is the `(round, stage)` a tied job is tied to; `own`
+    says the level is the job's own, from its add; `note` says why a job's own level is
+    not the one it stands at."""
 
     level: str | None = None
     order: float = 0
@@ -61,6 +66,7 @@ class Placed:
     build: tuple[str, str] | None = None
     own: bool = False
     note: str | None = None
+    alone: bool = False
 
     @property
     def walks(self) -> bool:
@@ -259,7 +265,8 @@ class Reader:
         return Placed(level=name, order=relative,
                       rank=rank if isinstance(rank, int) and not isinstance(rank, bool) else 0,
                       parked=isinstance(as_set, Mapping) and as_set.get("runs") == NEVER,
-                      is_plain=name == middle["name"] and relative == 0, build=build)
+                      is_plain=name == middle["name"] and relative == 0, build=build,
+                      alone=isinstance(as_set, Mapping) and as_set.get("runs") == ALONE)
 
     def _untied(self, job: Any, levels: list[dict[str, Any]] | None) -> Placed:
         name, rank = own_level(job.settings)
@@ -271,7 +278,8 @@ class Reader:
             why = ("is no longer configured" if level is None else "no longer takes jobs")
             return Placed(level=str(middle["name"]), own=True, note=f"{name} {why}")
         return Placed(level=name, order=level["order"] - middle["order"], rank=rank,
-                      is_plain=bool(level.get("plain")), own=True)
+                      is_plain=bool(level.get("plain")), own=True,
+                      alone=level.get("runs") == ALONE)
 
 
 def _cause(key: str, name: str | None, exc: BaseException) -> Unread:
@@ -286,6 +294,6 @@ def walks(levels: Mapping[int, Placed] | None, job: Any) -> bool:
     return found is None or found.walks
 
 
-__all__ = ["LEVEL", "LEVELS_CAUSE", "LEVELS_INTERFACE", "NEVER", "PLAIN", "Placed", "RANK",
-           "RANK_HIGH", "RANK_LOW", "Reader", "Unread", "installed_api", "offers",
+__all__ = ["ALONE", "LEVEL", "LEVELS_CAUSE", "LEVELS_INTERFACE", "NEVER", "PLAIN", "Placed",
+           "RANK", "RANK_HIGH", "RANK_LOW", "Reader", "Unread", "installed_api", "offers",
            "own_level", "tie", "tie_of", "walks"]

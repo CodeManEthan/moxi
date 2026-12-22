@@ -189,6 +189,8 @@ def check(settings):
                               settings["defaults.let_finish_minutes"])
     _check_stall_minutes(settings.file, "defaults.stall_notice_minutes",
                          settings["defaults.stall_notice_minutes"])
+    _check_ready_days(settings.file, "defaults.ready_notice_days",
+                      settings["defaults.ready_notice_days"])
     _check_need(settings.file, "check_lock.need_mib", settings["check_lock.need_mib"])
     _check_peaks(settings)
     _check_workers_max(settings.file, "check_lock.workers_max",
@@ -236,8 +238,9 @@ def check(settings):
 # --- a setting, for a round or for a build ----------------------------------------------
 
 #: The keys read for a round, from its home project.
-ROUND_KEYS = ("flow", "dir", "ratify", "trace", "idle_days", "dormant_days",
+ROUND_KEYS = ("flow", "dir", "ratify", "trace", "exists_check", "idle_days", "dormant_days",
               "slice_minutes", "sitting_at", "stall_notice_minutes",
+              "ready_notice_days",
               "small_fixes",
               "small_fixes_days",
               "small_fixes_files",
@@ -734,6 +737,8 @@ def _check_project(file, name, table) -> None:
             _check_as_default(file, where, other, value)
         if other == "stall_notice_minutes":
             _check_stall_minutes(file, where, value)
+        if other == "ready_notice_days":
+            _check_ready_days(file, where, value)
     if "ci" in table and "check" not in table:
         raise ConfigError(
             file, f"{key}.ci", "is set in a project that declares no check, and the full "
@@ -1282,6 +1287,15 @@ def _check_stall_minutes(file, where, value) -> None:
                           f"is {value!r}, not a whole number from 10 through 1440",
                           "give how many unchanged minutes make a round step stalled, "
                           "from 10 through 1440")
+
+
+def _check_ready_days(file, where, value) -> None:
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 90:
+        raise ConfigError(file, where,
+                          f"is {value!r}, not a whole number from 0 through 90",
+                          "give how many days a stage may read ready with nobody on it "
+                          "before the ready list names it, from 0 through 90, where 0 "
+                          "sends no list")
 
 
 def _check_need(file, where, value) -> None:

@@ -484,3 +484,816 @@ def test_a_reregister_keeps_the_name_and_its_mail_when_the_supervisor_tries_mean
     assert code == 0, out
     assert wait_until(lambda: carried() >= 1, LIVE_S), \
         "mail sent after the reregister was delivered"
+
+
+# ------------------------------------------------------------------ in hand over a restart
+#
+# A message handed to a session belongs to the session's launch, not to its connection.
+# When the daemon restarts inside the message's turn, the new binding hands the row again,
+# and the adapter, which still has it in hand, takes the row into a digest of the new
+# binding (`open_digest`) and acks it when its turn ends with an answer. It is not passed
+# on again.
+
+def _restart(rig):
+    rig.daemon.stop()
+    rig.daemon = daemon_mod.Daemon(rig.record, clock=rig.clock,
+                                   start_trim_thread=False).start()
+    return rig.daemon
+
+
+class TurnPort:
+    """A port over a fake hosted session whose turns the test ends by hand."""
+
+    def __init__(self, adapter, session, remake=None):
+        self.adapter = adapter
+        self.session = session
+        self.qualified = adapter.agent.qualified
+        #: `remake(rig, tmp_path, request)`: another (adapter, session) for the name.
+        self.remake = remake
+
+    def carried(self, mark=MARK) -> int:
+        return sum(mark in handed.text for handed in self.session.delivered)
+
+    def send(self, rig, text=MARK, *flags) -> str:
+        """Send `text` to the port's name and wait for its hand-over: its message id."""
+        before = set(self.adapter.held_ids)
+        code, out = rig.send(self.qualified, text, *flags,
+                             sender=dict(name="main", scope="proj-a"))
+        assert code == 0, out
+        return wait_until(lambda: next(iter(set(self.adapter.held_ids) - before), None),
+                          LIVE_S)
+
+    def bound(self, rig) -> bool:
+        return (self.qualified in rig.daemon.bindings and not self.adapter.offline
+                and not self.adapter.replaying)
+
+    def handed_again(self, rig, mid) -> bool:
+        """The new binding handed `mid`."""
+        b = rig.daemon.bindings.get(self.qualified)
+        return b is not None and mid in b.delivered
+
+
+def _opencode_turns(rig, tmp_path, request):
+    adapter, session = hosted_adapter(
+        rig, tmp_path, autoreconnect=True, backoff=itertools.repeat(FAST))
+    request.addfinalizer(lambda: session.gone("the test ended"))
+    return adapter, session
+
+
+TURN_PORTS = {"opencode": _opencode_turns, "codex": codex_session}
+
+
+@pytest.fixture(params=list(TURN_PORTS))
+def turns(request, rig, tmp_path):
+    make = TURN_PORTS[request.param]
+    adapter, session = make(rig, tmp_path, request)
+    yield TurnPort(adapter, session, make)
+    adapter.stop()
+
+
+def _rows(rig, qualified) -> set:
+    with rig.daemon._lock:
+        return set(rig.daemon.queue.get(qualified, {}))
+
+
+def test_a_restart_inside_a_turn_puts_the_message_in_once_and_acks_it(rig, turns):
+    """A message is in a running turn when the daemon stops and starts. The new binding
+    hands its row again; the session gets it once, and after the turn's answer the row
+    is gone and the cursor has moved to it."""
+    from conftest import cursor_of
+
+    adapter, session = turns.adapter, turns.session
+    adapter.start()
+    assert wait_until(lambda: turns.bound(rig), LIVE_S)
+    mid = turns.send(rig)
+    assert wait_until(lambda: turns.carried() == 1 and session.open_turn, LIVE_S)
+
+    _restart(rig)
+    assert wait_until(lambda: turns.bound(rig), LIVE_S), "the adapter bound again"
+    assert wait_until(lambda: turns.handed_again(rig, mid), LIVE_S), \
+        "the new binding handed the row again"
+    session.end_turn("answer")
+    assert wait_until(lambda: not _rows(rig, turns.qualified) or turns.carried() > 1,
+                      LIVE_S)
+    assert turns.carried() == 1, f"put in {turns.carried()} times"
+    assert not wait_until(lambda: turns.carried() > 1, timeout=0.5)
+    assert _rows(rig, turns.qualified) == set(), "the row is gone"
+    assert wait_until(lambda: cursor_of(turns.qualified) == mid, LIVE_S), \
+        "the cursor moved to the message"
+
+
+class Rule:
+    """One step `CallGate` takes into a picked call: `refuse` it, or `hold` it until
+    `go` (before asking with `before`, else after the daemon answered). `at` is set when
+    a picked call reaches the step; `calls` holds when each one did."""
+
+    def __init__(self, method, when, *, refuse: bool, before: bool, times: int):
+        self.method = method
+        self.when = when
+        self.refuse = refuse
+        self.before = before
+        self.times = times
+        self.at = threading.Event()
+        self.go = threading.Event()
+        self.calls: list[float] = []
+
+
+class CallGate:
+    """Steps into `DaemonClient.call` for the calls a rule picks (`when(client,
+    params)`), each rule `times` times. Everything else goes through untouched."""
+
+    def __init__(self, monkeypatch):
+        from moxi_comms import client as client_mod
+
+        self.rules: list[Rule] = []
+        self._lock = threading.Lock()
+        original = client_mod.DaemonClient.call
+        gate = self
+
+        def call(client, method, params=None, **kw):
+            rule = gate._pick(client, method, params or {})
+            if rule is None:
+                return original(client, method, params, **kw)
+            rule.calls.append(time.monotonic())
+            if rule.refuse:
+                rule.at.set()
+                raise DaemonError(f"{method} refused by the test")
+            if rule.before:
+                rule.at.set()
+                rule.go.wait(LIVE_S)
+                return original(client, method, params, **kw)
+            answer = original(client, method, params, **kw)
+            rule.at.set()
+            rule.go.wait(LIVE_S)
+            return answer
+
+        monkeypatch.setattr(client_mod.DaemonClient, "call", call)
+
+    def _pick(self, client, method, params):
+        with self._lock:
+            for rule in self.rules:
+                if rule.method == method and rule.times > 0 and rule.when(client, params):
+                    rule.times -= 1
+                    return rule
+        return None
+
+    def refuse(self, method, when, *, times=1) -> Rule:
+        rule = Rule(method, when, refuse=True, before=False, times=times)
+        self.rules.append(rule)
+        return rule
+
+    def hold(self, method, when, *, before=False) -> Rule:
+        rule = Rule(method, when, refuse=False, before=before, times=1)
+        self.rules.append(rule)
+        return rule
+
+
+@pytest.fixture
+def gate(monkeypatch):
+    return CallGate(monkeypatch)
+
+
+def _copy_of(adapter, mid):
+    """Picks the `open_digest` that reopens the copy of `mid`."""
+    return lambda client, params: (params.get("ids") == [mid]
+                                   and mid in adapter.in_hand.copies)
+
+
+def _naming(rig, turns, mid):
+    """Picks the `turn_ended` whose digests hold `mid` on the daemon now running."""
+    def when(client, params):
+        named = [*(params.get("handled") or ()), *(params.get("unhandled") or ())]
+        for digest in named:
+            try:
+                found = rig.daemon.books.digest(digest)
+            except Exception:                                      # noqa: BLE001
+                found = None
+            if found is not None and mid in found["ids"]:
+                return True
+        return False
+    return when
+
+
+def _reopened(turns, mid) -> bool:
+    adapter = turns.adapter
+    return mid in adapter.in_hand.digest and mid not in adapter.in_hand.copies
+
+
+def _undelivered(rig, qualified) -> bool:
+    return rig.daemon._owed_query({"identity": qualified, "authors": {},
+                                   "referents": []})["undelivered"]
+
+
+def _in_turn(rig, turns, text=MARK) -> str:
+    """Bind, and hand `text` into a turn that runs: its message id."""
+    turns.adapter.start()
+    assert wait_until(lambda: turns.bound(rig), LIVE_S)
+    mid = turns.send(rig, text)
+    assert wait_until(lambda: turns.carried(text) == 1 and turns.session.open_turn,
+                      LIVE_S)
+    return mid
+
+
+def _acked(rig, turns, mid) -> bool:
+    from conftest import cursor_of
+    return (mid not in _rows(rig, turns.qualified)
+            and int(cursor_of(turns.qualified) or 0) >= int(mid))
+
+
+def _once(rig, turns, mid, text=MARK) -> None:
+    """The message's row is acked and it went into the session exactly once."""
+    assert wait_until(lambda: _acked(rig, turns, mid) or turns.carried(text) > 1, LIVE_S)
+    assert turns.carried(text) == 1, f"put in {turns.carried(text)} times"
+    assert not wait_until(lambda: turns.carried(text) > 1, timeout=0.5)
+    assert _acked(rig, turns, mid), "the row is acked"
+
+
+def test_a_turn_answered_while_the_daemon_is_down_is_acked_after_the_bind(rig, turns):
+    """The turn ends with an answer while the daemon is down. The message is answered
+    in the launch: when the new binding hands it, it is acked and not passed on."""
+    mid = _in_turn(rig, turns)
+    rig.daemon.stop()
+    assert wait_until(lambda: turns.adapter.offline, LIVE_S)
+    turns.session.end_turn("answer")
+    assert wait_until(lambda: mid in turns.adapter.in_hand.answered, LIVE_S)
+    rig.daemon = daemon_mod.Daemon(rig.record, clock=rig.clock,
+                                   start_trim_thread=False).start()
+    assert wait_until(lambda: turns.handed_again(rig, mid), LIVE_S)
+    _once(rig, turns, mid)
+    assert mid not in turns.adapter.in_hand.answered
+
+
+@pytest.mark.parametrize("outcome", ["interrupted", "failed"])
+def test_a_turn_that_fails_while_the_daemon_is_down_puts_it_in_again(rig, turns, outcome):
+    """The turn ends without an answer while the daemon is down: nobody can say the
+    message was read, so the new binding's hand-over goes in again."""
+    mid = _in_turn(rig, turns)
+    rig.daemon.stop()
+    assert wait_until(lambda: turns.adapter.offline, LIVE_S)
+    turns.session.end_turn(outcome)
+    rig.daemon = daemon_mod.Daemon(rig.record, clock=rig.clock,
+                                   start_trim_thread=False).start()
+    assert wait_until(lambda: turns.carried() == 2, LIVE_S), "it went in again"
+    assert mid in _rows(rig, turns.qualified)
+
+
+def test_two_restarts_inside_one_turn_put_it_in_once_and_ack_it(rig, turns):
+    """Each bind clears the copy and its digest, never what is in hand: the third
+    daemon's copy is reopened, and the turn's answer acks it."""
+    mid = _in_turn(rig, turns)
+    for _ in range(2):
+        _restart(rig)
+        assert wait_until(lambda: turns.bound(rig) and turns.handed_again(rig, mid),
+                          LIVE_S)
+        assert wait_until(lambda: _reopened(turns, mid), LIVE_S)
+    turns.session.end_turn("answer")
+    _once(rig, turns, mid)
+
+
+def test_a_digest_of_several_one_of_them_held_is_acked_whole_and_none_repeats(
+        rig, turns):
+    """Two messages in one digest, one sent `--held`. After a restart the plain one is
+    handed at the bind and reopened; the held one is handed at the turn's end, when it
+    is answered already, and acked there. Neither goes in again, and both are acked."""
+    adapter, session = turns.adapter, turns.session
+    gate_open = threading.Event()
+    can_inject = adapter.can_inject
+    adapter.can_inject = lambda: gate_open.is_set() and can_inject()
+    adapter.start()
+    assert wait_until(lambda: turns.bound(rig), LIVE_S)
+    plain = turns.send(rig, "PLAIN-ONE")
+    _held_waiting(rig, turns, "HELD-ONE")
+    session.start_turn()                   # the person's turn: its end releases held mail
+    assert wait_until(lambda: adapter.turn_open, LIVE_S)
+    session.end_turn("answer")
+    assert wait_until(lambda: len(adapter.held_ids) == 2, LIVE_S)
+    held = next(m for m in adapter.held_ids if m != plain)
+    gate_open.set()
+    assert wait_until(lambda: turns.carried("PLAIN-ONE") == 1 and session.open_turn,
+                      LIVE_S)
+    assert turns.carried("HELD-ONE") == 1, "both went in one digest"
+
+    _restart(rig)
+    assert wait_until(lambda: turns.bound(rig) and _reopened(turns, plain), LIVE_S)
+    assert not turns.handed_again(rig, held), "the held one waits for a release"
+    session.end_turn("answer")
+    assert wait_until(lambda: turns.handed_again(rig, held), LIVE_S), \
+        "the turn's end released the held one"
+    _once(rig, turns, held, "HELD-ONE")
+    _once(rig, turns, plain, "PLAIN-ONE")
+
+
+def test_a_launch_that_ends_with_it_in_hand_leaves_it_to_the_next_session(
+        rig, turns, tmp_path, request):
+    """After a restart the message is reopened, and the launch ends with its turn still
+    running: the binding's end puts the row back, and the name's next session gets it."""
+    mid = _in_turn(rig, turns)
+    _restart(rig)
+    assert wait_until(lambda: turns.bound(rig) and _reopened(turns, mid), LIVE_S)
+    turns.adapter.stop()
+    assert wait_until(lambda: turns.qualified not in rig.daemon.bindings, LIVE_S)
+    assert mid in _rows(rig, turns.qualified)
+    again = TurnPort(*turns.remake(rig, tmp_path, request))
+    request.addfinalizer(again.adapter.stop)
+    again.adapter.start()
+    assert wait_until(lambda: again.carried() == 1, LIVE_S), "the next session got it"
+
+
+@pytest.mark.parametrize("outcome", ["interrupted", "failed"])
+def test_a_turn_that_fails_after_the_reopening_puts_it_in_again(rig, turns, outcome):
+    """The copy is reopened and its turn then fails: the reopened digest is reported
+    unhandled, and the row goes in again at the next release point after the daemon's
+    back-off, as any unanswered turn's does."""
+    mid = _in_turn(rig, turns)
+    _restart(rig)
+    assert wait_until(lambda: turns.bound(rig) and _reopened(turns, mid), LIVE_S)
+    turns.session.end_turn(outcome)
+    assert wait_until(lambda: mid in _rows(rig, turns.qualified)
+                      and not turns.handed_again(rig, mid), LIVE_S), "its row waits"
+    _release_point(rig, turns)
+    assert wait_until(lambda: turns.carried() == 2, LIVE_S), "it went in again"
+
+
+def _release_point(rig, turns) -> None:
+    """Past the daemon's back-off for an unanswered hand, the person's own turn ends:
+    a release point."""
+    rig.clock.advance(daemon_mod.UNHANDLED_BACKOFF_START_S + 1)
+    turns.session.start_turn()
+    assert wait_until(lambda: turns.adapter.turn_open, LIVE_S)
+    turns.session.end_turn("answer")
+
+
+@pytest.mark.parametrize("outcome", ["answer", "interrupted"])
+def test_a_turn_that_ends_while_its_copy_is_reopened_is_read_where_it_lands(
+        rig, turns, gate, outcome):
+    """The turn ends while `open_digest` for its copy is under way. Answered, the new
+    digest is acked at once and nothing goes in again; not answered, it goes in as new
+    mail."""
+    mid = _in_turn(rig, turns)
+    held = gate.hold("open_digest", _copy_of(turns.adapter, mid))
+    _restart(rig)
+    assert held.at.wait(LIVE_S), "the copy's open_digest was answered"
+    turns.session.end_turn(outcome)
+    assert wait_until(lambda: mid not in turns.adapter.in_hand.held, LIVE_S)
+    held.go.set()
+    if outcome == "answer":
+        _once(rig, turns, mid)
+    else:
+        assert wait_until(lambda: turns.carried() == 2, LIVE_S), "it went in again"
+
+
+def test_a_hand_in_that_raises_then_a_bind_puts_it_in(rig, turns):
+    """The port's hand-in raises: the message leaves the launch's hand. The restart's
+    bind hands it, and it goes in as new mail."""
+    adapter = turns.adapter
+    deliver = adapter.deliver
+    raised: list = []
+
+    def failing(text, high, identity, count, **kw):
+        if MARK in text and not raised:
+            raised.append(high)
+            raise RuntimeError("the hand-in broke")
+        return deliver(text, high, identity, count, **kw)
+
+    adapter.deliver = failing
+    adapter.start()
+    assert wait_until(lambda: turns.bound(rig), LIVE_S)
+    code, out = rig.send(turns.qualified, MARK, sender=dict(name="main", scope="proj-a"))
+    assert code == 0, out
+    assert wait_until(lambda: raised, LIVE_S)
+    assert wait_until(lambda: not adapter.in_hand.held, LIVE_S)
+    _restart(rig)
+    assert wait_until(lambda: turns.carried() == 1, LIVE_S), "it went in"
+
+
+@pytest.mark.parametrize("raises", [False, True], ids=["hand-over", "hand-over-raises"])
+def test_a_bind_between_the_digest_and_the_hand_over(rig, turns, raises):
+    """The digest is opened and the hand-over waits; the daemon restarts, and the new
+    binding's hand-over of the row comes in that gap, as a copy. Handed over, the
+    message goes in once and is acked; the hand-over raising, the copy goes in as new
+    mail."""
+    adapter, session = turns.adapter, turns.session
+    go = threading.Event()
+    waiting = threading.Event()
+    session_deliver = session.deliver
+
+    def deliver(text, **kw):
+        if MARK in text and not waiting.is_set():
+            waiting.set()
+            go.wait(LIVE_S)
+            if raises:
+                raise RuntimeError("the hand-over broke")
+        return session_deliver(text, **kw)
+
+    session.deliver = deliver
+    adapter.start()
+    assert wait_until(lambda: turns.bound(rig), LIVE_S)
+    mid = turns.send(rig)
+    assert waiting.wait(LIVE_S)
+    assert mid in adapter.in_hand.held
+    _restart(rig)
+    assert wait_until(lambda: turns.bound(rig) and mid in adapter.in_hand.copies, LIVE_S)
+    go.set()
+    if raises:
+        assert wait_until(lambda: turns.carried() == 1, LIVE_S), "it went in as new mail"
+        assert wait_until(lambda: session.open_turn, LIVE_S)
+        session.end_turn("answer")
+        _once(rig, turns, mid)
+    else:
+        assert wait_until(lambda: session.open_turn and _reopened(turns, mid), LIVE_S)
+        session.end_turn("answer")
+        _once(rig, turns, mid)
+
+
+@pytest.mark.parametrize("asked", ["old-connection", "after-the-install"])
+def test_a_batch_taken_before_a_bind_is_dropped_and_the_new_hand_over_goes_once(
+        rig, turns, asked):
+    """A batch leaves the queue, and a bind comes before its `open_digest` is answered:
+    asked on the closed connection, or asked only after the new one is installed. The
+    bind count read when the batch left the queue drops it either way, and the row the
+    new binding handed in the gap goes in, once."""
+    adapter = turns.adapter
+    go = threading.Event()
+    reached = threading.Event()
+    open_digest = adapter.open_digest
+    armed = [True]
+
+    def held_open(ids):
+        if armed[0]:
+            armed[0] = False
+            reached.set()
+            if asked == "old-connection":
+                client = adapter._daemon
+                go.wait(LIVE_S)
+                if client is None or not client.connected:
+                    raise DaemonOffline("comms offline: the test's connection closed")
+                return client.call("open_digest", {"ids": list(ids)})
+            go.wait(LIVE_S)
+        return open_digest(ids)
+
+    adapter.open_digest = held_open
+    adapter.start()
+    assert wait_until(lambda: turns.bound(rig), LIVE_S)
+    code, out = rig.send(turns.qualified, MARK, sender=dict(name="main", scope="proj-a"))
+    assert code == 0, out
+    assert reached.wait(LIVE_S)
+    _restart(rig)
+    assert wait_until(lambda: turns.bound(rig) and adapter.queue, LIVE_S), \
+        "the new binding handed the row as new mail"
+    go.set()
+    assert wait_until(lambda: turns.carried() == 1 and turns.session.open_turn, LIVE_S)
+    assert not wait_until(lambda: turns.carried() > 1, timeout=1.0), "once"
+    turns.session.end_turn("answer")
+    assert wait_until(lambda: not _rows(rig, turns.qualified), LIVE_S), "acked"
+
+
+# ------------------------------------------------------------------ the gap at a reconnect
+#
+# The daemon has answered the bind and handed the rows; the adapter has not installed the
+# new connection, so it is still offline. The message is in hand, and its copy comes in
+# that gap. Each order of what follows is held here with the install held (`InstallHold`
+# with its `go`).
+
+def _gap(rig, turns, hold, mid):
+    """Restart with the install held, until the copy of `mid` has come in the gap."""
+    hold.go = threading.Event()
+    hold.armed.set()
+    _restart(rig)
+    assert hold.holding.wait(LIVE_S), "the bind was answered"
+    assert wait_until(lambda: mid in turns.adapter.in_hand.copies, LIVE_S), \
+        "the copy came in the gap"
+    assert turns.adapter.offline
+
+
+@pytest.mark.parametrize("when", ["after-the-install", "in-the-gap"])
+@pytest.mark.parametrize("outcome", ["answer", "interrupted"])
+def test_a_copy_in_the_gap_settles_by_its_turn(rig, turns, hold, when, outcome):
+    """The copy comes in the gap. The turn answered, after the install or in the gap,
+    the message goes in once and is acked; interrupted, it goes in again."""
+    mid = _in_turn(rig, turns)
+    _gap(rig, turns, hold, mid)
+    if when == "in-the-gap":
+        turns.session.end_turn(outcome)
+        assert wait_until(lambda: mid not in turns.adapter.in_hand.held, LIVE_S)
+    hold.go.set()
+    assert wait_until(lambda: turns.bound(rig), LIVE_S)
+    if when == "after-the-install":
+        assert wait_until(lambda: _reopened(turns, mid), LIVE_S)
+        turns.session.end_turn(outcome)
+    if outcome == "answer":
+        _once(rig, turns, mid)
+    elif when == "in-the-gap":
+        assert wait_until(lambda: turns.carried() == 2, LIVE_S), "it went in again"
+    else:
+        assert wait_until(lambda: mid in _rows(rig, turns.qualified)
+                          and not turns.handed_again(rig, mid), LIVE_S)
+        _release_point(rig, turns)
+        assert wait_until(lambda: turns.carried() == 2, LIVE_S), "it went in again"
+
+
+class GapClose:
+    """Keeps the connection of the next register once armed, so the test can close it in
+    the gap: `client`."""
+
+    def __init__(self, monkeypatch):
+        self.armed = threading.Event()
+        self.client = None
+        original = binding.register_and_install
+
+        def register_and_install(owner, *, register, **kw):
+            def keeping(client):
+                if self.armed.is_set():
+                    self.armed.clear()
+                    self.client = client
+                return register(client)
+
+            return original(owner, register=keeping, **kw)
+
+        monkeypatch.setattr(binding, "register_and_install", register_and_install)
+
+
+@pytest.mark.parametrize("second", ["restart", "connection-closes"])
+@pytest.mark.parametrize("outcome", ["answer", "interrupted"])
+def test_a_second_bind_in_the_gap_clears_the_copy_not_what_is_in_hand(
+        rig, turns, hold, monkeypatch, second, outcome):
+    """The copy comes in the gap, and before the install the daemon restarts again, or
+    the new connection closes. The adapter stays offline and binds again; that bind
+    clears the copy, not what is in hand, and the next binding hands the row again. The
+    turn answered, the message goes in once and is acked; interrupted, again."""
+    closer = GapClose(monkeypatch)
+    mid = _in_turn(rig, turns)
+    closer.armed.set()
+    _gap(rig, turns, hold, mid)
+    first = rig.daemon
+    if second == "restart":
+        _restart(rig)
+    else:
+        closer.client.close()
+    hold.go.set()
+    assert wait_until(lambda: turns.bound(rig) and rig.daemon.bindings[
+        turns.qualified].conn is not None, LIVE_S)
+    if second == "connection-closes":
+        assert rig.daemon is first
+    assert wait_until(lambda: _reopened(turns, mid), LIVE_S), "reopened after the bind"
+    turns.session.end_turn(outcome)
+    if outcome == "answer":
+        _once(rig, turns, mid)
+    else:
+        _release_point_when_waiting(rig, turns, mid)
+        assert wait_until(lambda: turns.carried() == 2, LIVE_S), "it went in again"
+
+
+def _release_point_when_waiting(rig, turns, mid) -> None:
+    assert wait_until(lambda: mid in _rows(rig, turns.qualified)
+                      and not turns.handed_again(rig, mid), LIVE_S)
+    _release_point(rig, turns)
+
+
+@pytest.mark.parametrize("method", ["open_digest", "turn_ended"])
+@pytest.mark.parametrize("outcome", ["answer", "interrupted"])
+def test_a_restart_while_a_step_is_under_way_does_not_count_its_answer(
+        rig, turns, gate, method, outcome):
+    """A second restart comes while the copy's `open_digest` or the turn's `turn_ended`
+    is under way. Its answer doesn't count; the next binding hands the row again, and
+    the message goes in once and is acked when its turn is answered, again when not."""
+    adapter, session = turns.adapter, turns.session
+    mid = _in_turn(rig, turns)
+    if method == "open_digest":
+        held = gate.hold("open_digest", _copy_of(adapter, mid))
+        _restart(rig)
+        assert held.at.wait(LIVE_S)
+        _restart(rig)
+        held.go.set()
+        assert wait_until(lambda: turns.bound(rig) and _reopened(turns, mid), LIVE_S)
+        session.end_turn(outcome)
+    else:
+        _restart(rig)
+        assert wait_until(lambda: turns.bound(rig) and _reopened(turns, mid), LIVE_S)
+        held = gate.hold("turn_ended", _naming(rig, turns, mid), before=True)
+        session.end_turn(outcome)
+        assert held.at.wait(LIVE_S)
+        _restart(rig)
+        held.go.set()
+        assert wait_until(lambda: turns.bound(rig), LIVE_S)
+    if outcome == "answer":
+        assert wait_until(lambda: turns.handed_again(rig, mid), LIVE_S)
+        _once(rig, turns, mid)
+        return
+    if method == "open_digest":
+        _release_point_when_waiting(rig, turns, mid)
+    assert wait_until(lambda: turns.carried() == 2, LIVE_S), "it went in again"
+
+
+def test_a_copy_in_the_gap_and_a_launch_that_ends_leave_it_to_the_next_session(
+        rig, turns, hold, tmp_path, request):
+    """The copy comes in the gap, and the launch ends before the install: nothing is
+    bound, the row waits, and the name's next session gets it."""
+    mid = _in_turn(rig, turns)
+    _gap(rig, turns, hold, mid)
+    turns.adapter.stop()
+    hold.go.set()
+    assert wait_until(lambda: turns.qualified not in rig.daemon.bindings
+                      and mid in _rows(rig, turns.qualified), LIVE_S)
+    again = TurnPort(*turns.remake(rig, tmp_path, request))
+    request.addfinalizer(again.adapter.stop)
+    again.adapter.start()
+    assert wait_until(lambda: again.carried() == 1, LIVE_S), "the next session got it"
+
+
+@pytest.mark.parametrize("released_by", ["turn-end", "compaction"])
+def test_a_held_row_handed_after_the_install_is_reopened_or_acked(
+        rig, turns, released_by):
+    """A message sent `--held` is in a turn when the daemon restarts; the new binding
+    hands it only at a later release point, when the adapter is online. Handed while
+    its turn runs (a compaction), it is reopened and acked at the turn's end; handed at
+    the turn's end, it is answered and acked there. It goes in once."""
+    adapter, session = turns.adapter, turns.session
+    adapter.start()
+    assert wait_until(lambda: turns.bound(rig), LIVE_S)
+    _held_waiting(rig, turns, MARK)
+    session.start_turn()
+    assert wait_until(lambda: adapter.turn_open, LIVE_S)
+    session.end_turn("answer")             # a release point: the held row is handed
+    assert wait_until(lambda: turns.carried() == 1 and session.open_turn, LIVE_S)
+    (mid,) = adapter.in_hand.held
+    _restart(rig)
+    assert wait_until(lambda: turns.bound(rig), LIVE_S)
+    assert not wait_until(lambda: turns.handed_again(rig, mid), timeout=0.5), \
+        "the held row waits for a release point"
+    if released_by == "compaction":
+        session.ready("compact")
+        assert wait_until(lambda: _reopened(turns, mid), LIVE_S)
+    session.end_turn("answer")
+    _once(rig, turns, mid)
+
+
+# ------------------------------------------------------------------ refused and repeated
+
+def test_a_refused_reopening_is_tried_again_after_the_wait(rig, turns, gate):
+    """The daemon refuses the copy's `open_digest`: the copy is kept, and tried again
+    after `FLUSH_RETRY`, no sooner."""
+    from moxi_comms.adapters.harness import FLUSH_RETRY
+
+    mid = _in_turn(rig, turns)
+    refused = gate.refuse("open_digest", _copy_of(turns.adapter, mid))
+    tried = gate.hold("open_digest", _copy_of(turns.adapter, mid))
+    tried.go.set()
+    _restart(rig)
+    assert refused.at.wait(LIVE_S)
+    assert wait_until(lambda: _reopened(turns, mid), LIVE_S)
+    assert tried.calls[0] - refused.calls[0] >= FLUSH_RETRY * 0.9
+    turns.session.end_turn("answer")
+    _once(rig, turns, mid)
+
+
+def test_a_refused_turn_end_is_sent_again_after_the_wait_and_acks(rig, turns, gate):
+    """The daemon refuses the `turn_ended` that acks the reopened digest while the
+    connection stays: it is owed, sent again after the wait, and acks the message."""
+    from moxi_comms.adapters.harness import FLUSH_RETRY
+
+    mid = _in_turn(rig, turns)
+    _restart(rig)
+    assert wait_until(lambda: turns.bound(rig) and _reopened(turns, mid), LIVE_S)
+    refused = gate.refuse("turn_ended", _naming(rig, turns, mid))
+    again = gate.hold("turn_ended", _naming(rig, turns, mid))
+    again.go.set()
+    turns.session.end_turn("answer")
+    assert refused.at.wait(LIVE_S)
+    _once(rig, turns, mid)
+    assert again.calls and again.calls[0] - refused.calls[0] >= FLUSH_RETRY * 0.9
+
+
+def _held_waiting(rig, turns, text="HELD-WAITING") -> str:
+    """A `--held` message to the bound name, once the daemon has its row: it waits for a
+    release point. The send returns before that, and a turn end the daemon reads first
+    releases nothing of it."""
+    code, out = rig.send(turns.qualified, text, "--held",
+                         sender=dict(name="main", scope="proj-a"))
+    assert code == 0, out
+    assert wait_until(lambda: _rows(rig, turns.qualified), LIVE_S)
+    return max(_rows(rig, turns.qualified), key=int)
+
+
+def test_a_late_ack_releases_no_waiting_mail(rig, turns):
+    """The turn was answered while the daemon was down; after the bind its copy is acked
+    by a settle-only `turn_ended`, which is no release point: a held message waits on,
+    until the session's next turn ends."""
+    mid = _in_turn(rig, turns)
+    rig.daemon.stop()
+    assert wait_until(lambda: turns.adapter.offline, LIVE_S)
+    turns.session.end_turn("answer")
+    rig.daemon = daemon_mod.Daemon(rig.record, clock=rig.clock,
+                                   start_trim_thread=False).start()
+    assert wait_until(lambda: turns.bound(rig) and _acked(rig, turns, mid), LIVE_S)
+    waiting = _held_waiting(rig, turns)
+    assert not wait_until(lambda: turns.handed_again(rig, waiting), timeout=0.5)
+    turns.session.start_turn()
+    turns.session.end_turn("answer")
+    assert wait_until(lambda: turns.carried("HELD-WAITING") == 1, LIVE_S), \
+        "the next real turn end released it"
+
+
+@pytest.mark.parametrize("report", ["turn-end", "failed-hand-in"])
+def test_a_turn_end_sent_again_keeps_its_marks(rig, turns, gate, report):
+    """A refused `turn_ended` is sent again with its own marks: a real turn end's
+    repeat is still a release point, and a failed hand-in's still releases nothing."""
+    adapter, session = turns.adapter, turns.session
+    mid = _in_turn(rig, turns)
+    waiting = _held_waiting(rig, turns)
+    refused = gate.refuse("turn_ended", _naming(rig, turns, mid))
+    again = gate.hold("turn_ended", _naming(rig, turns, mid))
+    again.go.set()
+    if report == "turn-end":
+        session.end_turn("answer")
+    else:
+        adapter.report_turn_end(unhandled=[mid], hand_in_failed=True)
+    assert refused.at.wait(LIVE_S)
+    assert wait_until(lambda: again.calls, LIVE_S), "sent again"
+    if report == "turn-end":
+        assert wait_until(lambda: turns.handed_again(rig, waiting), LIVE_S), \
+            "the repeat is a release point"
+    else:
+        assert not wait_until(lambda: turns.handed_again(rig, waiting), timeout=1.0), \
+            "the repeat releases nothing"
+
+
+# ------------------------------------------------------------------ what the daemon reads
+
+def test_a_reopened_copy_reads_delivered(rig, turns):
+    """The copy is reopened and reported `injected` with no text: the `owed` query reads
+    nothing undelivered, so the reply reminders keep working."""
+    mid = _in_turn(rig, turns)
+    _restart(rig)
+    assert wait_until(lambda: turns.bound(rig) and _reopened(turns, mid), LIVE_S)
+    assert wait_until(lambda: not _undelivered(rig, turns.qualified), LIVE_S)
+    turns.session.end_turn("answer")
+    _once(rig, turns, mid)
+
+
+def test_a_late_ack_reads_delivered(rig, turns):
+    mid = _in_turn(rig, turns)
+    rig.daemon.stop()
+    assert wait_until(lambda: turns.adapter.offline, LIVE_S)
+    turns.session.end_turn("answer")
+    rig.daemon = daemon_mod.Daemon(rig.record, clock=rig.clock,
+                                   start_trim_thread=False).start()
+    assert wait_until(lambda: turns.bound(rig) and _acked(rig, turns, mid), LIVE_S)
+    assert wait_until(lambda: not _undelivered(rig, turns.qualified), LIVE_S)
+
+
+def test_a_lower_copy_reopened_after_a_higher_one_reads_delivered(rig, turns, gate):
+    """Two copies; the lower one's reopening is refused once, so the higher one is
+    reopened first. The lower one is not reported `injected`, which would read the
+    higher one undelivered."""
+    adapter, session = turns.adapter, turns.session
+    gate_open = threading.Event()
+    can_inject = adapter.can_inject
+    adapter.can_inject = lambda: gate_open.is_set() and can_inject()
+    adapter.start()
+    assert wait_until(lambda: turns.bound(rig), LIVE_S)
+    low = turns.send(rig, "LOW-ONE")
+    high = turns.send(rig, "HIGH-ONE")
+    gate_open.set()
+    assert wait_until(lambda: session.open_turn and len(adapter.in_hand.held) == 2,
+                      LIVE_S)
+    refused = gate.refuse("open_digest", _copy_of(adapter, low))
+    _restart(rig)
+    assert refused.at.wait(LIVE_S)
+    assert wait_until(lambda: _reopened(turns, high), LIVE_S)
+    assert wait_until(lambda: _reopened(turns, low), LIVE_S)
+    assert wait_until(lambda: not _undelivered(rig, turns.qualified), LIVE_S)
+    assert not _undelivered(rig, turns.qualified)
+    session.end_turn("answer")
+    _once(rig, turns, low, "LOW-ONE")
+    _once(rig, turns, high, "HIGH-ONE")
+
+
+def test_a_lower_message_in_after_a_higher_copy_reads_delivered_and_keeps_its_text(
+        rig, turns):
+    """A higher copy is reopened and reported `injected` with no text; then a lower
+    message, held until the turn's end, goes in as new mail with its text. The copy's
+    text-less `injected` goes once more behind it, so nothing reads undelivered, and
+    `explain` still shows the text that went in."""
+    adapter, session = turns.adapter, turns.session
+    adapter.start()
+    assert wait_until(lambda: turns.bound(rig), LIVE_S)
+    low = _held_waiting(rig, turns, "LOW-HELD")
+    high = turns.send(rig, MARK)
+    assert int(low) < int(high)
+    assert wait_until(lambda: turns.carried() == 1 and session.open_turn, LIVE_S)
+    _restart(rig)
+    assert wait_until(lambda: turns.bound(rig) and _reopened(turns, high), LIVE_S)
+    session.end_turn("answer")             # acks the copy, and releases the held one
+    assert wait_until(lambda: turns.carried("LOW-HELD") == 1, LIVE_S)
+    assert wait_until(lambda: high not in _rows(rig, turns.qualified), LIVE_S), \
+        "the copy is acked (the cursor waits below the lower one, which has a row)"
+
+    def shown():
+        return rig.daemon._last_digest_query({"identity": turns.qualified})
+
+    assert wait_until(lambda: "LOW-HELD" in (shown()["digest"] or ""), LIVE_S), \
+        "explain shows the text that went in"
+    assert wait_until(lambda: shown()["through"] == high, LIVE_S), \
+        "the copy's injected went once more behind it"
+    assert not _undelivered(rig, turns.qualified)
+    assert "LOW-HELD" in shown()["digest"]

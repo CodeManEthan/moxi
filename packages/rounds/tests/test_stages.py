@@ -64,7 +64,7 @@ def stage(id_, *, repo=None, branch=None, round_=None, after="[]",
 def design(round_dir, *entries) -> None:
     text = ("# A design\n\nWhat the round builds.\n\n```toml rounds\n"
             + "\n\n".join(entries) + "\n```\n")
-    (round_dir / "design.md").write_text(design_kit.with_round_line(text), encoding="utf-8")
+    (round_dir / "design.md").write_text(design_kit.with_rows(design_kit.with_round_line(text)), encoding="utf-8")
 
 
 def fold():

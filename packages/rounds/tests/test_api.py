@@ -155,6 +155,7 @@ def test_the_calls_hold_what_the_rounds_hold(rounds):
         "counts": {"open": 1, "parked": 1}, "standing": None,
         "stalls": [],
         "held_jobs": [],
+        "ready_stages": [],
         "on_hold": [],
         "ended": None, "broken": None}
     [ended] = api.rounds(status="closed")["rounds"]

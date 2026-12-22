@@ -1,6 +1,7 @@
 """The box on Home in a browser, through a real shell that starts the launcher's real page
 server: the chip that says which harness and model run the session, the split button that
-says where it runs, its menu, and a launch from the press to each of its ends, with the
+says where it runs, its menu with the Sessions page for a harness whose form names a
+command on turns' ACP host, and a launch from the press to each of its ends, with the
 line each end leaves under the box; then the piece's colours in light and dark, and the
 piece on a narrow page.
 
@@ -1087,3 +1088,63 @@ def test_on_a_narrow_page_the_line_sits_over_the_box_and_nothing_scrolls_sideway
         return rows["y"] >= held["y"] + held["height"]
 
     wait_for(rows_under, PROC_WAIT_S, what=lambda: f"Home's rows under the piece {seen}")
+
+
+# --- the Sessions page ----------------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def toy(ui_shells, module_fake, tmp_path_factory, on_path):
+    """A shell whose page servers ship the test harness `toy` (`kit.toy_site`), whose form
+    names a command on turns' ACP host; Home's box is drawn for it from the user's
+    defaults."""
+    options = module_fake.options()
+    site = kit.toy_site(tmp_path_factory.mktemp("toy-site"))
+    shell = ui_shells(**{**options, "site": [str(site), *options["site"]]})
+    file = presets.path(env=shell.env)
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text('[defaults]\nharness = "toy"\n')
+    return shell
+
+
+@pytest.fixture
+def toy_page(toy, fake, ui_contexts):
+    kit.fresh_place(toy)
+    return ui_contexts(toy).pages[0]
+
+
+def run_rows(piece):
+    """The button's menu, opened; returns its rows' leads."""
+    piece.locator(".more").click()
+    menu = piece.locator('[data-menu="run"]')
+    expect(menu).to_be_visible()
+    return menu.locator("[data-run]")
+
+
+def test_the_menu_offers_the_sessions_page_for_a_harness_whose_form_names_an_acp_mode(toy_page):
+    piece = kit.open_home(toy_page)
+    rows = run_rows(piece)
+    expect(rows).to_have_count(5)
+    expect(rows.nth(4)).to_have_attribute("data-run", "Sessions page")
+    expect(rows.nth(4)).to_contain_text("no terminal, runs under turns' ACP host")
+    rows.nth(4).click()
+    expect(piece.locator(".go")).to_have_text("Launch on the Sessions page")
+    expect(piece.locator(".go")).to_have_attribute("data-target", "acp")
+    # Its preview says where the launch runs.
+    piece.locator(".more").click()
+    with toy_page.expect_request(lambda request: request.url.endswith(PREVIEW)) as sent:
+        piece.locator('[data-menu="run"] button[data-act="preview"]').click()
+    assert json.loads(sent.value.post_data)["values"]["target"] == "acp"
+    expect(piece.locator('.shown [data-part="preview"]')).to_contain_text("toy (acp), on the Sessions page")
+    # Claude's form names no command there: the row stays while it is picked, then goes.
+    chip = piece.locator(".chip")
+    chip.click()
+    piece.locator('[data-menu="chip"] [data-list="harness"] .row', has_text="Claude").click()
+    kit.expect_chip(chip, re.compile(r"^claude · "))
+    toy_page.keyboard.press("Escape")
+    expect(run_rows(piece).filter(has_text="Sessions page")).to_have_count(1)
+    piece.locator('[data-menu="run"] button[data-run="Your terminal"]').click()
+    expect(piece.locator(".go")).to_have_text("Copy command")
+    rows = run_rows(piece)
+    expect(rows.filter(has_text="Your terminal")).to_have_count(1)
+    expect(rows.filter(has_text="Sessions page")).to_have_count(0)
+

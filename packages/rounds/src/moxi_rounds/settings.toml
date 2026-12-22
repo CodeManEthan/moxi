@@ -203,6 +203,14 @@ read = "use"
 label = "Run the trace check"
 line = "A design says where it carries, amends or cuts each ruling in its scope."
 
+[defaults.exists_check]
+type = "bool"
+default = true
+doc = "Ask a design for an [[exists]] row naming every build stage it has still to finish: for each mechanism the design adds, the existing code or command that does the same or nearly the same. Read at each freezing of the design, for the round's home project. A project turns it off with exists_check = false in its own table."
+read = "use"
+label = "Ask for what exists"
+line = "A design names the existing code for each build stage it has still to finish."
+
 [defaults.check_on]
 type = "enum"
 values = ["merged", "tip"]
@@ -263,6 +271,15 @@ read = "use"
 label = "Round step stall notice after"
 line = "One notice per unchanged obligation revision."
 unit = "minutes"
+
+[defaults.ready_notice_days]
+type = "int"
+default = 7
+doc = "Days a stage of an open round may read ready with nobody on it, and not on hold, before the round notice pass names it, once, in a list to the queue owner and to the round's lead, at most one list a day to each. From 0 through 90; 0 sends no list, and moxi rounds list still shows each such stage."
+read = "use"
+label = "Ready stage list after"
+line = "0 sends no list; the list of rounds still shows each such stage."
+unit = "days"
 
 [defaults.sitting_at]
 type = "int"
@@ -430,7 +447,7 @@ line = "Retries queue notices and tells the queue owner about stalled rounds."
 [notices.tell_stalls]
 type = "bool"
 default = true
-doc = "Look for work that started and then sat free, tell it once it has been untouched for stall_notice_minutes, and show it. When false the pass still closes install steps, retries notices and starts ready stages, but reads no round for stalls and records none, and next, the list and the page show none."
+doc = "Look for work that started and then sat free, tell it once it has been untouched for stall_notice_minutes, and show it; the same goes for the stages that read ready with nobody on them for ready_notice_days. When false the pass still closes install steps, retries notices and starts ready stages, but reads no round for stalls and records none, and next, the list and the page show none."
 read = "use"
 label = "Tell stalled rounds"
 line = "Off, the notice timer does its other jobs and no stall is found or shown."

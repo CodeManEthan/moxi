@@ -61,7 +61,7 @@ def fold(round_dir, *entries, prose="What the round builds."):
     """Write `design.md` with a block of `entries` and freeze it."""
     text = (f"# A design\n\n{prose}\n\n```toml rounds\n"
             + "\n\n".join([*entries, SEARCH]) + "\n```\n")
-    (round_dir / "design.md").write_text(design_kit.with_round_line(text), encoding="utf-8")
+    (round_dir / "design.md").write_text(design_kit.with_rows(design_kit.with_round_line(text)), encoding="utf-8")
     return freezing.freeze(ROUND, by="scout")
 
 
@@ -71,10 +71,12 @@ def finding(id_, severity="minor", state_="open", text="a line is unclear") -> s
 
 
 def report(round_dir, verdict="publishable", *, design=1, pass_="full", name="report.md",
-           findings=(), prose="What the pass found.", model="a-model"):
-    """Write a design report in the round's folder and return its path."""
+           findings=(), prose="What the pass found.", model="a-model", searched=True):
+    """Write a design report in the round's folder and return its path: one of a full
+    pass says the code was searched, unless `searched` is false."""
     keys = ['kind = "design"', f'verdict = "{verdict}"', f'pass = "{pass_}"',
             'by = "critic"', f'model = "{model}"', f"design = {design}"]
+    keys += ['exists = "searched"'] if pass_ == "full" and searched else []
     text = (f"# A report\n\n{prose}\n\n```toml rounds\n" + "\n".join(keys)
             + "".join(f"\n\n{one}" for one in findings) + "\n```\n")
     path = round_dir / name
@@ -137,7 +139,8 @@ def line_with(path, needle: str) -> int:
 def test_a_verdict_is_one_event_that_holds_what_the_report_says(round_dir):
     fold(round_dir, question("Q1"))
     path = report(round_dir, "fold-first", findings=[
-        finding("L1", "major", "open", "a gate reads prose"), finding("L2", "note")])
+        finding("L1", "major", "open", "a gate reads prose"), finding("L2", "note")],
+        searched=False)
     data, written = path.read_bytes(), path.stat().st_mtime_ns
 
     done = record(path, at=AT)

@@ -354,13 +354,31 @@ def _offered_values(row: catalog.Row, available: Callable[[str], bool],
     return words, notes
 
 
+def _answer(row: catalog.Row, available: Callable[[str], bool], harness: str,
+            target: str | None, notes: list[str]) -> dict[str, Any]:
+    """Whether `row` is offered for a `harness` launch on `target` (None: the file's
+    `links`, `catalog.not_offered`), as the form reads it: `needs_absent`, `shown`, and
+    `note`, the reason it isn't offered, else `notes` on its values."""
+    why = catalog.not_offered(row, available, harness, target)
+    return {"needs_absent": why is not None,
+            "shown": why is None and all(available(module) for module in row.shown_with),
+            "note": why[0] if why is not None else ("; ".join(notes) or None)}
+
+
 def field(row: catalog.Row, available: Callable[[str], bool], harness: str) -> dict[str, Any]:
     """One catalog row as the UI shell's form reads it, for a `harness` launch. A row
     whose catalog entry has no `label` is called by its name, the underscores as spaces.
     A row this install doesn't offer for the harness, or one a plain harness's launch
-    can't carry, is marked `needs_absent` with the reason in `note`."""
-    why = catalog.not_offered(row, available, harness)
+    can't carry, is marked `needs_absent` with the reason in `note`: the answer for a
+    target no mode names its own `links` for. `targets` holds, by launch target of the
+    harness (`catalog.launch_targets`), each target's answer that differs from it."""
     values, notes = _offered_values(row, available, harness)
+    answer = _answer(row, available, harness, None, notes)
+    by_target = {}
+    for target in catalog.launch_targets(harness):
+        there = _answer(row, available, harness, target, notes)
+        if there != answer:
+            by_target[target] = there
     default, items = _value_of(row, row.default)
     return {
         "name": row.name, "type": row.type, "doc": row.doc,
@@ -371,14 +389,15 @@ def field(row: catalog.Row, available: Callable[[str], bool], harness: str) -> d
         "hidden": row.hidden, "posture": row.posture,
         # The form reads one module's name; a row needing several says so in `note`.
         "requires": row.requires if isinstance(row.requires, str) else None,
-        "needs_absent": why is not None,
-        "note": why[0] if why is not None else ("; ".join(notes) or None),
+        "needs_absent": answer["needs_absent"],
+        "note": answer["note"],
         "group": row.group, "sub": row.sub,
         "label": row.label or row.name.replace("_", " ").capitalize(),
         "danger": list(row.danger), "carry": row.carry, "modes": list(row.modes),
-        "shown": why is None and all(available(module) for module in row.shown_with),
+        "shown": answer["shown"],
         "typed": row.typed_with is None or available(row.typed_with),
         "not_yet": [],
+        "targets": by_target,
     }
 
 
@@ -395,7 +414,7 @@ def child_field(name: str, spec: children.KeySpec) -> dict[str, Any]:
         "group": spec.group, "sub": None,
         "label": spec.label or name.replace("_", " ").capitalize(),
         "danger": [], "carry": True, "modes": [], "shown": True, "typed": True,
-        "not_yet": sorted(children.NOT_YET.get(name, ())),
+        "not_yet": sorted(children.NOT_YET.get(name, ())), "targets": {},
     }
 
 
@@ -958,6 +977,21 @@ def modes(harness: str, identity: str | None,
     return out
 
 
+def form_laid(request: presets.Request, harness: str | None,
+              available: Callable[[str], bool]) -> presets.Layered:
+    """The layers `/api/form` fills its rows from, for `harness` when one is asked: the
+    rows some launch target of the harness takes (`presets.layered`'s `some_target`), since
+    the page picks the target after it reads the form, the preset checked as `check`
+    checks it. A request that check refuses is laid as a launch on the layers' target lays
+    it, whose refusal, if it refuses too, is the form's."""
+    found = presets.read()
+    try:
+        return presets.layered(request, harness=harness, presets=found, available=available,
+                               some_target=True)
+    except REFUSALS:
+        return presets.layered(request, harness=harness, presets=found, available=available)
+
+
 def form(seat: str | None = None, project_preset: str | None = None,
          harness: str | None = None, identity: str | None = None) -> dict[str, Any]:
     """`/api/form`'s answer: the harness the form is drawn for (`harness`, else the one the
@@ -967,11 +1001,12 @@ def form(seat: str | None = None, project_preset: str | None = None,
     with no rows and its refusal. The `harness` row holds the layers' harness, which is
     `harness` only when none is asked or the layers name the one asked. `modes` is for
     the harness the form is drawn for, under the comms name `identity`; `accounts` is
-    `form_accounts`'s."""
+    `form_accounts`'s. The rows are those some launch target takes (`form_laid`), since
+    the page picks the target after it reads the form."""
     request = presets.Request(seat=seat or None, project_preset=project_preset or None)
     available = _available()
     try:
-        laid = presets.layered(request, harness=harness, available=available)
+        laid = form_laid(request, harness, available)
     except REFUSALS as exc:
         drawn = _form_harness(request, harness)
         return _up(harness=drawn, rows=[], modes=modes(drawn, identity, available),
@@ -3453,6 +3488,7 @@ __all__ = [
     "fields",
     "form",
     "form_accounts",
+    "form_laid",
     "form_rows",
     "gather_launches",
     "gather_queue",

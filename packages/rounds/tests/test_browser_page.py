@@ -1193,13 +1193,14 @@ def seed_timed(own) -> None:
                            flow="full", at=at["opened"])
         opening.open_round(FRESH_TIMED, description="a round with its design owed",
                            by="planner", flow="full", at=at["fresh"])
-        (rounds_dir / "design.md").write_text(design_kit.with_round_line(
+        (rounds_dir / "design.md").write_text(design_kit.with_rows(design_kit.with_round_line(
             "# A design\n\n```toml rounds\n" + page_kit.stage("B1") + "\n"
-            + page_kit.stage("B2") + "```\n"), encoding="utf-8")
+            + page_kit.stage("B2") + "```\n")), encoding="utf-8")
         freezing.freeze(TIMED, by="lead", at=at["frozen"])
         report = rounds_dir / "report-1.md"
         report.write_text('# Report\n\n```toml rounds\nverdict = "publishable"\npass = "full"\n'
-                          'by = "checker"\nmodel = "m"\nkind = "design"\ndesign = 1\n```\n',
+                          'by = "checker"\nmodel = "m"\nkind = "design"\ndesign = 1\n'
+                          'exists = "searched"\n```\n',
                           encoding="utf-8")
         verdicts.record(TIMED, report, by="checker", at=at["verified"])
         for stage in ("B1", "B2"):

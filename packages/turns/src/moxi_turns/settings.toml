@@ -39,10 +39,10 @@ group = "ACP"
 [guards.removal]
 type = "bool"
 default = false
-doc = "Run the removal guard: refuse a shell command with a cd, an rm and a *, which Claude Code would stop for approval. While it is on, Codex agents can't answer a prompt or use a program that needs a terminal: a session under turns' Codex host from its next start, and Codex runs you start by hand from the next moxi install turns."
+doc = "Run the removal guard: refuse a shell command with a cd, an rm and a *, which Claude Code would stop for approval. While it is on, a Codex Moxi started can't open a plain shell, since no guard sees what is typed into one; programs that need a terminal still open in one."
 read = "use"
 label = "Removal guard"
-line = "Refuses removals Claude Code would stop for approval. While on, Codex agents can't use a terminal; after a change, moxi install turns updates your own runs."
+line = "Refuses removals Claude Code would stop for approval. While on, a Codex Moxi started can't open a plain shell."
 common = true
 group = "Guards"
 hurts = { when = "off", says = "turns this guard off", confirm = "From its next tool call, an agent in any session can run a shell removal with a cd, an rm and a * without this guard stopping it." }

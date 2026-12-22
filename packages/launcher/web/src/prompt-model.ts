@@ -24,7 +24,7 @@ import {
   followedOf, HARNESS, launchBody, leaveOutChoice, NO_PRESET, outcomeOf, parsePreview, requestOf, same, shownValue,
   slotMadeWords,
 } from "./panel.ts";
-import type { Choice, Form, LaunchBody, Preview, Status } from "./panel.ts";
+import type { Choice, Form, FormMode, LaunchBody, Preview, Status } from "./panel.ts";
 
 type Fields = Record<string, unknown>;
 
@@ -447,17 +447,36 @@ export interface Slot {
 }
 
 /** Where a launch runs: a slot (by number, or a new one with `slot` null), the user's own
- * terminal, the background, or the cloud. `named` says the user picked that slot by its
- * number, so the launch asks for it; a slot that is only the default is not asked for. A
- * cloud session is no launch: cloud starts it, for a link the user opens on claude.ai. */
+ * terminal, the background, turns' ACP host (`acp`), or the cloud. `named` says the user
+ * picked that slot by its number, so the launch asks for it; a slot that is only the
+ * default is not asked for. A cloud session is no launch: cloud starts it, for a link the
+ * user opens on claude.ai. */
 export type Run =
   | { target: "slot"; slot: number | null; named: boolean }
   | { target: "terminal" }
   | { target: "headless" }
+  | { target: "acp" }
   | { target: "cloud" };
 
-/** Where a launch the launcher runs may run: every `Run` but the cloud. */
-export type LaunchRun = Exclude<Run, { target: "cloud" }>;
+/** The launch target whose sessions turns' ACP host runs. */
+export const ACP = "acp";
+
+/** What the page calls the place an `acp` launch runs in, wherever it names one: the
+ * button's menu, the button, the preview, and the lines on a running launch and a preset. */
+export const SESSIONS_PAGE = "Sessions page";
+
+/** What the `Sessions page` row of the button's menu says. */
+export const SESSIONS_SAYS = "no terminal, runs under turns' ACP host";
+
+/** Whether `/api/form` names a command for a launch on `acp`: the button's menu then offers
+ * the `Sessions page`. */
+export function acpOffered(modes: readonly FormMode[]): boolean {
+  return modes.some((item) => item.target === ACP && typeof item.mode === "string");
+}
+
+/** Where the listing puts a launch by default: a slot, the user's terminal or the
+ * background. Turns' ACP host and the cloud are only ever picked. */
+export type LaunchRun = Exclude<Run, { target: "acp" | "cloud" }>;
 
 /** The value of `/api/targets`: the slots in number order, and the choice a launch starts
  * with. `unread` says slots is there and its slots could not be read; `cloud` that a
@@ -552,10 +571,11 @@ export function runOf(targets: Targets, picked: Run | null, dim: string | null =
 }
 
 /** Where a launch runs, as the words after its verb: `in slot 3`, `in a new slot`, `in your
- * terminal`, `headless` or `in the cloud`. */
+ * terminal`, `headless`, `on the Sessions page` or `in the cloud`. */
 export function runWords(run: Run): string {
   if (run.target === "terminal") return "in your terminal";
   if (run.target === "headless") return "headless";
+  if (run.target === "acp") return `on the ${SESSIONS_PAGE}`;
   if (run.target === "cloud") return "in the cloud";
   return run.slot === null ? "in a new slot" : `in slot ${run.slot}`;
 }
@@ -712,11 +732,13 @@ export function slotWords(slot: Slot, times: Times): string {
  * The menu for the listing and the choice made now. Each slot in number order, clickable
  * while a launch may name it. `A new slot` is offered only while no slot can be chosen: a
  * launch that names no slot takes the lowest such one, so with one there the row would
- * not do what it says. Then the terminal and the background, which need no slot, and
- * Cloud where the listing offers it: dim, with `dim` as its words, while `cloudDim` says
- * why it can't be picked.
+ * not do what it says. Then the terminal and the background, which need no slot, the
+ * `Sessions page` while `acp` says the form names a command there (`acpOffered`) or it is
+ * the choice now, and Cloud where the listing offers it: dim, with `dim` as its words,
+ * while `cloudDim` says why it can't be picked.
  */
-export function runMenu(targets: Targets, run: Run, times: Times, dim: string | null = null): RunMenu {
+export function runMenu(targets: Targets, run: Run, times: Times, dim: string | null = null,
+                        acp = false): RunMenu {
   const slots: RunRow[] = targets.slots.map((slot) => ({
     lead: `Slot ${slot.number}`, words: slotWords(slot, times),
     run: slot.choosable ? { target: "slot", slot: slot.number, named: true } : null,
@@ -730,6 +752,8 @@ export function runMenu(targets: Targets, run: Run, times: Times, dim: string | 
       current: run.target === "terminal" },
     { lead: "Headless", words: "no terminal, runs in the background", run: { target: "headless" },
       current: run.target === "headless" },
+    ...(acp || run.target === ACP ? [{ lead: SESSIONS_PAGE, words: SESSIONS_SAYS, run: { target: ACP } as Run,
+                                       current: run.target === ACP }] : []),
     ...(targets.cloud ? [{ lead: "Cloud", words: dim ?? CLOUD_SAYS, run: dim === null ? { target: "cloud" } as Run : null,
                            current: run.target === "cloud" }] : []),
   ] };
@@ -1081,12 +1105,12 @@ export function aroundLaunches(line: Line): [string, string] | null {
   return at < 0 ? null : [line.text.slice(0, at), line.text.slice(at + LAUNCHES_LIST.length)];
 }
 
-/** `Started in slot 2 · 19:06`, or `Started headless · 19:06`, from what the row records;
- * `word` leads in place of `Started`. */
+/** `Started in slot 2 · 19:06`, `Started headless · 19:06` or `Started on the Sessions page
+ * · 19:06`, from what the row records; `word` leads in place of `Started`. */
 export function startedWords(row: LaunchRow, times: Times, word = "Started"): string {
   const at = Number.isNaN(Date.parse(row.created_at)) ? "" : ` · ${times.clock(row.created_at)}`;
   const where = row.target === "slot" ? (row.slot ? ` in slot ${row.slot}` : " in a slot")
-    : row.target === "headless" ? " headless" : "";
+    : row.target === "headless" ? " headless" : row.target === ACP ? ` ${runWords({ target: ACP })}` : "";
   return `${word}${where}${at}`;
 }
 

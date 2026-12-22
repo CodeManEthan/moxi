@@ -213,6 +213,15 @@ label = "Retry a refused notice for"
 group = "Relaunch"
 unit = "seconds"
 
+[relaunch.after_update]
+type = "bool"
+default = true
+doc = "Ask a session that may relaunch itself (recycle_at_limit relaunch, a Claude slot launch with a handoff folder) to restart from its handoff once a Moxi update leaves it running old code. Read when a session is launched: a session already running goes on as it was launched. It changes nothing for a launch that hasn't turned self relaunch on. Off, no session is asked; one that is old and relaunches itself anyway still waits as an old session does."
+read = "use"
+label = "Ask a session to restart after an update"
+line = "Only a launch with recycle_at_limit relaunch is asked; read when a session is launched."
+group = "Relaunch"
+
 [wake_guard.enabled]
 type = "bool"
 default = true

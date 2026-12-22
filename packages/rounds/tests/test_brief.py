@@ -424,7 +424,7 @@ def test_fold_records_a_slice_over_the_limit_and_warns_of_it(tmp_path, add_proje
         "  [[stage.slice]]", '  id = "1a"', '  what = "the log"', "  minutes = 40",
         "  [[stage.slice]]", '  id = "1b"', '  what = "the rest"', "  minutes = 50"])
     (round_dir / "design.md").write_text(
-        design_kit.with_round_line(f"# A design\n\n```toml rounds\n{block}\n```\n"),
+        design_kit.with_rows(design_kit.with_round_line(f"# A design\n\n```toml rounds\n{block}\n```\n")),
         encoding="utf-8")
     capsys.readouterr()
 
@@ -434,8 +434,8 @@ def test_fold_records_a_slice_over_the_limit_and_warns_of_it(tmp_path, add_proje
     assert [one["id"] for one in state.fold(events(round_dir)).stages[0].slices] == [
         "1a", "1b"]
 
-    (round_dir / "design.md").write_text(design_kit.with_round_line(
-        f"# A design, again\n\n```toml rounds\n{block}\n```\n"), encoding="utf-8")
+    (round_dir / "design.md").write_text(design_kit.with_rows(design_kit.with_round_line(
+        f"# A design, again\n\n```toml rounds\n{block}\n```\n")), encoding="utf-8")
     assert main(["fold", ROUND]) == 0
     assert ("warning: the slice 1b of B1 is given 50 minutes, over the 45 of "
             "slice_minutes") in capsys.readouterr().out

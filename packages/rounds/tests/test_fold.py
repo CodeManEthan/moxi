@@ -59,9 +59,9 @@ def stage(id_, *, after="[]", round_=None, branch=None, slices=(), size=()) -> s
 def design(round_dir, *entries, prose="What the round builds.") -> bytes:
     """Write `design.md` with a block of `entries`, and return its bytes: written as
     bytes, so its line ends are `\n` on every system."""
-    data = design_kit.with_round_line(
+    data = design_kit.with_rows(design_kit.with_round_line(
         f"# A design\n\n{prose}\n\n```toml rounds\n" + "\n\n".join(entries)
-        + "\n```\n\nMore prose.\n").encode("utf-8")
+        + "\n```\n\nMore prose.\n")).encode("utf-8")
     (round_dir / "design.md").write_bytes(data)
     return data
 
@@ -112,7 +112,9 @@ def test_a_fold_copies_the_design_to_its_first_version_and_records_its_digest(ro
             "question": [{"id": "Q1", "text": ASKED, "blocks": "all"}],
             "stage": [{"id": "B1", "after": [], "repo": "proj-a",
                        "branch": "branch-b1", "slices": [], "done_when": "tests"}],
-            "trace": [], "commitment": [], "checklist": []},
+            "trace": [], "commitment": [], "checklist": [],
+            "exists": [{"id": "E1", "mechanism": "what the design adds", "found": [],
+                        "use": "new", "stages": ["B1"]}]},
         "added": {"stages": ["B1"], "questions": ["Q1"]}, "pending": [], "searches": []}
     found = folded(round_dir)
     assert versions.current(found).n == 1

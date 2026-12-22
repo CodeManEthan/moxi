@@ -148,7 +148,7 @@ lower-case letters, digits and `-`.
 | `moxi rounds switch ROUND (--key MODULE:KEY \| --what TEXT) --how TEXT --needs lead\|operator [--stage B<n>]`, `switch ROUND N<n> [--stage B<n>] [--how TEXT] [--needs lead\|operator]` | record a switch, something that must be done after landing before the work runs as built, and print its id; with `N<n>`, attach a stage or say `how` or `needs` again (see Switches) |
 | `moxi rounds installed` | close the install steps this environment carries: when its source record's state is done, mark done each open install step of every open round whose prefix and host are this environment's and whose landing the record carries; prints each step closed, or `nothing closed` (see Switches) |
 | `moxi rounds show ROUND [--json]` | one round: status, lead, flow, the step it is at, what its close waits for, its design and stages, its switches, its builds (for a build not finished, where it was started, its workers and the newest record of each finish action at its head, with its state and landing; for every build, what its finish left behind, each as `kept worktree`, `kept scratch`, `kept shots`, `kept branch` or `kept merge checkout` with where it is, why and its line, and in `--json` under the build's `kept`; and its open findings the checker left for later, under `left for later`, in `--json` the build's `later`), questions by state, rulings, verdicts and history |
-| `moxi rounds list [PROJECT] [--closed] [--json]` | the open rounds, each with its step and its counts, or with `--closed` the ended ones, each with how and when it ended; each row of `--json` also has the round's `lead` |
+| `moxi rounds list [PROJECT] [--closed] [--json]` | the open rounds, each with its step and its counts, or with `--closed` the ended ones, each with how and when it ended; an open round's line also names its stalls, its held jobs, its stages ready with nobody on them for `ready_notice_days` (see the ready list, under the round notice timer) and its holds; each row of `--json` also has the round's `lead` and `ready_stages` |
 | `moxi rounds list [PROJECT] --waiting [--json]` | what waits on the operator, the operator's own items first, then agents' work (see What waits on the operator) |
 | `moxi rounds list [PROJECT] --waiting --summary [--json]` | one line that counts the operator's own items, by kind and by project, or `Nothing waits on you.`; reads no git |
 | `moxi rounds list [PROJECT] --numbers [--json]` | the numbers of the closed rounds, summed key by key; a dropped round's are not summed |
@@ -586,6 +586,49 @@ no work. `show` lists it under Repairs, `digest of v8: 1a2b3c4d5e6f to 0f9e8d7c6
 record ...`, and its versions line gives the re-stamped digest with `(re-stamped from
 1a2b3c4d5e6f)`.
 
+Every design names what exists already. For each mechanism it adds, an `[[exists]]` row
+names the existing code or command that does the same or nearly the same, and whether
+the design reuses it, extends it, or builds anew and why. `exists_at`, at the top of the
+block, is the commit the rows were read at:
+
+```toml
+exists_at = "9234723c6"      # the commit the rows were read at; per repo key where a design spans repos
+
+[[exists]]
+id = "E1"
+mechanism = "mark a ready step for the queue"
+found = ["src/tool/workers.py:254"]   # repo paths with a line, a command, or [] for none
+use = "reuse"                # reuse | extend | new
+why = ""                     # for new, why not what exists; for extend, what is added
+stages = ["B9"]
+```
+
+An entry of `found` that ends in `:<line>` is a path from the repo's top, with `/`
+between its parts and the line from 1 up; any other entry of two or more words is a
+command (`make lint`), taken as written. A row's `stages` names one or more stages of the
+block. `exists_at` is a commit of 7 to 64 hex digits, never a branch or a tag: as text
+where the block's build stages are all in one repo, as a table by project key (`{ alpha
+= "9234723c6", beta = "1a2b3c4d5" }`) where they span repos. It is needed only where a
+row names a path. A row with `use = "new"` over something found that no question's option
+names is the lead's call, argued in its `why`.
+
+`fold` refuses a block, with the line and the fix of each problem, all at once, where:
+
+- the project's `exists_check` is on (the default) and a build stage the block declares,
+  not finished and not left, is named by no row; one refusal names every such stage and
+  gives the row to add;
+- a row with `use = "new"` found something and gives no `why`;
+- a path is not a file of the tree of its repo at `exists_at`, or the file is shorter
+  than its line. It is read from git's objects, never the work tree, in the repos of
+  the row's own stages first and then the other repos `exists_at` names; a project key
+  that names no project, a folder that can't be read and a commit git does not have
+  each refuse it too. A command is not checked;
+- a question's option named in `rebuilds` does not say "rebuild" (see Questions);
+- a row names a stage the block does not declare.
+
+A round in work meets the first at its next fold, a version frozen as records only
+included.
+
 ### Verifying it
 
 A checker reads the frozen version, writes a report in the round's folder and records
@@ -633,6 +676,16 @@ unchanged keeps the standing it had, whatever that was, and a verdict for a vers
 whose text is the current one's gives the standing: it belongs to the text a pass
 read. Only the version before counts, so the text of an older version is a change.
 
+Where the version a pass reads declares `[[exists]]` rows, the verification's group in
+`next` carries a `brief:` line of rounds' own, before the config's: search the code once
+for each mechanism the design adds, its rows and any it adds with no row; on a re-check,
+only for the rows and the stages the diff added or changed. The checker searches; no
+code does. An existing feature the block missed is a `major` finding that names it in
+`missed`, its path with its line or the command; `missed` on any other severity is
+refused, in whatever state. A report of a full pass over such a version says `exists =
+"searched"` at the top of its block, and `verdict` refuses it without; a re-check, or a
+version with no rows, may say it or leave it out. The verdict's event keeps both.
+
 ### How many passes
 
 Verification is bounded, so that passes do not feed themselves:
@@ -650,8 +703,9 @@ Verification is bounded, so that passes do not feed themselves:
    PTR`, with a pointer to where the lead wrote what changed. It is refused when the
    block's questions, its stages, what a question holds up or what a stage waits for
    differ from the version before. A question since ruled or withdrawn that the
-   block leaves out is no difference: no gate reads it. The design keeps the standing
-   it had.
+   block leaves out is no difference: no gate reads it, and no gate reads the
+   `[[exists]]` rows, `exists_at` or `rebuilds` either, so a verified design may gain
+   its rows by a records-only version. The design keeps the standing it had.
 5. After two verdicts in a row that send the design back, no pass is asked for. `next`
    says what to do instead: state the rule the findings break, write the section again
    from it and freeze the design; then `mark ROUND thread:NAME --close --record PTR`,
@@ -1560,7 +1614,12 @@ for each due step the lead owes, with its mark command.
 
 A question is one sentence on one line. It may offer two to four options, each a line
 under a short key; a key keeps its line, and a retired key is never used again, so to
-correct a line retire its key and add the right one under a new key. A question is open,
+correct a line retire its key and add the right one under a new key. A design's
+`[[question]]` says of an option that builds again what an `[[exists]]` row found with
+`rebuilds = { b = ["E4"] }`: each key an option the question gives in the same block
+(its `options`, or with none, the options its prepared answer gives with a text), each
+with the row ids, and `fold` refuses it unless the option's text says "rebuild", in
+any case. A question is open,
 parked, ruled, withdrawn or moved.
 
 A question may carry references: `--see PTR`, given once for each, pointers of the
@@ -2930,7 +2989,8 @@ has started when it has an open build, or when its lead recorded a start and its
 commission is ready. A round's own step (`design`, `verify-design`, a step of the
 user's own) has started when the round has a claim of it, or a frozen design; `retro`
 is never told. A switch the lead owes has started once its build has landed. A stage
-nobody commissioned or gave a start is not a stall.
+nobody commissioned or gave a start is not a stall: once it has read ready for
+`defaults.ready_notice_days` it is in the ready list (below).
 
 Started work is not told while a queue job of it is open, a launch runs in its
 worktree (a round's own step: in the round's folder), the merge queue has it waiting
@@ -2966,7 +3026,57 @@ session is cold or no session holds the name. Each stall names what to do next.
 ```
 
 A stage whose only jobs have been held for over 3 days is marked in `moxi rounds
-list` as `job held since DATE`. No message is sent for it. Open stalls appear in
+list` as `job held since DATE`. No message is sent for it.
+
+**The ready list.** A stage that reads ready and that nobody has taken up is named
+once, in a list. Such a stage is in an open round's plan, its `commission` reads
+ready, and it has no build, no recorded start, no open queue job (running, waiting or
+held) and no hold, its own or its project's (see Putting work on hold). A stage that
+stands for a child round is never in it. A pass that first finds a stage so begins its
+wait, as a `ready` row in `stalls.jsonl`; the wait ends when a pass finds it not so,
+and goes on over a gap with no pass, such as a computer that is off at night. A stage
+commissioned and dropped between two passes starts its wait over. Once a stage has read
+ready for `defaults.ready_notice_days` (7 by default, 0 through 90, project-overridable),
+the queue owner is sent every such stage in one message, each line naming its round's
+lead, and each lead the stages of its own rounds; a lead who is the owner gets the
+owner's message alone, and a round with no lead is in the owner's alone. A stage is
+named to each recipient once, for good: a later wait of the same stage is shown and not
+told again. Each recipient gets at most one list in 24 hours, so a stage that comes due
+within them waits for the next list. The list is written down and sent as the stalls
+are, with no heads-up. At 0 days no list is sent, and `moxi rounds list` still shows
+each such stage from its first day. To keep a stage out on purpose, put it on hold:
+
+```text
+2 stages are ready and nobody has started them.
+- proj/accounts-list B4: ready since Dec 14, 3:25 AM (8 days), lead planner. Next: moxi rounds commission proj/accounts-list B4 --builder NAME
+- proj/file-sync B2: ready since Dec 15, 6:54 PM (7 days), no lead. Next: moxi rounds commission proj/file-sync B2 --builder NAME
+If one waits on purpose: moxi rounds mark ROUND STAGE --hold --record PTR
+```
+
+`moxi rounds list` shows every such stage on its round's line, with how long it has
+been ready (`B4 ready since DATE (8 days), not started`), from the record of the last
+pass, less a stage the index already knows to be on hold or to have a build; its JSON
+row has `ready_stages`, a list of `name`, `scope` and `since`.
+
+`moxi-rounds-notices --ready-list` prints the lists a pass would send now, each with its
+recipient, and writes nothing: no row, no message, no index, no started stage, no group
+of small fixes and no closed install step. Where none is due, it prints the next list and the moment it would
+go out if nothing changes, and counts any later ones; a stage no pass has seen yet
+counts as found now, so on the day of the install it shows the first list. It says so
+when nothing would be sent: no queue owner set, no comms, `notices.timer` or
+`notices.tell_stalls` false, or 0 days in a project. A launcher that can't be read
+prints no list and exits 1.
+
+```text
+$ moxi-rounds-notices --ready-list
+Nothing is due now. The next list would go out at the first pass from Dec 29, 3:25 AM, if nothing changes:
+To owner-a, the queue owner:
+1 stage is ready and nobody has started it.
+- proj/accounts-list B4: ready since Dec 22, 3:25 AM (7 days), lead planner. Next: moxi rounds commission proj/accounts-list B4 --builder NAME
+If one waits on purpose: moxi rounds mark ROUND STAGE --hold --record PTR
+```
+
+Open stalls appear in
 `moxi rounds list`, `moxi rounds next --json` and the Rounds page even when comms is
 unavailable. The record is `stalls.jsonl` in rounds' state folder. `notices.jsonl` is
 an old store: nothing reads or writes it, and it may be deleted. The timer is off
@@ -2996,7 +3106,8 @@ is told once; a later step for an owner already told sends nothing.
 to false and the timer still closes install steps, retries lander notices, Landed
 lines and the stall notices comms already accepted, and starts ready stages, but it
 reads no round for stalls and records none. `moxi rounds list`, `moxi rounds next`
-and the Rounds page then show no stall, those found before included.
+and the Rounds page then show no stall, those found before included. It switches the
+ready list too: while it is false no stage's wait is begun, told, ended or shown.
 
 ### Builds not completed
 
@@ -3523,12 +3634,14 @@ fails before it writes: put a test in `packages/rounds/tests` and run pytest fro
 | `levels` | five levels | the urgency levels a build can stand at, `[levels.<name>]`; see "Urgency levels and kinds" below |
 | `kinds` | seven kinds | the kinds of build and the level each gives, `[kinds.<name>]`; see below |
 | `defaults.trace` | `false` | run the trace check when a design is frozen |
+| `defaults.exists_check` | `true` | ask a design for an `[[exists]]` row naming every build stage it has still to finish, read at each freezing for the round's home project; a project turns it off with `exists_check = false` in its `[projects.<key>]` table |
 | `defaults.small_fixes` | `"any"` | `"grouped"` keeps a project's small fixes on its list: a round in a flow with no design step is opened and commissioned only by a group, or with `--broken` and `--proof`, and the notice timer's pass makes the due groups; `moxi config set` run by an agent can't set it back to `"any"` (see Small fixes) |
 | `defaults.small_fixes_files` | `15` | the most different files the small fixes of one group name; at least 1 |
 | `defaults.small_fixes_most` | `10` | the most small fixes one group holds; at least 1 |
 | `defaults.small_fixes_least` | `3` | the least small fixes a group is made with, until its oldest has waited `small_fixes_days`; at least 1, and no more than `small_fixes_most` as each project reads the two |
 | `defaults.small_fixes_days` | `7` | the days the oldest waiting fix of a package waits before a group of fewer is made; 0 makes one of what waits at once |
 | `defaults.start_when_ready` | `false` | commission every stage by itself once what it waits for has finished, and tell the round's lead (see the self-start, under Stages) |
+| `defaults.ready_notice_days` | `7` | days a stage may read ready with nobody on it before the ready list names it, once; 0 through 90, where 0 sends no list and the list of rounds still shows the stage (see the ready list, under the round notice timer) |
 | `defaults.idle_days` | `14` | days a build's head may go without a commit before the read API's `builds` gives the build as idle |
 | `defaults.batches_at_once` | `1` | how many merge-queue batches a project may run at once by stacking; a whole number of at least 1 |
 | `defaults.ci_server_error_minutes` | `15` | how many minutes a lander reads a candidate's CI again through server errors before it counts one and pauses the queue; a whole number of at least 0, where 0 counts a server error as any other failed read |
@@ -3543,7 +3656,7 @@ fails before it writes: put a test in `packages/rounds/tests` and run pytest fro
 | `defaults.render.pages` | `[]` | pages shot in every set, each `<module>` or `<module>:<route>`; they owe the step by nothing of their own; recorded at commission |
 | `defaults.render.max_pages` | `6` | the most pages one run shoots of the sample taken when shared page code changes, at least 0; the pages a build changes and those asked for by name are shot whatever it says; recorded at commission, and `render --max-pages` sets it for one run |
 | `defaults.render.timeout_s` | `900` | the time limit of one run of the render command, in seconds, at least 1 |
-| `projects` | `{}` | per-project tables, `[projects.<key>]`, which may set `dir`, `flow`, `trace` and `idle_days` for that project, and its own `checklist`, `watched_paths` and `verifier_brief` (see A project's checklist), `lanes`, the lanes it sends checks to (see Lanes), and `render`, its own render table: any `defaults.render` key, `command` and `brief` |
+| `projects` | `{}` | per-project tables, `[projects.<key>]`, which may set `dir`, `flow`, `trace`, `idle_days` and `ready_notice_days` for that project, and its own `checklist`, `watched_paths` and `verifier_brief` (see A project's checklist), `lanes`, the lanes it sends checks to (see Lanes), and `render`, its own render table: any `defaults.render` key, `command` and `brief` |
 | `projects.<key>.render.command` | none | the argv that takes a build's screenshots for the render judge, a list of one or more words (see The render index); a project's alone, since one command for all would assume one project's layout. With none the project's builds are not judged, and `moxi config rounds check` warns `warning: projects.<key> sets no render.command: its UI builds are not judged` for each project table whose render judge is on, or once for `defaults.render` when there is no project table. The first finished build under a repo key with no command that changes web files opens a question on the project's list (see A render command a repo key lacks) |
 | `projects.<key>.render.brief` | `[]` | lines added to the judge's brief after rounds' own criteria |
 | `watched_paths_guard.enabled` | `false` | run the watched-paths guard (see A project's checklist); the install asks |

@@ -1982,7 +1982,9 @@ def _declare_fold(verbs) -> None:
             "searches, [[search]], are run and stored with their hits. Where the "
             "project's trace setting is on, the version's trace rows are checked, "
             "and in a round whose opening holds it to the search each hit is owed a row "
-            "or a place in passed; what the check found is recorded with it.")
+            "or a place in passed; what the check found is recorded with it. Each "
+            "build stage still to finish needs an [[exists]] row where the project's "
+            "exists_check is on, and each path a row names is a file at exists_at.")
     parser = verbs.add_parser("fold", help=said, description=said)
     parser.add_argument("round", metavar="ROUND",
                         help="the round's name, <project>/<slug>")

@@ -160,6 +160,10 @@ searches cover the subject is the verifier's call: read the version's stored sea
 (`show --json`) against what the design changes. A search that misses part of the
 subject, or a passed hit that does apply, is a finding.
 
+Name the existing code for each mechanism in an `[[exists]]` row; `new` over found code
+argues `why`. A rebuilding option says "rebuild". The checker searches once; a missed
+feature is major.
+
 ## What a re-check reads
 
 A re-check reads what changed and what depends on it, not the whole.

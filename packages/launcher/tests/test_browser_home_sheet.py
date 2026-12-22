@@ -9,7 +9,8 @@ came from and `Clear` where the preset sets it. A project preset, saved or not, 
 projects is installed, shows the names `/api/agent-names` gives it as the sheet has it as
 a line, `from the project` when it names one. `Save preset` and `Create preset`
 write the preset; `Cancel` leaves it; a refusal sits under the row it names; a
-table that changed on disk is answered with `Reopen`. Opening the sheet closes
+table that changed on disk is answered with `Reopen`. A preset's harness draws each row some
+launch target of it takes. Opening the sheet closes
 Options, and the reverse. On a narrow page the sheet fills the screen. The sheet has
 the focus from the moment it opens, so Escape closes it while its form is still read.
 A names line that arrives after the Name field took the focus leaves the caret there.
@@ -766,3 +767,35 @@ def test_remove_asks_once_then_takes_the_preset_out(page, preset_file):
         assert tomllib.loads(preset_file.read_text())["project"]["proj-a"]["model"] == "sonnet"
     finally:
         page.unroute("**/m/launcher/api/preset-remove", answer)
+
+
+# --- the rows some launch target takes -------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def toy(ui_shells, module_fake, tmp_path_factory, on_path):
+    """A shell whose page servers ship the test harness `toy` (`kit.toy_site`), whose comms
+    rows its `acp` target and a slot take and its terminal doesn't, with a seat on it."""
+    options = module_fake.options()
+    site = kit.toy_site(tmp_path_factory.mktemp("toy-site"))
+    shell = ui_shells(**{**options, "site": [str(site), *options["site"]]})
+    write_presets(shell, '[seat.scout]\nharness = "toy"\n')
+    return shell
+
+
+def test_a_seats_sheet_draws_a_row_only_some_target_of_its_harness_takes(toy, ui_contexts):
+    kit.fresh_place(toy)
+    page = ui_contexts(toy, viewport=DESK).pages[0]
+    piece = kit.open_home(page)
+    sheet = open_sheet(piece, "seat", "scout")
+    expect(sheet.locator('[data-row="identity"]')).to_have_count(1)
+    open_group(sheet, "seat")
+    sheet.locator('button[data-sub="seat/Comms"]').click()
+    takes = sheet.locator('[data-body="seat"] [data-row="takes_policy_directors"]')
+    expect(takes).to_be_visible()
+    # Saving checks the preset: a row some target takes is saved.
+    takes.get_by_label("Takes policy directors", exact=True).uncheck()
+    sheet.get_by_role("button", name="Save preset").click()
+    expect(sheet).to_have_count(0)
+    saved = tomllib.loads(presets.path(env=toy.env).read_text())["seat"]["scout"]
+    assert saved == {"harness": "toy", "takes_policy_directors": False}, saved
+

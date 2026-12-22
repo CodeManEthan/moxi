@@ -283,7 +283,14 @@ is in [adapters.md](adapters.md).
    transaction the daemon deletes the handled rows and advances the name's cursor, the
    newest id seen in a completed turn: to the lower of the highest id handled and one
    below the lowest id still with a row. "Handled" means exactly that, and nothing
-   stronger is claimed. An unhandled digest's rows wait again.
+   stronger is claimed. An unhandled digest's rows wait again. A message belongs to the
+   launch it was handed to: when the daemon hands again a row whose message the
+   adapter's session already has (after a restart or a dropped connection), the adapter
+   does not put it in again. It takes the row into a digest of its new binding and
+   reports that digest as the turn that has the message ends: handled when the turn
+   answered, unhandled when it did not, so the message is put in again only then. When
+   the adapter cannot tell whether the session read a message, the message is handed
+   again and may be seen twice; it is never acked on a guess.
 2. **Delivery waits for a turn boundary.** An adapter queues mail and injects one digest
    when a turn ends or the session is idle. A session sitting at its prompt never ends a
    turn, so an idle session (no turn running, the queue unchanged for `IDLE_SETTLE`)
@@ -310,7 +317,10 @@ is in [adapters.md](adapters.md).
    restart. At its start it closes the binding intervals and digests the last daemon left
    open and puts every row a binding held back to waiting. Every adapter must bind again
    and receives a fresh binding token; a send under the old token is refused, and the
-   name's mail waits for the rebind.
+   name's mail waits for the rebind. The bind says nothing of what the adapter had: the
+   daemon hands the rows again as for any bind, and the adapter settles a row whose
+   message its session already has as rule 1 says. An adapter that keeps nothing across
+   a bind puts the message in again, as before.
 
 ### Delete and expiry
 
@@ -684,7 +694,12 @@ lists are the person's own turn ending. `answered: true`, when the adapter sets 
 the turn itself ended with the model's answer (see "Held mail"); a daemon that predates
 it ignores it. `hand_in_failed: true` says the frame only settles a hand-in that failed
 before any turn. It opens or closes no settle window, records no turn and releases no
-mail. Its unhandled rows wait for the next release point. When a turn takes a digest, at
+mail. Its unhandled rows wait for the next release point. An adapter also sends it to
+ack a digest it opened, on a new binding, for a message handed again whose turn had
+already ended with an answer: that digest is `handled`, and the frame releases nothing
+since no turn ended then. When a real turn end that was not delivered is still owed,
+the frame carries that one instead, unmarked, with `answered: true` when it was
+answered. When a turn takes a digest, at
 its start or by a steer, the
 adapter sends `activity` with that digest's id as `ref`; `explain` reads it for
 `delivered-but-the-turn-never-completed`, and `readable` for an open thread's hour. It is

@@ -20,6 +20,17 @@ relaunches it flagged.
 | `relaunch-failed`, `first-turn-not-sent`, `gone`, `error` | down, or up without its handoff | directors, then fallback |
 | `note-not-taken` | the note was refused or lost | directors, then fallback |
 
+**A self run whose session runs old Moxi code** (its `old-code` event, written once the
+job read the session's `code` old) sends the session no message at an end before the
+exit, since its cache may be cold by then and a message would wake it (`quiet_end`).
+`expired`, `held`, `not-held`, `stopped`, `changed` for a `/clear`, and `error` before
+the exit tell nobody: turns' second request for a restart, or doctor's row, follows. Its
+`note` event records the verdict `not-sent` with the reason, so nothing reads as
+`note-not-taken`. A run a later turn called off keeps its note, which waits as above: that
+turn has just warmed the cache. `refused` and `not-exited` go to the directors, then the
+fallback, as a director's run's do (`OLD_TOLD`). The ends after the exit are told as
+above.
+
 **The note** goes to the session as a plain delivery through turns, bounded by
 `relaunch.wait_s`; refused, lost or not answered in time, it is not taken, and that is told
 past the session as `note-not-taken`. The run's own outcome stays what it ended with (the
@@ -99,6 +110,14 @@ LATER_TURN = "later-turn"
 NOT_IDLE = ("busy-turn", "stale-turn", "loading")
 #: The verdict of a note that was never tried.
 NOT_SENT = "not-sent"
+#: The run event of a self run that read its session's code old (`oldcode.OLD_CODE`).
+OLD_CODE = "old-code"
+#: The ends of an old session's run told past the session, to the directors and then the
+#: fallback, rather than by a note.
+OLD_TOLD = ("refused", "not-exited")
+#: Why an old session's run sent it no note (`quiet_end`).
+OLD_QUIET = ("the session runs old Moxi code and its cache may be cold: a message would "
+             "wake it, so none was sent")
 
 NOTE = ("Relaunch note from launcher: run {run} did not run ({word}: {detail}). Nothing "
         "was exited. Carry on, and arm it again at your next pause point if you still "
@@ -150,8 +169,10 @@ def owes_note(run: store.Run, outcome: str | None,
               events: Sequence[store.RunEvent] = ()) -> bool:
     """Whether a self run that ended `outcome` tells its session by a note: the session
     was left in place, untouched (`NOTE_OUTCOMES`), not exited (`not-exited`), or past an
-    error before the run's `exit` event."""
-    if run.mode != "self" or outcome is None:
+    error before the run's `exit` event. Never for a run whose session runs old code
+    (`is_old_code`): its later-turn note waits (`waits_for_idle`), and its other ends are
+    quiet (`quiet_end`) or told past the session (`OLD_TOLD`)."""
+    if run.mode != "self" or outcome is None or is_old_code(events):
         return False
     if outcome in NOTE_OUTCOMES:
         return True
@@ -170,11 +191,32 @@ def note_text(run: store.Run) -> str:
         why=f" ({word})" if word else "", said=f"{word}: {detail}" if word else detail)
 
 
-def waits_for_idle(run: store.Run) -> bool:
+def waits_for_idle(run: store.Run, events: Sequence[store.RunEvent] = ()) -> bool:
     """Whether the note of the self run `run` waits until no turn is open: a later turn
-    called the run off (`is_later_turn`), or it gave up waiting (`expired`). Sent at once,
-    either note could open the turn after the one the agent asks again in."""
-    return run.mode == "self" and (run.outcome == "expired" or is_later_turn(run))
+    called the run off (`is_later_turn`), or it gave up waiting (`expired`) and its
+    `events` don't say its session runs old code (`is_old_code`). Sent at once, either note
+    could open the turn after the one the agent asks again in."""
+    return run.mode == "self" and (
+        is_later_turn(run) or (run.outcome == "expired" and not is_old_code(events)))
+
+
+def is_old_code(events: Sequence[store.RunEvent]) -> bool:
+    """Whether a run's `events` say it read its session's code old (`OLD_CODE`)."""
+    return any(event.kind == OLD_CODE for event in events)
+
+
+def quiet_end(run: store.Run, outcome: str | None,
+              events: Sequence[store.RunEvent] = ()) -> bool:
+    """Whether the self run `run`, whose session runs old code (`is_old_code`), ended
+    `outcome` before the exit telling nobody: an end that would have sent a note, less a
+    later turn's (`is_later_turn`) and those told past the session (`OLD_TOLD`)."""
+    if run.mode != "self" or outcome is None or not is_old_code(events):
+        return False
+    if is_later_turn(run) or outcome in OLD_TOLD:
+        return False
+    if outcome in NOTE_OUTCOMES:
+        return True
+    return outcome == "error" and not any(event.kind == "exit" for event in events)
 
 
 def is_later_turn(run: store.Run) -> bool:
@@ -549,6 +591,9 @@ __all__ = [
     "NOT_IDLE",
     "NOT_SENT",
     "OFFLINE_RETRY_S",
+    "OLD_CODE",
+    "OLD_QUIET",
+    "OLD_TOLD",
     "RELAUNCHED",
     "RELAUNCH_LINE",
     "RESERVED_RETRY_S",
@@ -558,6 +603,7 @@ __all__ = [
     "hold_line",
     "is_flagged",
     "is_later_turn",
+    "is_old_code",
     "note",
     "note_if_idle",
     "note_not_sent",
@@ -565,6 +611,7 @@ __all__ = [
     "notify",
     "owes_note",
     "policy_directors",
+    "quiet_end",
     "recipients",
     "settings_of",
     "tell_operator",

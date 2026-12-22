@@ -110,7 +110,8 @@ SETTINGS = "settings.toml"
 QUESTIONS = {
     "guards.removal": "the removal guard (refuse a shell command with a cd, an rm and a "
                       "*, in Claude Code, Codex and OpenCode sessions alike; while it is "
-                      "on, Codex agents can't answer prompts or use terminal programs)",
+                      "on, a Codex Moxi started can't open a plain shell, and programs "
+                      "that need a terminal still open in one)",
     "kill_guard.enabled": "the kill guard (stop agents from ending the session manager, "
                           "the login, another session or a process they did not start)",
     "guards.no_nested_agents": "the no-nested-agents guard (stop subagents from starting "

@@ -30,7 +30,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 
 from moxi import proc
@@ -107,7 +107,7 @@ class Git:
         may hold any bytes."""
         return self._done(args, ok, b"").stdout or b""
 
-    def _done(self, args: tuple[str, ...], ok: tuple[int, ...],
+    def _done(self, args: Sequence[str], ok: tuple[int, ...],
               stdin_data: str | bytes) -> subprocess.CompletedProcess:
         """git run with `args`, fed `stdin_data`; its output is text for text and bytes
         for bytes (`proc.run`). Raises `GitError` when it can't run or exits other than
@@ -350,13 +350,24 @@ class Git:
 
     def text_at(self, commit: str, path: str) -> str | None:
         """The text of the file `path` (`/`-separated, from the repo's top) at `commit`,
-        or None when the commit holds no file there."""
-        out = self._run("cat-file", "--batch", stdin_data=f"{commit}:{path}\n")[1]
-        head, _newline, body = out.partition("\n")
+        or None when the commit holds no file there; every line ends in a line feed,
+        whatever ends it in the file. Raises `UnicodeDecodeError` when the file is not
+        UTF-8 text. It is decoded here: Windows reads a command's output in a thread,
+        where that error would be lost and the output read as empty."""
+        out = self._done(("cat-file", "--batch"), (0,), f"{commit}:{path}\n".encode()).stdout
+        head, _newline, body = (out or b"").partition(b"\n")
         parts = head.split()
-        if len(parts) != 3 or parts[1] != "blob":
+        if len(parts) != 3 or parts[1] != b"blob":
             return None
-        return body[:-1] if body.endswith("\n") else body
+        text = body.removesuffix(b"\n").decode("utf-8")
+        return text.replace("\r\n", "\n").replace("\r", "\n")
+
+    def is_file_at(self, commit: str, path: str) -> bool:
+        """Whether `commit` holds a file (not a folder) at `path`, read as `text_at`
+        reads it."""
+        out = self._run("cat-file", "--batch-check", stdin_data=f"{commit}:{path}\n")[1]
+        parts = out.split()
+        return len(parts) == 3 and parts[1] == "blob"
 
     def holds_non_merge(self, start: str, end: str) -> bool:
         """Whether a commit that is not a merge is reachable from `end` and not from

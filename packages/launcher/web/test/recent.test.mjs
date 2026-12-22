@@ -67,6 +67,7 @@ test("where a recent ran is said by its target and its slot", () => {
   assert.equal(ranWhere({ target: "slot", slot: null }), "Ran in a slot");
   assert.equal(ranWhere({ target: "headless", slot: null }), "Ran headless");
   assert.equal(ranWhere({ target: "terminal", slot: null }), "Ran in your terminal");
+  assert.equal(ranWhere({ target: "acp", slot: null }), "Ran on the Sessions page");
 });
 
 test("the route is read with the button's default, its slot only when the default names one", () => {

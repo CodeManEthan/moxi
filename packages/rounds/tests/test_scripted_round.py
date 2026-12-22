@@ -141,7 +141,8 @@ def build_report(round_dir, name, stage, head, verdict, pass_, *tables) -> str:
 
 def design_report(version: int, verdict: str, pass_: str, state: str) -> list[str]:
     return ['kind = "design"', f'verdict = "{verdict}"', f'pass = "{pass_}"',
-            f'by = "{CHECKER}"', 'model = "a-model"', f"design = {version}", "",
+            f'by = "{CHECKER}"', 'model = "a-model"', f"design = {version}",
+            *(['exists = "searched"'] if pass_ == "full" else []), "",
             "[[finding]]", 'id = "L1"', 'severity = "major"', f'state = "{state}"',
             'text = "B2 does not say where the backup goes"']
 
@@ -179,7 +180,7 @@ def test_a_full_round_runs_from_open_to_its_close_on_what_next_names(script):
     s.read("proj-a/scripted")
     s.names(f"round {FULL}   flow full   step design   by lead, tier second")
     round_dir = after("write: design.md in ", s.said)
-    (round_dir / "design.md").write_text(design_kit.with_round_line(design()), encoding="utf-8")
+    (round_dir / "design.md").write_text(design_kit.with_rows(design_kit.with_round_line(design())), encoding="utf-8")
     s.do("moxi rounds fold proj-a/scripted")
 
     s.read("proj-a/scripted")
@@ -193,8 +194,8 @@ def test_a_full_round_runs_from_open_to_its_close_on_what_next_names(script):
     s.read("proj-a/scripted")
     s.names(f"round {FULL}   flow full   step verify-design   by checker, "
             "tier third")
-    (round_dir / "design.md").write_text(design_kit.with_round_line(
-        design(" The backup goes beside the file it keeps.")),
+    (round_dir / "design.md").write_text(design_kit.with_rows(design_kit.with_round_line(
+        design(" The backup goes beside the file it keeps."))),
         encoding="utf-8")
     s.do("moxi rounds fold proj-a/scripted")
 

@@ -44,7 +44,7 @@ import { NO_PRESET } from "./panel.ts";
 import type { Choice, Preset, PresetProblem } from "./panel.ts";
 import { isDanger, rowLabel, valueNow } from "./options-model.ts";
 import type { OffRow, PanelField, Word } from "./options-model.ts";
-import { NEW_INBOX, SCRATCH_PICK, SCRATCH_SAYS, tilde, typedFolder } from "./prompt-model.ts";
+import { ACP, NEW_INBOX, SCRATCH_PICK, SCRATCH_SAYS, runWords, tilde, typedFolder } from "./prompt-model.ts";
 import type { AgentNameEntry, AgentNames, Pick, ProjectAgentNames } from "./prompt-model.ts";
 import { runsWhere } from "./running-model.ts";
 import type { Place, RunningEntry } from "./running-model.ts";
@@ -468,11 +468,12 @@ export function moved(at: number, step: number, count: number): number {
 }
 
 /** Where a running launch runs, as the seat line says it: `running in slot 3`,
- * `running in your terminal`, `running headless`. */
+ * `running in your terminal`, `running headless`, `running on the Sessions page`. */
 export function runningWords(entry: RunningEntry): string {
   const where = entry.where.target;
   if (where === "terminal") return `${RUNNING} in your terminal`;
   if (where === "headless") return `${RUNNING} headless`;
+  if (where === ACP) return `${RUNNING} ${runWords({ target: ACP })}`;
   return `${RUNNING} in ${runsWhere(entry.where)}`;
 }
 
