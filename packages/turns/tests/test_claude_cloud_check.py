@@ -352,7 +352,7 @@ def spawn(cloud, data, *more: str, point: str = "pre"):
                           capture_output=True, env=cloud.session, timeout=60)
 
 
-def test_the_guards_see_the_sessions_environment(cloud):
+def test_the_guards_see_the_sessions_env(cloud):
     """A guard file that reads the environment as it loads, as it judges, by the call and
     through a program it starts sees the session's own each time."""
     cloud.file()

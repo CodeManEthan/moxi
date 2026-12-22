@@ -213,7 +213,7 @@ def test_disable_takes_the_seal_out_even_where_the_settings_do_not_read(session)
     assert not session.seal.exists()
 
 
-def test_the_folders_that_are_set_travel_in_the_command_and_others_do_not(session):
+def test_the_locations_that_are_set_travel_in_the_command_and_others_do_not(session):
     config_dir = session.root / "claude"
     session.env.update(CLAUDE_CONFIG_DIR=str(config_dir), SECRET="s", XDG_DATA_HOME="",
                        MOXI_TURNS_STATE_HOME=str(session.root / "elsewhere"))
@@ -313,7 +313,7 @@ def test_windows_is_refused(session, monkeypatch):
 def here(session, monkeypatch):
     """The session's environment as this process's."""
     for name in list(os.environ):
-        if claude_cloud.names_folder(name):
+        if claude_cloud.names_location(name):
             monkeypatch.delenv(name)
     for name, value in session.env.items():
         monkeypatch.setenv(name, value)

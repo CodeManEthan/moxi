@@ -3,7 +3,7 @@
 
 **The environment.** The check starts with an environment of its own: `HOME`, `PATH` and
 the variables that say where Moxi's and Claude's folders are, as they were when the hook
-was placed (`FOLDER_ENV`). It reads turns' config by that. Its guards see the session's
+was placed (`LOCATION_ENV`). It reads turns' config by that. Its guards see the session's
 environment (`judge_env`), with only the folders kept as placed, so a guard sees what it
 sees at home, and no variable of the session points the check at another config.
 
@@ -57,8 +57,8 @@ if TYPE_CHECKING:
 #: Set to `true` by Claude Code in a cloud session.
 REMOTE_ENV = "CLAUDE_CODE_REMOTE"
 #: The variables that say where the home, Moxi's and Claude's folders are.
-FOLDER_ENV = ("CLAUDE_CONFIG_DIR", "HOME", "MOXI_HOME", "XDG_CACHE_HOME",
-              "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR", "XDG_STATE_HOME")
+LOCATION_ENV = ("CLAUDE_CONFIG_DIR", "HOME", "MOXI_HOME", "XDG_CACHE_HOME",
+                "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR", "XDG_STATE_HOME")
 
 
 def is_remote(env: Mapping[str, str]) -> bool:
@@ -66,19 +66,19 @@ def is_remote(env: Mapping[str, str]) -> bool:
     return env.get(REMOTE_ENV) == "true"
 
 
-def names_folder(name: str) -> bool:
-    """Whether the variable `name` moves a folder the check reads: one of `FOLDER_ENV`,
+def names_location(name: str) -> bool:
+    """Whether the variable `name` moves a folder the check reads: one of `LOCATION_ENV`,
     or one module's own (`MOXI_<MODULE>_CONFIG_HOME` and its like)."""
     from moxi.paths import LOCATORS
 
-    return name in FOLDER_ENV or (name.startswith("MOXI_")
-                                  and name.endswith(tuple(f"_{s}" for s in LOCATORS)))
+    return name in LOCATION_ENV or (name.startswith("MOXI_")
+                                    and name.endswith(tuple(f"_{s}" for s in LOCATORS)))
 
 
 def judge_env(session: Mapping[str, str], placed: Mapping[str, str]) -> dict[str, str]:
     """The environment the guards see: the session's, its folders as `placed` has them."""
-    return {**{k: v for k, v in session.items() if not names_folder(k)},
-            **{k: v for k, v in placed.items() if k in FOLDER_ENV}}
+    return {**{k: v for k, v in session.items() if not names_location(k)},
+            **{k: v for k, v in placed.items() if k in LOCATION_ENV}}
 
 
 # -- reading a setting and a file --------------------------------------------------------
@@ -325,7 +325,7 @@ def cloud_guards(*, env: Mapping[str, str] | None = None,
     from .guards.run import GuardRunner
 
     given = os.environ if env is None else env
-    placed = {k: v for k, v in given.items() if k in _PLACE_ENV or names_folder(k)}
+    placed = {k: v for k, v in given.items() if k in _PLACE_ENV or names_location(k)}
     runner = GuardRunner("claude", env=placed, watched=False, in_endpoint=False)
     try:
         runner.reload()
@@ -540,10 +540,10 @@ class CloudHook:
 
 def placed_env(env: Mapping[str, str]) -> dict[str, str]:
     """The variables of `env` the hook's command carries: the home folder, the search path
-    and those of `FOLDER_ENV` that are set."""
+    and those of `LOCATION_ENV` that are set."""
     from moxi import paths
 
-    out = {k: env[k] for k in (*FOLDER_ENV, "PATH") if env.get(k)}
+    out = {k: env[k] for k in (*LOCATION_ENV, "PATH") if env.get(k)}
     out.setdefault("HOME", str(paths.home(env)))
     return out
 
@@ -811,9 +811,9 @@ __all__ = [
     "CloudHookError",
     "ExpectedFile",
     "Expectations",
-    "FOLDER_ENV",
     "HOOK_POINTS",
     "HOOK_TIMEOUT_S",
+    "LOCATION_ENV",
     "REMOTE_ENV",
     "Sealed",
     "cloud_guards",
@@ -825,7 +825,7 @@ __all__ = [
     "hook_command",
     "is_remote",
     "judge_env",
-    "names_folder",
+    "names_location",
     "placed_env",
     "seal_path",
     "sealed",

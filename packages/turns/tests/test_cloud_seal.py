@@ -80,7 +80,7 @@ def carry(home: Home, carried, root: Path, *, more: str = "") -> Home:
     there.config("[guards]\n" + listing(*carried.guards, *paths) + more)
     with pytest.MonkeyPatch.context() as patch:
         for name in list(os.environ):
-            if claude_cloud.names_folder(name):
+            if claude_cloud.names_location(name):
                 patch.delenv(name)
         for name, value in there.env.items():
             patch.setenv(name, value)
@@ -252,7 +252,7 @@ def test_a_setting_of_none_is_not_set_and_a_new_default_for_it_is_seen(machine, 
     assert there.why() == "peer.watch: watch.place isn't what the script set"
 
 
-def test_a_path_outside_the_home_folder_is_refused_by_name(machine, peer):
+def test_a_path_outside_the_home_is_refused_by_name(machine, peer):
     for place in (machine.root.parent / "other", machine.root / ".." / "x"):
         machine.config("[watch]\nenabled = true\nplace = " + json.dumps(str(place)), "peer")
         with pytest.raises(CloudGuardsError, match="watch.place.*isn't under your home"):
