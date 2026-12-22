@@ -290,9 +290,10 @@ def test_a_turns_that_fails_to_answer_never_refuses_the_launch(monkeypatch, work
 
 def test_turns_is_asked_with_the_env_the_launch_gives_grok(monkeypatch, work):
     asked: list = []
+    grok_home = str(work / "other-grok")   # a full path on every system
     fake_turns(monkeypatch, IN_PLACE, asked=asked)
-    previewed(work, "headless", env={**os.environ, "GROK_HOME": "/other/g"})
-    assert [env.get("GROK_HOME") for env in asked] == ["/other/g"]
+    previewed(work, "headless", env={**os.environ, "GROK_HOME": grok_home})
+    assert [env.get("GROK_HOME") for env in asked] == [grok_home]
 
 
 def test_the_preview_prints_the_warning(monkeypatch, work, capsys):
