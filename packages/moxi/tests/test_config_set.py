@@ -1250,16 +1250,17 @@ def test_the_person_turns_a_timer_on_as_before(timed, capsys):
     assert read(path)["block"] is True
 
 
-def test_timer_turned_on_reads_set_and_unset(timed):
+def test_turned_on_reads_set_and_unset(timed):
     from moxi import units
+    from moxi.units._turn_on import turned_on
 
     assert units.switched_timers("demo", "block") == ["sweep"]
     assert units.switched_timers("demo", "rows") == ["nightly"]
     assert units.switched_timers("demo", "name") == []
-    assert units.timer_turned_on("demo", "block", "set", "true")
-    assert not units.timer_turned_on("demo", "block", "set", "false")
-    assert not units.timer_turned_on("demo", "block", "unset")
-    assert not units.timer_turned_on("demo", "name", "set", "x")
+    assert turned_on("demo", "block", "set", "true") == [("timer", "sweep")]
+    assert turned_on("demo", "block", "set", "false") == []
+    assert turned_on("demo", "block", "unset") == []
+    assert turned_on("demo", "name", "set", "x") == []
 
 
 # -- a timer turned on whose unit is not written ------------------------------------------

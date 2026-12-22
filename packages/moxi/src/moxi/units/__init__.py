@@ -42,8 +42,6 @@ file it did not mark unless told to move it aside (`replace=True`).
     switched_timers(module, key)   the timers a setting is the switch of
     write_fix(module, replace=, shared=)
                                    the command that writes the module's units alone
-    timer_turned_on(module, key, op, value)
-                                   whether `moxi config set`/`unset` would turn one on
     last_runs(module, timer, n=1)  the gate's newest run lines of a timer
     wrap(ref, module=, key=, name=) and unwrap(ref, module=)
                                    a foreign systemd timer's runs behind a switch
@@ -345,55 +343,22 @@ def starts(found, *, env=None) -> dict[str, str | None]:
     return out
 
 
-#: The refusal of an act that would turn a timer on from inside an agent's session
-#: (`moxi.terminal.agent()` names the harness). Timers are for the person to turn on.
-TIMER_ON_REFUSED = ("Turning a timer on is for the person at the keyboard, and this "
-                    "command runs inside an agent session ({harness}). Ask them to run it, "
-                    "or to turn it on from the services page.")
-
-
 def switched_timers(module: str, key: str) -> list[str]:
     """The timers of `module` whose switch setting `key` sets (the key itself, or the
     switch table it is an entry of), read through `declarations`; when `UNITS_FROM`
     fails, the `TIMERS` entries alone."""
-    return list(_timer_switches(module, key))
-
-
-def _timer_switches(module: str, key: str) -> dict[str, str]:
-    """`switched_timers`, each with its switch."""
     from .. import modules
     from ._declare import is_switch_of, merge
 
     found = modules.load(module)
     if found.state != modules.PRESENT:
-        return {}
+        return []
     try:
         timers = merge(found).timers
     except DeclarationError:
         timers = found.timers
-    return {name: entry["switch"] for name, entry in timers.items()
-            if entry.get("switch") and is_switch_of(key, entry["switch"])}
-
-
-def timer_turned_on(module: str, key: str, op: str, value=None, *, text: bool = True) -> bool:
-    """Whether `moxi config set MODULE KEY VALUE` (`op` "set", `value` as typed when
-    `text`) or `unset` (`op` "unset") would turn on a timer `switched_timers` names: one
-    whose switch reads off now and on after. Reads only; raises `moxi.config.ConfigError`
-    for a value the key refuses."""
-    from .. import config
-
-    switches = set(_timer_switches(module, key).values())
-    if not switches or op not in ("set", "unset"):
-        return False
-    schema, _ = config._schema_of(module)
-    if op == "set":
-        _, _, new = config._prepared(schema, module, key, value, config._config_file(module),
-                                     text=text)
-        after = config.check_text(module, schema, config.draft_text(module, [(key, new)])[0])
-    else:
-        after = config.check_text(module, schema, "")
-    now = config.load(module, schema)
-    return any(bool(after[switch]) and not bool(now[switch]) for switch in switches)
+    return [name for name, entry in timers.items()
+            if entry.get("switch") and is_switch_of(key, entry["switch"])]
 
 
 #: The `moxi install` flag that writes an installed module's units alone; every line that
@@ -489,7 +454,6 @@ __all__ = [
     "Stopped",
     "TASK_REFS_ENV",
     "TASK_STATUS_CODES",
-    "TIMER_ON_REFUSED",
     "TakenPath",
     "UNITS_FROM_SECONDS",
     "UnitChange",
@@ -533,7 +497,6 @@ __all__ = [
     "switch_problem",
     "switched_daemons",
     "switched_timers",
-    "timer_turned_on",
     "unit_env",
     "unwrap",
     "unwritten_timers",
