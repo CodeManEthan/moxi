@@ -13,12 +13,15 @@ import re
 import sqlite3
 import threading
 import time
+import uuid
 
-from conftest import (cursor_of, send_ready, send_turn, store_rows, wait_for_queue,
-                      wait_until, write_config)
+from conftest import (cursor_of, projects_root, send_ready, send_turn, store_rows,
+                      wait_for_queue, wait_until, write_config, write_transcript)
 
 from moxi_comms import cli, constants, machine_line
+from moxi_comms.client import DaemonClient
 from moxi_comms.daemon import WINDOW, Daemon
+from moxi_comms.paths import daemon_socket
 from moxi_comms.store import books as books_mod
 from moxi_dev.testing import PROC_WAIT_S
 
@@ -372,11 +375,12 @@ def test_a_message_handed_before_a_restart_keeps_its_row_and_goes_once_after(rig
     assert REVIEWER_Q in out and "message(s)" not in out, out
 
 
-def test_a_digest_open_at_a_restart_is_handed_again_and_acked_once_end_to_end(rig):
+def test_a_digest_open_at_a_restart_is_reopened_and_acked_once_end_to_end(rig):
     """The digest is injected and its turn hasn't ended when the daemon restarts. The
-    boot fence ends the digest and its row waits; the shim rebinds holding nothing, the
-    bind hands the message again, and the next turn injects and acks it. A second
-    restart hands nothing."""
+    boot fence ends the digest and its row waits; the shim rebinds with nothing queued,
+    and the bind hands the message again. The shim still has it in hand, so it keeps
+    that as a copy, takes the row into a digest of the new binding, and the turn's end
+    acks it: it went in once. A second restart hands nothing."""
     shim = rig.shim(**REVIEWER, autoreconnect=True, backoff=itertools.repeat(0.1))
     msg = rig.post_as("agent-6", [REVIEWER_Q], "in a digest when the daemon stops")
     wait_for_queue(shim, 1)
@@ -387,12 +391,13 @@ def test_a_digest_open_at_a_restart_is_handed_again_and_acked_once_end_to_end(ri
     assert _queue(rig, REVIEWER_Q) == {msg.id}, "the fence put its row back"
     assert wait_until(lambda: REVIEWER_Q in daemon.bindings and not shim.offline,
                       timeout=PROC_WAIT_S)
-    assert wait_until(lambda: [p["message_id"] for p in shim.queue] == [msg.id],
-                      timeout=PROC_WAIT_S)
-    assert "in a digest when the daemon stops" in shim.on_turn_boundary()
-    shim.on_turn_boundary()                          # that turn ends answered
+    assert wait_until(lambda: msg.id in shim.in_hand.copies, timeout=PROC_WAIT_S), \
+        "the bind handed it again, kept as a copy"
+    assert shim.queue == []
+    assert shim.on_turn_boundary() is None           # reopened, and that turn ends answered
     assert wait_until(lambda: cursor_of(REVIEWER_Q) == msg.id, timeout=PROC_WAIT_S)
     assert _queue(rig, REVIEWER_Q) == set() and _waiting(rig, REVIEWER_Q) == 0
+    assert sum("in a digest when the daemon stops" in d for d in shim.digests) == 1
 
     daemon = _reboot(rig)
     assert wait_until(lambda: REVIEWER_Q in daemon.bindings and not shim.offline,
@@ -400,6 +405,110 @@ def test_a_digest_open_at_a_restart_is_handed_again_and_acked_once_end_to_end(ri
     assert wait_until(lambda: shim.replaying is False, timeout=PROC_WAIT_S)
     time.sleep(0.2)
     assert shim.queue == [] and shim.on_turn_boundary() is None
+
+
+def test_a_bare_client_that_forgets_at_its_bind_still_gets_the_message_and_loses_none(
+        rig):
+    """A client that keeps nothing over a restart (an older adapter, a worker) opens a
+    digest, and the daemon restarts in its turn. Binding again it says nothing of what
+    it had; the bind hands the message again all the same, and handling it there
+    deletes the row: nothing is withheld for what the client had, nothing is lost."""
+    pushed: list = []
+    session = str(uuid.uuid4())
+    write_transcript(session, age=0)        # a warm session: its mail goes live
+
+    def bound():
+        c = DaemonClient(daemon_socket(),
+                         on_push=lambda method, params: pushed.append(params)).connect()
+        c.bind(**REVIEWER, adapter="claude-shim", session_id=session,
+               projects_root=projects_root())
+        return c
+
+    def handed() -> list:
+        return [str(p["payload"]["message_id"]) for p in pushed if "payload" in p]
+
+    first = bound()
+    try:
+        msg = rig.post_as("agent-6", [REVIEWER_Q], "handed to a client that forgets")
+        assert wait_until(lambda: handed() == [msg.id], timeout=PROC_WAIT_S)
+        assert first.call("open_digest", {"ids": [msg.id]}, timeout=5.0)["digest"]
+    finally:
+        first.close()
+    pushed.clear()
+    _reboot(rig)
+    second = bound()
+    try:
+        assert wait_until(lambda: handed() == [msg.id], timeout=PROC_WAIT_S), \
+            "handed again at the bind"
+        digest = second.call("open_digest", {"ids": [msg.id]}, timeout=5.0)["digest"]
+        second.call("turn_ended", {"identity": REVIEWER_Q, "turned": True,
+                                   "handled": [digest], "unhandled": []}, timeout=5.0)
+        assert wait_until(lambda: _queue(rig, REVIEWER_Q) == set(), timeout=PROC_WAIT_S)
+        assert cursor_of(REVIEWER_Q) == msg.id
+    finally:
+        second.close()
+
+
+def test_a_message_acked_above_a_held_one_over_a_restart_holds_nothing_back(
+        rig, monkeypatch):
+    """A lower message waits flagged `--held` while a higher one goes in and is acked,
+    and the lower one goes in on the release; then the daemon restarts in that turn.
+    The cursor never passes the lower one while it has a row; the restart hands the
+    lower one again, it goes in once and is acked, and the acked higher one never comes
+    again. The bind says nothing of what the shim had: no `holding`, no id list."""
+    binds: list = []
+    call = DaemonClient.call
+
+    def recording(self, method, params=None, **kw):
+        if method == "bind":
+            binds.append(dict(params or {}))
+        return call(self, method, params, **kw)
+
+    monkeypatch.setattr(DaemonClient, "call", recording)
+    shim = rig.shim(**REVIEWER, autoreconnect=True, backoff=itertools.repeat(0.1))
+    assert wait_until(lambda: not shim.offline and not shim.replaying,
+                      timeout=PROC_WAIT_S)
+    sender = dict(name="main", scope="proj-a")
+    code, out = rig.send(REVIEWER_Q, "LOWER-HELD", "--held", sender=sender)
+    assert code == 0, out
+    assert wait_until(lambda: _queue(rig, REVIEWER_Q), timeout=PROC_WAIT_S)
+    (low,) = _queue(rig, REVIEWER_Q)
+    code, out = rig.send(REVIEWER_Q, "HIGHER-LIVE", sender=sender)
+    assert code == 0, out
+    wait_for_queue(shim, 1)
+    assert "HIGHER-LIVE" in shim.on_turn_boundary(idle=True)
+    high = max(shim.held_ids, key=int)
+    assert int(low) < int(high)
+    shim.on_turn_boundary(answered=True)       # acks the higher one, releases the lower
+    assert wait_until(lambda: shim.queue or any("LOWER-HELD" in d for d in shim.digests),
+                      timeout=PROC_WAIT_S)
+    shim.on_turn_boundary(idle=True)
+    assert sum("LOWER-HELD" in d for d in shim.digests) == 1
+    assert _queue(rig, REVIEWER_Q) == {low}, "the higher one is acked"
+    assert int(cursor_of(REVIEWER_Q) or 0) < int(low)
+
+    _reboot(rig)
+    assert wait_until(lambda: REVIEWER_Q in rig.daemon.bindings and not shim.offline,
+                      timeout=PROC_WAIT_S)
+    assert _queue(rig, REVIEWER_Q) == {low}
+    assert int(cursor_of(REVIEWER_Q) or 0) < int(low)
+    # The lower one's turn ends answered: a release point, which hands its flagged row
+    # again; the shim has it answered, and the step reopens the copy and acks it.
+    shim.on_turn_boundary()
+    deadline = time.monotonic() + PROC_WAIT_S
+    while time.monotonic() < deadline and _queue(rig, REVIEWER_Q):
+        shim.reopen()
+        time.sleep(0.02)
+    assert _queue(rig, REVIEWER_Q) == set()
+    assert int(cursor_of(REVIEWER_Q)) >= int(high)
+    for _ in range(3):
+        shim.on_turn_boundary(idle=True)
+    assert sum("LOWER-HELD" in d for d in shim.digests) == 1
+    assert sum("HIGHER-LIVE" in d for d in shim.digests) == 1
+    assert len(binds) >= 2
+    for frame in binds:
+        assert "holding" not in frame
+        assert not any(isinstance(v, (list, tuple, set)) for v in frame.values()), frame
 
 
 def test_a_reader_racing_the_hand_over_writes_no_row_and_hands_nothing_twice(rig):

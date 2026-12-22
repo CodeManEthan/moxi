@@ -7,6 +7,11 @@
   at most the 64 pushed to the connector, and a second line counts its late replies and
   urgent messages. The count is bounded to a second; when it fails, the line counts the
   pushed mail as `N or more`. `Link.unread` takes an optional `timeout`.
+- A daemon restart, or a dropped connection, in the middle of a turn no longer puts that
+  turn's mail into the session a second time. The adapter keeps what it put in as the
+  launch's, takes the copy the new binding is handed into a digest of its own, and acks it
+  by that turn's end; a turn that did not answer still gets the mail again. Sessions
+  already running when this is installed repeat as before until launched again.
 - While the connector module is installed, only a binding of adapter kind `connector`
   binds the names `[connector] identity` and `identities` list: the daemon refuses
   another kind `name-reserved`, reading the names at each bind, and mail for such a name
