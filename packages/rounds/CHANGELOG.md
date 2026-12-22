@@ -34,6 +34,20 @@
 - The watched-paths guard covers Copilot's `Write` and `Edit` and Muse's `write_file`
   and `edit_file`. It reads the file from `path`, with `file_text`, `new_str`, `content`
   or `replace`.
+- The lander orders and takes queue members by level, from a join's `level`, `as_set`
+  and `rank` or a new queue `level` event: a member at a level that runs alone by
+  itself, only while no batch runs (its batch recorded `alone`); then members marked
+  urgent with no level, as before; then the batched levels in level order, rank and join
+  order; never a member at the level that never runs, which keeps no lander running and
+  no doctor row. While paused, only urgent members and levels that land while paused are
+  taken. Stacks and batches beside a hunt never take a member that runs alone, and a
+  source group of others leaves it, and one that never runs, to wait at its own join
+  line. No command writes a level yet, so every queue lands as before.
+- Read API interface 12: `check_due` answers `check-waits-verdict`, read last, where the
+  project's check table sets `wait_for_verdict` and the stage's verification does not
+  count at the tip, and every answer carries `early`, true with that reason where
+  `precheck_before_verdict` names any part. With `wait_for_verdict` off or left out,
+  every answer reads as before with `early` false. Interface 4 is still offered.
 - `moxi rounds check --if-due` runs every part a build's pre-check still owes, then the
   check, so one job takes a build through both. With `wait_for_verdict` in a project's
   check table it runs only the parts `precheck_before_verdict` names until the build's

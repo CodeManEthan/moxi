@@ -7,6 +7,12 @@
   `touched_files`. Copilot's `Read` takes `path`. Muse's `search` takes each of its
   `paths`, or the working folder when it names none. A Copilot `Bash` on Windows is read
   as `sh` and as PowerShell. The transcript-read guard is unchanged.
+- Reads, listings, memory's corpus walk and the transcript-read guard use the reading
+  process's root first, then every configured account root from the core `accounts` list
+  in order, for Claude Code and Codex alike, before Cowork and archive folders. Roots that
+  resolve to the same place are read once, and an earlier root wins when two hold the same
+  session. With no configured account rows the prior one-root behaviour stays.
+  `claude.account_dirs` is retired with the fix to move its folders to the core list.
 - The transcript-read guard covers Copilot and Muse. On Copilot it judges `Read` by its
   `path`, `Grep`, `Glob` and `Bash` as on Claude Code, and on Windows reads `Bash` as
   PowerShell too. On Muse it judges `read_file` by its `path`, `search` by its `paths`

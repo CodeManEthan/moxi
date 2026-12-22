@@ -285,6 +285,23 @@ def test_queue_owner_doctor_rows_cover_empty_invalid_and_not_standing(tmp_path):
     assert missing.state == "warn" and "not a standing identity" in missing.detail
 
 
+def test_the_ring_account_row_names_an_account_the_core_does_not_list(tmp_path):
+    from conftest import write_config
+    from moxi.config import set_value
+
+    assert checks.ring_account_rows() == []
+    set_value("moxi", "accounts", [
+        {"id": "main", "harness": "claude", "name": "Main", "home": str(tmp_path / "m")}],
+        by="test")
+    write_config(None, '[connector]\naccount = "gone"\n')
+    (row,) = checks.ring_account_rows()
+    assert row.state == "fail" and "names no listed Claude account" in row.detail
+    write_config(None, '[connector]\naccount = "main"\n')
+    (row,) = checks.ring_account_rows()
+    assert (row.state, row.detail) == ("ok", "main, a listed Claude account")
+    assert [found.name for found in checks.doctor_rows()].count("ring account") == 1
+
+
 def test_queue_owner_doctor_accepts_a_standing_identity(tmp_path):
     from conftest import write_config
     from moxi_comms.mock_record import MockRecord
