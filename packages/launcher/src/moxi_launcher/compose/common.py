@@ -170,6 +170,8 @@ ENV_CLASS = MappingProxyType({
     "OPENAI_API_KEY": CREDENTIAL, "OPENAI_FEDERATION_RULE_ID": RECORDED,
     "OPENAI_IDENTITY_TOKEN_FILE": RECORDED, "OPENAI_WORKLOAD_IDENTITY_CONTEXT": CREDENTIAL,
     "CODEX_CA_CERTIFICATE": RECORDED,
+    # Muse: the person's own key, in a child only while `muse.use_api_key` is on.
+    "META_API_KEY": CREDENTIAL,
     # The providers the switches above pick: their region, profile, project and resource
     # names, and their keys, tokens and endpoints.
     "AWS_REGION": RECORDED, "AWS_DEFAULT_REGION": RECORDED, "AWS_PROFILE": RECORDED,
@@ -275,7 +277,9 @@ class Context:
     round job's scratch folders and `queue_dirs_line` why none was passed, for a plain
     composer's `reach` row. `compaction_enabled` is the
     launcher's setting;
-    false makes a composer apply its harness's per-run control. `codex_context_window`
+    false makes a composer apply its harness's per-run control. `own_key` names the API key
+    variable the run keeps and bills (`own_key.kept`), None when it keeps none.
+    `codex_context_window`
     is the launch model's full window read from Codex's models cache, or None when it
     could not be read. `codex_trust` is how a Codex launch settles its
     folder's trust (`codex_trust.Trust`), None to pass only what the `trust_cwd` row
@@ -336,6 +340,7 @@ class Context:
     queue_dirs: tuple[str, ...] = ()
     queue_dirs_line: str | None = None
     compaction_enabled: bool = True
+    own_key: str | None = None
     codex_context_window: int | None = None
     codex_trust: Trust | None = None
     pi_trust: Trust | None = None
@@ -418,7 +423,8 @@ class Composition:
     it in a file, also written before the start. `options_file` is an OpenCode host
     launch's config object file and `instructions_file` its seat text file, each
     written before the start and named on the host's argv. `unset_env` names the variables taken out of
-    the child's environment after the scrub (the catalog's `env_remove`). `warnings` are
+    the child's environment after the scrub (the catalog's `env_remove`, less a key the
+    run keeps, `Context.own_key`). `warnings` are
     one line each. `compaction_controlled` is true when the composer applied its
     harness's per-run control for a launch with automatic compaction off. `skills_hash`
     is the SHA-256 of what switches off the skills a launch's `skills` row leaves out

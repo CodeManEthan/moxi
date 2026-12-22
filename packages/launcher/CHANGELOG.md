@@ -21,6 +21,11 @@
 - A queued job skips a harness that cannot take one of its settings and runs on the next
   of its list; the add is refused only when none can. Grok's catalog no longer offers
   `add_dir`, which Grok refuses.
+- `muse.use_api_key` (off by default) lets Muse runs use your own Meta API key. While it is
+  on, a Muse launch on any target keeps `META_API_KEY` where you set it, warns that the run
+  bills the key and records it, and a queue lane whose runs bill the key isn't held to
+  Muse's plan limits. Off, the key is still taken out of every Muse launch. `moxi doctor
+  launcher` has a `muse.api-key` row while the setting is on or a key is set.
 - `queue.commands_max` takes up to 64.
 - A queued command job's run carries its request id in `MOXI_LAUNCHER_QUEUE_RUN`, and
   interface 8 (`leave_count`, `rejoin_count`, `end_count_wait`) lets a process of that run

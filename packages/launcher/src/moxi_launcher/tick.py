@@ -246,9 +246,9 @@ from moxi import modules
 from moxi import store as core_store
 from moxi.config import ConfigError
 
-from . import (accounts, catalog, counting, jobcap, live, presets, queue, queue_store,
-               queued_check, quota, room, rotation, round_pull, round_step, run_limit, store,
-               targets, usage_client, waiter)
+from . import (accounts, catalog, counting, jobcap, live, own_key, presets, queue,
+               queue_store, queued_check, quota, room, rotation, round_pull, round_step,
+               run_limit, store, targets, usage_client, waiter)
 from .tick_stamp import LOCK_NAME, STAMP_NAME, read_stamp, stamp_path, state_dir
 
 #: The warning an entry gets whose own preset's run limit its wall-clock bound would cut
@@ -1280,7 +1280,8 @@ class _Tick:
         """Room for the account this job would launch on: a configured core account
         by its id, and otherwise as before the list, accountless or with the entry's
         own `usage_account`. A cross-harness plan reads that plan harness's compatible
-        account because the launch account id belongs to the entry harness."""
+        account because the launch account id belongs to the entry harness. A run that
+        bills the person's own key (`own_key`) is not held to its harness's plan."""
         selected = None
         recorded = (_run_account_choice(job.last_run, item.harness)
                     if job.state in ("launching", "running") else None)
@@ -1322,10 +1323,14 @@ class _Tick:
                 detail={"event": quota_hold.event.id})
             self.shown[item.name] = answer
             return answer
+        plan = item.limit.get("plan") if item.limit is not None else None
+        cross_plan = isinstance(plan, str) and plan != item.harness
+        if room.has_rule(item.limit) and not cross_plan \
+                and self._bills_own_key(item, job):
+            self.shown[item.name] = room.BILLS_OWN_KEY
+            return room.BILLS_OWN_KEY
         key = f"{item.name}:{account_id}"
         if key not in self.answers:
-            plan = item.limit.get("plan") if item.limit is not None else None
-            cross_plan = isinstance(plan, str) and plan != item.harness
             if account_id == accounts.UNLISTED and not cross_plan:
                 self.answers[key] = room.no_readings(item.harness, item.limit,
                                                      account=accounts.UNLISTED)
@@ -1340,6 +1345,16 @@ class _Tick:
                     api=self.usage_api)
             self.shown[item.name] = self.answers[key]
         return self.answers[key]
+
+    def _bills_own_key(self, item: rotation.Entry, job: queue_store.Job) -> bool:
+        """Whether `job`'s run on `item` bills the person's own API key: as its launch
+        recorded for a run already made, else as a launch from here would."""
+        if job.state in ("launching", "running") and job.request_id:
+            row = store.get(self.conn, job.request_id)
+            if row is not None:
+                return own_key.is_billed(row.values)
+        env = os.environ if self.env is None else self.env
+        return own_key.kept(item.harness, env) is not None
 
     def _waits(self, job: queue_store.Job, reasons: list[str]) -> queue_store.Job:
         """Keep why `job` waits: its reason, one event when the reasons' cause changed,
@@ -2676,7 +2691,8 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
     """Settle `job`'s ended run by the outcomes, once: None when the job is no longer
     `launching` or `running` (another settled it). `limit` is the run's entry's limit
     rule: a `plan` naming another harness makes the cut-off test read that harness's
-    limit, accountless as the room check does, instead of the run's own harness."""
+    limit, accountless as the room check does, instead of the run's own harness. A run
+    that billed the person's own key (`own_key`) is not cut off by its harness's plan."""
     runs = [dict(r) for r in job.runs]
     run = runs[-1] if runs else {}
     request_id = run.get("request_id") or job.request_id
@@ -2725,6 +2741,8 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
     cross_plan = isinstance(plan, str) and bool(plan) and bool(harness) \
         and plan != harness
     plan_harness = plan if cross_plan else harness
+    bills_own_key = (not cross_plan and row is not None
+                     and own_key.is_billed(row.values))
     retry_attempt = 0
     backoff_delay = 0
     backoff_until: datetime | None = None
@@ -2839,7 +2857,7 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
         state, reason, outcome = "done", None, "done"
     elif completed and not (limit_refused and handoff.state is None):
         state, reason, outcome = "done", None, "done"
-    elif not job.is_command and harness and not completed and (
+    elif not job.is_command and harness and not completed and not bills_own_key and (
             reached := room.limit_reached(
                 plan_harness,
                 usage_account=None if cross_plan else run.get("usage_account"),

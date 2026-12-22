@@ -295,7 +295,9 @@ agent works though no hook was heard is ended; that cancellation is a last resor
 guarantee that a call has not already run. Muse's own reviewer can approve a call, one
 outside its sandbox included, without asking Moxi; the hooks still see it. An approval
 left open before a session is reopened is not asked again over ACP and may still wait in
-Muse's own screen. Muse
+Muse's own screen. Muse signs in with your Muse account (`muse login`); the launcher takes
+`META_API_KEY` out of a Muse launch unless its `muse.use_api_key` setting is on, and then
+the run bills that key. Muse
 starts Moxi's MCP servers only in a trusted folder. A guard that names no Muse tool,
 question mode among them, doesn't cover Muse. One that names only ACP kinds of call (`acp`
 patterns) judges a call only when Muse asks about it, because Muse's hook gives no kind. The
