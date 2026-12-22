@@ -285,7 +285,6 @@ class AcpHost(Harness):
         self._sessions_resolved = profile.sessions
         self.mcp = mcp.Plan()
         self.process_config = ProcessConfig()
-        self._process_launch: ProcessLaunch | None = None
         self._pre_tool_complete = profile.pre_tool_complete
         self.needs_guards = needs_guards
         self.off_posture = off_posture
@@ -573,10 +572,6 @@ class AcpHost(Harness):
         agent_env = self._configure(argv, servers, self._cli_env(settings), command=command)
         self._serve_plugin(agent_env)
         argv = (*argv, *self._register_hooks(agent_env))
-        self._process_launch = ProcessLaunch(
-            argv=argv, cwd=self.cwd, env=agent_env, runtime_dir=self.endpoint.dir,
-            command=command, servers=servers,
-            guards=self.guards.entries if self.guards is not None else ())
         process = proc.tie(
             argv,
             stdin=subprocess.PIPE,
@@ -1066,11 +1061,6 @@ class AcpHost(Harness):
             return
         try:
             self._check_hook_file()
-            if self._pre_tool_complete and self.profile.prompt_guard is not None \
-                    and self._process_launch is not None:
-                reason = self.profile.prompt_guard(self._process_launch)
-                if reason is not None:
-                    raise _GuardHooksLost(reason)
             self._check_hook_ping()
         except _GuardHooksLost as exc:
             with self._lock:

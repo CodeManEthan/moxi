@@ -20,7 +20,6 @@ from moxi_dev.testing import PROC_WAIT_S
 from moxi_turns import client as turns_client
 from moxi_turns import codex as codex_module
 from moxi_turns import codex_host
-from moxi_turns import codex_tty
 from moxi_turns.additions import LaunchAdditions
 from moxi_turns.codex import CodexHarness, launch_args, verify_options
 from moxi_turns.codex_host import UsageError, main
@@ -812,7 +811,7 @@ def _never_asked(*_args, **_kwargs):
     "", REMOVAL_ON, '[guards]\nrun = ["turns.removal"]\n', "[guards\n"])
 def test_the_host_neither_sets_the_terminal_key_nor_asks_codex(turns_env, monkeypatch,
                                                                how, config):
-    monkeypatch.setattr(codex_tty, "terminal_shells", _never_asked)
+    monkeypatch.setattr(moxi_proc, "run", _never_asked)
     endpoint, harness, argv = _started(turns_env, config_at_attach=config,
                                        binary="/x/codex", **how)
     try:
@@ -842,7 +841,7 @@ def test_a_launch_that_sets_the_key_is_not_refused_with_the_guard_on(
 
     monkeypatch.setattr("moxi_turns.codex_appserver.AppServer.start", refuse_start)
     monkeypatch.setattr(CodexHarness, "start", lambda self: self.app_server.start())
-    monkeypatch.setattr(codex_tty, "terminal_shells", _never_asked)
+    monkeypatch.setattr(moxi_proc, "run", _never_asked)
     write_config(turns_env, REMOVAL_ON)
     with pytest.raises(RuntimeError, match="stopped here"):
         codex_module.launch(turns_env, window=False, **given)
@@ -869,10 +868,9 @@ def test_the_hosts_flags_and_options_file_setting_the_key_start(rig, turns_env, 
 
 
 @LINUX
-@pytest.mark.parametrize("answer", ["absent", "on", ""])
-def test_a_host_with_no_window_says_no_line_of_terminal_shells(rig, turns_env, answer):
+def test_a_host_with_no_window_says_no_line_of_terminal_shells(rig, turns_env):
     write_config(turns_env, REMOVAL_ON)
-    host = rig.spawn("--no-window", env={**rig.env, "FAKE_CODEX_TTY": answer})
+    host = rig.spawn("--no-window")
     assert not any(TTY_KEY in word for word in rig.app_server()["argv"])
     assert turns_client.wait_ready(harness_pid=host.pid, timeout_s=WAIT)
     host.send_signal(signal.SIGTERM)
@@ -900,7 +898,7 @@ def test_a_host_with_a_window_says_no_line_before_the_window_or_after_it(rig, tu
                 return
             out.extend(chunk)
 
-    host = subprocess.Popen(rig.argv(), env={**rig.env, "FAKE_CODEX_TTY": "absent"},
+    host = subprocess.Popen(rig.argv(), env=rig.env,
                             stdin=slave, stdout=slave, stderr=slave, start_new_session=True,
                             preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0))
     host.out = rig.logs / "unused"

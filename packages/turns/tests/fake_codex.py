@@ -23,13 +23,6 @@ Driven by the environment it inherits from the host:
                           Codex
     FAKE_CODEX_HOOKS_ERROR  set: `hooks/list` answers with an error
     FAKE_CODEX_SILENT     set: the app-server opens its socket and never answers
-    FAKE_CODEX_TTY        how `features list` answers for `unified_exec_tty`: `absent`
-                          leaves its row out, `on` reads true whatever is set, `hang`
-                          never answers; else the row is the last `-c` given for it, then
-                          `CODEX_HOME`'s config.toml, then true
-
-`codex features list [-c KEY=VALUE]...` prints a feature list, and exits 1 with a reason
-when the config.toml doesn't parse.
 
 `hooks/list` also lists the user's hooks in `CODEX_HOME` (else `~/.codex`), from
 `hooks.json` and the `[hooks]` table of `config.toml`, each trusted by Codex's rule: the
@@ -112,8 +105,6 @@ def main(argv: list[str]) -> int:
     if argv[:1] == ["--version"]:
         print("codex-cli 0.160.0 (stub)")
         return 0
-    if argv[:2] == ["features", "list"]:
-        return features(argv[2:])
     if argv[:1] == ["app-server"]:
         socket = argv[argv.index("--listen") + 1].removeprefix("unix://")
         return AppServer(socket, argv).run()
@@ -121,33 +112,6 @@ def main(argv: list[str]) -> int:
         return window(argv[argv.index("resume") + 1])
     print(f"fake codex: unknown command {argv}", file=sys.stderr)
     return 2
-
-
-# -- the feature list --------------------------------------------------------------------
-
-def features(flags: list[str]) -> int:
-    event("features", flags=flags, cwd=os.getcwd())
-    given = os.environ.get("FAKE_CODEX_TTY")
-    while given == "hang":
-        time.sleep(0.05)
-    config = codex_home() / "config.toml"
-    try:
-        value = tomllib.loads(config.read_text() if config.exists() else "").get(
-            "features", {}).get("unified_exec_tty", True)
-    except tomllib.TOMLDecodeError as exc:
-        print(f"Error: failed to load configuration\n\nCaused by:\n    {config}: {exc}",
-              file=sys.stderr)
-        return 1
-    for word in flags:
-        key, _, text = word.partition("=")
-        if key == "features.unified_exec_tty":
-            value = text == "true"
-    rows = {"hooks": True, "unified_exec": True, "unified_exec_tty": value or given == "on"}
-    if given == "absent":
-        del rows["unified_exec_tty"]
-    for name, on in rows.items():
-        print(f"{name:<40} {'under development':<18} {str(on).lower()}")
-    return 0
 
 
 # -- the app-server ----------------------------------------------------------------------
