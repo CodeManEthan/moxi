@@ -40,14 +40,16 @@ REFUSED, STARTED, UNCLEAR = cloud_send.REFUSED, cloud_send.STARTED, cloud_send.U
 CUT = None
 
 
-def on_record(path, request, *outcomes) -> None:
-    """Append a send of `request` for each of `outcomes`, `CUT` for one with none."""
+def on_record(path, request, *outcomes, retry=None, at=None) -> None:
+    """Append a send of `request` for each of `outcomes`, `CUT` for one with none, each
+    outcome with `retry` and made `at` a stamp."""
     fields = {key: request[key] for key in ("stage", "commit", "merge_base", "branch")}
     fields["push_commit"] = CODE
     for outcome in outcomes:
         log.append(path, cloud_send.SENDING, fields, by="coder")
         if outcome is not CUT:
-            log.append(path, cloud_send.SENT, {**fields, "outcome": outcome}, by="coder")
+            log.append(path, cloud_send.SENT, {**fields, "outcome": outcome, "retry": retry},
+                       by="coder", at=at)
 
 
 @pytest.mark.parametrize("outcomes, held, state, since", [
@@ -117,12 +119,25 @@ def test_the_refusals_in_a_row_count_from_the_first_of_them(
     path, _tree, _bare = made()
     ask()
     [request] = events(path, cloud_check.REQUESTED)
-    on_record(path, request, CUT, REFUSED, REFUSED)
-    first, _second = events(path, cloud_send.SENT)
+
+    def refused(ago_s, *, retry=True):
+        on_record(path, request, REFUSED, retry=retry, at=log.stamp(time.time() - ago_s))
+        return events(path, cloud_send.SENT)[-1]
 
     def since():
-        return cloud_send.refused_since(states.fold(log.read_round(path)), "B1", request)
+        return cloud_send.refused_since(states.fold(log.read_round(path)), "B1", request,
+                                        wait_s=WAIT_S)
 
+    assert since() is None
+    refused(5000)
+    first = refused(3900)  # too long after the one before to be one row with it
+    assert since() == first
+    refused(3000)
+    assert since() == first
+    refused(2900, retry=False)  # one a person had to fix ends the row
+    assert since() is None
+    first = refused(2800)
+    refused(2700)
     assert since() == first
     on_record(path, request, CUT)
     assert since() is None
@@ -300,6 +315,7 @@ def test_each_answer_of_a_start_is_recorded_as_what_it_means(
     assert (sent["outcome"], done.outcome, done.later, done.retry_after_s,
             done.fix is not None) == (outcome, outcome, later, retry_after_s, fixed)
     assert sent["session"] == (LINK if outcome == "started" else None)
+    assert sent["retry"] is (later if outcome == "refused" else None)
     counted = json.loads(cloud_send.sessions_file("proj-a").read_text())
     assert list(counted) == ([] if outcome == "refused" else [one_try.branch])
     assert len(one_try.cloud.fires) == 1
@@ -416,6 +432,7 @@ def test_a_branch_someone_else_pushed_meanwhile_starts_nothing(one_try, monkeypa
     done = one_try.send()
 
     assert (done.outcome, done.theirs, one_try.cloud.fires) == ("refused", True, [])
+    assert events(one_try.path, cloud_send.SENT)[0]["retry"] is None
     assert head(one_try) == theirs[0]
     with pytest.raises(cloud_send._Moved):
         one_try.send()
@@ -709,6 +726,23 @@ def test_a_send_a_person_must_fix_ends_with_3_and_the_next_run_sends_it(
     waits.on_sleep = at_sleep(1, waits.answer)
     assert waits.run().state == "green"
     assert len(events(waits.path, cloud_check.REQUESTED)) == 1
+
+
+def test_an_old_refusal_never_ends_a_fresh_one_s_tries(waits):
+    waits.cloud.answers = [answer(status=401, refused="a bad token")]
+    with pytest.raises(Refused):
+        waits.run()
+    waits.cloud.answers = [lambda: answer(status=429, refused="busy")] * 99
+    waits.passed[0] += 5000
+
+    with pytest.raises(cloud_send.NoResult):
+        waits.run()
+    first = sum(waits.sleeps)
+    waits.passed[0] += 5000
+    with pytest.raises(cloud_send.NoResult):
+        waits.run()
+
+    assert 950 < first <= 1000 and 950 < sum(waits.sleeps) - first <= 1000
 
 
 def test_no_result_in_wait_s_ends_with_75_and_three_requests_are_the_most(waits, capsys):

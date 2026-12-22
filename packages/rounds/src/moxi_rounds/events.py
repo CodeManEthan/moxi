@@ -296,10 +296,12 @@ TYPES = _types(
               required=("stage", "commit", "merge_base", "branch", "push_commit")),
     # What became of the send before it, the same fields: its `outcome`, `started` (a
     # session was), `unclear` (one may have been) or `refused` (none was), the `session`'s
-    # link (None with none) and `why` in a line (None when it started).
+    # link (None with none), `why` in a line (None when it started) and `retry`, for a
+    # refusal whether rounds tries it again by itself or a person must fix it (None for any
+    # other outcome).
     EventType("check.sent",
               ("stage", "commit", "merge_base", "branch", "push_commit", "outcome",
-               "session", "why"),
+               "session", "why", "retry"),
               required=("stage", "commit", "merge_base", "branch", "push_commit",
                         "outcome")),
     # The result of a check in a cloud session was read and says the check didn't run to

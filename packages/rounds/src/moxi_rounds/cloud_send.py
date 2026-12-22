@@ -5,7 +5,8 @@ result and its judgment.
 
 **What is on record.** A send is written before it can matter: `check.sending`
 (`SENDING`) before the push, and `check.sent` (`SENT`) after the start, with its
-`outcome`: `started`, `unclear` (a session may have started) or `refused` (none did).
+`outcome`: `started`, `unclear` (a session may have started) or `refused` (none did, and
+its `retry` says whether rounds tries again by itself).
 Both name their request by its `branch`. One request starts at most one session, so a
 send that started one, or may have, is never made again for that request.
 
@@ -51,7 +52,8 @@ request's state and acts on it, again and again until it ends:
 - unsent: it takes the project's turn (`turn_lock`, a line of its own, one check at a time
   in the order they came), waits there until fewer than `cloud_check.at_once` sessions are
   going, and tries. A refusal worth trying again is, after what the service said or
-  `POLL_S`, until `wait_s` has passed since the first of the refusals in a row.
+  `POLL_S`, until `wait_s` has passed since the first of the refusals in a row
+  (`refused_since`).
 - running: it reads again in `POLL_S`.
 - answered: it records the result (`cloud_check`).
 - done or unusable: it says so and ends.
@@ -194,14 +196,20 @@ def sends(state: states.State, stage: str, request: Mapping) -> list[tuple[dict,
     return found
 
 
-def refused_since(state: states.State, stage: str, request: Mapping) -> dict | None:
+def refused_since(state: states.State, stage: str, request: Mapping, *,
+                  wait_s: float) -> dict | None:
     """The first of the refusals in a row that the sends of `request` end with, or None
-    when its newest send was not refused."""
-    first = None
+    when its newest send was not refused. Only a refusal rounds tries again by itself
+    (`retry`) counts, and one more than `wait_s` before the next is no part of the row, so
+    an old refusal never cuts a new row short."""
+    first = later_s = None
     for _sending, sent in reversed(sends(state, stage, request)):
-        if sent is None or sent.get("outcome") != REFUSED:
+        if sent is None or sent.get("outcome") != REFUSED or sent.get("retry") is not True:
             break
-        first = sent
+        at_s = check_line.seconds(sent.get("at"))
+        if later_s is not None and at_s is not None and later_s - at_s > wait_s:
+            break
+        first, later_s = sent, at_s
     return first
 
 
@@ -325,6 +333,12 @@ class Answer:
     retry_after_s: int | None = None
     fix: str | None = None
     theirs: bool = False
+
+    @property
+    def retry(self) -> bool | None:
+        """Of a refusal, whether rounds tries it again by itself (true) or a person must
+        fix it (false); None for any other outcome, and where someone else sent it."""
+        return self.later if self.outcome == REFUSED and not self.theirs else None
 
 
 def _line(text: object) -> str:
@@ -613,7 +627,8 @@ class Checked:
         fields = {key: sending[key] for key in ("stage", "commit", "merge_base", "branch",
                                                 "push_commit")}
         entry = write.Entry(SENT, {**fields, "outcome": answer.outcome,
-                                   "session": answer.session, "why": answer.why})
+                                   "session": answer.session, "why": answer.why,
+                                   "retry": answer.retry})
         for n in range(SENT_TRIES):
             try:
                 write.record(self.where, by=self.by, event=lambda _view, _result: entry,
@@ -834,8 +849,8 @@ class Checked:
     def _wait_to_try(self, request: Mapping, answer: Answer) -> None:
         """Wait after a refusal worth trying again, reading the request at each `POLL_S`."""
         view = write.look(self.where, wait_s=self.lock_wait_s, env=self.env)
-        first = refused_since(view.state, self.stage, request)
         wait_s = float(self.table()["wait_s"])
+        first = refused_since(view.state, self.stage, request, wait_s=wait_s)
         left_s = wait_s - (0.0 if first is None else self.clock.passed_s(first))
         if left_s <= 0:
             raise NoResult(f"the check could not be sent for {wait_s:g} s: {answer.why}",
