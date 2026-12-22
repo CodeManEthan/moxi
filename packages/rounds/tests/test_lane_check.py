@@ -170,6 +170,9 @@ def test_with_a_place_free_here_the_check_runs_here_and_asks_no_lane(build, lane
     [event] = ran(path)
     assert done.passed and done.lane is None
     assert event["check_lock"] == 1 and "lane" not in event
+    assert event["place"] == "here"
+    assert event["declared"] == [*[places.contract_home(word) for word in lanes.words],
+                                 "here", "{root}"]
     assert lanes.lane.relayed() == []
 
 
@@ -188,6 +191,7 @@ def test_with_this_machine_busy_the_check_goes_to_a_free_lane(build, lanes, hold
     assert done.passed and (done.lane, done.lane_host) == ("far", serving.host_name())
     assert (event["lane"], event["lane_host"], event["lane_check_lock"]) == (
         "far", serving.host_name(), 1)
+    assert event["place"] == "far" and "declared" not in event
     assert "check_lock" not in event
     assert (event["workers"], event["argv"][-1]) == (2, "2")
     # The record holds the lane's words filled with this machine's root and the lane's

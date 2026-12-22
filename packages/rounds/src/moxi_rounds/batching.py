@@ -4263,7 +4263,8 @@ class _Pass:
         entries = [write.Entry(ci.READ, recorded)]
         if local is not None:
             entries.append(write.Entry(checking.RAN, {
-                **same, "step": ci.LOCAL, "argv": checking.recorded_argv(local["argv"]),
+                **same, "step": ci.LOCAL, "place": checking.HERE,
+                "argv": checking.recorded_argv(local["argv"]),
                 "exit_code": local.get("exit_code"),
                 "duration_s": local.get("duration_s"),
                 "output": places.contract_home(str(local.get("output") or "")),

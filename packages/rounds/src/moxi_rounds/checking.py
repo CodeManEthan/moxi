@@ -268,6 +268,9 @@ RAN = "check.ran"
 BY_CI = "ci"
 #: What a queue project's check in a cloud session writes there (`cloud_check`).
 BY_CLOUD = "cloud"
+#: The `place` of a run on this machine. A lane's run names the lane, one by CI `BY_CI`,
+#: one in a cloud session `BY_CLOUD`.
+HERE = "here"
 #: The branch name a check by CI refuses beside the target's and a queue candidate's:
 #: CI's own ref of it is the one the target's CI runs on.
 MAIN = "main"
@@ -341,6 +344,19 @@ def declared(settings, repo: str, lane: str | None = None) -> list[str] | None:
     if lane is not None:
         return lane_words(settings, repo, lane, "command")
     return own.fill_figures(shlex.split(found["command"]), found)
+
+
+def as_written(settings, repo: str, *, full: bool = False) -> list[str] | None:
+    """The words of the project's whole check as the settings have them now, split as a
+    shell would, with every placeholder and figure as written: `check.scoped` in a queue
+    project that names one, `check.command` with `full` and in any other; None when the
+    repo declares no check."""
+    found = own.build_setting(settings, repo, "check")
+    if not isinstance(found, Mapping) or not isinstance(found.get("command"), str):
+        return None
+    if not full and queued(settings, repo) and isinstance(found.get("scoped"), str):
+        return shlex.split(found["scoped"])
+    return shlex.split(found["command"])
 
 
 def lane_words(settings, repo: str, lane: str, key: str) -> list[str] | None:
@@ -482,6 +498,15 @@ def newest(state: states.State, stage: str, step: str) -> dict | None:
     """The newest `check.ran` of the stage's last build under `step`, or None."""
     found = runs(state, stage, step)
     return found[-1] if found else None
+
+
+def place_of(run: Mapping) -> str:
+    """Where a `check.ran` ran: the `place` it names, and for a record without one the
+    lane it names, `BY_CLOUD` or `BY_CI` for a run by either, else `HERE`."""
+    for said in (run.get("place"), run.get("lane"), run.get("by")):
+        if isinstance(said, str):
+            return said
+    return HERE
 
 
 def newest_by_ci(state: states.State, stage: str) -> dict | None:
@@ -952,6 +977,7 @@ class _Look:
     tip: str | None = None
     merge_base: str | None = None
     argv: list[str] | None = None
+    declared: list[str] | None = None
     timeout_s: float | None = None
     values: dict | None = None
     ci: object = None
@@ -1550,9 +1576,14 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
         argv = taken.argv if on_lane else before.argv
         handed = {} if on_lane or before.handed is None else before.handed.fields()
         ran_argv.append(argv)
+        # Only a run of the project's check here names the words it was declared with: a
+        # step of the user's own is compared by its argv, and a lane's run with nothing.
+        words = ({} if on_lane or before.declared is None
+                 else {"declared": recorded_argv(before.declared)})
         return write.Entry(RAN, {
-            "stage": stage, "step": run_as, "commit": before.tip,
-            "merge_base": before.merge_base, "argv": recorded_argv(argv),
+            "stage": stage, "step": run_as, "place": taken.lane if on_lane else HERE,
+            "commit": before.tip, "merge_base": before.merge_base,
+            "argv": recorded_argv(argv), **words,
             "exit_code": code, "duration_s": duration_s,
             "output": places.contract_home(output),
             **_pick_fields(before),
@@ -2628,7 +2659,7 @@ def _ci_entries(before: _Look, result: _ByCi, *, stage: str, name: str,
     if result.local is not None:
         code, duration_s, output, taken, cap = result.local
         entries.append(write.Entry(RAN, {
-            "stage": stage, "step": ci.LOCAL, "commit": before.tip,
+            "stage": stage, "step": ci.LOCAL, "place": HERE, "commit": before.tip,
             "merge_base": before.merge_base, "argv": recorded_argv(before.local_argv),
             "exit_code": code, "duration_s": duration_s,
             "output": places.contract_home(output), **lock_fields(taken), **cap,
@@ -2649,7 +2680,8 @@ def _ci_entries(before: _Look, result: _ByCi, *, stage: str, name: str,
             # A finished run is the build's check: green exits 0, red 1. A pending or
             # absent one is only read.
             entries.append(write.Entry(RAN, {
-                "stage": stage, "step": CHECK, "by": BY_CI, "commit": before.tip,
+                "stage": stage, "step": CHECK, "by": BY_CI, "place": BY_CI,
+                "commit": before.tip,
                 "merge_base": before.merge_base,
                 "workflows": [dict(one) for one in found.workflows], **run,
                 "exit_code": 0 if found.whole == ci.GREEN else 1, **pushed,
@@ -2834,6 +2866,7 @@ def _look(view, *, name: str, stage: str, step: str | None, settings, again: str
         table = own.build_setting(settings, build.repo, "check")
         found.memory_mib, found.workers = own.memory_mib(table), own.workers(table)
         found.alone = own.alone(table)
+        found.declared = as_written(settings, build.repo, full=full)
         # A build checked by CI or in the cloud has no pre-check: the run there is it.
         if not checked_elsewhere(settings, build.repo):
             _gate_look(found, state, settings, root=root, name=name, stage=stage)
@@ -3404,7 +3437,9 @@ __all__ = ["CHECK", "RAN", "PLACEHOLDERS", "WITH_WORK", "OUTPUT", "DEFAULT_TIMEO
            "fill_base",
            "BY_CI",
            "BY_CLOUD",
+           "HERE",
            "MAIN",
+           "as_written",
            "by_ci",
            "by_cloud",
            "checked_elsewhere",
@@ -3412,6 +3447,7 @@ __all__ = ["CHECK", "RAN", "PLACEHOLDERS", "WITH_WORK", "OUTPUT", "DEFAULT_TIMEO
            "look_build",
            "moved_since",
            "newest_by_ci",
+           "place_of",
            "argv_now", "run_lane", "runs", "newest", "why_not", "passes",
            "finding_waits", "recorded_argv",
            "step_entry", "report_steps", "verdict_steps", "first_commit_at",

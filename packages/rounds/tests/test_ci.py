@@ -1247,6 +1247,7 @@ def test_ci_local_s_workers_is_recorded_with_its_run(setup, stub):
 
     [event] = events(path, "check.ran")
     assert (event["step"], event["workers"]) == (ci.LOCAL, 3)
+    assert event["place"] == "here" and "declared" not in event
 
 
 @pytest.mark.parametrize("alone", [True, False])

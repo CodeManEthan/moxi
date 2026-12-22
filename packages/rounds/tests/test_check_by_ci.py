@@ -194,6 +194,7 @@ def test_a_green_check_by_ci_pushes_and_records_the_read_and_a_check_ran_by_ci(
     assert [one["path"] for one in read["workflows"]] == [BUILD]
     assert (ran["step"], ran["by"], ran["commit"], ran["merge_base"], ran["exit_code"]) == (
         checking.CHECK, checking.BY_CI, tree.rev(), repo.rev("main"), 0)
+    assert ran["place"] == "ci" and "declared" not in ran
     assert (ran["run"], ran["pushed"], ran["workflows"]) == ([77], pushed,
                                                              read["workflows"])
     assert "argv" not in ran

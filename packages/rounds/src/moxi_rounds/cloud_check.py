@@ -739,6 +739,7 @@ def _once(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
                 "result_exit": data.get("exit"), "why": why_unfinished(data)})
         return write.Entry(checking.RAN, {
             **fields, "step": checking.CHECK, "by": checking.BY_CLOUD,
+            "place": checking.BY_CLOUD,
             "exit_code": 1 if not_green(data) else 0, "branch": branch,
             "result_commit": read.head, "result_exit": data.get("exit"),
             "packages": data.get("packages") if isinstance(data.get("packages"), dict)

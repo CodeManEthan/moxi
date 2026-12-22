@@ -377,7 +377,7 @@ def test_a_result_is_recorded_green_or_red_by_the_rule(
     assert (ran["by"], ran["step"], ran["commit"], ran["exit_code"], ran["branch"],
             ran["result_commit"]) == ("cloud", "check", tree.rev(), 0 if green else 1,
                                       branch, head)
-    assert "argv" not in ran
+    assert ran["place"] == "cloud" and "argv" not in ran and "declared" not in ran
     assert (check_step(path).state == steps.DONE) == green
     assert cloud_check.every_open_request()["requests"] == []
     again = ask()
@@ -625,7 +625,7 @@ def test_local_runs_the_scoped_check_here_and_meets_the_step(
     assert (tmp_path / "scoped-ran").read_text() == "ran"
     assert done.argv[-2:] == ("--base", repo.rev("main"))
     [ran] = events(path, checking.RAN)
-    assert (ran["commit"], ran.get("by")) == (tree.rev(), None)
+    assert (ran["commit"], ran.get("by"), ran["place"]) == (tree.rev(), None, "here")
     assert events(path, cloud_check.REQUESTED) == []
     assert check_step(path).state == steps.DONE
 
