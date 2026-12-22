@@ -155,10 +155,11 @@ other hook harnesses do. Nothing is written into your settings or the project's,
 own settings, deny rules, hooks and MCP servers all stay. The hook sees every tool agy
 1.6.1 has, whether agy asks about the call or not and whatever mode or allow rule is set,
 so no mode or setting refuses a launch. A refusal stops the call; no answer leaves it to
-agy's own asks. A subagent's calls come to the same hook. Guards do not read the script
-inside `run_workflow`; the host says so in one line when it starts.
-`guards.no_nested_agents` declares no Antigravity call and does not stop one from
-launching.
+agy's own asks. A subagent's calls come to the same hook. The removal guard does
+not read the script inside `run_workflow`, nor text typed into a running shell
+(`manage_task` with `send_input`), and `guards.no_nested_agents` declares no Antigravity
+call, so it stops no subagent there. The host says all three in one line when it starts,
+and the doctor's row for the guards says them too.
 
 The model sees the hook's folder in its workspace. The host refuses a file edit into it,
 and before every prompt compares each file in it with what it wrote; a file gone or changed

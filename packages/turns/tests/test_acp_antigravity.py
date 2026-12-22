@@ -516,6 +516,8 @@ def test_the_doctor_says_what_guards_cannot_see_and_no_setting_stops_a_launch(
     guard = doctor._acp_guard_row(antigravity.PROFILE, {})  # noqa: SLF001
     assert "no Moxi start context" in rows["ACP antigravity notes"][1]
     assert guard.state == "ok" and guard.detail == antigravity.GUARD_NOTICE
+    for gap in ("run_workflow", "send_input", "no-nested-agents"):
+        assert gap in guard.detail
     settings_file(home, ".gemini/antigravity-cli/settings.json", {
         "permissions": {"allow": ["command(git status)"]}})
     write_config(turns_env, '[guards]\nrun = ["turns.removal"]\n')

@@ -56,9 +56,11 @@ HOOK_DIR_PREFIX = "antigravity-hook-"
 #: The tools whose `file_path` the host refuses inside that folder.
 EDITS = ("edit_file", "write_file")
 
+#: What the hook sees and no guard reads, one line at launch and in the doctor.
 GUARD_NOTICE = (
     "Moxi's own hook judges every Antigravity call; the removal guard does not read the "
-    "script inside run_workflow."
+    "script inside run_workflow, nor text typed into a running shell (manage_task "
+    "send_input), and no-nested-agents covers no Antigravity call."
 )
 
 
