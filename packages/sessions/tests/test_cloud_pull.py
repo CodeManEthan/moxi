@@ -160,10 +160,10 @@ def test_pull_env_with_no_record_keeps_the_processs_own_values(tmp_path):
 
 
 def test_with_no_record_a_pull_uses_its_own_path_and_config_dir(
-        fake, monkeypatch, tmp_path):
+        fake, monkeypatch, short_base_dir):
     terminal.read().path.unlink()
     monkeypatch.setenv("PATH", str(fake.bin_dir) + os.pathsep + os.environ["PATH"])
-    own_config = tmp_path / "own-claude"
+    own_config = short_base_dir / "own-claude"
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(own_config))
     assert pull().answer == cloud.OK
     call = fake.calls("start")[0]
@@ -252,8 +252,8 @@ def test_a_pull_from_a_git_hook_never_touches_the_hooks_repository(fake, monkeyp
 
 # --- the account ------------------------------------------------------------------------
 
-def test_a_claude_account_row_names_the_home_whatever_the_record_says(fake, tmp_path):
-    named_dir = tmp_path / "named-claude"
+def test_a_claude_account_row_names_the_home_whatever_the_record_says(fake, short_base_dir):
+    named_dir = short_base_dir / "named-claude"
     named_dir.mkdir()
     core_config.set_value("moxi", "accounts", [
         {"id": "main", "harness": "claude", "name": "Main", "home": str(named_dir)}],
@@ -408,9 +408,14 @@ def test_a_leftover_copy_is_warned_of_and_the_pull_goes_on(fake, logged):
 
 def test_only_project_dirs_that_may_hold_a_copy_are_read(fake, monkeypatch):
     """A folder named from another path is never opened; one named from the pull folder,
-    or long enough for Claude Code to have shortened it, is."""
+    or long enough for Claude Code to have shortened it, is.
+
+    Claude Code shortens a name of more than 200 characters. A transcript in a folder of
+    such a name has a path past Windows' 260, so the pull runs with the bound at 100."""
+    assert cloud.may_hold_pull_copies("x" * 201) and not cloud.may_hold_pull_copies("x" * 200)
+    monkeypatch.setattr(cloud, "_PROJECT_NAME_CHARS", 100)
     other = fake.projects / project_name("/home/you/work")
-    shortened = fake.projects / ("-made-up" * 26)
+    shortened = fake.projects / ("-made-up" * 13)
     for project_dir in (other, shortened):
         project_dir.mkdir(parents=True)
         transcript = project_dir / f"{CALLER}.jsonl"

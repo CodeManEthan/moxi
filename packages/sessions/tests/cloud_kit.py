@@ -353,11 +353,12 @@ def fake_source() -> str:
 class Fake:
     """The fake `claude` of one test, on the terminal record's `PATH` alone."""
 
-    def __init__(self, tmp_path: Path, write_record):
+    def __init__(self, tmp_path: Path, short_base_dir: Path, write_record):
         self.bin_dir = tmp_path / "terminal-bin"
         self.bin_dir.mkdir()
-        #: The terminal record's `CLAUDE_CONFIG_DIR`, where the fake writes its copies.
-        self.config_dir = tmp_path / "terminal-claude"
+        #: The terminal record's `CLAUDE_CONFIG_DIR`, where the fake writes its copies: in
+        #: the short folder, for their paths' length (see `short_base_dir`).
+        self.config_dir = short_base_dir / "c"
         self.program = self.bin_dir / "fake_claude.py"
         self.program.write_text(fake_source(), encoding="utf-8")
         if WINDOWS:
@@ -428,10 +429,10 @@ def no_claude_path(value: str) -> str:
 
 
 @pytest.fixture
-def fake(tmp_path, terminal_record, monkeypatch, _sessions_logger) -> Fake:
+def fake(tmp_path, short_base_dir, terminal_record, monkeypatch, _sessions_logger) -> Fake:
     """A fake `claude` on the terminal record's `PATH`, never this process's; the record
     written and a one-copy scenario of `cloud_session()`."""
-    made = Fake(tmp_path, terminal_record)
+    made = Fake(tmp_path, short_base_dir, terminal_record)
     monkeypatch.setenv("PATH", no_claude_path(os.environ.get("PATH", "")))
     made.record()
     made.scenario()

@@ -26,8 +26,8 @@ KEY = "session_0123456789abcdefABCD"
 
 
 @pytest.fixture
-def home(tmp_path, monkeypatch, own_config):
-    home = tmp_path / "own-home"
+def home(tmp_path, short_base_dir, monkeypatch, own_config):
+    home = short_base_dir / "h"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
     if sys.platform == "win32":
@@ -64,13 +64,14 @@ def _live_session(home: Path) -> Path:
 
 def _pull_copy(root: Path, session_id: str, cwd: str) -> Path:
     """A pull's copy as Claude Code leaves it: bookkeeping lines with no `cwd` first, then
-    the session's lines, which name the pull folder, and a subagent's file."""
+    the session's lines, which name the pull folder, and a subagent's file, whose id is
+    short because its path is the longest here (see `short_base_dir`)."""
     t = ClaudeTranscript(root, session_id=session_id, cwd=cwd, project=_project_of(cwd))
     t.add({"type": "derived-from", "sessionId": session_id, "via": "subprocess"})
     t.add({"type": "file-history-snapshot", "messageId": "m1", "snapshot": {}})
     t.user("Reply with the word done.", origin="human")
     t.assistant("done")
-    t.subagent().write()
+    t.subagent("a1").write()
     return t.write()
 
 
@@ -161,11 +162,11 @@ def _spellings() -> list:
 
 @pytest.mark.parametrize("spelling", _spellings())
 def test_a_pull_s_copy_is_no_session_in_the_live_root_or_an_archive(
-        home, own_config, tmp_path, spelling, capsys):
+        home, own_config, short_base_dir, spelling, capsys):
     pull = cloud.pull_dir()
     pull.mkdir(parents=True)
     if spelling == "through-a-link":
-        link = tmp_path / "linked-state"
+        link = short_base_dir / "linked"
         try:
             link.symlink_to(pull.parent, target_is_directory=True)
         except OSError as exc:
@@ -175,7 +176,7 @@ def test_a_pull_s_copy_is_no_session_in_the_live_root_or_an_archive(
         cwd = str(pull).upper()
     else:
         cwd = str(pull)
-    archive = tmp_path / "archive"
+    archive = short_base_dir / "archive"
     archive.mkdir()
     write_config(own_config, f"[claude]\narchives = [{json.dumps(str(archive))}]\n")
     _live_session(home)
