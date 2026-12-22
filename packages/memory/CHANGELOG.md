@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `moxi memory export` and `moxi memory import` run on Windows too; they no longer
+  refuse there.
 - The snapshot-read guard covers Copilot and Muse. It reads Copilot's `Bash`, `Read`,
   `Grep`, `Glob`, `Write` and `Edit` by Copilot's fields, and Muse's `bash`,
   `bash_input`, `monitor`, `powershell`, `powershell_input`, `read_file`, `search`,
