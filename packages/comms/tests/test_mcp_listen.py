@@ -953,6 +953,14 @@ async def _sleepers() -> list[str]:
     the wake of its task, until its task runs and sleeps again: those count too, so a
     sleeper is named once whichever of these it is in."""
     loop = asyncio.get_running_loop()
+    # asyncio has no public way to list a loop's timers. A Python that renames these
+    # fails here and says so, and the timers are then to be read another way.
+    probe = loop.call_later(3600, print)
+    missing = [name for owner, names in ((loop, ("_scheduled", "_ready")),
+                                         (probe, ("_callback", "_args")))
+               for name in names if not hasattr(owner, name)]
+    probe.cancel()
+    assert not missing, f"asyncio in Python {sys.version.split()[0]} has no {missing}"
     held = [h for h in loop._scheduled if not h.cancelled()]
     ready = [h for h in loop._ready if not h.cancelled()
              and (isinstance(h, asyncio.TimerHandle)
