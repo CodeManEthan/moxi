@@ -9307,3 +9307,29 @@ launcher	packages/launcher/src/moxi_launcher/pagehandlers.py	"chosen": True, "fo
 launcher	packages/launcher/tests/test_browser_home_options.py	home_dir = str(ui_shell.env["HOME"])	keep	HOME	HOME
 launcher	packages/launcher/tests/test_browser_home_options.py	backup = str(ui_shell.env["HOME"]) + "/backup-account"	keep	HOME	HOME
 launcher	packages/launcher/tests/test_page.py	return [(a["id"], a["name"], a["marks"], a["chosen"], a["folder"])	keep	folder	folder
+moxi	packages/moxi/src/moxi/cli.py	"""The refusal of a `set` or `unset` that only the person at the keyboard may make,	keep	set	set
+moxi	packages/moxi/src/moxi/config.py	if module == names.HARNESS or op not in ("set", "unset"):	keep	set	set
+moxi	packages/moxi/tests/test_config_set.py	@pytest.mark.parametrize("argv", [("set", "demo", "name", "x"), ("unset", "demo", "name")],	keep	set	set
+moxi	packages/moxi/tests/test_config_set.py	ids=["set", "unset"])	keep	set	set
+moxi	packages/moxi/tests/test_config_set.py	assert run(capsys, "config", "set", "demo", "name", "kept")[0] == 0	keep	set	set
+moxi	packages/moxi/tests/test_config_set.py	assert run(capsys, "config", "set", "demo", "local.retain_days", "3")[0] == 0	keep	set	set
+moxi	packages/moxi/tests/test_config_set.py	assert config.person_only("demo", "name", "set", "x") is None	keep	set	set
+moxi	packages/moxi/tests/test_config_set.py	assert config.person_only("demo", "name", "set", "x") == "Letting {the} name go"	keep	set	set
+rounds	packages/rounds/src/moxi_rounds/cli.py	if as_text is listing.rounds_as_text and not (args.closed or args.as_json):	keep	closed	closed
+rounds	packages/rounds/src/moxi_rounds/small_fixes.py	flow = flow or _fix_only_flow(settings) or "NAME"	keep	NAME	NAME
+rounds	packages/rounds/tests/test_small_fixes.py	(GROUPED, ["set", "rounds", "projects", '{proj-a = {small_fixes = "any"}}'], PROJ),	keep	set	set
+rounds	packages/rounds/tests/test_small_fixes.py	(GROUPED, ["set", "rounds", "projects", '{proj-a = {idle_days = 3}}'], PROJ),	keep	set	set
+rounds	packages/rounds/tests/test_small_fixes.py	["set", "rounds", "defaults.small_fixes", "any"], "every project with no setting"),	keep	set	set
+rounds	packages/rounds/tests/test_small_fixes.py	(GROUPED, ["set", "rounds", "projects",	keep	set	set
+rounds	packages/rounds/tests/test_small_fixes.py	(GROUPED, ["set", "rounds", "defaults.small_fixes_least", "1"], PROJ),	keep	set	set
+rounds	packages/rounds/tests/test_small_fixes.py	(GROUPED, ["set", "rounds", "defaults.small_fixes_days", "0"], PROJ),	keep	set	set
+rounds	packages/rounds/tests/test_small_fixes.py	["set", "rounds", "defaults.small_fixes_days", "0"], "every project with no setting"),	keep	set	set
+rounds	packages/rounds/tests/test_small_fixes.py	["set", "rounds", "defaults.small_fixes", "grouped"], "every project with no setting"),	keep	set	set
+rounds	packages/rounds/tests/test_small_fixes.py	for argv in (["set", "rounds", "projects", '{proj-a = {small_fixes = "grouped"}}'],	keep	set	set
+rounds	packages/rounds/tests/test_small_fixes.py	["set", "rounds", "projects",	keep	set	set
+rounds	packages/rounds/tests/test_small_fixes.py	["set", "rounds", "defaults.small_fixes", "grouped"],	keep	set	set
+rounds	packages/rounds/tests/test_small_fixes.py	["set", "rounds", "defaults.idle_days", "4"],	keep	set	set
+rounds	packages/rounds/tests/test_small_fixes.py	["set", "rounds", "defaults.small_fixes_least", "2"],	keep	set	set
+rounds	packages/rounds/tests/test_small_fixes.py	["set", "rounds", "defaults.small_fixes_days", "1"]):	keep	set	set
+rounds	packages/rounds/tests/test_small_fixes.py	@pytest.mark.parametrize("why", ["timer on", "any", "on hold", "not due", "json", "closed",	keep	closed	closed
+rounds	packages/rounds/tests/test_small_fixes.py	argv = {"json": ["list", "--json"], "closed": ["list", "--closed"],	keep	closed	closed
