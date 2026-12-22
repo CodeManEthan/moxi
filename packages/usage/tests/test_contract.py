@@ -60,3 +60,16 @@ def test_interface_15_exports_read_only_signin_state():
     assert found.api.signin_states is signin.stored_all
     assert found.api.SigninResult is signin.Result
     assert {"SigninResult", "signin_state", "signin_states"} <= set(found.api.__all__)
+
+
+def test_interface_17_exports_the_observed_account():
+    from moxi import modules
+    from moxi_usage import client, module
+
+    assert 17 in module.INTERFACES and 16 not in module.INTERFACES
+    found = modules.load("usage", interface=17)
+    assert found.ok, found.state
+    assert found.api.observed_account is client.observed_account
+    assert "observed_account" in found.api.__all__
+    assert not modules.load("usage", interface=16).ok
+    assert not modules.load("usage", interface=18).ok

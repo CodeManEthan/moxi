@@ -1646,6 +1646,7 @@ class _Tick:
 
             mark_env = common.launch_env(
                 resolved.values, dict(os.environ if self.env is None else self.env))
+            observed = self._usage_observation(choice, selected, mark_env)
             marks_choice = ((stored_marks or MarkChoice(intended=False)) if again else
                             mark_choice(job, item, env=mark_env))
             request = launch_request(
@@ -1696,7 +1697,9 @@ class _Tick:
                          "usage_account": resolved.values.get(accounts.ACCOUNT),
                          "account_env": dict(choice.env),
                          "account_source": choice.source,
-                         **({"usage_started_at": time.time()} if selected else {}),
+                         **({"usage_started_at": time.time()}
+                            if selected or isinstance(observed, usage_client.Selected)
+                            else {}),
                          **git_at(cwd), **baseline, **_reuse_marks(planned, fresh_why),
                          **marks_choice.as_run(item.harness)})
             launch_detail = {"request_id": request_id, "entry": item.name,
@@ -1752,6 +1755,10 @@ class _Tick:
             if stored is None:
                 return None
             job = stored
+        if observed is not None:
+            job = self._begin_observation(job, item, request_id, observed, resolved)
+            if job is None:
+                return None
         launch_call = self.launch_call or api.launch
         current = job.runs[-1] if job.runs else {"n": 1}
         try:
@@ -1845,6 +1852,58 @@ class _Tick:
         except (ConfigError, LookupError, OSError, ValueError):
             return None
 
+    def _usage_observation(self, choice: accounts.Choice,
+                           selected: usage_client.Selected | None,
+                           launch_env: Mapping[str, str]
+                           ) -> usage_client.Selected | str | None:
+        """The account usage watches a launch under when it selects none: when the
+        choice is `unlisted`, or the core accounts list has no row of its harness. It is
+        the account whose source root the launch's own environment (`launch_env`) gives,
+        and it never changes the launch. That environment is handed to usage only when
+        it differs from the queue's, so a root set in sessions' config still holds.
+        Returns the account, the words of a usage fault (`_words`, else the
+        exception's type), or None."""
+        if selected is not None or (choice.id != accounts.UNLISTED
+                                    and accounts.configured(choice.harness, self.env)):
+            return None
+        queue_env = dict(os.environ if self.env is None else self.env)
+        try:
+            return usage_client.observe(
+                choice.harness, api=self.usage_api, env=self.env,
+                launch_env=None if dict(launch_env) == queue_env else launch_env)
+        except Exception as exc:  # noqa: BLE001 -- usage owns this boundary
+            return _words(exc) or type(exc).__name__
+
+    def _begin_observation(self, job: queue_store.Job, item: rotation.Entry,
+                           request_id: str, observed: usage_client.Selected | str,
+                           resolved) -> queue_store.Job | None:
+        """Begin usage's watch of a run it observes (`_usage_observation`) and keep the
+        handle on the run, or keep a usage fault there as `usage_error`; the run
+        launches either way. A run made again keeps a handle it has, and says so when the
+        account's source root changed meanwhile. None when the run's row moved on."""
+        runs = [dict(run) for run in job.runs]
+        run = runs[-1]
+        handle = run.get("usage_job")
+        if isinstance(observed, str):
+            run["usage_error"] = observed
+        elif handle is not None:
+            if handle.get("source_root") == observed.source_root:
+                return job
+            run["usage_error"] = "the usage account's source root changed before launch"
+        else:
+            started_at = run.get("usage_started_at")
+            if started_at is None:
+                run["usage_started_at"] = started_at = time.time()
+            model = resolved.values.get("model")
+            try:
+                run["usage_job"] = usage_client.begin(
+                    self.usage_api, request_id, item.name, observed, job.work,
+                    str(model) if model else None, float(started_at), env=self.env)
+                run.pop("usage_error", None)
+            except Exception as exc:  # noqa: BLE001 -- usage owns this boundary
+                run["usage_error"] = _words(exc) or type(exc).__name__
+        return queue_store.update(self.conn, job.seq, expect=("launching",), runs=runs)
+
     def _finish_usage(self, job: queue_store.Job, outcome: str, *,
                       session_id: str | None = None) -> None:
         """Close a passive observation for a launch that failed before settlement."""
@@ -1856,7 +1915,7 @@ class _Tick:
             runs[-1]["usage_result"] = usage_client.finish(
                 self.usage_api, handle, time.time(), outcome, session_id, env=self.env)
         except Exception as exc:  # noqa: BLE001 -- launch failure still must be recorded
-            runs[-1]["usage_error"] = str(exc)
+            runs[-1]["usage_error"] = _words(exc) or type(exc).__name__
         queue_store.update(self.conn, job.seq, expect=("launching",), runs=runs)
 
     def _write_room(self) -> None:
@@ -3061,7 +3120,7 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
                     getattr(row, "session_id", None) if row is not None else None,
                     env=env)
             except Exception as exc:  # noqa: BLE001 -- settlement itself must continue
-                run["usage_error"] = str(exc)
+                run["usage_error"] = _words(exc) or type(exc).__name__
     events = [queue_store.NewEvent("ended", {"state": state, "cause": outcome,
                                              "request_id": request_id})]
     if synthetic_event is not None:

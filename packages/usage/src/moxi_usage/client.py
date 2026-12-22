@@ -9,7 +9,7 @@ from typing import Any
 
 from moxi.paths import Layout
 
-from . import accounts, settings
+from . import accounts, harnesses, settings
 
 ACCOUNT_ENV = "MOXI_USAGE_ACCOUNT"
 STATE_HOME_ENV = "MOXI_USAGE_STATE_HOME"
@@ -79,9 +79,38 @@ def account_home(harness: str, usage_account: str | None = None, *,
     return AccountHome(account.id, harness, variable, value, account.source_root)
 
 
+def observed_account(harness: str, *, env: Mapping[str, str] | None = None,
+                     launch_env: Mapping[str, str] | None = None) -> AccountHome | None:
+    """The account a launch is observed under: the one its sessions root belongs to.
+
+    The root is the one sessions gives ``harness`` under ``launch_env``, the environment
+    the harness is started with (None: ``env``), and it is resolved among the accounts
+    read under ``env`` (`accounts.resolve`); the account marked default is never
+    evidence. The answer has no home variable and no value: it says which account the
+    launch's own home is, and never changes it. None when the root belongs to no
+    account or to several, when ``launch_env`` stamps another account
+    (`ACCOUNT_ENV`), and for a harness usage reads no sessions of. A stamp in ``env``
+    is not read. Raises what reading the config or working out the root raises.
+    """
+    if harness not in harnesses.SESSIONS:
+        return None
+    from moxi_sessions import api as sessions
+
+    root_env = env if launch_env is None else launch_env
+    root = accounts.normalize(sessions.root(harness, root_env), root_env)
+    account = accounts.resolve(harness, root, env=env)
+    if account is None:
+        return None
+    stamp = launch_env.get(ACCOUNT_ENV) if launch_env is not None else None
+    if stamp and stamp != account.id:
+        return None
+    return AccountHome(account.id, harness, None, None, account.source_root)
+
+
 def state_home(*, env: Mapping[str, str] | None = None) -> str:
     """The canonical usage state directory this process resolves."""
     return str(Layout("usage").state_dir(env))
 
 
-__all__ = ["ACCOUNT_ENV", "STATE_HOME_ENV", "AccountHome", "account_home", "state_home"]
+__all__ = ["ACCOUNT_ENV", "STATE_HOME_ENV", "AccountHome", "account_home", "observed_account",
+           "state_home"]

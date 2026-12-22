@@ -671,3 +671,99 @@ def test_a_source_session_copies_the_same_rows_the_claimed_view_gives(tmp_path):
     finally:
         conn.close()
     assert copied == {("a", 3), ("a", 4), ("b", 2), ("b", 5), ("c", 6)}
+
+
+# --- runs observed under the account their launch's root belongs to ----------------------
+
+def observed_row(tmp_path, harness):
+    """One usage row of `harness` at a home of its own, and the account a launch into
+    that home is observed under (`client.observed_account`), with its root."""
+    import os
+
+    from moxi import harnesses as harness_table
+    from moxi_usage import client
+
+    home = tmp_path / f"{harness}-home"
+    write_config(f'[[usage_account]]\nid = "main"\nname = "Main"\n'
+                 f'harness = "{harness}"\nhome = {json.dumps(str(home))}\n')
+    variable = harness_table.built_in()[harness].own_dir_env or "MUSE_SESSIONS_DIR"
+    observed = client.observed_account(harness, launch_env={
+        **os.environ, variable: str(home)})
+    assert observed is not None and observed.usage_account_id == "main"
+    return observed, accounts.by_id("main").source_root
+
+
+def job_rows():
+    conn = readings.open_store()
+    try:
+        names = ("run_id", "kind", "rotation_entry", "work", "outcome", "session_id",
+                 "session_state", "telemetry_state")
+        held = [dict(zip(names, row, strict=True)) for row in conn.execute(
+            f"SELECT {', '.join(names)} FROM usage_jobs ORDER BY kind, run_id")]
+        tokens = dict(conn.execute(
+            "SELECT run_id, count(*) FROM usage_job_tokens GROUP BY run_id").fetchall())
+        return held, tokens
+    finally:
+        conn.close()
+
+
+def test_an_observed_codex_run_joins_its_session_and_logs_its_entry(tmp_path, monkeypatch):
+    observed, root = observed_row(tmp_path, "codex")
+    add_file(tmp_path / "codex-home" / "sessions", "codex-session",
+             [request(1, 130), request(2, 140)])
+    monkeypatch.setattr(index, "pass_", indexed)
+    start = jobs.begin_job("run-c", "codex-lane", "codex", observed.usage_account_id,
+                           "build", "model-a", 120)
+    assert start.source_root == observed.source_root == root
+    result = jobs.finish_job(start, 180, "done", "codex-session")
+    assert (result.session_state, result.tokens) == ("matched", 2)
+    held, tokens = job_rows()
+    assert held == [{"run_id": "run-c", "kind": "run", "rotation_entry": "codex-lane",
+                     "work": "build", "outcome": "done", "session_id": "codex-session",
+                     "session_state": "matched", "telemetry_state": "complete"}]
+    assert tokens == {"run-c": 2}
+
+
+@pytest.mark.parametrize("harness", ["muse", "grok"])
+def test_an_observed_run_with_no_session_is_logged_and_its_tokens_stay_with_the_source(
+        tmp_path, monkeypatch, harness):
+    from pathlib import Path
+
+    observed, root = observed_row(tmp_path, harness)
+    add_file(Path(root), "own-session", [request(1, 130), request(2, 140)],
+             harness=harness)
+    monkeypatch.setattr(index, "pass_", indexed)
+    start = jobs.begin_job("run-h", f"{harness}-lane", harness,
+                           observed.usage_account_id, "review", None, 120)
+    first = jobs.finish_job(start, 180, "done", None)
+    assert first.session_state == "missing" and first.tokens == 0
+    assert jobs.ingest_source_sessions() == 1
+    held, tokens = job_rows()
+    run = next(row for row in held if row["kind"] == "run")
+    assert run == {"run_id": "run-h", "kind": "run", "rotation_entry": f"{harness}-lane",
+                   "work": "review", "outcome": "done", "session_id": None,
+                   "session_state": "missing", "telemetry_state": "unavailable"}
+    source = next(row for row in held if row["kind"] == "source-session")
+    assert source["session_id"] == "own-session"
+    assert "run-h" not in tokens and tokens == {source["run_id"]: 2}
+    assert jobs.finish_job(start, 180, "done", None) == first
+    assert job_rows() == (held, tokens)
+
+
+@pytest.mark.parametrize("harness", ["muse", "grok"])
+def test_an_observed_run_with_its_session_holds_the_tokens_and_no_source_row(
+        tmp_path, monkeypatch, harness):
+    from pathlib import Path
+
+    observed, root = observed_row(tmp_path, harness)
+    add_file(Path(root), "run-session", [request(1, 130), request(2, 140)],
+             harness=harness)
+    monkeypatch.setattr(index, "pass_", indexed)
+    start = jobs.begin_job("run-s", f"{harness}-lane", harness,
+                           observed.usage_account_id, "review", None, 120)
+    result = jobs.finish_job(start, 180, "done", "run-session")
+    assert (result.session_state, result.tokens) == ("matched", 2)
+    assert jobs.ingest_source_sessions() == 0
+    held, tokens = job_rows()
+    assert [row["kind"] for row in held] == ["run"]
+    assert held[0]["session_id"] == "run-session" and tokens == {"run-s": 2}
