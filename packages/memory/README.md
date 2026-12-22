@@ -348,8 +348,7 @@ the doctor work on the imported index as on any. `moxi config unset memory impor
 turns ingest back on; `moxi memory reindex` then builds the index from the machine's own
 transcripts.
 
-Export and import run on Linux and macOS only; ingest, search and the doctor run on
-Windows too.
+Export, import, ingest, search and the doctor run on Linux, macOS and Windows.
 
 ### Memory snapshots
 

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `moxi memory export` and `moxi memory import` run on Windows too; they no longer
+  refuse there.
+- On Windows an archive folder that lists nothing is no longer taken as answering when
+  memory read sources from it: the count of sources read from under a folder now goes by
+  Windows' separator, where before it found none.
 - The snapshot-read guard covers Copilot and Muse. It reads Copilot's `Bash`, `Read`,
   `Grep`, `Glob`, `Write` and `Edit` by Copilot's fields, and Muse's `bash`,
   `bash_input`, `monitor`, `powershell`, `powershell_input`, `read_file`, `search`,
