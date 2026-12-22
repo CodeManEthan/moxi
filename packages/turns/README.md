@@ -119,6 +119,15 @@ calls and its subagents' through turns' plugin (below, "Under turns' OpenCode ho
 `moxi_turns.opencode.launch_config(options, instructions_path)` gives the config
 object the host lays into its server.
 
+Each long-lived turns process also records the Moxi code it holds and the harness plugin
+copy placed for it. The socket's `session` answer includes `code`: `current`, `old` or
+`unknown`, the packages that changed, the update time, why an answer is unknown, and
+`asked`, which stays empty for now. The answer never waits for installed files to be
+compared, so the first read after an update can be `unknown` while they are, and a read a
+moment later settles it. `moxi doctor turns` warns only for old code, or for an endpoint
+from before this reading existed that started before the last update, and says how to
+restart the session; an unknown reading stays healthy and says why it cannot be judged.
+
 ACP sessions run under `moxi-turns-acp-host`. The host starts one agent process per
 session, speaks newline-framed JSON-RPC over its standard input and output, and serves the
 same turns endpoint as the other adapters. This path runs on Linux, macOS and Windows and

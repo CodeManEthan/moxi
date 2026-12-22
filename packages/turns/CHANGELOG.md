@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Every long-lived turns process now reports whether it holds Moxi code or a placed
+  harness plugin from before an update. The socket `session` answer carries `code`, and
+  `moxi doctor turns` warns for old sessions with their changed packages and how to
+  restart them, while leaving an unknown reading healthy. Neither waits for installed
+  files to be compared, so a first read after an update can be unknown and a later one
+  settles it.
 - An endpoint that loads the registered modules' listeners refuses to start when the
   session's environment puts one of Moxi's places elsewhere than its own process's
   environment does, before any listener is imported. The listeners, their threads and

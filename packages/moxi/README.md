@@ -213,7 +213,9 @@ background comparison of the hashes and never wait for it: until it ends a look 
 old, or one is missing for under a minute, the answer stays `unknown`, and the next
 comparison starts when a stamp moves again or that minute is over. Once `old`, a process
 stays `old`. On the first read, a RECORD newer than the process means the process started
-during that update and is `old`. A command that installs and then runs Python in the same
+during that update and is `old`. On Linux the process's start comes from `/proc`, floored to
+at most about 20 ms early, not from psutil, which can read it up to a second early; elsewhere,
+or when `/proc` can't be read, psutil's start is used. A command that installs and then runs Python in the same
 process counts as one process, so it can be asked once to restart; a session started from
 an installed environment does not span its own install. An editable install is `unknown`,
 because its RECORD does not move with its source.
