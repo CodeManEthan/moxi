@@ -30,7 +30,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 
 from moxi import proc
@@ -99,10 +99,17 @@ class Git:
 
     def _run(self, *args: str, ok: tuple[int, ...] = (0,),
              stdin_data: str | None = None) -> tuple[int, str]:
+        done = self._done(args, ok, "" if stdin_data is None else stdin_data)
+        return done.returncode, done.stdout or ""
+
+    def _done(self, args: Sequence[str], ok: tuple[int, ...],
+              stdin_data: str | bytes) -> subprocess.CompletedProcess:
+        """`git` with `args`, ended with a code of `ok`: its output is text when
+        `stdin_data` is, else bytes."""
         argv = ["git", "-C", str(self.root), *args]
         try:
             done = proc.run(argv, timeout_s=GIT_TIMEOUT_S, env=git_env(),
-                            stdin_data="" if stdin_data is None else stdin_data)
+                            stdin_data=stdin_data)
         except FileNotFoundError:
             raise GitError(argv, "could not run: no git is on PATH") from None
         except OSError as exc:
@@ -110,9 +117,11 @@ class Git:
         except subprocess.TimeoutExpired:
             raise GitError(argv, f"gave no answer in {GIT_TIMEOUT_S:g} seconds") from None
         if done.returncode not in ok:
-            said = " ".join((done.stderr or "").split())[:200]
+            err = done.stderr or ""
+            err = err.decode("utf-8", "replace") if isinstance(err, bytes) else err
+            said = " ".join(err.split())[:200]
             raise GitError(argv, f"exited {done.returncode}" + (f": {said}" if said else ""))
-        return done.returncode, done.stdout or ""
+        return done
 
     def _lines(self, *args: str, ok: tuple[int, ...] = (0,)) -> list[str]:
         return self._run(*args, ok=ok)[1].split()
@@ -330,13 +339,17 @@ class Git:
 
     def text_at(self, commit: str, path: str) -> str | None:
         """The text of the file `path` (`/`-separated, from the repo's top) at `commit`,
-        or None when the commit holds no file there."""
-        out = self._run("cat-file", "--batch", stdin_data=f"{commit}:{path}\n")[1]
-        head, _newline, body = out.partition("\n")
+        or None when the commit holds no file there; every line ends in a line feed,
+        whatever ends it in the file. Raises `UnicodeDecodeError` when the file is not
+        UTF-8 text. It is decoded here: Windows reads a command's output in a thread,
+        where that error would be lost and the output read as empty."""
+        out = self._done(("cat-file", "--batch"), (0,), f"{commit}:{path}\n".encode()).stdout
+        head, _newline, body = (out or b"").partition(b"\n")
         parts = head.split()
-        if len(parts) != 3 or parts[1] != "blob":
+        if len(parts) != 3 or parts[1] != b"blob":
             return None
-        return body[:-1] if body.endswith("\n") else body
+        text = body.removesuffix(b"\n").decode("utf-8")
+        return text.replace("\r\n", "\n").replace("\r", "\n")
 
     def is_file_at(self, commit: str, path: str) -> bool:
         """Whether `commit` holds a file (not a folder) at `path`, read as `text_at`
