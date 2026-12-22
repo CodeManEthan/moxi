@@ -15,7 +15,8 @@ from pathlib import Path
 import pytest
 
 from conftest import write_config
-from moxi_turns import codex_hooks, doctor
+from moxi_turns import code as turns_code
+from moxi_turns import codex_hooks, doctor, old_code
 from moxi_turns.acp import antigravity, host as acp_host, profiles
 from moxi_turns.acp.host import launch
 from moxi_turns.guards import GUARDS, Found, Guard, On, ToolCall, touched_files
@@ -193,6 +194,61 @@ def test_no_prompt_carries_moxis_context(turns_env, home, tmp_path):
         prompt = next(f for f in log() if f.get("method") == "session/prompt")
         assert prompt["params"]["prompt"] == [
             {"type": "text", "text": "Message from comms:\n\n/compact"}]
+
+
+OLD_LINE = "Finish what you are doing, write your handoff, then restart."
+
+
+@pytest.fixture
+def held_code(monkeypatch) -> dict:
+    """A launch stamped with `OLD_LINE`; its code reads old once `value` is set to it."""
+    state = {"value": "current"}
+
+    class Reading:
+        def __init__(self, harness, env, *, plugin_file=None):
+            pass
+
+        def look(self):
+            return {"state": state["value"], "packages": [], "since": None, "why": None}
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(turns_code, "Held", Reading)
+    monkeypatch.setattr(old_code, "harness_above", lambda pid, env, view=None: None)
+    monkeypatch.setenv(old_code.OLD_CODE_LINE_ENV, OLD_LINE)
+    return state
+
+
+def prompts(log) -> list[str]:
+    return ["\n".join(block["text"] for block in f["params"]["prompt"]) for f in log()
+            if f.get("method") == "session/prompt"]
+
+
+def test_the_old_code_line_is_not_counted_where_no_context_is_sent(
+        turns_env, home, tmp_path, held_code):
+    held_code["value"] = "old"
+    with hosted(tmp_path) as (_host, endpoint, log):
+        sent = endpoint.deliver("hello", by="page")
+        endpoint.wait(sent.id, "ended", WAIT_S)
+        assert endpoint.session()["code"]["asked"] == []
+        assert OLD_LINE not in "".join(prompts(log))
+
+
+def test_a_held_steer_leaves_the_old_code_line_for_the_next_prompt(
+        turns_env, home, tmp_path, held_code):
+    with hosted(tmp_path) as (host, endpoint, log):
+        host.profile = replace(host.profile, prompt_context=lambda _sign_in: "inline")
+        endpoint.deliver("work", by="page")
+        until(lambda: host._pending is not None)  # noqa: SLF001
+        held_code["value"] = "old"
+        steer = endpoint.steer("finish", by="page")
+        endpoint.wait(steer.id, "ended", WAIT_S)
+        assert endpoint.session()["code"]["asked"] == []
+        later = endpoint.deliver("later", by="page")
+        endpoint.wait(later.id, "ended", WAIT_S)
+        assert len(endpoint.session()["code"]["asked"]) == 1
+        assert [OLD_LINE in text for text in prompts(log)] == [False, False, True]
 
 
 # -- steers ------------------------------------------------------------------------------

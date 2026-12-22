@@ -1080,8 +1080,12 @@ class AcpHost(Harness):
                 return
             sent = self._steer_requests.pop(delivery.id, None)
             turn_id = (self._next_turn if sent is not None else None) or uuid.uuid4().hex
-            context = self.endpoint.prompt(delivery.text, delivery.by,
-                                           delivery_id=delivery.id)
+            # The agent never sees an answer to a held steer, which it already has, nor
+            # one its profile sends no context for: neither may count as given.
+            context = self.endpoint.prompt(
+                delivery.text, delivery.by, delivery_id=delivery.id,
+                passed_on=sent is None
+                and self.profile.prompt_context(self.sign_in) == "inline")
             self._turn_id = turn_id
             self._delivery_id = delivery.id
             self._turn_activity = False
