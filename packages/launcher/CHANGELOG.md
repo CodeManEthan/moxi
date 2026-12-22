@@ -255,6 +255,13 @@
   rest of a brief and the deliveries `own-and-deliveries` admits do neither, and a prompt
   that starts a new child has no such line. With a turns older than interface
   8 prompts are steered as before, and the feeder's log says so once a run.
+- A slot launch the run queue made no longer keeps its slot when it fails at a startup
+  screen: its session is ended once the launch is recorded failed, and the slot takes the
+  next launch. With `startup.trust_dialog` off, a queued Claude launch whose folder Claude
+  Code does not trust is refused before it takes a slot (`folder-untrusted`). A launch you
+  make yourself still stays in its slot for you to attach to.
+- The notice of a queued job whose launch failed carries the launch's own words after the
+  reason, such as the folder and the setting that would let it through.
 - Two launch rows for a session with a stop mark, also `queue add` flags. `stop_at_commit`
   holds it to wrapping up from its first commit past its context notice; `hand_in_root`
   names an existing folder it may still write its `.md` notes in, over the one a queued

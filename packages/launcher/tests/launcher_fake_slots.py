@@ -57,6 +57,8 @@ The script's keys, each with its default:
   (null while the pane lives).
 - `run`: true to really run the command, detached, with the env and cwd it was given; its
   pid is the pane's. Otherwise the pane's pid is `pane_pid` (4343).
+- `pane_ends`: true to read a slot placed in this process `ended` and launchable once the
+  process behind its pane has ended, as slots reads a dead pane (false).
 - `frames`: what each `read_screen` sees in turn, the last repeated: `{"screen": NAME or
   null, "full": true, "dead": false, "rows": [...]}`, NAME a screen constant's name; the
   read gives that `Screen` itself, as slots does. `dead` is the pane's `pane_dead`, `rows`
@@ -81,6 +83,8 @@ import subprocess
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from moxi import proc
 
 DIR = "LAUNCHER_FAKE_SLOTS"
 
@@ -389,6 +393,9 @@ def _listed(key, entry: dict, plan: dict) -> Slot:
         if placed is not None:
             fields.update(pane_id="%7", window_id="@3", pane_pid=placed["pid"],
                           dead_status=plan.get("dead_status"))
+            if plan.get("pane_ends") and (placed["ident"] is None
+                                          or not proc.alive(placed["ident"])):
+                fields.update(state="ended", launchable=True)
     return make_slot(number, fields.pop("state"), launchable=fields.pop("launchable"), **fields)
 
 
@@ -426,7 +433,7 @@ def _place(plan: dict, number, label, meta, pid: int) -> None:
     plan.setdefault("slots", {})[str(number)] = {
         "state": "occupied", "launchable": False, "label": label, "meta": meta}
     _save(plan)
-    _turns.placed[str(number)] = {"pid": pid}
+    _turns.placed[str(number)] = {"pid": pid, "ident": proc.identity(pid)}
 
 
 def _raise(how: str, tmux_call: str) -> None:
