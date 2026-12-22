@@ -1,0 +1,20 @@
+{
+  "tip": "ab1b257c5eae9b6892eda0f981f952d4ae4ace12",
+  "base": "74fc50bc30f5ed001bf260155f300b64bdfe49c6",
+  "command": "uv run --locked moxi-dev check --base 74fc50bc30f5ed001bf260155f300b64bdfe49c6",
+  "exit": 1,
+  "packages": {
+    "moxi": "not run"
+  },
+  "failed_ids": [
+    "static: renames leftover 'set': packages/moxi/src/moxi/cli.py:1421, packages/moxi/src/moxi/units/_turn_on.py:45,48,95,101, packages/moxi/tests/test_config_set.py:1145,1167,1188,1221,1260 and 5 more"
+  ],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {},
+  "duration_s": 401,
+  "notes": "Static step renames failed (all flagged lines are new in this build, none in BASE), so the check stopped before the suites; moxi's suite never ran. git 2.43.0 (git-core PPA blocked by proxy); Chromium 1243 symlinked as 1248 and launches.",
+  "failure_text": {
+    "static: renames leftover 'set': packages/moxi/src/moxi/cli.py:1421, packages/moxi/src/moxi/units/_turn_on.py:45,48,95,101, packages/moxi/tests/test_config_set.py:1145,1167,1188,1221,1260 and 5 more": "moxi-dev check: renames: leftover: packages/moxi/src/moxi/cli.py:1421: comment still cites 'set'\nmoxi-dev check: renames: leftover: packages/moxi/src/moxi/units/_turn_on.py:45: string lookup still names 'set'\nmoxi-dev check: renames: leftover: packages/moxi/src/moxi/units/_turn_on.py:48: string lookup still names 'set'\nmoxi-dev check: renames: leftover: packages/moxi/src/moxi/units/_turn_on.py:95: comment still cites 'set'\nmoxi-dev check: renames: leftover: packages/moxi/src/moxi/units/_turn_on.py:101: string lookup still names 'set'\nmoxi-dev check: renames: leftover: packages/moxi/tests/test_config_set.py:1145: string lookup still names 'set'\nmoxi-dev check: renames: leftover: packages/moxi/tests/test_config_set.py:1167: string lookup still names 'set'\nmoxi-dev check: renames: leftover: packages/moxi/tests/test_config_set.py:1188: string lookup still names 'set'\nmoxi-dev check: renames: leftover: packages/moxi/tests/test_config_set.py:1221: string lookup still names 'set'\nmoxi-dev check: renames: leftover: packages/moxi/tests/test_config_set.py:1260: string lookup still names 'set'\nmoxi-dev check: renames: and 5 more; `uv run moxi-dev rename --dry-run` lists every one"
+  }
+}
