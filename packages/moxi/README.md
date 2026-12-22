@@ -211,9 +211,11 @@ map a package name to a placed copy, such as a harness plugin, that the process 
 again after a restart. `moxi.code.look(held)` returns `state` (`current`, `old` or
 `unknown`), the changed `packages`, the update time in `since`, and an explanation in
 `why` when it cannot decide. Imports and looks read only the stamps of the RECORDs and
-placed files, and note which files are loaded. When a stamp moved they start one
-background comparison of the hashes and never wait for it: until it ends a look answers
-`unknown`, and a later look gives what it found. While the newest RECORD is under a minute
+placed files, note which files are loaded, and check whether a package new to the process
+is installed. When a stamp moved, or such a package is there, they start one background
+comparison of the hashes and never wait for it: until it ends a look answers `unknown`,
+and a later look gives what it found. Asking for a package that isn't installed changes
+nothing. While the newest RECORD is under a minute
 old, or one is missing for under a minute, the answer stays `unknown`, and the next
 comparison starts when a stamp moves again or that minute is over. Once `old`, a process
 stays `old`. On the first read, a RECORD newer than the process means the process started

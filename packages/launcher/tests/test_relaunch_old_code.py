@@ -888,6 +888,53 @@ def test_the_cores_unsettled_answers_are_read_as_not_yet_known(install, monkeypa
     assert oldcode.unsettled(written) and not oldcode.is_old(written)
 
 
+@pytest.mark.parametrize("state", ["old", "current"])
+def test_a_launch_check_that_asks_for_absent_modules_lets_the_job_go_on(
+        rig, install, monkeypatch, state):
+    """The job's own order, launch check and then its own look, with the core's real held
+    code and modules that aren't installed: the run goes on to the exit at once."""
+    held_code = install.code.Held
+    before_load = held_code._before_load
+
+    def before_load_of_the_install(self, fullname):
+        # What the job itself loads late is in no package of the made-up install.
+        if fullname.startswith(DEMO):
+            before_load(self, fullname)
+
+    monkeypatch.setattr(held_code, "_before_load", before_load_of_the_install)
+    monkeypatch.setattr(install.code, "_own_start", lambda: time.time() - 30)
+    install.put({"moxi_olddemo/__init__.py": "VALUE = 1\n"})
+    importlib.import_module(DEMO)
+    rig.own = oldcode.Own.make()
+    assert settled(rig.own.held)["state"] == "current"
+    absent = [f"{DEMO}_{name}" for name in ("comms", "projects", "notes")]
+    asked, looks = [], []
+
+    def launch_check(request):
+        for name in absent:
+            with pytest.raises(ModuleNotFoundError):
+                importlib.import_module(name)
+            asked.append(name)
+
+    real_look = oldcode.Own.look
+
+    def look(self):
+        found = real_look(self)
+        if asked:
+            looks.append(found["state"])
+        return found
+
+    monkeypatch.setattr(oldcode.Own, "look", look)
+    rig.check = launch_check
+    rig.session.code = CODES[state]
+    run_id = rig.asked_at_work()
+    assert rig.ended(run_id) == ("relaunched", None)
+    assert rig.session.exits == [4]
+    # The respawn runs the check once more; the look after the first settled it.
+    assert asked[:3] == absent and looks == ["current"]
+    assert "again" not in rig.kinds(run_id)
+
+
 def test_other_unknowns_are_no_unsettled_answer():
     assert not oldcode.unsettled(EDITABLE)
     assert not oldcode.unsettled({"state": "unknown", "why": "the held-code check failed"})

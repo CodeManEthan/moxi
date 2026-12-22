@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `moxi.code`: asking for a Moxi package that isn't installed no longer makes `look`
+  answer `unknown` for a minute. It is no sign of an update until this process loads a
+  file of it. A launcher relaunch on an install without comms, projects or notes went
+  back to its wait each minute because of it, and never restarted the session.
 - New `moxi.files.windows_retry(step)`: calls `step`, and on Windows tries it again while
   it raises `PermissionError`, for as long as `replace` does, so a read of a file another
   process replaces waits out the replace there. Elsewhere it calls `step` once.
