@@ -1,0 +1,22 @@
+{
+  "tip": "40a0680d6ff149a6c06ad239e071229ea9b84f84",
+  "base": "521877ea56c48fec7ef0985555e4f3dfd814d24e",
+  "command": "uv run --locked moxi-dev check --base 521877ea56c48fec7ef0985555e4f3dfd814d24e",
+  "exit": 1,
+  "packages": {
+    "rounds": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/rounds/tests/test_check_slots.py::test_a_first_pid_match_carrying_another_tag_is_not_the_run"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "rounds": 5
+  },
+  "duration_s": 1602,
+  "notes": "All static steps passed; rounds: 1 failed, 9666 passed, 5 skipped; the one failure passed its rerun alone (flaky). Sandbox git is 2.43.0 (git-core PPA blocked); memory not capped (no systemd user manager).",
+  "failure_text": {
+    "packages/rounds/tests/test_check_slots.py::test_a_first_pid_match_carrying_another_tag_is_not_the_run": "    def test_a_first_pid_match_carrying_another_tag_is_not_the_run(started):\n        one = started([PY, \"-c\", SLEEP], tag=a_tag())\n>       assert not check_line.run_alive(record(one, tag=a_tag()))\nE       AssertionError: assert not True\nE        +  where True = <function run_alive at 0x7fc805ab8fe0>({'run_tag': 'd2e421436b0441d9ba43f250535714ff', 'run_pid': 18958, 'run_started': 1797964351.54})\nE        +    where <function run_alive at 0x7fc805ab8fe0> = check_line.run_alive\nE        +    and   {'run_tag': 'd2e421436b0441d9ba43f250535714ff', 'run_pid': 18958, 'run_started': 1797964351.54} = record(<Popen: returncode: None args: ['/home/user/moxi/.moxi-dev/env-3.12/bin/pyth...>, tag='d2e421436b0441d9ba43f250535714ff')\nE        +      where 'd2e421436b0441d9ba43f250535714ff' = a_tag()\n"
+  }
+}
