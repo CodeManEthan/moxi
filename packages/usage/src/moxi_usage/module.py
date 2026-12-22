@@ -23,7 +23,10 @@
 #: bundle converter and account planner: `usage_points`, `job_usage_points`,
 #: `usage_point_jobs`, their result types, and the bundle constants. Interface 15 is 14
 #: plus the read-only stored sign-in reads: `signin_state`, `signin_states` and
-#: `SigninResult`. A caller that needs a name
+#: `SigninResult`.
+#: This version doesn't offer interfaces 16 and 17.
+#: Interface 18 is 15 plus `session_estimates` and its `SessionEstimate`: the models a
+#: session was told have estimated marks. A caller that needs a name
 #: asks for the interface that adds it or a later one; one written against 1 still loads.
 INTERFACES = frozenset({
     1,
@@ -41,6 +44,7 @@ INTERFACES = frozenset({
     13,
     14,
     15,
+    18,
 })
 API = "moxi_usage.api"
 CLI = "moxi_usage.cli:main"
