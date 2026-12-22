@@ -1,10 +1,14 @@
-"""The shared fixtures' own promises: where `turns_env` puts the runtime root."""
+"""The shared fixtures' own promises: where `turns_env` puts the runtime root, and that a
+Codex app-server's socket under it fits Windows' limit."""
 
 from __future__ import annotations
 
 import os
+from pathlib import PureWindowsPath
 
 from moxi_dev.testing import short_root
+
+from moxi_turns import protocol, unix_link
 
 
 def test_turns_env_s_root_is_in_the_test_s_short_dir_not_pytest_s_temp_root(
@@ -16,5 +20,18 @@ def test_turns_env_s_root_is_in_the_test_s_short_dir_not_pytest_s_temp_root(
     base = os.path.realpath(tmp_path_factory.getbasetemp())
     assert os.path.commonpath([root, short]) == short != root
     assert os.path.commonpath([root, base]) != base
-    assert os.environ["MOXI_TURNS_RUNTIME_DIR"] == str(turns_env / "rt")
+    assert os.environ["MOXI_TURNS_RUNTIME_DIR"] == str(turns_env)
     assert os.environ["MOXI_TURNS_CONFIG_HOME"] == str(turns_env / "cfg")
+
+
+def test_a_codex_socket_under_turns_env_fits_windows_limit_for_a_20_character_user(
+        turns_env, make_endpoint, monkeypatch):
+    ep, harness = make_endpoint()
+    codex_dir = ep.dir.with_name(ep.dir.name.replace(harness.name, "codex", 1))
+    below = (codex_dir / protocol.CODEX_APP_SOCK).relative_to(os.path.realpath(short_root()))
+    # The short directory of a test there: the process's, the run's and the test's own.
+    short = PureWindowsPath("C:/Users", "u" * 20, "AppData/Local/Temp", "mx-abc123", "r", "t")
+    path = short.joinpath(*below.parts)
+    with monkeypatch.context() as patch:
+        patch.setattr(unix_link, "_WINDOWS", True)
+        assert unix_link.refusal(path) is None
