@@ -129,7 +129,7 @@ from . import (builds, check_line, checking, cloud_check, folders, gitreads, log
                queue_count, quiet, write)
 from . import settings as own
 from . import state as states
-from .errors import Locked, Refused, RoundsError, Unmet
+from .errors import Locked, Refused, RoundsError, UnfencedTest, Unmet
 from .gitreads import Git
 
 #: The record of a send about to be made, and of what became of it.
@@ -796,6 +796,8 @@ class Checked:
                           f"branch: {branch}"))
         try:
             return judge(api.fire(task, text))
+        except UnfencedTest:
+            raise
         except Exception as exc:
             return Answer(UNCLEAR, why=_line(f"the start failed: {exc}"))
 
