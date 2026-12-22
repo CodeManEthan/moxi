@@ -18,6 +18,22 @@
   are read as before. A check by CI is read as before.
 - The lander reruns alone, at most twice, a job still red after a red run's one rerun
   that ended cancelled in its attempt before, before it lists failures or halves.
+- The rounds notice pass lists the stages that read ready with nobody on them. A stage
+  of an open round whose commission reads ready, with no build, recorded start, open
+  queue job or hold, keeps a `ready` row in `stalls.jsonl`; once it has read ready for
+  `defaults.ready_notice_days` (new, 7, 0 through 90, project-overridable; 0 sends no
+  list), the queue owner and the round's lead are told it once, in a list sent at most
+  once a day to each. `moxi rounds list` shows each such stage on its round's line, and
+  its JSON row has `ready_stages`. `moxi-rounds-notices --ready-list` prints what a pass
+  would send, and to whom, and writes nothing. `notices.tell_stalls` switches it too.
+- The next `moxi rounds fold` of a design needs an `[[exists]]` row naming every build
+  stage it still has to finish: for each mechanism the design adds, the existing code or
+  command that does the same or nearly the same (`found`, paths read at `exists_at`), and
+  whether it is reused, extended or built new and why. A design already verified gains
+  its rows with `fold --records-only --record PTR`. A full design pass over a version
+  with rows says `exists = "searched"` in its report, and a finding of what the rows
+  missed is major with `missed`. A project turns the rows off with `exists_check =
+  false` in its `[projects.<key>]` table.
 - The lander holds a critical hold while a member at a level that runs alone is in the
   queue: no other batch is built, each running batch is let finish when its CI left is
   under the new `let_finish_minutes` (10 by default; 0 to 240) or else ended with its

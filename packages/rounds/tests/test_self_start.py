@@ -88,8 +88,8 @@ def planned(repo, tmp_path, capsys, write_config):
         opening.open_round(name, description="a placeholder round", by="planner",
                            flow="full", lead=LEAD)
         own_dir = round_dir(tmp_path, name)
-        (own_dir / "design.md").write_text(design_kit.with_round_line(
-            "# A design\n\n```toml rounds\n" + stage_rows(**rows) + "\n```\n"),
+        (own_dir / "design.md").write_text(design_kit.with_rows(design_kit.with_round_line(
+            "# A design\n\n```toml rounds\n" + stage_rows(**rows) + "\n```\n")),
             encoding="utf-8")
         freezing.freeze(name, by="scout")
         ruling.rule(name, item="skip:verify-design", record=PTR, by="planner")
@@ -348,10 +348,10 @@ def test_an_unreadable_project_log_stops_only_that_projects_starts(
     opening.open_round(other, description="another placeholder round", by="planner",
                        flow="full", lead=LEAD)
     other_dir = tmp_path / "notes-b" / "rounds" / "b-round"
-    (other_dir / "design.md").write_text(design_kit.with_round_line(
+    (other_dir / "design.md").write_text(design_kit.with_rows(design_kit.with_round_line(
         "# A design\n\n```toml rounds\n"
         + stage_rows(repo="proj-b", b1_branch="work-b", b2_branch="other-b")
-        + "\n```\n"), encoding="utf-8")
+        + "\n```\n")), encoding="utf-8")
     freezing.freeze(other, by="scout")
     ruling.rule(other, item="skip:verify-design", record=PTR, by="planner")
     finished(other_dir)
@@ -918,9 +918,9 @@ def test_the_design_block_declares_needs_and_a_later_block_only_adds(planned, tm
     own_dir = planned(b2_needs=(f"{OTHER}:B1",))
     assert folded(own_dir).stages[1].needs == (f"{OTHER}:B1",)
 
-    (own_dir / "design.md").write_text(design_kit.with_round_line(
+    (own_dir / "design.md").write_text(design_kit.with_rows(design_kit.with_round_line(
         "# A design\n\n```toml rounds\n" + stage_rows(b2_needs=(f"{OTHER}:B2",))
-        + "\n```\n"), encoding="utf-8")
+        + "\n```\n")), encoding="utf-8")
     freezing.freeze(ROUND, by="scout")
 
     assert folded(own_dir).stages[1].needs == (f"{OTHER}:B1", f"{OTHER}:B2")
@@ -933,9 +933,9 @@ def test_a_need_the_operator_took_off_stays_off_when_a_later_block_still_lists_i
                            by="planner")
     assert folded(own_dir).stages[1].needs == ()
 
-    (own_dir / "design.md").write_text(design_kit.with_round_line(
+    (own_dir / "design.md").write_text(design_kit.with_rows(design_kit.with_round_line(
         "# A design\n\n```toml rounds\n" + stage_rows(b2_needs=(f"{OTHER}:B1",))
-        + "\n# edited\n```\n"), encoding="utf-8")
+        + "\n# edited\n```\n")), encoding="utf-8")
     capsys.readouterr()
     assert main(["fold", ROUND, "--as", "scout"]) == 0
 
@@ -947,8 +947,8 @@ def test_a_need_the_operator_took_off_stays_off_when_a_later_block_still_lists_i
 
 def fold_with(own_dir: Path, **rows) -> None:
     """Fold the design of the round at `own_dir`, written again with `rows`."""
-    (own_dir / "design.md").write_text(design_kit.with_round_line(
-        "# A design\n\n```toml rounds\n" + stage_rows(**rows) + "\n```\n"),
+    (own_dir / "design.md").write_text(design_kit.with_rows(design_kit.with_round_line(
+        "# A design\n\n```toml rounds\n" + stage_rows(**rows) + "\n```\n")),
         encoding="utf-8")
     assert main(["fold", ROUND, "--as", "scout"]) == 0
 

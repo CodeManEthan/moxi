@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- The run queue shares each lane's places between projects. A job counts as its round's
+  project, else as the registered project of its folder (projects' `for_paths`), else as
+  `(none)`; the pick takes the projects by turns, the fewest running first, a tie to the
+  one that has waited longest, and a job passes a free place over (`share <entry>`,
+  `share commands`) while another project with fewer jobs running there has a job
+  waiting for it. Only a level that runs alone goes ahead of every project; the urgent
+  mark, `queue first` and the other levels order the jobs inside their project. `queue
+  list` shows the merged order and each waiting job's project (`project` in `--json`),
+  and `queue show`, `queue first`, `replace` and `queue add`'s count of the jobs ahead
+  follow it.
+- A session launched to relaunch itself (`--recycle-at-limit relaunch`) is asked to
+  restart once Moxi is updated while it runs: its launch carries a line turns gives the
+  session when part of its code is old, unless `relaunch.after_update` is off. A self
+  relaunch of such a session waits 10 minutes past a person's turn and up to an hour for
+  quiet (`old-code`), and sends the session no note when it ends before the exit. Every
+  self relaunch waits while an update is being written or compared (`code-unsettled`),
+  and ends `job-old`, the session untouched, when its own job runs old code. `moxi
+  doctor` warns about an old launched session not set to relaunch (`old-code.<session
+  id>`). The handoff skill gives the update as a reason to recycle.
 - Every launch and queued job now gets a scratch folder of its own under `<launcher cache
   dir>/scratch`, made last before its harness or command starts and named in
   `MOXI_LAUNCHER_SCRATCH`; Claude Code, Codex and Antigravity also get it as an added
@@ -27,6 +46,13 @@
   launch with a warning, and a replay of a launch recorded with one comes back unset
   with a warning. A
   percent takes no `stop_at` (`stop-mark`).
+- The button's menu on Home offers `Sessions page`, a launch on turns' ACP host (the
+  `acp` target), while the form names a command for the harness there; the button, the
+  preview and the lines on a running launch, a preset's seat and a resume address name it
+  so. The box and `Options` draw the rows the catalog gives for the harness and the
+  button's launch target, built again when it changes. `/api/catalog`'s fields carry
+  `targets`, each launch target's `needs_absent`, `shown` and `note` where they differ,
+  and `/api/form` lays the rows some target of the harness takes.
 - A launch an agent makes itself that types a seat's comms name without `--seat` is
   refused (`seat-name`, exit 3), naming the seat's command; a person's launch, a launch
   asked on Home and one the launcher makes are not. Interface 10 adds `seat_name`, whether

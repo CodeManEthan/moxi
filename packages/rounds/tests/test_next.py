@@ -17,7 +17,7 @@ from test_switch_shown import folded as switch_state
 from test_switch_shown import install as install_switch
 from test_switch_shown import shown as switch_shown
 
-from moxi_rounds import (answer_block, asking, closing, dropping, freezing, log,
+from moxi_rounds import (answer_block, asking, closing, dropping, exists, freezing, log,
                          next_step, opening, report_block, ruling, showing, steps,
                          verdicts)
 from moxi_rounds import settings as own
@@ -101,7 +101,7 @@ _drafts = iter(range(1, 1000))
 def design(round_dir, *entries) -> None:
     text = (f"# A design\n\nDraft {next(_drafts)}.\n\n```toml rounds\n"
             + "\n\n".join(entries) + "\n```\n")
-    (round_dir / "design.md").write_text(design_kit.with_round_line(text), encoding="utf-8")
+    (round_dir / "design.md").write_text(design_kit.with_rows(design_kit.with_round_line(text)), encoding="utf-8")
 
 
 #: A ruling search by words that no ruling of these tests matches, which a round
@@ -122,6 +122,7 @@ def report(round_dir, word="fold-first", *, version=1, pass_="full",
     count = next(_reports)
     keys = ['kind = "design"', f'verdict = "{word}"', f'pass = "{pass_}"',
             'by = "critic"', f'model = "{model}"', f"design = {version}"]
+    keys += ['exists = "searched"'] if pass_ == "full" else []
     path = round_dir / f"report-{count}.md"
     path.write_text(f"# A report\n\nPass {count}.\n\n```toml rounds\n"
                     + "\n".join(keys) + "\n```\n", encoding="utf-8")
@@ -229,6 +230,7 @@ def test_each_command_printed_completes_its_step_through_a_round_s_design(
         f"write: a report in {round_dir} with the block from: moxi rounds next --schema "
         "design",
         f"then:  moxi rounds verdict {ROUND} <your report>",
+        f"brief: {exists.FULL_LINE}",
         "waits: nothing",
         "",
         f"round {ROUND}   flow full   stage B1   step commission",
@@ -260,7 +262,7 @@ def test_each_command_printed_completes_its_step_through_a_round_s_design(
 
     second = round_dir / "versions" / "design-v2.md"
     printed = lines(capsys)
-    assert printed[:7] == [
+    assert printed[:8] == [
         f"round {ROUND}   flow full   step verify-design   by checker, tier third",
         "pass:  re-check of v2: the design changed since v1, the last version a pass "
         "read",
@@ -269,6 +271,7 @@ def test_each_command_printed_completes_its_step_through_a_round_s_design(
         f"write: a report in {round_dir} with the block from: moxi rounds next --schema "
         "design",
         f"then:  moxi rounds verdict {ROUND} <your report>",
+        f"brief: {exists.RECHECK_LINE}",
         "waits: nothing"]
     do(capsys, said(printed, "then:")[0], **{"<your report>": str(report(
         round_dir, "publishable", version=2, pass_="re-check"))})
@@ -546,7 +549,8 @@ def test_the_data_holds_each_group_and_each_warning(opened, capsys):
              "claim": f"moxi rounds claim {ROUND} --step verify-design --role checker",
              "questions": [], "waits": [], "causes": [], "pass": "re-check",
              "why": "the design changed since v1, the last version a pass read",
-             "version": 2, "since": 1, "instead": [], "files": [first, second]},
+             "version": 2, "since": 1, "instead": [], "files": [first, second],
+             "brief": [exists.RECHECK_LINE]},
             {"step": "commission", "stage": "B1", "state": "waiting", "built": True,
              "by": None, "tier": None, "model": None, "reads": [], "write": None,
              "then": [f"moxi rounds commission {ROUND} B1 --builder NAME"],

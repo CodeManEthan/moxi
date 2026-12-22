@@ -287,8 +287,6 @@ class Profile:
     off_posture: Callable[[str, Mapping[str, str]], str | None] | None = None
     #: Rows the doctor adds for an installed harness, by name.
     doctor_notes: Mapping[str, str] = field(default_factory=dict)
-    #: Recheck a complete guarded launch before each prompt. A reason stops the prompt.
-    prompt_guard: Callable[[ProcessLaunch], str | None] | None = None
     #: An idle accepted form is cancelled at the harness and sent as turns' next prompt.
     idle_question_prompt: bool = False
     #: The names the harness's hook gives the tools of each ACP kind, where a guard that
