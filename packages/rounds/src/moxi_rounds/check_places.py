@@ -76,6 +76,12 @@ def order(settings, repo: str) -> tuple[str, ...] | None:
     return None if found is None else tuple(found)
 
 
+def any_order(settings) -> bool:
+    """Whether any project sets `check_places`."""
+    return any(table.get(CHECK_PLACES) is not None
+               for table in settings["projects"].values())
+
+
 def why_not_lane(packages: Sequence[str] | None, table: Mapping) -> str | None:
     """Why a build whose pick holds `packages` doesn't go to the lane whose project table
     is `table`, by its limits; None when it may. No pick (None) goes to any lane."""
@@ -153,6 +159,7 @@ __all__ = [
     "NOT_PACKAGES",
     "PACKAGES_MAX",
     "PassedOver",
+    "any_order",
     "fitting",
     "named",
     "none_fits",

@@ -271,7 +271,7 @@ from .errors import BadArgument, Refused, RoundsError, Unmet
 from .gitreads import Git, GitError, Snapshots
 
 if TYPE_CHECKING:
-    from . import cloud_check, precheck_owed
+    from . import check_driver, cloud_check, precheck_owed
 
 #: The step name a run of the repo's declared check is recorded under.
 CHECK = "check"
@@ -1433,15 +1433,19 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
     `Refused` that kept it from running. The result is the check's own, whatever the
     `done-when` run gives. An update of the install that comes before that run starts
     this process again only where the check isn't run twice for it."""
+    from . import check_driver
+
     settings = own.load() if settings is None else settings
-    found = _check_run(
-        name, stage, by=by, step=step, full=full, timeout_s=timeout_s, settings=settings,
-        wait_s=wait_s, at=at, env=env, wait=wait, say=say, urgent=urgent, lane=lane,
-        if_due=if_due, ask_again=ask_again, wait_for_result=wait_for_result,
-        local=local, early=early, first=first)
-    if step is None:
-        done_when_after(found, by=by, settings=settings, wait_s=wait_s, at=at, env=env,
-                        wait=wait, say=say, on_done_when=on_done_when, if_due=if_due)
+    with check_driver.Driver(name, stage, by=by, env=env) as driver:
+        found = _check_run(
+            name, stage, by=by, step=step, full=full, timeout_s=timeout_s,
+            settings=settings, wait_s=wait_s, at=at, env=env, wait=wait, say=say,
+            urgent=urgent, lane=lane, if_due=if_due, ask_again=ask_again,
+            wait_for_result=wait_for_result, local=local, early=early, first=first,
+            driver=driver)
+        if step is None:
+            done_when_after(found, by=by, settings=settings, wait_s=wait_s, at=at, env=env,
+                            wait=wait, say=say, on_done_when=on_done_when, if_due=if_due)
     return found
 
 
@@ -1520,7 +1524,7 @@ def _check_run(name: str, stage: str, *, by: str, step: str | None = None,
                env=None, wait: bool = True, say=None, urgent: bool = False,
                lane: str | None = None, if_due: bool = False, ask_again: bool = False,
                wait_for_result: bool = False, local: bool = False, early: bool = False,
-               first: bool = False
+               first: bool = False, driver: check_driver.Driver | None = None
                ) -> (Ran | CiChecked | NotRun | cloud_check.CloudChecked
                      | precheck_owed.Stopped):
     """Run the repo's check for the build of `stage` in the round `name` at its tip,
@@ -1581,6 +1585,11 @@ def _check_run(name: str, stage: str, *, by: str, step: str | None = None,
     Started inside a place of the line (a held command, another check), a run that needs
     a place here is refused, its owed pre-check parts too (`_not_inside`): one job holds
     one place.
+
+    In a project that sets `check_places`, a check that names no place of its own drives
+    its build (`driver`): it holds the build's lock from before the parts to the end of
+    the command, and waits for a run of this check that was left with nobody to record it
+    (`check_driver`).
 
     Where an update of the install is pending or was made, before a place is asked for, at
     a poll of a wait or as the place is given, it lets go of everything it holds, waits
@@ -1648,24 +1657,35 @@ def _check_run(name: str, stage: str, *, by: str, step: str | None = None,
     standing: dict = {}
     where = write.Where(home.project, home.rounds_dir, slug)
     count = queue_count.found(env, wait=wait and lane is None, say=say)
+    waiting = _Held(wait=wait, say=say, env=env, name=name,
+                    again=f"moxi rounds check {name} {stage}{' --if-due' if if_due else ''}",
+                    limits=LockLimits(settings), quiet_gate=gate, count=count)
+    if driver is not None and not (step is not None or early or urgent or local
+                                   or lane is not None or ask_again or wait_for_result):
+        driver.begin(name, where, settings, wait_s=wait_s)
+        if driver.drives:
+            with _count_kept(count):
+                driver.take(waiting, first=first)
     if if_due and step is None:
         from . import precheck_owed
 
+        goes_on = False
         try:
             stopped, standing = precheck_owed.run_owed(
                 name, stage, by=by, where=where, settings=settings, early=early,
                 first=first, check_in_line=lane is None, wait_s=wait_s, at=at, env=env,
-                held=_Held(wait=wait, say=say, env=env, name=name,
-                           again=f"moxi rounds check {name} {stage} --if-due",
-                           limits=LockLimits(settings), quiet_gate=gate, count=count),
+                held=waiting,
                 look=lambda view: _look(
                     view, name=name, stage=stage, step=None, settings=settings,
                     again=f"moxi rounds check {name} {stage} --if-due", timeout_s=timeout_s,
                     by_ci_run=False, full=full, findings_wait=False))
+            goes_on = stopped is None
         except _AlreadyChecked as exc:
             return exc.found
         finally:
-            if count is not None:
+            # A driver that left the count for its build's lock comes back into it with
+            # its place in hand, not here.
+            if count is not None and not (goes_on and driver is not None and driver.drives):
                 count.end()
         if stopped is not None:
             return stopped
@@ -1698,6 +1718,11 @@ def _check_run(name: str, stage: str, *, by: str, step: str | None = None,
     if ask_again or wait_for_result:
         raise BadArgument("--again and --wait read a check in a cloud session, and this "
                           "build's check is not one", "leave them out")
+    if driver is not None and driver.drives:
+        with _count_kept(count):
+            driver.wait_for_left_run(waiting, timeout_s=_check_limit(
+                where, stage, name=name, settings=settings, full=full, given_s=timeout_s,
+                wait_s=wait_s, env=env))
     run_as = CHECK if step is None else step
     again = (f"moxi rounds check {name} {stage}" + ("" if step is None else f" --step {step}")
              + (" --local" if local else ""))
@@ -1835,6 +1860,29 @@ def _check_run(name: str, stage: str, *, by: str, step: str | None = None,
                failed=written.failed, lane=one.get("lane"), lane_host=one.get("lane_host"))
 
 
+@contextmanager
+def _count_kept(count: queue_count.Count | None) -> Iterator[None]:
+    """End the check's wait outside the launcher's command count (`Count.end`) where the
+    block raises, so a check that ends there leaves no mark; else keep it as it is."""
+    try:
+        yield
+    except BaseException:
+        if count is not None:
+            count.end()
+        raise
+
+
+def _check_limit(where: write.Where, stage: str, *, name: str, settings, full: bool,
+                 given_s: float | None, wait_s: float, env) -> float:
+    """The time limit in seconds of the whole check of the current build of `stage`, as a
+    run of it reads it."""
+    state = write.look(where, wait_s=wait_s, env=env).state
+    build = builds.current(state, stage)
+    own_s = None if build is None else _command(state, build, None, name=name,
+                                                settings=settings, full=full)[1]
+    return _limit(given_s, own_s)
+
+
 def _cloud_repo(home: folders.Home, slug: str, stage: str, settings, *,
                 wait_s: float, env, say=None,
                 look: Callable[[], None] | None = None) -> str | None:
@@ -1960,6 +2008,8 @@ def _check_lock(held: _Held, found: _Look, *, memory_mib: int | None = None,
                              alone=alone, root=found.worktree,
                              limits=held.limits, wait=False, say=held.say,
                              available=held.available or check_line.available_mib) as taken:
+            if held.count is not None:
+                held.count.rejoin(lambda: _look_at_gate(held))
             _now_held(held)
             yield taken
         return
