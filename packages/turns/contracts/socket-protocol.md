@@ -804,9 +804,10 @@ On Grok Build the `clear` opens the new session before the old one is closed. On
 has taken effect, each task is stopped in the old session through Grok's `_x.ai/task/kill`,
 and only then is the old session closed, which ends whatever it still runs. A task Grok
 answers `not_found` for, or whose session it no longer knows, reads stopped. When the old
-session's task list can't be read, nothing is stopped by name and `shells.left` holds one
-`unlisted` entry. If the new session can't be opened, the clear fails, nothing is stopped and
-the old session goes on.
+session's list of subagents or of tasks can't be read, the `clear` is refused `busy-agents`:
+closing the session would end work nobody listed, so nothing is stopped or cleared. If
+the new session can't be opened, the clear fails, nothing is stopped and the old session goes
+on.
 
 ### `watch`
 

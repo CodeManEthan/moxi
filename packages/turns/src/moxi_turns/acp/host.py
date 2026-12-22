@@ -1432,8 +1432,10 @@ class AcpHost(Harness):
         """A `clear` with `stop_shells`: the session's shells are listed, the new session
         opens, and once the clear has taken effect each listed shell of the session left
         that still runs is stopped (`SHELL_STOP_S` in all) and that session closed at once;
-        the command then runs with the stop's report. Where the new session doesn't open,
-        nothing is stopped and the old session goes on. Subagents are not stopped."""
+        the command then runs with the stop's report. Where a list can't be read, the clear is
+        refused `busy-agents`, since closing the session would end work nobody listed.
+        Where it is refused or the new session doesn't open, nothing is stopped and the old
+        session goes on. Subagents are not stopped."""
         from moxi_turns import harness
         from moxi_turns.results import LeftShell, Shells
 
@@ -1445,6 +1447,12 @@ class AcpHost(Harness):
         try:
             self._check_session_files()
             listed = self._listed_shells()
+            if listed is None:
+                print("moxi-turns-acp-host: the clear is refused: the list of the session's "
+                      "background work couldn't be read, so nothing was stopped or cleared",
+                      file=sys.stderr, flush=True)
+                self.endpoint.command_settled(request.id, Refused("busy-agents"))
+                return
             self._first_prompt_context = None
             response = self._open_session(self._start_context, resume=False)
             self._remember_options(response, replace=True)
@@ -1473,7 +1481,7 @@ class AcpHost(Harness):
         left: list[LeftShell] = []
         if self.endpoint.command_took_effect(request.id) and old is not None:
             deadline = time.monotonic() + harness.SHELL_STOP_S
-            for shell in listed or ():
+            for shell in listed:
                 why = self._stop_one_shell(old, shell, deadline)
                 if why is None:
                     stopped.append(shell)
@@ -1483,10 +1491,8 @@ class AcpHost(Harness):
             with contextlib.suppress(Exception):
                 self._call("session/close", {"sessionId": old})
         self._close_profile_questions(held)
-        if listed is None:
-            left.append(LeftShell(None, "unlisted"))
         self.endpoint.command_ran(request.id, new_session_id=session_id, shells=Shells(
-            tuple(stopped), tuple(left), complete=listed is not None))
+            tuple(stopped), tuple(left), complete=True))
 
     def close(self) -> None:
         with self._lock:

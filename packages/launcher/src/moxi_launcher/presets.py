@@ -190,19 +190,26 @@ class BadPreset(Refused):
 class OffPosture(Refused):
     """A posture row set off its effective default without `--off-posture`. `why` says,
     for a mode in which the harness asks nobody, why the prompts-off grant doesn't let it
-    run (`prompts_off_refusal`)."""
+    run (`prompts_off_refusal`). `taken` is given for a row that takes no `[defaults]`
+    value on this launch: the values it does take, which the hint then goes by."""
 
     code = "off-posture"
 
     def __init__(self, row: str, value: object, default: object, source: str, *,
-                 why: str | None = None):
+                 why: str | None = None, taken: tuple[str, ...] | None = None):
         self.value, self.default, self.source, self.why = value, default, source, why
+        self.taken = taken
         whose = {TYPED: "typed", LEFT_OUT: "left out"}.get(source, "the preset's")
-        said = f"{row} {_show(value)} ({whose}) is off your default {_show(default)}"
+        off = "your default" if taken is None else "the default over ACP,"
+        said = f"{row} {_show(value)} ({whose}) is off {off} {_show(default)}"
         if why:
             said += f", and it can't run with prompts off: {why}"
-        super().__init__(row, said,
-                         "launch with --off-posture to allow it, or set it in [defaults]")
+        hint = "launch with --off-posture to allow it"
+        if taken is None:
+            hint += ", or set it in [defaults]"
+        elif value not in taken:
+            hint = f"over ACP {row} takes {', '.join(taken)}: choose one of these"
+        super().__init__(row, said, hint)
 
 
 class OffPostureFile(Refused):
@@ -3804,6 +3811,16 @@ def _acp_defaults(harness: str, values: Mapping[str, object],
     return {key: value for key, value in defaults.items() if key != name}
 
 
+def _acp_mode_taken(harness: str, values: Mapping[str, object],
+                    row: str) -> tuple[str, ...] | None:
+    """The values `row` takes on an ACP launch of `harness` where it takes no `[defaults]`
+    value (`compose.acp.ACP_MODE_VALUES`); None for any other row or target."""
+    from .compose.acp import ACP_MODE_VALUES
+
+    name, taken = ACP_MODE_VALUES.get(harness, (None, ()))
+    return taken if values.get("target") == "acp" and row == name else None
+
+
 def _settle_acp_mode(harness: str, values: dict, sources: dict, *,
                      off_posture: bool) -> list[str]:
     """Leave out, with a warning, the mode row of an ACP launch with `off_posture` whose
@@ -3861,8 +3878,10 @@ def _check_posture_rows(harness, values, sources, defaults, off_posture, *,
             granted = True
     for name in rows[:1]:
         raise OffPosture(name, values[name],
-                         _posture_default(catalog.load(harness)[name], defaults),
-                         sources[name], why=why if name == no_ask else None)
+                         _posture_default(catalog.load(harness)[name],
+                                          _acp_defaults(harness, values, defaults)),
+                         sources[name], why=why if name == no_ask else None,
+                         taken=_acp_mode_taken(harness, values, name))
     if in_row is not None and in_row.unjudged:
         raise OffSettings(in_row, sources["settings"])
     return granted

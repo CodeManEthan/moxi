@@ -504,8 +504,8 @@ never turns its asking off here. `auto` and `bypassPermissions` ask nobody, so t
 `--off-posture` even where `[defaults]` holds the same value; turns' prompts-off grant never
 lets Grok run in them without it, because a file named with `@` in a message is attached
 without a tool call, so no guard judges it. In `auto` Grok judges each shell command with a
-model call of its own and refuses one it finds unsafe, with no question to you. A resume
-and a relaunch carry the mode again. A launch is also refused, without `--off-posture`, when a
+model call of its own and refuses one it finds unsafe, with no question to you; the launch
+and its preview say so. A resume and a relaunch carry the mode again. A launch is also refused, without `--off-posture`, when a
 file the harness reads would give it another permission mode, as a `defaultMode` in a
 `.claude/settings.json` or a `permission_mode` in Grok's own `config.toml` does for Grok, or
 when that `config.toml` can't be read; the refusal names the file. A resume and a relaunch

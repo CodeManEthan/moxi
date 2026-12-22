@@ -23,7 +23,7 @@ from moxi_turns.endpoint import Endpoint
 from moxi_turns.guards import Found, Guard, Loaded, On
 from moxi_turns.guards.run import GuardRunner
 from moxi_turns.harness import CommandRequest
-from moxi_turns.results import LeftShell, Ran, Shells
+from moxi_turns.results import LeftShell, Ran, Refused, Shells
 
 FAKE = Path(__file__).with_name("fake_acp_agent.py")
 MARK = "_x.ai/session_notification"
@@ -1205,15 +1205,31 @@ def test_a_kill_grok_does_not_answer_in_time_is_left_timeout(hosted, monkeypatch
                                         LeftShell("more", "timeout")), complete=True)
 
 
-def test_an_unreadable_list_is_not_vouched_for_and_the_clear_runs(hosted, tmp_path,
-                                                                  monkeypatch):
+def test_a_clear_whose_list_cannot_be_read_is_refused_and_says_so(hosted, tmp_path,
+                                                                  monkeypatch, capfd):
+    """Closing the session would end tasks nobody listed, so the host opens, stops and
+    closes nothing."""
     log = tmp_path / "agent.jsonl"
     host, endpoint = hosted(env={"FAKE_ACP_LOG": str(log), "FAKE_ACP_TASKS": "null"})
     old = host.session_id
-    [ran], _ = stopping_clear(host, endpoint, monkeypatch)
-    assert host.session_id != old and ran["new_session_id"] == host.session_id
-    assert ran["shells"] == Shells((), (LeftShell(None, "unlisted"),), complete=False)
-    assert not sent(log, "_x.ai/task/kill") and sent(log, "session/close")
+    ran, settled = stopping_clear(host, endpoint, monkeypatch)
+    assert ran == [] and settled == [Refused("busy-agents")]
+    assert "couldn't be read, so nothing was stopped or cleared" in capfd.readouterr().err
+    assert host.session_id == old and len(sent(log, "session/new")) == 1
+    assert not sent(log, "_x.ai/task/kill") and not sent(log, "session/close")
+    monkeypatch.undo()
+    assert endpoint.wait(endpoint.deliver("still here").id, "ended", 5).outcome == "answer"
+
+
+def test_the_endpoint_refuses_a_clear_whose_list_cannot_be_read(hosted, tmp_path):
+    log = tmp_path / "agent.jsonl"
+    host, endpoint = hosted(env={"FAKE_ACP_LOG": str(log), "FAKE_ACP_TASKS": "null",
+                                 "MOXI_TURNS_COMMANDS": "clear"})
+    old = host.session_id
+    for stop in (True, False):
+        assert endpoint.command("clear", stop_shells=stop) == Refused("busy-agents")
+    assert host.session_id == old
+    assert not sent(log, "_x.ai/task/kill") and not sent(log, "session/close")
 
 
 def test_a_new_session_that_fails_stops_nothing_and_the_old_session_goes_on(

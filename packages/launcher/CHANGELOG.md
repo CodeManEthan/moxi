@@ -7,7 +7,8 @@
   opens, a resume and a relaunch included; `auto` and `bypassPermissions` need
   `--off-posture`, and the prompts-off grant refuses them for Grok, naming the `@`-attached
   file no guard sees. Another value chosen is refused, and one from `[defaults]` alone is
-  left out.
+  left out. A launch in `auto`, and its preview, say that Grok refuses calls it finds unsafe
+  without asking you.
 - The launcher now sweeps owned scratch folders under `<launcher cache dir>/scratch` via
   `moxi.owned`: marker validation, read-only store and owner-end checks, keep and quiet
   windows, process-use checks, a trash log with retry (`scratch-sweep.jsonl`), an

@@ -60,6 +60,10 @@ HOST_FLAGS = frozenset({"--mode", "--model"})
 #: carries `--off-posture` (a resume or relaunch of a launch that chose it), so that a
 #: default set for the harness's other launches never takes its asking off here.
 ACP_MODE_VALUES = {"grok": ("permission_mode", ("default", "auto", "bypassPermissions"))}
+#: What a launch and its preview say of a mode row's value that goes to the host.
+ACP_MODE_NOTES = {("grok", "permission_mode", "auto"): (
+    "permission_mode auto: Grok judges shell commands itself and refuses one it finds "
+    "unsafe without asking you")}
 
 
 class NotCarried(catalog.Refused):
@@ -153,8 +157,15 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
                        brief=ctx.brief, instructions_file=instructions_file,
                        not_applied=not_applied, unset_env=unset,
                        compaction_controlled=off is not None,
-                       warnings=(*ctx.acp_warnings,
+                       warnings=(*ctx.acp_warnings, *_mode_notes(harness, fit),
                                  *(() if ctx.own_key is None else (own_key.LINE,))))
+
+
+def _mode_notes(harness: str, fit: catalog.Fit | None) -> tuple[str, ...]:
+    """The `ACP_MODE_NOTES` lines of the values this launch gives the host."""
+    applied = {} if fit is None else fit.applied
+    return tuple(line for (whose, name, value), line in ACP_MODE_NOTES.items()
+                 if whose == harness and applied.get(name) == value)
 
 
 def _fit_mode_values(harness: str, fit: catalog.Fit | None, ctx: Context

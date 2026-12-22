@@ -167,7 +167,8 @@ it: the question names the folder and says that trusting it lets that project's 
 and hooks run. Nothing is chosen for you, and no policy, question mode or guard answers it.
 The session works while it waits; Grok keeps your answer, and Moxi writes no file of its own
 for it. A clear with `stop_shells` stops the old session's background tasks once the new
-session is open, then closes the old one.
+session is open, then closes the old one. When Grok's list of its background work can't be
+read, the clear is refused (`busy-agents`) and nothing is stopped or cleared.
 
 Two things are left out for Grok. The host neither pins its mode nor reads it back: in Grok
 1.0.116 a `false` on the wire doesn't undo a mode from a settings file, and no field shows the

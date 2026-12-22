@@ -257,6 +257,8 @@ def verdict_of(command: str, result: Any) -> Verdict:
         return _ran(command, result)
     if kind == "refused":
         said = f"turns refused the {command}: {reason}"
+        if reason == "busy-agents":
+            said += " (background work is live, or the list of it couldn't be read)"
         if reason in QUIET_REFUSALS:
             return Verdict(None, reason, said)
         if reason in BLOCKED_REFUSALS:

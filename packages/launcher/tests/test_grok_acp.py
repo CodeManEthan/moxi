@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from moxi_launcher import api, catalog, compose, presets, store
+from moxi_launcher import api, catalog, compose, job, presets, recycle, store
 from moxi_launcher.compose import Context, acp, common, plain
 from moxi_launcher.presets import Request
 
@@ -207,6 +207,18 @@ def test_a_mode_where_nothing_asks_unchosen_is_sent_only_with_off_posture(value)
     assert mode_of(got.argv) == value
 
 
+def test_auto_says_that_grok_refuses_calls_without_asking_only_where_it_goes_to_the_host():
+    line = acp.ACP_MODE_NOTES["grok", "permission_mode", "auto"]
+    assert "without asking you" in line
+    assert line in over_acp(chosen=("permission_mode",), permission_mode="auto").warnings
+    for value in ("default", "bypassPermissions"):
+        got = over_acp(chosen=("permission_mode",), permission_mode=value)
+        assert line not in got.warnings
+    # Left out of the launch, the mode isn't the one that runs.
+    assert line not in over_acp(permission_mode="auto").warnings
+    assert line not in over_acp().warnings
+
+
 @pytest.mark.parametrize("target, flag", [
     ("terminal", "--permission-mode"), ("headless", "--permission-mode")])
 def test_the_other_targets_spell_the_mode_as_they_did(target, flag):
@@ -279,10 +291,47 @@ def test_a_mode_where_nothing_asks_needs_off_posture_typed_or_from_a_preset(grok
         resolve(preset_text(value))
     assert preset.value.row == "permission_mode"
     # [defaults] holding the same value makes it no default over ACP.
-    with pytest.raises(presets.OffPosture):
+    with pytest.raises(presets.OffPosture) as same:
         resolve(preset_text(value, defaults=value))
+    assert "is off the default over ACP, 'default'" in same.value.problem
+    assert "[defaults]" not in f"{same.value.problem} {same.value.hint}"
+    for caught in (typed, preset):
+        assert caught.value.hint == "launch with --off-posture to allow it"
+        assert job.refused_detail(caught.value)["hint"] == job.ACP_OFF_POSTURE_HINT
     composed = built(resolve(preset_text(value, defaults=value), off_posture=True))
     assert mode_of(composed.argv) == value and "--off-posture" in composed.argv
+
+
+@pytest.mark.parametrize("value", ["acceptEdits", "dontAsk", "plan"])
+def test_a_value_the_host_does_not_take_is_told_the_ones_it_does(grok_turns, value):
+    """Neither `--off-posture` nor `[defaults]` lets such a value run over ACP."""
+    with pytest.raises(presets.OffPosture) as caught:
+        resolve(preset_text(value))
+    hint = caught.value.hint
+    assert "default, auto, bypassPermissions" in hint
+    assert "--off-posture" not in hint and "[defaults]" not in hint
+    assert job.refused_detail(caught.value)["hint"] == hint
+
+
+def test_another_target_is_still_told_of_the_defaults(grok_turns):
+    with pytest.raises(presets.OffPosture) as caught:
+        resolve(preset_text("auto"), typed={"target": "terminal"})
+    assert caught.value.hint.endswith("or set it in [defaults]")
+    assert job.refused_detail(caught.value)["hint"] == job.OFF_POSTURE_HINT
+
+
+def test_the_page_names_no_defaults_for_a_file_that_changes_the_posture(context):
+    context.write("auto")
+    with pytest.raises(presets.OffPostureFile) as caught:
+        context.make()
+    assert job.refused_detail(caught.value)["hint"] == job.ACP_OFF_POSTURE_HINT
+
+
+def test_a_clear_refused_for_background_work_says_its_list_may_not_have_been_read():
+    refused = SimpleNamespace(KIND="refused", reason="busy-agents")
+    got = recycle.verdict_of("clear", refused)
+    assert (got.outcome, got.word) == ("blocked", "busy-agents")
+    assert "the list of it couldn't be read" in got.detail
 
 
 @pytest.mark.parametrize("value", ["auto", "bypassPermissions"])
@@ -336,3 +385,5 @@ def test_a_resume_or_relaunch_keeps_the_mode(grok_turns, kind, value):
     composed = compose.build(request, api._replayed(request),  # noqa: SLF001
                              modules=frozenset({"turns"}))
     assert mode_of(composed.argv) == value and "--off-posture" in composed.argv
+    said = acp.ACP_MODE_NOTES["grok", "permission_mode", "auto"] in composed.warnings
+    assert said is (value == "auto")
