@@ -2654,8 +2654,6 @@ moxi	packages/moxi/src/moxi/cli.py	if op in ("set", "unset"):	keep	set	set
 moxi	packages/moxi/src/moxi/cli.py	shortcut_text	name	windows	is_windows
 moxi	packages/moxi/src/moxi/cli.py	failed = op in ("set", "unset") and any(	keep	set	set
 moxi	packages/moxi/src/moxi/cli.py	failed = op in ("set", "unset") and any(	keep	any	any
-moxi	packages/moxi/src/moxi/cli.py	"""The refusal of a `set` or `unset` that would turn one of the module's timers on	keep	set	set
-moxi	packages/moxi/src/moxi/cli.py	if module == names.HARNESS or op not in ("set", "unset"):	keep	set	set
 moxi	packages/moxi/src/moxi/config.py	-	name	set	set_value
 moxi	packages/moxi/src/moxi/config.py	Key.__init__	name	type	value_type
 moxi	packages/moxi/src/moxi/config.py	_change(module, key, "set", value, by=by)	keep	set	set
@@ -2893,8 +2891,6 @@ moxi	packages/moxi/src/moxi/terminal/_walk.py	_Walk.up	name	error	exc
 moxi	packages/moxi/src/moxi/terminal/_walk.py	stopped at (`program` may be empty when nothing of it could be read); `error` says	keep	error	error
 moxi	packages/moxi/src/moxi/units/__init__.py	environment(module)            the variables the module's units are written with	use	environment(module)   	unit_env(module)      
 moxi	packages/moxi/src/moxi/units/__init__.py	stop(module, names, record=[]) and resume(record)	use	record=[]	stopped=[]
-moxi	packages/moxi/src/moxi/units/__init__.py	if not switches or op not in ("set", "unset"):	keep	set	set
-moxi	packages/moxi/src/moxi/units/__init__.py	if op == "set":	keep	set	set
 moxi	packages/moxi/src/moxi/units/_act.py	"""Start again exactly the units `stop(..., record=...)` stopped, in the order	use	record=...	stopped=...
 moxi	packages/moxi/src/moxi/units/_act.py	The stop record. `stop(module, names, record=[])` first reads, in one supervisor call,	use	record=[]	stopped=[]
 moxi	packages/moxi/src/moxi/units/_act.py	_act	kwonly	foreign	foreign
@@ -7516,8 +7512,8 @@ ui	packages/ui/tests/test_gateway_bridge.py	-	name	test_the_usual_test_environme
 ui	packages/ui/tests/test_gateway_cli.py	assert devices.get(here.id).stale	keep	stale	stale
 ui	packages/ui/tests/test_gateway_cli.py	assert devices.get(other.id).stale	keep	stale	stale
 ui	packages/ui/tests/test_gateway_cli.py	assert not devices.get(here.id).stale  # a new port keeps the devices	keep	stale	stale
-ui	packages/ui/tests/test_gateway_cli.py	assert world.words() == [["config", "set", "--", "ui", "gateway.enabled", "true"],	keep	set	set
-ui	packages/ui/tests/test_gateway_cli.py	assert world.words() == [["config", "set", "--", "ui", "gateway.enabled", "true"]]	keep	set	set
+ui	packages/ui/tests/test_gateway_cli.py	SET_CHILD = ["config", "set", "--", "ui", "gateway.enabled", "true"]	keep	set	set
+ui	packages/ui/src/moxi_ui/gateway/verbs.py	words = ("set", "--", MODULE, SWITCH, "true") if enabled else ("unset", "--", MODULE, SWITCH)	keep	set	set
 ui	packages/ui/tests/test_gateway_cli.py	env	name	environ	shell_env
 ui	packages/ui/tests/test_gateway_cli.py	shell_env = {"HOME": str(tmp_path / "h"), "XDG_RUNTIME_DIR": str(tmp_path / "r"),	keep	HOME	HOME
 ui	packages/ui/tests/test_gateway_listener.py	-	name	test_a_shell_whose_environment_moves_its_runtime_dir_takes_no_hold	test_a_shell_whose_env_moves_its_runtime_dir_takes_no_hold
@@ -8099,9 +8095,6 @@ moxi	packages/moxi/tests/test_config_set.py	code, out, err = run(capsys, "config
 moxi	packages/moxi/tests/test_config_set.py	code, out, err = run(capsys, "config", "set", "demo", *argv, "--json")	keep	set	set
 moxi	packages/moxi/tests/test_config_set.py	assert run(capsys, "config", "set", "demo", "block", "true")[0] == 0	keep	set	set
 moxi	packages/moxi/tests/test_config_set.py	code, out, err = run(capsys, "config", "set", "demo", "block", "true")	keep	set	set
-moxi	packages/moxi/tests/test_config_set.py	assert units.timer_turned_on("demo", "block", "set", "true")	keep	set	set
-moxi	packages/moxi/tests/test_config_set.py	assert not units.timer_turned_on("demo", "block", "set", "false")	keep	set	set
-moxi	packages/moxi/tests/test_config_set.py	assert not units.timer_turned_on("demo", "name", "set", "x")	keep	set	set
 loadout	packages/loadout/src/moxi_loadout/cli.py	p.add_argument("ident", metavar="ID", help="<kind>:<name>@<harness>, one harness")	keep	help	help
 loadout	packages/loadout/src/moxi_loadout/copyback.py	`stale` (`planner.Want.same_as_source`): the next install moves the copy aside under	keep	stale	stale
 loadout	packages/loadout/src/moxi_loadout/copyback.py	KEPT_UNDER = "folder"	keep	folder	folder
@@ -9041,6 +9034,21 @@ moxi	packages/moxi/tests/test_install.py	strict=True):	keep	strict	strict
 ui	packages/ui/tests/test_push.py	return any(row["module"] == "pspage" and row["state"] == "running"	keep	any	any
 moxi	packages/moxi/tests/test_proc.py	child.wait(timeout=30)	keep	timeout	timeout
 moxi	packages/moxi/tests/test_units_home.py	env = {"HOME": str(tmp_path), "USERPROFILE": str(tmp_path)}	keep	HOME	HOME
+moxi	packages/moxi/src/moxi/units/_turn_on.py	if not switches or op not in ("set", "unset"):	keep	set	set
+moxi	packages/moxi/src/moxi/units/_turn_on.py	if op == "set":	keep	set	set
+moxi	packages/moxi/src/moxi/units/_turn_on.py	"""The refusal of a `set` or `unset` of `module`'s `key` that would turn one of its	keep	set	set
+moxi	packages/moxi/src/moxi/units/_turn_on.py	if module == names.HARNESS or op not in ("set", "unset"):	keep	set	set
+moxi	packages/moxi/tests/test_config_set.py	code, out, err = run(capsys, "config", "set", "demo", "rows.relay", "true")	keep	set	set
+moxi	packages/moxi/tests/test_config_set.py	code, out, err = run(capsys, "config", "set", "demo", "rows.backup", "true")	keep	set	set
+moxi	packages/moxi/tests/test_config_set.py	assert run(capsys, "config", "set", "demo", "rows.backup", "true")[0] == 0	keep	set	set
+moxi	packages/moxi/tests/test_config_set.py	code, out, err = run(capsys, "config", "set", "demo", "block", "true", "--by", "ui")	keep	set	set
+moxi	packages/moxi/tests/test_config_set.py	assert turned_on("demo", "block", "set", "true") == [("timer", "sweep", True)]	keep	set	set
+moxi	packages/moxi/tests/test_config_set.py	units = _turn_on.turned_on("services", "adopted.backup", "set", "true")	keep	set	set
+moxi	packages/moxi/tests/test_config_set.py	assert turned_on("demo", "block", "set", "false") == []	keep	set	set
+moxi	packages/moxi/tests/test_config_set.py	assert turned_on("demo", "name", "set", "x") == []	keep	set	set
+moxi	packages/moxi/tests/test_terminal_walk.py	UI_CHILD = p([f"{VENV}/python", "-P", "-m", "moxi", "config", "set", "--by", "ui"],	keep	set	set
+moxi	packages/moxi/tests/test_terminal_walk.py	me = p([WIN_BASE, "-P", "-m", "moxi", "config", "set"], image=WIN_BASE)	keep	set	set
+moxi	packages/moxi/tests/test_terminal_walk.py	redirector = p([WIN_EXE, "-P", "-m", "moxi", "config", "set"], image=WIN_EXE,	keep	set	set
 statusline	packages/statusline/src/moxi_statusline/detect.py	absolute paths, and processes that leave the group, still escape. On Windows only `HOME`	keep	HOME	HOME
 statusline	packages/statusline/tests/test_doctor.py	monkeypatch.setattr(shell, "find", lambda env=None, now=now: shell.Shell(	keep	find	find
 ui	packages/ui/tests/test_push.py	await until(lambda: len(client.live()) == 1 and client.open[0].closed,	keep	closed	closed
