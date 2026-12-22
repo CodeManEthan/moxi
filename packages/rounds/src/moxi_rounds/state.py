@@ -1009,6 +1009,16 @@ def _line_gained(state: State, entry) -> None:
             state.stages[place] = replace(stage, **_done_when_of(entry))
 
 
+def _line_changed(state: State, entry) -> None:
+    """A stage with no build takes the done-when line, `touches` and `done_run` a
+    later version changes them to."""
+    if not isinstance(entry, dict):
+        return
+    for place, stage in enumerate(state.stages):
+        if stage.id == entry.get("id"):
+            state.stages[place] = replace(stage, **_done_when_of(entry))
+
+
 def _waits(state: State, stage_id, *, more: tuple[str, ...] = (),
            gone: tuple[str, ...] = (), needs: tuple[str, ...] = ()) -> None:
     """The stage waits for `more` stages and `needs` builds of other rounds beside what
@@ -1077,6 +1087,9 @@ def _design_frozen(state: State, event: dict) -> None:
             _stage_declared(state, {**said[STAGE][stage_id], **who}, version=version)
     for stage_id in _ids(added.get("done_when")):
         _line_gained(state, said[STAGE].get(stage_id))
+    changed = added.get("done_when_changed")
+    for stage_id in changed if isinstance(changed, dict) else ():
+        _line_changed(state, said[STAGE].get(stage_id))
     for question_id in _ids(added.get("questions")):
         one = said[QUESTION].get(question_id)
         if one is None or any(had.id == question_id for had in state.questions):

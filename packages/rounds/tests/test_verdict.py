@@ -588,7 +588,7 @@ def test_a_verdict_for_an_earlier_version_leaves_what_the_design_declares_again(
         round_dir, capsys):
     whole = (question("Q1"), question("Q2"), stage("B1"), stage("B2"))
     fold(round_dir, *whole)
-    fold(round_dir, question("Q1"), stage("B1"))
+    fold(round_dir, design_kit.ROUND_LINE, question("Q1"), stage("B1"))
     fold(round_dir, *whole, prose="What the round builds, with both back.")
 
     assert main(["verdict", ROUND, str(report(round_dir, design=2)), "--as", "critic"]) == 0

@@ -7,9 +7,11 @@ with case, punctuation and the words "the", "all", "are" and "green" left out is
 `tests`, `tests pass` or `tests passed`). A stage that names `touches` (the running
 fleet, a real harness, an outside program) or `systems` (macOS, Windows) names a real
 check there, and the freezing refuses the tests form for it (`tests_problems`). The
-line, `touches` and `done_run` are recorded with the stage (`declared`) and never
-change once it has a line (`keeps_its_line`); a stage recorded with none gains the one
-a later block gives it (`gained`), which the freezing records in what it added.
+line, `touches` and `done_run` are recorded with the stage (`declared`). Until the
+stage has a build (never commissioned, or its build dropped) a later block may change
+them, and the freezing records the change (`changed`); from its commission on they
+never change (`keeps_its_line`). A stage recorded with no line gains the one a later
+block gives it (`gained`), which the freezing records in what it added.
 
 **Who answers it** (`owner`):
 
@@ -28,7 +30,9 @@ a later block gives it (`gained`), which the freezing records in what it added.
 Finish's gate 12 (`gate`) refuses while the line is unanswered at the tip by its owner.
 
 **The round's line.** A round of two or more build stages has one done-when line of its
-own, the block's top `done_when`, recorded with the version (`round_line`). Its
+own, the block's top `done_when`, recorded with the version; the newest version that
+declares one gives it (`round_line`). A later block may give another, which the
+freezing records (`round_changed`), and never drops it (`keeps_round_line`). Its
 retrospective answers it in the same table (`retro_unmet`), and the close waits for a
 `yes` or a `wait` (`round_waits`); a `wait` meets it, and its `until` stays shown with
 the round (`round_shown`). A round whose flow has no retro step, or skips it, has
@@ -36,16 +40,17 @@ nobody to answer, and its close does not wait on the line.
 
 **What the freezing asks for** (`missing`): a `done_when` on each build stage first
 declared in the version; a stage on record before, by an earlier version or at
-`commission`, is not asked for one. The round's line, when the version first declares
-a build stage and the plan then holds two or more.
+`commission`, is not asked for one. The round's line, when the round has none on
+record, the version first declares a build stage and the plan then holds two or more.
 """
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Iterator, Mapping
 
-from . import design_block, findings, flows, questions, report_block, skips
+from . import builds, design_block, findings, flows, questions, report_block, skips
 from . import state as states
 from .errors import Problem, Unmet
 
@@ -69,6 +74,11 @@ NO = report_block.ANSWER_NO
 WAIT = report_block.ANSWER_WAIT
 #: The answers that meet a line.
 MEETS = (YES, WAIT)
+
+#: The keys of a freezing's `added` that record a changed line: a stage's, by stage
+#: and key, and the round's.
+CHANGED = "done_when_changed"
+ROUND_CHANGED = "round_done_when_changed"
 
 _LEFT_OUT = frozenset({"the", "all", "are", "green"})
 _TESTS_FORMS = frozenset({"tests", "tests pass", "tests passed"})
@@ -163,8 +173,8 @@ def tests_problems(state: states.State, block: design_block.DesignBlock) -> list
 
 def missing(state: states.State, block: design_block.DesignBlock) -> list[Problem]:
     """A build stage first declared in this version with no `done_when`; and the
-    round's line, missing where the version first declares a build stage and the plan
-    then holds two or more."""
+    round's line, missing where the round has none on record, the version first
+    declares a build stage and the plan then holds two or more."""
     recorded = _recorded(state)
     problems = []
     new = [stage for stage in block.stages
@@ -178,7 +188,7 @@ def missing(state: states.State, block: design_block.DesignBlock) -> list[Proble
                 "is for",
                 f'add {KEY} = "<what is run or seen, in one line>", or {KEY} = '
                 f'"{TESTS}" where the tests passing is all it shows'))
-    if new and block.done_when is None:
+    if new and block.done_when is None and round_line(state) is None:
         left = questions.left_stages(state)
         builds = {one.id for one in state.stages
                   if one.repo is not None and one.id not in left}
@@ -200,34 +210,117 @@ def _said(value) -> str:
     return repr(value) if isinstance(value, str) else str(list(value))
 
 
-def keeps_its_line(state: states.State,
-                   block: design_block.DesignBlock) -> list[Problem]:
-    """A recorded stage's line, `touches` and `done_run` never change once it has a
-    line: a block that gives it others is refused, so no changed line is left unread.
-    A stage recorded with no line may gain one (`gained`)."""
+def has_build(state: states.State, stage_id: str) -> bool:
+    """Whether the stage `stage_id` has a build: it was commissioned, and its last
+    build was not dropped."""
+    build = builds.current(state, stage_id)
+    return build is not None and build.ended != builds.DROPPED
+
+
+def _compared(state: states.State, block: design_block.DesignBlock):
+    """Each recorded build stage the block declares in the same repo and branch, as
+    `(stage, have, differ)`: `differ` the keys of the line, `touches` and `done_run`
+    the block gives otherwise than the record, each `(key, was, now)`. A stage that
+    gains a line (`gained`) has none that differ."""
     recorded = _recorded(state)
     left = questions.left_stages(state)
-    problems = []
     for stage in block.stages:
         have = recorded.get(stage.id)
         if have is None or stage.id in left or have.round or stage.round:
             continue
         if (have.repo, have.branch) != (stage.repo, stage.branch) or gained(have, stage):
             continue
-        for key, was, now in ((KEY, have.done_when, stage.done_when),
-                              ("touches", tuple(have.touches), tuple(stage.touches)),
-                              ("done_run", have.done_run, stage.done_run)):
-            if was == now or (not was and not now):
+        differ = [(key, was, now) for key, was, now in (
+            (KEY, have.done_when, stage.done_when),
+            ("touches", tuple(have.touches), tuple(stage.touches)),
+            ("done_run", have.done_run, stage.done_run))
+            if was != now and (was or now)]
+        yield stage, have, differ
+
+
+def keeps_its_line(state: states.State,
+                   block: design_block.DesignBlock) -> list[Problem]:
+    """A recorded stage's line, `touches` and `done_run` never change once it has a
+    build: a block that gives it others is refused, so no changed line is left unread.
+    A stage with no build may change them (`changed`), but never drops its line; a
+    stage recorded with no line may gain one (`gained`)."""
+    problems = []
+    for stage, have, differ in _compared(state, block):
+        building = has_build(state, stage.id)
+        for key, was, now in differ:
+            if not building and (key != KEY or now is not None):
                 continue
             problems.append(Problem(
                 stage.line_of(key),
                 f"{stage.id} is recorded with {key} {_said(was)}, and the block gives "
-                f"it {_said(now)}: a stage's done-when line, touches and done_run are "
-                "recorded with it and never change",
+                f"it {_said(now)}: " + (
+                    "a stage's done-when line, touches and done_run are recorded with "
+                    "it and never change once it is commissioned" if building else
+                    "a stage's done-when line is changed by a block that gives another, "
+                    "never dropped"),
                 f"give {stage.id} the {key} it is recorded with, and other work to a "
-                "[[stage]] under an id the round has not used"))
+                "[[stage]] under an id the round has not used" if building else
+                f"give {stage.id} the {key} it is recorded with, or the line it "
+                "changes to"))
             break
     return problems
+
+
+def changed(state: states.State,
+            block: design_block.DesignBlock) -> dict[str, dict[str, dict]]:
+    """What the block changes of the line, `touches` and `done_run` of each recorded
+    stage that has no build, by stage and key, each `{"was", "now"}`: the freezing
+    records it, and the stage reads the block's from then on."""
+    found: dict[str, dict[str, dict]] = {}
+    for stage, _have, differ in _compared(state, block):
+        if not differ or has_build(state, stage.id) or stage.done_when is None:
+            continue
+        found[stage.id] = {key: {"was": _kept(was), "now": _kept(now)}
+                           for key, was, now in differ}
+    return found
+
+
+def _kept(value):
+    return list(value) if isinstance(value, tuple) else value
+
+
+def keeps_round_line(state: states.State,
+                     block: design_block.DesignBlock) -> list[Problem]:
+    """A round with a line on record keeps one: a block with no `done_when` at its top
+    is refused, naming the line, so it never goes away unsaid. A block that gives
+    another changes it (`round_changed`)."""
+    line = round_line(state)
+    if line is None or block.done_when is not None:
+        return []
+    return [Problem(
+        block.line,
+        f"the round has the done-when line {line!r} on record, and the block has no "
+        f"`{KEY}` at its top: a round's line is changed by a block that gives another, "
+        "never dropped",
+        f"put {KEY} = {json.dumps(line, ensure_ascii=False)} back at the top of the block, or give the line it "
+        "changes to")]
+
+
+def round_changed(state: states.State, block: design_block.DesignBlock) -> dict | None:
+    """The round's line the block changes, `{"was", "now"}`: the freezing records it
+    and says so. None where the round had no line, or the block keeps it."""
+    line = round_line(state)
+    if line is None or block.done_when is None or block.done_when == line:
+        return None
+    return {"was": line, "now": block.done_when}
+
+
+def changed_lines(added: Mapping) -> list[str]:
+    """What a freezing prints of the lines it changed, one line each."""
+    lines = []
+    for stage_id, keys in (added.get(CHANGED) or {}).items():
+        lines += [f"changed: {stage_id} {key} {_said(one.get('was'))} to "
+                  f"{_said(one.get('now'))}" for key, one in keys.items()]
+    one = added.get(ROUND_CHANGED)
+    if isinstance(one, dict):
+        lines.append(f"changed: the round's done-when line {one.get('was')!r} to "
+                     f"{one.get('now')!r}")
+    return lines
 
 
 def gained(have: states.Stage, stage: design_block.Stage) -> bool:
@@ -237,7 +330,7 @@ def gained(have: states.Stage, stage: design_block.Stage) -> bool:
 
 
 #: What a freezing refuses of a block's done-when lines, each `check(state, block)`.
-CHECKS = (tests_problems, missing, keeps_its_line)
+CHECKS = (tests_problems, missing, keeps_its_line, keeps_round_line)
 
 
 # -- reports -----------------------------------------------------------------------------
@@ -261,8 +354,8 @@ def report_unmet(state: states.State, block: report_block.ReportBlock, *,
             "checker answers, and the report has no [done_when]: a report of the build "
             "answers it every time, a re-check too",
             '[done_when] with answer = "yes", "no" or "wait", ran and saw in a line '
-            f"each, and until with a wait; moxi rounds next {name} {block.stage} shows "
-            "the line")]
+            f"each, and until with a wait; moxi rounds brief {name} {block.stage} --role "
+            "check carries the line")]
     if who != CHECKER and block.done_when is not None:
         why = {None: f"{block.stage} has no done-when line on record",
                CHECK: f"{block.stage}'s line says the tests pass, which its check "
@@ -395,12 +488,13 @@ def gate(state: states.State, stage_id: str, *, name: str, tip: str | None,
 # -- the round's line --------------------------------------------------------------------
 
 def round_line(state: states.State) -> str | None:
-    """The round's own done-when line, as its newest version declares it; None where
-    it declares none."""
-    if not state.versions:
-        return None
-    line = state.versions[-1].declared.get(KEY)
-    return line if isinstance(line, str) else None
+    """The round's own done-when line, as the newest version that declares one
+    declares it; None where none does."""
+    for version in reversed(state.versions):
+        line = version.declared.get(KEY)
+        if isinstance(line, str):
+            return line
+    return None
 
 
 def round_answer(state: states.State) -> dict | None:
@@ -460,12 +554,14 @@ def shown_line(shown: Mapping | None) -> str | None:
 
 __all__ = [
     # keep-sorted start
+    "CHANGED",
     "CHECK",
     "CHECKER",
     "CHECKS",
     "KEY",
     "MEETS",
     "NO",
+    "ROUND_CHANGED",
     "RUN",
     "STEP",
     "TESTS",
@@ -473,20 +569,25 @@ __all__ = [
     "WAIT",
     "YES",
     "build_answer",
+    "changed",
+    "changed_lines",
     "declared",
     "entry",
     "fields",
     "gained",
     "gate",
+    "has_build",
     "has_step",
     "is_tests",
     "keeps_its_line",
+    "keeps_round_line",
     "missing",
     "of_stage",
     "owner",
     "report_unmet",
     "retro_unmet",
     "round_answer",
+    "round_changed",
     "round_line",
     "round_shown",
     "round_waits",

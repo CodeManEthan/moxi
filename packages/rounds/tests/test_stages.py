@@ -845,7 +845,7 @@ def test_either_fix_named_for_a_wait_on_a_stage_left_out_lets_the_fold_freeze(
     if fixed == "declared again":
         design(round_dir, stage("B1", after='["B2"]'), stage("B2"))
     else:
-        design(round_dir, stage("B1"))
+        design(round_dir, design_kit.ROUND_LINE, stage("B1"))
 
     fold()
 
@@ -858,7 +858,7 @@ def test_a_fold_adds_a_wait_for_a_finished_stage_its_block_leaves_out(opened):
     design(round_dir, stage("B1"), stage("B2"))
     fold()
     log.append(log.round_log(round_dir), "finish.done", {"stage": "B2"}, by="planner")
-    design(round_dir, stage("B1", after='["B2"]'))
+    design(round_dir, design_kit.ROUND_LINE, stage("B1", after='["B2"]'))
 
     fold()
 
@@ -869,7 +869,7 @@ def test_a_wait_recorded_before_its_stage_was_left_out_is_not_refused(opened):
     round_dir = opened("full")
     design(round_dir, stage("B1", after='["B2"]'), stage("B2"))
     fold()
-    design(round_dir, stage("B1", after='["B2"]'))
+    design(round_dir, design_kit.ROUND_LINE, stage("B1", after='["B2"]'))
 
     fold()
 

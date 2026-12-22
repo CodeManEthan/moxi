@@ -622,9 +622,12 @@ that says `tests`, `tests pass` or `tests passed` is that form, and a stage that
 `touches` (`fleet`, `harness` or `outside`: the running fleet, a real harness, an
 outside program) or `systems` may not use it: `fold` refuses it, naming `done_when`,
 the key that reaches outside and `done_run`. A stage that stands for a child round
-(`round = ...`) takes none of the three keys. Like its repo and branch, a stage's line,
-`touches` and `done_run` are recorded with it and never change once it has a line: a
-later design that gives it others is refused, so no changed line is left unread.
+(`round = ...`) takes none of the three keys. A stage's line, `touches` and `done_run`
+are recorded with it. Until the stage has a build (it was never commissioned, or its
+build was dropped) a later design may give it others, which the freezing records and
+prints (`changed: B1 done_when 'old line' to 'new line'`); a later design never drops
+its line. From its commission on, like its repo and branch, they never change: a later
+design that gives it others is refused, so no changed line is left unread.
 
 Who answers the line:
 
@@ -647,7 +650,11 @@ Who answers the line:
 
 A round of two or more build stages has a line of its own, the block's top
 `done_when`: `fold` asks for it where the version first declares a build stage and the
-plan then holds two or more. Its retrospective answers it (see Closing).
+plan then holds two or more. Once a line is on record, a later design that has no top
+`done_when` is refused, naming the line to put back; one that gives another line
+changes it, and the freezing records and prints the change (`changed: the round's
+done-when line ...`). The close reads the newest line on record. Its retrospective
+answers it (see Closing).
 
 **Putting work on hold.** `mark ROUND B<n> --hold --record PTR` records that a stage
 waits on purpose under a ruling. `--release --record PTR` takes it off hold. The project

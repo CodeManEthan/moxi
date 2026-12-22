@@ -29,8 +29,9 @@ the version before listed, until a mark makes the stage need it again.
 its own, by the verbs that widen a hold or add a wait.
 
 Three things a block may not say of a stage, each refused: a recorded stage's id with
-another repo, branch, child round, `render_pages` or `systems` (or another done-when
-line, `touches` or `done_run`, `done_when.keeps_its_line`); the id of a stage that
+another repo, branch, child round, `render_pages` or `systems` (or, once it is
+commissioned, another done-when line, `touches` or `done_run`,
+`done_when.keeps_its_line`); the id of a stage that
 left the plan; and, in a round whose flow does not verify its design, a second stage in
 one repo. And a wait is added only while it can still be met: one for a stage that left
 the plan, or one that closes a circle with the waits on record, is refused as the verb
@@ -63,7 +64,11 @@ difference.
 it is done, and a stage that touches the fleet, a harness, an outside program or another
 system names a real check there; a round whose version first declares a build stage
 and then plans two or more has a line of its own (`done_when.CHECKS`). The lines are
-recorded with the stage and the version, as the event declares them.
+recorded with the stage and the version, as the event declares them. A stage with no
+build yet takes another line, `touches` or `done_run` from a later block, and a round
+another line of its own; the freezing records each change in what it added
+(`done_when.CHANGED`, `done_when.ROUND_CHANGED`). A round's line, once on record, is
+never dropped.
 
 A sentence in the block that differs from the one on record for the same id changes
 nothing: a question on record keeps its sentence, and the freezing says which ids
@@ -151,8 +156,11 @@ class Plan:
       `stages` (ids), `after` (stage id -> the stages it now also waits for), `needs`
       (stage id -> the builds of other rounds it now also needs), `blocks`
       (question id -> what it now holds up), `options` (question id -> `options`
-      added and keys `retired`) and `prepared` (question id -> the answer the block
-      prepares, as an event stores it); a key is there only when it has something.
+      added and keys `retired`), `prepared` (question id -> the answer the block
+      prepares, as an event stores it), `done_when` (the ids of stages that gain a
+      line), `done_when_changed` (stage id -> key -> `{"was", "now"}`) and
+      `round_done_when_changed` (`{"was", "now"}`); a key is there only when it has
+      something.
     - `pending`: what the block took away.
     - `problems`: why the block can't be frozen onto this record; with any, nothing
       is frozen.
@@ -551,6 +559,10 @@ def plan(state: states.State, block: design_block.DesignBlock) -> Plan:
             pending.append(states.Pending(states.AFTER, stage.id, gone=gone))
         if done_when.gained(have, stage):
             add(done_when.KEY, None, stage.id)
+    if changed := done_when.changed(state, block):
+        added[done_when.CHANGED] = changed
+    if round_changed := done_when.round_changed(state, block):
+        added[done_when.ROUND_CHANGED] = round_changed
     declared_now = tuple(stage.id for stage in block.stages)
     done = questions.finished_stages(state) | questions.left_stages(state)
     pending += [states.Pending(states.STAGE, stage_id) for stage_id in recorded

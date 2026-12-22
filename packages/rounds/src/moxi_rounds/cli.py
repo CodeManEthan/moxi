@@ -1818,7 +1818,7 @@ def _fold(args, out) -> int:
 def _frozen(plan) -> list[str]:
     """What a freezing prints of what it did to the record: what it added, what waits,
     and what of the block it left as the record has it."""
-    from . import freezing, versions
+    from . import done_when, freezing, versions
     from . import state as states
 
     added = plan.added
@@ -1827,6 +1827,7 @@ def _frozen(plan) -> list[str]:
              if added.get(key)]
     lines += [f"added: {stage} now has the done-when line its block gives it"
               for stage in added.get("done_when", ())]
+    lines += done_when.changed_lines(added)
     lines += [f"added: {stage} now waits for {', '.join(more)} too"
               for stage, more in added.get("after", {}).items()]
     lines += [f"added: {stage} now needs {', '.join(more)} too"

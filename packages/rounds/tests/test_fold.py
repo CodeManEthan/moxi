@@ -638,9 +638,10 @@ def test_what_a_block_takes_away_is_pending_and_changes_nothing(round_dir):
 def test_what_a_version_took_away_is_pending_in_each_version_that_leaves_it_out(round_dir):
     design(round_dir, question("Q1"), question("Q2", OTHER), stage("B1"), stage("B2"))
     fold()
-    design(round_dir, question("Q1"), stage("B1"))
+    design(round_dir, design_kit.ROUND_LINE, question("Q1"), stage("B1"))
     fold()
-    design(round_dir, question("Q1"), stage("B1"), prose="Said again.")
+    design(round_dir, design_kit.ROUND_LINE, question("Q1"), stage("B1"),
+           prose="Said again.")
     fold()
     design(round_dir, question("Q1"), question("Q2", OTHER), stage("B1"), stage("B2"))
     fold()
@@ -1489,7 +1490,7 @@ def test_stages_the_version_and_what_it_took_away_are_shown_and_in_the_note(
 def test_stages_the_version_and_what_it_took_away_are_in_the_index(round_dir):
     design(round_dir, question("Q1"), stage("B1"), stage("B2", after='["B1"]'))
     fold()
-    data = design(round_dir, question("Q1"), stage("B1"))
+    data = design(round_dir, design_kit.ROUND_LINE, question("Q1"), stage("B1"))
     fold(at=AT)
 
     found = index.read("proj-a", round_dir.parent, "a-round")

@@ -187,12 +187,59 @@ def test_a_stage_whose_event_has_none_of_the_fields_reads_as_before(round_dir):
     ('done_when = "the page shows it"', "done_when"),
     (f'done_when = "{LINE}"\ntouches = ["fleet"]', "touches"),
     (f'done_when = "{LINE}"\ndone_run = ["moxi"]', "done_run")])
-def test_a_changed_line_on_a_recorded_stage_is_refused_never_left_unread(
+def test_a_changed_line_on_a_commissioned_stage_is_refused_never_left_unread(
         round_dir, again, key):
     design(round_dir, stage("B1", f'done_when = "{LINE}"'))
     fold()
+    commissioned(round_dir)
     [said] = refusals(round_dir, stage("B1", again))
     assert f"B1 is recorded with {key}" in said and "never change" in said
+
+
+def commissioned(round_dir, stage_id: str = "B1") -> None:
+    """A build of `stage_id` on record, as a commission writes it."""
+    log.append(log.round_log(round_dir), "build.commissioned",
+               {"stage": stage_id, "repo": f"repo-{stage_id.lower()}",
+                "branch": f"branch-{stage_id.lower()}", "base": "0" * 40,
+                "target": "main", "builder": "coder", "build": "0123456789abcdef"},
+               by="planner")
+
+
+@pytest.mark.parametrize("build", ["never-commissioned", "dropped"])
+def test_a_stage_with_no_build_takes_a_changed_line_and_says_so(round_dir, capsys,
+                                                                 build):
+    design(round_dir, stage("B1", f'done_when = "{LINE}"'))
+    fold()
+    if build == "dropped":
+        commissioned(round_dir)
+        log.append(log.round_log(round_dir), "build.dropped",
+                   {"stage": "B1", "by": "operator", "record": POINTER}, by="planner")
+    design(round_dir, stage("B1", 'done_when = "the page shows it"',
+                            'touches = ["fleet"]', 'done_run = ["moxi", "{tip}"]'))
+    capsys.readouterr()
+
+    assert main(["fold", ROUND, "--as", "scout"]) == 0
+
+    out = capsys.readouterr().out
+    assert f"changed: B1 done_when {LINE!r} to 'the page shows it'" in out
+    assert "changed: B1 touches none to ['fleet']" in out
+    assert "changed: B1 done_run none to ['moxi', '{tip}']" in out
+    [frozen] = [one for one in log.read(log.round_log(round_dir))
+                if one["type"] == "design.frozen" and one["version"] == 2]
+    assert frozen["added"][done_when.CHANGED] == {"B1": {
+        "done_when": {"was": LINE, "now": "the page shows it"},
+        "touches": {"was": [], "now": ["fleet"]},
+        "done_run": {"was": None, "now": ["moxi", "{tip}"]}}}
+    [recorded] = folded(round_dir).stages
+    assert (recorded.done_when, recorded.touches, recorded.done_run) == (
+        "the page shows it", ("fleet",), ("moxi", "{tip}"))
+
+
+def test_a_stage_with_no_build_never_drops_its_line(round_dir):
+    design(round_dir, stage("B1", f'done_when = "{LINE}"'))
+    fold()
+    [said] = refusals(round_dir, stage("B1"))
+    assert "B1 is recorded with done_when" in said and "never dropped" in said
 
 
 def test_a_stage_recorded_with_no_line_gains_the_one_a_fold_gives_it(round_dir, capsys):
@@ -206,6 +253,46 @@ def test_a_stage_recorded_with_no_line_gains_the_one_a_fold_gives_it(round_dir, 
     assert "added: B1 now has the done-when line its block gives it" in (
         capsys.readouterr().out)
     assert folded(round_dir).stages[0].done_when == LINE
+
+
+def test_a_round_line_on_record_is_never_dropped_unsaid(round_dir):
+    two = (stage("B1", 'done_when = "tests"'), stage("B2", 'done_when = "tests"'))
+    design(round_dir, 'done_when = "both land"', *two)
+    fold()
+
+    [said] = refusals(round_dir, *two)
+
+    assert "the round has the done-when line 'both land' on record" in said
+    assert 'put done_when = "both land" back at the top of the block' in said
+    assert done_when.round_line(folded(round_dir)) == "both land"
+
+
+def test_another_round_line_is_recorded_and_said(round_dir, capsys):
+    two = (stage("B1", 'done_when = "tests"'), stage("B2", 'done_when = "tests"'))
+    design(round_dir, 'done_when = "both land"', *two)
+    fold()
+    design(round_dir, 'done_when = "the page lists both"', *two)
+    capsys.readouterr()
+
+    assert main(["fold", ROUND, "--as", "scout"]) == 0
+
+    assert ("changed: the round's done-when line 'both land' to 'the page lists both'"
+            in capsys.readouterr().out)
+    [frozen] = [one for one in log.read(log.round_log(round_dir))
+                if one["type"] == "design.frozen" and one["version"] == 2]
+    assert frozen["added"][done_when.ROUND_CHANGED] == {
+        "was": "both land", "now": "the page lists both"}
+    assert done_when.round_line(folded(round_dir)) == "the page lists both"
+
+
+def test_the_round_line_is_the_newest_on_record(round_dir):
+    path = log.round_log(round_dir)
+    log.append(path, "design.frozen", {"version": 1, "digest": "0" * 64,
+                                       "declared": {"done_when": "both land"}},
+               by="scout")
+    log.append(path, "design.frozen", {"version": 2, "digest": "1" * 64,
+                                       "declared": {}}, by="scout")
+    assert done_when.round_line(folded(round_dir)) == "both land"
 
 
 # -- a stage built, checked and verified -------------------------------------------------
@@ -317,6 +404,8 @@ def test_a_checkers_line_needs_the_table_and_a_report_without_it_is_refused(open
     with pytest.raises(Refused) as refused:
         verify(path, tree.rev())
     assert "the report has no [done_when]" in str(refused.value)
+    assert f"moxi rounds brief {ROUND} B1 --role check carries the line" in str(
+        refused.value)
 
     verify(path, tree.rev(), *answered("yes"))
     assert folded_log(path).verdicts[-1].done_when == {
