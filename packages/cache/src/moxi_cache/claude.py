@@ -23,7 +23,14 @@ finds none. `response_s` is the clock request's stamp minus that input's.
 clock; one with no readable stamp is `unknown`. A read that ended at the start of the file
 with no such request is `fresh`, unless a line on the way would not parse (a `malformed`
 record), which is `unknown`. A read that ended at its byte limit with no such request is
-`unknown`, never `fresh`: a long tail with no request is not evidence of no request.
+`unknown`, never `fresh`: a long tail with no request is not evidence of no request. Where
+every request of the main conversation it passed was synthetic, the code is
+`limit-blocked` and the reason says since when: a session stopped by a usage limit or an
+API error gets such a request for each turn. Where it passed none, the code is
+`scan-limit` and the reason says how much of the file was read. Synthetic requests inside
+the limit, with a real one behind them, are passed over: an interrupt leaves them too. An
+`unknown` read that passed a line that will not parse names the newest one, by its byte
+offset, its size and its kind.
 
 **`fresh` needs positive evidence.** The absence of evidence is `unknown`. Three things
 are evidence: (1) a transcript found and read to its start, with no request that meets the
@@ -48,9 +55,11 @@ that reaches the start or the limit with no tiered request uses config
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from moxi import times
 from moxi_sessions.api import Source, find, records_back
 from moxi_sessions.api import claude as transcripts
 from moxi_sessions.api import projects_root as sessions_projects_root
@@ -103,8 +112,37 @@ def _meets(record) -> bool:
             and record.synthetic is not True)
 
 
+def _made_up(record) -> bool:
+    """A request of the main conversation that Claude Code made up itself."""
+    return (record.kind == "request" and record.sidechain is not True
+            and record.synthetic is True)
+
+
 def _stamp(record) -> float | None:
     return record.time if isinstance(record.time, (int, float)) else None
+
+
+def _size(count: int) -> str:
+    """A number of bytes in words: `17 bytes`, `300 KB`, `64 MB`."""
+    if count < 1024:
+        return f"{count} byte{'' if count == 1 else 's'}"
+    if count < 1024 * 1024:
+        return f"{count / 1024:.0f} KB"
+    return f"{count / (1024 * 1024):.0f} MB"
+
+
+def _unparsed(record) -> str:
+    """A `malformed` record in words: where its line starts, its size and its kind. A
+    backward read counts no lines, so the line is named by its byte offset."""
+    kind = {"undecodable": "not JSON",
+            "not_object": "not a JSON object"}.get(record.why) or record.raw_kind
+    return (f"the line at byte {record.at['offset']} ({_size(len(record.raw))}, {kind}) "
+            "will not parse")
+
+
+def _naming(reason: str, unparsed: str | None) -> str:
+    """`reason`, with the line that will not parse named after it when there is one."""
+    return f"{reason}; {unparsed}" if unparsed else reason
 
 
 def _main(record) -> bool:
@@ -147,36 +185,51 @@ class Read:
 
     `outcome` is `clock` (with `ts`, and `tier` when a request at or before the clock
     request named one), `none` (read to the start, no request meets the rule), `limit`
-    (the limit stopped the read with no such request), `nostamp` (the newest such request
-    has no readable stamp) or `malformed` (read to the start, no such request, and a line
-    that would not parse). `tier_ended` says how the tier read ended when the clock
-    request named none: `start` or `limit`. `input_ts` is the stamp of the input the clock
-    request answered, None when the read found none."""
+    (the limit stopped the read with no request of the main conversation passed),
+    `synthetic` (the limit stopped the read, and every such request it passed, `synthetic`
+    of them, was made up by Claude Code; `since` is the stamp of the oldest one that has a
+    stamp), `nostamp` (the newest request that meets the rule has no readable stamp) or
+    `malformed` (read to the start, no such request, and a line that would not parse).
+    `tier_ended` says how the tier read ended when the clock request named none: `start`
+    or `limit`. `input_ts` is the stamp of the input the clock request answered, None when
+    the read found none. `size` is the file's size in bytes when the limit stopped the
+    read. `unparsed` names the newest line passed on the way to the outcome that would not
+    parse, None when every one did."""
 
     outcome: str
     ts: float | None = None
     tier: int | None = None
     tier_ended: str | None = None
     input_ts: float | None = None
+    synthetic: int = 0
+    since: float | None = None
+    size: int | None = None
+    unparsed: str | None = None
 
 
 def last_request(path, *, limit: int | None = None) -> Read:
     """Read a transcript backwards to its clock request, and past it to the tier and the
     input the request answered. Raises OSError on a read that fails."""
     limit = _clock.CLOCK_SCAN_LIMIT if limit is None else limit
-    malformed = False
+    unparsed = since = None
+    synthetic = 0
     with records_back(Source(HARNESS, str(path), None, None), kinds=KINDS,
                       block=_clock.CLOCK_BLOCK, limit=limit) as back:
         records = iter(back)
         for record in records:
             if record.kind == "malformed":
-                malformed = True
+                unparsed = unparsed or _unparsed(record)
+                continue
+            if _made_up(record):
+                synthetic += 1
+                at = _stamp(record)
+                since = since if at is None else at
                 continue
             if not _meets(record):
                 continue
             ts = _stamp(record)
             if ts is None:
-                return Read("nostamp")
+                return Read("nostamp", unparsed=unparsed)
             tier = tier_of(record)
             search = _Input(record.request_id)
             for older in records:
@@ -184,13 +237,40 @@ def last_request(path, *, limit: int | None = None) -> Read:
                 if tier is None and _meets(older):
                     tier = tier_of(older)
                 if tier is not None and search.done:
-                    return Read("clock", ts, tier, input_ts=search.stamp(None))
+                    return Read("clock", ts, tier, input_ts=search.stamp(None),
+                                unparsed=unparsed)
             return Read("clock", ts, tier,
                         tier_ended=back.ended if tier is None else None,
-                        input_ts=search.stamp(back.ended))
+                        input_ts=search.stamp(back.ended), unparsed=unparsed)
         if back.ended == "limit":
-            return Read("limit")
-    return Read("malformed") if malformed else Read("none")
+            return Read("synthetic" if synthetic else "limit", synthetic=synthetic,
+                        since=since, size=os.stat(path).st_size, unparsed=unparsed)
+    return Read("malformed", unparsed=unparsed) if unparsed else Read("none")
+
+
+def _unread(found: Read, now: float) -> tuple[str, str] | None:
+    """Why a read gives no clock request to count from, as a code and a reason; None for
+    one that found it, and for one that read the whole file and met none."""
+    scanned = _size(_clock.CLOCK_SCAN_LIMIT)
+    if found.outcome == "synthetic":
+        from_when = "" if found.since is None else f" since {times.near(found.since, now=now)}"
+        code, reason = _clock.LIMIT_BLOCKED, (
+            f"limit-blocked{from_when}: the newest requests in the last {scanned} are all "
+            "synthetic")
+    elif found.outcome == "limit":
+        code, reason = _clock.SCAN_LIMIT, (
+            f"no request in the last {scanned} of a {_size(found.size)} transcript; older "
+            "lines were not read")
+    elif found.outcome == "nostamp":
+        code, reason = _clock.NO_STAMP, "the transcript's last request has no readable time"
+    elif found.outcome == "malformed":
+        code, reason = _clock.MALFORMED, ("the transcript has lines that will not parse and "
+                                          "no request that can be read")
+    elif found.outcome == "clock" and (skew := future_stamp(found.ts, now)):
+        code, reason = _clock.FUTURE_STAMP, skew
+    else:
+        return None
+    return code, _naming(reason, found.unparsed)
 
 
 def _root(projects_root) -> Path | str:
@@ -236,18 +316,9 @@ def read(session_id, *, now: float, projects_root=None, turned: bool = True,
                        f"the transcript could not be read ({exc.strerror or exc})")
     if found.outcome == "none":
         return Clock(FRESH)              # read whole, and no request in it
-    if found.outcome == "limit":
-        return unknown(_clock.SCAN_LIMIT,
-                       f"no request found in the last "
-                       f"{_clock.CLOCK_SCAN_LIMIT // (1024 * 1024)} MB of the transcript")
-    if found.outcome == "nostamp":
-        return unknown(_clock.NO_STAMP, "the transcript's last request has no readable time")
-    if found.outcome == "malformed":
-        return unknown(_clock.MALFORMED, "the transcript has lines that will not parse and "
-                                         "no request that can be read")
-    skew = future_stamp(found.ts, now)
-    if skew:
-        return unknown(_clock.FUTURE_STAMP, skew)
+    why = _unread(found, now)
+    if why:
+        return unknown(*why)
     if found.tier is not None:
         ttl, source = found.tier, TTL_TIER
     else:
@@ -299,18 +370,9 @@ def last_requests(session_id, *, now: float, projects_root=None) -> Requests:
     except OSError as exc:
         return unknown_requests(_clock.UNREADABLE, f"the transcript could not be read "
                                                    f"({exc.strerror or exc})")
-    if found.outcome == "limit":
-        return unknown_requests(_clock.SCAN_LIMIT, "no request found in the last "
-                                f"{_clock.CLOCK_SCAN_LIMIT // (1024 * 1024)} MB of the "
-                                "transcript")
-    if found.outcome == "nostamp":
-        return unknown_requests(_clock.NO_STAMP,
-                                "the transcript's last request has no readable time")
-    if found.outcome == "malformed":
-        return unknown_requests(_clock.MALFORMED, "the transcript has lines that will not "
-                                                  "parse and no request that can be read")
-    if found.outcome == "clock" and future_stamp(found.ts, now):
-        return unknown_requests(_clock.FUTURE_STAMP, future_stamp(found.ts, now))
+    why = _unread(found, now)
+    if why:
+        return unknown_requests(*why)
     main_at = found.ts if found.outcome == "clock" else None
     listing = sessions_subagents(source)
     if listing.state == NONE:
@@ -333,46 +395,47 @@ def last_requests(session_id, *, now: float, projects_root=None) -> Requests:
     return Requests(READ, main_at=main_at, subagents=tuple(times))
 
 
-def _subagent_request(entry) -> tuple[object | None, str | None, bool]:
+def _subagent_request(entry) -> tuple[object | None, str | None, str | None]:
     """A subagent file's newest request that is not synthetic (None when the read found
-    none), how the read ended, and whether a line on the way would not parse. Raises
-    OSError on a read that fails."""
-    malformed = False
+    none), how the read ended, and the newest line on the way that would not parse, in
+    words (None when every one did). Raises OSError on a read that fails."""
+    unparsed = None
     with records_back(entry, kinds=SUBAGENT_KINDS, block=_clock.CLOCK_BLOCK,
                       limit=_clock.CLOCK_SCAN_LIMIT) as back:
         for record in back:
             if record.kind == "malformed":
-                malformed = True
+                unparsed = unparsed or _unparsed(record)
             elif record.synthetic is not True:
-                return record, None, malformed
-        return None, back.ended, malformed
+                return record, None, unparsed
+        return None, back.ended, unparsed
 
 
 def _subagent_at(entry, now: float) -> float | None | Requests:
     """One subagent's newest request time (None when its file, read to its start, holds
     none and every line of it parses), or the `unknown` its file reads."""
     try:
-        request, ended, malformed = _subagent_request(entry)
+        request, ended, unparsed = _subagent_request(entry)
     except OSError as exc:
         return unknown_requests(_clock.UNREADABLE, f"subagent {entry.agent_id}'s file "
                                                    f"could not be read ({exc.strerror or exc})")
     if request is None:
         if ended == "limit":
-            return unknown_requests(_clock.SCAN_LIMIT, f"no request found in the last "
-                                    f"{_clock.CLOCK_SCAN_LIMIT // (1024 * 1024)} MB of "
-                                    f"subagent {entry.agent_id}'s file")
-        if malformed:
-            return unknown_requests(_clock.MALFORMED, f"subagent {entry.agent_id}'s file "
-                                                      "has lines that will not parse and "
-                                                      "no request that can be read")
+            return unknown_requests(_clock.SCAN_LIMIT, _naming(
+                f"no real request in the last "
+                f"{_size(_clock.CLOCK_SCAN_LIMIT)} of subagent {entry.agent_id}'s file; "
+                "older lines were not read", unparsed))
+        if unparsed:
+            return unknown_requests(_clock.MALFORMED, _naming(
+                f"subagent {entry.agent_id}'s file has lines that will not parse and no "
+                "request that can be read", unparsed))
         return None
     at = _stamp(request)
     if at is None:
-        return unknown_requests(_clock.NO_STAMP, f"subagent {entry.agent_id}'s last request "
-                                                 "has no readable time")
+        return unknown_requests(_clock.NO_STAMP, _naming(
+            f"subagent {entry.agent_id}'s last request has no readable time", unparsed))
     skew = future_stamp(at, now)
     if skew:
-        return unknown_requests(_clock.FUTURE_STAMP, skew)
+        return unknown_requests(_clock.FUTURE_STAMP, _naming(skew, unparsed))
     return at
 
 

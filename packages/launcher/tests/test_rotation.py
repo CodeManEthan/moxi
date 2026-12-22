@@ -354,6 +354,20 @@ def test_wrap_marks_no_steer_can_reach_are_warned_of(monkeypatch):
     assert "wrap-unreachable" in codes_of("codex", set())
 
 
+def test_a_codex_run_turns_host_cant_start_here_is_unreachable_with_the_reason(
+        monkeypatch):
+    monkeypatch.setattr(presets, "_host_installed", lambda: True)
+    monkeypatch.setattr(presets, "codex_host_refusal",
+                        lambda: "it doesn't run on Windows yet")
+    assert rotation.steer_unreachable("codex", "headless", available=lambda m: True) == (
+        "turns' Codex host can't start here (it doesn't run on Windows yet), so a "
+        "headless Codex run is codex exec")
+    assert "not under turns" in rotation.steer_unreachable("codex", "slot",
+                                                           available=lambda m: True)
+    assert rotation.steer_unreachable("claude", "headless", available=lambda m: True) \
+        is None
+
+
 def test_a_headless_codex_run_where_python_has_no_unix_sockets_is_unreachable(monkeypatch):
     """On Windows Python has no Unix sockets, so turns' Codex host can't run a headless
     launch and the run is codex exec, which no steer reaches."""

@@ -42,15 +42,7 @@ def backend():
 # --------------------------------------------------------------------------- the pins
 
 def test_the_announcement_offers_interfaces_2_through_8():
-    assert module.INTERFACES == frozenset({
-        2,
-        3,
-        4,
-        5,
-        6,
-        7,
-        8,
-    })
+    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8})
     assert module.API == "moxi_comms.api"
     assert api.INTERFACE == 8
 
@@ -167,6 +159,7 @@ def test_load_finds_comms_and_its_api():
     modules.reset()
     found = modules.load("comms", interface=8)
     assert found.api is api and callable(found.api.chat_link)
+    assert callable(found.api.operator_words)
     modules.reset()
     assert not modules.load("comms", interface=9).ok
     modules.reset()
@@ -197,13 +190,22 @@ def test_interface_2_holds_its_names():
         "tell", "retry_told", "told_records", "Told", "Send", "Try", "TELL_BOUND_S",
         "TELL_KEEP_DAYS", "SENDING_S", "TOLD_STATES", "SEND_STATES", "RETRIED",
         "tell_operator", "OperatorTell", "OPERATOR_RING_WAIT_MAX_S",
-        "chat_link", "ChatLink"}
+        "chat_link", "ChatLink", "operator_words", "OperatorWords"}
     for name in api.__all__:
         assert hasattr(api, name), name
     assert api.ClaimServer is ClaimServer
     assert api.GLOBAL == "global" and api.qualify("lead", "proj-a") == "lead@proj-a"
     assert api.split_tag("lead@proj-a") == ("lead", "proj-a")
     assert api.NAME_RE.match("lead") and not api.NAME_RE.match("a b")
+
+
+def test_interface_8_is_the_read_of_the_operators_words():
+    params = inspect.signature(api.operator_words).parameters
+    assert list(params) == ["message_id", "timeout_s"]
+    assert params["timeout_s"].default == api.READ_DEADLINE
+    assert list(api.OperatorWords.__dataclass_fields__) == [
+        "found", "senders", "author", "tier", "attribution", "timestamp", "said", "asked",
+        "why"]
 
 
 def test_interfaces_4_and_5_are_the_teller_and_owner_route():

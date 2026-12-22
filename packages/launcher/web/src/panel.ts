@@ -319,6 +319,17 @@ export interface FormRow {
   withheld: boolean;
 }
 
+/** One account the form offers for its harness: its id (empty for an unlisted folder a
+ * preset pins, which `folder` names), its name, the marks beside it, and whether the launch
+ * gets it unless another is picked. */
+export interface FormAccount {
+  id: string;
+  name: string;
+  marks: string[];
+  chosen: boolean;
+  folder: string | null;
+}
+
 /** The command a launch composes in one place the `target` row names (null where the
  * resolver refuses a launch there), and any row values that mode fixes for that target. */
 export interface FormMode {
@@ -336,6 +347,15 @@ export interface Form {
   rows: FormRow[];
   refused: Refusal | null;
   modes: FormMode[];
+  /** The harness's accounts, when it has more than one; else empty. */
+  accounts: FormAccount[];
+}
+
+function formAccounts(data: unknown): FormAccount[] {
+  if (!Array.isArray(data)) return [];
+  return data.filter((item): item is Fields => isTable(item) && typeof item.id === "string")
+    .map((item) => ({ id: item.id as string, name: text(item.name) ?? "", marks: texts(item.marks),
+                      chosen: item.chosen === true, folder: text(item.folder) }));
 }
 
 function formModes(data: unknown): FormMode[] {
@@ -348,15 +368,17 @@ function formModes(data: unknown): FormMode[] {
 export function parseForm(data: unknown): Form | null {
   const read = standing(data);
   if (read === null) return null;
-  if (read.state === "error") return { state: "error", detail: read.detail, harness: "", rows: [], refused: null, modes: [] };
-  const { harness, rows, refused, modes } = read.fields;
+  if (read.state === "error") {
+    return { state: "error", detail: read.detail, harness: "", rows: [], refused: null, modes: [], accounts: [] };
+  }
+  const { harness, rows, refused, modes, accounts } = read.fields;
   if (typeof harness !== "string" || !Array.isArray(rows)) return null;
   const kept = rows.filter((row): row is Fields => isTable(row) && typeof row.name === "string")
     .map((row) => ({ name: row.name as string, value: text(row.value),
                      items: Array.isArray(row.items) ? texts(row.items) : null,
                      source: text(row.source) ?? "shipped", withheld: row.withheld === true }));
   return { state: "up", detail: null, harness, rows: kept, refused: isRefusal(refused) ? refusal(refused) : null,
-           modes: formModes(modes) };
+           modes: formModes(modes), accounts: formAccounts(accounts) };
 }
 
 /** The `/api/form` path for a choice, for `harness` when one is asked, and with the comms

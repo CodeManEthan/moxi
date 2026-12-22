@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- A check in a queued command job of the launcher tells the run queue when it waits
+  for the check lock and when it runs (launcher interface 8), so with the launcher's
+  `queue.run_waits_max` above 0 it waits outside `queue.commands_max`. It first tries
+  for a place at once, and once it holds one it rejoins the count before its command
+  starts; a lane's placement it can't take for a full count is asked again after 30 s.
+  With the launcher's caps at 0 (their default) a check prints and does what it did.
+- `finish`, and the lander's finish of a queue member, now opens one question on the
+  project's list, `P<n>`, the first time a build finishes with web files under a repo
+  key whose commission recorded the render judge on and no `render.command`. It names
+  the round, the build, its tip, the web files it brings to the target, their pages and
+  the address of the README's "The render index", offers `command` and `off`, and is
+  written before `finish.done` in the same write, which now takes the project's lock
+  too. A later build under the key opens none, whatever became of the first, and the
+  finish prints `render:` with what it did. `question.asked` gains an optional `about`.
 - Urgency levels and kinds of build are configuration: `[levels]` (shipped: critical,
   priority, normal, low, parked) and `[kinds]` (seven kinds, each giving a level and a
   starting rank), each replaced whole by a table of your own. `moxi config rounds check`
@@ -13,6 +27,11 @@
   the caller's root, the system temp folder or `/tmp`, whichever first is short enough for
   a test's Unix socket), removed when it passes and kept when it fails (the newest 3), so
   concurrent checks can't remove each other's temp trees.
+- The quiet gate no longer waits without end on an install record left `updating`. With
+  no live `moxi rounds quiet` pending, a record whose `since` is 10 minutes old, doesn't
+  read, or is more than 10 minutes ahead of the clock is read as `failed`: checks,
+  finishes, verdicts and lander passes work on past it and say so once on stderr, naming
+  the record's file, its `since` and its age.
 - `moxi rounds quiet -- COMMAND ...` now keeps install updates apart from checks,
   finishes, verdicts, merge-queue lander passes and their background carry checks with
   live process tickets. Both sides

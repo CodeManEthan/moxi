@@ -3921,7 +3921,9 @@ def wrap_marks_note(item: rotation.Entry, found: presets.Presets | None = None, 
     if item.harness == "codex" and item.target == "headless":
         host_path = compose.host_script() if host is ... else host
         if not host_path:
-            return "wrap_marks can't reach its runs: turns' Codex host can't start here"
+            reason = presets.codex_host_refusal()
+            return ("wrap_marks can't reach its runs: turns' Codex host can't start here"
+                    + (f" ({reason})" if reason else ""))
         values: dict[str, object] = {"target": item.target}
         if found is not None and item.preset:
             kind, _, name = item.preset.partition(".")

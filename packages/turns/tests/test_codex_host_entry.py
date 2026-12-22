@@ -384,13 +384,70 @@ def test_the_host_is_available_when_the_extra_can_be_found(monkeypatch, found):
         return object() if found else None
 
     monkeypatch.setattr(importlib.util, "find_spec", find_spec)
+    monkeypatch.setattr(codex_host, "codex_host_refusal", lambda env=None: None)
     assert moxi_turns.codex_host_available is codex_host.codex_host_available
+    assert moxi_turns.codex_extra_installed is codex_host.codex_extra_installed
     assert moxi_turns.codex_host_available() is found
-    assert looked == [codex_host.EXTRA_IMPORT] == ["websockets"]
+    assert moxi_turns.codex_extra_installed() is found
+    assert set(looked) == {codex_host.EXTRA_IMPORT} == {"websockets"}
     extra = next(row for row in codex_module.rows() if row.name == "Codex extra")
     assert extra.state == ("ok" if found else "off")
     assert extra.needs == (None if found else "turns[codex]")
-    assert "codex_host_available" in moxi_turns.__all__
+    assert not any(row.name == "Codex host" for row in codex_module.rows())
+    for name in ("codex_extra_installed", "codex_host_available", "codex_host_refusal"):
+        assert name in moxi_turns.__all__
+
+
+def test_the_host_is_refused_on_windows_even_where_python_has_unix_sockets(monkeypatch):
+    """The refusal rests on Windows itself: a Python there that has Unix sockets lifts
+    nothing, and Linux or macOS without them gives no reason."""
+    import socket
+
+    import moxi_turns
+
+    assert moxi_turns.codex_host_refusal is codex_host.codex_host_refusal
+    monkeypatch.setattr(socket, "AF_UNIX", 1, raising=False)
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert codex_host.codex_host_refusal() == "it doesn't run on Windows yet"
+    assert codex_host.codex_host_refusal({"PATH": ""}) == codex_host.WINDOWS_REFUSAL
+    monkeypatch.delattr(socket, "AF_UNIX")
+    for system in ("linux", "darwin"):
+        monkeypatch.setattr(sys, "platform", system)
+        assert codex_host.codex_host_refusal() is None
+
+
+def test_a_refusal_makes_the_host_unavailable_with_the_extra_installed(monkeypatch):
+    """With the extra there, a reason still says the host can't start; the doctor keeps
+    the extra row `ok`, so it never asks for an extra that is installed, and adds the
+    host's row, `off`, with turns' own sentence."""
+    import importlib.util
+
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name, package=None: object())
+    monkeypatch.setattr(codex_host, "codex_host_refusal",
+                        lambda env=None: codex_host.WINDOWS_REFUSAL)
+    assert codex_host.codex_extra_installed() is True
+    assert codex_host.codex_host_available() is False
+    rows = {row.name: row for row in codex_module.rows()}
+    assert rows["Codex extra"].state == "ok" and rows["Codex extra"].needs is None
+    assert rows["Codex host"].state == "off"
+    assert rows["Codex host"].detail == \
+        "the Codex host can't start here: it doesn't run on Windows yet"
+
+
+def test_the_entry_exits_1_with_the_reason_before_any_endpoint_opens(tmp_path, capsys,
+                                                                    monkeypatch):
+    """`moxi-turns-codex-host` asks for the refusal once its flags are read: a bad flag
+    still exits 2, and good ones exit 1 with the reason and launch nothing."""
+    launched = []
+    monkeypatch.setattr(codex_module, "_launch", lambda **kw: launched.append(kw))
+    monkeypatch.setattr(codex_host, "codex_host_refusal",
+                        lambda env=None: codex_host.WINDOWS_REFUSAL)
+    assert main(["--cwd", str(tmp_path), "--surprise"]) == 2
+    capsys.readouterr()
+    assert main(["--cwd", str(tmp_path), "--no-window"]) == 1
+    assert capsys.readouterr().err == ("moxi-turns-codex-host: turns' Codex host can't "
+                                       "start here: it doesn't run on Windows yet\n")
+    assert launched == []
 
 # -- the host as a process ---------------------------------------------------------------
 

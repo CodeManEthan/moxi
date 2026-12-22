@@ -24,8 +24,10 @@
     GET  /api/events    the stream; topics `sessions`, `launches`, `running` and `queue`
     GET  /api/form      the value of each row a launch takes from the shipped defaults,
                         `[defaults]` and at most one preset, for one harness: what the
-                        launch form shows when a preset is chosen; and the command a
-                        launch of that harness composes in each place it may run
+                        launch form shows when a preset is chosen; the command a
+                        launch of that harness composes in each place it may run; and,
+                        for a harness with several listed accounts, each by name with
+                        the one the launch gets unless another is picked
     GET  /api/last      what the newest launch of a seat, a project or a folder was
                         asked for beyond its preset and the defaults: the values a
                         new launch there starts filled with
@@ -269,6 +271,13 @@ AGENT_NAMES = {**STANDING, "comms": Out("bool"), "checked": Out("bool"),
 FORM_ROW = _table(name=_text(), value=_text(nullable=True),
                   items=Out("list", items=Out("string"), nullable=True),
                   source=_text(), withheld=Out("bool"))
+#: One account the launch form offers for its harness: its id, the name a person knows it
+#: by, the marks beside it (`default`, `from preset`, `from [defaults]`, `unlisted, from
+#: preset`), and whether the launch gets it unless another is picked (`chosen`). An unlisted
+#: folder a preset pins is offered under an empty id and name, its folder in `folder`; an
+#: id a preset pins that the list doesn't hold is offered as itself, marked `not listed`.
+FORM_ACCOUNT = _table(id=_text(), name=_text(), marks=_texts(),
+                      chosen=Out("bool"), folder=_text(nullable=True, mark="path"))
 #: The command a launch of the form's harness composes when it runs in `target`, one of
 #: the names a catalog row's `modes` holds (null where such a launch is refused), and the
 #: row values that mode fixes for `target`, spelled as a preset's values are.
@@ -319,9 +328,11 @@ RECENT = {**STANDING, "request": RECENT_REQUEST, "shows": RECENT_SHOWS,
 #: The launch form for one harness: the harness drawn, the value of each row offered for
 #: it, or, when the preset can't be laid for that harness, no rows and the refusal.
 #: `modes` has one entry per value of the `target` row, in the row's order, for a launch
-#: under the comms name the query's `identity` gives.
+#: under the comms name the query's `identity` gives. `accounts` holds the harness's listed
+#: accounts when it has more than one, else none: a launch then has no account to pick.
 FORM = {**STANDING, "harness": _text(), "rows": Out("list", items=FORM_ROW),
         "modes": Out("list", items=FORM_MODE),
+        "accounts": Out("list", items=FORM_ACCOUNT),
         "refused": Out("table", items=REFUSAL.items, nullable=True)}
 
 #: One launch log row, cut to what the page shows: none of its argv, environment or brief,
@@ -903,6 +914,7 @@ __all__ = [
     "CLOUD_STARTED",
     "FIELD",
     "FORM",
+    "FORM_ACCOUNT",
     "FORM_MODE",
     "FORM_ROW",
     "HANDED",

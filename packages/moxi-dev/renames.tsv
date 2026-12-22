@@ -1192,6 +1192,10 @@ comms	packages/comms/tests/test_wire.py	digest (`open_digest`, then `injected` n
 comms	packages/comms/tests/test_wire.py	line.notify("injected", {"identity": MAIN, "digest": digest, "text": "digest",	keep	injected	injected
 comms	packages/comms/tests/test_wire.py	line.notify("injected", {"identity": PLANNER, "digest": opened, "text": "the digest",	keep	injected	injected
 comms	packages/comms/tests/test_wire.py	line.send({"id": 99, "method": "max_id", "params": ["not", "an", "object"]})	keep	fail	fail
+comms	packages/comms/tests/test_words.py	assert (got.outcome, got.refusal.code, got.message_id) == ("refused", "words-line", None)	keep	refused	refused
+comms	packages/comms/tests/test_words.py	code, out = rig.send(R, TYPED, *flags, sender=PLANNER)	keep	fail	fail
+comms	packages/comms/tests/test_words.py	code, out = rig.send(R, TYPED, *flags, sender=PLANNER)	keep	interrupt	interrupt
+comms	packages/comms/tests/test_words.py	code, out = rig.send(R, f"{TYPED}\nThat is the line.", sender=PLANNER)	keep	fail	fail
 comms	packages/comms/tests/turns_endpoint.py	"""Settle a recorded delivery by hand (a `refused` or `lost` value)."""	keep	refused	refused
 comms	packages/comms/tests/turns_endpoint.py	refs.append({"id": delivery, "ref": d["ref"], "how": "opened"})	keep	opened	opened
 comms	packages/comms/tests/turns_endpoint.py	refuse(reason)        the answer carries `refused` (the endpoint's own record decided)	keep	refused	refused
@@ -2441,6 +2445,7 @@ memory	packages/memory/src/moxi_memory/cli.py	p = verbs.add_parser("reindex", he
 memory	packages/memory/src/moxi_memory/cli.py	help="also derive each session's project label again from its folder")	keep	help	help
 memory	packages/memory/src/moxi_memory/cli.py	p = verbs.add_parser("status", help="print the index's state",	keep	help	help
 memory	packages/memory/src/moxi_memory/cli.py	help="search sessions launched as forks of another session too")	keep	help	help
+memory	packages/memory/src/moxi_memory/cli.py	p.add_argument("--like", metavar="NAME",	keep	NAME	NAME
 memory	packages/memory/src/moxi_memory/cli.py	p.add_argument("name", metavar="NAME",	keep	NAME	NAME
 memory	packages/memory/src/moxi_memory/clock.py	Every time memory prints for a person goes through `show`, never formatted inline, so the	keep	show	show
 memory	packages/memory/src/moxi_memory/clock.py	__all__ = ["show"]	keep	show	show
@@ -3744,6 +3749,7 @@ projects	packages/projects/src/moxi_projects/cli.py	for action, help in (("add",
 projects	packages/projects/src/moxi_projects/cli.py	lead.add_argument("--lead", metavar="NAME", help="a new lead agent")	keep	NAME	NAME
 projects	packages/projects/src/moxi_projects/cli.py	p = pair.add_parser(action, help=help, description=help[0].upper() + help[1:] + ".")	use	help=help, description=help[0].upper() + help[1:]	help=action_help, description=action_help[0].upper() + action_help[1:]
 projects	packages/projects/src/moxi_projects/cli.py	p.add_argument("--lead", metavar="NAME", help="its lead agent")	keep	NAME	NAME
+projects	packages/projects/src/moxi_projects/cli.py	p.add_argument("--no-dir", action="append", metavar="NAME", type=_dir_name_text,	keep	NAME	NAME
 projects	packages/projects/src/moxi_projects/cli.py	p.add_argument("name", metavar="NAME")	keep	NAME	NAME
 projects	packages/projects/src/moxi_projects/contributions.py	Contributions.defaults	name	notes	notes_installed
 projects	packages/projects/src/moxi_projects/contributions.py	_notes_gate	kwonly	notes	notes
@@ -9234,3 +9240,10 @@ turns	packages/turns/src/moxi_turns/acp/grok.py	TABLE_RULE_KINDS = {"any": ASKED
 turns	packages/turns/src/moxi_turns/acp/grok.py	tool = rule.get("tool", "any")	keep	any	any
 turns	packages/turns/tests/test_shipped_guards.py	{"claude": ("AskUserQuestion",), "copilot": ("AskUserQuestion",)}, "any",	keep	any	any
 turns	packages/turns/tests/test_shipped_guards.py	"grok": ("ask_user_question",)}, "any",	keep	any	any
+launcher	packages/launcher/src/moxi_launcher/page.py	#: folder a preset pins is offered under an empty id and name, its folder in `folder`; an	keep	folder	folder
+launcher	packages/launcher/src/moxi_launcher/pagehandlers.py	"folder": None})	keep	folder	folder
+launcher	packages/launcher/src/moxi_launcher/pagehandlers.py	"chosen": True, "folder": profile_dir})	keep	folder	folder
+launcher	packages/launcher/src/moxi_launcher/pagehandlers.py	"chosen": True, "folder": None})	keep	folder	folder
+launcher	packages/launcher/tests/test_browser_home_options.py	home_dir = str(ui_shell.env["HOME"])	keep	HOME	HOME
+launcher	packages/launcher/tests/test_browser_home_options.py	backup = str(ui_shell.env["HOME"]) + "/backup-account"	keep	HOME	HOME
+launcher	packages/launcher/tests/test_page.py	return [(a["id"], a["name"], a["marks"], a["chosen"], a["folder"])	keep	folder	folder
