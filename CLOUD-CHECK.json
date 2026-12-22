@@ -1,0 +1,22 @@
+{
+  "tip": "570ecddff66c73cd4f088db2fd9f7c3b47310023",
+  "base": "d05cf9a394e7a947038ee76564112c51f2439f61",
+  "command": "uv run --locked moxi-dev check --base 'd05cf9a394e7a947038ee76564112c51f2439f61'",
+  "exit": 1,
+  "packages": {
+    "turns": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/turns/tests/test_codex_host_entry.py::test_a_host_spawned_with_a_lifeline_is_found_by_pid_and_ends_with_the_pipe"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "turns": 19
+  },
+  "duration_s": 596,
+  "failure_text": {
+    "packages/turns/tests/test_codex_host_entry.py::test_a_host_spawned_with_a_lifeline_is_found_by_pid_and_ends_with_the_pipe": "    finally:\n        session.close()\n    host.lifeline.close()\n    assert _exit(host) == 0\n    assert \"the Codex host was stopped (its lifeline closed)\" in host.out.read_text()\n>       assert _gone(server[\"pid\"]) and events(rig.records, \"app-server-exit\")\nE       AssertionError: assert (True and [])\nE        +  where True = _gone(11874)\nE        +  and   [] = events(PosixPath('/var/tmp/pytest-of-checker/pytest-0/popen-gw1/test_a_host_spawned_with_a_lif0/records'), 'app-server-exit')\nE        +    where PosixPath('/var/tmp/pytest-of-checker/pytest-0/popen-gw1/test_a_host_spawned_with_a_lif0/records') = <test_codex_host_entry.Rig object at 0x7f463e05ce60>.records\n\ntests/test_codex_host_entry.py:566: AssertionError"
+  },
+  "notes": "git 2.43.0 (PPA blocked by proxy; older than 2.54). turns: 1 failed, 5571 passed, 19 skipped; the one failure passed its rerun alone (flaky), so check exit 1 comes only from it. Chromium 1243 symlinked as 1248."
+}
