@@ -2575,6 +2575,66 @@ places:
   takes the setting from each session's next start, or from turns' `guards.run` naming
   `launcher.declare`.
 
+**The allow list** holds an agent's launch of a name you have not listed until you say yes
+to that launch. It ships off; set `allow.agents` and `allow.door` first, then turn it on
+with `moxi launcher allow --on` (or `moxi config set launcher allow.enabled true`) in your
+own terminal. While it is on:
+
+- An agent's `declare` of a name on `allow.agents` goes as before, and the declaration is
+  recorded `listed`. Names compare as comms qualifies them: `ops-lead` and
+  `ops-lead@global` are one name, `ops-lead@proj` another.
+- An agent's `declare` of any other name records the declaration `asked` and sends you a
+  request naming the launch, its kind and owner, who asked, the folder, the machine, the
+  time, the request's id and when it stops waiting. It goes by the first door that works:
+  a message from the agent's own comms name to `allow.door` (`connector`, your chat in the
+  Claude apps, which is rung; or a comms identity), which takes a reply; else a notice to
+  that identity you answer at a terminal. The step prints a `held:` line before the mark
+  saying where the request went. With no door at all (no comms, comms too old to offer
+  interface 9, its daemon down, no connector identity) it gives no mark and exits 3
+  (`no-door`), keeps the declaration `untold`, and its words say to ask you in the
+  session and run with `--said`.
+- `run --declaration ID` reads the answer first. A yes lets the launch go and uses the
+  declaration as before. A request still waiting is held (`declaration-held`, exit 75: try
+  again later); a no is refused (`declaration-refused`, exit 3) with your words; a request
+  past its wait is refused (`declaration-expired`, exit 3: declare again); one that never
+  reached you is refused (`declaration-untold`, exit 3). An agent's `run` with no
+  `--declaration` is refused (`no-declaration`) whatever `declare_guard.enabled` says.
+  `run --machine` reads the answer here, before the machine is reached.
+- An answer counts when it is a reply to the request itself that comms attributes as
+  `verified`, written by the door's identity or by a name of comms' operator tier, after
+  the request and to the agent that asked. Its first word decides: `yes`, `y`, `allow`,
+  `ok`, `okay` say yes; `no`, `n`, `deny`, `refuse` say no, case and closing punctuation
+  aside. A reply that starts with neither is answered once: `not read as yes or no: reply
+  starting with yes or no`. The first counting reply decides, and the answer is written
+  once; replies that did not count are named with the reason. A reply sent before the
+  request stopped waiting counts when read later. comms keeps a reply readable for a day,
+  which is why `allow.wait_hours` is 1 to 24.
+- At a terminal, `moxi launcher answer ID yes|no [--words TEXT]` answers a request
+  (asked or untold) on this machine; it is refused in an agent's process
+  (`not-at-terminal`, exit 3) and once a request is answered (`already-answered`).
+- In the session, an agent that heard your yes from you can quote it:
+  `moxi launcher run --declaration ID --said "YOUR WORDS"`. Words that are empty, or that
+  start with a no, are refused. Where the harness tells a person's message from the
+  agent's (Claude Code), the words are looked for, as whole words with case and spaces
+  folded, in a message you wrote in that session after the request; words not found are
+  refused (`not-said`). Elsewhere the quote is recorded `unchecked` with the reason. A
+  quoted yes is the agent's word: the log records who quoted it and whether it was found,
+  and claims nothing more.
+- The queue's tick reads waiting requests each minute, writes an answer that came, and
+  tells the agent that asked once: allowed, refused, or expired.
+
+`allow.enabled`, `allow.agents` and `allow.door` change only with your approval. In an
+agent's process `moxi config` refuses a change to them (exit 3); the agent runs
+`moxi launcher allow --add NAME` (or `--remove NAME`, `--on`, `--off`, `--door DOOR`),
+which records a request of kind `change`, sends it to you as a launch request is sent,
+and changes nothing (exit 75). Once you said yes, `moxi launcher allow --request ID`
+makes exactly that change, once, from the file as it is then; a yes older than
+`allow.wait_hours` is not used. In your own terminal `moxi launcher allow` makes the
+change at once.
+
+What you run yourself is not held. These checks guide agents that follow their rules;
+they are not a security boundary.
+
 ## The run queue
 
 With comms installed, every queued job must have either the configured comms queue owner
@@ -3994,6 +4054,10 @@ and the `launcher section` row says so.
 | `moxi launcher log --table runs\|exits\|holds\|declarations\|queue [...]` | the runs (with their events), the exit log, every hold, the declarations, or the run queue's events, newest first |
 | `moxi launcher declare NAME --owner OWNER --kind lead\|one-off [--approved POINTER] [--json]` | the step before an agent launches another: test the name, record the answers, print the mark |
 | `--declaration ID`, on `run` | the mark `declare` printed for this launch |
+| `--said WORDS`, on `run` with `--declaration` | quote the yes the user gave in this session to a request the allow list holds |
+| `moxi launcher allow [--on \| --off] [--add NAME]... [--remove NAME]... [--door DOOR] [--json]` | change the allow list: at once in your own terminal; from an agent, a request for your approval |
+| `moxi launcher allow --request ID [--said WORDS] [--json]` | make an approved change of the allow list, once |
+| `moxi launcher answer ID yes\|no [--words TEXT] [--json]` | answer a request of the allow list at this machine's terminal |
 | `--round R --step S [--stage B<n>]`, on `run`, `preview` and `queue add` | launch a round's step, in its folder on its tier's model (see "A round's step") |
 | `moxi launcher presets [list [child] \| show NAME \| check] [--json]` | list, show (with a project preset's agent names) or check the presets; `list child` includes origins, shadows and attachment counts |
 | `moxi launcher presets set seat\|project\|child NAME [ROW=VALUE ...] [--unset ROW ...] [--json]` | write the rows given to one preset, making it when missing, and remove the rows `--unset` names; child reports use dotted keys such as `report.to` |
@@ -4051,14 +4115,14 @@ A refusal prints one line ending in a short code, such as `[off-posture]`, and a
 | Module | With it | Without it |
 |---|---|---|
 | turns | the first turn delivered once the session is ready; Codex session ids learned; a Codex seat's instructions in its start context; the handoff lines at a seat's start, resume or clear; a line for each child that starts only when asked; every act on a launched session; what each running session waits on, on Home's Sessions row | the brief is the opening prompt; no readiness, no pointer; a Codex seat gets only its `AGENTS.md`; Codex session ids unknown; no relaunch, exit-session, recycle or keep-warm; no session reads as waiting |
-| comms | identities, scopes, directors and the `with:` start posture; a headless launch with an identity, and the `headless_exit` row; a director's relaunch, and notices of a failed relaunch; the relaunch line under a held send to a cold session the sender directs; a director waiting on its agents, on Home's Sessions row; a keep-warm launch kept warm while its agents work | plain harness launches; `with:` and `director` refused; relaunch with `--self` only, its failures recorded only; a session waits on its subagents only |
+| comms | identities, scopes, directors and the `with:` start posture; a headless launch with an identity, and the `headless_exit` row; a director's relaunch, and notices of a failed relaunch; the relaunch line under a held send to a cold session the sender directs; a director waiting on its agents, on Home's Sessions row; a keep-warm launch kept warm while its agents work; with interface 9, the allow list's requests, read from the replies to them, and its notices | plain harness launches; `with:` and `director` refused; relaunch with `--self` only, its failures recorded only; a session waits on its subagents only; with the allow list on, an agent's `declare` of a name not listed is refused `no-door` |
 | slots | `--target slot`, `--slot`, and answering the startup screens you turn on; relaunch, and answering the exit dialog | `terminal` and `headless` only; no relaunch, and an exit stops at the exit dialog |
 | cache | the `keep_warm` and `recycle_on_expiry` rows, and a director's relaunch refused while the session's cache is warm; each running session's cache on Home's Sessions row; the doctor rows `keep-warm.timer` and `session.clock` | neither row is offered; no session reads as kept warm |
 | projects | `project` keys, a project's agent listing, a directory's project key; with ui, the launcher's facts on the Projects page; the Projects, Topics and Agents tabs of Home's place menu | `cwd` paths and scratch launches only; the place menu is One-offs' list alone |
 | notes | the `notes_dir` row, and notes' handoff folder; a launch notes gives no notes directory has none; the `inbox` row, a launch in a new inbox one-off, with `+ New inbox folder` and the kept inbox folders in Home's place menu, and its Topics tab | the launcher's own handoff folder; no `inbox` row, inbox folders or Topics tab |
 | usage | the `warn_at`, `recycle_at_limit`, `stop_at`, `stop_at_commit` and `hand_in_root` rows; a queued run's 1x notice and harness-specific queue stop | the rows are not offered; queued runs run unmarked, the gap shown |
 | ui | Home's box, Sessions row, Queue row and Launches list, the sessions and queue blocks on the modules view, and its state views on other pages | the command line only |
-| sessions | the latest thing said in each running session, on Home's Sessions row; `Open` and `All sessions` go to the sessions page | the row shows when each session was launched; `Open` goes to the launch's row in Home's Launches list, and `All sessions` to turns' Live sessions, or without turns to Home's Launches list |
+| sessions | the latest thing said in each running session, on Home's Sessions row; `Open` and `All sessions` go to the sessions page; with interface 7, a yes quoted with `--said` looked for in the session | the row shows when each session was launched; `Open` goes to the launch's row in Home's Launches list, and `All sessions` to turns' Live sessions, or without turns to Home's Launches list; a quoted yes is recorded `unchecked` |
 | cloud | `Cloud` under the caret of Home's box: a session started on claude.ai from a link, through cloud's start; with interface 2, its `Notes` line | no `Cloud` choice |
 | connector | the `work` section of the connector's `startup` tool in the Claude apps; it brings the `secrets` extra (see "In the Claude apps") | no section |
 | secrets | the chat redaction the `work` section's lines go through | the `work` section is off |
@@ -4207,6 +4271,20 @@ Set with `moxi config set launcher <key> <value>`:
   "Declaring a launch").
 - `declare_guard.enabled` (off): whether the declare check runs, in `run` and in the
   turns guard (see "Declaring a launch").
+- `allow.enabled` (off): whether the allow list holds an agent's launch of a name not on
+  `allow.agents` until you said yes to it (see "Declaring a launch"). Set `allow.agents`
+  and `allow.door` first.
+- `allow.agents` (empty): the names an agent may launch without asking while the list is
+  on.
+- `allow.door` (`connector`): where a request goes: `connector`, your chat in the Claude
+  apps; `terminal`, a notice you answer with `moxi launcher answer`; or a comms identity
+  whose verified reply answers it.
+- `allow.wait_hours` (24): how long a request waits, 1 to 24 hours, and how long a yes to
+  a change of the list can be used; a value outside is read as the nearer end.
+
+`allow.enabled`, `allow.agents` and `allow.door` change only with your approval: in an
+agent's process `moxi config` refuses a change to them, and the agent asks with
+`moxi launcher allow`. None of the four has an environment variable.
 - `scope_guard.enabled` (off): whether the scope-leave guard runs (see "The scope-leave
   guard").
 - `foreground_guard.enabled` (on): whether the queue-foreground guard runs in headless

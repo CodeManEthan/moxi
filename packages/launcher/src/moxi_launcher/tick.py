@@ -28,7 +28,10 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
    then pulls round work (`moxi_launcher.round_pull`): with rounds there, a job for each
    step it gives to the queue and not yet queued, each unlaunched one whose step left
    that list removed, and a refused pull written and told once per step and code; its
-   notices are told in this tick;
+   notices are told in this tick. Right before the notices are told, the switch on or
+   off, it reads the answer to each request the allow list holds asked (`allow`): a
+   launch's while `allow.enabled` is on, a change's always; the declarer of each answer
+   is told once through the teller, and a comms failure ends that read for the tick;
 4. stops here while the switch is off;
 5. picks. First the displacement pass: each job below, walked as if no base job held a
    lane or a place, that would take an entry a launching or running base job fills, or
@@ -627,6 +630,7 @@ class _Tick:
             sweep_handoffs(self.conn, env=self.env)
         self.lines += round_pull.pull(self.conn, self.rounds_api, env=self.env)
         if not enabled:
+            self._allow_answers()
             self.data["told"] = tell_notices(self.conn, self.teller)
             self.lines.append("the queue is off (queue.enabled): nothing launched")
             self.data["enabled"] = False
@@ -634,9 +638,19 @@ class _Tick:
         self.data["enabled"] = True
         self._pick()
         self._wrap_ups()
+        self._allow_answers()
         self.data["told"] = tell_notices(self.conn, self.teller)
         self._write_room()
         return self._done()
+
+    def _allow_answers(self) -> None:
+        """Read the answer to every request the allow list holds asked (`allow`): a
+        launch's while the list is on, a change's always; the declarer of each answer is
+        told once. Nothing here stops the tick."""
+        from . import allow
+
+        self.lines += allow.read_at_tick(self.conn, found=self.settings,
+                                         teller=self.teller, at=self.at)
 
     def _done(self) -> Ticked:
         if not self.lines:
