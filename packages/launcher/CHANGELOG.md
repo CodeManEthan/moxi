@@ -12,6 +12,15 @@
   list` shows the merged order and each waiting job's project (`project` in `--json`),
   and `queue show`, `queue first`, `replace` and `queue add`'s count of the jobs ahead
   follow it.
+- A session launched to relaunch itself (`--recycle-at-limit relaunch`) is asked to
+  restart once Moxi is updated while it runs: its launch carries a line turns gives the
+  session when part of its code is old, unless `relaunch.after_update` is off. A self
+  relaunch of such a session waits 10 minutes past a person's turn and up to an hour for
+  quiet (`old-code`), and sends the session no note when it ends before the exit. Every
+  self relaunch waits while an update is being written or compared (`code-unsettled`),
+  and ends `job-old`, the session untouched, when its own job runs old code. `moxi
+  doctor` warns about an old launched session not set to relaunch (`old-code.<session
+  id>`). The handoff skill gives the update as a reason to recycle.
 - Every launch and queued job now gets a scratch folder of its own under `<launcher cache
   dir>/scratch`, made last before its harness or command starts and named in
   `MOXI_LAUNCHER_SCRATCH`; Claude Code, Codex and Antigravity also get it as an added

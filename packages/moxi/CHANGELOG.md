@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `moxi.code`: asking for a Moxi package that isn't installed no longer makes `look`
+  answer `unknown` for a minute. It is no sign of an update until this process loads a
+  file of it. A launcher relaunch on an install without comms, projects or notes went
+  back to its wait each minute because of it, and never restarted the session.
 - New in `moxi.modules`: `CLAUDE_KEEP`, the `CLAUDE*` names that are the user's own
   Claude Code configuration and sign-in; `SCRUB_PREFIXES` and `SCRUB_NAMES`; and
   `scrub_claude(env, *, is_windows=...)`, a copy of an environment without a Claude Code

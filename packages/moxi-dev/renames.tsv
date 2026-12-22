@@ -9447,5 +9447,9 @@ comms	packages/comms/tests/test_unseen.py	assert mid in rig.daemon.bindings[RECI
 comms	packages/comms/tests/test_unseen.py	assert (answer["state"], answer["refused"]) == ("refused", "the prompt is busy")	keep	refused	refused
 comms	packages/comms/tests/test_unseen.py	code, out = rig.send(RECIPIENT, "take it back", sender=dict(name="planner"))	keep	fail	fail
 comms	packages/comms/tests/test_unseen.py	@pytest.mark.parametrize("outcome", ["refused", "offline"])	keep	refused	refused
+launcher	packages/launcher/src/moxi_launcher/notices.py	`expired`, `held`, `not-held`, `stopped`, `changed` for a `/clear`, and `error` before	keep	changed	changed
+launcher	packages/launcher/src/moxi_launcher/notices.py	`expired`, `held`, `not-held`, `stopped`, `changed` for a `/clear`, and `error` before	keep	error	error
+launcher	packages/launcher/tests/test_relaunch_old_code.py	("stopped", "stopped"), ("stopped", oldcode.JOB_OLD), ("changed", "changed"),	keep	changed	changed
+launcher	packages/launcher/tests/test_relaunch_old_code.py	assert rig.ended(run_id) == ("changed", "later-turn")	keep	changed	changed
 usage	packages/usage/tests/test_signin.py	assert core_cli.main(["config", "set", "moxi", "accounts", "--add", row[1]]) == 0	keep	set	set
 rounds	packages/rounds/tests/test_fix_step.py	assert cli.main(["projects", "set", "proj-a", "--notes-root",	keep	set	set

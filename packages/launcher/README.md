@@ -2000,6 +2000,33 @@ is taken for the one the agent asked in and doesn't call the relaunch off. If th
 endpoint is read before it has taken the open turn over, the relaunch is called off without
 need, and the agent asks again.
 
+**After a Moxi update.** A session set to relaunch itself is asked to once Moxi is
+updated while it runs. A launch whose self relaunch is armed (`--recycle-at-limit
+relaunch`, and its session can recycle itself) carries a line turns gives the session once
+part of its code is older than the installed copy: finish what it is doing, then at its
+next pause write a handoff and run `moxi launcher relaunch --self`, after finishing with the
+person first. `relaunch.after_update` (on) is read when a session is launched; off, the
+launch carries no line, and a running session goes on as it was launched.
+
+A self relaunch whose session reads old (turns' `session` answer carries `code`) records
+`old-code` and waits longer: a person's turn or a client's use of the session holds it 10
+minutes, and it waits up to an hour for quiet, unless `relaunch.person_s` or
+`relaunch.wait_s` is longer. Such a run that ends before the exit tells the session
+nothing, since a message would wake it with its cache perhaps cold: the session is left as
+it was, and the run's `note` event says why. A later turn still calls it off with its note,
+and a run `refused` or `not-exited` is told to its directors (or `relaunch.fallback`).
+While an update is being written or compared, under the session or under the job, the run
+waits (`code-unsettled`), and the job goes back to its wait when that holds just before
+the exit. The job looks at its own code from its start: a job whose own code is old ends
+the run `stopped` (`job-old`) before it exits anything. An update in the seconds between
+the job's last look and the new session's start can still leave the session down;
+`moxi launcher relaunch --from-record` starts it again.
+
+`moxi doctor`'s row `old-code.<session id>` warns about a session the launcher started that
+runs old code and isn't asked to restart only because its launch isn't set to relaunch.
+Its fix is to exit the session and run `moxi launcher resume SESSION_ID`, which keeps the
+conversation.
+
 Before it touches the session, a relaunch checks that its own launch, on the model it
 comes back on, would be accepted now: at the arm, at a director's call, again in the job
 just before the exit, and in a repair before it launches. The session's own comms name
@@ -4826,6 +4853,8 @@ Set with `moxi config set launcher <key> <value>`:
   the grace is over, its recorded process tree is ended. A newer firing launches nothing beside an earlier child that still runs.
 - `relaunch.person_s` (120): how recently a person's use of the pane, or a turn no
   delivery opened, holds an act. A self relaunch counts such a turn from its end.
+- `relaunch.after_update` (on): whether a session launched to relaunch itself is asked to
+  restart once Moxi is updated while it runs. Read at launch.
 - `relaunch.dialog_s` (60): how long a relaunch or an exit waits at the exit dialog.
 - `relaunch.name_wait_s` (15): how long a relaunch waits for the old session's comms name
   to be let go.
