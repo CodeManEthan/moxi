@@ -13,7 +13,7 @@
                       [--as NAME]
     moxi rounds claim [ROUND STAGE] [--role ROLE] [--as NAME]
     moxi rounds check [ROUND STAGE] [--step NAME | --full] [--timeout-s N] [--no-wait]
-                      [--urgent | --lane NAME] [--first] [--as NAME]
+                      [--here | --lane NAME] [--first] [--as NAME]
     moxi rounds check [ROUND STAGE] --if-due [--early] [--first] [--timeout-s N]
                       [--no-wait] [--as NAME]
     moxi rounds precheck [ROUND STAGE] [--part ID | --wait] [--as NAME]
@@ -246,8 +246,9 @@ refused while no place can be taken now. Everything the run started is ended bef
 place frees. In a project that names lanes (`[projects.<key>.lanes.<name>]`), a run of
 its check that can't take a place here at once goes to the first of those lanes that is
 free now, over ssh, under that machine's own check lock, and else waits here;
-`--urgent` keeps it here and `--lane NAME` sends it to that lane. A check by CI and a
-step of your own run here. The run is recorded with its commit, the place it held, that
+`--here` (or `--urgent`, its other name) keeps it here and `--lane NAME` sends it to
+that lane. A check by CI and a step of your own run here. Each ticket a run takes carries
+its build's urgency level and rank, and the check of a parked build is refused. The run is recorded with its commit, the place it held, that
 commit's merge-base with the target, the argv as it ran, its exit code and its
 duration; when the tip moved or the worktree changed while it ran, nothing is
 recorded. Run with no round in a build's worktree, it checks that build. A check
@@ -266,7 +267,8 @@ and the settings fingerprint read now on stdin, and its output in `precheck-<n>.
 the scratch folder. It holds one place of the machine's check lock for its run. A result is recorded
 only when it carries the run id rounds made for it; a part that runs on detached is
 recorded as started, and `--wait` records its result once it ends.
-`line --first` raises a waiting check in the machine's check line above its peers.
+`line --first` raises a waiting check in the machine's check line above its peers, the
+tickets of its own level and rank.
 `line --hold REPO --name NAME -- COMMAND...` waits for one place of that line, runs the
 command in it and exits with its exit code: for work as heavy as a check that rounds does
 not start itself.
@@ -2202,9 +2204,10 @@ def _declare_check(verbs) -> None:
                              "line, or too little memory), nor of a lane's, in place of "
                              "waiting in line")
     where = parser.add_mutually_exclusive_group()
-    where.add_argument("--urgent", action="store_true",
-                       help="run the check on this machine, waiting in its line, and "
-                            "ask no lane")
+    parser.add_argument("--here", "--urgent", action="store_true", dest="urgent",
+                        help="run the check on this machine, waiting in its line, and "
+                             "ask no lane; --urgent is its other name, and has nothing "
+                             "to do with a build's urgency level; refused beside --lane")
     where.add_argument("--lane", metavar="NAME",
                        help="run the check on the lane NAME, one the project's "
                             "[projects.<key>.lanes.NAME] names, waiting in that "
@@ -2249,8 +2252,9 @@ def _declare_check(verbs) -> None:
                              "where the project does not set wait_for_verdict")
     parser.add_argument("--first", action="store_true",
                         help="put this run ahead of every other waiting check in this "
-                             "machine's check line, its pre-check parts too, as moxi "
-                             "rounds line --first does; a running check is not changed")
+                             "machine's check line among tickets of its own level and "
+                             "rank, its pre-check parts too, as moxi rounds line --first "
+                             "does; a running check is not changed")
     _writes(parser)
 
 
@@ -2328,7 +2332,7 @@ def _systems_read(name: str, stage: str, args, out) -> int:
     system_check.refuse_with(**{
         "--step": args.step is not None, "--full": args.full, "--again": args.again,
         "--wait": args.wait, "--local": args.local, "--lane": args.lane is not None,
-        "--urgent": args.urgent})
+        "--here (or --urgent)": args.urgent})
     done = system_check.read(name, stage, by=_actor(args))
     event = done.event
     run = ("no proof run" if event.get("run") is None
@@ -3254,7 +3258,8 @@ def _declare_line(verbs) -> None:
     parser = verbs.add_parser("line", help=said, description=said)
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--first", action="store_true",
-                        help="raise the ticket's priority above the other waiting checks")
+                        help="raise the ticket's priority above the other waiting checks "
+                             "among tickets of its own level and rank")
     action.add_argument("--hold", metavar="REPO",
                         help="wait in line for one place, run the COMMAND after -- in it, in "
                              "this folder, and exit with its exit code. It is bounded by the "

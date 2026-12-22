@@ -249,8 +249,8 @@ from typing import TYPE_CHECKING
 from moxi import proc
 
 from . import (builds, check_line, check_temp, check_wait, findings, flows, folders,
-               gitreads, log, open_builds, paths, places, proof_gate, queue_count, quiet,
-               render_step, report_block, skips, write)
+               gitreads, levels, log, open_builds, paths, places, proof_gate, queue_count,
+               queue_file, quiet, render_step, report_block, skips, write)
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, Refused, RoundsError, Unmet
@@ -313,6 +313,9 @@ _WATCH_TAIL_BYTES = 64 * 1024
 #: patches these, never the `time` module every thread in the process shares.
 _monotonic = time.monotonic
 _sleep = time.sleep
+#: How often a run that waits in the check line, or out of it while its build is parked,
+#: reads its build's level from the round's log again, in seconds.
+LEVEL_READ_S = 30.0
 
 
 # -- what a gate compares ----------------------------------------------------------------
@@ -1336,8 +1339,18 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
     waits for the result. Where the newest request there ended with a check that didn't
     finish, it says so and asks for nothing. Beside `ask_again` it changes nothing.
 
-    `first` puts the run's tickets ahead of every other waiting check, as `moxi rounds
-    line --first` does; a check that takes no place here is not changed by it.
+    `first` puts the run's tickets ahead of every other waiting check of its build's
+    level and rank, as `moxi rounds line --first` does; a check that takes no place here
+    is not changed by it.
+
+    Each ticket the run takes carries its build's urgency level and rank as the round's
+    log has them then (`_LevelWatch`). The check of a parked build, one whose level runs
+    `never`, is refused at the start, before anything runs, is pushed or is asked for;
+    with `if_due` a run recorded at the tip still answers first. A run that waits in the
+    line reads the level again at most every `LEVEL_READ_S`: parked meanwhile, it leaves
+    the line and waits out of it until the level runs again, then takes a ticket again; at
+    another level or rank its ticket is moved there. A run that holds a place, or that a
+    lane has placed, runs to its end whatever becomes of its level.
 
     Started inside a place of the line (a held command, another check), a run that needs
     a place here is refused, its owed pre-check parts too (`_not_inside`): one job holds
@@ -1348,7 +1361,8 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
     `full`, `urgent` with `lane`, `step` with `lane`, a `step` whose name no step of
     the user's own can have, `local` with any of `step`, `full`, `ask_again` and
     `wait_for_result`; `ask_again`, `wait_for_result` or `local` for a check that is not
-    in the cloud; and `urgent` or `lane` for one that is, unless with `local`; what
+    in the cloud; and `urgent` or `lane` for one that is, unless with `local`; `urgent` is
+    the verb's `--here` (or `--urgent`), which keeps the check on this machine; what
     `folders.home` raises for a round that can't be found; and `Refused` with every
     condition that does not hold before the run, with a refused push, with what
     changed during the run, with the check lock held and `wait` false, or with a
@@ -1373,8 +1387,8 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
                           "verification, as a part of --if-due, and never a check or a "
                           "step", "give it with --if-due and without --step")
     if urgent and lane is not None:
-        raise BadArgument("--urgent keeps the check on this machine, and --lane sends it "
-                          "to another", "give one of them")
+        raise BadArgument("--here (or --urgent) keeps the check on this machine, and --lane "
+                          "sends it to another", "give one of them")
     if step is not None and lane is not None:
         raise BadArgument("a command step of your own runs here: its words come from the "
                           "round's flow and may read this machine's state",
@@ -1396,6 +1410,11 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
                           "leave --local out")
     standing: dict = {}
     where = write.Where(home.project, home.rounds_dir, slug)
+    watch = _LevelWatch(where, name, stage, settings, wait_s=wait_s, env=env, say=say)
+    parked = watch.refuse(write.look(where, wait_s=wait_s, env=env).state,
+                          if_due=(CHECK if step is None else step) if if_due else None)
+    if parked is not None:
+        return parked
     if if_due and step is None:
         from . import precheck_owed
 
@@ -1405,7 +1424,7 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
                 first=first, check_in_line=lane is None, wait_s=wait_s, at=at, env=env,
                 held=_Held(wait=wait, say=say, env=env, name=name,
                            again=f"moxi rounds check {name} {stage} --if-due",
-                           limits=LockLimits(settings)),
+                           limits=LockLimits(settings), level=watch),
                 look=lambda view: _look(
                     view, name=name, stage=stage, step=None, settings=settings,
                     again=f"moxi rounds check {name} {stage} --if-due", timeout_s=timeout_s,
@@ -1478,7 +1497,7 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
     held = _Held(wait=wait, say=say, again=again, env=env, name=name, step=run_as,
                  limits=LockLimits(settings), on_poll=alert,
                  on_held=on_held if if_due else None, standing=standing,
-                 quiet_gate=gate, count=count)
+                 quiet_gate=gate, count=count, level=watch)
     ran_argv: list = []
 
     gated: list[dict] = []
@@ -1595,6 +1614,179 @@ def _one_at_a_time() -> check_line.Limits:
     return check_line.Limits(at_once=1, need_mib=0)
 
 
+@dataclass
+class _LevelWatch:
+    """The urgency level of the build a run is for, as the run's tickets carry it
+    (`check_line.ticket_level`): its level on record (`levels.recorded`) less the plain
+    level's order, and its rank; the plain level and rank 0 for a build with none, an
+    urgent mark from before levels included. Read from the round's log as each ticket is
+    taken (`fields_now`) and, while the run waits in the line, again at most every
+    `LEVEL_READ_S` (`poll`). A read that fails (the log locked or unreadable) keeps the
+    level read last and is tried again then; it never ends a wait. What the level
+    declared when it was set (`as_set`) decides; its name is only said."""
+
+    where: write.Where
+    name: str
+    stage: str
+    settings: object
+    wait_s: float = write.WAIT_S
+    env: object = None
+    say: Callable[[str], None] | None = None
+    #: The level on record as read last (`levels.placed`, with `less`, its order less
+    #: the plain level's); None for a build with none.
+    placed: dict | None = None
+    read_at: float | None = None
+
+    def take(self, state: states.State) -> None:
+        """Take the level `state` records for the stage's open build. The levels' config
+        is read only for a build with one."""
+        self.read_at = _monotonic()
+        record = levels.recorded(state, self.stage)
+        if record is None:
+            self.placed = None
+            return
+        table = levels.configured(self.settings)
+        placed = levels.placed(table, record)
+        self.placed = {**placed, "less": placed["order"] - levels.plain(table).order}
+
+    def read(self) -> None:
+        """Read the level from the round's log now; a read that fails keeps the last."""
+        try:
+            state = write.look(self.where, wait_s=self.wait_s, env=self.env).state
+        except (RoundsError, OSError):
+            self.read_at = _monotonic()
+            return
+        self.take(state)
+
+    @property
+    def parked(self) -> bool:
+        """Whether the level read last runs `never`, as recorded when it was set."""
+        return (self.placed is not None
+                and self.placed["as_set"].get("runs") == queue_file.NEVER)
+
+    def stands(self) -> tuple[float, int]:
+        """The `level_order` and `rank` its tickets carry."""
+        return (0, 0) if self.placed is None else (self.placed["less"], self.placed["rank"])
+
+    def fields(self) -> dict:
+        """What a ticket names of the level read last."""
+        return check_line.ticket_level(*self.stands())
+
+    def fields_now(self, *, wait: bool) -> dict:
+        """What a ticket taken now names of the level: read now, and, for a run that
+        `wait`s, while the build is parked, read again every `LEVEL_READ_S` out of the
+        line until it is not (`out_of_line`)."""
+        self.read()
+        if wait and self.parked:
+            self.out_of_line()
+        return self.fields()
+
+    def refuse(self, state: states.State, *, if_due: str | None = None) -> NotRun | None:
+        """Take the level `state` records and refuse the run of a parked build before
+        anything runs. With `if_due`, the step a run of which recorded at the build's tip
+        (or the build finished) answers first: that `NotRun`, in place of the refusal."""
+        self.take(state)
+        if not self.parked:
+            return None
+        if if_due is not None:
+            found = _checked_already(state, self.stage, if_due, name=self.name,
+                                     tip=_tip_of(state, self.stage))
+            if found is not None:
+                return found
+        raise Refused([Unmet(
+            f"{self.name} {self.stage} is {self.placed['level']}, so it runs no check",
+            f"release it with moxi rounds mark {self.name} {self.stage} --level LEVEL "
+            "--reason TEXT")])
+
+    def out_of_line(self) -> None:
+        """Wait out of the line while the build is parked, reading its level every
+        `LEVEL_READ_S`, and say so once, and once again when it runs again."""
+        self._say(f"{self.name} {self.stage} is {self.placed['level']}, so its check "
+                  f"waits out of this machine's check line, reading its level every "
+                  f"{LEVEL_READ_S:g} s")
+        while self.parked:
+            _sleep(LEVEL_READ_S)
+            self.read()
+        self._say(f"{self.name} {self.stage} is {self._words()} now, so its check takes a "
+                  "ticket in the line again")
+
+    def poll(self, lock_path: Path, on_poll, ticket: Path, *more,
+             before_leaving: Callable[[], None] | None = None) -> Path | None:
+        """At a poll of a wait whose ticket is `ticket`: call `on_poll` (the wait's own,
+        None for none) with `ticket` and `more`; then, `LEVEL_READ_S` after the last read,
+        read the level. At another level or rank the ticket is rewritten there
+        (`check_line.restand`), and None given. Parked, the run leaves the line
+        (`before_leaving` first, then `check_line.step_out`), waits out of it
+        (`out_of_line`), and takes a ticket again (`check_line.take_again`), its alert
+        started again (`_alert_again`): that ticket's file."""
+        if on_poll is not None:
+            on_poll(ticket, *more)
+        if not self.parked:
+            if self.read_at is not None and _monotonic() - self.read_at < LEVEL_READ_S:
+                return None
+            self.read()
+            if not self.parked:
+                if check_line.restand(lock_path, ticket, *self.stands()) is not None:
+                    self._say(f"{self.name} {self.stage} is {self._words()} now, so its "
+                              "ticket moves there in the check line")
+                return None
+        if before_leaving is not None:
+            before_leaving()
+        fields = check_line.step_out(lock_path, ticket)
+        if fields is None:
+            return None
+        self.out_of_line()
+        again = check_line.take_again(lock_path, fields, *self.stands())
+        _alert_again(on_poll)
+        return again
+
+    def _words(self) -> str:
+        if self.placed is None:
+            return "at no level"
+        return f"at level {self.placed['level']}, rank {self.placed['rank']}"
+
+    def _say(self, line: str) -> None:
+        if self.say is not None:
+            self.say(line)
+
+
+def _tip_of(state: states.State, stage: str) -> str | None:
+    """The tip of the stage's current build's branch in its worktree; None when it can't
+    be read."""
+    build = builds.current(state, stage)
+    if build is None:
+        return None
+    worktree = places.expand_home(commission_of(state, build).get("worktree") or "")
+    try:
+        return read_tip(Path(worktree), build.branch).tip
+    except (RoundsError, OSError):
+        return None
+
+
+def _alert_again(alert) -> None:
+    """Start a wait's alert (a `check_wait.Alert`) again, as at a new wait: its clock
+    starts at its next call, and it tells again; anything else is left as it is."""
+    if isinstance(alert, check_wait.Alert):
+        alert.started, alert.told, alert.retry_at, alert.key = None, False, None, None
+
+
+def _polling(held: _Held, **how) -> Callable | None:
+    """What a wait in the line calls at each poll: `held.on_poll`, and, for a run of a
+    build, its level's poll with `how` (`_LevelWatch.poll`), which gives a new ticket's
+    file when the run left the line and came back."""
+    if held.level is None:
+        return held.on_poll
+    return functools.partial(held.level.poll, lock_file(held.env), held.on_poll, **how)
+
+
+def _restand_restored(held: _Held, lock_path: Path, ticket: Path) -> None:
+    """Read the build's level for a ticket restored after a lane's no-run answer, and
+    move it there (`check_line.restand`); a parked build leaves at its wait's next poll."""
+    if held.level is not None:
+        held.level.read()
+        check_line.restand(lock_path, ticket, *held.level.stands())
+
+
 @dataclass(frozen=True)
 class _Held:
     """How a run takes the machine's check lock: whether it `wait`s, the `say` that
@@ -1607,7 +1799,8 @@ class _Held:
     none, and `on_held`, called with no argument once the run holds a place of the
     check lock, or a lane has placed it, before its command starts (`_now_held`); it
     may raise to run nothing, the place let go. None for none. `standing` is what the
-    ticket adds of its run: a priority, a kept place in line, a part's id."""
+    ticket adds of its run: a priority, a kept place in line, a part's id; `level` the
+    run's build's level (`_LevelWatch`)."""
 
     wait: bool = True
     say: object = None
@@ -1626,6 +1819,9 @@ class _Held:
     #: The run's asks of the launcher's command count (`queue_count.Count`), or None
     #: when it is no queued run that waits.
     count: queue_count.Count | None = None
+    #: The level of the build the run is for (`_LevelWatch`), which each of its tickets
+    #: carries; None for a run of no build, whose tickets stand at the plain level.
+    level: _LevelWatch | None = None
 
 
 def _not_inside(held: _Held) -> None:
@@ -1685,14 +1881,16 @@ def _check_lock(held: _Held, found: _Look, *, memory_mib: int | None = None,
     takes a place only when one can be taken now, and raises `check_line.NotFree` otherwise, having taken nothing. The block gets the place
     taken, to name its output and its command in the holder record
     (`check_line.update_holder`, `check_line.name_first`). Refused inside a place the
-    caller is in (`_not_inside`)."""
+    caller is in (`_not_inside`). The ticket carries the level of the run's build
+    (`held.level`), read as it is taken, and its wait reads it again (`_polling`)."""
     _not_inside(held)
     path = lock_file(held.env)
     build = found.build
     fields = {**check_line.me(), "round": held.name,
               "stage": None if build is None else build.stage, "step": held.step,
               "repo": None if build is None else build.repo,
-              **_pick_fields(found), **held.standing}
+              **_pick_fields(found), **held.standing,
+              **({} if held.level is None else held.level.fields_now(wait=held.wait))}
     if now:
         with check_line.slot(path, fields, memory_mib=memory_mib, workers=workers,
                              alone=alone, root=found.worktree,
@@ -1717,7 +1915,7 @@ def _check_lock(held: _Held, found: _Look, *, memory_mib: int | None = None,
                 taken = stack.enter_context(check_line.slot(
                     path, fields, memory_mib=memory_mib, workers=workers, alone=alone,
                     root=found.worktree, limits=held.limits, wait=held.wait,
-                    say=held.say, on_poll=held.on_poll,
+                    say=held.say, on_poll=_polling(held),
                     available=held.available or check_line.available_mib))
             except check_line.NotFree as exc:
                 fix = (f"run the check again: {held.again}" if exc.timed_out else
@@ -1800,12 +1998,14 @@ LANE_RECONNECT_S = 30.0
 
 def _coordinated_fields(found: _Look, held: _Held) -> dict:
     """What a coordinated check's ticket and holder record name: the run, the lanes it
-    may go to, and what it declares to the line, as a `check_line.slot` ticket does."""
+    may go to, and what it declares to the line, as a `check_line.slot` ticket does, with
+    its build's level as read last (`_LevelWatch.fields`)."""
     build = found.build
     return {**check_line.me(), write.ROUND: held.name,
             "stage": None if build is None else build.stage, "step": held.step,
             "repo": None if build is None else build.repo,
             **_pick_fields(found), **held.standing,
+            **({} if held.level is None else held.level.fields()),
             **check_line._declared(found.memory_mib, found.workers, alone=found.alone,
                                    root=found.worktree),
             "lanes": list(found.lanes)}
@@ -1873,11 +2073,16 @@ def _restore_ticket(lock_path: Path, away: Path, lane: str, *, again: str) -> Pa
 def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                         settings, initial_why: list[str], one_cycle: bool) -> tuple:
     """Keep trying local admission and automatic lanes. A plain wait owns and polls
-    all of its lane heads; a no-wait cycle asks headed lanes one at a time."""
+    all of its lane heads; a no-wait cycle asks headed lanes one at a time. The wait
+    reads its build's level as a plain one does (`_LevelWatch.poll`): a build parked
+    meanwhile gives up its lanes' polls and ownership and waits out of the line, and its
+    ticket taken again starts the stall clock again."""
     from . import sending
 
     lock_path = lock_file(held.env)
     say = held.say or (lambda _line: None)
+    if held.level is not None:
+        held.level.fields_now(wait=held.wait and not one_cycle)
     ticket = check_line.take(lock_path, _coordinated_fields(found, held))
     output: Path | None = None
     why = list(initial_why)
@@ -2008,9 +2213,13 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                         f"check line stalled for {check_line.STALL_S:g} s while waiting "
                         "for this machine or an eligible lane",
                         f"run the check again: {held.again}")])
-                if held.on_poll is not None:
-                    held.on_poll(ticket, {lane: unreached[lane] for lane in found.lanes
+                poll = _polling(held, before_leaving=close_all)
+                if poll is not None:
+                    again = poll(ticket, {lane: unreached[lane] for lane in found.lanes
                                           if lane in unreached})
+                    if again is not None:
+                        ticket, last_progress, previous_state = again, _monotonic(), None
+                        local_reason[0] = line_state[0] = None
                 remaining = tick - _monotonic()
                 if remaining > 0:
                     _sleep(remaining)
@@ -2045,6 +2254,7 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                 except sending.NotReady as exc:
                     say(f"{exc.reason}; so another place is tried")
                     ticket = _restore_ticket(lock_path, away, lane, again=held.again)
+                    _restand_restored(held, lock_path, ticket)
                     if held.count is not None:
                         held.count.leave()
                     continue

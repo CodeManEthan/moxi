@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- A build with an urgency level on record joins the queue with it at every join, its
+  `level`, `as_set` and `rank` in the queue file and in `queue.join`, and `urgent` false;
+  `finish --urgent` on it marks nothing. Every check ticket carries the build's level
+  and rank, and the check line stands by them after the landers and before priority, so
+  `line --first` and `check --first` raise a ticket among its own level and rank only.
+  The check of a parked build is refused before anything runs; one already waiting
+  leaves the line until the build is released, then takes a ticket again. `check
+  --here` is a second name of `check --urgent`.
 - The rounds notice pass tells work that started and then sat free, once it has been
   untouched for `defaults.stall_notice_minutes`. A stage nobody has taken up is not a
   stall. The queue owner gets every stall of a pass in one message, and each round's

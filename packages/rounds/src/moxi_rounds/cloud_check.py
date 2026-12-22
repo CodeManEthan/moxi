@@ -789,11 +789,12 @@ def _listed(value) -> list:
 
 
 def refuse_elsewhere(*, urgent: bool, lane: str | None) -> None:
-    """Refuse `urgent` and `lane` for a check in the cloud, which runs nowhere here."""
+    """Refuse `urgent` (the verb's `--here`, or `--urgent`) and `lane` for a check in the
+    cloud, which runs nowhere here."""
     if urgent or lane is not None:
         raise BadArgument("this build's check runs in a cloud session, so it takes no "
-                          "--urgent or --lane", "leave them out, or give --local too, to "
-                          "run the check outside the cloud")
+                          "--here (or --urgent) or --lane", "leave them out, or give "
+                          "--local too, to run the check outside the cloud")
 
 
 __all__ = ["REQUESTED", "UNFINISHED_EVENT", "NOTES_CHARS", "RESULT_FILE", "SKIP_CI", "RERUN_PASSED", "GREEN_EXITS",
