@@ -1,0 +1,19 @@
+{
+  "tip": "f698dcb6458ad2629e7f9b0292fb49202f30cbd0",
+  "base": "8a85c57b30e78e18a74d344cdbf5a89eb8f5d896",
+  "command": "uv run --locked moxi-dev check --base 8a85c57b30e78e18a74d344cdbf5a89eb8f5d896",
+  "exit": 0,
+  "packages": {
+    "moxi-dev": "passed",
+    "rounds": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "moxi-dev": 16,
+    "rounds": 5
+  },
+  "duration_s": 1183,
+  "notes": "All static steps and both suites passed (2730 and 8652 tests). Sandbox git is 2.43.0 (git-core PPA blocked), so repo ran in its fallback mode; Chromium 1243 symlinked as 1248."
+}
