@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The Turns page shows a name typed with `/rename` in an idle Claude Code session within
+  about two seconds. It took up to 30, until the session's next timed read.
 - `touched_files` reads a Copilot `Write` and `Edit` from `path` and `file_text` or
   `new_str`, and a Muse `write_file` and `edit_file` from `path` and `content` or
   `replace`.

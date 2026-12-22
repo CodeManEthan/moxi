@@ -6,7 +6,7 @@ first read or subscribe, and it runs until the page server stops:
 
 - one scanner thread calls `sessions()` every `RESCAN_S` seconds, since no central registry
   of endpoints exists; each scan also refreshes what every held session's `session` answer
-  says (its session id after a `/clear`, its `trouble`);
+  says (its session id after a `/clear`, its `trouble`) and the name typed for it;
 - per session, one thread holds its `watch()` and one reads its `facts()` and `agents()`:
   once when the session is first seen, again once the watch has started, again after
   each `session.ready`, `turn.started`, `turn.steered` and `turn.ended`, and again when
@@ -32,9 +32,10 @@ while the latest facts reading shows no turn open at that same session id and tu
 Nothing guesses an end turns did not see.
 
 `read_error` says why a read failed, one fixed reason per kind of failure the library
-reports (`client.WHYS`; `read_error`). On Claude Code each reads pass also reads the name
-the person typed for the session from Claude Code's own record of the process
-(`claude_record`), sent as `typed_name`.
+reports (`client.WHYS`; `read_error`). On Claude Code each reads pass and each scan also
+read the name the person typed for the session from Claude Code's own record of the process
+(`claude_record`), sent as `typed_name`. The scan reads it because a `/rename` in an idle
+session starts no turn, so no event tells of it.
 
 The library is blocking, and each of its calls is bounded by the library's own timeouts.
 Each session's calls run on that session's own threads, so a slow or dead endpoint holds up
@@ -416,11 +417,12 @@ class _Held:
             if "interactions" in self.capabilities:
                 self._read("interactions", self.session.interactions,
                            lambda rows: [dict(row) for row in rows])
-            self._read_name()
+            self.read_name()
             self.first.set()
 
-    def _read_name(self) -> None:
-        """Read the name the person typed for the session, on Claude Code only."""
+    def read_name(self) -> None:
+        """Read the name the person typed for the session, on Claude Code only: one small
+        local file, so the scan can read it too."""
         with self.reader._lock:
             harness, pid = self.info.get("harness"), _int(self.info.get("pid"))
             session_id = _text(self.info.get("session_id"))
@@ -701,6 +703,7 @@ class Reader:
         changed = self._listed.is_set() is False
         start: list[_Held] = []
         spare: list[Any] = []
+        known: list[_Held] = []
         now = time.monotonic()
         with self._lock:
             if self._stop.is_set():
@@ -724,6 +727,7 @@ class Reader:
                     if session.info != held.info or capabilities != held.capabilities:
                         held.info, held.capabilities = session.info, capabilities
                         changed = True
+                    known.append(held)
                     spare.append(session)
                 elif key in self._dropped:
                     spare.append(session)
@@ -746,6 +750,8 @@ class Reader:
             held.start()
         if changed:
             self._notify()
+        for held in known:
+            held.read_name()
 
     # -- what the session threads report --------------------------------------------------
 
