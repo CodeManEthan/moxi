@@ -17,17 +17,20 @@ SAVED = {saved.harness: saved for saved in doctor.SAVED}
 BY_VARIABLE = {"claude": ("CLAUDE_CONFIG_DIR", "settings.json"),
                "codex": ("CODEX_HOME", "config.toml"),
                "grok": ("GROK_HOME", "config.toml"),
-               "muse": ("XDG_CONFIG_HOME", "muse/settings.json")}
+               "muse": ("XDG_CONFIG_HOME", "muse/settings.json"),
+               "opencode": ("OPENCODE_CONFIG_DIR", "opencode.json")}
 #: Each harness's file under the home folder when no variable is set.
 BY_DEFAULT = {"claude": ".claude/settings.json", "codex": ".codex/config.toml",
-              "grok": ".grok/config.toml", "muse": ".config/muse/settings.json"}
+              "grok": ".grok/config.toml", "muse": ".config/muse/settings.json",
+              "opencode": ".config/opencode/opencode.json"}
 WARNS = [("claude", "acceptEdits"), ("claude", "auto"), ("claude", "bypassPermissions"),
          ("codex", "danger-full-access"), ("codex", "workspace-write"),
          ("grok", "always-approve"), ("grok", "auto"), ("grok", "bypassPermissions"),
-         ("muse", ":unrestricted")]
+         ("muse", ":unrestricted"), ("opencode", "allow")]
 ASKS = [("claude", "default"), ("claude", "dontAsk"), ("claude", "manual"),
         ("claude", "plan"), ("codex", "read-only"), ("grok", "ask"), ("grok", "default"),
-        ("muse", ":ask-me"), ("muse", ":auto-review"), ("muse", ":read-only")]
+        ("muse", ":ask-me"), ("muse", ":auto-review"), ("muse", ":read-only"),
+        ("opencode", "ask")]
 HARNESSES = sorted(SAVED)
 
 
@@ -38,6 +41,7 @@ def holding(harness: str, value: object) -> str:
             "codex": f'model = "m"\napproval_policy = "never"\nsandbox_mode = {shown}\n',
             "grok": f"[ui]\npermission_mode = {shown}\n",
             "muse": f'{{"permissions": {{"schema_version": 1, "default_profile": {shown}}}}}',
+            "opencode": f'{{"model": "m", "permission": {shown}}}',
             }[harness]
 
 
@@ -57,8 +61,13 @@ def row_of(tmp_path: Path, harness: str, *, system: str = "linux"):
     return doctor.asking_row(SAVED[harness], env=home_env(tmp_path), system=system)
 
 
+def known(value: object) -> object:
+    """`value` as a set holds it: a table as its JSON text."""
+    return json.dumps(value) if isinstance(value, dict) else value
+
+
 def test_every_value_the_doctor_knows_is_tested_here():
-    assert {(s.harness, setting.key, value)
+    assert {(s.harness, setting.key, known(value))
             for s in doctor.SAVED for setting in doctor._saved_settings(s)
             for value in setting.unasked} == {
         ("claude", ("permissions", "defaultMode"), "acceptEdits"),
@@ -76,8 +85,11 @@ def test_every_value_the_doctor_knows_is_tested_here():
         ("grok", ("ui", "permission_mode"), "bypassPermissions"),
         ("grok", ("ui", "yolo"), True),
         ("muse", ("permissions", "default_profile"), ":unrestricted"),
+        ("opencode", ("permission",), "allow"),
+        ("opencode", ("permission",), '{"*": "allow"}'),
+        ("opencode", ("permission",), '{"external_directory": "allow"}'),
     }
-    assert {(s.harness, setting.key, value)
+    assert {(s.harness, setting.key, known(value))
             for s in doctor.SAVED for setting in doctor._saved_settings(s)
             for value in setting.asks} == {
         ("claude", ("permissions", "defaultMode"), "default"),
@@ -94,6 +106,7 @@ def test_every_value_the_doctor_knows_is_tested_here():
         ("muse", ("permissions", "default_profile"), ":ask-me"),
         ("muse", ("permissions", "default_profile"), ":auto-review"),
         ("muse", ("permissions", "default_profile"), ":read-only"),
+        ("opencode", ("permission",), "ask"),
     }
 
 
@@ -277,3 +290,75 @@ def test_muse_on_macos_says_it_was_not_looked_at(tmp_path):
     saved_file(tmp_path, "muse", holding("muse", ":unrestricted"))
     row = row_of(tmp_path, "muse", system="darwin")
     assert row.state == "off" and "not looked at" in row.detail
+
+
+#: OpenCode's `permission` values that were seen to let a shell command and a write
+#: outside the project run with no request.
+OPENCODE_UNASKED = ["allow", {"*": "allow"}, {"external_directory": "allow"}]
+
+
+def opencode_file(tmp_path: Path, name: str, text: str) -> Path:
+    file = tmp_path / ".config" / "opencode" / name
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(text, encoding="utf-8")
+    return file
+
+
+@pytest.mark.parametrize("value", OPENCODE_UNASKED)
+@pytest.mark.parametrize("name", ["opencode.json", "opencode.jsonc"])
+def test_opencode_permission_that_lets_calls_run_warns_in_either_file(tmp_path, name, value):
+    shown = json.dumps(value)
+    text = ("{\n  // set by hand\n  \"model\": \"m\",\n  /* asking */ \"permission\": "
+            f"{shown},\n}}\n" if name.endswith("c") else holding("opencode", value))
+    file = opencode_file(tmp_path, name, text)
+    row = row_of(tmp_path, "opencode")
+    assert (row.name, row.state) == ("asking.opencode", "warn")
+    assert f"{file} sets permission = {shown}" in row.detail
+    assert row.fix == f'set permission to "ask" in {file}'
+
+
+@pytest.mark.parametrize("name", ["opencode.json", "opencode.jsonc"])
+def test_opencode_permission_ask_is_ok_and_a_table_nobody_tried_is_off(tmp_path, name):
+    file = opencode_file(tmp_path, name, '{"permission": "ask" // asks\n}')
+    row = row_of(tmp_path, "opencode")
+    assert row.state == "ok" and f'{file} sets permission = "ask"' in row.detail
+    file.write_text('{"permission": {"*": "allow", "bash": "ask"}}', encoding="utf-8")
+    row = row_of(tmp_path, "opencode")
+    assert row.state == "off" and "has not tried" in row.detail
+
+
+def test_opencode_warns_when_either_of_its_two_files_lets_calls_run(tmp_path):
+    opencode_file(tmp_path, "opencode.json", holding("opencode", "ask"))
+    jsonc = opencode_file(tmp_path, "opencode.jsonc", '{"permission": "allow"}')
+    row = row_of(tmp_path, "opencode")
+    assert row.state == "warn" and str(jsonc) in row.detail
+    jsonc.write_text('{"permission": "ask"}', encoding="utf-8")
+    assert row_of(tmp_path, "opencode").state == "ok"
+
+
+@pytest.mark.parametrize("name", ["opencode.json", "opencode.jsonc"])
+def test_an_opencode_file_that_does_not_parse_is_said(tmp_path, name):
+    file = opencode_file(tmp_path, name, '{"permission": "allow" /* never closed')
+    row = row_of(tmp_path, "opencode")
+    assert row.state == "warn" and f"in {file} do not parse" in row.detail
+
+
+def test_no_opencode_file_and_no_opencode_key_keep_its_default(tmp_path):
+    row = row_of(tmp_path, "opencode")
+    json_file = tmp_path / ".config" / "opencode" / "opencode.json"
+    assert row.state == "ok"
+    assert row.detail == (f"{json_file} is not there, nor {json_file.with_suffix('.jsonc')}, "
+                          "so OpenCode keeps its own default")
+    jsonc = opencode_file(tmp_path, "opencode.jsonc", '{"model": "m", // no asking\n}')
+    row = row_of(tmp_path, "opencode")
+    assert row.state == "ok" and row.detail == (
+        f"{jsonc} sets none of permission, so OpenCode keeps its own default")
+
+
+def test_opencode_reads_its_files_under_xdg_config_home(tmp_path):
+    file = tmp_path / "xdg" / "opencode" / "opencode.jsonc"
+    file.parent.mkdir(parents=True)
+    file.write_text('{"permission": "allow"}', encoding="utf-8")
+    env = {**home_env(tmp_path), "XDG_CONFIG_HOME": str(tmp_path / "xdg")}
+    row = doctor.asking_row(SAVED["opencode"], env=env, system="linux")
+    assert row.state == "warn" and str(file) in row.detail
