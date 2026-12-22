@@ -2374,6 +2374,8 @@ template filled with that branch), runs `ci.local` at it, holding a place of the
 machine's check lock like a check's run, its ticket ahead of every check's in line, and
 reads its CI each minute,
 by the `ci.workflows` marked `reads_candidates`, or by all of them where none is.
+While the critical hold is on, nothing but the alone build is taken (see Urgency levels
+and kinds).
 A reading stays pending while a gating job or matrix is pending; the lander's log and
 `queue` name those gates. Green stands as soon as every gate is green or known skipped,
 while jobs that gate nothing may still go. Once every gate has ended and one is red or
@@ -2654,6 +2656,9 @@ that run, and a red batch waiting on it goes on. A refused push counts as a push
 newest push was refused, the director's notice quotes the refusal's first line, and names
 a push by hand, once what refused it is cleared, only while the target is still at that
 head.
+While the critical hold is on, no head is pushed or rerun but the base or the
+comparison its alone batch needs, no run is cancelled, and a head left owed waits for
+the lift.
 
 Each pass the lander also reads the full run at the target's head with no push, by the
 workflows not marked `reads_candidates` alone, so a candidate's scoped run at the same
@@ -2692,6 +2697,9 @@ file as `told`. While a queue owner is set, a landing is not sent to the round's
 the owner and the Landed line carry it, and the lead still hears of an ejection or a
 leave. With no owner set, the lead is told of a landing as before, so no landing goes
 unseen.
+The critical hold's start and its lift go to the queue owner and the `director`,
+once each, and each member of a batch it ended to its lead and builder, once, saying it
+keeps its place.
 
 **The Landed line.** Every finish that puts a stage's build on its target sends one line,
 `Landed: <round> <stage> is on <target> (<commit>, batch <id>).`, to the comms names
@@ -2731,6 +2739,9 @@ many landings came after it unread), the last landing with its candidate's run (
 that was carried says `carried onto` the head), and the
 unresolved notices, each recipient named, with a fix for a name comms has never seen
 bound and for a refused credential. `--resume` lifts a pause.
+While the critical hold is on, a `critical hold:` line under the lander's names its
+build, waiting or in its batch, and one line for each batch let finish first says about
+how many minutes it has left and when it is ended if still running.
 
 Every lander notice goes through comms' configured queue owner, with its existing lead
 (for a landing, only while no owner is set), live builder or director copies
@@ -3354,6 +3365,7 @@ fails before it writes: put a test in `packages/rounds/tests` and run pytest fro
 | `defaults.idle_days` | `14` | days a build's head may go without a commit before the read API's `builds` gives the build as idle |
 | `defaults.batches_at_once` | `1` | how many merge-queue batches a project may run at once by stacking; a whole number of at least 1 |
 | `defaults.ci_server_error_minutes` | `15` | how many minutes a lander reads a candidate's CI again through server errors before it counts one and pauses the queue; a whole number of at least 0, where 0 counts a server error as any other failed read |
+| `defaults.let_finish_minutes` | `10` | under the critical hold, how many minutes of CI left a running batch may finish in; a whole number from 0 to 240, where 0 ends every running batch when the hold starts |
 | `defaults.landed_to` | `[]` | the comms names told the Landed line once per finish that puts a build on its target, by a plain finish or the lander, less any name the lander's own notice of that landing reached; a project's `landed_to` replaces it; the config check refuses a value that is not a comms name (see The merge queue) |
 | `defaults.brief` | `[]` | lines every build's commission block carries, in every project, before the project's own `brief` lines; a project's `brief` adds to them, it doesn't replace them; shipped empty, and the config check refuses a value that is not a list of strings |
 | `defaults.role_brief` | `{}` | lines the briefs `moxi rounds brief` writes carry for each role, a table of `build`, `fix`, `merge` and `check`, each a list of strings, before the project's own `role_brief` lines for the role, which add to them; shipped empty |
@@ -3873,6 +3885,9 @@ as the merge-base of the build's tip and its target, as in `scoped = "uv run mox
 check --base {base}"`; `land = "queue"` with no `scoped` is refused.
 The optional `check.pick` table runs before that scoped command takes a check-lock
 ticket; the full command runs no pick.
+`defaults.let_finish_minutes` (and a project's `let_finish_minutes`), in minutes, is how
+much CI a running batch may have left and still finish under the critical hold: a whole
+number from 0 to 240, 10 by default.
 `defaults.batches_at_once` (and a project's `batches_at_once`) sets the merge queue's
 stack cap. It must be a whole
 number of at least 1, and defaults to 1. `defaults.director` (and a project's `director`)
@@ -4727,6 +4742,33 @@ build with a level on record may name the `level` it joined at, with its `as_set
 `rank`, and a `stage.start_set` the `kind` given ahead for a stage's self-start. No
 command writes any of these yet; the log accepts them, and the reads take a level as
 it stands on record.
+
+**The critical hold.** While a member at a level that runs alone is in the lander, no
+other batch runs CI, until that build lands, is ejected, leaves, is lowered (once its
+alone batch, where one runs, ends) or is set aside. A pass holds when its start finds
+a running alone batch, or a member at a level that runs alone waiting in line, in an
+unbuilt source group or in a running batch; a member a presence hold set aside does not
+count, and no level's name is read. The queue file records the hold's start and its
+lift as `critical hold` events, `on` and `off`. While it holds, no batched batch is
+built, and the alone build is built alone on the target's head once no other batch
+runs; nothing stacks on it. Each batch already running is decided once per hold, oldest
+first in the landing order, and the decision recorded as a `run` event of kind `held`.
+It may finish only while its CI is pending with no red read, or its one red rerun runs,
+and the CI it has left is under `let_finish_minutes` (10 by default): left is the median
+push-to-green time of the repo's newest five batches that read green with no rerun,
+less the time since its newest push or its rerun. It lands if it reads green; read
+otherwise, or still running when its time is up, it is ended. A green batch with no CI
+left lands (behind a lower batch, when that one lands). Every other batch is ended at
+once, with the why `held for a critical build`: its members wait at their own join lines
+with their groups and roles kept, nothing is ejected and nothing left, and each
+member's lead and builder are told it keeps its place. A held batch's jobs are neither
+rerun nor moved; an ended one's unfinished runs are cancelled as any ended batch's are,
+and the target's full runs wait as **Main afterwards** says.
+The hold lifts at the first pass whose start finds no such member, or in the pass its
+alone batch lands; after it the waiting builds go on in level order.
+While the queue is paused the hold stays as it is: a member at a level you added that runs
+alone and doesn't land while paused still holds the other batches, though the lander can't
+take it until the pause ends. The shipped level that runs alone lands while paused.
 
 The shipped levels, in order: `critical` (runs alone through CI, first; lands while the
 queue is paused; asks the operator first), `priority`, `normal` (the plain level),

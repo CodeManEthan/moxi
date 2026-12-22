@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The lander holds a critical hold while a member at a level that runs alone is in the
+  queue: no other batch is built, each running batch is let finish when its CI left is
+  under the new `let_finish_minutes` (10 by default; 0 to 240) or else ended with its
+  members back in their places, and the target's full runs are put off but for those the
+  alone batch needs. The queue file records the hold's start and lift (`critical hold`)
+  and each decision (a `held` run); each `read` run carries its time (`at_s`); the owner
+  and director are told of the start and lift, and `moxi rounds queue` shows the hold.
 - rounds can send a project's cloud checks itself. With `cloud_check.start` naming a cloud
   task, `moxi rounds check --wait` and `--if-due` ask for the check, push the tip to the
   check's branch, start the task, wait for its result and record it; `at_once` bounds the
