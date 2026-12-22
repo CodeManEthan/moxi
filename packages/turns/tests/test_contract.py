@@ -70,6 +70,8 @@ VALUES = {
     "failed": ("reason",),
     "passed": ("warning",),
     "stop": ("turn_id", "session_id", "stop_hook_active", "task_types", "crons"),
+    "put-in": ("state", "code", "reason"),
+    "shown": ("state", "code", "reason"),
 }
 
 #: The values of a delivery: each names its delivery and echoes its ref.
@@ -132,6 +134,7 @@ CAPABILITIES = {
     "mcp-token": (False, True, False),
     "only-if-idle": (True, True, True),
     "options": (False, False, False),
+    "put-in": (False, False, False),
     "reply-text": (True, True, False),
     "shells": (False, True, False),
     "stale-agents": (True, False, False),
@@ -178,6 +181,8 @@ METHODS = {
     "options.set": ("options", {"taken"}),
     "cancel": ("cancel", {"result"}),
     "turn.end": ("turn-end", {"taken"}),
+    "put_in": ("put-in", "put-in"),
+    "shown": ("put-in", "shown"),
 }
 
 #: The fields of the `session` answer that may be absent.
@@ -216,6 +221,13 @@ SAMPLES = [
     results.StopFacts("t", "s", stop_hook_active=True, task_types=("shell",), crons=2),
     results.StopFacts(),
     results.Started(None, "d1", "r1", agent_id="a1"),
+    results.PutIn("taken"),
+    results.PutIn("can"),
+    results.PutIn("refused", "turn-runs", "a turn runs in grok's terminal"),
+    results.Shown("shown"),
+    results.Shown("not-yet"),
+    results.Shown("never-had-it"),
+    results.Shown("refused", "tool-refused", "unknown session id"),
 ]
 
 NOTE_SAMPLES = [
@@ -271,6 +283,8 @@ def test_the_table_and_the_values_agree():
         fields = set(VALUES[wire.pop("kind")])
         if isinstance(value, results.Refused) and value.delivery is None:
             fields = {"reason"}
+        if isinstance(value, (results.PutIn, results.Shown)) and value.code is None:
+            fields = {"state"}
         assert set(wire) == fields, value
     assert {v.to_wire()["kind"] for v in SAMPLES} == set(VALUES)
     for cls, fields in NESTED.items():
@@ -315,6 +329,7 @@ ACP_CAPABILITIES = {
     "mcp-token": ("no",) * 7,
     "only-if-idle": ("yes",) * 7,
     "options": ("yes",) * 7,
+    "put-in": ("no",) * 7,
     "reply-text": ("no",) * 7,
     "shells": ("no",) * 7,
     "stale-agents": ("no",) * 7,
@@ -566,6 +581,16 @@ INVALID_PARAMS = [
     ("environ", {"names": [""]}),
     ("environ", {"names": [f"V{n}" for n in range(65)]}),
     ("usage.codex_limits", {"cached": "yes"}),
+    ("put_in", {"text": "x"}),
+    ("put_in", {"ref": "r"}),
+    ("put_in", {"text": "", "ref": "r"}),
+    ("put_in", {"text": 5, "ref": "r"}),
+    ("put_in", {"text": "x", "ref": "x" * 257}),
+    ("put_in", {"text": "x", "ref": "r", "sender": ""}),
+    ("put_in", {"text": "x", "ref": "r", "sender": 5}),
+    ("shown", {}),
+    ("shown", {"ref": 5}),
+    ("shown", {"ref": "x" * 257}),
 ]
 
 #: Methods turns does not have, among them version 1's old ops.
@@ -592,6 +617,9 @@ CAPABILITY_ROWS = [
     ("ack", {"ref": "r"}, "keep"),
     ("usage.codex_limits", {}, "usage"),
     ("mcp.reload", {}, "mcp-token"),
+    ("put_in", {"text": "x", "ref": "r", "sender": "m"}, "put-in"),
+    ("put_in", {}, "put-in"),
+    ("shown", {"ref": "r"}, "put-in"),
 ]
 
 

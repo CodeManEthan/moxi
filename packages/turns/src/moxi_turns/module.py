@@ -25,6 +25,7 @@ INTERFACES = frozenset({
     7,
     8,
     9,
+    12,
 })
 API = "moxi_turns"
 CLI = "moxi_turns.cli:main"

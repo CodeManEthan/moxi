@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `moxi-turns-terminal-host` opens Grok in your own terminal and puts another agent's
+  message into the conversation shown there by Grok's own way in, never by typing, under
+  the new capability `put-in`: `put_in` answers `taken` or `refused` with a code and a
+  reason, and `shown` says from Grok's evidence whether the text showed. turns' interface
+  12; the socket protocol stays at version 2.
 - `touched_files` reads a Copilot `Write` and `Edit` from `path` and `file_text` or
   `new_str`, and a Muse `write_file` and `edit_file` from `path` and `content` or
   `replace`.

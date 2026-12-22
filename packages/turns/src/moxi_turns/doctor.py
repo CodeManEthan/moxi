@@ -62,6 +62,7 @@ MODULE = "turns"
 ADAPTER_ROWS: tuple[str, ...] = (
     "moxi_turns.claude_setup:rows", "moxi_turns.codex:rows", "moxi_turns.opencode:rows",
     "moxi_turns.pi_endpoint:rows", "moxi_turns.pi_setup:rows",
+    "moxi_turns.terminal:rows",
 )
 #: Each harness's adapter class, whose `tool_points` say where a guard can run there.
 HARNESS_CLASSES = adapters.ADAPTER_CLASSES
