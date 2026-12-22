@@ -747,7 +747,7 @@ items: the line itself is what needs you.
 With its `connector` extra, comms serves four tools to the Claude apps
 through the connector, Moxi's public MCP host: `agents`, `send`, `check_messages` and
 `send_and_wait`, sending and reading as one name of their own, `[connector] identity`
-(`claude-app` by default).
+(`claude-app` by default), or as one of several ("Several names" below).
 
 ```sh
 moxi install comms --with connector
@@ -797,6 +797,46 @@ kept one takes its place again and the same mail rings it at once, with no try c
 was refused before, the `claude` command couldn't be found or started when last tried, or
 the id is saved and not tested yet. It rings nothing to find out, and says nothing of it
 while `ring_chat` is off or with a connector without interface 10.
+
+### Several names
+
+One connector can act for several comms names: `[connector] identity` (the default
+name) and each name in `[connector] identities`, at most 7 more. Each listed name is a
+standing global name, bound as `connector` on a connection of its own, with its own mail,
+its own chat address and its own ring state. A call assistant can so read and send under
+a name of its own beside `claude-app`:
+
+```sh
+moxi config set comms connector.identities '["claude-call"]'
+```
+
+The connector reads the list at its start, so restart it after a change.
+
+A chat picks its name by its Moxi identifier, the one it passes to `startup`. Each of the
+four tools takes it as an optional `identifier`, and `startup` hands it to comms for the
+`mail` section and the session id:
+
+- an identifier that is a listed name acts for that name: its tools read and settle
+  only that name's mail and send as that name, its `Mail for you` line names that name,
+  and its session id becomes that name's chat address, which that name's mail rings;
+- an identifier that names no listed name (a chat for another assistant or a project),
+  or none, acts for `identity`, exactly as a call does with one name. So a chat that
+  drops or misspells its identifier reads and sends as `identity`. `startup` itself
+  refuses a call with no identifier and records nothing; with one that names no listed
+  name, it records the chat's session as `identity`'s chat address, which `identity`'s
+  mail then rings until `identity`'s own chat runs `startup` again;
+- an identifier that isn't a Moxi identifier is refused `bad-input`, and nothing is sent
+  or read;
+- on a connector older than provider interface 6, a listed name other than `identity`
+  waits unbound, its mail waiting in comms, and a call naming it is refused
+  `needs-interface-6`. `startup`'s line there names no name, and `startup` records no
+  chat's session while names are listed.
+
+List a name before you give a chat its identifier: until the name is listed, that chat
+acts for `identity`. A name taken out of the list is unbound at the next start and stays
+a standing name; its mail waits for it. Each listed name's sends count as a person's for
+the asks gate, as `identity`'s do. The identifier picks a name; it is not a lock:
+`docs/security.md` says what that means.
 
 ### Rings
 
@@ -904,6 +944,12 @@ The settings, in `[connector]`:
   agent's words reach the chat as a turn the chat can't tell from one you typed except by
   comms' framing; turn it off if you'd rather no agent's text arrive that way.
 - `claude` (default empty): the `claude` command or its path.
+- `account` (default empty): the id of the Claude account, in the core's accounts list
+  (`moxi config moxi`), whose claude.ai sign-in owns the chat. The ring runs `claude` with
+  that account's `CLAUDE_CONFIG_DIR`, so moving the default account doesn't move the
+  ring. Empty, it runs as the default Claude account, which with no accounts listed is
+  the connector's own folder. An id the core doesn't list stops every ring until it
+  does: the ring row and `moxi doctor`'s `ring account` row say why.
 - `ring_alert_to` (default empty): comms names told, besides `policy.queue_owner`, when
   mail can no longer wake the chat.
 
@@ -1010,6 +1056,13 @@ a message whose own text ends in one.
 
 So a program that keeps the words should keep the message's id beside them, which lets you
 look up where they came from.
+
+Comms API interface 9 reads the replies to one message:
+`moxi_comms.api.replies_to(identity, reply_to, author)` gives those that `author` sent to
+`identity`, oldest first and at most 8, each with its id, author and how that author is
+attributed, posture and text. It finds mail of the last day alone and changes nothing. A
+caller that acts on a reply checks that its author is `verified`. A daemon from before
+this read is refused with how to restart it.
 
 ## Configuration and files
 

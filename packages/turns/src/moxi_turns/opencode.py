@@ -163,7 +163,7 @@ import sys
 import threading
 import time
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from moxi import doctor as moxi_doctor
@@ -1736,13 +1736,15 @@ class OpenCodeHarness(Harness):
     def _prompted(self, d: Delivery, start: str | None = None) -> str:
         """`d`'s text with the start context `start` and the `prompt` listeners' context
         before it, each separated by a blank line."""
-        context = self.endpoint.prompt(d.text, None, delivery_id=d.id, opens=True)
+        context = self.endpoint.prompt(d.text, None, delivery_id=d.id, opens=True,
+                                       answer_loan=True)
         return "\n\n".join(part for part in (start, context, d.text) if part)
 
     def _submit(self, d: Delivery) -> None:
         """Post `d` once the host is ready and the session idle; settle it on every
         road (the adapter's duty, `harness.py`). The first delivery posted carries the
-        start context; one that ends unposted leaves it for the next."""
+        start context; one that ends unposted leaves it for the next, and so does the
+        old-code line its prompt answer took."""
         while True:
             if self._stop.is_set():
                 self.endpoint.on_refused(d.id, "gone")
@@ -1755,13 +1757,22 @@ class OpenCodeHarness(Harness):
                     break
                 self._changed.wait(WAIT_STEP)
         posted = False
+        loan = None
         try:
-            posted = self._submit_text(d, self._prompted(d, start))
+            text = self._prompted(d, start)
+            loan = self.endpoint.detach_wake_loan()
+            posted = self._submit_text(d, text)
         finally:
             if start is not None and not posted:
                 with self._lock:
                     if self._start_context is None:
                         self._start_context = start
+            if loan is not None:
+                if posted:
+                    self.endpoint.accept_wake_loan(loan)
+                else:
+                    # Its wake items stay taken, as before this line was owed.
+                    self.endpoint.restore_wake_loan(replace(loan, wake=None))
 
     def _submit_text(self, d: Delivery, text: str) -> bool:
         """`_submit`'s loop; whether `d` was posted."""

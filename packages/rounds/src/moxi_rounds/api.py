@@ -1,4 +1,4 @@
-"""The rounds read API, interfaces 1 to 9 and 11: what the rounds on this machine say, read in
+"""The rounds read API, interfaces 1 to 9, 11 and 12: what the rounds on this machine say, read in
 process.
 
 A module that takes rounds as optional reaches this through the core, `available()`
@@ -88,6 +88,9 @@ launcher's queue (10 is left for other work):
   `order`, `rank`, `configured`), or for a build marked urgent before levels the plain
   level at rank 0 with `old_urgent` true, or None for a stage whose open build has
   neither, or that has no open build.
+
+Interface 12 adds to interface 4's call, for a queue that waits for a build's verdict:
+`check_due` may answer `check-waits-verdict`, and every answer carries `early`.
 
 A read never writes: no log, no generated file, and not the index either, the one
 exception being `make_step_scratch`, which makes a step's scratch folder and its
@@ -398,16 +401,19 @@ def check_due(name: str, stage: str) -> dict:
     4), as `moxi rounds next` and the check's own records read it.
 
     Returns `{"round", "stage", "due", "reason", "detail", "cwd", "lead", "tip",
-    "run"}`. With `due` false, `reason` is the first that applies of, in this order,
+    "run", "early"}`. With `due` false, `reason` is the first that applies of, in this order,
     `build-ended` (no open build), `check-passed-at-tip`, `check-failed-at-tip` (a run
     at the tip failed and none passed there), `check-not-ready` (`next` reads the check
     step as other than ready), `check-in-line` (a check of the stage waits in the
-    machine's check line or holds a place of its lock) and `check-step-owned` (the
-    check step has a worker record, a name or `queued`), and `detail` says it in a
-    line; both are None when due. `cwd` is the build's worktree, `lead` the round's
+    machine's check line or holds a place of its lock), `check-step-owned` (the
+    check step has a worker record, a name or `queued`) and, from interface 12,
+    `check-waits-verdict` (the project's check table sets `wait_for_verdict` and the
+    stage's verification does not count at the tip), and `detail` says it in a line; both are None when due. `cwd` is the build's worktree, `lead` the round's
     lead's name and `tip` the branch's tip, each None where it can't be read. `run` is
     `{"n", "exit", "log"}` for the run a `-at-tip` reason names (its event number, exit
-    code, None when it was ended at its time limit, and output file), else None. Takes
+    code, None when it was ended at its time limit, and output file), else None.
+    `early` (interface 12) is true with `check-waits-verdict` where the table's
+    `precheck_before_verdict` names any part, and false on every other answer. Takes
     no lock and writes nothing.
 
     Raises `BadArgument` or `BadName` for invalid arguments, and `UnknownProject`,
@@ -516,8 +522,9 @@ def check_runs() -> list[dict]:
 
     Each row is `{"check_lock", "run_tag", "expect_mib", "orphan"}`: the place's number,
     the run's `MOXI_RUN_TAG`, and the peak the check line expects of the run in MiB, by
-    the rule it keeps room for a held run to grow by (`check_line.growth_mib`): the
-    record's `expect_mib`, else `check_lock.need_mib` when above 0, else None. Settings
+    the rule it keeps room for a held run to grow by (`check_line.held_expect_mib`): the
+    record's `expect_mib`, else its declared `memory_mib`, else `check_lock.need_mib` when
+    above 0, else None. Settings
     that can't be read count as none set. Reads files only, takes no lock and writes
     nothing.
     """
@@ -531,7 +538,6 @@ def check_runs() -> list[dict]:
     except config.ConfigError:
         settings = {}
     limits = checking.lock_limits(settings)
-    need = limits.need_mib if limits.need_mib > 0 else None
     path = checking.lock_file()
     found = []
     for k in check_line.places(path, limits.at_once):
@@ -543,9 +549,10 @@ def check_runs() -> list[dict]:
         tag = None if record is None else record.get("run_tag")
         if not isinstance(tag, str) or not tag:
             continue
-        expect = check_line.Held(k, record, orphan=orphan).expect_mib
-        found.append({"check_lock": k, "run_tag": tag,
-                      "expect_mib": need if expect is None else expect, "orphan": orphan})
+        expect = check_line.held_expect_mib(check_line.Held(k, record, orphan=orphan),
+                                            limits.need_mib)
+        found.append({"check_lock": k, "run_tag": tag, "expect_mib": expect,
+                      "orphan": orphan})
     return found
 
 

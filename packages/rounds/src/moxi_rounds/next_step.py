@@ -308,6 +308,13 @@ def _check(found: showing.Shown, step: steps.Step) -> dict:
     if _is_open(found, step):
         said["briefs"] = [_brief_command(found, step, "check")]
     settings = own.load() if found.settings is None else found.settings
+    if (build is not None and checking.by_cloud(settings, build.repo)
+            and own.cloud_check(settings, build.repo)["start"]):
+        said["then"] = [f"moxi rounds check {found.name} {step.stage} --wait, or moxi rounds "
+                        "check --wait in the build's worktree: it sends the check to a "
+                        "cloud session, waits and records the result; with --local, in "
+                        "place of --wait, it runs the scoped check here"]
+        return said
     if build is not None and checking.by_cloud(settings, build.repo):
         said["then"] = [f"{said['then'][0]}: it asks a cloud session for the check, or "
                         "reads its result; with --local it runs the scoped check here"]
@@ -910,6 +917,18 @@ def read(name: str, *, settings=None, run_trial: bool = True) -> dict:
             "stalls": notices.stalled_rows(found.name, settings=settings)}
 
 
+def groups_of(found: showing.Shown, *, settings,
+              read: Mapping[str, object] | None = None,
+              run_trial: bool = True) -> list[dict]:
+    """The `groups` `read` gives for the round `found`, a readable round as
+    `showing.show` gave it, and nothing else of what `read` gives. `read` is the
+    round's open builds by stage as `open_builds` read them, read here when left out
+    (`checking.seen_of`); a caller that asks of several rounds reads each repo's once."""
+    seen = checking.seen_of(found.state, found.name, settings=settings, read=read,
+                            run_trial=run_trial)
+    return _groups(found, settings["models"], seen, settings)
+
+
 # -- as lines ----------------------------------------------------------------------------
 
 def _head(said: dict, group: dict) -> str:
@@ -1093,7 +1112,7 @@ def as_json(said: dict) -> str:
 
 
 __all__ = ["ANSWER", "SCHEMAS", "LINES", "OPERATOR", "schema", "model_of", "group",
-           "groups", "lead_steps", "read", "stage_lines", "switch_command",
+           "groups", "groups_of", "lead_steps", "read", "stage_lines", "switch_command",
            "switch_group", "switch_steps",
            "as_text", "as_json", "DESIGN_MOVED", "BELOW_TIER", "STALE_ROW",
            "HOLDS_STAGE", "PROJECT_LOG_UNREADABLE", "RENDER_CRITERIA", "RENDER_UNJUDGED"]

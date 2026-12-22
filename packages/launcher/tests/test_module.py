@@ -29,9 +29,9 @@ def test_the_launcher_loads_present(found):
 
 
 def test_the_launcher_offers_its_stage_jobs_on_interface_7(found):
-    assert module.INTERFACES == {1, 2, 3, 4, 5, 6, 7, 8}
+    assert module.INTERFACES == {1, 2, 3, 4, 5, 6, 7, 8, 9}
     assert modules.load("launcher", interface=7).api is api
-    assert not modules.load("launcher", interface=9).ok
+    assert not modules.load("launcher", interface=10).ok
     assert callable(api.stage_jobs)
     assert "stage_jobs" in api.__all__
     assert callable(api.usage_state_home)
@@ -85,6 +85,7 @@ def test_its_doctor_target_answers_with_rows(found, monkeypatch):
                                                        ("queue", "off"),
                                                        ("queue.path", "off"),
                                                        ("relaunch.fallback", "ok"),
+                                                       ("scratch", "ok"),
                                                        ("usage.store", "off")]
 
 
@@ -93,7 +94,7 @@ def test_session_env_names_the_exact_stamps_not_the_prefix(found):
                                      "MOXI_LAUNCHER_QUEUE_JOB",
                                      "MOXI_LAUNCHER_KEEP_WARM",
                                      "MOXI_LAUNCHER_RECYCLE_ON_EXPIRY",
-                                     "MOXI_USAGE_ACCOUNT",
+                                     "MOXI_USAGE_ACCOUNT", "MOXI_USAGE_CLI",
                                      "MOXI_USAGE_CROSSING_AT", "MOXI_USAGE_WARN_AT",
                                      "MOXI_USAGE_STOP_AT", "MOXI_USAGE_STOP_AT_COMMIT",
                                      "MOXI_USAGE_STOP_HANDOFF",
@@ -111,7 +112,7 @@ def test_the_stamps_it_reads_are_declared_internal(found):
 def test_its_stores_are_the_launch_log_runs_and_handoffs(found):
     stores = found.stores
     assert set(stores) == {"launches", "runs", "skills", "handoffs", "usage-store",
-                           "queue-tick", "watch"}
+                           "queue-tick", "scratch-sweep", "watch"}
     assert (stores["launches"]["root"], stores["launches"]["path"],
             stores["launches"]["kind"]) == ("state", "launcher.db", "sqlite")
     assert (stores["runs"]["root"], stores["runs"]["path"],
@@ -124,6 +125,9 @@ def test_its_stores_are_the_launch_log_runs_and_handoffs(found):
             stores["skills"]["kind"]) == ("state", skills.SETTINGS_DIR, "dir")
     assert stores["skills"]["rebuildable"] is True
     assert stores["launches"]["rebuildable"] is stores["handoffs"]["rebuildable"] is False
+    assert (stores["scratch-sweep"]["root"], stores["scratch-sweep"]["path"],
+            stores["scratch-sweep"]["kind"]) == ("state", "scratch-sweep.jsonl", "jsonl")
+    assert stores["scratch-sweep"]["rebuildable"] is False
     assert (stores["queue-tick"]["root"], stores["queue-tick"]["path"],
             stores["queue-tick"]["kind"]) == ("state", "queue-tick.json", "file")
     assert (stores["watch"]["root"], stores["watch"]["path"],

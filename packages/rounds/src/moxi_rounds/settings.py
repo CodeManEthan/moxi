@@ -201,6 +201,7 @@ def check(settings):
                         settings["check_lock.hold_spacing_max_s"])
     _check_between_checks(settings.file, "check_lock.between_checks_s",
                           settings["check_lock.between_checks_s"])
+    _check_pass_max(settings.file, "check_lock.pass_max_s", settings["check_lock.pass_max_s"])
     _check_stall_notice(settings.file, "check_lock.stall_notice_minutes",
                         settings["check_lock.stall_notice_minutes"])
     _check_director(settings.file, "defaults.director", settings["defaults.director"])
@@ -299,9 +300,14 @@ CHECK_BY_CLOUD = "cloud"
 #: out: the template of the branch a check's code and result are pushed to, how long
 #: `moxi rounds check --wait` reads it for, in seconds, the remote it is fetched from, and
 #: which builds are checked here instead: one whose pick (`check.pick`) holds more than
-#: `packages_max` packages (0 is no limit), or one of `not_packages`.
+#: `packages_max` packages (0 is no limit), or one of `not_packages`. `start` names the
+#: cloud task (of the cloud module's `tasks`) that runs a check: with it a waiting check
+#: pushes the code and starts the session itself (`cloud_send`), at most `at_once` of the
+#: project's sessions going at a time from this machine, its push made with the variables
+#: of `push_env` set; empty, rounds sends nothing.
 CLOUD_CHECK_KEYS = {"branch": "claude/cloud-check-{slug}-{stage}-{tip8}", "wait_s": 4500,
-                    "remote": "origin", "packages_max": 0, "not_packages": ()}
+                    "remote": "origin", "packages_max": 0, "not_packages": (),
+                    "start": "", "at_once": 2, "push_env": {}}
 #: What the `cloud_check.branch` template may hold, each filled in for the request: the
 #: round's project and slug, the stage in lower case, and the first 8 characters of the
 #: tip. `{tip8}` is required.
@@ -956,6 +962,25 @@ def _check_cloud_check(file, where, value) -> None:
             raise ConfigError(file, f"{where}.not_packages", "is not a list of packages' "
                               "names", "name each as check.pick prints it: not_packages = "
                               '["core"]')
+    if "start" in value and not isinstance(value["start"], str):
+        raise ConfigError(file, f"{where}.start", f"is {value['start']!r}, not a cloud "
+                          "task's name", "name one of the cloud module's tasks, or leave "
+                          "it empty for rounds to start no session")
+    if "at_once" in value:
+        found = value["at_once"]
+        if isinstance(found, bool) or not isinstance(found, int) or found < 1:
+            raise ConfigError(file, f"{where}.at_once", f"is {found!r}, not a whole "
+                              "number of sessions, 1 or more",
+                              "give how many of the project's cloud sessions this machine "
+                              "may have going at once")
+    if "push_env" in value:
+        found = value["push_env"]
+        if not isinstance(found, dict) or not all(
+                name.strip() and "=" not in name and isinstance(one, str)
+                and "\0" not in name + one for name, one in found.items()):
+            raise ConfigError(file, f"{where}.push_env", "is not a table of environment "
+                              "variables", "give each variable's name and its text: "
+                              'push_env = { NAME = "text" }')
 
 
 def _check_cloud_branch(file, where, value) -> None:
@@ -1326,6 +1351,19 @@ def _check_between_checks(file, where, value) -> None:
         raise ConfigError(file, where, f"is {value!r}, not a whole number of at least 0",
                           "give the seconds after a whole check ends in which other runs "
                           "may start ahead of a waiting one, or 0 for none")
+
+
+#: The most seconds `check_lock.pass_max_s` may say: a day.
+_PASS_MAX_S = 86400
+
+
+def _check_pass_max(file, where, value) -> None:
+    if (isinstance(value, bool) or not isinstance(value, int)
+            or not 0 <= value <= _PASS_MAX_S):
+        raise ConfigError(file, where, f"is {value!r}, not a whole number from 0 to "
+                          f"{_PASS_MAX_S}",
+                          "give the seconds a run may wait before no check passes it, "
+                          "or 0 for no bound")
 
 
 def _check_stall_notice(file, where, value) -> None:
