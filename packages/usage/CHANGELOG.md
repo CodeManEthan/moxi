@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `MOXI_USAGE_WARN_AT` and `MOXI_USAGE_CROSSING_AT` take a percent of the context window,
+  `<n>%` with n from 1 to 90, besides `1x`, `1.5x` and `2x`: it fires when `moxi usage
+  context` reads that percent, for the main session only (an agent's notice is then at
+  `2x`), and says it is an estimate when the window is borrowed or assumed. Interface 20
+  adds `is_mark`.
 - A session whose context marks are estimated is told so at its first tool call, in one
   line per model: what the marks go by, how the real numbers get in and the window they
   are capped to. `moxi doctor usage`'s `models.unpriced` also names a model with no
