@@ -61,6 +61,17 @@ written stands as asked.
   again. It holds the lane to the reset usage gives (`quota.usage_reset`), else to the
   card's own, else for 24 hours, then writes a `quota-card` event, tells it once and ends
   the run.
+- a build job's run past its stop (`StopClock`): a build job's (`round_step.is_build_job`,
+  judged once when the watch is made) run, headless or slot unless its job set
+  `--keep-open`, every `CONTEXT_POLL_S`: until the run is latched, only whether it is (a
+  marked run's queue stop as `tick.marks_fired` reads it; a run that records
+  `tick.OUTSIDE_MARKS`, its record read from outside through usage's `stop_state`); then
+  usage's `hand_in`. Once it has made no hand-in progress for `queue.stop_grace_minutes`
+  (an open step within its limit holds the clock; one past it counts as ended at its
+  start plus its limit), the waiter ends the run (`waiter.STOP_IDLE`). A run whose
+  hand-in usage can't see is never ended so; its wall clock is its bound. At the wall
+  clock it reads the hand-in once more for the `ended` event's `in_hand_in`. The switch
+  and a wrap-up change nothing about this clock.
 
 A watch never raises into its waiter: whatever fails is left, and the waiter goes on
 following its run. Each thing it does or fails to do is a line in the waiter's output, the
@@ -82,10 +93,14 @@ from typing import Any, TextIO
 
 from moxi import files, modules, times
 
-from . import catalog, first, queue_store, quota, startup, store, usage_client
+from . import catalog, first, presets, queue_store, quota, round_step, startup, store, \
+    usage_client
 
 #: How often the waiter reads the queue's switch, in seconds.
 SWITCH_POLL_S = 30.0
+#: How often a build job's waiter reads whether its run is past its stop, and once it is,
+#: its hand-in, in seconds.
+CONTEXT_POLL_S = 60.0
 #: How often a slot run's waiter tries its first-turn exit again, in seconds.
 EXIT_POLL_S = 30.0
 #: How long the steer waits for turns to say it went in, in seconds.
@@ -365,7 +380,8 @@ class Watch:
                  slots_api: Any = None,
                  clock: Callable[[], float] = time.monotonic,
                  wall_clock: Callable[[], float] = time.time,
-                 out: TextIO | None = None) -> None:
+                 out: TextIO | None = None, usage: Any = None,
+                 records: Any = None) -> None:
         self.conn, self.request_id, self.lock = conn, request_id, lock
         self.turns, self.clock = turns, clock
         self.wall_clock = wall_clock
@@ -408,6 +424,13 @@ class Watch:
         self.follow_ready = threading.Event()
         self.follow_guard = threading.Lock()
         self.follow_done = False
+        #: The stop clock of a build job's run (`StopClock`), judged once here; None for
+        #: any other run and for a slot run its job keeps open.
+        job = queue_store.of_request(conn, request_id)
+        self.stop_clock = (StopClock(self, usage=usage, records=records)
+                           if job is not None and job.request_id == request_id
+                           and round_step.is_build_job(job)
+                           and not (slot and keep_open) else None)
 
     def __call__(self, row: store.LaunchRow | None) -> None:
         try:
@@ -427,6 +450,28 @@ class Watch:
             self._held_screen(row)
         except Exception as exc:  # noqa: BLE001 -- a watch never ends its waiter
             self._say(f"held screen unread: {_why(exc)}")
+        if self.stop_clock is not None and row is not None:
+            try:
+                self.stop_clock.poll(row)
+            except Exception as exc:  # noqa: BLE001 -- a watch never ends its waiter
+                self.stop_clock.say_once(f"stop clock unread: {_why(exc)}")
+
+    def stop_due(self) -> dict[str, Any] | None:
+        """The `ended` event's part for this run's stop-idle end (`waiter.STOP_IDLE` and
+        `stop_end`) once its stop clock has run out; else None."""
+        return None if self.stop_clock is None else self.stop_clock.due
+
+    def in_hand_in(self) -> bool | None:
+        """For a wall-clock end of a latched build job's run, read just before it: True
+        while a hand-in step is open or its idle time is under the grace, else False;
+        None for any other run, or when its hand-in can't be read."""
+        if self.stop_clock is None:
+            return None
+        try:
+            return self.stop_clock.in_hand_in()
+        except Exception as exc:  # noqa: BLE001 -- a watch never ends its waiter
+            self.stop_clock.say_once(f"stop clock unread: {_why(exc)}")
+            return None
 
     def _say(self, line: str) -> None:
         """Keep `line` and print it to the waiter's output, its run log."""
@@ -973,6 +1018,328 @@ class Watch:
             self._exit_once(line=f"quota card: ended for {entry} until {expected}")
 
 
+class StopClock:
+    """A build job's run's clock past its stop, which its waiter's `Watch` polls every
+    `CONTEXT_POLL_S`.
+
+    Until the run is latched it reads only whether it is: for a marked run, the queue
+    stop's `fired_at` as `tick.marks_fired` reads it (one small file); for a run that
+    records `tick.OUTSIDE_MARKS`, usage's `stop_state` with those marks as its stamps,
+    from the first poll at which a request is at or past the hard mark, or a main-loop
+    compaction's own count before it is at or past the 1x mark's tokens (one with no count
+    counts once an earlier poll read the run past 1x). Once latched it asks usage's
+    `hand_in` at each poll, under the launch row's own environment and session roots: a
+    record usage can't see (`seen` false) starts no clock; an open step within its limit
+    (its `limit_s`, else the grace) holds it; one past its limit counts as ended at its
+    start plus its limit, one with no start from the first poll that saw it. Once the
+    time since the later of the latch and the last step's end reaches
+    `queue.stop_grace_minutes`, `due` holds the end's part of the `ended` event."""
+
+    def __init__(self, watch: Watch, *, usage: Any = None, records: Any = None) -> None:
+        self.watch = watch
+        self.usage_given, self.records_given = usage, records
+        self.due_at: float | None = watch.clock()
+        #: The latch's time, epoch seconds, once read.
+        self.latched_at: float | None = None
+        #: Whether an earlier poll read the run past its 1x mark (an outside reading).
+        self.past_1x = False
+        #: When a poll first saw each open step that has no start time.
+        self.first_seen: dict[str, float] = {}
+        #: The session found for a row that holds no id, and its record.
+        self.found: tuple[str, str] | None = None
+        #: The lines already said, each said once.
+        self.said: set[str] = set()
+        #: The `ended` event's part, once the clock has run out.
+        self.due: dict[str, Any] | None = None
+
+    def say_once(self, line: str) -> None:
+        if line not in self.said:
+            self.said.add(line)
+            self.watch._say(line)
+
+    # -- what it reads ------------------------------------------------------------------
+
+    def _usage(self) -> Any | None:
+        api = self.usage_given
+        if api is None:
+            found = modules.load("usage", interface=catalog.STOP_ROOT_USAGE_INTERFACE)
+            api = found.api if found.ok else None
+        if api is None or not callable(getattr(api, "hand_in", None)):
+            self.say_once(f"stop clock: usage offers no hand-in reading (interface "
+                          f"{catalog.STOP_ROOT_USAGE_INTERFACE}); the run runs to its "
+                          "wall clock")
+            return None
+        return api
+
+    def _records(self) -> Any | None:
+        if self.records_given is not None:
+            return self.records_given
+        from . import joiner
+
+        return joiner.sessions_api()
+
+    def _run(self) -> Mapping[str, Any]:
+        job = _running_job(self.watch.conn, self.watch.request_id)
+        return (job.last_run or {}) if job is not None else {}
+
+    @staticmethod
+    def _roots(row: store.LaunchRow, session: str | None,
+               records: Any) -> dict[str, str]:
+        """The run's session roots, a mapping of harness to root, as the launcher finds
+        them for the row."""
+        from . import api, joiner
+
+        if row.harness == "claude":
+            return api.session_roots(row)
+        root = joiner.transcripts_root(records, row, api.launch_env(row),
+                                       session_id=session)
+        return {row.harness: str(root)} if root else {}
+
+    def _session(self, row: store.LaunchRow, run: Mapping[str, Any],
+                 records: Any) -> tuple[str | None, str | None]:
+        """(session id, record path or None): by the ids the row holds, else the one
+        main session under the row's own root that started at or after the run's process
+        and names the run's folder. (None, None) when none or more than one fits."""
+        named = row.newest_session_id or row.session_id or run.get("session_id")
+        if isinstance(named, str) and named:
+            return named, None
+        if self.found is not None:
+            return self.found
+        if records is None or row.pid_started is None:
+            self.say_once("stop clock: the row names no session and none can be looked "
+                          "for; the run runs to its wall clock")
+            return None, None
+        roots = self._roots(row, None, records)
+        listing = records.sources(row.harness, root=roots.get(row.harness),
+                                  modified_since=float(row.pid_started))
+        run_dir = run.get("cwd") if isinstance(run.get("cwd"), str) else row.cwd
+        fits = []
+        for entry in listing:
+            header = getattr(entry, "header", None)
+            started = getattr(header, "started", None)
+            if (getattr(entry, "kind", None) not in ("main", "rollout", "session")
+                    or entry.source.agent_id is not None
+                    or getattr(header, "parent", None) is not None
+                    or not isinstance(started, (int, float)) or isinstance(started, bool)
+                    or started < float(row.pid_started)
+                    or not _same_dir(getattr(header, "cwd", None), run_dir)):
+                continue
+            fits.append(entry.source)
+        if len(fits) != 1:
+            self.say_once(f"stop clock: {len(fits)} sessions under its root fit the run's "
+                          "folder and start, so none is read; the run runs to its wall "
+                          "clock")
+            return None, None
+        self.found = (str(fits[0].session_id), str(fits[0].path))
+        return self.found
+
+    def _stamps(self, row: store.LaunchRow, run: Mapping[str, Any],
+                usage: Any) -> dict[str, str]:
+        """The run's stamps for usage: the launch's own, and for a run read from outside
+        the queue stop's way out, hand-off file and hand-in root its stamps don't name."""
+        from . import api
+
+        stamps = api.launch_env(row)
+        if isinstance(run.get(_outside_key()), Mapping):
+            job = _running_job(self.watch.conn, self.watch.request_id)
+            root = job.settings.get(catalog.HAND_IN_ROOT) if job is not None else None
+            handoff = (row.values or {}).get("handoff_to")
+            stamps[str(usage.STOP_WAY_OUT_ENV)] = str(usage.QUEUE_STOP_WAY_OUT)
+            if isinstance(handoff, str) and handoff:
+                stamps[str(usage.STOP_HANDOFF_ENV)] = handoff
+            if isinstance(root, str) and root:
+                stamps[str(usage.STOP_ROOT_ENV)] = root
+        return stamps
+
+    # -- the latch -----------------------------------------------------------------------
+
+    def _latch(self, row: store.LaunchRow, run: Mapping[str, Any], now: float
+               ) -> float | None:
+        from . import tick
+
+        if isinstance(run.get("marks"), Mapping):
+            fired = tick.marks_fired(row, {"at": _stamp(now)})
+            return fired.stop
+        outside = run.get(_outside_key())
+        if isinstance(outside, Mapping):
+            return self._outside_latch(row, run, outside, now)
+        return None
+
+    def _outside_latch(self, row: store.LaunchRow, run: Mapping[str, Any],
+                       outside: Mapping[str, Any], now: float) -> float | None:
+        usage = self._usage()
+        if usage is None or not callable(getattr(usage, "stop_state", None)):
+            return None
+        records = self._records()
+        session, path = self._session(row, run, records)
+        if session is None:
+            return None
+        from . import api
+
+        env = api.launch_env(row)
+        roots = self._roots(row, session, records)
+        hard_mark, one_mark = outside.get(catalog.STOP_AT), outside.get(presets.WARN_AT)
+        if isinstance(hard_mark, str) and hard_mark:
+            hard = usage.stop_state(session, harness=row.harness,
+                                    stamps={str(usage.WARN_AT_ENV): hard_mark},
+                                    record_path=path, env=env, session_roots=roots)
+            if hard.past_mark:
+                return now
+        if not isinstance(one_mark, str) or not one_mark:
+            return None
+        one = usage.stop_state(session, harness=row.harness,
+                               stamps={str(usage.WARN_AT_ENV): one_mark},
+                               record_path=path, env=env, session_roots=roots)
+        before = self.past_1x
+        self.past_1x = self.past_1x or bool(one.past_mark)
+        for pre_tokens in self._compactions(row, session, path, roots, records):
+            if pre_tokens is None:
+                if before:
+                    return now
+            elif one.threshold is not None and pre_tokens >= one.threshold:
+                return now
+        return None
+
+    @staticmethod
+    def _compactions(row: store.LaunchRow, session: str, path: str | None,
+                     roots: Mapping[str, str], records: Any) -> list[int | None]:
+        """The main loop's compactions in the run's record, each its own count of tokens
+        before it, None where it gives none."""
+        if records is None:
+            return []
+        if path is not None:
+            source = records.Source(row.harness, path, session)
+        else:
+            found = records.find(row.harness, session, root=roots.get(row.harness))
+            hits = [hit for hit in found.hits if not hit.compressed]
+            if not hits:
+                return []
+            source = hits[0].source
+        out: list[int | None] = []
+        for record in records.records(source, kinds=("marker",)):
+            if record.agent_id is not None or getattr(record, "sidechain", None) is True \
+                    or getattr(record, "marker", None) != "compaction":
+                continue
+            value = record.fields.get("pre_tokens")
+            out.append(value if isinstance(value, int) and not isinstance(value, bool)
+                       else None)
+        return out
+
+    # -- the poll ------------------------------------------------------------------------
+
+    def _hand_in(self, row: store.LaunchRow, run: Mapping[str, Any]) -> Any | None:
+        usage = self._usage()
+        if usage is None:
+            return None
+        records = self._records()
+        session, path = self._session(row, run, records)
+        if session is None:
+            return None
+        from . import api
+
+        hand = usage.hand_in(session, harness=row.harness,
+                             stamps=self._stamps(row, run, usage), record_path=path,
+                             env=api.launch_env(row),
+                             session_roots=self._roots(row, session, records))
+        if not getattr(hand, "seen", False):
+            self.say_once(f"stop clock: its hand-in can't be seen "
+                          f"({getattr(hand, 'reason', None) or 'no reason given'}); the run "
+                          "runs to its wall clock")
+            return None
+        return hand
+
+    def _grace_s(self) -> float:
+        from . import tick
+
+        try:
+            found = self.watch.settings()
+        except Exception:  # noqa: BLE001 -- an unread setting reads as its default
+            found = {}
+        return 60.0 * tick.stop_grace_minutes(found)
+
+    def _idle(self, hand: Any, now: float, grace_s: float) -> float | None:
+        """Seconds the run has made no hand-in progress, None while a step runs within
+        its limit."""
+        ends = []
+        for step in hand.steps:
+            if step.ended_at is not None:
+                ends.append(float(step.ended_at))
+                continue
+            start = step.started_at
+            if start is None:
+                start = self.first_seen.setdefault(str(step.call_id), now)
+            limit = step.limit_s if step.limit_s is not None else grace_s
+            if now < float(start) + float(limit):
+                return None
+            ends.append(float(start) + float(limit))
+        since = max([float(self.latched_at or now), *ends])
+        return max(0.0, now - since)
+
+    def poll(self, row: store.LaunchRow) -> None:
+        """One poll, when its time has come: the latch until it stands, then the
+        hand-in; `due` set once the run is idle for the grace."""
+        watch = self.watch
+        if self.due is not None or self.due_at is None or watch.clock() < self.due_at:
+            return
+        self.due_at = watch.clock() + CONTEXT_POLL_S
+        now = watch.wall_clock()
+        run = self._run()
+        if self.latched_at is None:
+            self.latched_at = self._latch(row, run, now)
+            if self.latched_at is None:
+                return
+            watch._say(f"stop clock: past its stop since {_stamp(self.latched_at)}")
+        hand = self._hand_in(row, run)
+        if hand is None:
+            return
+        grace_s = self._grace_s()
+        idle_s = self._idle(hand, now, grace_s)
+        if idle_s is None or idle_s < grace_s:
+            return
+        from . import waiter
+
+        self.due = {"cause": waiter.STOP_IDLE, "stop_end": {
+            "at": _stamp(now), "latched_at": _stamp(self.latched_at),
+            "idle_s": round(idle_s, 1), "grace_minutes": int(grace_s // 60),
+            "stub": False}}
+        watch._say(f"stop clock: no hand-in progress for {idle_s / 60:.1f} minutes "
+                   "past its stop; the waiter ends the run")
+
+    def in_hand_in(self) -> bool | None:
+        """Read the hand-in once more, for a wall-clock end of a latched run."""
+        if self.latched_at is None:
+            return None
+        row = store.get(self.watch.conn, self.watch.request_id)
+        if row is None:
+            return None
+        hand = self._hand_in(row, self._run())
+        if hand is None:
+            return None
+        if hand.open_steps:
+            return True
+        grace_s = self._grace_s()
+        idle_s = self._idle(hand, self.watch.wall_clock(), grace_s)
+        return idle_s is None or idle_s < grace_s
+
+
+def _outside_key() -> str:
+    from . import tick
+
+    return tick.OUTSIDE_MARKS
+
+
+def _stamp(at: float) -> str:
+    return store.stamp(datetime.fromtimestamp(at, tz=timezone.utc))
+
+
+def _same_dir(one: Any, other: Any) -> bool:
+    """Whether two folder paths name the same folder, as written."""
+    if not isinstance(one, str) or not isinstance(other, str) or not one or not other:
+        return False
+    return os.path.normcase(os.path.normpath(one)) == os.path.normcase(
+        os.path.normpath(other))
+
+
 def _sessions_api() -> Any | None:
     """sessions' interface 9, or None when sessions is not installed or is too old."""
     if not modules.available("sessions"):
@@ -1065,6 +1432,7 @@ def watch(conn: sqlite3.Connection, request_id: str, *, lock: Path,
 
 __all__ = [
     "ASKING",
+    "CONTEXT_POLL_S",
     "END_COMMAND",
     "EVENT",
     "EXIT_POLL_S",
@@ -1081,6 +1449,7 @@ __all__ = [
     "STEER_WAIT_S",
     "SWITCH_OFF",
     "SWITCH_POLL_S",
+    "StopClock",
     "Watch",
     "ask",
     "first_turn_ended",

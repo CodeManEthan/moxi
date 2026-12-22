@@ -611,6 +611,93 @@ def _same_dir(one: Path, other: Path) -> bool:
         return False
 
 
+#: The first line of the hand-off the queue writes for a run its waiter ended past its
+#: stop, and the line that sets apart text the run wrote with no state line.
+STUB_STATE = "state: left"
+STUB_KEPT = "The run wrote this in its hand-off file, with no state line:"
+
+
+def _names_state(text: str) -> bool:
+    """Whether `text`'s first line names a hand-off state, as the queue reads it
+    (`tick.handoff_result`)."""
+    first = text.lstrip("\ufeff").split("\n", 1)[0].strip()
+    word, colon, rest = first.partition(":")
+    return bool(colon) and word.strip() == "state" and \
+        rest.strip().partition(":")[0].strip() in ("done", "left", "blocked")
+
+
+def _stub_target(conn, row: LaunchRow) -> tuple[Path | None, str | None]:
+    """A run's own hand-off file (`handoff_to` on its row, else its job's run file,
+    `tick.handoff_path`) and the folder it ran in (its job run's `cwd`, else its row's)."""
+    from . import queue_store, tick
+
+    named = (row.values or {}).get("handoff_to")
+    path = Path(named) if isinstance(named, str) and named else None
+    work_dir = None
+    job = queue_store.of_request(conn, row.request_id) if conn is not None else None
+    if job is not None and job.request_id == row.request_id and job.runs:
+        run = job.runs[-1]
+        work_dir = run.get("cwd") if isinstance(run.get("cwd"), str) else None
+        path = path or tick.handoff_path(job, run)
+    return path, work_dir or row.cwd
+
+
+def write_stop_stub(conn, row: LaunchRow, stop_end: Mapping[str, object]
+                    ) -> tuple[bool, str | None]:
+    """Write the hand-off of a run the queue ended past its stop for making no hand-in
+    progress, when the run's own file is missing or its first line names no state: first
+    `state: left`, then that the queue ended the run and that the run wrote no hand-off,
+    the folder's HEAD, and whether its tree was clean (with the count of uncommitted
+    paths); text the file held with no state line follows, under a line that says the
+    run wrote it. A file whose first line names a state is never touched. Returns
+    (written, why not), why being None when nothing had to be written."""
+    from . import tick
+
+    path, work_dir = _stub_target(conn, row)
+    if path is None:
+        return False, "the run names no hand-off file"
+    try:
+        held = path.read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
+        held = None
+    except (OSError, UnicodeDecodeError) as exc:
+        return False, f"its hand-off file can't be read: {exc}"
+    if held is not None and _names_state(held):
+        return False, None
+    idle_s = stop_end.get("idle_s")
+    grace = stop_end.get("grace_minutes")
+    idle_words = (f" for {round(float(idle_s) / 60)} minutes"
+                  if isinstance(idle_s, (int, float)) and not isinstance(idle_s, bool)
+                  else "")
+    grace_words = f" (its grace, {grace} minutes)" if isinstance(grace, int) else ""
+    lines = [STUB_STATE,
+             f"The queue ended this run after its queue stop because it made no hand-in "
+             f"progress{idle_words}{grace_words}. The run wrote no hand-off of its own.",
+             f"Folder: {work_dir}"]
+    found = tick.git_at(work_dir) if work_dir else {}
+    if found:
+        lines.append(f"HEAD: {found['head']} on {found['branch']}")
+        left = tick.uncommitted(work_dir)
+        if left is None:
+            lines.append("Tree: unread (git could not list it)")
+        elif left[0] == 0:
+            lines.append("Tree: clean")
+        else:
+            lines.append(f"Tree: not clean, {left[0]} uncommitted paths")
+    else:
+        lines.append("HEAD: unread (the folder is outside git, or git could not read it)")
+    text = "\n".join(lines) + "\n"
+    if held is not None and held.strip():
+        kept = held if held.endswith("\n") else held + "\n"
+        text += f"\n{STUB_KEPT}\n\n{kept}"
+    try:
+        files.private_dir(path.parent)
+        files.atomic_write(path, text)
+    except OSError as exc:
+        return False, f"{type(exc).__name__}: {exc}"
+    return True, None
+
+
 __all__ = [
     "Current",
     "HANDOFFS_DIR",
@@ -619,6 +706,8 @@ __all__ = [
     "NoKey",
     "NoNotesDir",
     "OTHERS_SHOWN",
+    "STUB_KEPT",
+    "STUB_STATE",
     "TakeRefused",
     "Taken",
     "check_key",
@@ -644,4 +733,5 @@ __all__ = [
     "unpicked",
     "waiting",
     "write_pointer_handoff",
+    "write_stop_stub",
 ]
