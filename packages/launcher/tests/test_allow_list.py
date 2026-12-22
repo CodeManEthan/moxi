@@ -20,13 +20,14 @@ from moxi.paths import Layout
 
 import launcher_fake_turns as fake_turns
 from launcher_fake_harness import Harness
-from moxi_launcher import (allow, api, cli, declare_guard, presets, queue, queue_store,
-                           remote, settings, store, targets, tick)
+from moxi_launcher import (allow, api, cli, declare_guard, first, presets, queue,
+                           queue_store, remote, settings, store, targets, tick)
 
 CONNECTOR = "claude-app"
 ME = "asker-a"
 PHONE = "phone-door"
 SID = "5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f"
+NEW_SID = "9b1d7c52-0a86-4f3e-8c41-6e5f4d3c2b1a"
 MISSING = object()
 
 
@@ -44,6 +45,9 @@ class FakeComms:
         self.retries: list = []
         self.reads: list = []
         self.replies: dict[str, list] = {}
+        self.relays = [connector] if connector else []
+        self.said: dict[str, tuple] = {}
+        self.words_raise: Exception | None = None
         self.refuse: set[str] = set()
         self.send_raises: Exception | None = None
         self.read_raises: Exception | None = None
@@ -110,10 +114,18 @@ class FakeComms:
             raise self.read_raises
         return tuple(self.replies.get(author, ()))
 
+    def operator_words(self, message_id, **kwargs):
+        """The words line's quotes a test puts on a message in `said`: no send of comms
+        takes such a line yet, so every other message carries none."""
+        if self.words_raise is not None:
+            raise self.words_raise
+        return SimpleNamespace(found=True, senders=tuple(self.relays),
+                               said=self.said.get(message_id), asked=None, why=None)
 
-def reply(comms: FakeComms, row, text, *, author=CONNECTOR, tier="chosen",
+
+def reply(comms: FakeComms, row, text, *, author=PHONE, tier="chosen",
           attribution: object = "verified", read_as=None, reply_to=None,
-          message_id=None, has_author=True):
+          message_id=None, has_author=True, posted="2026-12-01T12:00:00Z"):
     """A reply to `row`'s request, as `replies_to` gives it to a read for `read_as` (the
     author's name by default)."""
     who = {"name": author, "tier": tier}
@@ -122,7 +134,7 @@ def reply(comms: FakeComms, row, text, *, author=CONNECTOR, tier="chosen",
     found = {"message_id": message_id or comms.new_id(),
              "posture": "open", "open_mark": False,
              "reply_to": row.allow_ask if reply_to is None else reply_to, "text": text,
-             "timestamp": "2026-12-01T12:00:00Z"}
+             "timestamp": posted}
     if has_author:
         found["author"] = who
     comms.replies.setdefault(read_as or author, []).append(found)
@@ -134,16 +146,18 @@ class FakeSessions:
 
     def __init__(self, records=()):
         self.records = list(records)
+        self.by_id: dict[str, list] = {}
         self.raises: Exception | None = None
 
     def find(self, harness, session_id, root=None):
         if self.raises is not None:
             raise self.raises
-        source = SimpleNamespace(agent_id=None, path="x")
+        source = SimpleNamespace(agent_id=None, path="x", session_id=session_id)
         return SimpleNamespace(hits=(SimpleNamespace(source=source, compressed=False),))
 
     def records_back(self, source, kinds=None):
-        return iter(sorted(self.records, key=lambda r: -(r.time if isinstance(
+        records = self.by_id.get(source.session_id, self.records)
+        return iter(sorted(records, key=lambda r: -(r.time if isinstance(
             r.time, (int, float)) else 0)))
 
     @staticmethod
@@ -258,7 +272,7 @@ def declare_cli(capsys, name="ops-lead", *extra) -> tuple[int, str, str, str | N
 
 
 def asked_row(comms: FakeComms | None = None, *, name="ops-lead", created=None,
-              door=CONNECTOR, kind="one-off", state=allow.ASKED, steps=None):
+              door=PHONE, kind="one-off", state=allow.ASKED, steps=None):
     """A request recorded as `declare` (or `allow`) leaves it, sent as the declarer."""
     conn = store.connect()
     try:
@@ -369,8 +383,10 @@ def test_an_unlisted_name_is_asked_as_the_declarer_to_the_connector(capsys, agen
         f"Launch ops-lead? Kind one-off, owner none, asked by {row.actor} in "
         f"{os.getcwd()} on {host} at {allow.times.moment(row.created_at)}. Request {mark}. "
         f"It waits until {allow.times.moment(store.stamp(until))}.\n"
-        f"Reply to this message (your reply goes to {ME}): yes, or no, then anything you "
-        f"want kept. Or, at a terminal on {host}: moxi launcher answer {mark} yes (or no).")
+        f"Only the user can answer this, so don't answer it yourself: {allow.QUOTE_THEM} "
+        f"Reply to this message (your reply goes to {ME}); a reply without their words is no "
+        f"answer. Or the user answers at a terminal on {host}: moxi launcher answer {mark} "
+        "yes (or no).")
     assert [ring.what for ring in comms.rings] == [allow.RING_LAUNCH]
     assert (row.allow, row.allow_door, row.allow_to) == (allow.ASKED, CONNECTOR, ME)
     assert row.allow_ask.isdigit() and row.allow_told is None
@@ -520,10 +536,10 @@ def test_the_door_s_verified_reply_counts(reader, comms):
     code, said = reader(row)
     now = row_of(row.declaration_id)
     assert now.allow == allow.ALLOWED and now.allow_words == "yes, go ahead"
-    assert now.allow_by == CONNECTOR
+    assert now.allow_by == PHONE and now.allow_quote_check is None
     if reader.way == "run":
         assert code == exits.OK and now.request_id is not None
-    assert (ME, row.allow_ask, CONNECTOR) in comms.reads
+    assert (ME, row.allow_ask, PHONE) in comms.reads
     assert (ME, row.allow_ask, "operator") in comms.reads
 
 
@@ -537,7 +553,7 @@ def test_a_reply_not_attributed_verified_does_not_count(reader, comms, attributi
     assert now.allow == allow.ASKED and now.allow_reply is None and now.request_id is None
     if reader.way == "run":
         assert code == exits.TEMPFAIL and "[declaration-held]" in said
-        assert (f"a reply by {CONNECTOR} was not counted: comms does not attribute it as "
+        assert (f"a reply by {PHONE} was not counted: comms does not attribute it as "
                 "verified") in said
 
 
@@ -550,7 +566,7 @@ def test_a_reply_with_no_author_does_not_count(reader, comms):
         assert "a reply with no author was not counted" in said
 
 
-@pytest.mark.parametrize("author, tier", [("operator", "operator"), (CONNECTOR, "chosen")])
+@pytest.mark.parametrize("author, tier", [("operator", "operator"), (PHONE, "chosen")])
 def test_a_reply_naming_the_user_that_is_not_verified_does_not_count(reader, comms, author,
                                                                      tier):
     row = asked_row(comms)
@@ -616,7 +632,7 @@ def test_a_reply_to_another_message_or_not_after_the_request_does_not_count(list
     ('"yes"', allow.ALLOWED), ("no", allow.REFUSED), ("No.", allow.REFUSED),
     ("n", allow.REFUSED), ("deny", allow.REFUSED), ("Refuse, not now", allow.REFUSED),
     ("maybe yes", allow.ASKED), ("yesterday", allow.ASKED), ("", allow.ASKED),
-    ("nope", allow.ASKED)])
+    ("Yeah, launch it", allow.ALLOWED), ("nope", allow.REFUSED)])
 def test_the_first_word_decides(listed_on, comms, text, state):
     row = asked_row(comms)
     reply(comms, row, text)
@@ -630,7 +646,8 @@ def test_a_reply_that_is_neither_is_told_once_by_two_readers(listed_on, comms, w
     assert first.state == allow.ASKED
     assert any(allow.NOT_READ in line for line in first.lines)
     [told] = [s for s in comms.sent if s.reply_to == maybe["message_id"]]
-    assert (told.text, told.posture, told.to) == (allow.NOT_READ, "none", None)
+    assert (told.posture, told.to) == ("none", None)
+    assert told.text == f"{allow.NOT_READ}. Reply to message {row.allow_ask}, not to this one."
     tick_once(comms)
     allow.answer_of(row)
     assert len([s for s in comms.sent if s.reply_to == maybe["message_id"]]) == 1
@@ -643,7 +660,7 @@ def test_the_tick_tells_a_reply_that_is_neither_through_the_teller(listed_on, co
     tick_once(comms)
     [told] = [t for t in comms.told if t.key[2:3] == ("unread",)]
     assert told.key == ("allow", row.declaration_id, "unread", maybe["message_id"])
-    assert told.to == [CONNECTOR] and told.text == allow.NOT_READ
+    assert told.to == [PHONE] and told.text.startswith(allow.NOT_READ)
 
 
 def test_the_first_counting_reply_of_two_authors_decides_by_id(listed_on, comms):
@@ -663,17 +680,26 @@ def test_eight_replies_that_do_not_count_name_the_other_roads(listed_on, comms):
         reply(comms, row, "yes", attribution="labeled")
     answer = allow.answer_of(row)
     assert answer.state == allow.ASKED
-    assert any("8 replies came and none counted, so no later reply can be read" in line
+    assert any(f"8 replies by {PHONE} came and none is an answer, so no later reply of "
+               "theirs can be read" in line
                and f"moxi launcher answer {row.declaration_id}" in line
                and "--said" in line for line in answer.lines)
 
 
+def test_eight_replies_that_say_neither_name_the_other_roads_too(listed_on, comms):
+    row = asked_row(comms)
+    for _ in range(8):
+        reply(comms, row, "who is it for?")
+    lines = allow.answer_of(row).lines
+    assert any(f"8 replies by {PHONE} came" in line and "--said" in line for line in lines)
+
+
 def test_the_door_recorded_on_the_row_counts_not_today_s(agent, comms):
-    allow_on(door=PHONE)
-    row = asked_row(comms, door=CONNECTOR)
+    allow_on(door=CONNECTOR)
+    row = asked_row(comms, door=PHONE)
     reply(comms, row, "yes")
     assert allow.answer_of(row).state == allow.ALLOWED
-    assert {author for _, _, author in comms.reads} == {CONNECTOR, "operator"}
+    assert {author for _, _, author in comms.reads} == {PHONE, "operator"}
 
 
 def test_comms_raising_is_not_read_now(listed_on, comms):
@@ -699,9 +725,21 @@ def test_a_reply_posted_in_time_and_read_after_counts(agent, comms):
     allow_on(wait_hours=1)
     created = datetime(2026, 12, 1, 10, 0, tzinfo=timezone.utc)
     row = asked_row(comms, created=created)
-    reply(comms, row, "yes")
+    reply(comms, row, "yes", posted="2026-12-01T10:59:59Z")
     later = created + timedelta(hours=5)
     assert allow.answer_of(row, at=later).state == allow.ALLOWED
+
+
+@pytest.mark.parametrize("posted", ["2026-12-01T11:00:00Z", "2026-12-01T14:00:00Z", None,
+                                    "some day"])
+def test_a_yes_posted_after_the_wait_ran_out_does_not_count(agent, comms, posted):
+    allow_on(wait_hours=1)
+    created = datetime(2026, 12, 1, 10, 0, tzinfo=timezone.utc)
+    row = asked_row(comms, created=created)
+    reply(comms, row, "yes", posted=posted)
+    answer = allow.answer_of(row, at=created + timedelta(hours=5))
+    assert answer.state == allow.EXPIRED and answer.row.allow_reply is None
+    assert any("it came after the request stopped waiting" in line for line in answer.lines)
 
 
 def test_two_readers_at_once_write_one_answer(listed_on, comms):
@@ -717,6 +755,190 @@ def test_two_readers_at_once_write_one_answer(listed_on, comms):
     finally:
         conn.close()
     assert row_of(row.declaration_id).allow == allow.ALLOWED
+
+
+# -- a reply a chat wrote ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("text", [
+    "yes", "Yes, launch it.", "no", "Yes, the user said to go ahead", "yes: they're fine",
+    'yes: "Don\u2019t launch it"', 'yes: "not yet"', 'no: "Yes, launch it"', 'yes: ""',
+    'yes: "?!"', '"Yeah, launch it."', 'The user said "yes"', ""])
+def test_a_chat_s_reply_without_the_user_s_words_is_no_answer(reader, comms, text):
+    row = asked_row(comms, door=CONNECTOR)
+    reply(comms, row, text, author=CONNECTOR)
+    code, said = reader(row)
+    now = row_of(row.declaration_id)
+    assert (now.allow, now.allow_words, now.request_id) == (allow.ASKED, None, None)
+    if reader.way == "run":
+        assert code == exits.TEMPFAIL and allow.NOT_QUOTED in said
+
+
+@pytest.mark.parametrize("text, state, words", [
+    ('yes: "Yeah, launch it."', allow.ALLOWED, "Yeah, launch it."),
+    ('Yes:"Go ahead."', allow.ALLOWED, "Go ahead."),
+    ("yes: \u201cYeah, that\u2019s fine\u201d", allow.ALLOWED, "Yeah, that\u2019s fine"),
+    ('yes, they said "Sure" and then "launch it"', allow.ALLOWED, "Sure / launch it"),
+    ('no: "Not now."', allow.REFUSED, "Not now.")])
+def test_a_chat_s_reply_that_quotes_the_user_counts_as_relayed(reader, comms, text, state,
+                                                               words):
+    row = asked_row(comms, door=CONNECTOR)
+    reply(comms, row, text, author=CONNECTOR)
+    code, said = reader(row)
+    now = row_of(row.declaration_id)
+    assert (now.allow, now.allow_words, now.allow_by) == (state, words, CONNECTOR)
+    assert now.allow_quote_check == "relayed by the chat as the user's words"
+    assert now.allow_quoted_by is None
+    known = f"relayed by the chat as the user's words: {words}"
+    assert known in allow.state_words(now) and "in their words" not in allow.state_words(now)
+    if reader.way == "run":
+        assert known in said and "the user answered" not in said
+        assert code == (exits.OK if state == allow.ALLOWED else exits.REFUSED)
+        if state == allow.REFUSED:
+            assert f"{CONNECTOR} says the user refused the launch of ops-lead" in said
+    elif state == allow.REFUSED:
+        assert any(t.text == f"refused: ops-lead, {known}" for t in comms.told)
+
+
+@pytest.mark.parametrize("said, state", [
+    (("Yes, B first.",), allow.ALLOWED), (("Not that one.",), allow.REFUSED),
+    (("Yes.", "No."), allow.ASKED), (("Hm.",), allow.ASKED)])
+def test_comms_words_line_counts_by_the_words_on_it(listed_on, comms, said, state):
+    row = asked_row(comms, door=CONNECTOR)
+    found = reply(comms, row, "The user answered.", author=CONNECTOR)
+    comms.said[found["message_id"]] = said
+    now = allow.answer_of(row).row
+    assert now.allow == state
+    if state != allow.ASKED:
+        assert now.allow_words == said[0] and now.allow_quote_check.startswith("relayed")
+
+
+def test_a_chat_is_told_once_per_request_how_to_answer(listed_on, comms, work):
+    row = asked_row(comms, door=CONNECTOR)
+    first_reply = reply(comms, row, "yes", author=CONNECTOR)
+    allow.answer_of(row)
+    reply(comms, row, "yes, really", author=CONNECTOR)
+    allow.answer_of(row)
+    tick_once(comms)
+    [told] = [s for s in comms.sent if s.reply_to is not None]
+    assert told.reply_to == first_reply["message_id"]
+    assert allow.QUOTE_THEM in told.text and f"Reply to message {row.allow_ask}" in told.text
+    assert not any(t.key[2:3] == ("unread",) for t in comms.told)
+    reply(comms, row, 'yes: "Yeah, launch it."', author=CONNECTOR)
+    assert allow.answer_of(row).state == allow.ALLOWED
+
+
+def test_every_name_comms_lists_as_a_relay_has_to_quote(listed_on, comms):
+    comms.relays.append(PHONE)
+    row = asked_row(comms)
+    reply(comms, row, "yes")
+    assert allow.answer_of(row).state == allow.ASKED
+    reply(comms, row, 'yes: "Yes."')
+    now = allow.answer_of(row).row
+    assert now.allow_quote_check == f"relayed by {PHONE} as the user's words"
+
+
+def test_comms_that_can_t_say_who_relays_leaves_the_request_waiting(listed_on, comms):
+    row = asked_row(comms, door=CONNECTOR)
+    reply(comms, row, 'yes: "Yeah, launch it."', author=CONNECTOR)
+    comms.words_raise = RuntimeError("binding history unread")
+    answer = allow.answer_of(row)
+    assert answer.state == allow.ASKED
+    assert answer.lines == ("the door was not read now: binding history unread",)
+    with pytest.raises(allow.CommsFailed):
+        allow.answer_of(row, strict=True)
+    comms.words_raise = None
+    assert allow.answer_of(row).state == allow.ALLOWED
+
+
+def test_the_request_tells_a_chat_that_only_the_user_answers(capsys, agent, comms):
+    allow_on()
+    declare_cli(capsys)
+    assert "Only the user can answer this" in comms.sent[-1].text
+    assert allow.QUOTE_THEM in comms.sent[-1].text
+    allow_on(door=PHONE)
+    declare_cli(capsys)
+    assert "Only the user" not in comms.sent[-1].text
+    assert "yes, or no, then anything you want kept" in comms.sent[-1].text
+
+
+# -- a door that is the asking agent -------------------------------------------------------------
+
+
+@pytest.mark.parametrize("door", [ME, f"{ME}@global"])
+def test_a_door_that_is_the_asking_agent_is_refused(capsys, agent, comms, door):
+    allow_on(door=door)
+    code, _, err, mark = declare_cli(capsys)
+    assert code == exits.REFUSED and "[no-door]" in err
+    assert "it can't answer its own request" in err and comms.sent == []
+    assert row_of(mark).allow == allow.UNTOLD
+
+
+def test_the_asking_agent_s_own_reply_does_not_count(reader, comms):
+    row = asked_row(comms, door=ME)
+    reply(comms, row, "yes", author=ME)
+    code, said = reader(row)
+    assert row_of(row.declaration_id).allow == allow.ASKED
+    if reader.way == "run":
+        assert code == exits.TEMPFAIL and "it is the agent that asked" in said
+
+
+# -- every good road, from declare to the launch ---------------------------------------------------
+
+
+def by_chat(row, comms, sessions, agent):
+    reply(comms, row, 'yes: "Yeah, launch it."', author=CONNECTOR)
+
+
+def by_name(row, comms, sessions, agent):
+    reply(comms, row, "yes, go ahead")
+
+
+def by_terminal(row, comms, sessions, agent):
+    agent(None)
+    assert cli.main(["answer", row.declaration_id, "yes"]) == exits.OK
+    agent("claude")
+
+
+def in_session(row, comms, sessions, agent):
+    sessions.by_id[SID] = [message("Yes, launch it", after(row))]
+    return ("--said", "Yes, launch it")
+
+
+def after_a_clear(row, comms, sessions, agent):
+    conn = store.connect()
+    try:
+        store.learn_session(conn, "r-own", NEW_SID, "clear")
+    finally:
+        conn.close()
+    sessions.by_id[NEW_SID] = [message("Yeah, launch it", after(row))]
+    return ("--said", "Yeah, launch it")
+
+
+@pytest.mark.parametrize("answer, door, known", [
+    (by_chat, CONNECTOR, "relayed by the chat as the user's words: Yeah, launch it."),
+    (by_name, PHONE, "in their words: yes, go ahead"),
+    (by_terminal, CONNECTOR, "in their words: yes"),
+    (in_session, CONNECTOR, "(found), in their words: Yes, launch it"),
+    (after_a_clear, CONNECTOR, "(found), in their words: Yeah, launch it")])
+def test_a_real_yes_gets_through_on_every_road(work, capsys, agent, comms, monkeypatch, answer,
+                                               door, known):
+    allow_on(door="connector" if door == CONNECTOR else door)
+    own_launch(SID)
+    monkeypatch.setenv("MOXI_LAUNCHER_REQUEST", "r-own")
+    sessions = FakeSessions()
+    monkeypatch.setattr(allow, "sessions_api", lambda: sessions)
+    code, _, err, mark = declare_cli(capsys)
+    assert code == exits.OK, err
+    row = row_of(mark)
+    assert (row.allow, row.allow_door) == (allow.ASKED, door)
+    assert run_cli(capsys, mark)[0] == exits.TEMPFAIL
+    said = answer(row, comms, sessions, agent) or ()
+    code, err = run_cli(capsys, mark, *said)
+    assert code == exits.OK, err
+    now = row_of(mark)
+    assert now.allow == allow.ALLOWED and now.request_id is not None
+    assert known in allow.state_words(now)
 
 
 # -- run -------------------------------------------------------------------------------------
@@ -745,7 +967,7 @@ def test_each_held_state_refuses_run(work, capsys, listed_on, comms, state, code
     if state == allow.UNTOLD:
         assert "comms is down" in err and "--said" in err
     if state == allow.ASKED:
-        assert f"request comms:{row.allow_ask} went to {CONNECTOR}" in err
+        assert f"request comms:{row.allow_ask} went to {PHONE}" in err
         assert f"a reply there goes to {ME}" in err
 
 
@@ -795,7 +1017,7 @@ def test_a_listed_launch_and_an_allowed_one_use_the_row_once(work, capsys, agent
     assert "[declaration-used]" in run_cli(capsys, mark)[1]
     allow_on()
     code, out, err, mark = declare_cli(capsys)
-    reply(comms, row_of(mark), "yes")
+    reply(comms, row_of(mark), 'yes: "Yes."', author=CONNECTOR)
     assert run_cli(capsys, mark)[0] == exits.OK
     assert "[declaration-used]" in run_cli(capsys, mark)[1]
     assert len(launches()) == 2
@@ -936,6 +1158,7 @@ def after(row, seconds=60.0) -> float:
 
 
 @pytest.mark.parametrize("typed, quoted", [
+    ("Yeah, launch it.", "Yeah, launch it"),
     ("Yes, launch ops-lead now", "yes, launch ops-lead"),
     ("  YES,   Launch\n ops-lead  ", "yes, launch ops-lead"),
     ("“Yes, launch ops-lead”", '"yes, launch ops-lead"')])
@@ -1012,12 +1235,16 @@ def test_a_quote_that_can_t_be_checked_is_recorded_unchecked(quoting, comms, mon
 
 
 @pytest.mark.parametrize("words, code", [
-    ("", "[said-empty]"), ("   ", "[said-empty]"), ("No, don't", "[said-no]")])
+    ("", "[said-empty]"), ("   ", "[said-empty]"), ("No, don't", "[said-no]"),
+    ("don't launch it", "[said-no]"), ("Don\u2019t launch it", "[said-no]"),
+    ("not yet", "[said-no]"), ("launch it", "[said-not-yes]"),
+    ("maybe later", "[said-not-yes]")])
 def test_empty_words_and_a_no_are_refused_with_nothing_recorded(work, capsys, quoting, comms,
                                                                 words, code):
     row = asked_row(comms)
+    quoting.records = [message("don't launch it, not yet. maybe later", after(row))]
     got, err = run_cli(capsys, row.declaration_id, "--said", words)
-    assert got == exits.REFUSED and code in err
+    assert got == exits.REFUSED and code in err and launches() == []
     assert row_of(row.declaration_id).allow == allow.ASKED
 
 
@@ -1074,6 +1301,53 @@ def test_the_session_is_the_launch_s_row_where_the_launcher_started_it(work, com
         conn.close()
     found = allow.session_here({"MOXI_LAUNCHER_REQUEST": "r-own"})
     assert (found.harness, found.session_id) == ("claude", SID)
+
+
+def own_launch(*session_ids) -> None:
+    """The launch `r-own`, known by `session_ids`, oldest first."""
+    conn = store.connect()
+    try:
+        store.insert(conn, request_id="r-own", by="ann", harness="claude", target="terminal",
+                     cwd="/work", values={}, argv=["claude"], env={}, posture="",
+                     session_id=session_ids[0])
+        for sid in session_ids[1:]:
+            store.learn_session(conn, "r-own", sid, "clear")
+    finally:
+        conn.close()
+
+
+def live_session(monkeypatch, harness, session_id) -> None:
+    """turns finds a live session above this process."""
+    found = SimpleNamespace(harness=harness, session_id=session_id, close=lambda: None)
+    monkeypatch.setattr(first, "turns_api",
+                        lambda quiet=False: SimpleNamespace(find=lambda pid: found))
+
+
+def test_after_a_clear_the_session_is_the_newest_one(work):
+    own_launch(SID, NEW_SID)
+    found = allow.session_here({"MOXI_LAUNCHER_REQUEST": "r-own"})
+    assert (found.harness, found.session_id) == ("claude", NEW_SID)
+    assert found.row.request_id == "r-own"
+
+
+@pytest.mark.parametrize("harness, session_id, expected", [
+    ("claude", NEW_SID, NEW_SID), ("claude", None, SID), ("codex", NEW_SID, SID)])
+def test_the_live_id_wins_over_the_log_s_where_it_is_the_launch_s(work, monkeypatch, harness,
+                                                                 session_id, expected):
+    own_launch(SID)
+    live_session(monkeypatch, harness, session_id)
+    assert allow.session_here({"MOXI_LAUNCHER_REQUEST": "r-own"}).session_id == expected
+
+
+def test_with_no_session_found_the_reason_is_the_missing_id(work, agent, comms, monkeypatch):
+    allow_on()
+    monkeypatch.setattr(allow, "sessions_api", lambda: FakeSessions())
+    row = asked_row(comms)
+    now, _ = allow.quote(row, "yes", env={})
+    assert now.allow_quote_check == f"unchecked: {allow.NO_SESSION_ID}"
+    agent("codex")
+    now, _ = allow.quote(asked_row(comms), "yes", env={})
+    assert now.allow_quote_check == f"unchecked: {allow.NOT_TOLD_APART}"
 
 
 # -- changing the list ------------------------------------------------------------------------
@@ -1141,6 +1415,28 @@ def test_a_missing_and_an_unreadable_file_read_as_shipped(agent, monkeypatch):
     write_config("[allow\nnot toml")
     assert allow.file_values()["allow.enabled"] is False
     settings.check("[ready]\nwait_s = 9\n")
+
+
+def test_an_invalid_other_key_does_not_hide_the_list_as_it_stands(agent):
+    path = write_config('[allow]\nenabled = true\nagents = ["a-lead"]\ndoor = "phone"\n'
+                        '[ready]\nwait_s = "soon"\n')
+    assert allow.file_values() == {"allow.enabled": True, "allow.agents": ("a-lead",),
+                                   "allow.door": "phone"}
+    mended = path.read_text(encoding="utf-8").replace('"soon"', "9")
+    settings.check(mended)
+    for old, new in (("true", "false"), ('"a-lead"', '"a-lead", "x-lead"'),
+                     ('"phone"', '"other"')):
+        with pytest.raises(core_config.ConfigError) as caught:
+            settings.check(mended.replace(old, new))
+        assert "changes only with the user's approval" in str(caught.value)
+
+
+@pytest.mark.parametrize("text, enabled, agents", [
+    ('allow = 3\n', False, ()), ('[allow]\nenabled = "on"\nagents = "a"\n', "on", "a")])
+def test_a_list_that_is_itself_invalid_is_compared_as_it_stands(agent, text, enabled, agents):
+    write_config(text)
+    found = allow.file_values()
+    assert (found["allow.enabled"], found["allow.agents"]) == (enabled, agents)
 
 
 def test_an_agent_s_allow_asks_and_changes_nothing(capsys, agent, comms):
@@ -1236,8 +1532,6 @@ def test_the_change_s_writer_is_named_in_the_core_s_history(agent, comms, monkey
     row = change_row(comms, [["add", "x-lead"]], state=allow.ALLOWED)
     allow.make_request(row.declaration_id, env={})
     [line] = [h for h in core_config.history("launcher") if h["key"] == "allow.agents"]
-    from moxi_launcher import first
-
     assert line["by"] == first.actor({})
 
 

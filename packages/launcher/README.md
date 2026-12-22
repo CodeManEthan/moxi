@@ -2602,23 +2602,38 @@ own terminal. While it is on:
   whatever `declare_guard.enabled` says.
   `run --machine` reads the answer here, before the machine is reached.
 - An answer counts when it is a reply to the request itself that comms attributes as
-  `verified`, written by the door's identity or by a name of comms' operator tier, after
-  the request and to the agent that asked. Its first word decides: `yes`, `y`, `allow`,
-  `ok`, `okay` say yes; `no`, `n`, `deny`, `refuse` say no, case and closing punctuation
-  aside. A reply that starts with neither is answered once: `not read as yes or no: reply
-  starting with yes or no`. The first counting reply decides, and the answer is written
-  once; replies that did not count are named with the reason. A reply sent before the
-  request stopped waiting counts when read later. comms keeps a reply readable for a day,
-  which is why `allow.wait_hours` is 1 to 24.
+  `verified`, written by the door's identity or by a name of comms' operator tier (never by
+  the agent that asked), after the request and to the agent that asked. Its first word
+  decides: `yes`, `y`, `yeah`, `yep`, `yup`, `allow`, `ok`, `okay` say yes; `no`, `n`,
+  `nope`, `nah`, `deny`, `refuse` say no, case and closing punctuation aside. A reply that
+  starts with neither is answered once: `not read as yes or no: reply starting with yes or
+  no`. The first counting reply decides, and the answer is written once; replies that did
+  not count are named with the reason. A reply sent before the request stopped waiting
+  counts when read later; one sent after that doesn't. comms gives the launcher the first 8
+  replies to a request from each author, and once those hold no answer the agent is told
+  that later ones can't be read. comms keeps a reply readable for a day, which is why
+  `allow.wait_hours` is 1 to 24.
+- **Your chat in the Claude apps has to quote you.** comms knows that the chat sent a
+  reply, not whether you or the chat's model worded it. So the request tells the chat that
+  only you can answer, and its reply counts only when it starts with yes or no and gives
+  your own words in quotation marks: `yes: "Yeah, launch it."`. Quoted words that say the
+  opposite don't count. A bare yes or no is no answer: the chat is told once per request to
+  ask you and quote you, and the request goes on waiting. The words kept are the quoted
+  ones, and the log and every command say `relayed by the chat as the user's words`. The
+  same holds for each name in comms' `[connector] identities` and `[words] from`. Words on
+  comms' `::words` line count too; no command of comms writes that line yet. If the chat
+  doesn't quote you, answer at a terminal.
 - At a terminal, `moxi launcher answer ID yes|no [--words TEXT]` answers a request
   (asked or untold) on this machine; it is refused in an agent's process
   (`not-at-terminal`, exit 3) and once a request is answered (`already-answered`).
 - In the session, an agent that heard your yes from you can quote it:
-  `moxi launcher run --declaration ID --said "YOUR WORDS"`. Words that are empty, or that
-  start with a no, are refused. Where the harness tells a person's message from the
-  agent's (Claude Code), the words are looked for, as whole words with case and spaces
-  folded, in a message you wrote in that session after the request; words not found are
-  refused (`not-said`). Elsewhere the quote is recorded `unchecked` with the reason. A
+  `moxi launcher run --declaration ID --said "YOUR WORDS"`. The words have to start with a
+  yes, as a reply does: empty words, words that say no (`said-no`; "don't launch it" is
+  one) and words that say neither (`said-not-yes`) are refused. Where the harness tells a
+  person's message from the agent's (Claude Code), the words are looked for, as whole words
+  with case and spaces folded, in a message you wrote in that session after the request
+  (after a `/clear`, in the session as it is now); words not found are refused
+  (`not-said`). Elsewhere the quote is recorded `unchecked` with the reason. A
   quoted yes is the agent's word: the log records who quoted it and whether it was found,
   and claims nothing more.
 - The queue's tick reads waiting requests each minute, writes an answer that came, and
@@ -2633,8 +2648,14 @@ makes exactly that change, once, from the file as it is then; a yes older than
 `allow.wait_hours` is not used. In your own terminal `moxi launcher allow` makes the
 change at once.
 
+A request never goes to the agent that asks: when `allow.door` names it, `declare` and
+`moxi launcher allow` exit 3 (`no-door`).
+
 What you run yourself is not held. These checks guide agents that follow their rules;
-they are not a security boundary.
+they are not a security boundary. In particular, a quote in a chat's reply proves only that
+the chat's identity sent it. The launcher can't tell when the chat's model made the quote
+up, or when an agent signed in to the same Claude account wrote the reply through the
+connector's tools.
 
 ## The run queue
 
@@ -4278,8 +4299,8 @@ Set with `moxi config set launcher <key> <value>`:
 - `allow.agents` (empty): the names an agent may launch without asking while the list is
   on.
 - `allow.door` (`connector`): where a request goes: `connector`, your chat in the Claude
-  apps; `terminal`, a notice you answer with `moxi launcher answer`; or a comms identity
-  whose verified reply answers it.
+  apps, whose reply has to quote your words; `terminal`, a notice you answer with
+  `moxi launcher answer`; or a comms identity whose verified reply answers it.
 - `allow.wait_hours` (24): how long a request waits, 1 to 24 hours, and how long a yes to
   a change of the list can be used; a value outside is read as the nearer end.
 

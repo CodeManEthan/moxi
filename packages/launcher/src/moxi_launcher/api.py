@@ -380,9 +380,12 @@ class DeclarationRefused(Refusal):
     code = "declaration-refused"
 
     def __init__(self, found: store.Declaration):
-        super().__init__("declaration", f"the user refused the launch of {found.name} "
-                                        f"(declaration {found.declaration_id}), in their "
-                                        f"words: {found.allow_words}",
+        from . import allow
+
+        super().__init__("declaration", f"{allow.refuser(found)} refused the launch of "
+                                        f"{found.name} (declaration "
+                                        f"{found.declaration_id}), "
+                                        f"{allow.words_known(found)}",
                          f"do not launch {found.name}")
 
 

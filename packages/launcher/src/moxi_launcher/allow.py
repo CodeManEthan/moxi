@@ -24,13 +24,24 @@ with the reason, and `declare` refuses `no-door`.
 
 **The answer** (`answer_of`) is read where the launch waits and at the queue's tick. A
 reply counts only when comms attributes it `verified`, its author is the door recorded
-on the row or of tier `operator`, it answers the request's message, comes after it and
-was sent to the name the request was sent as. Its first word, case and punctuation
-folded, says yes or no; any other is no answer, and the door is told so once per reply.
-The first counting reply decides, in one guarded write. Expiry is decided after the
-replies were read. comms absent, down, too old or raising is "not read now".
+on the row or of tier `operator` and never the agent that asked, it answers the request's
+message, was sent to the name the request was sent as, and was posted after the request
+and before its wait ran out. Its first word, case and punctuation folded, says yes or no;
+any other is no answer, and the door is told so once per reply. The first counting reply
+decides, in one guarded write. Expiry is decided after the replies were read. comms
+absent, down, too old or raising is "not read now".
 
-**A yes the user gave the agent in its session** (`quote`) is recorded from `--said`.
+**A reply a chat wrote** (`_relayed`): comms knows that the connector's chat sent a
+message, never whether the person or the chat's model worded it. So a reply by a name
+comms lists as one that carries the operator's words (`operator_words`' `senders`, the
+connector's names among them) counts only with the person's words: on comms' words line,
+or in quotation marks after the yes or no. Words that say the opposite don't count. A
+bare yes or no is no answer, and the chat is told once per request how to answer. The
+record and every line printed say `relayed`, never that the user said it. A chat that
+makes up a quote is not caught.
+
+**A yes the user gave the agent in its session** (`quote`) is recorded from `--said`,
+for words that start with a yes, as a reply does.
 Where the harness writes who wrote a message (`QUOTE_HARNESSES`), the words must be in a
 message a person wrote in this session after the request (`found`); else the command
 refuses `not-said`. Elsewhere the quote is recorded `unchecked` with the reason. A quoted
@@ -84,8 +95,11 @@ SESSIONS_INTERFACE = 7
 OPERATOR = "operator"
 VERIFIED = "verified"
 #: The first words that say yes and no.
-YES_WORDS = frozenset({"yes", "y", "allow", "ok", "okay"})
-NO_WORDS = frozenset({"no", "n", "deny", "refuse"})
+YES_WORDS = frozenset({"yes", "y", "yeah", "yep", "yup", "allow", "ok", "okay"})
+NO_WORDS = frozenset({"no", "n", "nope", "nah", "deny", "refuse"})
+#: The words that make a person's quoted words a no wherever they stand, unless the words
+#: start with a yes.
+NEGATIONS = NO_WORDS | {"not", "don't", "dont", "never"}
 #: The teller's record, the send-only name, and the first segment of this module's keys.
 MODULE, SENDER, KEY_SEGMENT = "launcher", "console", "allow"
 #: How long a notice's send is held for its record to read `sent`, in seconds.
@@ -97,13 +111,21 @@ CHANGE_NAME = "<allow list>"
 #: The start of a request's pointer when it has no comms message: the user answers at a
 #: terminal.
 TERMINAL_POINTER = "terminal:"
-#: The `events` kind that keeps, once per reply, that its door was told it is no answer.
+#: The `events` kind that keeps, once per reply (for a chat, once per request), that the
+#: door was told it is no answer.
 UNREAD = "allow-unread"
 #: The posture of a request (the user may reply more than once: a first reply may be
 #: neither yes nor no) and of a notice.
 POSTURE_OPEN, POSTURE_NONE = "open", "none"
 #: The words a reply that is neither yes nor no gets.
 NOT_READ = "not read as yes or no: reply starting with yes or no"
+#: What a chat's reply without the person's words gets, and how a chat answers.
+NOT_QUOTED = ("not counted as an answer: a chat's yes or no counts only with the user's own "
+              "words in quotes, saying the same")
+QUOTE_THEM = ('ask the user, then reply with yes or no and their exact words in quotes, '
+              'like yes: "Yeah, launch it."')
+#: How a chat's answer is known, in the record and in what is printed.
+RELAYED = "relayed by {relay} as the user's words"
 #: The ring's line, with no data in it.
 RING_LAUNCH = "a request to launch an agent waits for your answer"
 RING_CHANGE = "a request to change the launcher's allow list waits for your answer"
@@ -125,6 +147,10 @@ NO_TIMES = "its messages carry no time"
 #: The quote marks a quoted yes is folded without.
 _QUOTES = "\"'`\u2018\u2019\u201a\u201b\u201c\u201d\u201e\u201f\u00ab\u00bb\u2039\u203a"
 _FOLD = str.maketrans({mark: " " for mark in _QUOTES})
+#: Words in quotation marks; an apostrophe opens none.
+_QUOTED = re.compile("\"([^\"]+)\"|\u201c([^\u201d]+)\u201d|\u201e([^\u201c\u201d]+)"
+                     "[\u201c\u201d]|\u00ab([^\u00bb]+)\u00bb")
+_WORD = re.compile(r"[^\W_]+(?:'[^\W_]+)*")
 
 
 # -- refusals ------------------------------------------------------------------------------
@@ -202,13 +228,24 @@ class SaidEmpty(catalog.Refused):
 
 
 class SaidNo(catalog.Refused):
-    """`--said` words whose first word refuses."""
+    """`--said` words that say no."""
 
     code = "said-no"
 
     def __init__(self, words: str):
-        super().__init__("said", f"the words quoted start with no: {words}",
+        super().__init__("said", f"the words quoted say no: {words}",
                          "a no is not a yes; do not launch it")
+
+
+class SaidNotYes(catalog.Refused):
+    """`--said` words that say neither yes nor no."""
+
+    code = "said-not-yes"
+
+    def __init__(self, words: str):
+        super().__init__("said", f"the words quoted don't start with a yes: {words}",
+                         "ask the user for a yes or a no to this request, and quote their "
+                         "answer from its yes on")
 
 
 class NotSaid(catalog.Refused):
@@ -265,8 +302,8 @@ class ChangeRefused(catalog.Refused):
     code = "change-refused"
 
     def __init__(self, row: store.Declaration):
-        super().__init__("request", f"the user refused change {row.declaration_id}, in "
-                                    f"their words: {row.allow_words}",
+        super().__init__("request", f"{refuser(row)} refused change {row.declaration_id}, "
+                                    f"{words_known(row)}",
                          "the list stays as it is")
 
 
@@ -474,8 +511,14 @@ def request_words(row: store.Declaration, until: datetime, work_dir: str) -> str
     return f"Launch {row.name}? Kind {row.kind}, owner {row.owner}, asked {asked}"
 
 
-def reply_line(row: store.Declaration, by: str) -> str:
-    """The answer line of a request the door's reply answers."""
+def reply_line(row: store.Declaration, by: str, *, to_chat: bool = False) -> str:
+    """The answer line of a request the door's reply answers; a chat is told that only the
+    person can answer and to quote them."""
+    if to_chat:
+        return (f"Only the user can answer this, so don't answer it yourself: {QUOTE_THEM} "
+                f"Reply to this message (your reply goes to {by}); a reply without their "
+                f"words is no answer. Or the user answers at a terminal on {_host()}: moxi "
+                f"launcher answer {row.declaration_id} yes (or no).")
     return (f"Reply to this message (your reply goes to {by}): yes, or no, then anything "
             f"you want kept. Or, at a terminal on {_host()}: moxi launcher answer "
             f"{row.declaration_id} yes (or no).")
@@ -551,9 +594,13 @@ def ask(row: store.Declaration, *, found: Mapping[str, Any], api: Any = ...,
         door_identity = door
     door_identity = qualified(door_identity)
     own = _own_name(api)
+    if own is not None and qualified(own) == door_identity:
+        _untold(row, f"requests go to {door_identity}, which is the agent that asks, and it "
+                     "can't answer its own request")
     refused = ""
     if own is not None and door != TERMINAL:
-        text = f"{words}\n{reply_line(row, own)}"
+        to_chat = connector is not None and door_identity == qualified(connector)
+        text = f"{words}\n{reply_line(row, own, to_chat=to_chat)}"
         try:
             sent = api.send(api.Sender.session(), door_identity, text, posture=POSTURE_OPEN)
         except Exception as exc:  # noqa: BLE001 -- the notice is tried next
@@ -716,6 +763,8 @@ def _counts(reply: object, row: store.Declaration) -> tuple[bool, str]:
     if not isinstance(name, str) or not name:
         return False, "a reply with no author's name was not counted"
     door = row.allow_door or ""
+    if qualified(name) == qualified(row.allow_to or ""):
+        return False, f"a reply by {name} was not counted: it is the agent that asked"
     if qualified(name) != qualified(door) and author.get("tier") != OPERATOR:
         return False, (f"a reply by {name} was not counted: it is neither the door "
                        f"{door} nor the user")
@@ -732,15 +781,96 @@ def _counts(reply: object, row: store.Declaration) -> tuple[bool, str]:
     return True, ""
 
 
-def _replies(api: Any, row: store.Declaration) -> tuple[list[Any], bool]:
-    """The replies of both reads, and whether a read gave as many as comms gives."""
+def _in_time(reply: Mapping[str, Any], until: datetime, at: datetime) -> bool:
+    """Whether `reply`, read at `at`, was posted before `until`. Read by then it was;
+    read later, comms' own time says so, and one with no readable time was not."""
+    if at < until:
+        return True
+    try:
+        return store.parse_time(str(reply.get("timestamp"))) < until
+    except (ValueError, TypeError, OverflowError):
+        return False
+
+
+def _replies(api: Any, row: store.Declaration) -> tuple[list[Any], list[str]]:
+    """The replies of both reads, and each author whose read gave as many as comms gives,
+    so that no later reply of theirs can be read."""
     got: list[Any] = []
-    full = False
+    full: list[str] = []
     for author in dict.fromkeys((qualified(row.allow_door or ""), OPERATOR)):
         found = list(api.replies_to(row.allow_to, row.allow_ask, author) or ())
-        full = full or len(found) >= REPLY_LIMIT
+        if len(found) >= REPLY_LIMIT:
+            full.append(author)
         got += found
     return got, full
+
+
+def verdict(words: object) -> str | None:
+    """What `words` say by their first word: `allowed`, `refused`, or None for neither."""
+    word = first_word(words)
+    return ALLOWED if word in YES_WORDS else REFUSED if word in NO_WORDS else None
+
+
+def quoted_verdict(words: str) -> str | None:
+    """What a person's quoted `words` say: by their first word, and a no too when they
+    don't start with a yes and hold one of `NEGATIONS`."""
+    said = verdict(words)
+    if said is None and NEGATIONS & set(_WORD.findall(
+            words.replace("\u2019", "'").casefold())):
+        return REFUSED
+    return said
+
+
+def _relayed(text: str, said: Sequence[str] | None) -> tuple[str, str] | None:
+    """The answer a chat's reply `text` relays and the person's words it gives: `said`,
+    those on comms' words line, else the ones in quotation marks. None when it gives no
+    words, says neither yes nor no, or gives words that say the opposite."""
+    head, on_line = text, bool(said)
+    if not said:
+        found = [match for match in _QUOTED.finditer(text) if _WORD.search(match.group())]
+        if not found:
+            return None
+        said = [next(filter(None, match.groups())).strip() for match in found]
+        head = text[:found[0].start()]
+    says = {quoted_verdict(words) for words in said} - {None}
+    state = verdict(head)
+    if state is None and on_line and len(says) == 1:
+        [state] = says
+    if state is None or says - {state}:
+        return None
+    return state, " / ".join(said)
+
+
+@dataclass(frozen=True)
+class _Read:
+    """One counting reply as read: what it says (None for no answer), the words to keep,
+    how they are known (None for the author's own), and whether a chat wrote it."""
+
+    state: str | None
+    words: str
+    known: str | None = None
+    by_chat: bool = False
+
+
+def _read_reply(reply: Mapping[str, Any], api: Any) -> _Read:
+    """What the counting `reply` says. Raises `CommsFailed` when comms can't say whether
+    its author relays a person's words."""
+    text, name = str(reply["text"]), str(reply["author"]["name"])
+    if reply["author"].get("tier") != OPERATOR:
+        try:
+            carried = api.operator_words(str(reply["message_id"]))
+            relays = {qualified(str(sender)) for sender in carried.senders}
+        except Exception as exc:  # noqa: BLE001 -- not read now, never an answer
+            raise CommsFailed(_line(exc)) from exc
+        if qualified(name) in relays:
+            found = _relayed(text, carried.said)
+            if found is None:
+                return _Read(None, text, by_chat=True)
+            connector, _ = _connector(api)
+            chat = connector is not None and qualified(connector) == qualified(name)
+            known = RELAYED.format(relay="the chat" if chat else name)
+            return _Read(*found, known=known, by_chat=True)
+    return _Read(verdict(text), text)
 
 
 def _reply_order(reply: Mapping[str, Any]) -> int:
@@ -749,11 +879,11 @@ def _reply_order(reply: Mapping[str, Any]) -> int:
 
 def answer_of(row: store.Declaration, *, found: Mapping[str, Any] | None = None,
               api: Any = ..., at: datetime | None = None,
-              tell: Callable[[store.Declaration, Mapping[str, Any]], bool] | None = None,
+              tell: Callable[[store.Declaration, Mapping[str, Any], str], bool] | None = None,
               strict: bool = False) -> Answer:
     """Read the answer to request `row` and record it (module doc). `found` is the
     settings (read when None), `api` comms' (read here when left out; None for none), `at`
-    the time now, `tell(row, reply)` tells a reply's door it is no answer and says
+    the time now, `tell(row, reply, words)` tells a reply's door it is no answer and says
     whether it did (the command's own way when None). With `strict`, comms that can't be
     read raises `CommsFailed` instead of reading "not read now"."""
     if row.allow not in (ASKED, UNTOLD) or row.request_id is not None:
@@ -761,7 +891,7 @@ def answer_of(row: store.Declaration, *, found: Mapping[str, Any] | None = None,
     found = current() if found is None else found
     at = at or datetime.now(timezone.utc)
     lines: list[str] = []
-    decision: tuple[str, Mapping[str, Any]] | None = None
+    decision: tuple[_Read, Mapping[str, Any]] | None = None
     if row.allow == ASKED and str(row.allow_ask or "").isdigit():
         why = ""
         if api is ...:
@@ -779,15 +909,22 @@ def answer_of(row: store.Declaration, *, found: Mapping[str, Any] | None = None,
                     raise CommsFailed(_line(exc)) from exc
                 lines.append(f"the door was not read now: {_line(exc)}")
             else:
-                decision = _decide(row, replies, lines, api, tell, full=full)
+                try:
+                    decision = _decide(row, replies, lines, api, tell, full=full,
+                                       until=until_of(row, found), at=at)
+                except CommsFailed as exc:
+                    if strict:
+                        raise
+                    lines.append(f"the door was not read now: {exc}")
     conn = store.connect()
     try:
         decided = False
         if decision is not None:
-            state, reply = decision
+            read, reply = decision
             decided = store.set_allow(
-                conn, row.declaration_id, states=(ASKED, UNTOLD), allow=state,
-                allow_reply=str(reply["message_id"]), allow_words=str(reply["text"]),
+                conn, row.declaration_id, states=(ASKED, UNTOLD), allow=read.state,
+                allow_reply=str(reply["message_id"]), allow_words=read.words,
+                allow_quote_check=read.known,
                 allow_by=str(reply["author"]["name"]), allow_at=store.stamp(at))
         elif at >= until_of(row, found):
             decided = store.set_allow(conn, row.declaration_id, states=(ASKED, UNTOLD),
@@ -796,18 +933,19 @@ def answer_of(row: store.Declaration, *, found: Mapping[str, Any] | None = None,
     finally:
         conn.close()
     if decided and now.allow in (ALLOWED, REFUSED):
-        lines.append(f"the user answered {'yes' if now.allow == ALLOWED else 'no'} "
-                     f"through {now.allow_by} (comms:{now.allow_reply}), in their words: "
-                     f"{now.allow_words}")
+        answer = "yes" if now.allow == ALLOWED else "no"
+        lines.append(f"the answer is {answer}, through {now.allow_by} "
+                     f"(comms:{now.allow_reply}), {words_known(now)}")
     return Answer(now, decided, tuple(lines))
 
 
 def _decide(row: store.Declaration, replies: Sequence[Any], lines: list[str], api: Any,
-            tell: Callable[[store.Declaration, Mapping[str, Any]], bool] | None, *,
-            full: bool) -> tuple[str, Mapping[str, Any]] | None:
-    """The first counting reply that says yes or no, of `replies`; the reasons the others
-    did not count go to `lines`, and each counting reply before it that is neither is
-    told so once."""
+            tell: Callable[[store.Declaration, Mapping[str, Any], str], bool] | None, *,
+            full: Sequence[str], until: datetime, at: datetime
+            ) -> tuple[_Read, Mapping[str, Any]] | None:
+    """The first counting reply that says yes or no, of `replies`, and what it says; the
+    reasons the others did not count go to `lines`, and each counting reply before it that
+    is no answer is told so once (a chat once per request)."""
     counting: dict[str, Mapping[str, Any]] = {}
     for reply in replies:
         ok, why = _counts(reply, row)
@@ -816,32 +954,39 @@ def _decide(row: store.Declaration, replies: Sequence[Any], lines: list[str], ap
         elif why not in lines:
             lines.append(why)
     for reply in sorted(counting.values(), key=_reply_order):
-        word = first_word(reply["text"])
-        if word in YES_WORDS:
-            return ALLOWED, reply
-        if word in NO_WORDS:
-            return REFUSED, reply
-        lines.append(f"a reply by {reply['author']['name']} (comms:{reply['message_id']}) "
-                     f"was {NOT_READ}")
-        _tell_once(row, reply, api, tell)
-    if full and not counting:
-        lines.append(f"{REPLY_LIMIT} replies came and none counted, so no later reply can "
-                     f"be read: the user answers at a terminal with moxi launcher answer "
-                     f"{row.declaration_id} yes (or no), or gives the agent a yes in its "
-                     "session to quote with --said")
+        named = f"a reply by {reply['author']['name']} (comms:{reply['message_id']})"
+        if not _in_time(reply, until, at):
+            lines.append(f"{named} was not counted: it came after the request stopped "
+                         "waiting")
+            continue
+        read = _read_reply(reply, api)
+        if read.state is not None:
+            return read, reply
+        lines.append(f"{named} was {NOT_QUOTED if read.by_chat else NOT_READ}")
+        _tell_once(row, reply, api, tell, by_chat=read.by_chat)
+    if full:
+        lines.append(f"{REPLY_LIMIT} replies by {' and by '.join(full)} came and none is an "
+                     "answer, so no later reply of theirs can be read: the user answers at a "
+                     f"terminal with moxi launcher answer {row.declaration_id} yes (or no), "
+                     "or gives the agent a yes in its session to quote with --said")
     return None
 
 
 def _tell_once(row: store.Declaration, reply: Mapping[str, Any], api: Any,
-               tell: Callable[[store.Declaration, Mapping[str, Any]], bool] | None) -> None:
-    """Tell `reply`'s door it is no answer, once per reply across every reader."""
-    key = f"{row.declaration_id}:{reply['message_id']}"
+               tell: Callable[[store.Declaration, Mapping[str, Any], str], bool] | None, *,
+               by_chat: bool) -> None:
+    """Tell `reply`'s door it is no answer and how to give one, across every reader once
+    per reply, and once per request to a chat, whose model answers what it is sent. The
+    words name the request's message: only a reply to it is read."""
+    key = f"{row.declaration_id}:{'chat' if by_chat else reply['message_id']}"
+    words = f"{NOT_QUOTED}; {QUOTE_THEM}" if by_chat else f"{NOT_READ}."
+    words = f"{words} Reply to message {row.allow_ask}, not to this one."
     conn = store.connect()
     try:
         if not store.note_once(conn, UNREAD, key):
             return
         try:
-            told = (tell or _session_tell(api))(row, reply)
+            told = (tell or _session_tell(api))(row, reply, words)
         except Exception:  # noqa: BLE001 -- not told: the next reader tries
             told = False
         if not told:
@@ -850,30 +995,31 @@ def _tell_once(row: store.Declaration, reply: Mapping[str, Any], api: Any,
         conn.close()
 
 
-def _session_tell(api: Any) -> Callable[[store.Declaration, Mapping[str, Any]], bool]:
+def _session_tell(api: Any) -> Callable[[store.Declaration, Mapping[str, Any], str], bool]:
     """A command's way to tell a door: a reply under the session's own name, posture
     `none`, else through the teller."""
 
-    def tell(row: store.Declaration, reply: Mapping[str, Any]) -> bool:
+    def tell(row: store.Declaration, reply: Mapping[str, Any], words: str) -> bool:
         if _own_name(api) is not None:
-            sent = api.send(api.Sender.session(), None, NOT_READ, posture=POSTURE_NONE,
+            sent = api.send(api.Sender.session(), None, words, posture=POSTURE_NONE,
                             reply_to=str(reply["message_id"]))
             return bool(getattr(sent, "message_id", None))
-        return teller_tell(api)(row, reply)
+        return teller_tell(api)(row, reply, words)
 
     return tell
 
 
-def teller_tell(teller: Any) -> Callable[[store.Declaration, Mapping[str, Any]], bool]:
+def teller_tell(teller: Any
+                ) -> Callable[[store.Declaration, Mapping[str, Any], str], bool]:
     """The tick's way to tell a door: through comms' teller, under the launcher's
     send-only name."""
 
-    def tell(row: store.Declaration, reply: Mapping[str, Any]) -> bool:
+    def tell(row: store.Declaration, reply: Mapping[str, Any], words: str) -> bool:
         if teller is None:
             return False
         told = teller.tell(MODULE, SENDER, (KEY_SEGMENT, row.declaration_id, "unread",
                                             str(reply["message_id"])),
-                           [str(reply["author"]["name"])], NOT_READ)
+                           [str(reply["author"]["name"])], words)
         return getattr(told, "state", None) not in (None, "nobody")
 
     return tell
@@ -890,14 +1036,14 @@ def declarer_words(row: store.Declaration) -> str | None:
         if row.allow == ALLOWED:
             return f"approved: make the change with moxi launcher allow --request {rid}"
         if row.allow == REFUSED:
-            return f"refused: {steps}, in their words: {row.allow_words}"
+            return f"refused: {steps}, {words_known(row)}"
         if row.allow == EXPIRED:
             return f"expired: change {rid} ({steps}) was not answered in time"
         return None
     if row.allow == ALLOWED:
         return f"allowed: launch {row.name} with moxi launcher run --declaration {rid}"
     if row.allow == REFUSED:
-        return f"refused: {row.name}, in their words: {row.allow_words}"
+        return f"refused: {row.name}, {words_known(row)}"
     if row.allow == EXPIRED:
         return (f"expired: the request to launch {row.name} ({rid}) was not answered in "
                 "time; run moxi launcher declare again")
@@ -974,21 +1120,33 @@ class Session:
 
 
 def session_here(env: Mapping[str, str] | None = None) -> Session:
-    """The session that runs this command: its launch's row where the launcher started it
-    (`MOXI_LAUNCHER_REQUEST`), else the session turns finds above this process."""
+    """The session that runs this command, by the id it has now: the session turns finds
+    above this process, with its launch's row where the launcher started it
+    (`MOXI_LAUNCHER_REQUEST`). Where turns finds none, the newest id that launch is known
+    by, which a `/clear` changes; with no launch either, the harness the process test
+    names and no id."""
     env = os.environ if env is None else env
+    live = _live_session()
     rid = env.get(REQUEST_ENV)
     if rid:
         try:
             conn = store.connect(create=False)
             try:
                 row = store.get(conn, rid)
+                known = store.session_ids(conn, rid) if row is not None else []
             finally:
                 conn.close()
         except Exception:  # noqa: BLE001 -- no row: the harness's own session
             row = None
         if row is not None:
-            return Session(row.harness, row.session_id, row)
+            if live is not None and live.session_id and live.harness == row.harness:
+                return Session(row.harness, live.session_id, row)
+            return Session(row.harness, known[-1][0] if known else row.session_id, row)
+    return live if live is not None else Session(whose().harness, None)
+
+
+def _live_session() -> Session | None:
+    """The session turns finds above this process, or None."""
     try:
         from . import first
 
@@ -997,7 +1155,7 @@ def session_here(env: Mapping[str, str] | None = None) -> Session:
     except Exception:  # noqa: BLE001 -- no session found
         found = None
     if found is None:
-        return Session(None, None)
+        return None
     try:
         return Session(getattr(found, "harness", None), getattr(found, "session_id", None))
     finally:
@@ -1083,8 +1241,11 @@ def quote(row: store.Declaration, words: str, *, found: Mapping[str, Any] | None
         raise SaidByUser(row.declaration_id)
     if not fold(words):
         raise SaidEmpty()
-    if first_word(words) in NO_WORDS:
+    says = quoted_verdict(words)
+    if says == REFUSED:
         raise SaidNo(words)
+    if says is None:
+        raise SaidNotYes(words)
     found = current() if found is None else found
     at = at or datetime.now(timezone.utc)
     answer = answer_of(row, found=found, api=api, at=at)
@@ -1268,15 +1429,27 @@ def where_words(row: store.Declaration) -> str:
             f"goes to {row.allow_to}")
 
 
+def words_known(row: store.Declaration) -> str:
+    """The words of `row`'s answer, after how they are known: a chat's are `relayed`."""
+    if row.allow_quote_check and not row.allow_quoted_by:
+        return f"{row.allow_quote_check}: {row.allow_words}"
+    return f"in their words: {row.allow_words}"
+
+
+def refuser(row: store.Declaration) -> str:
+    """Who refused `row`, as far as it is known."""
+    relayed = row.allow_quote_check and not row.allow_quoted_by
+    return f"{row.allow_by} says the user" if relayed else "the user"
+
+
 def state_words(row: store.Declaration) -> str:
     """A request's state in words, with the answer, who gave it and how."""
     if row.allow == ALLOWED and row.allow_quoted_by:
         return (f"allowed: a yes quoted by {row.allow_quoted_by} "
                 f"({row.allow_quote_check}), in their words: {row.allow_words}")
     if row.allow in (ALLOWED, REFUSED):
-        verdict = "allowed" if row.allow == ALLOWED else "refused"
-        return (f"{verdict} by {row.allow_by} ({row.allow_reply}), in their words: "
-                f"{row.allow_words}")
+        answer = "allowed" if row.allow == ALLOWED else "refused"
+        return f"{answer} by {row.allow_by} ({row.allow_reply}), {words_known(row)}"
     if row.allow == EXPIRED:
         return "expired: not answered in time"
     if row.allow == UNTOLD:
@@ -1302,14 +1475,17 @@ _MAKING: dict[str, Any] | None = None
 
 
 def _norm(key: str, value: Any) -> Any:
-    if key == AGENTS:
+    if key == AGENTS and (value is None or isinstance(value, (list, tuple))):
         return tuple(str(item) for item in value or ())
     return value
 
 
 def file_values() -> dict[str, Any]:
-    """The three keys as the launcher's config file holds them now; a missing or
-    unreadable file holds the shipped values."""
+    """The three keys as the launcher's config file holds them now, whatever else in it is
+    invalid; a missing key, and a file that is missing or no TOML, hold the shipped
+    values."""
+    import tomllib
+
     from moxi.config import check_text
     from moxi.paths import Layout
 
@@ -1317,10 +1493,16 @@ def file_values() -> dict[str, Any]:
 
     try:
         text = Layout(settings.MODULE).config_file().read_text(encoding="utf-8")
-        found = check_text(settings.MODULE, settings.schema(), text)
-        return {key: _norm(key, found[key]) for key in LIST_KEYS}
-    except (OSError, UnicodeDecodeError, ConfigError):
+        data = tomllib.loads(text)
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
         return {key: _norm(key, value) for key, value in SHIPPED.items()}
+    try:
+        found: Mapping[str, Any] = check_text(settings.MODULE, settings.schema(), text)
+    except ConfigError:
+        table = data.get("allow")
+        table = table if isinstance(table, dict) else {}
+        found = {key: table.get(key.partition(".")[2], SHIPPED[key]) for key in LIST_KEYS}
+    return {key: _norm(key, found[key]) for key in LIST_KEYS}
 
 
 def check_change(new: Mapping[str, Any], where: object) -> None:
@@ -1541,6 +1723,7 @@ __all__ = [
     "LISTED",
     "LIST_KEYS",
     "ListChangeRefused",
+    "NEGATIONS",
     "NO_WORDS",
     "NoDoor",
     "NotASession",
@@ -1554,6 +1737,7 @@ __all__ = [
     "SaidByUser",
     "SaidEmpty",
     "SaidNo",
+    "SaidNotYes",
     "Session",
     "TERMINAL",
     "UNTOLD",
@@ -1582,8 +1766,10 @@ __all__ = [
     "pending",
     "qualified",
     "quote",
+    "quoted_verdict",
     "read_at_tick",
     "read_process",
+    "refuser",
     "request_words",
     "row_words",
     "session_here",
@@ -1594,7 +1780,9 @@ __all__ = [
     "steps_of",
     "teller_tell",
     "until_of",
+    "verdict",
     "wait_hours",
     "whose",
+    "words_known",
     # keep-sorted end
 ]

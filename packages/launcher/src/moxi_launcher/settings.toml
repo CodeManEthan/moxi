@@ -349,7 +349,7 @@ hurts = { when = "on", says = "turns this check on", confirm = "From now, an age
 [allow.enabled]
 type = "bool"
 default = false
-doc = "The launcher's allow list of standing agents. On, an agent's moxi launcher declare of a name on allow.agents goes as before, and of any other name records a request that waits for your answer; the agent's moxi launcher run with that declaration is held until you said yes to that exact request: a verified reply to it through allow.door, moxi launcher answer ID yes at your own terminal, or a yes you gave the agent in its session that it quotes with --said. An agent's run with no --declaration is refused. What you run yourself is not held. Off, nothing of this is asked or read. allow.enabled, allow.agents and allow.door change only with your approval, on or off: an agent asks with moxi launcher allow. These checks guide agents that follow their rules; they are not a security boundary."
+doc = "The launcher's allow list of standing agents. On, an agent's moxi launcher declare of a name on allow.agents goes as before, and of any other name records a request that waits for your answer; the agent's moxi launcher run with that declaration is held until you said yes to that exact request: a verified reply to it through allow.door (your chat's has to quote your words), moxi launcher answer ID yes at your own terminal, or a yes you gave the agent in its session that it quotes with --said. An agent's run with no --declaration is refused. What you run yourself is not held. Off, nothing of this is asked or read. allow.enabled, allow.agents and allow.door change only with your approval, on or off: an agent asks with moxi launcher allow. These checks guide agents that follow their rules; they are not a security boundary."
 read = "use"
 label = "Allow list"
 line = "Holds an agent's launch of a name not on the list until you said yes to it."
@@ -369,7 +369,7 @@ group = "Declare"
 [allow.door]
 type = "string"
 default = "connector"
-doc = "Where a request to you goes: connector, comms' connector identity, your chat in the Claude apps, whose verified reply answers it; terminal, a notice to the connector identity that you answer at a terminal with moxi launcher answer; any other value, a comms identity whose verified reply answers it. Changes only with your approval."
+doc = "Where a request to you goes: connector, comms' connector identity, your chat in the Claude apps, whose verified reply answers it when it quotes your words; terminal, a notice to the connector identity that you answer at a terminal with moxi launcher answer; any other value, a comms identity whose verified reply answers it. Changes only with your approval."
 read = "use"
 label = "Where requests go"
 line = "connector, terminal, or a comms identity whose reply answers."

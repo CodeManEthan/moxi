@@ -82,8 +82,9 @@ version 14: `allow`, the request's state (`listed`, `asked`, `untold`, `allowed`
 `refused`, `expired`); `allow_door`, the door it went to; `allow_ask` and `allow_to`, the
 request's message id and the name it was sent as; `allow_told`, the id of the notice that
 told the user; `allow_reply`, `allow_words`, `allow_by` and `allow_at`, the answer;
-`allow_quoted_by` and `allow_quote_check`, a yes an agent quoted; `allow_why`, why no
-request reached the user; and `allow_change`, a change's steps.
+`allow_quoted_by` and `allow_quote_check`, a yes an agent quoted, or, with no
+`allow_quoted_by`, that a chat relayed the user's words; `allow_why`, why no request
+reached the user; and `allow_change`, a change's steps.
 
 Each later version adds through `migrate`; no row of an earlier one is lost.
 
