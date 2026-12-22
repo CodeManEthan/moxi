@@ -40,6 +40,11 @@ then waits on the operator as that waiting item, and the build finishes. A defec
 base pictures do not show, or on a page the base could not shoot, is new, and the report
 keeps it open.
 
+**Where a finding goes.** The event of a build or step report keeps each open
+finding's `goes`, the checker's word for who takes it next (`report_block`); a finding
+that is not open has none. The newest report that lists a finding decides where it
+goes, as it decides its state (`findings`).
+
 **A majors report** declares the decisions no build report will carry, each with its
 stage, and names in `stages` the builds it covers, so it can say a build has none. Each
 stage it names has a build, and its author built none of the stages it names: a
@@ -638,9 +643,12 @@ def lists(block: report_block.ReportBlock) -> dict[str, list[dict]]:
 
 def _finding(one: report_block.Finding) -> dict:
     """A finding of a report's block as its verdict's event holds it: a render
-    report's with its `page`, and `before` when it is true."""
+    report's with its `page`, and `before` when it is true; an open one of a build or
+    step report with where it `goes`."""
     entry: dict[str, object] = {"id": one.id, "severity": one.severity,
                                 "state": one.state, "text": one.text}
+    if one.goes is not None:
+        entry["goes"] = one.goes
     if one.page is not None:
         entry["page"] = one.page
     if one.before:

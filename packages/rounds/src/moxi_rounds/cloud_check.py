@@ -70,7 +70,10 @@ path, the round's lock held only to read and to append:
 6. With `wait`, a pending read is made again every `POLL_S` seconds until the result is
    there or the project's `cloud_check.wait_s` have passed since the call began. A read
    git couldn't make (`ReadFailed`) is said once and made again at the next poll; the
-   last one is refused when the time runs out.
+   last one is refused when the time runs out. The quiet gate's ticket is held for each
+   read and its record, not between them, so an update of the install waits for no wait.
+   A job of the launcher's queue leaves the queue's command count at the first of these
+   waits (`queue_count`) and never comes back.
 7. With `if_due`, given with `wait`, step 1 first looks, once, for a run of the check that
    stands at the tip, green or red and wherever it ran (`checking._stands`), or for a
    finished build, as an `if_due` check here does (`checking.NotRun`): nothing is then
@@ -98,12 +101,13 @@ import re
 import subprocess
 import time
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
 from moxi import proc
 
-from . import builds, checking, folders, gitreads, places, write
+from . import builds, checking, folders, gitreads, places, quiet, write
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, Refused, Unmet
@@ -113,6 +117,8 @@ from .gitreads import Git, GitError
 REQUESTED = "check.requested"
 #: The record of a result that says the check didn't run to its end.
 UNFINISHED_EVENT = "check.unfinished"
+#: The option of `moxi rounds check` that asks for a fresh session.
+AGAIN = "--again"
 #: The most characters of a session's notes a `check.unfinished` keeps.
 NOTES_CHARS = 600
 #: The file a cloud session writes its result to, at the root of the branch.
@@ -609,53 +615,81 @@ def check(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
           again: bool = False, wait: bool = False, if_due: bool = False,
           wait_s: float = write.WAIT_S,
           at: str | None = None, env=None,
-          say: Callable[[str], None] | None = None) -> CloudChecked:
+          say: Callable[[str], None] | None = None,
+          quiet_gate: quiet.Gate | None = None) -> CloudChecked:
     """Ask for, or read, the check in the cloud of the build of `stage` in the round
     `name` (`<project>/<slug>`, its project's `home` given), as the module's docstring
     says. `again` records a fresh request; `wait` reads a pending result again every
     `POLL_S` seconds up to the project's `cloud_check.wait_s`, saying each wait to
     `say`, and reads again a branch git couldn't read, saying the first such failure.
     `if_due` yields at the start to a run on record at the tip. `wait_s` is how long to
-    wait for the round's lock.
+    wait for the round's lock. `quiet_gate` holds its ticket for each ask or read with its
+    record, and none between them, where it is looked at after each pause; None where the
+    caller holds a ticket itself.
 
+    Raises `quiet.Blocked`, with no ticket left, where that gate says an update of the
+    install is pending or was made; once the request of `again` is on record it names
+    `AGAIN` as done, so the check that starts again waits for that request.
     Raises `checking._AlreadyChecked`, with nothing recorded, when `if_due` finds one.
     Raises `KeptHere`, with nothing recorded, for a build its pick keeps on this machine;
     and `Refused` with every condition of the build that does not hold, with a tip
     or worktree that changed during the read, and with a branch git can't read (with
     `wait`, still can't read when the time runs out), in which case nothing is
     recorded."""
+    from . import cloud_send, queue_count
+
     started = _monotonic()
     again_now = again
     look_first = if_due
     picked: set[tuple[str, str]] = set()
-    said_failed = False
-    while True:
-        try:
-            done = _once(name, stage, by=by, settings=settings, home=home, slug=slug,
-                         again=again_now, wait_s=wait_s, at=at, env=env, say=say,
-                         picked=picked, if_due=look_first)
-        except _ReadRefused as exc:
-            waited_s = _monotonic() - started
-            limit_s = float(own.cloud_check(settings, exc.repo)["wait_s"])
-            if not wait or waited_s + POLL_S > limit_s:
-                raise
-            if say is not None and not said_failed:
-                say(f"{exc.unmet[0].reason}; reading it again every {POLL_S:g} s until "
-                    f"{limit_s:g} s have passed")
-            said_failed = True
-            look_first = False
-            _sleep(POLL_S)
-            continue
-        again_now = look_first = False
-        waited_s = _monotonic() - started
-        limit_s = float(own.cloud_check(settings, str(done.request["repo"]))["wait_s"])
-        if not wait or done.state not in (ASKED, PENDING) or waited_s + POLL_S > limit_s:
-            return dataclasses.replace(done, waited_s=waited_s)
-        if say is not None:
-            said = done.why[0] if done.why else PENDING
-            say(f"{said}; reading {done.branch} again in {POLL_S:g} s ({waited_s:.0f} s "
-                f"of {limit_s:g} s waited)")
+    said_failed = left_count = False
+    count = queue_count.found(env, wait=wait, say=say)
+
+    def pause() -> None:
+        nonlocal left_count
+        if count is not None and not left_count:
+            count.leave(cloud_send.WAITS_ON)
+            left_count = True
         _sleep(POLL_S)
+        if quiet_gate is not None:
+            quiet_gate.look()
+
+    try:
+        while True:
+            try:
+                with nullcontext() if quiet_gate is None else quiet_gate.at_work():
+                    done = _once(name, stage, by=by, settings=settings, home=home, slug=slug,
+                                 again=again_now, wait_s=wait_s, at=at, env=env, say=say,
+                                 picked=picked, if_due=look_first)
+            except _ReadRefused as exc:
+                waited_s = _monotonic() - started
+                limit_s = float(own.cloud_check(settings, exc.repo)["wait_s"])
+                if not wait or waited_s + POLL_S > limit_s:
+                    raise
+                if say is not None and not said_failed:
+                    say(f"{exc.unmet[0].reason}; reading it again every {POLL_S:g} s until "
+                        f"{limit_s:g} s have passed")
+                said_failed = True
+                look_first = False
+                pause()
+                continue
+            again_now = look_first = False
+            waited_s = _monotonic() - started
+            limit_s = float(own.cloud_check(settings, str(done.request["repo"]))["wait_s"])
+            if not wait or done.state not in (ASKED, PENDING) or waited_s + POLL_S > limit_s:
+                return dataclasses.replace(done, waited_s=waited_s)
+            if say is not None:
+                said = done.why[0] if done.why else PENDING
+                say(f"{said}; reading {done.branch} again in {POLL_S:g} s ({waited_s:.0f} s "
+                    f"of {limit_s:g} s waited)")
+            pause()
+    except quiet.Blocked:
+        if again and not again_now:
+            raise quiet.Blocked(done=[AGAIN]) from None
+        raise
+    finally:
+        if count is not None:
+            count.end()
 
 
 def _once(name: str, stage: str, *, by: str, settings, home: folders.Home, slug: str,
@@ -812,7 +846,7 @@ def refuse_elsewhere(*, urgent: bool, lane: str | None) -> None:
                           "run the check outside the cloud")
 
 
-__all__ = ["REQUESTED", "UNFINISHED_EVENT", "NOTES_CHARS", "RESULT_FILE", "SKIP_CI", "RERUN_PASSED", "GREEN_EXITS",
+__all__ = ["REQUESTED", "UNFINISHED_EVENT", "AGAIN", "NOTES_CHARS", "RESULT_FILE", "SKIP_CI", "RERUN_PASSED", "GREEN_EXITS",
            "FETCH_TIMEOUT_S", "POLL_S", "PENDING", "UNUSABLE", "RESULT", "ASKED", "GREEN",
            "RED", "UNFINISHED", "branch_of", "requests", "results", "asked_at",
            "recorded", "result_of", "unfinished",

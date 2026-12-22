@@ -26,6 +26,12 @@ taken, so a run never waits for a place while it holds one. The run keeps its st
 across its parts (`_Standing`): its first ticket's place in line and the highest priority
 any of its tickets had, which the check's own ticket takes too.
 
+**The quiet gate.** A part is a run as the check is (`checking`): it looks at the gate
+before it asks for a place and at each poll of a wait, holds the gate's ticket from its
+place until its result is on record, and gives it back with the place, so an update of the
+install that comes between two parts waits for neither. A part `moxi rounds precheck`
+leaves running detached holds no ticket once that command has ended.
+
 **A part that runs on detached** keeps its place: the part is read every `WAIT_EVERY_S`
 until it ends, or the check table's `timeout_s` is up. A part that can't run because one
 rounds started earlier at this tip still runs is waited on the same way. Once a part is
@@ -47,7 +53,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import (builds, check_line, checking, findings, flows, folders, places, prechecking,
-               write)
+               quiet, write)
 from . import settings as own
 from . import state as states
 from .errors import Locked, Refused, RoundsError, Unmet
@@ -115,24 +121,35 @@ def part_place(held, *, build: builds.Build, worktree: Path, part: str | None, s
     `build`, as `held` (a `checking._Held`) takes one: the ticket and the holder record
     carry step `precheck` and the `part`, declare the part's workers (the check table's
     `precheck_workers`) and the memory a run beside others must declare
-    (`checking.declared_mib`), and take `standing` (`_Standing.fields`)."""
+    (`checking.declared_mib`), and take `standing` (`_Standing.fields`). The quiet gate's
+    ticket `held` takes with the place is given back once the place is let go."""
     table = own.build_setting(settings, build.repo, "check")
     mine = dataclasses.replace(
         held, step=check_line.PRECHECK_STEP, on_held=None,
         standing={**(standing or {}), **({} if part is None else {"part": part})})
     look = checking._Look(unmet=[], build=build, worktree=worktree)
-    with checking._check_lock(mine, look, memory_mib=checking.declared_mib(settings, table),
-                              workers=own.precheck_workers(table)) as taken:
-        yield taken
+    try:
+        with checking._check_lock(mine, look,
+                                  memory_mib=checking.declared_mib(settings, table),
+                                  workers=own.precheck_workers(table)) as taken:
+            yield taken
+    finally:
+        checking._place_gone(held)
 
 
+@quiet.restarts
 def one_part(name: str, stage: str, *, by: str, part: str | None = None, settings=None,
              wait_s: float = write.WAIT_S, env=None,
              say: Callable[[str], None] | None = None) -> prechecking.Ran:
     """`prechecking.precheck` for one part, under one place of the machine's check line
     taken for it and let go when the call returns: a part it leaves running detached
     holds none. What would be refused, and a build checked elsewhere, waits for no
-    place; inside a place this process's caller already holds it takes no second."""
+    place; inside a place this process's caller already holds it takes no second.
+
+    Where an update of the install is pending or was made, before the place is asked for,
+    at a poll of its wait or as it is given, it lets go of all it holds, waits until the
+    update is through and starts this process again (`quiet.restarts`)."""
+    gate = quiet.Gate("precheck", round_name=name, stage=stage, env=env)
     settings = own.load() if settings is None else settings
 
     def run(place=None) -> prechecking.Ran:
@@ -141,7 +158,7 @@ def one_part(name: str, stage: str, *, by: str, part: str | None = None, setting
 
     project, slug = folders.split(name)
     home = folders.home(project, settings)
-    full = f"{home.project}/{slug}"
+    full = gate.round_name = f"{home.project}/{slug}"
     again = f"moxi rounds precheck {full} {stage}"
     view = write.look(write.Where(home.project, home.rounds_dir, slug), wait_s=wait_s,
                       env=env)
@@ -149,10 +166,13 @@ def one_part(name: str, stage: str, *, by: str, part: str | None = None, setting
     if build is None or checking.checked_elsewhere(settings, build.repo):
         return run()
     found = prechecking._look(view, name=full, stage=stage, settings=settings, again=again)
-    if found.unmet or check_line.inside(checking.lock_file(env), env=env):
+    if found.unmet:
         return _with_line(run(), found.scratch_line)
+    if check_line.inside(checking.lock_file(env), env=env):
+        with gate.at_work():
+            return _with_line(run(), found.scratch_line)
     held = checking._Held(say=say, again=again, env=env, name=full,
-                          limits=checking.LockLimits(settings))
+                          limits=checking.LockLimits(settings), quiet_gate=gate)
     with part_place(held, build=build, worktree=found.worktree, part=part,
                     settings=settings, standing={check_line.LAST_TICKET: True}) as place:
         return _with_line(run(place), found.scratch_line)
@@ -309,7 +329,8 @@ class _Run:
     def _patiently(self, act: Callable):
         """What `act()` gives, tried again after `LOCKED_WAIT_S` while another rounds
         command holds the round's lock, where a part is owed and the run waits (`owes`,
-        `held.wait`); else the lock is raised. `act` holds no place once it has raised."""
+        `held.wait`); else the lock is raised. `act` holds no place once it has raised.
+        The quiet gate is looked at after each such wait."""
         while True:
             try:
                 return act()
@@ -321,6 +342,7 @@ class _Run:
                     raise
                 self.say(f"{exc.reason}; trying again in {LOCKED_WAIT_S:g} s")
                 _sleep(LOCKED_WAIT_S)
+                checking._look_at_gate(self.held)
 
     # -- the parts ---------------------------------------------------------------------
 

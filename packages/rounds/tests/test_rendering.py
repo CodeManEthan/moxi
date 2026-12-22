@@ -50,7 +50,7 @@ def rounds(tmp_path, add_project, capsys):
 
 #: What the close of a `fix` round with no stage waits for: each step, and a stage.
 _REST = ("step build, not-due; step check, not-due; step render, not-due; "
-         "step verify-build, not-due; step finish, not-due; "
+         "step verify-build, not-due; step fix, not-due; step finish, not-due; "
          "a finished stage: the plan holds none")
 OPENED_CLOSE = f"step commission, ready; {_REST}"
 HELD_CLOSE = f"step commission, waiting; {_REST}; question Q2, parked; question Q3, open"

@@ -2043,7 +2043,8 @@ def _declare_brief(verbs) -> None:
 
     said = ("Write the briefs a worker of an open build is handed: one for a build, "
             "holding every slice in order, after the stage's base brief; one for a fix, "
-            "holding every open finding in order, or one per group when --slices splits "
+            "holding every open finding in order (with --goes fix, those the checker "
+            "sent to a fixer), or one per group when --slices splits "
             "them; one for a merge or a check. Each worker's brief is sized as "
             "mark --brief sizes one. Prints the paths one a line, in order, the base "
             "brief first, after 'base: '.")
@@ -2073,6 +2074,10 @@ def _declare_brief(verbs) -> None:
     parser.add_argument("--out", metavar="FILE",
                         help="for a merge or a check, the brief's file in the round folder "
                              "(a relative path is read from the round folder)")
+    parser.add_argument("--goes", metavar="WORD",
+                        help="for a fix, the one word fix: only the report's open "
+                             "findings the checker tagged goes = \"fix\", in order, with "
+                             "a line naming those left for later")
     _writes(parser)
 
 
@@ -2081,7 +2086,8 @@ def _brief(args, out) -> int:
 
     done = briefing.write(args.round, args.stage, role=args.role, by=_actor(args),
                              slices=args.slices, report=args.report,
-                             base_reads=args.base_reads, note=args.note, out=args.out)
+                             base_reads=args.base_reads, note=args.note, out=args.out,
+                             goes=args.goes)
     if done.base is not None:
         print(f"base: {done.base}", file=out)
     for path in done.briefs:

@@ -48,7 +48,9 @@ whether that owes a re-check (`drift`). Each build lists what its finish left be
 the target its merge added and kept, each with where it is and why. Each build carries
 its stage's slices, each with the sized brief that counts for it, and the verifications
 a brief was sized for (`sizing`); the lines say which slices of an open build have a
-sized brief and which have none. Each of the lead's repairs is shown with what
+sized brief and which have none. Each build lists its open findings the checker left
+for later (`later`, under "left for later"): they stay on its record, open and tagged,
+and nothing files them anywhere. Each of the lead's repairs is shown with what
 it derived again and the old and new value of each field it changed.
 
 Its switches are shown each with its state, who needs it, its stage, how it is turned
@@ -558,6 +560,9 @@ def _builds(found: Shown) -> list:
                "verdict": build_verdict(found.state, one),
                "findings": [finding.data()
                             for finding in findings.of_build(found.state, one)],
+               "later": [finding.data()
+                         for finding in findings.of_build(found.state, one)
+                         if finding.open and finding.goes == findings.LATER],
                "slices": sizing.slices_of(found.state, one),
                "briefs": sizing.verifications_of(found.state, one),
                "drift": None, "finish": [], "kept": kept_of(found.state, one),
@@ -875,6 +880,9 @@ def _build_lines(listed: list) -> list[str]:
         lines += [f"    {finish_action_line(action)}" for action in one.get("finish", ())]
         lines += [f"    {kept_line(kept)}" for kept in one.get("kept", ())]
         lines += [f"    {finding_line(finding)}" for finding in one.get("findings", ())]
+        if one.get("later"):
+            lines.append("    left for later:")
+            lines += [f"      {finding_line(finding)}" for finding in one["later"]]
         if one["ended"] is None:
             lines += [f"    {line}" for line in worker_lines(one)]
             lines += [f"    {line}" for line in briefs_lines(one)]

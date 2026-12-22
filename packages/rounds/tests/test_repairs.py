@@ -239,13 +239,15 @@ def test_mark_resync_prints_what_it_did_and_takes_no_pointer(built, capsys):
 # -- reread ------------------------------------------------------------------------------
 
 def report(round_dir, head, *, findings_=(), waits_=(), decisions_=(),
-           verdict="fold-first", name="review.md"):
+           verdict="fold-first", name="review.md", goes="fix"):
     """Write a report of B1 read at `head`. `findings_` are `(id, severity, state)`,
-    `waits_` ids, `decisions_` `(id, weight)`. Returns its path."""
+    `waits_` ids, `decisions_` `(id, weight)`; each open finding goes `goes`, or nowhere
+    for none. Returns its path."""
     keys = ['kind = "build"', 'switches = "none"', f'verdict = "{verdict}"', 'pass = "full"',
             'by = "critic"', 'model = "a-model"', 'stage = "B1"', f'head = "{head}"']
     more = "".join(f'\n\n[[finding]]\nid = "{id_}"\nseverity = "{severity}"\n'
                    f'state = "{state_}"\ntext = "a finding {id_}"'
+                   + (f'\ngoes = "{goes}"' if goes and state_ == "open" else "")
                    for id_, severity, state_ in findings_)
     more += "".join(f'\n\n[[wait]]\nid = "{id_}"\ntext = "a wait {id_}"' for id_ in waits_)
     more += "".join(f'\n\n[[decision]]\nid = "{id_}"\nweight = "{weight}"\n'
@@ -304,6 +306,46 @@ def test_a_reread_adds_what_the_block_holds_and_the_record_lacks(built):
     assert {"B1.W1", "B1.M1"} <= {row["id"] for row in
                                   [*waiting["waits"], *waiting["decisions"]]}
     assert "added findings L2" not in done.said and "finding L2" in done.said
+
+
+def test_a_reread_of_a_report_whose_findings_say_nowhere_they_go_reads_them_as_the_leads(
+        built):
+    round_dir, _repo, tree, *_ = built
+    head = tree.rev()
+    path = report(round_dir, head, findings_=[("L1", "minor", "open"),
+                                           ("L2", "major", "open")], goes=None)
+    as_an_older_reader_recorded(round_dir, path, head, findings_=[("L1", "minor", "open")])
+
+    done = repairs.reread(ROUND, path, by="planner")
+
+    assert [one["id"] for one in done.event["fields"]["findings"]["now"]] == ["L1", "L2"]
+    assert [(one.id, one.goes) for one in findings.of_stage(folded(round_dir), "B1")] == [
+        ("L1", "lead"), ("L2", "lead")]
+
+
+def test_a_reread_keeps_a_finding_on_record_where_it_went_and_never_changes_it(built):
+    round_dir, _repo, tree, *_ = built
+    head = tree.rev()
+    path = report(round_dir, head, findings_=[("L1", "minor", "open"),
+                                           ("L2", "major", "open")])
+    recorded = as_an_older_reader_recorded(round_dir, path, head,
+                                           findings_=[("L1", "minor", "open")])
+    assert "goes" not in recorded["findings"][0]
+    repairs.reread(ROUND, path, by="planner")
+    # The finding on record stays as recorded, with nowhere it goes: the lead's.
+    assert [(one.id, one.goes) for one in findings.of_stage(folded(round_dir), "B1")] == [
+        ("L1", "lead"), ("L2", "fix")]
+
+    again = report(round_dir, head, findings_=[("L1", "minor", "open")], goes="later",
+                   name="again.md")
+    log.append(log.round_log(round_dir), "verdict.recorded", {
+        "kind": "build", "pass": "full", "verdict": "fold-first", "stage": "B1",
+        "head": head, "merge_base": None, "model": "a-model", "by": "critic",
+        "report": again.name, "sha256": hashlib.sha256(again.read_bytes()).hexdigest(),
+        "findings": [{"id": "L1", "severity": "minor", "state": "open",
+                      "text": "a finding L1", "goes": "fix"}]}, by="critic")
+    refused = unchanged(round_dir, lambda: repairs.reread(ROUND, again, by="planner"))
+    assert "goes 'fix' to 'later'" in refused
 
 
 def test_a_later_report_must_list_the_finding_a_reread_added(built):

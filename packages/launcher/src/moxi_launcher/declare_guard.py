@@ -17,6 +17,13 @@ that verb alone: a launch the launcher makes itself (the queue's tick, a relaunc
 keep-warm, a recycle, a resume, a fork, a fired child, the page) calls `api.launch` and
 never meets it, and `--help` stops in the parser first.
 
+**With the allow list on** (`allow.enabled`), `run` refuses an agent's launch with no
+`--declaration` whatever this setting says and whether or not comms is installed, and the
+agent is read by the allow list's own test (`allow.whose`: the terminal walk's harness,
+or the queue's stamp on a command job's run) in place of the tool marks
+(`allow.before_run`). With the list off this check keeps its own test, the tool marks
+alone.
+
 **The turns guard** (`launcher.declare`) refuses the same launch earlier, before an
 agent's shell call runs, so the call that would be refused never starts.
 

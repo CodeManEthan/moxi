@@ -14,8 +14,10 @@ import pytest
 from moxi_dev.testing import toml_string
 
 import moxi.files
+import moxi.store
 from moxi_sessions import api as sessions
 from moxi_usage import cli, index, keys, store
+from moxi_usage import readings as readings_store
 
 from conftest import stored, write_config
 
@@ -2070,3 +2072,136 @@ def test_a_main_v4_store_still_migrates_to_6(readings, roots):
     assert SIX_COLUMNS <= columns("files") and "carried" in columns("requests")
     result = run(readings)
     assert result.deleted == 0 and sorted(r["output"] for r in won()) == [11, 22]
+
+
+# --- a file's account and the sign-in spans ----------------------------------------------
+
+SPAN = sessions.testing.claude.START + 1000
+SESSION_C = "0190b000-0000-7000-8000-0000000000c3"
+SESSION_D = "0190b000-0000-7000-8000-0000000000d4"
+
+
+def put_span(account, started_at, ended_at=None, *, harness="claude"):
+    """A sign-in span in the real readings store, as `signin` keeps one."""
+    conn = readings_store.open_store()
+    try:
+        with moxi.store.transaction(conn):
+            conn.execute("INSERT INTO signin_spans (usage_account_id, harness, started_at, "
+                         "ended_at) VALUES (?, ?, ?, ?)",
+                         (account, harness, started_at, ended_at))
+    finally:
+        conn.close()
+
+
+def begun(root, session, start, *, requests=2):
+    t = ClaudeTranscript(root, session_id=session, start=start)
+    t.user("go")
+    for n in range(requests):
+        t.assistant(f"step {n}", usage=usage(output=10 + n))
+    t.write()
+    return t
+
+
+def owners():
+    return {row["session_id"] or row["path"]: row["usage_account_id"] for row in files()}
+
+
+def test_a_file_is_filed_whole_by_its_first_request(readings, roots):
+    put_span("claude", SPAN)
+    begun(roots["claude"], SESSION_A, SPAN + 100)
+    before = begun(roots["claude"], SESSION_B, SPAN - 10)
+    begun(roots["claude"], SESSION_C, SPAN + 100, requests=0)
+    run(readings)
+    assert owners() == {SESSION_A: None, SESSION_B: "claude", SESSION_C: "claude"}
+
+    before.clock = SPAN + 500
+    before.user("more")
+    before.assistant("later", usage=usage(output=30))
+    before.flush()
+    grown = run(readings)
+    assert (grown.read, grown.reused) == (1, 2)
+    [row] = [row for row in files("claude") if row["session_id"] == SESSION_B]
+    assert row["first_ts"] < SPAN < row["last_ts"] and row["usage_account_id"] == "claude"
+
+    run(readings, rebuild=True)
+    assert owners() == {SESSION_A: None, SESSION_B: "claude", SESSION_C: "claude"}
+
+
+def test_a_file_indexed_before_the_change_was_seen_is_put_right_without_a_read(
+        readings, roots, monkeypatch):
+    begun(roots["claude"], SESSION_A, SPAN + 100)
+    run(readings)
+    assert owners() == {SESSION_A: "claude"}
+    read = index.read_source
+    calls = []
+    monkeypatch.setattr(index, "read_source", lambda task: calls.append(task) or read(task))
+
+    put_span("claude", SPAN)
+    again = run(readings)
+    assert (again.read, again.reused, calls) == (0, 1, [])
+    assert owners() == {SESSION_A: None}
+
+    conn = readings_store.open_store()
+    try:
+        with moxi.store.transaction(conn):
+            conn.execute("UPDATE signin_spans SET ended_at = ?", (SPAN + 50,))
+    finally:
+        conn.close()
+    after = run(readings)
+    assert (after.read, after.reused, calls) == (0, 1, [])
+    assert owners() == {SESSION_A: "claude"}
+
+
+def test_a_rebuild_files_every_file_as_the_pass_did_here_and_in_workers(readings, roots):
+    put_span("claude", SPAN, SPAN + 2000)
+    begun(roots["claude"], SESSION_A, SPAN - 500)          # before the span
+    begun(roots["claude"], SESSION_B, SPAN - 1)            # its first request at the start
+    begun(roots["claude"], SESSION_C, SPAN + 100)          # inside
+    begun(roots["claude"], SESSION_D, SPAN + 2000)         # its first request after the end
+    run(readings)
+    first = owners()
+    assert first == {SESSION_A: "claude", SESSION_B: "claude", SESSION_C: None,
+                     SESSION_D: "claude"}
+    run(readings, rebuild=True, workers=1)
+    assert owners() == first
+    pooled = run(readings, rebuild=True, workers=2)
+    assert pooled.workers == 2 and owners() == first
+
+
+def test_a_readings_store_that_cant_be_read_keeps_stored_accounts_and_gives_new_files_none(
+        readings, roots):
+    put_span("claude", SPAN)
+    begun(roots["claude"], SESSION_A, SPAN - 500)
+    begun(roots["claude"], SESSION_B, SPAN + 100)
+    run(readings)
+    assert owners() == {SESSION_A: "claude", SESSION_B: None}
+    conn = readings_store.open_store()
+    try:
+        conn.execute(f"PRAGMA user_version = {len(readings_store.STEPS) + 1}")
+    finally:
+        conn.close()
+
+    begun(roots["claude"], SESSION_C, SPAN - 500)
+    rollout(roots["codex"], THREAD_A)
+    result = run(readings)
+    assert result.readings_error is not None
+    assert result.readings_error.startswith("sign-in spans: ")
+    assert owners() == {SESSION_A: "claude", SESSION_B: None, SESSION_C: None,
+                        THREAD_A: "codex"}
+
+
+def test_a_pass_with_no_readings_store_creates_none_and_files_by_its_lane(readings, roots):
+    begun(roots["claude"], SESSION_A, SPAN + 100)
+    result = run(readings)
+    assert result.readings_error is None and owners() == {SESSION_A: "claude"}
+    assert not readings_store.path().exists()
+
+
+def test_a_span_of_a_harness_with_no_sign_in_command_changes_none_of_its_files(
+        readings, roots):
+    rollout(roots["codex"], THREAD_A)
+    put_span("codex", 0.0, harness="codex")
+    put_span("claude", 0.0)
+    begun(roots["claude"], SESSION_A, SPAN)
+    run(readings)
+    assert owners() == {THREAD_A: "codex", SESSION_A: None}
