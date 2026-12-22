@@ -23,8 +23,8 @@ from moxi_dev.testing import toml_string, wait_for
 import launcher_fake_turns as fake_turns
 import launcher_starts as starts
 from launcher_fake_harness import Harness, run_child
-from moxi_launcher import (api, catalog, children, cli, first, presets, skills, slots,
-                           store, targets)
+from moxi_launcher import (api, catalog, children, cli, first, presets, scratch, skills,
+                           slots, store, targets)
 from moxi_launcher import accounts as launch_accounts
 from moxi_launcher.api import LaunchRequest, ReplayRequest
 from moxi_launcher.compose import Context, claude, codex, common
@@ -340,7 +340,8 @@ def test_a_terminal_launch_becomes_the_harness(tmp_path, work, harness, monkeypa
     assert got.pid_started is not None and got.session_id == SID
     assert got.argv == seen["preview"]
     assert got.env == {"MOXI_USAGE_WARN_AT": "2x", "MOXI_LAUNCHER_REQUEST": "r1",
-                       claude.DISABLE_AUTO_COMPACT_ENV: "1"}
+                       claude.DISABLE_AUTO_COMPACT_ENV: "1",
+                       "MOXI_LAUNCHER_SCRATCH": str(scratch.place_of("r1"))}
     prompt = common.prompt_path(targets.runs_dir(), "r1")
     assert Path(prompt).exists() and "--append-system-prompt-file" in run["argv"]
     if os.name == "posix":

@@ -21,7 +21,8 @@ when `claude` isn't on PATH, Codex's when `codex_user.installed` says no, OpenCo
 again once that harness is installed. Codex's terminal-shell line goes all the same. Each step runs whatever the one before it did, and
 `setup()` returns 1 when any failed.
 
-`teardown()` takes turns' hook and its terminal-shell line out of the user's Codex config, its
+`teardown()` takes the cloud hook and its seal out of Claude Code's user settings
+(`claude_cloud.disable`), turns' hook and its terminal-shell line out of the user's Codex config, its
 plugin out of the user's OpenCode plugin folder and its extension out of Pi's extensions folder, whether or not that harness is still installed, then runs
 Claude's teardown, which removes the marketplace and every placement of turns'. A step
 that fails stops the uninstall.
@@ -114,6 +115,16 @@ def _pi_step() -> bool:
 
 def teardown() -> int:
     """turns' `TEARDOWN`. Returns 0, or 1 when a step failed, which stops the uninstall."""
+    from . import claude_cloud
+
+    try:
+        for line in claude_cloud.disable():
+            print(f"turns: {line}")
+    except claude_cloud.CloudHookError as exc:
+        print(f"turns: cannot remove the cloud hook: {exc}. Fix that and uninstall again, "
+              "or uninstall without it: moxi uninstall turns --skip-teardown",
+              file=sys.stderr)
+        return 1
     try:
         for line in codex_user.remove():
             print(f"turns: {line}")

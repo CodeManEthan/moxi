@@ -82,6 +82,17 @@ lane is not a live agent binding. The credential chain reads that token from the
 environment first, then the user's keychain, then the token store. A token copied off the machine is still a
 credential for this same-user trust boundary, not a new identity system.
 
+A message on the operator's lane may carry the person mark: the terminal's `moxi comms
+send` and `moxi comms reply` set it when Moxi's person test holds in that terminal, and
+the comms page sets it when its request carries the mark of a page opened by the person.
+The daemon keeps it beside the operator's credential, on that lane alone, and refuses it
+beside any other name. A caller of comms' API sets none. The mark is asserted by whoever
+posts on the lane, so it is as strong as the operator's credential and no stronger: any
+program of your user that reads the credential, one an agent starts included, can post
+as the operator and set the mark. `moxi comms send` refuses the lane inside a session,
+and a page signed in without the mark posts with none, so setting it takes a program
+written for it.
+
 The keychain step runs only from the account's default comms home. Any other home,
 including a test or probe home, uses the chain's other steps. The state directory is
 moved by `MOXI_COMMS_HOME`, `MOXI_COMMS_STATE_HOME`, `MOXI_HOME` or `XDG_STATE_HOME`,
@@ -225,8 +236,9 @@ from the internet through the connector, behind its sign-in.
   agent that deliberately starts a process outside its own session's tree (`setsid`,
   `systemd-run --user`), or any other process of your user outside every session, still
   passes it: the same boundary as your own lane and the reserved names above.
-- While the connector is down, any process of your user can bind that name, as with any
-  name; the connector's status names whoever holds it.
+- While the connector module is installed, only the connector binds its names: a session
+  that asks for one is refused, and mail for it waits in comms until the connector binds
+  it. The connector's status still names whoever holds a name.
 - With `[connector] identities` listing names, the tools act for several names, and a
   call picks one by its Moxi identifier. A call reads only the mail of the name its
   identifier picks, and sends only as that name. The identifier is a selector, not a

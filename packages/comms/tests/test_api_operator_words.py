@@ -9,7 +9,7 @@ import pytest
 from conftest import wait_until, write_config
 
 from moxi import config as moxi_config
-from moxi_comms import api, directory, words
+from moxi_comms import api, directory, name_holders, words
 from moxi_comms.paths import comms_db
 
 APP, RELAY, OTHER = "claude-app", "relay", "herald"
@@ -48,8 +48,11 @@ def relays(*names) -> None:
 
 
 def held(rig, name: str):
-    """A session holding the global `name`."""
-    return rig.shim(name=name, global_=True)
+    """A session holding the global `name`, bound as the daemon binds it without the
+    connector module, so a name the connector acts for binds too."""
+    with pytest.MonkeyPatch.context() as absent:
+        absent.setattr(name_holders, "connector_installed", lambda: False)
+        return rig.shim(name=name, global_=True)
 
 
 def let_go(rig, shim, name: str) -> None:

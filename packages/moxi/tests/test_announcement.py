@@ -48,6 +48,7 @@ EVERY_NEW_NAME = {
     "INTERNAL_ENV": "{'MOXI_ALPHA_NAME': 'launcher stamp', 'MOXI_ALPHA_PIN_': 'pins'}",
     "CONFIG_CHECK": "'moxi_alpha.settings:check'",
     "CONFIG_TABLES": "{'defaults': 'moxi_alpha.tables:DEFAULTS'}",
+    "CONFIG_FENCE": "'moxi_alpha.settings:fence'",
     "QUESTIONS": "{'relay.enabled': 'Run the relay?', 'rows.backup': 'Back up rows?'}",
     "QUESTIONS_YES": "('relay.enabled',)",
 }
@@ -68,7 +69,7 @@ def test_known_holds_every_name_once_in_order():
     assert list(modules.KNOWN)[:11] == [
         "ANNOUNCES", "INTERFACES", "API", "CLI", "SUMMARY", "OPTIONAL", "GATED",
         "INTERNAL_ENV", "SETTINGS", "SETUP", "SEGMENT"]
-    assert len(modules.KNOWN) == 28
+    assert len(modules.KNOWN) == 29
     assert isinstance(modules.KNOWN, MappingProxyType)
     found_fields = set(modules.Found._fields)
     for name in modules.KNOWN:
@@ -83,7 +84,8 @@ def test_today_s_ten_names_load_with_every_new_field_empty(site):
     for attr in ("daemons", "timers", "health", "stores", "budgets", "components",
                  "session_env", "config_tables", "questions"):
         assert dict(getattr(found, attr)) == {}, attr
-    for attr in ("units_from", "doctor", "skills", "page", "teardown", "config_check"):
+    for attr in ("units_from", "doctor", "skills", "page", "teardown", "config_check",
+                 "config_fence"):
         assert getattr(found, attr) is None, attr
     assert found.reserved_names == () and found.questions_yes == ()
 
@@ -126,6 +128,7 @@ def test_a_module_with_every_new_name_loads(site):
     assert found.questions["rows.backup"] == "Back up rows?"
     assert found.questions_yes == ("relay.enabled",)
     assert found.config_check == "moxi_alpha.settings:check"
+    assert found.config_fence == "moxi_alpha.settings:fence"
     assert dict(found.config_tables) == {"defaults": "moxi_alpha.tables:DEFAULTS"}
 
 
@@ -415,6 +418,7 @@ TIMER = "'command': 'moxi-alpha-sweep', 'every': '5m', 'switch': 'sweep.on'"
     ({"TEARDOWN": "'teardown'"}, "TEARDOWN"),
     ({"CONFIG_CHECK": "'moxi_alpha.settings'"}, "CONFIG_CHECK"),
     ({"CONFIG_CHECK": "len"}, "CONFIG_CHECK"),
+    ({"CONFIG_FENCE": "'moxi_alpha.settings'"}, "CONFIG_FENCE"),
     ({"CONFIG_TABLES": "{'Defaults': 'moxi_alpha.tables:DEFAULTS'}"}, "CONFIG_TABLES"),
     ({"CONFIG_TABLES": "{'launch.defaults': 'moxi_alpha.tables:DEFAULTS'}"},
      "CONFIG_TABLES"),

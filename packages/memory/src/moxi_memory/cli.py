@@ -17,6 +17,7 @@
                                  [--like NAME] [--replace]
     moxi memory snapshot check NAME --session ID... [--prompt-file FILE]
     moxi memory snapshot list
+    moxi memory snapshot probe
     moxi memory snapshot show NAME
     moxi memory snapshot remove NAME [--force]
 
@@ -86,6 +87,14 @@ through the live sessions (`moxi_memory.snapshot_check`): the session `--session
 the others it names again, and their subagents. It prints a line saying whether the run
 leaked, each flag, and the lists a person reads, then exits 0 with no flag and 1 with any;
 a check it can't run prints why and exits 3.
+
+`snapshot probe` runs inside a sandboxed seat, as the launch's probe turn runs it
+(`moxi_memory.snapshot_sandbox`): it tries the run's canary and a write and read in the
+run's `state/`, appends its line, kind `launch`, to the run's `sandbox-signs.jsonl`,
+prints what each part got, and exits 0 when the canary was refused and the run written
+and read, else 1; outside a seat it exits 3. Every other command started in a sandboxed
+seat (`MOXI_MEMORY_SNAPSHOT_SANDBOXED` set) first writes such a line, kind `seat`, and
+exits 3 when it can read the canary, since it then runs outside the sandbox.
 
 `status` prints the index's rows, reads and backlog, whether the first full read has
 finished, whether a rebuild is running, a request waiting, the session table's counts
@@ -235,7 +244,7 @@ def _search(args, out, prog: str) -> int:
         print(json.dumps({
             "tokens": list(result.tokens), "rows": result.rows,
             "hits": [{"harness": h.harness, "held_in": h.held_in,
-                      "session_id": h.session_id,
+                      "is_cloud": h.is_cloud, "session_id": h.session_id,
                       "agent_id": h.agent_id, "time": h.time,
                       "at": None if h.time is None else searching.stamp(h.time),
                       "project": h.project, "kind": h.kind, "writer": h.writer,
@@ -259,7 +268,7 @@ def _search(args, out, prog: str) -> int:
             print(f"fewer than {args.limit} hits had every word; the rest have any word",
                   file=out)
         harness_label = (f"{hit.harness} {hit.held_in}"
-                         if hit.held_in in ("cowork", "uploaded")
+                         if hit.held_in in ("cowork", "uploaded", "cloud")
                          else hit.harness)
         print(f"{n}. {harness_label}  {hit.session_id}  {show(hit.time)}  "
               f"{hit.project or '-'}  {_kind(hit)}", file=out)
@@ -640,6 +649,32 @@ def _snapshot_check(args, out, prog: str) -> int:
     return codes.ERROR if checked.leaked else codes.OK
 
 
+def _snapshot_probe(args, out, prog: str) -> int:
+    import os
+
+    from . import snapshot_sandbox
+
+    run = snapshot_sandbox.seat_run(os.environ)
+    if not run:
+        print(f"{prog} snapshot probe: this process runs in no memory snapshot seat "
+              f"({snapshot_sandbox.SNAPSHOT_ENV} is not set)", file=sys.stderr)
+        return codes.REFUSED
+    try:
+        found = snapshot_sandbox.probe_sandbox(run, kind=snapshot_sandbox.KIND_LAUNCH)
+    except OSError as exc:
+        print(f"{prog} snapshot probe: its line can't be written to the run's "
+              f"{snapshot_sandbox.SIGNS} ({exc.strerror or exc})", file=sys.stderr)
+        return codes.ERROR
+    print(f"canary: {found.canary} ({found.canary_says})", file=out)
+    print(f"run state written: {'yes' if found.run_written else 'no'}, read back: "
+          f"{'yes' if found.run_read else 'no'}", file=out)
+    print(f"line: {found.signs}", file=out)
+    if not found.ok:
+        print(f"{prog} snapshot probe: {'; '.join(found.failed())}", file=sys.stderr)
+        return codes.ERROR
+    return codes.OK
+
+
 def _snapshot_list(args, out, prog: str) -> int:
     from . import snapshot
 
@@ -739,6 +774,7 @@ _SNAPSHOT_VERBS = {
     "add": _snapshot_add,
     "check": _snapshot_check,
     "list": _snapshot_list,
+    "probe": _snapshot_probe,
     "remove": _snapshot_remove,
     "show": _snapshot_show,
 }
@@ -926,6 +962,12 @@ def _parser(prog: str) -> argparse.ArgumentParser:
                     "that no longer check out, and old-schema when this memory can't read "
                     "it. Writes nothing.")
     p = snapshot_verbs.add_parser(
+        "probe", help="probe a sandboxed seat's OS sandbox",
+        description="Inside a sandboxed seat: try the run's canary and a write and read "
+                    "in the run's state/, and append the line to the run's "
+                    "sandbox-signs.jsonl. Exits 0 only when the canary was refused and "
+                    "the run written and read.")
+    p = snapshot_verbs.add_parser(
         "show", help="show one memory snapshot",
         description="Show what the memory snapshot NAME holds and left out, and which of "
                     "its transcript files no longer check out. Writes nothing.")
@@ -954,6 +996,19 @@ def _positive(text: str) -> int:
     return n
 
 
+def _sandbox_refusal(args) -> str | None:
+    """In a sandboxed seat, every command but the probe probes first (`seat_refusal`)."""
+    import os
+
+    from . import snapshot_sandbox
+
+    if not snapshot_sandbox.seat_sandboxed(os.environ):
+        return None
+    if args.verb == "snapshot" and args.snapshot_verb == "probe":
+        return None
+    return snapshot_sandbox.seat_refusal(os.environ)
+
+
 def main(argv: Sequence[str] | None = None, *, prog: str = "moxi memory") -> int:
     from moxi.config import ConfigError
 
@@ -961,6 +1016,10 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi memory") -> int
         args = _parser(prog).parse_args(argv)
     except SystemExit as exc:
         return exc.code if isinstance(exc.code, int) else codes.USAGE
+    refused = _sandbox_refusal(args)
+    if refused is not None:
+        print(f"{prog} {args.verb}: {refused}", file=sys.stderr)
+        return codes.REFUSED
     try:
         return _VERBS[args.verb](args, sys.stdout, prog)
     except ConfigError as exc:

@@ -757,6 +757,11 @@ turns asks once, when the session starts; it then runs in those sessions with no
 and no entry on `guards.run`. `moxi doctor turns` asks that function in its own
 environment, so a guard on only in certain sessions reads off there.
 
+A judge that can't check a call raises; None means it looked and lets the call run. With
+`on_error = "allow"` the call still runs on your machine, and the agent reads a line that
+says it ran unchecked. A judge that answers None when something it needs is missing hides
+that, and in a cloud session (below) its None lets the call run with nobody asked.
+
 A guard's judge that needs to know where a call writes reads it with
 `touched_files(call)`: one `TouchedFile(path, kind, text)` per file the call touches, in
 its order. Claude Code's `Write`, `Edit` and `NotebookEdit` and OpenCode's `write` and
@@ -1042,6 +1047,54 @@ reports failed fails the row with OpenCode's reason, and when OpenCode can't be 
 the row warns that activation is unconfirmed at best, never passes. On OpenCode 2,
 turns' guard plugin loads and refuses covered calls; turns' host doesn't run on
 OpenCode 2 yet, and the doctor's OpenCode binary row fails there.
+
+### In a Claude Code cloud session
+
+The same guards, with the same settings, can decide in Claude Code's cloud sessions, where
+a call that passes them then runs without waiting for you. A cloud setup script turns it
+on: on your machine it asks `moxi_turns.cloud_guards()` which guards are on for Claude
+Code and what they need there, and in the session it installs the modules, sets the
+settings, writes your guard files, and ends with `moxi turns cloud-hook enable --expect -`,
+which reads on stdin the *expectations*, a digest of each of those.
+
+`enable` places a hook in Claude Code's user `settings.json` at two points, `PreToolUse`
+and `PermissionRequest`, beside any hooks of yours. It then loads the guards and compares
+them with the expectations. Only when everything matches does it write them to turns'
+state folder as the **seal** (`cloud-seal.json`); else it says what differs and exits 1.
+It needs a POSIX shell, so on Windows it is refused. `moxi turns cloud-hook disable` takes
+the hook and the seal out, and so does `moxi uninstall turns`. Before each write, the
+settings file as it was is kept in turns' state folder (`claude-settings`, the last five).
+
+The hook runs `moxi-turns-ping --guards-only --harness claude`, which judges the call in a
+process of its own and answers:
+
+- **Refused**, when a guard refuses it, sealed or not, also when another guard then runs
+  past the check's time. The agent reads why.
+- **Allowed**, only when `CLAUDE_CODE_REMOTE` is `true`, the seal still matches the guards,
+  settings and files loaded for this call, and every guard that covers the call judged it
+  and let it through.
+- **No answer** in every other case, and Claude Code asks or decides as it does without
+  the hook: a guard broke or ran out of time, a setting or a guard file changed, turns'
+  config doesn't read, or a guard that needs the session's endpoint covers the call
+  (question mode, the run limit).
+
+When Claude Code would ask you about a call, the hook gives the ask to your ask-step guards
+alone. It can refuse the ask and never approves it. While the seal holds, those guards are
+told the session's mode is `bypassPermissions`, since nobody watches; plan mode stays
+`plan`.
+
+Put a changed setting back and the seal matches again. Any other change to a guard, its
+settings or its file needs a new script. `moxi_turns.cloud_hook()` says whether the guards
+decide in this session, and why not. It sees `disableAllHooks` in Claude Code's user
+settings, but not in a repository's own, which stops the hook just the same. A guard is on only as your config says: launch stamps
+on your machine play no part. `cloud_guards()` refuses, with every reason, a guard whose
+module hasn't said which settings it depends on (`SETTING_KEYS`, beside its `GUARDS`), a
+setting that names a path outside your home folder, a guard that doesn't load, a guard file
+that isn't UTF-8 text, and a machine where no guard judges calls before they run.
+
+A guard file of yours is compared by the text it was loaded from, and a module's guard by
+its id and settings, not its code. A file yours imports, a program it runs or a variable
+it reads isn't compared, so have its judge raise when one is missing.
 
 ## A child's report
 

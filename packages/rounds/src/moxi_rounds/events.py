@@ -44,9 +44,14 @@ TYPES = _types(
     # flow has no design step the checklist marks it was opened with (`marked`), and
     # `ruling_search`, true where its design's trace check asks for the ruling search;
     # a round opened without it is never held for one.
+    # `small_fixes` lists the projects whose setting was "grouped" at the opening,
+    # `fix_group` the names of the small fixes of a group's round, and `broken` (use,
+    # data or landings) with `proof`, a pointer, what an opening past the small fixes'
+    # list says is broken now; each written only then.
     EventType("round.opened",
               ("description", "flow", "steps", "parent", "inherits", "record", "lead",
-               "marked", "ruling_search"),
+               "marked", "ruling_search",
+               "small_fixes", "fix_group", "broken", "proof"),
               required=("description", "flow", "steps")),
     # The round's own lead was set or changed: the new name (`lead`) and the round's
     # own lead before, None when it had none (`was`). A lead is a record the leads
@@ -159,6 +164,17 @@ TYPES = _types(
     # log it names the `stage` it marks; in a project's it names none, and is of every
     # stage of the project. The newest of a stage, or of a project, is what stands.
     EventType("hold.marked", ("stage", "state", "record"), required=("state", "record")),
+    # The small fixes' list, in a project's log: a fix put on it with its `name`,
+    # `packages`, `files`, `text`, the pointer `see` and the build it comes `after`;
+    # a group's claim of fixes, with the group's round, its `packages`, `branch` and the
+    # `names` in it; a fix of a group sent `back` to wait, with the group's round and the
+    # `reason`; and a waiting fix taken `off`, with the `reason`.
+    EventType("fix.added", ("name", "packages", "files", "text", "see", "after"),
+              required=("name", "packages", "files", "text")),
+    EventType("fix.back", ("name", "round", "reason"), required=("name", "reason")),
+    EventType("fix.grouped", ("round", "packages", "branch", "names"),
+              required=("round", "packages", "branch", "names")),
+    EventType("fix.off", ("name", "reason"), required=("name", "reason")),
     # A ruling: its id and sentence, the pointer to where the operator said it, a reason,
     # the repos and paths or the stages it applies to, its kind (of substance, or an act
     # on the process) and the item it rules, the key of the option an answer chose, and
@@ -177,14 +193,15 @@ TYPES = _types(
     # `<round>:C<n>`. A ruling
     # that replaces an earlier one names it in `supersedes`, and one that takes an
     # earlier one back in `revokes`; the earlier ruling's line is never changed. `said`
-    # holds the operator's words, and the ask they answered, as whoever heard them
-    # wrote them down. `tags` are the ruling's index words, written only when it has
-    # some.
+    # holds the operator's words, and the ask they answered; `said_from` says where
+    # they came from, `message` (copied from the comms message of `record`) or `typed`
+    # (by whoever recorded it), and is absent from a line written before it was kept.
+    # `tags` are the ruling's index words, written only when it has some.
     EventType("ruling.recorded",
               ("id", "text", "record", "reason", "scope", "stages", "kind", "rules",
                "chose", "question", "state", "until", "blocks", "covers", "supersedes",
                "revokes", "moved_to", "was", "flow", "steps", "build", "head",
-               "settlement", "answered_by", "said", "tags"),
+               "settlement", "answered_by", "said", "said_from", "tags"),
               required=("id", "record", "kind")),
     # A ruling's tags were set: the ruling's `id` and its `tags` from then on, an empty
     # list for none. Tags are an index, not the operator's words, so the event carries

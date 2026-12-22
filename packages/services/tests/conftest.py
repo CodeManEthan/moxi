@@ -57,7 +57,7 @@ def comms(monkeypatch):
     from moxi_services import approvals
 
     held = {"api": None, "real": approvals.comms_api}
-    monkeypatch.setattr(approvals, "comms_api", lambda: held["api"])
+    monkeypatch.setattr(approvals, "comms_api", lambda interface=None: held["api"])
     return held
 
 

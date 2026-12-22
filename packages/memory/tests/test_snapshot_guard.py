@@ -1,7 +1,8 @@
 """The snapshot-read guard: in a snapshot seat, a call that reads, searches or writes a
 live place the run's protected paths name is refused, a read in the snapshot's frozen
 notes passes, a write in the snapshot outside the run's work folder is refused, a loopback address is refused,
-and a call it can't judge is refused. Outside a seat it never acts. Calls are turns' own
+a sandboxed seat's write to a Claude Code settings file is refused, and a call it can't
+judge is refused. Outside a seat it never acts. Calls are turns' own
 `ToolCall`; turns' guard loader reads the installed entry points."""
 
 import importlib
@@ -17,7 +18,8 @@ from moxi import modules
 from moxi.paths import Layout, claude_home
 from moxi_sessions import api as sessions
 
-from moxi_memory import index, links, module, snapshot, snapshot_guard, snapshot_seat
+from moxi_memory import (index, links, module, snapshot, snapshot_guard, snapshot_sandbox,
+                         snapshot_seat)
 
 turns = modules.load("turns").api
 readguard = importlib.import_module("moxi_sessions.readguard")
@@ -553,6 +555,68 @@ def test_memory_declares_the_seat_variable_a_launch_stamps():
     assert snapshot_guard.SNAPSHOT_ENV in module.INTERNAL_ENV
     assert snapshot_seat.SNAPSHOT_ENV == snapshot_guard.SNAPSHOT_ENV
     assert snapshot_guard.SNAPSHOT_ENV in modules.session_env()
+
+
+# -- a sandboxed seat's Claude Code settings files -------------------------------------
+
+@pytest.fixture
+def sandboxed_seat(tmp_path, monkeypatch):
+    """A seat like `seat`, made sandboxed. The sandbox runs on Linux and macOS; the guard's
+    part of it is read here on every system, so the run is made as on Linux."""
+    monkeypatch.setattr(snapshot_sandbox, "_platform", lambda: "linux")
+    root = links.load(links.NOTES, snapshot.NOTES_INTERFACE).api.root()
+    root.mkdir(parents=True, exist_ok=True)
+    (Path(sessions.root("claude")) / "-p").mkdir(parents=True, exist_ok=True)
+    repo = tmp_path / "proj"
+    (repo / "sub").mkdir(parents=True)
+    _git(repo, "init", "-q", "-b", "main")
+    (repo / "sub" / "README").write_text("readme\n")
+    _git(repo, "add", "sub/README")
+    _git(repo, "commit", "-q", "-m", "readme", when=int(AT) - 100)
+    added = snapshot.add(snapshot.Ask(name="g5", at=AT, repo_dirs=(str(repo),)))
+    with snapshot_seat.make_snapshot_run("g5", launch_id="l5", work_dir=repo / "sub",
+                                         sandboxed=True) as run:
+        yield Seat(run, run.plan.seat_dir, added.path)
+
+
+def settings_files(seat) -> list[Path]:
+    """A settings file at the clone root, in the working folder, in the run's work/ and in
+    the harness's own folder."""
+    clone = seat.work.parent
+    home = snapshot_sandbox.harness_home(seat.env)
+    assert home is not None
+    return [clone / ".claude" / "settings.json", seat.work / ".claude" / "settings.local.json",
+            clone.parent / ".claude" / "settings.json", home / "settings.json",
+            home / "settings.local.json"]
+
+
+def test_a_sandboxed_seats_write_or_edit_to_a_claude_settings_file_is_refused(
+        sandboxed_seat):
+    for path in settings_files(sandboxed_seat):
+        for tool, tool_input in (
+                ("Write", {"file_path": str(path), "content": "{}"}),
+                ("Edit", {"file_path": str(path), "old_string": "a", "new_string": "b"})):
+            reason = sandboxed_seat.judge(tool, tool_input)
+            assert reason is not None and "a Claude Code settings file" in reason, (tool, path)
+    relative = sandboxed_seat.judge("Write", {"file_path": ".claude/settings.json",
+                                              "content": "{}"})
+    assert relative is not None and "settings file" in relative
+
+
+def test_a_sandboxed_seats_other_writes_in_its_clone_pass(sandboxed_seat):
+    work = sandboxed_seat.work
+    for path in (work / "notes.md", work / ".claude" / "commands" / "x.md",
+                 work / "settings.json"):
+        assert sandboxed_seat.judge("Write", {"file_path": str(path), "content": "x"}) is None
+    assert sandboxed_seat.judge("Read", {"file_path": str(work / ".claude" / "settings.json")
+                                         }) is None
+
+
+def test_an_unsandboxed_seat_writes_its_settings_files(seat):
+    clone = seat.work
+    home = snapshot_sandbox.harness_home(seat.env)
+    for path in (clone / ".claude" / "settings.json", home / "settings.json"):
+        assert seat.judge("Write", {"file_path": str(path), "content": "{}"}) is None, path
 
 
 # -- Windows' and macOS' path forms ----------------------------------------------------
