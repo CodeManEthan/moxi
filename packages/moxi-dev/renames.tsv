@@ -9235,6 +9235,14 @@ turns	packages/turns/tests/test_acp_chat.py	assert item["state"] == "closed" and
 turns	packages/turns/tests/test_acp_chat.py	self.closed = 0	keep	closed	closed
 turns	packages/turns/tests/test_acp_chat.py	self.closed += 1	keep	closed	closed
 turns	packages/turns/tests/test_acp_chat.py	until(lambda: found.closed == 1)	keep	closed	closed
+turns	packages/turns/tests/test_unix_link.py	self.closed = []	keep	closed	closed
+turns	packages/turns/tests/test_unix_link.py	self.closed.append(handle)	keep	closed	closed
+turns	packages/turns/tests/test_unix_link.py	self.closed = False	keep	closed	closed
+turns	packages/turns/tests/test_unix_link.py	self.closed = True	keep	closed	closed
+turns	packages/turns/tests/test_unix_link.py	assert sock.closed	keep	closed	closed
+turns	packages/turns/tests/test_unix_link.py	assert api.closed == []	keep	closed	closed
+turns	packages/turns/tests/test_unix_link.py	assert api.closed == [41]	keep	closed	closed
+turns	packages/turns/tests/test_unix_link.py	assert not sock.closed	keep	closed	closed
 turns	packages/turns/tests/test_acp_interactions.py	go_on.set()	keep	set	set
 turns	packages/turns/tests/test_acp_interactions.py	judging.set()	keep	set	set
 turns	packages/turns/tests/test_shipped_guards.py	"any", ("prompts",), "deny", "guards.question_mode")	keep	any	any

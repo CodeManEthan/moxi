@@ -785,10 +785,9 @@ turns' hook; when Codex can't be asked it reads the files and warns. A Codex hoo
 can't start lets the call run: Codex decides that, and turns can't change it. So `moxi
 doctor turns` runs the hook's command through that shell on every run (the "Codex hook
 runs" row), and `moxi install turns` runs it after writing the hook and exits 1 when the
-ping doesn't answer; the hook stays written. On Windows the doctor
-can't ask Codex yet (it reaches Codex's app-server by a Unix socket), so there the row
-reads the files and warns at best; the "Codex hook runs" row still runs the hook's
-command there. The row also fails when the ping the hook names is
+ping doesn't answer; the hook stays written. The doctor reaches Codex's app-server
+through the same Unix-socket link on Linux, macOS and Windows. The "Codex hook runs"
+row also runs the hook's command there. The row fails when the ping the hook names is
 gone, as after the environment that wrote it moved. If you turn turns' hook off in Codex's
 hook review, `moxi install turns` turns it back on; it leaves your own hooks' settings as
 they are. Code mode's `wait` reaches no hook.
@@ -1461,7 +1460,9 @@ reports nothing, since turns' route is not the gateway's.
   `turns.codex_host_refusal()` gives no reason. The Codex host runs on Linux and macOS. On
   Windows it doesn't run yet: there `codex_host_available()` answers False and
   `codex_host_refusal()` says why, `moxi-turns-codex-host` exits 1 with that reason before
-  it opens anything, and `moxi doctor turns` shows a `Codex host` row, `off`, with it.
+  it opens anything, and `moxi doctor turns` shows a `Codex host` row, `off`, with it. The
+  app-server client link itself runs there, so the doctor and the short rate-limit pull
+  can reach Codex.
 - Claude Code sessions need Claude Code with the two plugins loaded. The plugins are
   TypeScript hook modules (`hooks/register.ts`) that Claude Code loads itself. They have
   been run against Claude Code 2.1.296; `moxi doctor turns` says `ok` for that version
