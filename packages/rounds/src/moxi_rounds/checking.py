@@ -1827,7 +1827,8 @@ def _check_run(name: str, stage: str, *, by: str, step: str | None = None,
             looks[0].handed = found.handed
             if not pick_read:
                 *picked, pick_failed = _read_pick(found, settings=settings, say=say)
-                if drives:
+                # A check by CI runs its local part here and asks no place.
+                if drives and found.ci is None:
                     choice = _places_look(found, picked[0], settings=settings, again=again,
                                           say=say, full=full, pick_failed=pick_failed)
                 pick_read = True
