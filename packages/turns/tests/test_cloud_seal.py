@@ -380,7 +380,9 @@ def test_a_seal_with_one_part_wrong_does_not_hold(vm, change):
     assert vm.why()
 
 
-@pytest.mark.parametrize("text", ["", "{", "null", "[]", "{}", "[" * 100_000, "\udcff"])
+@pytest.mark.parametrize("text", ["", "{", "null", "[]", "{}",
+                                  pytest.param("[" * 100_000, id="nested-too-deep"),
+                                  "\udcff"])
 def test_a_seal_that_does_not_read_or_is_gone_does_not_hold(vm, text):
     path = claude_cloud.seal_path(vm.env)
     path.write_bytes(text.encode("utf-8", "surrogateescape"))

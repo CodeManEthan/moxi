@@ -348,8 +348,11 @@ def command(cloud, *more: str, point: str = "pre") -> list[str]:
 
 
 def spawn(cloud, data, *more: str, point: str = "pre"):
-    return subprocess.run(command(cloud, *more, point=point), input=json.dumps(data).encode(),
-                          capture_output=True, env=cloud.session, timeout=60)
+    """The command run to its end. Its wall is far off unless `more` sets one, so a slow
+    start on a busy machine is never taken for the check's own silence."""
+    return subprocess.run(command(cloud, "--wait-s", "40", *more, point=point),
+                          input=json.dumps(data).encode(), capture_output=True,
+                          env=cloud.session, timeout=60)
 
 
 def test_the_guards_see_the_sessions_env(cloud):
