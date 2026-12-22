@@ -73,7 +73,8 @@ runs to read completed, and only on a later pass reruns their failed and cancell
 An accepted cancel is asked again only after its recorded command bound; a refusal is
 asked again on the next pass. A cancellation the lander recorded does not turn a gate
 cancelled, while a gating job cancelled elsewhere does. A second red after the one rerun
-takes the focused-retest path, after the same cancel and wait. An absent read ends the
+takes the focused-retest path, after the same cancel and wait, once no red job is owed
+its try (**Red**). An absent read ends the
 batch, so the next pass pushes it again under the next batch number; a second absent in
 a row pauses the queue. Rounds sets no limit on a pending gate; the CI's own job limits
 end one. A read that fails
@@ -196,7 +197,10 @@ pass is not short.
 
 **Red** (`red`): a candidate whose CI reads red, or whose `ci.local` failed, has its
 failed jobs rerun once (for `local`, its local check started again at once, beside the
-pass); green then lands. Still red,
+pass); green then lands. Still red once its local check is known and green, while every
+red gating job ended cancelled in its attempt before (it gave no verdict there), each is
+rerun alone by job, one at a time, at most `UNTRIED_RERUNS_MAX` times, and the run read
+again (`rerun_untried_jobs`); the target's full run does the same. Still red,
 its failures are listed (`failures.of_run`, the local job as `local`). When the project
 declares `ci.retest`, every named test from an accepted job runs twice at the batch's
 base before the lander ranks or asks for a full run. A test that fails there is
@@ -458,6 +462,13 @@ MOVE_RERUN_REFUSALS_MAX = 2
 #: A check of whether a failed-jobs rerun left a cancelled job carried from its old
 #: attempt, or one job-specific fallback rerun it owed.
 RERUN_CANCELLED = "rerun cancelled"
+#: Why a `rerun` reran one job of a run still red after its one rerun: the job ended
+#: cancelled in its attempt before, so it had not had its try (`rerun_untried_jobs`).
+#: How many such reruns one job of a run may have, and how many of its asks the host
+#: may refuse before the red path goes on.
+UNTRIED_WHY = "untried"
+UNTRIED_RERUNS_MAX = 2
+UNTRIED_REFUSALS_MAX = 2
 #: One attempt to carry a batch onto a moved target, and a carry's check that ended for
 #: the machine, which leaves the batch for the next pass.
 CARRY, CARRY_WAIT = "carry", "carry wait"
@@ -2941,6 +2952,9 @@ class _Pass:
             return
         if not self.rerun_over(batch.runs, rerun, batch=batch.id):
             return
+        if self.rerun_untried_jobs(batch.runs, rerun, read, commit=str(batch.candidate),
+                                   batch=batch, local_red=local_red):
+            return
         found = _newest(batch.runs, FAILURES)
         if found is None:
             failures = (self.ci.failures(self.place, str(batch.candidate), read,
@@ -3530,12 +3544,15 @@ class _Pass:
                    head: str | None = None) -> bool:
         """Whether the rerun `rerun` has been read past: it reran nothing, it was
         refused, a read after it found the run going again, that run's later
-        cancellation finished, or `ABSENT_S` passed."""
+        cancellation finished, an untried job was rerun after it, or `ABSENT_S`
+        passed."""
         if not rerun.get("runs") or rerun.get("code") not in (None, 0):
             return True
         after = runs[next(index for index, one in enumerate(runs) if one is rerun) + 1:]
         if any(one.get("kind") == READ and one.get("reading") == ci.PENDING
                for one in after):
+            return True
+        if _newest(after, RERUN, why=UNTRIED_WHY) is not None:
             return True
         if any(one.get("state") == "done"
                for one in self.read_cancel_records(batch=batch, head=head)):
@@ -3660,6 +3677,115 @@ class _Pass:
                      f"{due.get('name')} failed: {said.said}")
         return True
 
+    def rerun_untried_jobs(self, runs: list[dict], rerun: dict, read: queue_ci.Read, *,
+                           commit: str, batch: queue_file.Batch | None = None,
+                           head: str | None = None, local_red: bool = False) -> bool:
+        """Rerun a red job that has not had its try, alone; whether to wait.
+
+        Called once a red read is past its one rerun `rerun`. A job ended cancelled
+        has given no verdict, so a gating job (picked as `queue_ci.QueueCi.failures`
+        picks them) that is red now and ended cancelled in its attempt before is rerun
+        by job (`queue_ci.QueueCi.rerun_job`), one at a time and only while no run
+        goes, at most `UNTRIED_RERUNS_MAX` times. Each ask is a `rerun` record with
+        `why` `UNTRIED_WHY` naming the job's attempt it follows, so its next attempt is
+        told by its start time; until that shows, for `ABSENT_S` at most, the lander
+        waits. Nothing is rerun, and the red path goes on, when any red gating job
+        failed in its attempt before, has no attempt before it, has had its reruns or
+        has had `UNTRIED_REFUSALS_MAX` asks refused; and when `ci.local` is red, the one
+        rerun was refused or the failures are listed already. A refused ask is asked
+        again on the next pass; a failed read of the jobs waits for it.
+        """
+        if local_red or read.word not in (ci.RED, queue_ci.CANCELLED):
+            return False
+        if not rerun.get("runs") or rerun.get("code") not in (None, 0):
+            return False
+        before = {(str(one.get("run")), str(one.get("name"))): one
+                  for one in rerun.get("before_jobs") or ()}
+        if not any(one.get("conclusion") == ci.CANCELLED for one in before.values()):
+            return False
+        after = runs[next(index for index, one in enumerate(runs) if one is rerun) + 1:]
+        if any(one.get("kind") == FAILURES for one in after):
+            return False
+        records = [one for one in after
+                   if one.get("kind") == RERUN and one.get("why") == UNTRIED_WHY]
+        what = (f"batch {batch.id}" if batch is not None
+                else f"the target at {str(head)[:12]}")
+        try:
+            latest = self.ci.latest_jobs(
+                self.place, commit, tuple(str(one) for one in rerun.get("runs") or ()))
+        except ci.ReadFailed as exc:
+            self.say(f"lander of {self.repo}: {what}: its jobs could not be read for an "
+                     f"untried job's rerun: {exc}")
+            return True
+        asked = [one for one in records if one.get("state") == "asked"]
+        if asked:
+            newest = asked[-1]
+            now_job = next((one for one in latest
+                            if str(one.get("run")) == str(newest.get("run"))
+                            and str(one.get("name")) == str(newest.get("name"))), None)
+            if now_job is None or now_job.get("started_at") == newest.get("started_at"):
+                if self.clock() - float(newest.get("at_s") or 0) < ABSENT_S:
+                    return True
+                self.say(f"lander of {self.repo}: {what}: the rerun of untried job "
+                         f"{newest.get('name')} showed no new attempt in "
+                         f"{int(ABSENT_S)} s: the run is read red")
+                return False
+        names = None
+        if read.workflows and all("jobs" in one for one in read.workflows):
+            names = {str(job.get("name")) for one in read.workflows for job in one["jobs"]}
+        due = None
+        for job in latest:
+            key = (str(job.get("run")), str(job.get("name")))
+            if ((names is not None and key[1] not in names)
+                    or job.get("status") != "completed"
+                    or job.get("conclusion") in ("success", "skipped", "neutral")):
+                continue
+            mine = [one for one in records
+                    if (str(one.get("run")), str(one.get("name"))) == key]
+            tries = [one for one in mine if one.get("state") == "asked"]
+            refusals = [one for one in mine if one.get("state") == "refused"]
+            if (len(tries) >= UNTRIED_RERUNS_MAX
+                    or len(refusals) >= UNTRIED_REFUSALS_MAX):
+                return False
+            first = before.get(key)
+            if tries:
+                earlier = tries[-1].get("conclusion")
+            elif first is None or first.get("started_at") == job.get("started_at"):
+                return False
+            else:
+                earlier = first.get("conclusion")
+            if earlier != ci.CANCELLED:
+                return False
+            due = due or job
+        if due is None:
+            return False
+        if read.going:
+            return True
+        said = self.ci.rerun_job(self.place, str(due.get("run")), str(due.get("job")),
+                                 timeout_s=self.remote_bound())
+        state = "asked" if said.code == 0 else "refused"
+        fields = {"why": UNTRIED_WHY, "state": state, "runs": [str(due.get("run"))],
+                  "run": str(due.get("run")), "job": str(due.get("job")),
+                  "name": str(due.get("name")), "started_at": due.get("started_at"),
+                  "conclusion": due.get("conclusion"), "at_s": self.clock(),
+                  "code": said.code, "said": said.said}
+        if batch is not None:
+            self.run_event(batch, RERUN, **fields)
+        else:
+            queue_file.append(self.repo, {"event": queue_file.RUN, "head": head,
+                                          "kind": RERUN, **fields}, self.env)
+        if said.code == 0:
+            count = 1 + sum(1 for one in asked
+                            if str(one.get("run")) == fields["run"]
+                            and str(one.get("name")) == fields["name"])
+            self.say(f"lander of {self.repo}: {what}: rerunning job {fields['name']} by "
+                     f"job, {count} of {UNTRIED_RERUNS_MAX}: it ended cancelled in its "
+                     "attempt before, so it has not had its try")
+        else:
+            self.say(f"lander of {self.repo}: {what}: rerun of untried job "
+                     f"{fields['name']} failed: {said.said}")
+        return True
+
     def target_failures(self, batch: queue_file.Batch, *, local: bool,
                         push: bool) -> tuple[list[dict] | None, bool, bool]:
         """The target's failures at the batch's `M`: those of its full run there
@@ -3700,7 +3826,8 @@ class _Pass:
     def read_head(self, head: str, *, push: bool = False) -> dict | None:
         """The target's full run at `head` as read: its `green` or `red` event, read once
         green, or once every gate has ended and, when red, after unfinished runs are
-        cancelled and one rerun of its failed jobs. None until then. Only the full run's
+        cancelled and one rerun of its failed jobs, and of each job owed its try
+        (`rerun_untried_jobs`). None until then. Only the full run's
         workflows are read (`read_full`), so
         a candidate's scoped run at the same commit never stands in for it, while a
         candidate's run of the full workflows there is that run. A head given up is
@@ -3739,7 +3866,7 @@ class _Pass:
                 read, head=head,
                 start=read.word in (ci.RED, queue_ci.CANCELLED) and bool(read.going)):
             return None, True
-        rerun = _newest(runs, RERUN)
+        rerun = _newest(runs, RERUN, why=None)
         if (rerun is not None and self.rerun_cancelled_jobs(
                 runs, rerun, read, commit=head, head=head)):
             return None, True
@@ -3761,6 +3888,8 @@ class _Pass:
                     "said": said.said, "before_jobs": before_jobs}, self.env)
                 return None, True
             if not self.rerun_over(runs, rerun, head=head):
+                return None, True
+            if self.rerun_untried_jobs(runs, rerun, read, commit=head, head=head):
                 return None, True
             return self.main_read(queue_file.RED, head, read,
                                   self.ci.failures(self.place, head, read,
