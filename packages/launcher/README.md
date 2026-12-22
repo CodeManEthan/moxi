@@ -2399,7 +2399,11 @@ where its command is and whether it is signed in, with the harness's own status 
 no model request. Pi's check needs a model: a launch's sign-in read passes the launch's
 model with `--model`, and a read with no model, such as `signins` itself, can't tell and
 says to pick a model or run `pi auth login <provider>`. A harness's catalog names that
-flag as `model_flag` in its `[catalog.signin]` table. A token the
+flag as `model_flag` in its `[catalog.signin]` table. Where the core's harness table
+declares the command's answer (Claude Code's `loggedIn`), that answer says signed in or
+not, whatever the exit code, as usage reads it; an answer that can't be read so, and
+every other harness's, goes by the exit code: 0 signed in, 1 signed out. A reading never
+repeats a value of that answer (an address, an organisation). A token the
 provider revoked shows when the launch fails. Each launch on another machine reads its
 harness's sign-in there before anything is written:
 

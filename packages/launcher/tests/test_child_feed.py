@@ -16,6 +16,12 @@ from moxi_launcher import children, cli, feed, firing, listen_children, listener
 PARENT = "parent-session"
 CHILD = "probe"
 
+#: For a test that needs turns itself: its kept start text, its steer into a running
+#: turn, or its reading of a turn's text, without which the preset check refuses the
+#: child before it warns.
+needs_turns = pytest.mark.skipif(not modules.available("turns"),
+                                 reason="turns is not installed")
+
 
 @pytest.fixture
 def feed_env(tmp_path):
@@ -451,6 +457,7 @@ def test_reply_rows_feed_only_the_new_suffix_of_an_own_turn(monkeypatch):
     assert listen_children._replied == {}  # noqa: SLF001 -- ended turn clears it
 
 
+@needs_turns
 def test_parent_instructions_join_the_start_context(monkeypatch):
     row = SimpleNamespace(values={"children": [child(parent_instructions="Answer now."),
                                                child(name="manual", trigger="none",
@@ -484,6 +491,7 @@ def test_feed_and_wait_awaits_a_reply_only_for_a_prompt():
     assert duties[1]["await_by"] is None
 
 
+@needs_turns
 def test_feed_notice_and_ask_heading_are_added_to_an_ask_started_fork(
         feed_env, monkeypatch):
     next_job = job(source=feed.ASK, text="Find the old decision")
@@ -581,6 +589,7 @@ def test_preset_check_prints_the_with_parent_warning():
     assert len(warnings) == 1 and "has no effect" in warnings[0].problem
 
 
+@needs_turns
 def test_preset_check_warns_when_parent_replies_have_no_feed_queue():
     path = presets.path()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -601,6 +610,7 @@ def child_warnings(text: str) -> list:
     return [problem for problem in found if problem.code == "child-warning"]
 
 
+@needs_turns
 def test_preset_check_warns_that_late_report_needs_a_with_prompt_child():
     [warning] = child_warnings('[child.probe]\nlate_report = "wake"\n')
     assert warning.problem.startswith("late_report has no effect with delivery = "
