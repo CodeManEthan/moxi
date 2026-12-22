@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Start the command of a run on Linux and macOS in the far shell's foreground, with
+  SIGINT and SIGQUIT as that shell has them. It started with both ignored, so a test
+  that ends a process by an interrupt failed through the runner.
+- Name a run's far folder, and the `job` line of its marker, for the run's own job. A
+  start beside another job's marked folder could take that job's name. The near side
+  refuses a far folder named for another job.
+- Write the sweep's first-seen file through a name of each sweep's own, and never stop a
+  run when that file can't be written or renamed. Two runs that start at once on one
+  Windows machine no longer refuse one another with exit 125, and a later sweep removes
+  the file a killed sweep left.
 - Add the opt-in hourly stale-work sweep, run on the sending machine through the core's
   timer writer. Record each pass and report missing targets, stale passes and machines
   that could not be swept through `moxi doctor remote`.

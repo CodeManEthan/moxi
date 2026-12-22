@@ -130,11 +130,17 @@ removed.
 
 A folder's age comes only from its marker's `made` line, never from a file time. A
 `made` that is missing, unreadable or more than 10 minutes ahead of the far clock ages
-from the first sweep that saw it, recorded in `work_dir/moxi-sweep.seen`. A sweep writes
-that file through `moxi-sweep.seen.new` and renames it into place. Two sweeps at once
-share that name, so one can rename the other's half-written file into place. A sweep
-drops a line that is cut short or otherwise wrong when it next reads the file, and that
-folder's age starts again from then. A lost line only keeps a folder longer.
+from the first sweep that saw it, recorded in `work_dir/moxi-sweep.seen`. Each sweep
+writes that file through a name of its own, `moxi-sweep.seen.<pid>.<random>.new` with the
+process id of the far shell, and renames it into place, so two sweeps at once never write
+the same file; the later rename wins, and a line only the other sweep wrote is lost. A
+file that can't be written or renamed doesn't stop the run: the sweep says so on stderr
+and leaves no such file. One left by a sweep that was killed is never taken for a run's
+folder, and a later sweep removes it once the process its name holds has ended; a
+`moxi-sweep.seen.new` left by an earlier version is removed at the next sweep. A folder
+of either name is left alone. A sweep drops a line that is cut short or otherwise wrong
+when it next reads the file, and that folder's age starts again from then. A lost line
+only keeps a folder longer.
 
 ## Start line
 
