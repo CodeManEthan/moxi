@@ -47,6 +47,7 @@ console's input mode, as Codex does, and puts nothing back, so a test sees who d
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import signal
@@ -148,6 +149,34 @@ def events(records_dir: Path, kind: str | None = None) -> list[dict]:
         return []
     found = [json.loads(line) for line in path.read_text().splitlines() if line]
     return [e for e in found if kind is None or e["event"] == kind]
+
+
+def end_recorded(records_dir: Path) -> list[int]:
+    """End every process the events name that still runs (each event's process and its
+    `child`), and wait until all are gone; the pids that still run when the wait is over.
+    A process that started after its event was written has a pid the system gave out
+    again: it is left alone."""
+    from moxi import proc as moxi_proc
+    from moxi_dev.testing import PROC_WAIT_S
+
+    # SIGTERM is TerminateProcess on Windows, which has no SIGKILL.
+    kill = getattr(signal, "SIGKILL", signal.SIGTERM)
+    deadline = time.monotonic() + PROC_WAIT_S
+    while True:
+        left = []
+        for item in events(records_dir):
+            for pid in (item["pid"], item.get("child")):
+                found = moxi_proc.identity(pid) if pid and pid != os.getpid() else None
+                # A start time read is right to within a second.
+                if (found is not None and found.started <= item["t"] + 1
+                        and moxi_proc.alive(found)):
+                    left.append(pid)
+        if not left or time.monotonic() > deadline:
+            return left
+        for pid in left:
+            with contextlib.suppress(OSError):
+                os.kill(pid, kill)
+        time.sleep(0.05)
 
 
 def calls(records_dir: Path) -> list[dict]:

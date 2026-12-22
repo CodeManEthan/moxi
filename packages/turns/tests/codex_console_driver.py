@@ -15,7 +15,8 @@ the mode again, looks for each process the records name (the host, every window 
 app-server, and the child each started) by `moxi.proc.identity` and `alive` until all
 are gone or `bound_s` passes, and writes it all as JSON to `result`. Only then does it
 exit: whatever is left in this terminal's group (POSIX) or job (Windows) is ended once it
-does, so it has to look first.
+does, so it has to look first. It records itself as a `driver` event, with the pid of the
+host it started as `child`, so a test that fails can end both.
 
 The deeds:
 
@@ -178,6 +179,7 @@ def main(argv: list[str]) -> int:
     try:
         with open(spec["host_err"], "wb") as err_fh:
             host = subprocess.Popen(command, stdin=stdin, stderr=err_fh)
+        fake_codex.event("driver", child=host.pid)
     finally:
         if stdin is not None:
             stdin.close()

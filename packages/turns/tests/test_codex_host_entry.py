@@ -3,7 +3,6 @@ and the host as a process of its own over the stub `codex` binary."""
 
 from __future__ import annotations
 
-import contextlib
 import json
 import logging
 import os
@@ -29,7 +28,7 @@ from moxi_turns.codex_window import RESTORE_SCREEN
 from moxi_turns.endpoint import Endpoint
 
 from conftest import end_endpoint, write_config
-from fake_codex import calls, events, install
+from fake_codex import calls, end_recorded, events, install
 from test_codex_host import FakeAppServer, FakeClient
 
 LINUX = pytest.mark.skipif(not sys.platform.startswith("linux"),
@@ -598,12 +597,11 @@ class Rig:
                 except subprocess.TimeoutExpired:
                     proc.kill()
                     proc.wait()
-        # SIGTERM is TerminateProcess on Windows, which has no SIGKILL.
-        kill = getattr(signal, "SIGKILL", signal.SIGTERM)
-        for found in events(self.records):
-            if found["event"] in ("app-server", "window") and not _gone(found["pid"]):
-                with contextlib.suppress(OSError):
-                    os.kill(found["pid"], kill)
+        left = end_recorded(self.records)
+        for path in sorted(self.logs.iterdir()):
+            # pytest shows it for a test that failed.
+            print(f"{path}:", path.read_text(encoding="utf-8", errors="replace"), sep="\n")
+        assert left == [], "still running after the test"
 
 
 @pytest.fixture

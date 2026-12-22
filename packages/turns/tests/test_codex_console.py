@@ -7,10 +7,8 @@ tried on Windows alone, on a console the driver is given of its own."""
 
 from __future__ import annotations
 
-import contextlib
 import json
 import os
-import signal
 import subprocess
 import sys
 import time
@@ -18,9 +16,10 @@ from pathlib import Path
 
 import pytest
 
-from fake_codex import events, install
+from fake_codex import end_recorded, events, install
 from moxi import proc as moxi_proc
 from moxi_dev.testing import PROC_WAIT_S
+from moxi_turns import codex_host
 
 pytestmark = pytest.mark.skipif(moxi_proc.terminal_here() is not None,
                                 reason=moxi_proc.terminal_here() or "a private terminal")
@@ -71,10 +70,23 @@ class Console:
     def events(self, kind: str | None = None) -> list[dict]:
         return events(self.records, kind)
 
+    def show(self) -> None:
+        """Print what the host said, which pytest shows for a test that failed."""
+        print("events:", *(json.dumps(item) for item in self.events()), sep="\n  ")
+        said = [self.root / "host-err.txt",
+                *Path(os.environ["MOXI_TURNS_STATE_HOME"]).rglob(codex_host.LOG_FILE)]
+        for path in said:
+            if path.exists():
+                print(f"{path}:", path.read_text(encoding="utf-8", errors="replace"), sep="\n")
+
 
 @pytest.fixture
 def console(turns_env, tmp_path):
-    return Console(tmp_path)
+    made = Console(tmp_path)
+    yield made
+    left = end_recorded(made.records)
+    made.show()
+    assert left == [], "still running after the test"
 
 
 def _ended_clean(seen: dict, *, mode: bool = True) -> None:
@@ -134,7 +146,7 @@ def test_a_host_whose_input_is_a_file(console):
         assert seen["code"] == 1, seen
         assert seen["host_err"] == f"moxi-turns-codex-host: {WORDS}: run the host in a " \
                                    "console window, or give --no-window\n"
-        assert [e["event"] for e in console.events()] == ["host"]
+        assert sorted(e["event"] for e in console.events()) == ["driver", "host"]
         assert seen["after"] == seen["before"]
     else:
         _ended_clean(seen)
@@ -155,7 +167,6 @@ def test_a_console_closed_under_a_running_host_leaves_nothing(console):
                                     wintypes.LPARAM]
     driver = subprocess.Popen([sys.executable, str(DRIVER), str(console.spec("hold"))],
                               env=console.env, creationflags=subprocess.CREATE_NEW_CONSOLE)
-    pids = []
     try:
         deadline = time.monotonic() + WAIT_S * 2
         while not console.result.exists() and time.monotonic() < deadline:
@@ -174,10 +185,8 @@ def test_a_console_closed_under_a_running_host_leaves_nothing(console):
             time.sleep(0.05)
         assert left == [], seen
     finally:
-        for pid in [driver.pid, *pids]:
-            if _alive(pid):
-                with contextlib.suppress(OSError):
-                    os.kill(pid, signal.SIGTERM)    # TerminateProcess
+        # The fixture ends whatever the records name and is left.
+        driver.kill()
         driver.wait(PROC_WAIT_S)
 
 
