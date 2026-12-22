@@ -169,7 +169,8 @@ def group(*members: str, why: str = "a member left") -> list[dict]:
 
 def groups_built(fake, events: list[dict], *, running: bool = False) -> list[tuple]:
     """What one pass's `batches` asks `build` for on the queue `events` fold to, with a
-    batch running first when `running`: each build's members and whether alone."""
+    batch running first when `running`: each build's members, whether alone and whether
+    from a source group, and "stack" where it asks `stack`."""
     lander = pass_obj(fake)
     asked: list[tuple] = []
     lander.build = lambda _q, members, **fields: asked.append(
@@ -178,7 +179,7 @@ def groups_built(fake, events: list[dict], *, running: bool = False) -> list[tup
     lander.cascade = lambda *_a: False
     lander.build_beside = lambda *_a: False
     lander.stack_beside = lambda *_a: False
-    lander.stack = lambda *_a: None
+    lander.stack = lambda *_a: asked.append("stack")
     built = [_built(7, target="main")] if running else []
     lander.short = False
     original = queue_file.read
@@ -194,7 +195,8 @@ def test_a_group_leaves_out_members_that_run_alone_or_never_and_they_wait(
         repo, fake, configure):
     events = [*group("p/crit", "p/normal", "p/parked"), join("p/crit", "critical"),
               join("p/normal"), join("p/parked", "parked")]
-    assert groups_built(fake, events) == [(["p/normal"], False, True)]
+    assert groups_built(fake, events) == [(["p/crit"], True, False)]
+    assert groups_built(fake, events, running=True) == [(["p/normal"], False, True)]
 
 
 def test_a_group_of_one_member_that_runs_alone_is_built_alone_only_with_none_running(
@@ -218,6 +220,134 @@ def test_with_no_level_every_group_goes_first_as_before(repo, fake, configure):
     assert groups_built(fake, events) == [(["p/a", "p/b"], False, True)]
 
 
+def regrouped(found: queue_file.Queue) -> list[list[str]]:
+    return [names(members) for _source, members in found.regrouped()]
+
+
+@pytest.mark.parametrize("events", [
+    [*group("p/c1", "p/c2"), join("p/c1", "critical"), join("p/c2", "critical", rank=1)],
+    [*group("p/parked", "p/c2"), join("p/parked", "parked"), join("p/c2", "critical")],
+    [*group("p/c2", "p/a"), join("p/c2"), join("p/a"), level_event("p/c2", "critical"),
+     level_event("p/a", "parked")],
+], ids=["two alone", "alone and parked", "levels changed while waiting"])
+def test_a_group_with_no_member_it_could_build_is_dropped_and_its_alone_one_taken(
+        repo, fake, configure, events):
+    found = queue_file.fold("proj-a", events)
+    assert regrouped(found) == []
+    assert names(batching.take(found)) == ["p/c2"]
+    assert groups_built(fake, events) == [(["p/c2"], True, False)]
+
+
+@pytest.mark.parametrize("events", [
+    [*group("p/parked"), join("p/parked", "parked")],
+    [*group("p/crit", "p/parked"), join("p/crit", "critical"), join("p/parked", "parked")],
+], ids=["one parked", "alone and parked"])
+def test_a_group_with_no_member_it_could_build_keeps_back_no_stack(
+        repo, fake, configure, events):
+    assert regrouped(queue_file.fold("proj-a", events)) == []
+    assert groups_built(fake, events, running=True) == ["stack"]
+
+
+def test_a_group_keeps_only_the_members_it_could_build_and_one_alone_member_by_itself(
+        fenced):
+    mixed = fold(*group("p/crit", "p/a", "p/parked", "p/old"), join("p/crit", "critical"),
+                 join("p/a"), join("p/parked", "parked"), join("p/old", urgent=True))
+    assert regrouped(mixed) == [["p/a", "p/old"]]
+    assert names(batching.take(mixed)) == ["p/crit"]
+    lone = fold(*group("p/crit", "p/gone"), join("p/crit", "critical"))
+    assert regrouped(lone) == [["p/crit"]]
+    assert batching.take(lone) == []
+
+
+def test_old_urgent_members_land_while_paused_whatever_alone_member_waits(
+        repo, fake, configure):
+    events = [*group("p/u1", "p/u2"), join("p/u1", urgent=True), join("p/u2", urgent=True),
+              join("p/crit", "critical", lands_while_paused=False), PAUSED]
+    assert groups_built(fake, events) == [(["p/u1", "p/u2"], False, True)]
+    beside = [*group("p/u1"), join("p/u1", urgent=True), join("p/prio", "priority"), PAUSED]
+    assert groups_built(fake, beside) == [(["p/u1"], False, True)]
+
+
+def test_a_member_that_runs_alone_holds_back_no_group_while_a_batch_runs(
+        repo, fake, configure):
+    events = [*group("p/a", "p/b"), join("p/a"), join("p/b"), join("p/crit", "critical")]
+    assert groups_built(fake, events) == [(["p/crit"], True, False)]
+    assert groups_built(fake, events, running=True) == [(["p/a", "p/b"], False, True)]
+
+
+@pytest.mark.parametrize(("outside", "group_goes"), [
+    ([join("p/old", urgent=True), join("p/low", "low")], True),
+    ([join("p/normal", "normal"), join("p/low", "low")], True),
+    ([join("p/prio", "priority")], False),
+], ids=["old urgent and a level", "the plain level", "a higher level"])
+def test_the_first_waiting_rule_counts_an_old_urgent_member_at_the_plain_level(
+        repo, fake, configure, outside, group_goes):
+    events = [*group("p/a", "p/b"), join("p/a"), join("p/b"), *outside]
+    assert ((["p/a", "p/b"], False, True) in groups_built(fake, events)) is group_goes
+    urgent = [*group("p/u"), join("p/u", urgent=True), *outside]
+    assert ((["p/u"], False, True) in groups_built(fake, urgent)) is group_goes
+
+
+# -- a member that turns alone during a pass ---------------------------------------------
+
+def beside_events(*joins: dict) -> list[dict]:
+    return [*HUNT, _built(4, beside=True, target="main"),
+            {"event": queue_file.RUN, "batch": "b-4", "kind": batching.PUSHED}, *joins]
+
+
+#: A member held aside, set aside by a presence hold after its batch ended.
+HELD = [join("p/crit", "critical"),
+        {"event": queue_file.BATCH, "state": queue_file.BUILT, "id": "h-1", "n": 1,
+         "main": "m" * 40, "branch": "queue-h-1", "candidate": "c" * 40,
+         "members": [{write.ROUND: "p/crit", "stage": "B1", "tip": "a" * 40}]},
+        {"event": queue_file.BATCH, "state": queue_file.ENDED, "id": "h-1",
+         "why": batching.HELD_WHY},
+        {"event": queue_file.HOLD, write.ROUND: "p/crit", "stage": "B1", "tip": "a" * 40,
+         "batch": "h-1", "reason": "comparison did not prove the failure new"}]
+RELEASE = {"event": queue_file.RELEASED, write.ROUND: "p/crit", "stage": "B1",
+           "tip": "a" * 40, "batch": "h-1", "role": "released",
+           "group_id": "h-1:released:1"}
+#: How a member at the level that runs alone comes to wait after the pass started: the
+#: events the pass's start saw, and those appended before `batches` reads the queue.
+TURNS = {
+    "released by holds": (HELD, [RELEASE]),
+    "joined": ([], [join("p/crit", "critical")]),
+    "raised": ([join("p/crit")], [level_event("p/crit", "critical")]),
+}
+#: Where a batch runs: a pushed batch a stack may stand on, a hunt a batch may run
+#: beside, and a beside batch a stack beside the hunt may stand on.
+RUNNING = {
+    "stack": [_built(5, target="main"),
+              {"event": queue_file.RUN, "batch": "b-5", "kind": batching.PUSHED}],
+    "build_beside": HUNT,
+    "stack_beside": beside_events(),
+}
+
+
+@pytest.mark.parametrize("turn", list(TURNS))
+@pytest.mark.parametrize("where", list(RUNNING))
+def test_a_member_that_turns_alone_during_a_pass_is_taken_by_nothing_while_one_runs(
+        repo, fake, configure, monkeypatch, turn, where):
+    configure_cap(configure, 2)
+    before, after = TURNS[turn]
+    start = [*RUNNING[where], *before, join("p/prio", "priority")]
+    now = [*start, *after]
+    lander = pass_obj(fake)
+    asked: list[list[str]] = []
+    lander.build = lambda _q, members, **_fields: asked.append(names(members))
+    lander.advance = lambda *_a: None
+    lander.cascade = lambda *_a: False
+    monkeypatch.setattr(queue_file, "read",
+                        lambda *_a, **_k: queue_file.fold("proj-a", now))
+    lander.batches(queue_file.fold("proj-a", start))
+    assert not any("p/crit" in one for one in asked)
+    assert queue_file.fold("proj-a", now).member("p/crit", "B1").band \
+        == queue_file.ALONE_BAND
+    # A released member waits as its own group, which keeps back a stack until built.
+    stays = turn == "released by holds" and where == "stack"
+    assert asked == ([] if stays else [["p/prio"]])
+
+
 # -- stacking ----------------------------------------------------------------------------
 
 def stacks_asked(fake, events: list[dict], *, how: str = "stack_beside") -> list[list[str]]:
@@ -230,11 +360,6 @@ def stacks_asked(fake, events: list[dict], *, how: str = "stack_beside") -> list
     else:
         getattr(lander, how)(found)
     return asked
-
-
-def beside_events(*joins: dict) -> list[dict]:
-    return [*HUNT, _built(4, beside=True, target="main"),
-            {"event": queue_file.RUN, "batch": "b-4", "kind": batching.PUSHED}, *joins]
 
 
 def test_stack_beside_takes_old_urgent_and_batched_levels_before_the_plain_one(

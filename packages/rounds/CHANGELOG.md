@@ -8,8 +8,9 @@
   urgent with no level, as before; then the batched levels in level order, rank and join
   order; never a member at the level that never runs, which keeps no lander running and
   no doctor row. While paused, only urgent members and levels that land while paused are
-  taken. Stacks, batches beside a hunt and source groups never take a member that runs
-  alone. No command writes a level yet, so every queue lands as before.
+  taken. Stacks and batches beside a hunt never take a member that runs alone, and a
+  source group of others leaves it, and one that never runs, to wait at its own join
+  line. No command writes a level yet, so every queue lands as before.
 - `moxi rounds check --if-due` runs every part a build's pre-check still owes, then the
   check, so one job takes a build through both. With `wait_for_verdict` in a project's
   check table it runs only the parts `precheck_before_verdict` names until the build's

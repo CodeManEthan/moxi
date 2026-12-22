@@ -548,20 +548,26 @@ class Queue:
 
     def standing(self, members: list[Member]) -> Callable[[Member], tuple]:
         """The key that orders `members` as `waiting` does."""
+        order = self.level_order(members)
+        return lambda one: (one.band, 0 if one.band == URGENT_BAND else order(one),
+                            -one.rank, one.line)
+
+    def level_order(self, members: list[Member]) -> Callable[[Member], int]:
+        """The order of each of `members`' level: the plain level's for a member with no
+        level or in the old urgent band. Rounds' config is read only when one of
+        `members` carries a level; with none, every member reads 0."""
         if not any(one.level is not None for one in members):
-            return lambda one: (one.band, 0, -one.rank, one.line)
+            return lambda _one: 0
         table = self.level_table()
         plain = level_table.plain(table).order
 
-        def key(one: Member) -> tuple:
+        def order(one: Member) -> int:
             if one.band == URGENT_BAND or one.level is None:
-                order = plain
-            else:
-                order = level_table.placed(table, {
-                    "level": one.level, "as_set": one.as_set, "rank": one.rank})["order"]
-            return (one.band, 0 if one.band == URGENT_BAND else order, -one.rank, one.line)
+                return plain
+            return level_table.placed(table, {
+                "level": one.level, "as_set": one.as_set, "rank": one.rank})["order"]
 
-        return key
+        return order
 
     def level_table(self) -> tuple:
         """The configured levels this queue orders its members by: `levels` when given,
@@ -609,8 +615,11 @@ class Queue:
 
     def regrouped(self) -> list[tuple[tuple[str, int], list[Member]]]:
         """Each group an ended batch named that no batch has been built from, as its
-        source and its members that still wait at the tip the group names; a group none
-        of whose members waits is left out."""
+        source and the members it may build: those that still wait at the tip the group
+        names, less any at a level that runs alone or never, which wait at their own
+        join line; the one member of a group whose only waiting member runs alone is
+        kept, to be built alone as the group. A group with no such member is left out,
+        so it keeps back no take and no stack."""
         built = {one.source for one in self.batches if one.source is not None}
         found = []
         for batch in self.batches:
@@ -621,6 +630,9 @@ class Queue:
                            if (name, stage) in self.members
                            and self.members[(name, stage)].state == QUEUED
                            and self.members[(name, stage)].tip == tip]
+                if not (len(members) == 1 and members[0].band == ALONE_BAND):
+                    members = [one for one in members
+                               if one.band in (URGENT_BAND, BATCHED_BAND)]
                 if members:
                     found.append(((batch.id, index), members))
         return found

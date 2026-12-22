@@ -4149,11 +4149,14 @@ members stops, with no doctor row. While the queue is paused, only old urgent me
 and levels that land while paused are taken. A stack, a batch beside a hunt and a stack
 beside one never take a member that runs alone; a stack beside a hunt takes the old
 urgent members with those at a batched level before the plain one. A source group
-leaves out a member that runs alone or never, which waits in its place; a group of one
-member that runs alone is built alone, only in a pass that started with no batch
-running; and a group goes before the first waiting member outside every group only when
-it holds a member at that member's level or a higher one. With no member at a level,
-every order and take is what it was before levels.
+leaves out a member that runs alone or never, which waits in its place, and a group
+left with no member it could build no longer counts: it keeps back neither a take nor a
+stack. A group whose one waiting member runs alone is built alone, only in a pass that
+started with no batch running. A group goes before the first waiting member outside
+every group that the pass could take (none that runs alone while a batch runs, and
+while paused only one the paused take gives) only when it holds a member at that
+member's level or a higher one, an old urgent member counting at the plain level. With
+no member at a level, every order and take is what it was before levels.
 
 The shipped levels, in order: `critical` (runs alone through CI, first; lands while the
 queue is paused; asks the operator first), `priority`, `normal` (the plain level),

@@ -158,7 +158,7 @@ def _random_events(seed: int, count: int) -> list[dict]:
         if pick == 0 or index < 4:
             joins += 1
             tips[(name, stage)] = f"tip-{name}-{joins}"
-            event = {"event": queue_file.JOIN, "at": AT, "round": name,
+            event = {"event": queue_file.JOIN, "at": AT, write.ROUND: name,
                      "stage": stage, "tip": tips[(name, stage)], "main": "m0",
                      "urgent": rng.random() < 0.3, "by": "tester"}
             if rng.random() < 0.3:
@@ -168,7 +168,7 @@ def _random_events(seed: int, count: int) -> list[dict]:
             events.append({"event": queue_file.URGENT, "at": AT, "round": name,
                            "stage": stage, "tip": tips[(name, stage)], "by": "tester"})
         elif pick == 1:
-            events.append({"event": queue_file.LEVEL, "at": AT, "round": name,
+            events.append({"event": queue_file.LEVEL, "at": AT, write.ROUND: name,
                            "stage": stage, **_random_level(rng)})
         elif pick == 2:
             batch_id = (batch_ids[rng.randrange(len(batch_ids))]

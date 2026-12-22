@@ -683,19 +683,34 @@ def _grouped(members: list[queue_file.Member], *, paused: bool,
                  or one.lands_while_paused)], False
 
 
-def _goes_first(queue: queue_file.Queue, groups) -> list:
+def _goes_first(queue: queue_file.Queue, groups, *, idle: bool) -> list:
     """The groups of `groups` that go before the first waiting member outside every
-    group: those that hold a member at its level order or before it. All of them when no
-    member waits outside a group, or when no waiting member carries a level."""
+    group that this pass could take (`_takes_now`; `idle` when the pass started with no
+    batch running): those that hold a member at its level order or before it, an old
+    urgent member counting at the plain level on either side. All of them when no such
+    member waits, or when no waiting member carries a level."""
     grouped = {one.key for _source, members in groups for one in members}
     waiting = queue.waiting()
     first = next((one for one in waiting if one.key not in grouped
-                  and one.band != queue_file.NEVER_BAND), None)
+                  and _takes_now(queue, one, idle=idle)), None)
     if first is None or not any(one.level is not None for one in waiting):
         return list(groups)
-    key = queue.standing(waiting)
+    order = queue.level_order(waiting)
     return [(source, members) for source, members in groups
-            if any(key(one)[:2] <= key(first)[:2] for one in members)]
+            if any(order(one) <= order(first) for one in members)]
+
+
+def _takes_now(queue: queue_file.Queue, member: queue_file.Member, *,
+               idle: bool) -> bool:
+    """Whether a take could give waiting `member` in this pass: never one at the level
+    that never runs; one that runs alone only in a pass that started `idle`; while the
+    queue is paused, only an old urgent one or one whose level lands while paused."""
+    if member.band == queue_file.NEVER_BAND:
+        return False
+    if member.band == queue_file.ALONE_BAND and not idle:
+        return False
+    return (queue.paused is None or member.band == queue_file.URGENT_BAND
+            or member.lands_while_paused)
 
 
 def step(repo: str, *, settings=None, candidate_ci=None, env=None,
@@ -1260,7 +1275,7 @@ class _Pass:
         built = False
         now = queue_file.read(self.repo, self.env)
         groups = now.regrouped()
-        for source, members in _goes_first(now, groups):
+        for source, members in _goes_first(now, groups, idle=not running):
             paused = queue_file.read(self.repo, self.env).paused
             members, alone = _grouped(members, paused=paused is not None,
                                       started_idle=not running and not built)
