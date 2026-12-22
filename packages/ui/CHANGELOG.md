@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- For module authors: `moxi_ui.testing.browser.fetch_read(route, **fetch_args)` is
+  `route.fetch` for a read (GET or HEAD), sent again up to twice when its kept-alive
+  connection is reset before any answer, as when the shell's listener closes it as idle
+  just then. It refuses any other method, since an act goes out once.
+- A press on a tab of a strip that goes down before a line drawn above the strip arrives,
+  such as usage's band once its limits are read, and comes up after it, now selects the
+  tab (or closes it, from its close button) when the pointer stayed where it went down.
+  It did nothing before, since the tab had moved from under the pointer. A press dragged
+  off the tab's place first still does nothing.
 - `moxi ui shots` shoots a project's pages for `moxi rounds render` with no code of the
   project's: the tracked pages of a static site under `--site`, or the routes of the
   project's own server, started from the words after `--`. It serves them on the
