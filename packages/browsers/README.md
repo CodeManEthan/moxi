@@ -2,4 +2,40 @@
 
 Browser profiles your agents may use: register them, open them, and have your rules checked
 
-This version registers the module with Moxi; it has no command or setting.
+This version registers the module with Moxi, declares its settings and checks them, and
+defines the records the module keeps. It has no command yet, and nothing acts on the
+settings.
+
+## Settings
+
+Set them with `moxi config set browsers KEY VALUE`, or edit browsers' config file by hand;
+`moxi config browsers check` reads the file as browsers does. Every key is read at each use.
+
+- `guard.profile_open` (off): the switch of the profile-open guard, which turns enforces.
+- `notify.to`: the comms name a hold on a profile is sent to; empty sends nothing.
+- `deny.urls` and `challenge.urls`: URL patterns added to the built-in lists of pages
+  agents may not open and of challenge pages. Config adds to those lists; it can't
+  shorten them.
+- `pace.min_gap_s` (20) and `pace.navigations_max` (60): the least gap between two opens
+  or navigations of one profile, and the most top-level navigations in one session's
+  hold of it.
+- `doctor.scan_dirs`: more folders the doctor searches for browser stores.
+- `[engines.<engine>]`, `chrome` or `chromium`: `path`, the browser binary, when it is not
+  in its usual place.
+- `[profiles.<name>]`, one table per profile: `engine`, `dir` (the store folder),
+  `brand`, `sites`, `agents`, `machines`, `networks`, `password_store`, `extra_args`,
+  `note`, `min_gap_s`, `navigations_max` and `retired`.
+
+The check refuses a profile with no site, an unknown engine, a store folder shared with
+another profile or inside another's, and an `extra_args` switch that announces automation
+or changes the store: `--enable-automation`, `--headless`, `--remote-debugging-pipe`,
+`--use-mock-keychain` and `--user-data-dir`, in any spelling the browser reads.
+
+## Records
+
+An open's record holds its generation, its phase (opening, live or closing), the
+processes it started, who owns it and its display. An audit line holds when, who, the
+session and harness, the profile, the URL, the act, what came of it and the computer. A
+person act's line also keeps the approval: the command and the terminal it was typed at,
+or the request, the person's words, where they said them, who answered and when. A
+record that doesn't hold to its shape is refused, never taken as a good one.
