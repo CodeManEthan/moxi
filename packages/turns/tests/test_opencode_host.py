@@ -559,7 +559,7 @@ def test_a_delivery_left_unposted_puts_the_old_code_line_back(host, monkeypatch)
     from moxi_turns import old_code as turns_old_code
 
     class Old:
-        def __init__(self, harness, env):
+        def __init__(self, harness, env, *, plugin_file=None):
             pass
 
         def look(self):

@@ -317,7 +317,7 @@ class OldReading:
 
     STATE = {"value": "current"}
 
-    def __init__(self, harness, env):
+    def __init__(self, harness, env, *, plugin_file=None):
         pass
 
     def look(self):
@@ -522,7 +522,7 @@ from fake_harness import FakeHarness
 looks = []
 
 class Reading:
-    def __init__(self, harness, env):
+    def __init__(self, harness, env, *, plugin_file=None):
         pass
 
     def look(self):

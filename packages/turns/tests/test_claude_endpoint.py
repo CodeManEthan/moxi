@@ -1969,7 +1969,7 @@ def old_code(monkeypatch):
     state = {"value": "current"}
 
     class Reading:
-        def __init__(self, harness, env):
+        def __init__(self, harness, env, *, plugin_file=None):
             pass
 
         def look(self):
