@@ -23,6 +23,10 @@
   title, its text, calls and permission requests carry its `agent_id` and stay out of the
   main agent's answer, and its requests are judged as a subagent's calls. While OpenCode
   retries a failed model request, the chat shows a `retry` line until the retry is over.
+- On Windows the Codex host's hooks can be answered over a named pipe, by the
+  `moxi.ipc` hook server the other hosts use, with the same answers, refusals and
+  first-start handling as its Unix socket on Linux and macOS. The Codex host itself is
+  still refused on Windows.
 - Every long-lived turns process now reports whether it holds Moxi code or a placed
   harness plugin from before an update. The socket `session` answer carries `code`, and
   `moxi doctor turns` warns for old sessions with their changed packages and how to
@@ -32,8 +36,7 @@
 - turns can open Codex's Unix-socket app-server on Windows through Winsock. The link's
   handle is private to the process, its connect is bounded, and a failed connect closes
   it. The doctor can ask Codex about its hook there, and the short Codex rate-limit pull
-  works there. The Codex host itself remains unavailable on Windows while its hook server
-  still needs Python's Unix-socket server.
+  works there. The Codex host itself remains unavailable on Windows.
 - The doctor's warning about a set `META_API_KEY` moved from turns' Muse rows to the
   launcher's `muse.api-key` row: the launcher takes the key out and has the setting that
   keeps it.

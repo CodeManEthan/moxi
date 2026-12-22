@@ -52,7 +52,8 @@ INTERNAL_ENV = {
                             "which turns' run-limit guard enforces in that session",
     "MOXI_TURNS_REPORT": "a launcher's report duty for one child launch, which the "
                          "child's endpoint checks at its Stop",
-    "MOXI_TURNS_CODEX_HOST": "the hook socket a Codex host sets on its app-server, where "
+    "MOXI_TURNS_CODEX_HOST": "the hook address (a socket, or a pipe on Windows) a Codex "
+                             "host sets on its app-server, where "
                              "turns' user-level Codex guards hook asks whether the host "
                              "judges a call",
     "MOXI_TURNS_CODEX_ACP_HOST": "the hook server's name the ACP host sets for a Codex "
