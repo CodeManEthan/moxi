@@ -29,7 +29,7 @@ def test_the_launcher_loads_present(found):
 
 
 def test_the_launcher_offers_its_stage_jobs_on_interface_7(found):
-    assert module.INTERFACES == {1, 2, 3, 4, 5, 6, 7, 8}
+    assert module.INTERFACES == {1, 2, 3, 4, 5, 6, 7, 8, 10}
     assert modules.load("launcher", interface=7).api is api
     assert not modules.load("launcher", interface=9).ok
     assert callable(api.stage_jobs)
@@ -44,6 +44,15 @@ def test_the_launcher_offers_a_queued_runs_wait_on_interface_8(found):
                  "rejoin_count"):
         assert name in api.__all__
     assert api.QUEUE_RUN_ENV == "MOXI_LAUNCHER_QUEUE_RUN"
+
+
+def test_the_launcher_offers_a_seats_name_on_interface_10_and_not_9_or_11(found):
+    assert modules.load("launcher", interface=10).api is api
+    assert not modules.load("launcher", interface=9).ok
+    assert not modules.load("launcher", interface=11).ok
+    for name in ("SeatName", "seat_name"):
+        assert name in api.__all__
+    assert callable(api.seat_name)
 
 
 def test_it_declares_its_optional_links_as_extras(found):

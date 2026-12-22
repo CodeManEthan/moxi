@@ -27,6 +27,7 @@
     leave_count(request_id, ...) -> CountAnswer  # interface 8: a queued run waits
     rejoin_count(request_id, ...) -> CountAnswer  # interface 8: it can start its work
     end_count_wait(request_id, ...) -> CountAnswer  # interface 8: its wait ended
+    seat_name(name, scope, request_id) -> SeatName | None  # interface 10: a seat's name
     stuck(session_id) -> bool               # whether the session's stuck mark still holds
     launch_on(machine, words) -> LaunchedOn # a launch on another machine (`remote`)
     machine_launches() -> list[dict]        # every recorded machine's launches, here too
@@ -198,6 +199,24 @@ place it runs in) and that its wait ended, whether or not the work ran
 and the counts read. With `queue.run_waits_max` at 0 and no mark standing, none of them
 writes anything or gives words. `counting` holds the rules.
 
+**A seat's name** (interface 10): `seat_name(name, scope, request_id)` says whether a comms
+name is a seat's, and which name the launch with that request id took (`seat_names`).
+None when no seat preset takes the name; else a `SeatName`: `seats`, the seat presets
+that take it, sorted; `launched_as`, `same` when the launch log's row for the id took this
+name, `other` when it took another or none, `unlaunched` when no id was given and
+`unknown` when the log has no such id or there is no log; and `launched_name`, the name
+the row took. Names are compared qualified, the global scope bare. It raises `Busy`
+(the log held past `timeout_s`), `moxi.store.StoreTooNew` or `moxi.config.ConfigError`
+(the presets file) when it can't read, and writes nothing but an older log's schema
+update. This version offers no interface 9.
+
+**A seat's name typed by an agent**: a launch an agent makes itself that types a seat's
+name, without going through that seat, is refused (`seat-name`, exit 3) before comms is
+asked about the name and before anything is written; the hint gives the seat's command.
+A launch asked on Home (`from_page`), a replay, a child, a name a preset, `[defaults]` or
+a project preset's sequence gives, and a launch through `--seat` are not refused, nor any
+launch a person makes (`seat_names`).
+
 **The launches running now** (interface 2): `running()` gives each launch not `failed`
 that records a process or an endpoint, newest first, with whether its process runs now
 (`live.alive`); by default only those whose process runs. It reads the launch log and the
@@ -250,6 +269,7 @@ from . import parks
 from . import presets
 from . import queue_store
 from . import recycle
+from . import seat_names
 from . import signin as signin_mod
 from . import slots
 from . import store
@@ -522,6 +542,9 @@ class LaunchRequest:
     #: The mark of a launch asked from another machine (`Remote`); None for one typed or
     #: asked on this machine.
     remote: Remote | None = None
+    #: Set on a launch asked on Home (its preview, a recent launch and the job that
+    #: starts it): a person's launch, never refused for its name (`seat_names`).
+    from_page: bool = False
     #: A launch for a round's step: `{round, stage, step, role}`, recorded on its row as
     #: `round_step`; None for every other launch.
     round_step: Mapping[str, object] | None = None
@@ -722,7 +745,8 @@ def launch(request, *, env: Mapping[str, str] | None = None,
         # Crashed slots become park entries with reservations before any slot is chosen,
         # so the target's check and slots' choice both see them held.
         parks.discover_before_launch(by=_actor(request, caller), env=env)
-    refusals = _check(resolved, caller, filled_identity=_is_filled_identity(request, resolved))
+    refusals = _check(resolved, caller, request=request, env=env,
+                      filled_identity=_is_filled_identity(request, resolved))
     if refusals:
         raise refusals[0]
     declaration = getattr(request, "declaration", None)
@@ -842,6 +866,7 @@ def check(request, *, env: Mapping[str, str] | None = None) -> list[Refusal]:
     or open to others), a slot
     named for a launch whose target is not `slot` (exit 2, like a flag misused), a comms
     name that is held, reserved or retired (or that comms refuses, or can't answer on),
+    a seat's name an agent types for itself (`seat-name`, given in place of comms' word),
     and the target's (for a slot launch: slots not installed or not supported here, or a
     named slot that is held, occupied or missing).
 
@@ -859,7 +884,8 @@ def check(request, *, env: Mapping[str, str] | None = None) -> list[Refusal]:
         _reuse_parent(request, resolved, env)
     except Refusal as exc:
         return [exc]
-    return _check(resolved, caller, filled_identity=_is_filled_identity(request, resolved))
+    return _check(resolved, caller, request=request, env=env,
+                  filled_identity=_is_filled_identity(request, resolved))
 
 
 def preview(request, *, env: Mapping[str, str] | None = None) -> Composition:
@@ -1884,7 +1910,8 @@ def _is_filled_identity(request, resolved) -> bool:
                 and "identity" in (getattr(request, "filled", None) or ()))
 
 
-def _check(resolved, caller: Mapping[str, str], *,
+def _check(resolved, caller: Mapping[str, str], *, request: Any = None,
+           env: Mapping[str, str] | None = None,
            filled_identity: bool = False) -> list[Refusal]:
     found: list[Refusal] = []
     values = getattr(resolved, "values", {}) or {}
@@ -1909,7 +1936,11 @@ def _check(resolved, caller: Mapping[str, str], *,
             "slot", f"slot {named} is named, but the launch's target is {resolved.target} "
                     "and only a slot launch takes a slot",
             "launch with --target slot, or name no slot"))
-    if resolved.identity:
+    seat_taken = (None if request is None
+                  else seat_names.refusal(request, resolved, caller, env=env))
+    if seat_taken is not None:
+        found.append(seat_taken)
+    elif resolved.identity:
         taken = _identity_taken(resolved.identity, resolved.scope,
                                 replacing=getattr(resolved, "replacing", None))
         if taken is not None:
@@ -2151,6 +2182,21 @@ def stuck(session_id: str, *, timeout_s: float = 1.0) -> bool:
         found = stuck_read.read(conn, row, session_id)
         return found.stuck and stuck_read._marked(
             conn, row, session_id, found.newest_request_at)
+
+
+#: What `seat_name` answers (`seat_names.SeatName`).
+SeatName = seat_names.SeatName
+
+
+def seat_name(name: str, scope: str | None = None, request_id: str | None = None, *,
+              timeout_s: float = 1.0) -> SeatName | None:
+    """Interface 10: whether the comms name `name` in `scope` is a seat's, and which name
+    the launch `request_id` took (`seat_names.seat_name`). `name` may come qualified
+    (`name@scope`) when `scope` is None. None when no seat preset takes it. Raises `Busy`
+    when the launch log is held past `timeout_s` seconds, `moxi.store.StoreTooNew` when a
+    newer launcher wrote it, and `moxi.config.ConfigError` when the presets file can't be
+    read."""
+    return seat_names.seat_name(name, scope, request_id, timeout_s=timeout_s)
 
 
 class ForkPoint(NamedTuple):
@@ -2460,6 +2506,7 @@ __all__ = [
     "STAMPS",
     "ScratchRecycle",
     "ScratchRoot",
+    "SeatName",
     "TAKEN",
     "TURNS_ENV",
     "alive",
@@ -2486,6 +2533,7 @@ __all__ = [
     "reports_to_it",
     "reuse_mismatch",
     "running",
+    "seat_name",
     "session_roots",
     "settable_rows",
     "slots_here",

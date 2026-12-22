@@ -1677,7 +1677,7 @@ def launch_request(request_id: str, data: Mapping[str, Any]):
                             "launcher wrote", "preview the launch again and launch it")
     return api.LaunchRequest(seat=text("seat"), project_preset=text("project_preset"),
                              typed=typed, extra=tuple(str(word) for word in extra),
-                             extra_source="the page",
+                             extra_source="the page", from_page=True,
                              off_posture=bool(data.get("off_posture")),
                              left_out=tuple(str(name) for name in left_out),
                              filled=tuple(str(name) for name in filled),
