@@ -9,7 +9,11 @@
   group, or with `open --broken use|data|landings --proof PTR` for something broken now,
   which `show` and `list` show and the project's lead is told of; the notice timer's pass
   makes the due groups by itself. Five new keys: `small_fixes`, `small_fixes_files`,
-  `small_fixes_most`, `small_fixes_least` and `small_fixes_days`.
+  `small_fixes_most`, `small_fixes_least` and `small_fixes_days`. A commission goes by
+  the project the build is in, whichever project's round it is made from. `moxi config
+  set` and `unset` refuse an agent that would set `small_fixes` back to `"any"`; the
+  person at the keyboard can. While `notices.timer` is off, `moxi rounds list` and the doctor name each due group with the
+  command that makes it.
 - The rounds notice pass tells work that started and then sat free, once it has been
   untouched for `defaults.stall_notice_minutes`. A stage nobody has taken up is not a
   stall. The queue owner gets every stall of a pass in one message, and each round's

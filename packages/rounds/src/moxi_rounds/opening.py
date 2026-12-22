@@ -37,9 +37,10 @@ Where the project keeps small fixes on its list (`small_fixes = "grouped"`), a r
 whose flow has no design step, after any step up its checklist marks make, is opened
 only by a group (`small_fixes.make`) or with `broken` and its `proof`, for a fix to
 something broken in use, losing messages or data, or stopping other builds from landing
-now; the opening records the setting, and `broken` and `proof` are recorded too and
-told to the project's lead. `broken` with a flow that has a design step is refused
-(`small_fixes.opening_unmet`).
+now; `broken` and `proof` are recorded and told to the project's lead. `broken` with a
+flow that has a design step is refused, with the options that open the round
+(`small_fixes.opening_unmet`). Every opening records the projects that keep small fixes
+on a list then, since a commission in the round goes by the project the build is in.
 
 Nothing says that a new round is the work of one that was dropped. So an opening gives
 the questions a dropped round of the project left on the project's list, and whoever
@@ -200,7 +201,10 @@ def open_round(name: str, *, description: str, by: str, flow: str | None = None,
             return Unmet(f"{home.project} has a checklist, and a round whose flow has no "
                          f"{DESIGN} step says at its opening which items apply",
                          f"moxi rounds open {name} --description TEXT --checklist "
-                         "LIST|none")
+                         "LIST|none" if broken is None else
+                         f"moxi rounds open {name} --description TEXT "
+                         + small_fixes.broken_options(settings, home.project, flow=flow,
+                                                      broken=broken))
         return [Unmet(f"--checklist {problem}", f"{fix}: {again_marked}")
                 for problem, fix in marks.problems(marked, home.project, settings)]
 
@@ -249,8 +253,9 @@ def open_round(name: str, *, description: str, by: str, flow: str | None = None,
             stepping.judge_from(flow, flows.recorded(steps), stepping.FULL,
                                 settings).steps or [], DESIGN)
         return small_fixes.opening_unmet(
-            name=name, project=home.project, steps=steps, design_after=design_after,
-            settings=settings, group=group, broken=broken, proof=proof)
+            name=name, project=home.project, flow=flow, steps=steps,
+            design_after=design_after, settings=settings, group=group, broken=broken,
+            proof=proof)
 
     def opened(view, result):
         fields = {"description": description, "flow": flow, "steps": flows.recorded(steps),
@@ -263,8 +268,8 @@ def open_round(name: str, *, description: str, by: str, flow: str | None = None,
             fields["lead"] = lead
         if marked is not None:
             fields["marked"] = list(marked)
-        fields.update(small_fixes.opened_fields(project=home.project, settings=settings,
-                                                group=group, broken=broken, proof=proof))
+        fields.update(small_fixes.opened_fields(settings=settings, group=group,
+                                                broken=broken, proof=proof))
         entries = [write.Entry("round.opened", fields)]
         if marked and not flows.has(steps, DESIGN):
             move = stepping.judge_from(flow, flows.recorded(steps), stepping.FULL,

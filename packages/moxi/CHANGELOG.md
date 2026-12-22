@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A module can keep a change of its settings for the person at the keyboard: its
+  announcement's new `CONFIG_FENCE` (`"package.module:function"`; `moxi modules --json`
+  lists it as `config_fence`) is given the settings as they stand and as the change would
+  leave them, and returns what only the person may do, or None. `moxi config set`,
+  `unset` and `answer` refuse such a change inside an agent's session with exit 3,
+  writing nothing, as they refuse one that turns a timer on. `moxi.config.person_only`
+  asks it. A module with no `CONFIG_FENCE` changes nothing.
 - New `moxi.units.armed_timers()`: a read-only inventory of this account's armed timers,
   with supervisor refs, and a problem when the inventory cannot be read in full (one
   LaunchAgents plist that can't be parsed, for example). It covers user

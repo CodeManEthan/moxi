@@ -35,24 +35,31 @@ that every fix still waits and no group of its packages is open, and write `fix.
 (the claim); open the round, `fixes-<package>-<n>`, in the flow `fix`; write the note,
 `small-fixes.md`, in the round's folder; and commission its one stage on the branch of
 the same name, in the project's own repo. A run cut off after the claim leaves a group
-that is not whole, and the next run finishes it from the first step not done. A refusal
-at the opening, the note or the commission is said, and the claim stands for the next
-run to finish. One run makes a project's groups at a time.
+that is not whole, and the next run finishes it from the first step not done, with the
+fixes still in it. One whose fixes were all sent back before its build was commissioned
+is over: it is not built and holds its packages no longer. A refusal at the opening, the
+note or the commission is said, and the claim stands for the next run to finish. One
+run makes a project's groups at a time.
 
 **The refusal.** Where a project's `small_fixes` setting is `grouped`, opening a round
-in a flow with no design step is refused unless a group opens it or `--broken` names
-what is broken now (`opening_unmet`); a round opened while the setting was `grouped`
-records it, and its commission is refused while the setting is still `grouped` and its
-flow has no design step (`commission_unmet`), but for a group's own stage and a round
-opened with `--broken`. Each refusal gives the `fix add` command to use instead.
+of it in a flow with no design step is refused unless a group opens it or `--broken`
+names what is broken now (`opening_unmet`). A commission goes by the project the build
+is built in, whichever project's round it is made from: a round records at its opening
+every project whose setting is `grouped` then, and a build in one of them is refused
+while that project's setting is still `grouped` and the round's flow has no design step
+(`commission_unmet`), but for a group's own stage and a round opened with `--broken`.
+Each refusal gives the `fix add` command to use instead.
 `--broken use|data|landings --proof PTR` is for a fix to something that is broken in
 use, that loses messages or data, or that stops other builds from landing now; never
-for something that may break later.
+for something that may break later. Setting `small_fixes` back to `any` is for the
+person at the keyboard (`rule_taken_off`, the announcement's `CONFIG_FENCE`).
 
 **By itself.** The notice timer's pass (`pass_due`) looks at each `grouped` project's
 list, makes each due group as `--open` does, and tells the project's lead which fixes
-are in it, once for each round. A project on hold, one with no lead and one whose log
-can't be read get no group.
+are in it, once for each round; a message that failed is tried again at the next pass. A
+project on hold, one with no lead and one whose log can't be read get no group. While
+`notices.timer` is off no pass runs, and `moxi rounds list` and the doctor name each due
+group with the command that makes it (`due_unmade`).
 """
 
 from __future__ import annotations
@@ -68,6 +75,7 @@ from pathlib import Path
 
 from moxi import files
 
+from . import checklist as marks
 from . import (flows, folders, log, needs, on_hold, paths, pointers, questions, telling,
                write)
 from . import settings as own
@@ -94,8 +102,8 @@ CLAIMED = "fix.grouped"
 BACK = "fix.back"
 TAKEN_OFF = "fix.off"
 
-#: The fields `round.opened` carries for this: the setting when it was `grouped`, the
-#: names of a group's fixes, and what is broken now with the proof of it.
+#: The fields `round.opened` carries for this: the projects whose setting was `grouped`,
+#: the names of a group's fixes, and what is broken now with the proof of it.
 OPENED_SETTING = "small_fixes"
 OPENED_GROUP = "fix_group"
 OPENED_BROKEN = "broken"
@@ -114,8 +122,10 @@ OFF = "off"
 STATE_WORDS = {WAITING: "waiting", IN_GROUP: "in a group", FIXED: "fixed",
                OFF: "taken off"}
 
-#: How a group's round reads: open, its build finished, or ended without landing.
+#: How a group reads: claimed, its round not opened yet or opened with no build; its
+#: build commissioned; its build finished; or ended without landing.
 OPEN = "open"
+BUILDING = "building"
 LANDED = "landed"
 ENDED = "ended"
 
@@ -184,8 +194,9 @@ class Fix:
 @dataclass(frozen=True)
 class Claim:
     """A group as its `fix.grouped` claimed it: its `round_name`, `<project>/<slug>`, its
-    `packages`, `branch` and the `names` of its fixes, when it was claimed, and how its
-    round reads now (`outcome`: `OPEN`, `LANDED` or `ENDED`)."""
+    `packages`, `branch` and the `names` of its fixes, when it was claimed, and how it
+    reads now (`outcome`: `OPEN`, `BUILDING`, `LANDED` or `ENDED`). `emptied` is one
+    that ended because every fix was sent back before its build was commissioned."""
 
     round_name: str
     packages: tuple[str, ...]
@@ -193,6 +204,7 @@ class Claim:
     names: tuple[str, ...]
     at: str
     outcome: str = OPEN
+    emptied: bool = False
 
     @property
     def slug(self) -> str:
@@ -211,30 +223,44 @@ class Listing:
         return next((one for one in self.fixes if one.name == name), None)
 
     def open_claims(self) -> tuple[Claim, ...]:
-        return tuple(one for one in self.claims if one.outcome == OPEN)
+        return tuple(one for one in self.claims if one.outcome in (OPEN, BUILDING))
+
+    def left_in(self, claim: Claim) -> tuple[str, ...]:
+        """The names of the claim's fixes that were not sent back from it."""
+        found = {one.name for one in self.fixes if one.round_name == claim.round_name}
+        return tuple(name for name in claim.names if name in found)
 
 
 def outcome(home: folders.Home, round_name: str) -> str:
     """How the group's round `round_name` reads from its own log: `LANDED` once a
-    build of it finished, `ENDED` once it ended without that, else `OPEN`, a round not
-    opened yet and one whose log can't be read included."""
+    build of it finished, `ENDED` once it ended without that, `BUILDING` once a build
+    was commissioned, a round whose log can't be read included, else `OPEN`, a round not
+    opened yet included."""
     slug = round_name.partition("/")[2]
     try:
         events = log.read(log.round_log(home.round_dir(slug)))
-    except RoundsError:
+    except NoLog:
         return OPEN
+    except RoundsError:
+        return BUILDING
     folded = states.fold(events)
     if questions.finished_stages(folded):
         return LANDED
     if folded.status in (states.DROPPED, states.CLOSED):
         return ENDED
-    return OPEN
+    return BUILDING if _commissioned(events) is not None else OPEN
+
+
+def _commissioned(events: Iterable[Mapping]) -> Mapping | None:
+    """The first `build.commissioned` of a round's `events`, or None."""
+    return next((one for one in events if one.get("type") == "build.commissioned"), None)
 
 
 def fold(events: Iterable[Mapping], outcome_of: Callable[[str], str]) -> Listing:
     """The list a project's log `events` holds, each group's round read by
-    `outcome_of`. An event that names no fix the list holds, or that its fix's state
-    does not take, changes nothing."""
+    `outcome_of`. A group not commissioned yet that every one of its fixes was sent back
+    from reads `ENDED`. An event that names no fix the list holds, or that its fix's
+    state does not take, changes nothing."""
     events = list(events)
     outcomes = {}
     for event in events:
@@ -287,7 +313,11 @@ def fold(events: Iterable[Mapping], outcome_of: Callable[[str], str]) -> Listing
                 f"its group {one.round_name} ended without landing"), round_name=None)
         elif state == FIXED:
             fixes[name] = replace(one, state=FIXED)
-    return Listing(project="", fixes=tuple(fixes.values()), claims=tuple(claims))
+    found = Listing(project="", fixes=tuple(fixes.values()), claims=tuple(claims))
+    return replace(found, claims=tuple(
+        replace(one, outcome=ENDED, emptied=True)
+        if one.outcome == OPEN and not found.left_in(one) else one
+        for one in found.claims))
 
 
 def read(project: str, *, settings=None) -> tuple[folders.Home, Listing]:
@@ -513,8 +543,9 @@ class Group:
 @dataclass(frozen=True)
 class Plan:
     """What `fix group` prints and the pass makes: the project's list, the groups cut
-    from its free fixes, each waiting fix left out with why (`held`, by name), and a
-    line for each open build that could not be read (`unreadable`)."""
+    from its free fixes, each waiting fix left out with why (`held`, by name), a line
+    for each open build that could not be read (`unreadable`), and the open round of
+    each group every fix was sent back from before its build (`emptied`)."""
 
     project: str
     computed: str
@@ -522,6 +553,16 @@ class Plan:
     groups: tuple[Group, ...]
     held: Mapping[str, str] = field(default_factory=dict)
     unreadable: tuple[str, ...] = ()
+    emptied: tuple[str, ...] = ()
+
+    @property
+    def notes(self) -> tuple[str, ...]:
+        """The lines said beside the plan: what could not be read, and each emptied
+        group's round with the command that ends it."""
+        return (*self.unreadable, *(
+            f"every fix of the group {name} was sent back before its build, so it is not "
+            f"built; end its round with: moxi rounds drop {name} --by WHO --record PTR"
+            for name in self.emptied))
 
     @property
     def due(self) -> tuple[Group, ...]:
@@ -652,7 +693,9 @@ def plan(project: str, *, settings=None, now: str | None = None,
         groups.append(Group(packages=tuple(packages), fixes=tuple(members),
                             files=tuple(files_in), due=due, why=why))
     return Plan(project=key, computed=now, listing=listed, groups=tuple(groups),
-                held=held, unreadable=tuple(unreadable))
+                held=held, unreadable=tuple(unreadable), emptied=tuple(
+                    one.round_name for one in listed.claims if one.emptied
+                    and log.round_log(home.round_dir(one.slug)).exists()))
 
 
 def _held(one: Fix, opened_by_package: Mapping[str, str], changes, cap_files: int, *,
@@ -747,8 +790,9 @@ def _make(home: folders.Home, *, by: str, builder: str, settings, now: str | Non
     _home, listed = read(home.project, settings=settings)
     for claim in listed.open_claims():
         if not _is_whole(home, claim):
-            made.append(_finish(home, claim, listed, by=by, builder=builder,
-                                settings=settings, claimed=False))
+            made.append(_finish(home, replace(claim, names=listed.left_in(claim)), listed,
+                                by=by, builder=builder, settings=settings,
+                                claimed=False))
     planned = plan(home.project, settings=settings, now=now, builds=builds,
                    listing=read(home.project, settings=settings))
     for group in planned.due:
@@ -852,7 +896,7 @@ def _is_whole(home: folders.Home, claim: Claim) -> bool:
     except RoundsError:
         return False
     return (events is not None and (home.round_dir(claim.slug) / NOTE_FILE).exists()
-            and any(one.get("type") == "build.commissioned" for one in events))
+            and _commissioned(events) is not None)
 
 
 def description(claim: Claim) -> str:
@@ -892,7 +936,7 @@ def _finish(home: folders.Home, claim: Claim, listed: Listing, *, by: str, build
             settings, claimed: bool) -> Made:
     """Finish the claimed group from the first step not done: the opening, the note,
     the commission. A refusal stops there, and the claim stands."""
-    from . import acts, checklist, commissioning, opening
+    from . import acts, commissioning, opening
 
     round_dir = home.round_dir(claim.slug)
     lines = []
@@ -902,7 +946,7 @@ def _finish(home: folders.Home, claim: Claim, listed: Listing, *, by: str, build
     else:
         lines.append(f"finishing the group {claim.round_name}: "
                      f"{', '.join(claim.names)}")
-    has_list = bool(checklist.items(settings, home.project))
+    has_list = bool(marks.items(settings, home.project))
 
     def stopped(step: str, exc: RoundsError) -> Made:
         reasons = (tuple(one.reason for one in exc.unmet) if isinstance(exc, Refused)
@@ -941,7 +985,7 @@ def _finish(home: folders.Home, claim: Claim, listed: Listing, *, by: str, build
     except RoundsError as exc:
         return stopped("the commission", exc)
     made = None
-    if not any(one.get("type") == "build.commissioned" for one in events):
+    if _commissioned(events) is None:
         try:
             made = commissioning.commission(
                 claim.round_name, builder=builder, by=by, repo=home.project,
@@ -995,13 +1039,55 @@ def is_grouped(settings, project: str) -> bool:
     return own.round_setting(settings, project, SETTING) == GROUPED
 
 
-def _refusal(project: str, what: str, fix_line: str) -> Unmet:
+def rule_taken_off(now, after) -> str | None:
+    """What a change of rounds' config from the settings `now` to `after` does that only
+    the person at the keyboard may: it sets `small_fixes` from `grouped` back to `any`,
+    for a project or in `defaults`, which every project with none of its own reads.
+    None when it does not. The announcement's `CONFIG_FENCE` names this."""
+    def reads(settings, project: str | None):
+        table = {} if project is None else own.project_table(settings, project)
+        default = settings[f"defaults.{SETTING}"]
+        return table.get(SETTING, default) if isinstance(table, Mapping) else default
+
+    names = {one.casefold(): one for settings in (after, now)
+             for one in settings["projects"]}
+    lost = [names[one] for one in sorted(names)
+            if reads(now, names[one]) == GROUPED and reads(after, names[one]) == ANY]
+    if reads(now, None) == GROUPED and reads(after, None) == ANY:
+        lost.append("every project with no setting of its own")
+    if not lost:
+        return None
+    return (f"Setting {SETTING} back to \"{ANY}\", so that a small fix of "
+            f"{', '.join(lost)} may have a round of its own,")
+
+
+def _fix_only_flow(settings) -> str | None:
+    """The flow a fix to something broken is opened in: `fix`, or where the config gave
+    that one a design step or no build, the first by name with no design step and a
+    build; None with none."""
+    found = flows.read(settings)
+    fits = [name for name in sorted(found)
+            if not flows.has(found[name], DESIGN) and flows.has(found[name], "build")]
+    return FLOW if FLOW in fits else next(iter(fits), None)
+
+
+def broken_options(settings, project: str, *, flow: str | None = None,
+                   broken: str | None = None) -> str:
+    """The options of `moxi rounds open` that take a fix to something broken past the
+    list, whole: the flow (`flow`, else one with no design step), the reason and the
+    proof, and `--checklist none` where the project has a checklist."""
+    flow = flow or _fix_only_flow(settings) or "NAME"
+    options = f"--flow {flow} --broken {broken or '|'.join(BROKEN_REASONS)} --proof PTR"
+    return f"{options} --checklist none" if marks.items(settings, project) else options
+
+
+def _refusal(project: str, what: str, fix_line: str, *, options: str) -> Unmet:
     return Unmet(
         f"{project} keeps small fixes on its list (small_fixes = \"{GROUPED}\"), and "
         f"{what}; put the fix on the list, where a group build takes it: "
-        f"{add_command(project)}; or, for a fix to something broken now, open it with "
-        f"--broken {'|'.join(BROKEN_REASONS)} --proof PTR (broken in use, losing "
-        "messages or data, or stopping other builds from landing)", fix_line)
+        f"{add_command(project)}; or, for a fix to something broken now, open a round "
+        f"with {options} (broken in use, losing messages or data, or stopping other "
+        "builds from landing)", fix_line)
 
 
 def check_broken(broken: str | None, proof: str | None) -> None:
@@ -1015,43 +1101,57 @@ def check_broken(broken: str | None, proof: str | None) -> None:
                           f"give --broken {'|'.join(BROKEN_REASONS)}")
 
 
-def opening_unmet(*, name: str, project: str, steps, design_after: bool, settings,
-                  group: Sequence[str] | None, broken: str | None,
+def opening_unmet(*, name: str, project: str, flow: str, steps, design_after: bool,
+                  settings, group: Sequence[str] | None, broken: str | None,
                   proof: str | None) -> list[Unmet]:
-    """What refuses an opening of the round `name` for small fixes: `--broken` for a
-    flow with a design step and a proof of no known shape; and, where the project's
-    setting is `grouped`, a flow with no design step (`design_after` false: neither
-    the flow nor a step up at its opening has one) opened by no group and with no
-    `--broken`."""
+    """What refuses an opening of the round `name` in the flow `flow` for small fixes:
+    `--broken` for a flow with a design step, said with what is missing (a flow with
+    none, or `--checklist none`), and a proof of no known shape; and, where the
+    project's setting is `grouped`, a flow with no design step (`design_after` false:
+    neither the flow nor a step up at its opening has one) opened by no group and with
+    no `--broken`."""
     unmet = []
-    has_design = flows.has(steps, DESIGN) or design_after
-    again = f"moxi rounds open {name} --description TEXT"
+    listed = flows.has(steps, DESIGN)
     if broken is not None:
-        if has_design:
+        again = (f"moxi rounds open {name} --description TEXT "
+                 + broken_options(settings, project, broken=broken,
+                                  flow=None if listed else flow))
+        if listed:
+            fits = _fix_only_flow(settings)
+            missing = ("no flow of the config is without one and has a build: give "
+                       "rounds' config such a flow, and name it with --flow"
+                       if fits is None else f"what is missing is --flow {fits}")
             unmet.append(Unmet(
-                f"--broken is for a round whose flow has no {DESIGN} step, and nothing "
-                f"is held back in one that has", f"{again}, without --broken"))
-        found = pointers.unmet(proof, f"{again} --broken {broken} --proof PTR",
-                               names="what shows it broken")
+                f"--broken is for a round whose flow has no {DESIGN} step, and the flow "
+                f"{flow} has one; {missing}", again))
+        elif design_after:
+            unmet.append(Unmet(
+                f"--broken is for a round whose flow has no {DESIGN} step, and the items "
+                "--checklist marks step this one up to a flow with one; what is missing "
+                "is --checklist none", again))
+        found = pointers.unmet(proof, again, names="what shows it broken")
         if found is not None:
             unmet.append(found)
         return unmet
-    if group is not None or has_design or not is_grouped(settings, project):
+    if group is not None or listed or design_after or not is_grouped(settings, project):
         return unmet
     unmet.append(_refusal(project, f"a round whose flow has no {DESIGN} step is opened "
-                                   "only by a group",
+                                   "only by a group (a fix built in another project's "
+                                   "repo goes in a round of that project)",
                           f"{add_command(project)}, then moxi rounds fix group "
-                          f"{project} --open"))
+                          f"{project} --open", options=broken_options(settings, project)))
     return unmet
 
 
-def opened_fields(*, project: str, settings, group: Sequence[str] | None,
-                  broken: str | None, proof: str | None) -> dict:
-    """The fields `round.opened` carries for small fixes: the setting when it is
-    `grouped`, a group's names, and `broken` with its proof."""
+def opened_fields(*, settings, group: Sequence[str] | None, broken: str | None,
+                  proof: str | None) -> dict:
+    """The fields `round.opened` carries for small fixes: every project whose setting is
+    `grouped` now, since the round may build in any of them; a group's names; and
+    `broken` with its proof."""
     fields = {}
-    if is_grouped(settings, project):
-        fields[OPENED_SETTING] = GROUPED
+    grouped = [key for key, _root in folders.roots() if is_grouped(settings, key)]
+    if grouped:
+        fields[OPENED_SETTING] = grouped
     if group is not None:
         fields[OPENED_GROUP] = list(group)
     if broken is not None:
@@ -1089,27 +1189,32 @@ def broken_line(found: Mapping | None) -> str | None:
     return f"broken: {found.get('broken')}, proof {found.get('proof')}"
 
 
-def commission_unmet(state: states.State, *, project: str, stage_id: str | None,
-                     settings) -> Unmet | None:
-    """What refuses a commission in the round `state`: the project's setting is
-    `grouped` now, the round's opening recorded it, the flow it follows now has no
-    design step, its opening carries no `--broken`, and it is no group's round, or is
-    a group's and this is not its one stage. None otherwise."""
-    if not is_grouped(settings, project):
+def commission_unmet(state: states.State, *, project: str, repo: str | None,
+                     stage_id: str | None, settings) -> Unmet | None:
+    """What refuses a commission, in the round `state` of the project `project`, of a
+    build in the project `repo`: that project's setting is `grouped` now and was when
+    the round was opened, the flow the round follows now has no design step, its opening
+    carries no `--broken`, and it is no group's round, or is a group's and this is not
+    its one stage in its own project. None otherwise, and with no `repo` known."""
+    if repo is None or not is_grouped(settings, repo):
         return None
     event = opened_event(state)
-    if event is None or event.get(OPENED_SETTING) != GROUPED:
+    recorded = None if event is None else event.get(OPENED_SETTING)
+    if not isinstance(recorded, list) or repo.casefold() not in {
+            str(one).casefold() for one in recorded}:
         return None
     if flows.has(state.steps, DESIGN) or isinstance(event.get(OPENED_BROKEN), str):
         return None
-    ids = [one.id for one in state.stages]
+    options = broken_options(settings, project)
     if isinstance(event.get(OPENED_GROUP), list):
-        if (stage_id is None and not ids) or (stage_id is not None and ids == [stage_id]):
+        ids = [one.id for one in state.stages]
+        if repo.casefold() == project.casefold() and (
+                ids == [stage_id] if stage_id is not None else not ids):
             return None
-        return _refusal(project, "a group's round builds its one stage",
-                        add_command(project))
-    return _refusal(project, f"a round whose flow has no {DESIGN} step is built only "
-                             "by a group", add_command(project))
+        return _refusal(repo, "a group's round builds its one stage, in its own project",
+                        add_command(repo), options=options)
+    return _refusal(repo, f"a round whose flow has no {DESIGN} step is built there only "
+                          "by a group", add_command(repo), options=options)
 
 
 # -- telling -----------------------------------------------------------------------------
@@ -1146,45 +1251,84 @@ def pass_due(*, settings=None, comms=None, now: str | None = None, env=None,
              builds: BuildsReader | None = None) -> list[Made]:
     """The notice timer's part: in each project whose setting is `grouped`, make the due
     groups and finish the ones not whole, and tell the project's lead of each group
-    made whole, and of each refusal, once. A project on hold, with no lead, or whose log
-    can't be read gets none; a failure in one project stops no other."""
+    made whole, and of each refusal, once; a message that failed at an earlier pass is
+    tried again. A project on hold, with no lead, or whose log can't be read gets none; a
+    failure in one project stops no other."""
     settings = own.load() if settings is None else settings
+    homes = [home for home in folders.homes(settings)[0]
+             if is_grouped(settings, home.project)]
+    if homes:
+        _retry_told(comms)
     found: list[Made] = []
-    for home in folders.homes(settings)[0]:
+    for home in homes:
         try:
-            if not is_grouped(settings, home.project) or home.lead is None:
-                continue
-            try:
-                events = log.read(log.project_log(home.rounds_dir))
-            except NoLog:
-                continue
-            if not any(one.get("type") == ADDED for one in events):
-                continue
-            if on_hold.of_project(states.fold(events)) is not None:
+            if home.lead is None or not _takes_groups(home, settings):
                 continue
             done = make(home.project, by=telling.SENDER, builder=home.lead,
                         settings=settings, now=now, builds=builds, on_its_own=True,
                         env=env)
+            found += done.made
+            for one in done.made:
+                if one.claim.round_name and not one.whole:
+                    _tell_refused(comms, home.lead, one)
+            _tell_whole(comms, home, settings=settings)
         except UnfencedTest:
             raise
         except Exception:  # a project whose list can't be read is left to the next pass
             continue
-        for one in done.made:
-            _tell_made(comms, home.lead, one)
-            found.append(one)
     return found
 
 
-def _tell_made(api, lead: str, one: Made) -> None:
-    if not one.claim.round_name:
+def _takes_groups(home: folders.Home, settings) -> bool:
+    """Whether groups are made for the project: its setting is `grouped`, its list holds
+    a fix and it is not on hold. Raises `Unreadable` for a log that can't be read."""
+    if not is_grouped(settings, home.project):
+        return False
+    try:
+        events = log.read(log.project_log(home.rounds_dir))
+    except NoLog:
+        return False
+    return (any(one.get("type") == ADDED for one in events)
+            and on_hold.of_project(states.fold(events)) is None)
+
+
+def _retry_told(api) -> None:
+    """Have comms' teller try again each message of the small fixes it recorded and
+    could not send."""
+    if api is None:
         return
-    if one.whole:
-        text = (f"{one.claim.round_name} groups the small fixes {', '.join(one.claim.names)} "
-                f"of {' and '.join(one.claim.packages)}, commissioned on the branch "
-                f"{one.claim.branch}; each fix's text is in {NOTE_FILE} in its folder. "
-                f"Read it with: moxi rounds next {one.claim.round_name}")
-        tell(api, lead, (TELL, one.claim.round_name), text)
+    try:
+        for word in (TELL, TELL_BROKEN):
+            api.retry_told(telling.MODULE, prefix=(word,))
+    except UnfencedTest:
+        raise
+    except Exception:  # the next pass tries the same keys
         return
+
+
+def _tell_whole(api, home: folders.Home, *, settings) -> None:
+    """Tell the lead of each group a pass commissioned whose build is still open. comms'
+    teller sends a key once, so this sends only what no earlier pass could hand over: a
+    pass that ended before its message, or whose message raised."""
+    _home, listed = read(home.project, settings=settings)
+    for claim in listed.claims:
+        if claim.outcome != BUILDING:
+            continue
+        try:
+            made = _commissioned(_round_events(home, claim) or ())
+        except RoundsError:  # tried again once the log reads
+            continue
+        if made is None or made.get("actor") != telling.SENDER:
+            continue
+        tell(api, home.lead, (TELL, claim.round_name),
+             f"{claim.round_name} groups the small fixes "
+             f"{', '.join(listed.left_in(claim) or claim.names)} of "
+             f"{' and '.join(claim.packages)}, commissioned on the branch "
+             f"{claim.branch}; each fix's text is in {NOTE_FILE} in its folder. Read it "
+             f"with: moxi rounds next {claim.round_name}")
+
+
+def _tell_refused(api, lead: str, one: Made) -> None:
     from . import starting
 
     text = (f"the group {one.claim.round_name} of the small fixes "
@@ -1193,6 +1337,59 @@ def _tell_made(api, lead: str, one: Made) -> None:
             f"{one.claim.round_name.partition('/')[0]} --open, finishes it")
     tell(api, lead, (TELL, one.claim.round_name, "refused", starting.code_of(list(one.refused))),
          text)
+
+
+# -- with the pass off ---------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Unmade:
+    """A project with groups due that nothing makes by itself, since `notices.timer` is
+    off: its key and the due `groups`."""
+
+    project: str
+    groups: tuple[Group, ...]
+
+    @property
+    def command(self) -> str:
+        """The command that makes them."""
+        return f"moxi rounds fix group {self.project} --open"
+
+    @property
+    def said(self) -> str:
+        count = len(self.groups)
+        held = "; ".join(f"{', '.join(one.names)} of {' and '.join(one.packages)}"
+                         for one in self.groups)
+        return (f"{count} group{'' if count == 1 else 's'} of small fixes "
+                f"{'is' if count == 1 else 'are'} due ({held}), and with notices.timer "
+                f"off nothing makes {'it' if count == 1 else 'them'} by itself")
+
+    @property
+    def line(self) -> str:
+        return f"{self.project}: {self.said}; make it with: {self.command}"
+
+
+def due_unmade(project: str | None = None, *, settings=None, now: str | None = None,
+               builds: BuildsReader | None = None) -> list[Unmade]:
+    """Each project, or `project` alone, that has a group due while `notices.timer` is
+    off, so that no pass makes it. Empty while the timer is on. A project whose setting
+    is not `grouped`, one on hold and one whose log can't be read are left out. Reads
+    only."""
+    settings = own.load() if settings is None else settings
+    if settings["notices.timer"]:
+        return []
+    found = []
+    for home in folders.homes(settings)[0]:
+        if project is not None and home.project.casefold() != project.casefold():
+            continue
+        try:
+            if not _takes_groups(home, settings):
+                continue
+            due = plan(home.project, settings=settings, now=now, builds=builds).due
+        except RoundsError:  # the log's own row and line say what is wrong with it
+            continue
+        if due:
+            found.append(Unmade(home.project, due))
+    return found
 
 
 # -- words -------------------------------------------------------------------------------
@@ -1239,7 +1436,7 @@ def list_as_text(plan_: Plan) -> str:
         lines += [f"  {one.line(now)}" for one in grouped]
     if not waiting and not grouped:
         lines.append(f"no small fix of {plan_.project} waits or is in a group")
-    lines += [f"note: {one}" for one in plan_.unreadable]
+    lines += [f"note: {one}" for one in plan_.notes]
     fixed = sum(1 for one in fixes if one.state == FIXED)
     off = sum(1 for one in fixes if one.state == OFF)
     lines.append(f"fixed: {fixed}   taken off: {off}")
@@ -1272,7 +1469,7 @@ def plan_as_text(plan_: Plan, *, slugs: Mapping[int, str] | None = None) -> str:
     if left:
         lines.append("left waiting:")
         lines += [f"  {name}: {why}" for name, why in left]
-    lines += [f"note: {one}" for one in plan_.unreadable]
+    lines += [f"note: {one}" for one in plan_.notes]
     if not plan_.groups and not left:
         lines.append(f"no small fix of {plan_.project} waits")
     return "\n".join(lines) + "\n"
@@ -1304,7 +1501,8 @@ __all__ = ["SETTING", "ANY", "GROUPED", "FILES", "MOST", "LEAST", "DAYS", "ADDED
            "CLAIMED", "BACK", "TAKEN_OFF", "BROKEN_REASONS", "WAITING", "IN_GROUP", "FIXED",
            "OFF", "FLOW", "NOTE_FILE", "Fix", "Claim", "Listing", "Changed", "Group",
            "Plan", "Made", "Making", "add", "take_off", "send_back", "read", "fold",
-           "outcome", "plan", "make", "pass_due", "opening_unmet", "opened_fields",
+           "outcome", "plan", "make", "pass_due", "due_unmade", "rule_taken_off",
+           "broken_options", "opening_unmet", "opened_fields",
            "commission_unmet", "broken_of", "broken_items", "broken_line",
            "tell_broken", "list_as_text", "list_data", "plan_as_text", "preview_slugs",
            "add_command", "file_of", "check_broken", "is_grouped"]

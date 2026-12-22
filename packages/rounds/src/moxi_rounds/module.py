@@ -85,6 +85,9 @@ SESSION_ENV = {}
 SETTINGS = "settings.toml"
 #: The module's whole loader over a config text.
 CONFIG_CHECK = "moxi_rounds.settings:check_text"
+#: What a change of the config does that only the person at the keyboard may: taking off
+#: the rule that small fixes go in as a group.
+CONFIG_FENCE = "moxi_rounds.small_fixes:rule_taken_off"
 #: One short pass retries pending lander notices and finds unchanged round obligations.
 TIMERS = {"notices": {"command": "moxi-rounds-notices", "args": [], "every": "15m",
                        "switch": "notices.timer",

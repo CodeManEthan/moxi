@@ -457,27 +457,43 @@ in a project with a checklist), writes `small-fixes.md` in its folder with each 
 whole text, and commissions its one stage on the branch `fixes-<package>-<n>` in the
 project's own repo, built by the project's lead (by hand, with none, whoever runs it). A
 run cut off part-way leaves a group that is not whole; the next run finishes it from the
-first step not done, and a refusal at one of those steps is said and finished later.
+first step not done, with the fixes still in it, and a refusal at one of those steps is
+said and finished later. A group whose fixes were all sent back before its build was
+commissioned is not built, and holds its package no longer; where its round is open
+already, `fix group` gives the command that ends it.
 When the group's build lands, its fixes read *fixed*; when its round is dropped, all of
 them wait again, with the dates they were first added.
 
 **The refusal.** A project sets `small_fixes = "grouped"` (shipped as `"any"`, which
-changes nothing). Then opening a round in a fix-only flow, and commissioning a stage in
-a round opened so, is refused unless `fix group` makes it, and the refusal gives the
+changes nothing). Then opening a round of it in a fix-only flow is refused unless
+`fix group` makes it, and so is commissioning a build in it from a round in such a flow,
+whichever project's round that is: a commission goes by the project the build is in, so a
+round of a `"grouped"` project may still build in one that is not. The refusal gives the
 `fix add` command to use instead. An opening whose checklist marks step it up to a flow
-with a design is not refused, and rounds opened before the setting are untouched. The
-one way past it is `moxi rounds open ... --broken use|data|landings --proof PTR`, for a
-fix to something that is broken in use, that loses messages or data, or that stops
-other builds from landing now: the reason and the proof are recorded, shown by `show`
+with a design is not refused, and rounds opened before the setting are untouched
+(`round.opened` lists, as `small_fixes`, the projects that had it). The one way past it
+is `moxi rounds open ... --flow fix --broken use|data|landings --proof PTR` (with
+`--checklist none` in a project with a checklist), for a fix to something that is broken
+in use, that loses messages or data, or that stops other builds from landing now. With a
+flow that has a design step `--broken` is refused, and the refusal gives the options
+that open the round. The reason and the proof are recorded, shown by `show`
 and `list` (`broken`, `{"broken", "proof"}` or null, in `show --json`'s head and the
 list's JSON row), and told to the project's lead at once. `--broken` never speaks for
 something that may break later; that goes on the list.
+
+Setting `small_fixes` back to `"any"` is for the person at the keyboard: run inside an
+agent's session, a `moxi config set` or `unset` that would do it, for one project or in
+`defaults`, is refused. Turning it on is not.
 
 **By itself.** Where `notices.timer` runs, its pass looks at each `"grouped"` project's
 list, makes each due group as `--open` does, and tells the project's lead which fixes
 are in it, once for each round. It makes none for a project on hold, one with no lead,
 or one whose log can't be read, and never a second group of a package while an earlier
-one is open. So a fix goes on the list, and a group comes out of it.
+one is open. A message to the lead that failed is tried again at the next pass. So a fix
+goes on the list, and a group comes out of it. While `notices.timer` is off nothing makes
+a group by itself: `moxi rounds list` then ends with a line for each `"grouped"` project
+that has one due, and the doctor has a `small fixes` row for it, each with the command
+that makes it, `moxi rounds fix group PROJECT --open`.
 
 ## The design
 
@@ -3020,7 +3036,7 @@ fails before it writes: put a test in `packages/rounds/tests` and run pytest fro
 | `levels` | five levels | the urgency levels a build can stand at, `[levels.<name>]`; see "Urgency levels and kinds" below |
 | `kinds` | seven kinds | the kinds of build and the level each gives, `[kinds.<name>]`; see below |
 | `defaults.trace` | `false` | run the trace check when a design is frozen |
-| `defaults.small_fixes` | `"any"` | `"grouped"` keeps a project's small fixes on its list: a round in a flow with no design step is opened and commissioned only by a group, or with `--broken` and `--proof`, and the notice timer's pass makes the due groups (see Small fixes) |
+| `defaults.small_fixes` | `"any"` | `"grouped"` keeps a project's small fixes on its list: a round in a flow with no design step is opened and commissioned only by a group, or with `--broken` and `--proof`, and the notice timer's pass makes the due groups; `moxi config set` run by an agent can't set it back to `"any"` (see Small fixes) |
 | `defaults.small_fixes_files` | `15` | the most different files the small fixes of one group name; at least 1 |
 | `defaults.small_fixes_most` | `10` | the most small fixes one group holds; at least 1 |
 | `defaults.small_fixes_least` | `3` | the least small fixes a group is made with, until its oldest has waited `small_fixes_days`; at least 1, and no more than `small_fixes_most` as each project reads the two |
@@ -4944,6 +4960,7 @@ refuse and show nothing. `tools.withheld` turns either off.
 | `lane <name>` | for each lane a project names: a `warn` with the reason and fix when its machine can't be used (not in the machines record, reached by no ssh, or the record unreadable); else a real round trip: ssh with machines' words for a session to the lane's machine, to `<moxi> rounds serve --probe` there, a payload of every byte value, then the input's end. Says the lane's machine, its version, CPUs, free memory, git, and its check lock's holders, each with the machine it came from, and its line. Warns, naming the first that fails: no ssh client here, the host not reached, `serve` missing there, of another version or failing to start (with the last lines it wrote), a session that changes the bytes or doesn't pass on the input's end, no git there, and a preflight line of a project that names the lane, run there in a scratch folder. It never fails: a lane that is down costs only its own checks |
 | `lanes` | when machines isn't installed and a project names a lane: one `warn`, no lane is used, fix `moxi install machines` |
 | `bookkeeping <project>` | warns for each project that still sets the legacy `drift_ignore`, naming its globs, which are read as more globs of `bookkeeping.paths`; fix: move them there and remove `drift_ignore`. No row where none does |
+| `small fixes <project>` | only while `notices.timer` is off: warns for each project whose `small_fixes` is `"grouped"` and that has a group of small fixes due, which nothing makes by itself then, with the command that makes it |
 | `leftovers` | the sweep's dry run: warns with each folder an ended build left on this machine, whether it would go or the check that keeps it, and the command that removes what would go |
 
 The doctor only reads.

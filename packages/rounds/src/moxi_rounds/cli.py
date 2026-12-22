@@ -149,7 +149,9 @@ build's landing makes its fixes fixed; `fix back` sends one it left out back to 
 before the finish, a dropped round sends all back, and `fix off` takes a waiting one off.
 Where the project's `small_fixes` is `grouped`, a round in a flow with no design step is
 opened and commissioned only by a group, or opened with `--broken use|data|landings
---proof PTR` for something broken now; the notice timer's pass makes the due groups.
+--proof PTR` for something broken now; a commission goes by the project the build is in.
+The notice timer's pass makes the due groups; while `notices.timer` is off, `list` ends
+with a line for each project that has one due.
 `fold` freezes the round's design: it copies `design.md` in the round's folder to
 `versions/design-v<N>.md` and records that version with what the design's data block
 declares. A question, a stage, a stage another waits for and a wider hold are added to
@@ -499,7 +501,7 @@ def _declare_open(verbs) -> None:
                              "none for no item. Required when the round's project has a "
                              "checklist")
     parser.add_argument("--broken", metavar="use|data|landings",
-                        help="for a flow with no design step where the project keeps "
+                        help="for a flow with no design step (--flow fix) where the project keeps "
                              "small fixes on its list (small_fixes = \"grouped\"): what "
                              "the fix is for is broken now, in use, losing messages or "
                              "data, or stopping other builds from landing; recorded, "
@@ -1262,7 +1264,7 @@ def _fix_group(args, out) -> int:
             print("left waiting:", file=out)
             for name, why in left.items():
                 print(f"  {name}: {why}", file=out)
-        for line in making.plan.unreadable:
+        for line in making.plan.notes:
             print(f"note: {line}", file=out)
     if not making.made:
         print(f"no group of {args.project} is due", file=out)
@@ -3882,6 +3884,11 @@ def _list(args, out) -> int:
         found = listing.rounds(args.name, ended=args.closed)
         as_text = listing.rounds_as_text
     out.write(listing.as_json(found) if args.as_json else as_text(found))
+    if as_text is listing.rounds_as_text and not (args.closed or args.as_json):
+        from . import small_fixes
+
+        for one in small_fixes.due_unmade(args.name):
+            print(one.line, file=out)
     return codes.OK
 
 

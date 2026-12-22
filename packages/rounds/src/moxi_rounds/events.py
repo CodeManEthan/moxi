@@ -44,7 +44,7 @@ TYPES = _types(
     # flow has no design step the checklist marks it was opened with (`marked`), and
     # `ruling_search`, true where its design's trace check asks for the ruling search;
     # a round opened without it is never held for one.
-    # `small_fixes` is "grouped" where the project's setting was so at the opening,
+    # `small_fixes` lists the projects whose setting was "grouped" at the opening,
     # `fix_group` the names of the small fixes of a group's round, and `broken` (use,
     # data or landings) with `proof`, a pointer, what an opening past the small fixes'
     # list says is broken now; each written only then.

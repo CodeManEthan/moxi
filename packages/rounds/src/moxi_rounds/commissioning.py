@@ -69,11 +69,13 @@ tell it made; the user looks at it, removes it, and runs `commission` again. A s
 declared here is declared in the same append as its build, so a rerun of the same
 command declares the same id and adopts its own stopped run's worktree.
 
-**Small fixes.** In a round opened while its project's `small_fixes` setting was
-`grouped`, a commission is refused while the setting is still `grouped`, the flow the
-round follows has no design step and its opening carried no `broken`, unless the round
-is a group's and this is its one stage, also again after its build was dropped
-(`small_fixes.commission_unmet`). The refusal gives the `fix add` command to use instead.
+**Small fixes.** The rule goes by the project the build is in, whichever project's
+round commissions it. In a round opened while that project's `small_fixes` setting was
+`grouped`, the build is refused while the setting is still `grouped`, the flow the round
+follows has no design step and its opening carried no `broken`, unless the round is a
+group's and this is its one stage in its own project, also again after its build was
+dropped (`small_fixes.commission_unmet`). The refusal gives the `fix add` command to use
+instead.
 
 **A stage on hold** (`on_hold`) is commissioned like any other, and the commission
 releases it: a hold of its own by the log's order, and its project's by `project_hold`,
@@ -321,8 +323,10 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
                               names="where the operator gave the go")
 
     def not_a_small_fix(view):
-        return small_fixes.commission_unmet(view.state, project=home.project,
-                                            stage_id=stage_id, settings=settings)
+        stage = stages.find(view.state, stage_id) if declaring is None else declaring
+        return small_fixes.commission_unmet(
+            view.state, project=home.project, settings=settings, stage_id=stage_id,
+            repo=look(view).repo or (None if stage is None else stage.repo))
 
     def make(view) -> tuple[str, Path, bool]:
         found = look(view)

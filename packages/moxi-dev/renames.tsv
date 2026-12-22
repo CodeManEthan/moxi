@@ -2634,7 +2634,7 @@ moxi	packages/moxi/src/moxi/cli.py	_paths_of	name	directories	store_dirs
 moxi	packages/moxi/src/moxi/cli.py	_switch_entries	kwonly	with_named	with_named
 moxi	packages/moxi/src/moxi/cli.py	if argv and argv[0] in ("set", "unset"):	keep	set	set
 moxi	packages/moxi/src/moxi/cli.py	changed = config._change(args.module, args.key, "set", value, by=args.by,	keep	set	set
-moxi	packages/moxi/src/moxi/cli.py	refused = _timer_fence(args.module, args.key, "set", value)	keep	set	set
+moxi	packages/moxi/src/moxi/cli.py	refused = _person_fence(args.module, args.key, "set", value)	keep	set	set
 moxi	packages/moxi/src/moxi/cli.py	if op == "set":	keep	set	set
 moxi	packages/moxi/src/moxi/cli.py	if op in ("set", "unset"):	keep	set	set
 moxi	packages/moxi/src/moxi/cli.py	shortcut_text	name	windows	is_windows
