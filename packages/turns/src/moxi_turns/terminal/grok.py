@@ -36,6 +36,8 @@ log = logging.getLogger("moxi.turns.terminal.grok")
 
 #: The harness's name, and the `--harness` that picks it.
 HARNESS = "grok"
+#: The harness's name in words people read.
+TITLE = "Grok"
 #: The oldest Grok whose terminal takes agents' messages.
 MIN_VERSION = (1, 0, 92)
 #: The systems, by `sys.platform`, a named Grok session in its own terminal was tried on.
@@ -48,10 +50,36 @@ VERSION_WAIT_S = 10.0
 #: The flags the host sets itself, each with the flag that takes a value.
 HOST_FLAGS = ("--leader", "--leader-socket", "-s", "--session-id", "--rules")
 #: The flags that fight the host's, or open no conversation in a window.
-FIGHTING_FLAGS = ("--no-leader", "-r", "--resume", "-c", "--continue", "--fork-session",
-                  "-p", "--single", "--prompt-file", "--prompt-json")
+FIGHTING_FLAGS = ("--no-leader", "-r", "--resume", "-c", "--continue", "--fork",
+                  "--fork-session", "-p", "--single", "--prompt-file", "--prompt-json")
 #: Grok's subcommands: as the first word they run something other than a window.
-SUBCOMMANDS = ("agent", "help", "leader", "login", "logout", "mcp", "update")
+SUBCOMMANDS = (
+    "agent",
+    "clone",
+    "completions",
+    "dashboard",
+    "doctor",
+    "du",
+    "export",
+    "help",
+    "inspect",
+    "leader",
+    "login",
+    "logout",
+    "mcp",
+    "memory",
+    "models",
+    "plugin",
+    "sessions",
+    "setup",
+    "trace",
+    "update",
+    "usage",
+    "version",
+    "worker",
+    "worktree",
+    "wrap",
+)
 
 #: ACP's error code for invalid params: Grok's word for a prompt it refused before it ran.
 INVALID_PARAMS = -32602
@@ -884,7 +912,7 @@ def outcome(stop_reason: str | None) -> str:
 
 __all__ = [
     "BUSY_ACTIVITY", "FIGHTING_FLAGS", "HARNESS", "HOST_FLAGS", "MIN_VERSION", "NotNow",
-    "Refusal", "SEEN_ON", "SUBCOMMANDS", "Sent", "Way", "client_argv", "flag_refusal",
+    "Refusal", "SEEN_ON", "SUBCOMMANDS", "Sent", "TITLE", "Way", "client_argv", "flag_refusal",
     "is_leader", "is_leader_client", "leader_up", "lock_path", "outcome", "read_lock",
     "refusal", "sandbox_on", "shared_service", "tool_words", "version_of",
     "version_refusal", "window_argv",

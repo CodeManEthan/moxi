@@ -223,7 +223,7 @@ SAMPLES = [
     results.Started(None, "d1", "r1", agent_id="a1"),
     results.PutIn("taken"),
     results.PutIn("can"),
-    results.PutIn("refused", "turn-runs", "a turn runs in grok's terminal"),
+    results.PutIn("refused", "turn-runs", "a turn runs in Grok's terminal"),
     results.Shown("shown"),
     results.Shown("not-yet"),
     results.Shown("never-had-it"),

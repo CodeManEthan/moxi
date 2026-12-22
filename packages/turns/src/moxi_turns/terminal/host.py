@@ -304,6 +304,7 @@ class TerminalHost(Harness):
     def __init__(self, tool, *, cwd: str, env: Mapping[str, str], session_id: str):
         self.tool = tool
         self.name = tool.HARNESS
+        self.title = tool.TITLE
         self.pid = os.getpid()
         self.cwd = cwd
         self.env = dict(env)
@@ -419,12 +420,12 @@ class TerminalHost(Harness):
         way = self.way
         if way is None or not way.alive:
             return not_now("no-answer", self.client_down
-                           or f"{self.name}'s client for Moxi isn't running now")
+                           or f"{self.title}'s client for Moxi isn't running now")
         found = way.check(deadline=deadline)
         if isinstance(found, str):
             with self._lock:
                 if self._turn is not None and self._turn[0] == found:
-                    return not_now("turn-runs", f"a turn runs in {self.name}'s terminal")
+                    return not_now("turn-runs", f"a turn runs in {self.title}'s terminal")
         return found
 
     # -- what the tool's way in tells ---------------------------------------------------------
@@ -477,10 +478,10 @@ class TerminalHost(Harness):
                 return
             wait = self._restart_s
             self._restart_s = min(RESTART_MOST_S, self._restart_s * 2)
-            self.client_down = (f"{self.name}'s client for Moxi stopped ({reason}); Moxi "
-                                f"starts another in {wait:g} s")
+            self.client_down = (f"{self.title}'s client for Moxi stopped; Moxi starts "
+                                f"another in {wait:g} s")
             restart = self.on_restart
-        log.info("%s", self.client_down)
+        log.info("%s (%s)", self.client_down, reason)
         restart(wait)
 
     def client_started(self) -> None:
@@ -590,7 +591,7 @@ class Launch:
             size, most = command_line_room(argv, self.env)
             if size > most:
                 raise ValueError(
-                    f"Moxi's start text for {self.tool.HARNESS} is {len(start_text.encode())} "
+                    f"Moxi's start text for {self.tool.TITLE} is {len(start_text.encode())} "
                     f"bytes, and with it the command line is {size}, more than this "
                     f"system takes ({most}): shorten the instructions, or what the "
                     "session-start listeners add")

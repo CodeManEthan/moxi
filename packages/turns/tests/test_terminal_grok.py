@@ -602,6 +602,32 @@ def test_a_subcommand_as_the_first_word_is_refused(fake, word):
     assert fake.argv_log() == []
 
 
+# Grok 1.0.116's own list, by `grok --help`.
+@pytest.mark.parametrize("word", [
+    "agent", "clone", "completions", "dashboard", "doctor", "du", "export", "help", "inspect",
+    "leader", "login", "logout", "mcp", "memory", "models", "plugin", "sessions", "setup",
+    "trace", "update", "usage", "version", "worker", "worktree", "wrap"])
+def test_each_subcommand_grok_has_is_refused(word):
+    assert grok.flag_refusal(["grok", word]).message == \
+        grok.REFUSE_SUBCOMMAND.format(word=word)
+
+
+def test_fork_is_refused_as_fork_session_is():
+    for flag in ("--fork", "--fork-session"):
+        assert grok.flag_refusal(["grok", flag, "s1"]).message == \
+            grok.REFUSE_FIGHTING_FLAG.format(flag=flag)
+
+
+def test_a_stopped_client_is_told_in_plain_words(tmp_path):
+    hosted = host.TerminalHost(grok, cwd=str(tmp_path), env={}, session_id="s1")
+    waits = []
+    hosted.on_restart = waits.append
+    hosted.on_client_gone("the ACP agent closed stdout")
+    assert waits == [host.RESTART_FIRST_S]
+    assert hosted.client_down == \
+        f"Grok's client for Moxi stopped; Moxi starts another in {host.RESTART_FIRST_S:g} s"
+
+
 def test_a_short_flag_with_its_value_attached_is_refused_and_a_text_is_not():
     assert grok.flag_refusal(["grok", "-sabc"]).message == \
         grok.REFUSE_HOST_FLAG.format(flag="-s")
@@ -695,12 +721,12 @@ def test_the_command_s_exit_codes_for_a_refusal(fake, capsys):
 
 
 def test_a_start_text_too_long_is_refused_with_its_size(fake):
-    instructions = "x" * (300 * 1024)
+    instructions = "x" * (4 * 1024 * 1024)
     with pytest.raises(ValueError) as caught:
         host.launch("grok", ["grok"], cwd=str(fake.cwd), instructions=instructions)
     said = str(caught.value)
-    assert "Moxi's start text for grok is " in said and "more than this system takes" in said
-    assert int(said.split("start text for grok is ", 1)[1].split()[0]) >= len(instructions)
+    assert "Moxi's start text for Grok is " in said and "more than this system takes" in said
+    assert int(said.split("start text for Grok is ", 1)[1].split()[0]) >= len(instructions)
     assert fake.started() == []
     assert host.read_records() == []
 
