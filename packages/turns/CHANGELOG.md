@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `moxi-turns-ping --guards-only --harness claude` judges one Claude Code call in a cloud
+  session, before it runs (`--point pre`) or when Claude Code would ask the person
+  (`--point ask`). It refuses as the guards do. It allows a call only in a cloud session
+  whose guards are sealed as they were set up, when every guard that covers the call
+  judged it and let it through; nothing makes a seal yet, so nothing is allowed. At the
+  ask step it refuses or gives no answer. What Codex and OpenCode get is unchanged.
 - `moxi_turns.guards.SETTING_KEYS` names, beside `GUARDS`, the settings each shipped guard
   depends on. Another module's file of guards may hold the same name; a turns that
   doesn't know it never reads it.

@@ -53,7 +53,11 @@ the bypass-prompt guard) are judged harder than the rest:
   `on_error = "deny"`, so a judge that doesn't answer in time refuses the call.
 
 Such a runner also leaves question mode's entry out of its table:
-nobody may be at the keyboard to answer a question.
+nobody may be at the keyboard to answer a question. A runner made with `in_endpoint` false
+(one process a call) leaves out the guards whose state only a session's endpoint keeps
+(`ENDPOINT_BOUND`), and refuses nothing in their place. `left_out` holds the entries left
+out, so the caller can tell that a call one of them covers was not judged, and `unloaded`
+the ids of guards that are on and got no entry.
 
 At each load the runner also works out the record's three facts (`guards.seen.facts`, from
 what is configured on, the last record standing in where that can't be told) and the facts
@@ -92,6 +96,9 @@ from .seen import FACTS
 
 log = logging.getLogger("moxi.turns.guards")
 
+#: The guards that count from what only a session's endpoint knows, by id: a run limit
+#: counts a turn's calls and seconds.
+ENDPOINT_BOUND = ("turns.run-limit",)
 #: The most threads one guard's judge runs on.
 GUARD_WORKERS = 4
 #: The reason a call is broken when no thread of its guard freed in time.
@@ -330,6 +337,8 @@ class Answer:
     lines: tuple[str, ...] = ()
     broken: tuple[str, ...] = ()
     breaks: tuple[Break, ...] = ()
+    #: The guards that gave a verdict on the call, whichever it was: none that broke.
+    judged: tuple[str, ...] = field(default=(), compare=False)
     #: At the interaction point only: a judge answered `Allow`.
     allowed: bool = False
 
@@ -407,7 +416,8 @@ class GuardRunner:
     `load(on)` stands in for the loader, `settings()` for turns' config, `record` and
     `clear` for the doctor's, and `clock` for `time.monotonic` (tests). `watched` is
     whether someone attends the session: false gives the three guards' entries
-    `on_error = "deny"` and leaves question mode out. `seen_path` is the record of the
+    `on_error = "deny"` and leaves question mode out. `in_endpoint` is whether this runner
+    lives as long as the session: false leaves the `ENDPOINT_BOUND` guards out. `seen_path` is the record of the
     last table (`guards.seen`), None for its default path."""
 
     def __init__(self, harness: str, *, env: Mapping[str, str] | None = None,
@@ -415,8 +425,13 @@ class GuardRunner:
                  settings: Settings | None = None, record: Record | None = None,
                  clear: Clear | None = None, clock: Callable[[], float] = time.monotonic,
                  watched: bool = True, seen_path=None, reads_name: bool = False,
-                 acp_match: bool = False):
+                 acp_match: bool = False, in_endpoint: bool = True):
         self.harness = harness
+        self.in_endpoint = in_endpoint
+        #: The entries left out of the table on purpose, as of the last `reload`.
+        self.left_out: tuple[Entry, ...] = ()
+        #: The ids of guards that are on and got no entry, as of the last `reload`.
+        self.unloaded: tuple[str, ...] = ()
         self.reads_name = reads_name
         self.acp_match = acp_match
         self.watched = watched
@@ -441,6 +456,8 @@ class GuardRunner:
         self._loaded: Loaded | None = None
         #: Whether the last `reload` read turns' config; False before the first.
         self.config_ok = False
+        #: Whether the last `reload`'s loader answered; False before the first.
+        self.load_ok = False
         self._reloaded = False
         self._run_limit_missing = False
         self._jobs = itertools.count(1)
@@ -489,26 +506,35 @@ class GuardRunner:
         try:
             loaded = self._load(list(on))
             known: Loaded | None = loaded
+            self.load_ok = True
         except Exception as exc:  # noqa: BLE001 - the loader never raises; be sure
             log.exception("guards: the loader failed")
             loaded = Loaded(problems=())
             # What is on can't be told, so the facts keep the last record's values.
             known = None
+            self.load_ok = False
             self._note("guards", f"the loader failed: {type(exc).__name__}: {exc}")
         from . import seen
 
         entries: list[Entry] = []
+        left_out: list[Entry] = []
+        unloaded: list[str] = []
         for o in loaded.on:
-            if not self.watched and o.id == QUESTION_MODE_ID:
-                continue
+            leave_out = (not self.watched and o.id == QUESTION_MODE_ID) \
+                or (not self.in_endpoint and o.id in ENDPOINT_BOUND)
             try:
                 e = entry_for(o, self.harness, max_wait, reads_name=self.reads_name,
                               acp_match=self.acp_match)
             except re.error as exc:
+                unloaded.append(o.id)
+                if leave_out:
+                    continue
                 self._note(o.id, f"its match does not compile: {exc}",
                            refused=o.id in seen.FACT_IDS.values())
                 continue
-            if e is not None:
+            if e is not None and leave_out:
+                left_out.append(e)
+            elif e is not None:
                 if not self.watched and of_the_three(e):
                     e = replace(e, on_error="deny")
                 entries.append(e)
@@ -523,17 +549,20 @@ class GuardRunner:
             entries.extend(seen.stand_ins(self.facts, known, self.harness,
                                           config_ok=self.config_ok))
         entries.extend(self._tool_list_stand_in(entries))
-        entries.extend(self._run_limit_stand_in(entries))
+        if self.in_endpoint:
+            entries.extend(self._run_limit_stand_in(entries))
         from .. import run_limit
 
         run_limit_missing = (
-            run_limit.stamped(self.env if self.env is not None else os.environ)
+            self.in_endpoint
+            and run_limit.stamped(self.env if self.env is not None else os.environ)
             and not any(e.id == run_limit.GUARD_ID for e in entries)
         )
         for module, ms in loaded.import_ms.items():
             if ms > IMPORT_WARN_MS:
                 log.warning("guards: module %s's guards took %.1f ms to import (over %.0f)",
                             module, ms, IMPORT_WARN_MS)
+        self.left_out, self.unloaded = tuple(left_out), tuple(unloaded)
         with self._cond:
             self._loaded = loaded
             self._entries = tuple(entries)
@@ -675,8 +704,9 @@ class GuardRunner:
     # -- asking ------------------------------------------------------------------------
 
     def ask(self, call: ToolCall, ids: Iterable[str], step: str = "call", *,
-            interaction: bool = False) -> Answer:
-        """Judge `call` by the guards `ids` names, each bounded by its deadline from now.
+            interaction: bool = False, cap_ms: int | None = None) -> Answer:
+        """Judge `call` by the guards `ids` names, each bounded by its deadline from now,
+        and by `cap_ms` when given.
         An id not on the table (it changed at a `ready`), or of another step, is skipped.
         Never raises."""
         t0 = self._clock()
@@ -707,8 +737,8 @@ class GuardRunner:
         if step == "call":
             from .. import run_limit
 
-            missing = run_limit_missing if reloaded else run_limit.stamped(
-                call.env if call.env else (
+            missing = run_limit_missing if reloaded else self.in_endpoint and \
+                run_limit.stamped(call.env if call.env else (
                     self.env if self.env is not None else os.environ))
             if missing and not run_limit.stand_in_admits(call):
                 if reloaded:
@@ -720,6 +750,8 @@ class GuardRunner:
         outcomes: dict[str, _Outcome] = {}
         futures: dict[str, tuple[concurrent.futures.Future, float]] = {}
         pending: dict[str, float] = {}
+        bound_ms = {e.id: e.deadline_ms if cap_ms is None
+                    else max(1, min(e.deadline_ms, cap_ms)) for e in chosen}
         for e in chosen:
             if not e.judge:
                 outcomes[e.id] = _Outcome(deny=e.deny)
@@ -728,7 +760,7 @@ class GuardRunner:
             elif e.id in dead:
                 outcomes[e.id] = _Outcome(why=dead[e.id], clean=False, unloaded=True)
             else:
-                pending[e.id] = t0 + e.deadline_ms / 1000
+                pending[e.id] = t0 + bound_ms[e.id] / 1000
         by_id = {e.id: e for e in chosen}
         if pending:
             with self._cond:
@@ -757,7 +789,7 @@ class GuardRunner:
                 outcomes[gid] = future.result(timeout=max(0.0, deadline - self._clock()))
             except concurrent.futures.TimeoutError:
                 outcomes[gid] = _Outcome(
-                    why=f"it took longer than {by_id[gid].deadline_ms} ms", clean=False)
+                    why=f"it took longer than {bound_ms[gid]} ms", clean=False)
         return self._answer(call, chosen, outcomes, step, prior_deny=fork_deny,
                             interaction=interaction)
 
@@ -851,9 +883,10 @@ class GuardRunner:
                     deny = limit.reason
                 elif isinstance(limit, Allow) and limit.line:
                     lines.append(limit.line)
+        judged = tuple(gid for gid, o in outcomes.items() if o.why is None)
         if step == "ask":
-            return Answer(deny, (), (), tuple(breaks), allowed=allowed)
-        return Answer(deny, tuple(lines), tuple(broken), tuple(breaks))
+            return Answer(deny, (), (), tuple(breaks), judged, allowed=allowed)
+        return Answer(deny, tuple(lines), tuple(broken), tuple(breaks), judged)
 
     def _allow_at_ask(self, guard_id: str) -> None:
         """An `Allow` at the ask step reads as None: logged once per guard."""
@@ -1030,7 +1063,7 @@ class _Recorder:
                 log.exception("guards: a doctor record could not be written")
 
 
-__all__ = ["GUARD_WORKERS", "STILL_JUDGING", "IMPORT_WARN_MS", "RECORD_MODULE",
+__all__ = ["ENDPOINT_BOUND", "GUARD_WORKERS", "STILL_JUDGING", "IMPORT_WARN_MS", "RECORD_MODULE",
            "RECORD_PREFIX", "break_line", "break_deny", "load_line", "of_the_three",
            "record_key",
            "glob_regex", "Entry", "entry_for", "Decision", "decide", "Break", "Answer",
