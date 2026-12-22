@@ -1593,16 +1593,16 @@ _OPTION_ROWS = ("keep_warm", "recycle_on_expiry", "recycle_at_limit")
 
 def _unoffered_option(harness: str, target: str, values: dict, name: str) -> str | None:
     """Set the option row `name` in `values` back to its default when it is set and this
-    install doesn't offer it, or doesn't meet what its value needs, or, on the `acp`
-    target, when it is a cache-timer row that no ACP launch takes
-    (`compose.acp.cache_row_problem`); return the warning, or None."""
+    install doesn't offer it on the replayed launch's `target`, or doesn't meet what its
+    value needs, or, on the `acp` target, when it is a cache-timer row that no ACP launch
+    takes (`compose.acp.cache_row_problem`); return the warning, or None."""
     from .compose import acp, common
 
     row_ = catalog.row(harness, name)
     value = values.get(name)
     if row_ is None or value in (None, "", row_.default):
         return None
-    why = row_.unoffered(slots.links, harness)
+    why = row_.unoffered(slots.links, harness, target)
     need = row_.when.get(value) if isinstance(value, str) else None
     if why is None and need is not None:
         try:

@@ -47,6 +47,15 @@
   moves to version 14, which an older launcher can't open. Uses comms interface 9 and
   sessions interface 7.
 
+- What a plain harness's launch takes is asked by harness and target: a
+  `[catalog.modes.<name>]` table may name its own `links`, which replace the file's for
+  the targets that mode takes (`catalog.linked(harness, target)`). The parser takes a row
+  some target takes; the resolver, the page's launch request and a replay's option rows
+  judge it on the launch's own target, settled before the rows are laid; `presets check`
+  and a save on the target the preset sets, or on any; the composer cuts the modules by
+  the target's links. `moxi launcher catalog <harness> --json` gives each row `targets`,
+  set when only some targets take it. No shipped catalog names such links, so every
+  launch composes as before.
 - `moxi launcher queue replace JOB --brief-file FILE` (or `--command -- ARGV`) gives a
   waiting, held or continuing job a new brief or argv and new settings in its own row: it
   keeps its place, chain, urgency, rank, runs and state, and the jobs waiting `--after` it

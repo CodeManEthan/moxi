@@ -611,3 +611,78 @@ def test_a_launch_from_a_stopped_session_scrubs_the_stop_stamps():
               "MOXI_USAGE_STOP_HANDOFFS": "/handoffs"}
     assert common.scrub(caller, modules.session_env(), is_windows=False) == {
         "PATH": "/usr/bin"}
+
+
+# -- the modules of the launch's own mode ---------------------------------------------------
+
+#: The modules installed for the module cuts below.
+INSTALLED = frozenset({"comms", "projects", "slots", "turns"})
+
+
+def _modules(harness: str, target: str) -> frozenset[str]:
+    values = {"harness": harness, "target": target}
+    return compose.context(values, request_id="r1", modules=INSTALLED, env={}).modules
+
+
+def test_context_cuts_the_installed_modules_by_the_links_of_the_launchs_target(
+        monkeypatch):
+    from test_catalog_fields import install_acp, no_acp_reads
+
+    install_acp(monkeypatch)
+    no_acp_reads(monkeypatch)
+    assert _modules("toy", "acp") == {"comms", "projects", "slots"}
+    for target in ("terminal", "slot", "headless"):
+        assert _modules("toy", target) == {"projects", "slots"}, target
+
+
+def test_a_terminal_modes_links_reach_the_composer_and_the_headless_mode_keeps_the_files(
+        monkeypatch):
+    from moxi_launcher import catalog
+    from moxi_launcher.compose import plain
+    from test_catalog_fields import install_terminal_links
+
+    install_terminal_links(monkeypatch)
+    for target in ("terminal", "slot"):
+        assert _modules("toy", target) == {"comms", "projects", "slots"}, target
+        assert "director" in plain.launch_values("toy", {}, target), target
+        assert "director" in catalog.offered("toy", lambda _m: True, target), target
+    assert _modules("toy", "headless") == {"projects", "slots"}
+    assert "director" not in plain.launch_values("toy", {}, "headless")
+    # With no target, the file's links.
+    assert "director" not in plain.launch_values("toy", {})
+    assert catalog.linked("toy") == ("slots", "projects")
+
+
+def _named(harness: str, target: str, cwd: str):
+    from moxi_launcher.compose import plain
+
+    values = {"harness": harness, "target": target, "identity": "x", "cwd": cwd}
+    context = Context(request_id="r1", actor="ann", runs_dir="/runs")
+    return plain.compose(values, context)
+
+
+def test_the_harness_and_the_target_both_reach_the_answer_to_not_carried(
+        monkeypatch, tmp_path):
+    from moxi_launcher.compose import plain
+    from test_catalog_fields import install_terminal_links
+
+    install_terminal_links(monkeypatch)
+    real = plain.not_carried
+
+    def lifted(harness, name, target=None):
+        if harness == "toy" and target in ("terminal", "slot"):
+            return None
+        return real(harness, name, target)
+
+    monkeypatch.setattr(plain, "not_carried", lifted)
+    for target in ("terminal", "slot"):
+        assert _named("toy", target, str(tmp_path)).target == target
+    with pytest.raises(plain.NotCarried) as caught:
+        _named("toy", "headless", str(tmp_path))
+    assert (caught.value.problem, caught.value.hint) == (
+        "toy launches take no comms name: comms reaches Claude and Codex sessions only",
+        "leave identity out of a toy launch")
+    for target in ("terminal", "slot", "headless"):
+        with pytest.raises(plain.NotCarried) as caught:
+            _named("grok", target, str(tmp_path))
+        assert caught.value.problem.startswith("grok launches take no comms name"), target

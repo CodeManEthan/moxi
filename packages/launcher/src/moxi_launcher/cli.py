@@ -1006,14 +1006,16 @@ def _catalog(args: argparse.Namespace, prog: str) -> int:
                 where = (row["unoffered"] or (f"needs {needs}" if needs else "retired")) + "."
             else:
                 where = row["option"] or ""
+                if row.get("targets"):
+                    where += " on " + ", ".join(row["targets"])
             modes = f" [{', '.join(row['modes'])}]" if row["modes"] else ""
             print(f"  {row['name']:<26} {where:<24} {row['doc']}{modes}")
     return codes.OK
 
 
 def _left_out(catalog, harness: str) -> list[str]:
-    """The launcher rows a launch of the plain `harness` doesn't take, where the launcher
-    group alone would list them as offered."""
+    """The launcher rows no launch of the plain `harness` takes, on any of its targets,
+    where the launcher group alone would list them as offered."""
     return [row.name for row in catalog.launcher()
             if catalog.describe(row)["offered"]
             and not catalog.describe(row, harness=harness)["offered"]]
