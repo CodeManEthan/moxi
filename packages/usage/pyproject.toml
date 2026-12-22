@@ -42,7 +42,8 @@ secrets = ["moxi-secrets[personal-data]>=0.1.1,<0.2"]
 # owner route a row's tell_queue_owner takes), else 4, only at a firing, so without this
 # extra the firing is still recorded and usage imports normally.
 comms = ["moxi-comms>=0.3.2,<0.4"]
-# The store doctor compares the launcher's last queue observation when it is present.
+# The store doctor compares the launcher's last queue observation when it is present,
+# and usage_cli = own reads the caller's own sessions from its launch log (interface 9).
 launcher = ["moxi-launcher>=0.1.5,<0.2"]
 
 [project.urls]

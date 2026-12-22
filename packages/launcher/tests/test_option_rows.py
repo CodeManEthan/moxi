@@ -139,15 +139,17 @@ def test_the_grant_follows_recycle_on_expiry_alone(values, granted):
 
 def test_the_option_stamps():
     assert common.option_stamps({"keep_warm": "off", "recycle_on_expiry": "off",
-                                 "recycle_at_limit": "off"}) == {}
+                                 "recycle_at_limit": "off"}) == {"MOXI_USAGE_CLI": "off"}
     # A row recorded with the retired compact stamps no crossing.
     assert common.option_stamps({"keep_warm": "on", "recycle_on_expiry": "compact",
                                  "recycle_at_limit": "compact", "warn_at": "1.5x"}) == {
-        "MOXI_LAUNCHER_KEEP_WARM": "on", "MOXI_LAUNCHER_RECYCLE_ON_EXPIRY": "compact"}
+        "MOXI_LAUNCHER_KEEP_WARM": "on", "MOXI_LAUNCHER_RECYCLE_ON_EXPIRY": "compact",
+        "MOXI_USAGE_CLI": "off"}
     # A relaunch launch crosses at warn_at, and only where it can recycle itself
     # (test_compose_env): a terminal launch is not stamped.
     assert common.option_stamps({"harness": "claude", "target": "terminal", "cwd": "/w",
-                                 "recycle_at_limit": "relaunch", "warn_at": "2x"}) == {}
+                                 "recycle_at_limit": "relaunch", "warn_at": "2x"}) == {
+        "MOXI_USAGE_CLI": "off"}
 
 
 def test_the_grant_reaches_the_stamp_and_the_additions_alike(monkeypatch):

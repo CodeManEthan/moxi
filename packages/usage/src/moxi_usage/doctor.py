@@ -71,14 +71,39 @@ MODELS_SHOWN = 12
 
 _PRICES_UPDATE = "moxi usage prices update"
 _INDEX = "moxi usage index"
+#: The index row's words when there is no index yet.
+_NO_INDEX = ("no token index yet: `moxi usage index` builds it, and each report builds it "
+             "first")
 _CONFIG = "moxi config usage"
 _DAY = 86400.0
 
 
 def rows(*, now: float | None = None,
          env: Mapping[str, str] | None = None) -> Iterator[Row]:
-    """Every check's row, in the order the module docstring gives. `now` is epoch
-    seconds (the clock when None); `env` the environment the roots are read from."""
+    """Every check's row, in the order the module docstring gives, as its reader may act
+    on it (`_for_reader`). `now` is epoch seconds (the clock when None); `env` the
+    environment the roots are read from."""
+    for row in _rows(now=now, env=env):
+        yield _for_reader(row, env)
+
+
+def _for_reader(row: Row, env: Mapping[str, str] | None) -> Row:
+    """`row` as its reader may act on it: a `fix` that is a usage command, and the index
+    row's words on building the index, name the user at their own terminal when the
+    reader's process would be refused the command (`access.is_refused`)."""
+    from . import access
+
+    if row.fix in (_INDEX, _PRICES_UPDATE) and access.is_refused(row.fix, env):
+        row = row._replace(fix=f"the user runs {row.fix} at their own terminal")
+    if row.name == "index" and row.detail == _NO_INDEX and access.is_refused(_INDEX, env):
+        row = row._replace(detail="no token index yet: the user builds it with moxi usage "
+                                  "index at their own terminal, and each report builds it "
+                                  "first")
+    return row
+
+
+def _rows(*, now: float | None = None,
+          env: Mapping[str, str] | None = None) -> Iterator[Row]:
     when = time.time() if now is None else now
     yield store_row(env=env)
     yield accounts_row(env=env)
@@ -308,9 +333,7 @@ def index_row(found: IndexOpen, *, now: float) -> Row:
     if found.conn is None:
         if found.problem is not None:
             return Row(MODULE, "index", "warn", found.problem, found.fix)
-        return Row(MODULE, "index", "ok",
-                   "no token index yet: `moxi usage index` builds it, and each report "
-                   "builds it first")
+        return Row(MODULE, "index", "ok", _NO_INDEX)
     status, problem = _status(found)
     if status is None:
         return Row(MODULE, "index", "warn", problem, _INDEX)

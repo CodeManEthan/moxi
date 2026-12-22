@@ -1985,7 +1985,13 @@ def read(kind: str, *, since: Any = None, until: Any = None, harness: str | None
     extra = _kind_args(kind, session=session, by=by, agent=agent)
     path = store.index_path(env)
     if not path.exists():
-        missing = "there is no index yet; run `moxi usage index` to build it"
+        from . import access
+
+        missing = access.wording(
+            "moxi usage index", env=env,
+            run="there is no index yet; run `moxi usage index` to build it",
+            person="there is no index yet; the user builds it with moxi usage index at "
+                   "their own terminal")
         if kind == "skills":
             _skills_args(since, until, harness, project, model, work_dir)
             return replace(_skills_empty(tz, missing), index={
@@ -2002,8 +2008,14 @@ def read(kind: str, *, since: Any = None, until: Any = None, harness: str | None
 
             if version > store.INDEX_VERSION:
                 raise moxi.store.StoreTooNew(str(path), version, store.INDEX_VERSION)
+            from . import access
+
             behind = (f"the index is at version {version}, before this usage's "
-                      f"{store.INDEX_VERSION}; run `moxi usage index` to bring it up")
+                      f"{store.INDEX_VERSION}; " + access.wording(
+                          "moxi usage index", env=env,
+                          run="run `moxi usage index` to bring it up",
+                          person="the user brings it up with moxi usage index at their "
+                                 "own terminal"))
             if kind == "skills":
                 _skills_args(since, until, harness, project, model, work_dir)
                 return replace(_skills_empty(tz, behind), index={

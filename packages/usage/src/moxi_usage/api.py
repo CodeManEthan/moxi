@@ -1,4 +1,4 @@
-"""usage's interfaces 1 to 15, the module other Moxi modules import (`moxi_usage.api`).
+"""usage's interfaces 1 to 16, the module other Moxi modules import (`moxi_usage.api`).
 
 Interface 2 is interface 1 plus four things, each marked below: `report`'s `work_dir`
 filter, the `projects` kind by folder, `saving` on a `terms` total, and `opened` on a
@@ -41,6 +41,9 @@ the common unit loads usage with `interface=14`.
 Interface 15 is interface 14 plus the read-only stored sign-in reads,
 marked below: `signin_state`, `signin_states` and `SigninResult`. A caller that reads
 account sign-in state loads usage with `interface=15`.
+Interface 16 is interface 15 plus the name of the launch's `usage_cli` level stamp,
+`CLI_ENV`, and its three words `CLI_OFF`, `CLI_OWN` and `CLI_ALL`, marked below. A caller
+that stamps the level loads usage with `interface=16`.
 
 Model facts (`moxi_usage.models`):
 
@@ -221,6 +224,11 @@ The warn-at mark (`moxi_usage.marks`; the listener is `moxi_usage.mark`):
   write its `.md` notes in. Under interface 13, `STOP_AT_COMMIT_ENV`: the commit switch;
   stamped `1` on a marked launch, the stop latches at the run's first commit after its
   stop mark (`MOXI_USAGE_WARN_AT`).
+* Under interface 16, `CLI_ENV` (`moxi_usage.access`): the name of the launcher's stamp
+  of a launch's `usage_cli` level, one of `CLI_OFF`, `CLI_OWN` and `CLI_ALL`. `moxi
+  usage` reads it before it runs a command: `off` refuses every one, `own` admits only
+  those that name the caller's own session, `all` every one. A value it doesn't know reads
+  as `off`; a process without it is not limited.
 
 The stop's hand-in (`moxi_usage.stop`), under interface 11:
 
@@ -362,6 +370,7 @@ _HOMES: dict[str, str] = {
     **dict.fromkeys(("account_home", "state_home", "AccountHome", "ACCOUNT_ENV",
                      "STATE_HOME_ENV"), "client"),
     **dict.fromkeys(("signin_state", "signin_states", "SigninResult"), "signin"),
+    **dict.fromkeys(("CLI_ALL", "CLI_ENV", "CLI_OFF", "CLI_OWN"), "access"),
     **dict.fromkeys((
         "HandIn",
         "HandInStep",

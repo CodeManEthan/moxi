@@ -460,8 +460,15 @@ def read_snapshot(path: Path) -> tuple[Mapping[str, Any] | None, str | None]:
     try:
         return _check_doc(json.loads(text)), None
     except (ValueError, TableError) as exc:
-        return None, (f"the snapshot {path} is {exc}; the shipped table rules; run "
-                      "`moxi usage prices update` again, or `--revert` to remove it")
+        from . import access
+
+        return None, (f"the snapshot {path} is {exc}; the shipped table rules; "
+                      + access.wording(
+                          "moxi usage prices update",
+                          run="run `moxi usage prices update` again, or `--revert` to "
+                              "remove it",
+                          person="the user runs moxi usage prices update again at their "
+                                 "own terminal, or with --revert to remove it"))
 
 
 def _stamp(path: Path) -> tuple | None:

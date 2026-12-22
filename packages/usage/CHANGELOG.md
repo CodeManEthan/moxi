@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- `moxi usage` reads the launch's `usage_cli` level (`MOXI_USAGE_CLI`) before it runs a
+  command: `off` refuses every one, `own` admits only `context`, `restart-point`, `marks`,
+  `requests` and `terms --session` naming the agent's own session (as the launcher's
+  launch log holds it), and `all` every one; a refusal prints one line and exits 3. A run
+  without the stamp, the user's own terminal included, is not limited. Interface 16 adds
+  `CLI_ENV`, `CLI_OFF`, `CLI_OWN` and `CLI_ALL`. Texts that tell their reader to run
+  `moxi usage index` or `moxi usage prices update` name the user at their own terminal
+  where the reader would be refused it. Once this is installed, an agent the launcher
+  starts is refused `moxi usage` unless its launch sets `usage_cli`.
+
 - The model table knows Claude Opus 5.6 and Claude Sonnet 5.6: their prices, Opus 5.6's
   fast tier and their 1M-token windows. Before, a session on either had no context
   window and no restart point, so its context warning never came.

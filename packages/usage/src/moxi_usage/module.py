@@ -23,7 +23,9 @@
 #: bundle converter and account planner: `usage_points`, `job_usage_points`,
 #: `usage_point_jobs`, their result types, and the bundle constants. Interface 15 is 14
 #: plus the read-only stored sign-in reads: `signin_state`, `signin_states` and
-#: `SigninResult`. A caller that needs a name
+#: `SigninResult`.
+#: Interface 16 is 15 plus `CLI_ENV`, the name of the launch's `usage_cli` level stamp,
+#: and its three words `CLI_OFF`, `CLI_OWN` and `CLI_ALL`. A caller that needs a name
 #: asks for the interface that adds it or a later one; one written against 1 still loads.
 INTERFACES = frozenset({
     1,
@@ -41,6 +43,7 @@ INTERFACES = frozenset({
     13,
     14,
     15,
+    16,
 })
 API = "moxi_usage.api"
 CLI = "moxi_usage.cli:main"
@@ -61,13 +64,17 @@ OPTIONAL = {
                "The connector extra brings it",
     "comms": "limit notices are delivered under usage's reserved name; without it each "
              "firing is recorded and sent to no one",
-    "launcher": "the store doctor compares the launcher's last queue observation; "
-                "without it the canonical usage store is still shown",
+    "launcher": "the store doctor compares the launcher's last queue observation, and "
+                "usage_cli = own reads the caller's own sessions from the launch log; "
+                "without it the canonical usage store is still shown, and own admits "
+                "only --help",
 }
 GATED = {}
-#: The launcher stamps these per launch; usage reads them in the session's listener.
+#: The launcher stamps these per launch; usage reads them in the session's listener, and
+#: `MOXI_USAGE_CLI` in its command line.
 INTERNAL_ENV = {
     "MOXI_USAGE_ACCOUNT": "launcher stamp: the usage account selected for this launch",
+    "MOXI_USAGE_CLI": "launcher stamp: the launch's usage_cli level, off, own or all",
     "MOXI_USAGE_CROSSING_AT": "launcher stamp: the mark whose crossing goes to crossing "
                               "handlers",
     "MOXI_USAGE_STOP_AT": "launcher stamp: the launch's stop mark, a multiple <k>x",
@@ -85,6 +92,7 @@ INTERNAL_ENV = {
 #: inherits.
 SESSION_ENV = {
     "MOXI_USAGE_ACCOUNT": "launcher stamp: the usage account selected for this launch",
+    "MOXI_USAGE_CLI": "launcher stamp: the launch's usage_cli level, off, own or all",
     "MOXI_USAGE_CROSSING_AT": "launcher stamp: the mark whose crossing goes to crossing "
                               "handlers",
     "MOXI_USAGE_STOP_AT": "launcher stamp: the launch's stop mark, a multiple <k>x",

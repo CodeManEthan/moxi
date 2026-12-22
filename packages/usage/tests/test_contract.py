@@ -60,3 +60,18 @@ def test_interface_15_exports_read_only_signin_state():
     assert found.api.signin_states is signin.stored_all
     assert found.api.SigninResult is signin.Result
     assert {"SigninResult", "signin_state", "signin_states"} <= set(found.api.__all__)
+
+
+def test_interface_16_exports_the_usage_cli_stamp_and_its_levels():
+    from moxi import modules
+    from moxi_usage import access, module
+
+    assert 16 in module.INTERFACES
+    found = modules.load("usage", interface=16)
+    assert found.ok, found.state
+    assert found.api.CLI_ENV == access.CLI_ENV == "MOXI_USAGE_CLI"
+    assert (found.api.CLI_OFF, found.api.CLI_OWN, found.api.CLI_ALL) == ("off", "own", "all")
+    assert {"CLI_ALL", "CLI_ENV", "CLI_OFF", "CLI_OWN"} <= set(found.api.__all__)
+    assert "MOXI_USAGE_CLI" in module.INTERNAL_ENV
+    assert "MOXI_USAGE_CLI" in module.SESSION_ENV
+    assert not modules.load("usage", interface=17).ok

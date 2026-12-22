@@ -1090,13 +1090,14 @@ def test_a_launch_at_the_shipped_off_is_not_told_after_its_relaunch(
     replayed, _ = replayed_row(old)
     assert replayed.values["recycle_at_limit"] == "off"
     assert not any("recycle_at_limit" in said for said in replayed.warnings)
-    assert common.option_stamps(replayed.values) == {}
+    assert common.option_stamps(replayed.values) == {"MOXI_USAGE_CLI": "off"}
 
 
 def test_a_relaunch_launch_is_told_after_its_relaunch(work, harness, no_exec, recyclable):
     old = slot_row(work, recycle_at_limit="relaunch", sources={"recycle_at_limit": "preset"})
     replayed, _ = replayed_row(old)
-    assert common.option_stamps(replayed.values) == {"MOXI_USAGE_CROSSING_AT": "2x"}
+    assert common.option_stamps(replayed.values) == {"MOXI_USAGE_CROSSING_AT": "2x",
+                                                     "MOXI_USAGE_CLI": "off"}
 
 
 def test_a_relaunch_the_install_can_no_longer_run_is_replayed_off(work, harness, no_exec,
@@ -1120,7 +1121,7 @@ def test_a_seat_row_with_no_mark_of_its_own_replays_with_none(work, harness, no_
                    sources={"warn_at": "shipped", "recycle_at_limit": "preset"})
     replayed, new = replayed_row(old)
     assert new.values["warn_at"] == "" and "usage" not in replayed.links
-    assert common.option_stamps(replayed.values) == {}
+    assert common.option_stamps(replayed.values) == {"MOXI_USAGE_CLI": "off"}
     assert can(new)
 
 
