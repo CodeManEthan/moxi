@@ -8,6 +8,13 @@ snapshot seat: its `sessions` function, `snapshot_guard.in_seat`, turns it on in
 whose launch set `MOXI_MEMORY_SNAPSHOT` while memory's `guard.snapshot_read` reads true
 there. It fails closed, as the judge itself does: a break refuses the call.
 
+`SETTING_KEYS` beside `GUARDS` names, per guard, memory's settings that can move its
+verdict. `in_seat` reads `guard.snapshot_read` through `settings.read`, which runs memory's
+own check of its config, and a config that check refuses turns the guard on: so each key
+that check reads is named too, but for the paths (`export.dirs` and the lists of
+`settings.PATH_LISTS`), places on this machine. The launch's stamp is no setting, and the
+judge reads none of memory's settings.
+
 turns' loader is the only importer of this module.
 """
 
@@ -26,4 +33,32 @@ GUARDS = (
               "launched with, or names a loopback address."),
 )
 
-__all__ = ["GUARDS"]
+#: memory's settings that can move each guard's verdict, by the guard's name.
+SETTING_KEYS = {
+    GUARD_NAME: (
+        # keep-sorted start
+        "export.sets",
+        "guard.snapshot_read",
+        "harnesses",
+        "index.tail_chars",
+        "prompt_note.wait_ms",
+        "recall.chat.drop_after_s",
+        "recall.chat.running_max",
+        "recall.max_points",
+        "recall.prefetch_hits",
+        "redact.sets",
+        "snapshot.flag_share",
+        "snapshot.marker_min_words",
+        "snapshot.near_hours",
+        "snapshot.review_days",
+        "snapshot.review_shown",
+        # keep-sorted end
+    ),
+}
+
+__all__ = [
+    # keep-sorted start
+    "GUARDS",
+    "SETTING_KEYS",
+    # keep-sorted end
+]
