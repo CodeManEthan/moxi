@@ -634,50 +634,35 @@ def seen(path: Path, repo) -> object:
     return checking.seen_of(folded(path), ROUND, settings=own.load())["B1"]
 
 
-def test_a_lane_pass_meets_the_gate_until_its_words_change(build, lanes, repo):
-    path, tree, _made = build
+def met(path: Path, repo) -> bool:
+    return checking.met(folded(path), "B1", seen(path, repo))
+
+
+def test_a_lane_pass_meets_the_gate_after_its_words_change_and_the_lane_is_gone(
+        build, lanes, repo):
+    path, _tree, _made = build
     lanes.configure(lane=f"command = {json.dumps(shlex.join([*lanes.words, 'lane']))}")
     checking.check(ROUND, "B1", by="coder", lane="far")
-    state = folded(path)
-
-    found = seen(path, repo)
-    assert checking.passes(state, "B1", "check", tip=tree.rev(), argv=found.check)
+    assert met(path, repo)
 
     lanes.configure(lane=f"command = {json.dumps(shlex.join([*lanes.words, 'lane', '-v']))}")
-    found = seen(path, repo)
-    why = checking.why_not(state, "B1", "check", tip=tree.rev(), argv=found.check)
-    assert why is not None and "on lane far" in why and "the command on lane far is now" in why
+    assert met(path, repo)
 
-
-def test_a_lane_pass_stops_counting_once_the_project_no_longer_names_the_lane(
-        build, lanes, repo):
-    path, tree, _made = build
-    lanes.configure()
-    checking.check(ROUND, "B1", by="coder", lane="far")
     lanes.configure(named=False)
-
-    found = seen(path, repo)
-
-    assert found.check == ()
-    assert checking.why_not(folded(path), "B1", "check", tip=tree.rev(),
-                            argv=found.check) == (
-        f"the newest run of check for B1 passed at {tree.rev()[:12]} on lane far, which "
-        "the project no longer sends checks to")
+    assert met(path, repo)
 
 
-def test_a_run_here_then_on_a_lane_are_each_compared_with_their_own_words(
+def test_a_run_here_then_on_a_lane_are_both_read_beside_this_machine_s_words(
         build, lanes, repo):
-    path, tree, _made = build
+    path, _tree, _made = build
     lanes.configure(lane=f"command = {json.dumps(shlex.join([*lanes.words, 'lane']))}")
     checking.check(ROUND, "B1", by="coder")
     assert seen(path, repo).check == (*lanes.words, "here", str(repo.root))
-    assert checking.passes(folded(path), "B1", "check", tip=tree.rev(),
-                           argv=seen(path, repo).check)
+    assert met(path, repo)
 
     checking.check(ROUND, "B1", by="coder", lane="far")
-    assert seen(path, repo).check == (*lanes.words, "lane")
-    assert checking.passes(folded(path), "B1", "check", tip=tree.rev(),
-                           argv=seen(path, repo).check)
+    assert seen(path, repo).check == (*lanes.words, "here", str(repo.root))
+    assert met(path, repo)
 
 
 def test_show_s_and_the_board_s_check_lines_name_the_lane(build, lanes):

@@ -4,10 +4,23 @@ goes by."""
 
 from __future__ import annotations
 
-import pytest
+import json
+import shlex
+from pathlib import Path
 
-from moxi_rounds import checking
+import pytest
+from test_queue_join import no_lander_process, repo, round_log, verify  # noqa: F401 -- fixtures
+
+from moxi_rounds import (checking, cloud_check, commissioning, finish_gates, joining,
+                         log, steps)
 from moxi_rounds import settings as own
+from moxi_rounds import state as states
+from moxi_rounds.errors import Refused
+
+ROUND = "proj-a/a-round"
+SCOPED = "make scoped -j{workers} --base {base}"
+FULL = "make full -j{workers} {root}"
+LANE = 'command = "make far"\nworkers = 4'
 
 
 # -- what a record says ------------------------------------------------------------------
@@ -36,3 +49,280 @@ def test_the_words_as_written_keep_every_placeholder_and_figure(write_config):
     assert words("finish") == ["make", "{root}", "-j{workers}"]
     write_config("[projects.proj-a]\n")
     assert checking.as_written(own.load(), "proj-a") is None
+
+
+# -- the one rule, through every reader --------------------------------------------------
+
+@pytest.fixture
+def configure(write_config):
+    """The project's settings: who checks (`by`), the check's words and figures, and what
+    its lane `far` runs (none with `lane` None)."""
+
+    def write(by: str = "local", *, land: str = "queue", scoped: str = SCOPED,
+              command: str = FULL, workers: int = 2, lane: str | None = LANE) -> None:
+        write_config(
+            f"[projects.proj-a]\nland = {json.dumps(land)}\n"
+            f"check_by = {json.dumps(by)}\n"
+            f"check = {{ command = {json.dumps(command)}, scoped = {json.dumps(scoped)}, "
+            f"workers = {workers} }}\n"
+            + ("" if lane is None else f"[projects.proj-a.lanes.far]\n{lane}\n"))
+
+    write()
+    return write
+
+
+class Built:
+    """B1 commissioned on `work`, one commit made on it and verified at its tip, with the
+    records of its whole checks written by hand, as a check anywhere writes them."""
+
+    def __init__(self, path: Path, repo):  # noqa: F811 -- repo is a fixture
+        self.path, self.repo = path, repo
+        log.append(path, "stage.declared", {"id": "B1", "repo": "proj-a",
+                                            "branch": "work", "after": []}, by="planner")
+        made = commissioning.commission(ROUND, "B1", builder="coder", by="planner")
+        self.tree = type(repo)(made.worktree)
+        self.tree.commit("work.txt", "the work")
+        verify(path, "B1", self.tree.rev())
+
+    def ran(self, exit_code: int | None = 0, **fields) -> dict:
+        return log.append(self.path, "check.ran", {
+            "stage": "B1", "step": "check", "commit": self.tree.rev(),
+            "merge_base": self.repo.rev("main"), "exit_code": exit_code, **fields},
+            by="coder")
+
+    def here(self, exit_code: int | None = 0, *, full: bool = False, old: bool = False,
+             **fields) -> dict:
+        """A run on this machine under the settings `configure()` writes; with `old`, one
+        recorded before a run named its place and its words."""
+        argv = (["make", "full", "-j2", str(self.repo.root)] if full else
+                ["make", "scoped", "-j2", "--base", self.repo.rev("main")])
+        named = {} if old else {"place": "here",
+                                "declared": (FULL if full else SCOPED).split()}
+        return self.ran(exit_code, argv=checking.recorded_argv(argv), output="check-1.log",
+                        duration_s=1.0, **named, **fields)
+
+    def lane(self, exit_code: int | None = 0, *, old: bool = False) -> dict:
+        return self.ran(exit_code, argv=["make", "far"], output="check-1.log",
+                        duration_s=1.0, lane="far", lane_host="a-host",
+                        **({} if old else {"place": "far"}))
+
+    def cloud(self, exit_code: int = 0, *, old: bool = False) -> dict:
+        return self.ran(exit_code, by="cloud", branch="cloud/b1", result_commit="a" * 40,
+                        result_exit=exit_code, packages={"a": "passed"}, failed_ids=[],
+                        flaky=[], environment_failures=[],
+                        **({} if old else {"place": "cloud"}))
+
+    def cut_in_the_cloud(self) -> None:
+        asked = {"stage": "B1", "commit": self.tree.rev(),
+                 "merge_base": self.repo.rev("main"), "branch": "cloud/b1-r2"}
+        log.append(self.path, cloud_check.REQUESTED, asked, by="coder")
+        log.append(self.path, cloud_check.UNFINISHED_EVENT, {
+            **asked, "result_commit": "b" * 40, "result_exit": 124,
+            "why": "the check exited 124"}, by="coder")
+
+    @property
+    def state(self) -> states.State:
+        return states.fold(log.read_round(self.path))
+
+    def step(self) -> steps.Step:
+        seen = checking.seen_of(self.state, ROUND, settings=own.load())
+        return steps.one(self.state, "check", "B1", name=ROUND, seen=seen)
+
+    def gates(self) -> list[int]:
+        seen = checking.seen_of(self.state, ROUND, settings=own.load())["B1"]
+        return [one.number for one in finish_gates.unmet(self.state, "B1", seen=seen,
+                                                         name=ROUND)]
+
+    def joins(self) -> bool:
+        try:
+            return joining.join(ROUND, "B1", by="coder").tip == self.tree.rev()
+        except Refused as refused:
+            assert ["the check of B1 has not passed" in one.reason
+                    for one in refused.unmet] == [True]
+            return False
+
+    def met(self) -> dict[str, bool]:
+        """Whether each reader that reads the settings takes the check as met."""
+        return {"step": self.step().state == steps.DONE,
+                "finish": finish_gates.CHECKED not in self.gates(),
+                "join": self.joins()}
+
+
+#: What `Built.met` gives where every reader takes the check as met, and where none does.
+MET = dict.fromkeys(("step", "finish", "join"), True)
+NOT_MET = dict.fromkeys(MET, False)
+
+
+@pytest.fixture
+def built(repo, round_log) -> Built:  # noqa: F811 -- fixtures
+    return Built(round_log, repo)
+
+
+BY = pytest.mark.parametrize("by", ["local", "cloud"])
+OLD = pytest.mark.parametrize("old", [False, True], ids=["now", "old-record"])
+
+
+@BY
+@OLD
+@pytest.mark.parametrize("kind", ["here", "lane", "cloud"])
+def test_a_green_from_any_place_meets_every_reader_and_a_red_none(built, configure, by,
+                                                                  old, kind):
+    configure(by)
+
+    getattr(built, kind)(0, old=old)
+    assert built.met() == MET
+
+    getattr(built, kind)(1, old=old)
+    assert built.met() == NOT_MET
+
+
+@BY
+@pytest.mark.parametrize("first, then", [("cloud", "here"), ("here", "cloud"),
+                                         ("lane", "here"), ("here", "lane"),
+                                         ("cloud", "lane"), ("lane", "cloud")])
+def test_the_newest_whole_check_at_the_tip_decides_wherever_it_ran(built, configure, by,
+                                                                   first, then):
+    configure(by)
+    getattr(built, first)(0)
+    getattr(built, then)(1)
+    assert built.met() == NOT_MET
+    assert built.step().owes or by == "local"
+
+    getattr(built, first)(0)
+    assert built.met() == MET
+
+
+@BY
+def test_a_later_red_here_is_what_the_step_says_it_owes(built, configure, by):
+    configure(by)
+    built.cloud(0)
+    built.here(1)
+
+    [checked] = [one.unmet.reason for one in finish_gates.unmet(
+        built.state, "B1", name=ROUND,
+        seen=checking.seen_of(built.state, ROUND, settings=own.load())["B1"])]
+
+    tip = built.tree.rev()[:12]
+    assert checked.startswith(f"the check of B1 has not passed at {tip}")
+    if by == "cloud":
+        assert f"the newest run of check for B1, at {tip}, exited 1" in checked
+
+
+CUTS = [{"exit_code": None}, {"exit_code": -9}, {"exit_code": 75},
+        {"exit_code": 1, "cap_end": "memory"}, {"exit_code": 137, "cap_end": "waiter-gone"}]
+
+
+@BY
+@pytest.mark.parametrize("cut", CUTS, ids=["time", "signal", "try-again", "memory",
+                                           "waiter-gone"])
+def test_a_cut_is_no_green_and_hides_neither_a_green_nor_a_red(built, configure, by, cut):
+    configure(by)
+    built.here(**cut)
+    assert built.met() == NOT_MET
+
+    built.here(0)
+    built.here(**cut)
+    built.cut_in_the_cloud()
+    assert built.met() == MET
+
+    built.cloud(1)
+    built.here(**cut)
+    built.cut_in_the_cloud()
+    assert built.met() == NOT_MET
+
+
+def test_a_run_that_ended_for_memory_with_exit_0_is_a_green(built):
+    built.here(0, cap_end="memory")
+    assert built.met() == MET
+
+
+@BY
+@pytest.mark.parametrize("change, here, lane, cloud", [
+    ({"workers": 8}, True, True, True),
+    ({"lane": 'command = "make far --again"\nworkers = 9\nmemory_mib = 512\n'
+              'timeout_s = 5'}, True, True, True),
+    ({"lane": None}, True, True, True),
+    ({"scoped": "make other --base {base}"}, False, True, True),
+    ({"command": "make everything"}, True, True, True),
+], ids=["figures", "lane-words", "lane-removed", "scoped", "command"])
+def test_what_a_scoped_green_outlives(built, configure, by, change, here, lane, cloud):
+    for kind, counts in (("here", here), ("lane", lane), ("cloud", cloud)):
+        configure(by)
+        getattr(built, kind)(0)
+        assert built.met() == MET
+        configure(by, **change)
+        assert (kind, built.met()) == (kind, MET if counts else NOT_MET)
+
+
+@pytest.mark.parametrize("change, counts", [({"command": "make everything"}, False),
+                                            ({"scoped": "make other"}, True),
+                                            ({"workers": 8}, True)])
+def test_a_full_green_here_is_compared_with_the_full_command(built, configure, change,
+                                                             counts):
+    built.here(0, full=True)
+    assert built.met() == MET
+    configure(**change)
+    assert built.met() == (MET if counts else NOT_MET)
+
+
+@pytest.mark.parametrize("before, after", [("cloud", "local"), ("local", "cloud")])
+@pytest.mark.parametrize("kind", ["here", "lane", "cloud"])
+def test_a_green_outlives_a_change_of_who_checks(built, configure, before, after, kind):
+    configure(before)
+    getattr(built, kind)(0)
+    configure(after)
+    assert built.met() == MET
+
+
+def test_a_green_here_by_another_command_says_both_commands(built, configure):
+    built.here(0)
+    configure(scoped="make other --base {base}")
+
+    why = checking.why_not(built.state, "B1", "check", tip=built.tree.rev(), argv=(),
+                           declared=checking.declared_now(own.load(), "proj-a"))
+    assert f"but its command was {shlex.join(SCOPED.split())}, and" in why
+    assert "is now make other --base" in why
+
+
+@pytest.mark.parametrize("full", [False, True])
+def test_an_old_record_here_is_compared_by_its_argv(built, configure, full):
+    built.here(0, full=full, old=True)
+    assert built.met() == MET
+    configure(workers=8)
+    assert built.met() == NOT_MET
+
+
+def test_a_new_commit_ends_every_green_and_the_old_tip_keeps_its_own(built):
+    built.here(0)
+    before = built.tree.rev()
+    built.tree.commit("more.txt", "more work")
+    verify(built.path, "B1", built.tree.rev())
+    assert built.met() == NOT_MET
+    built.lane(1)
+    assert built.met() == NOT_MET
+
+    built.tree.git("reset", "-q", "--hard", before)
+    assert built.step().state == steps.DONE
+
+
+def test_a_project_with_no_queue_goes_by_the_same_rule(built, configure):
+    configure(land="finish")
+
+    def met() -> tuple[bool, bool]:
+        return (built.step().state == steps.DONE,
+                finish_gates.CHECKED not in built.gates())
+
+    passed = (True, True)
+    built.here(0)  # its scoped command is not read there
+    assert met() == (False, False)
+    built.here(0, full=True)
+    assert met() == passed
+    configure(land="finish", workers=8, scoped="make other")
+    assert met() == passed
+    configure(land="finish", command="make everything")
+    assert met() == (False, False)
+    built.lane(0)
+    configure(land="finish", command="make everything", lane=None)
+    assert met() == passed
+    built.here(1, full=True)
+    assert met() == (False, False)

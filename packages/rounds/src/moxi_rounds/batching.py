@@ -411,7 +411,7 @@ LANDER_ENDED_WHY = "the lander that started it ended"
 CARRY_WAIT_S = 900.0
 CARRY_WAITS_MAX = 2
 #: The exit code a check gives to say the machine failed it, not the tree: EX_TEMPFAIL.
-MACHINE_EXIT = 75
+MACHINE_EXIT = checking.TRY_AGAIN_EXIT
 #: The kinds of a carry's check: the repo's scoped check, `ci.local` at a tree CI read
 #: green, or nothing, at such a tree in a repo with no `ci.local`.
 SCOPED_CHECK, LOCAL_CHECK, NO_CHECK = "scoped", "local", "none"

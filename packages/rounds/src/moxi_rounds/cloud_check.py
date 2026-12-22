@@ -77,12 +77,12 @@ path, the round's lock held only to read and to append:
    request that ended in a `check.unfinished` is said, as by any check, and nothing is
    asked.
 
-**The gate** (`why_not`): the check step and join's gate 3 of such a build are met by
-the newest `check.ran` of the build recorded `by = "cloud"` at the tip with exit 0, read
-under the project's `check_by` as it is now. A passing scoped or `--full` run here meets
-them too, as for any queue project. A `check.unfinished` meets nothing and takes nothing
-away: where the gate is not met and the newest request at the tip ended so, `why_not`
-says it.
+**The gate** is the one rule of the project's whole check (`checking.why_not`): the
+newest whole check at the tip decides, wherever it ran, so a green recorded `by = "cloud"`
+meets the check step, finish and join under either `check_by`, and a later red here ends
+it. A `check.unfinished` meets nothing and takes nothing away. Where the check is not met,
+`why_not` says what the cloud's part of it owes: the newest request at the tip that ended
+so, a result that is not green, or one not there yet.
 
 **Open requests** (`open_requests`): for each open build, its newest request when no
 `check.ran` by the cloud and no `check.unfinished` has been recorded for that request's
@@ -279,34 +279,39 @@ def every_open_request(project: str | None = None, *, settings=None) -> dict:
 # -- the gate ------------------------------------------------------------------------------
 
 def why_not(state: states.State, stage: str, *, tip: str) -> str | None:
-    """Why the stage's check in the cloud is not met at `tip`, in words; None when the
-    newest `check.ran` by the cloud of its build is at `tip` and exited 0."""
-    found = results(state, stage)
-    if found and found[-1].get("commit") == tip and found[-1].get("exit_code") == 0:
+    """Why the stage's check is not met in the cloud at `tip`, in words; None only when
+    the run that decides there (`checking.deciding`) is a green in the cloud. A run that
+    decides and ran elsewhere is read by `checking.why_not`. A check that didn't run to
+    its end is said while no run that did is newer."""
+    decides = checking.deciding(state, stage, tip=tip)
+    if decides is not None and decides.get("exit_code") == 0 \
+            and decides.get("by") == checking.BY_CLOUD:
         return None
     cut = unfinished(state, stage, tip=tip)
-    if cut is not None:
+    if cut is not None and (decides is None or decides["n"] < cut["n"]):
         return (f"the check asked at {tip[:12]} on {cut.get('branch')} didn't run to its "
                 f"end ({cut.get('why')}); moxi rounds check --again and then --wait asks "
                 "for a fresh session, and moxi rounds check --local runs the scoped check "
                 "here")
-    if not found:
-        asked = [one for one in requests(state, stage) if one.get("commit") == tip]
-        if asked:
-            return (f"the check asked at {tip[:12]} on {asked[-1].get('branch')} has no "
-                    "result on record yet")
-        return f"{stage} has no check in the cloud on record"
-    newest = found[-1]
-    if newest.get("commit") != tip:
-        return (f"the newest check in the cloud of {stage} was at "
-                f"{str(newest.get('commit'))[:12]}, not at the tip {tip[:12]}")
-    if newest.get("exit_code") != 0:
-        not_run = not_run_there(newest.get("environment_failures") or [])
-        return (f"the check in the cloud at {tip[:12]} on {newest.get('branch')} was not "
+    if decides is not None:
+        if decides.get("by") != checking.BY_CLOUD:
+            return (f"the newest whole check at {tip[:12]} didn't run in the cloud but on "
+                    + ("this machine" if (place := checking.place_of(decides))
+                       == checking.HERE else str(place)))
+        not_run = not_run_there(decides.get("environment_failures") or [])
+        return (f"the check in the cloud at {tip[:12]} on {decides.get('branch')} was not "
                 "green" + ("" if not not_run else
                            f"; {len(not_run)} of its tests couldn't run there, and "
                            "moxi rounds check --local runs the scoped check here"))
-    return None
+    asked = [one for one in requests(state, stage) if one.get("commit") == tip]
+    found = results(state, stage)
+    if found and (not asked or found[-1]["n"] > asked[-1]["n"]):
+        return (f"the newest check in the cloud of {stage} was at "
+                f"{str(found[-1].get('commit'))[:12]}, not at the tip {tip[:12]}")
+    if asked:
+        return (f"the check asked at {tip[:12]} on {asked[-1].get('branch')} has no "
+                "result on record yet")
+    return f"{stage} has no check in the cloud on record"
 
 
 # -- the read --------------------------------------------------------------------------------
