@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The live chat and `Waiting on you` name the subagent a chat item or request came from:
+  its title from the session's list of agents, or its id where there is none, after the
+  item's label, in a request's heading and beside a waiting row's session link. The main
+  agent's items are drawn as before.
 - The strict reading of a call reads Copilot's `Read`, `Grep` and `Glob` and Muse's
   `read_file` and `search` by their own fields, and both harnesses' writes through
   `touched_files`. Copilot's `Read` takes `path`. Muse's `search` takes each of its

@@ -28,8 +28,12 @@ export type ChatItem = {
   state: string | null;
   reason: string | null;
   by: string | null;
+  /** The subagent the item came from; null for the main agent. */
+  agent_id: string | null;
   turn_id: string | null;
   delivery: string | null;
+  /** Which of Moxi's own lines a `moxi` item is; null on every other kind. */
+  event: string | null;
   title: string | null;
   tool_kind: string | null;
   status: string | null;
@@ -44,11 +48,15 @@ export type ChatItem = {
 export type Chat = {
   session: string | null; items: ChatItem[]; cursor: number; turn_self_started: boolean;
 };
+/** One entry of a session's list of agents: its id and its title, null when it has none. */
+export type AgentTitle = { id: string; title: string | null };
 export type LiveSession = {
   harness: string;
   session_id: string;
   capabilities: string[];
   turn_open: boolean;
+  /** The session's list of agents; empty when the list is null, absent or unreadable. */
+  agents: AgentTitle[];
 };
 
 export type PickerOption = { value: Json; name: string };
@@ -145,6 +153,41 @@ export function parseInteractions(value: unknown): Interaction[] | null {
   return parsed.every((one) => one !== null) ? parsed as Interaction[] : null;
 }
 
+/** The entries of a session's `agents` that carry a text id. An entry's title is its
+ * `description` when that is text; a list that isn't one gives no entry. */
+function parseAgentTitles(value: unknown): AgentTitle[] {
+  const entries = object(value)?.entries;
+  if (!Array.isArray(entries)) return [];
+  const out: AgentTitle[] = [];
+  for (const entry of entries) {
+    const row = object(entry);
+    if (row === null || typeof row.id !== "string") continue;
+    out.push({ id: row.id, title: string(row.description) });
+  }
+  return out;
+}
+
+/** The name a subagent shows by: its title in `agents`, or its id where the list has no
+ * title for it (none, empty or only white space). Null for the main agent (`agentId`
+ * null). */
+export function agentName(agents: readonly AgentTitle[], agentId: string | null): string | null {
+  if (agentId === null) return null;
+  const title = agents.find((agent) => agent.id === agentId)?.title ?? null;
+  return title !== null && title.trim() !== "" ? title : agentId;
+}
+
+/** The name of the subagent that opened a request in the waiting list: looked up in the
+ * live row whose session id is the request's, else in the one live row whose agents hold
+ * the subagent's id; with no such row, or more than one, its id. Null for the main agent. */
+export function requestAgentName(sessions: readonly LiveSession[], one: Interaction): string | null {
+  if (one.agent_id === null) return null;
+  const agentId = one.agent_id;
+  const own = sessions.find((row) => row.session_id === one.session_id);
+  if (own !== undefined) return agentName(own.agents, agentId);
+  const holders = sessions.filter((row) => row.agents.some((agent) => agent.id === agentId));
+  return agentName(holders.length === 1 ? holders[0].agents : [], agentId);
+}
+
 export function parseLiveSessions(value: unknown): LiveSession[] | null {
   const rows = object(value)?.sessions;
   if (!Array.isArray(rows)) return null;
@@ -156,7 +199,7 @@ export function parseLiveSessions(value: unknown): LiveSession[] | null {
     if (row === null || typeof row.harness !== "string" || typeof row.session_id !== "string"
         || capabilities === null) continue;
     out.push({ harness: row.harness, session_id: row.session_id, capabilities,
-               turn_open: facts?.turn_open === true });
+               turn_open: facts?.turn_open === true, agents: parseAgentTitles(row.agents) });
   }
   return out;
 }
@@ -177,8 +220,9 @@ function parseChatItem(value: unknown): ChatItem | null {
   return {
     id: row.id, cursor: row.cursor as number, kind: row.kind, at: row.at as number,
     role: string(row.role), text: string(row.text), state: string(row.state),
-    reason: string(row.reason), by: string(row.by), turn_id: string(row.turn_id),
-    delivery: string(row.delivery), title: string(row.title), tool_kind: string(row.tool_kind),
+    reason: string(row.reason), by: string(row.by), agent_id: string(row.agent_id),
+    turn_id: string(row.turn_id), delivery: string(row.delivery), event: string(row.event),
+    title: string(row.title), tool_kind: string(row.tool_kind),
     status: string(row.status), input: string(row.input), content: string(row.content),
     locations, plan: string(row.plan), interaction, collapsed: typeof row.collapsed === "boolean" ? row.collapsed : null,
   };
