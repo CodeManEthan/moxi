@@ -33,7 +33,11 @@ is an optional link, asked through `moxi.modules.load` where the feature needs i
 #: its wait ended, each answered with a `CountAnswer`.
 #: Interface 9 adds `own_sessions`: every session id of the launch a process runs in, read
 #: from the launch log by its request stamp, and of every run of its queued job.
-INTERFACES = frozenset({1, 2, 3, 4, 5, 6, 7, 8, 9})
+#: Interface 10 adds `seat_name`: whether a comms name is a seat's (None when no seat
+#: takes it, else a `SeatName` with the seats, and `same`, `other`, `unlaunched` or
+#: `unknown` for the launch a request id names, with the name it took); it raises `Busy`,
+#: `moxi.store.StoreTooNew` or `moxi.config.ConfigError` when it can't read.
+INTERFACES = frozenset({1, 2, 3, 4, 5, 6, 7, 8, 9, 10})
 API = "moxi_launcher.api"
 #: What `moxi launcher` runs, in process, as `main(argv, prog="moxi launcher")`.
 CLI = "moxi_launcher.cli:main"

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A launch an agent makes itself that types a seat's comms name without `--seat` is
+  refused (`seat-name`, exit 3), naming the seat's command; a person's launch, a launch
+  asked on Home and one the launcher makes are not. Interface 10 adds `seat_name`, whether
+  a comms name is a seat's and which name a launch took. The hint of a `reserved` comms
+  name reads `no session binds this name`.
 - `moxi launcher queue replace JOB --brief-file FILE` (or `--command -- ARGV`) gives a
   waiting, held or continuing job a new brief or argv and new settings in its own row: it
   keeps its place, chain, urgency, rank, runs and state, and the jobs waiting `--after` it
