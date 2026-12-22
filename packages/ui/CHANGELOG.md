@@ -8,6 +8,10 @@
   loopback, shoots them in Playwright's headless browser at the asked widths, and writes
   `index.json`. It needs the `testing` extra and `python -m playwright install chromium`.
   The README's "A generic shot runner" has the config line to copy.
+- For module authors: `/m/ui/client.js` has `upload(module, path, file, onProgress)`,
+  which sends a file to a page's upload route with the session key and
+  `Content-Type: application/octet-stream`, reports the bytes sent as they go, and
+  resolves as `api` does.
 - For module authors: the test kit's one sign-in opens no page, so on WebKit it no
   longer starts a module's page server while its sign-in context closes.
 - A browser session opened from the operator's own terminal, and a phone paired from one,

@@ -173,7 +173,7 @@ def test_the_config_copies_keep_the_operators_keys_and_set_the_snapshots():
     memory = read("memory")
     assert memory["recall"]["max_points"] == 3 and memory["ingest"]["timer"]["enabled"] is False
     sessions = read("sessions")
-    assert sessions["claude"]["archives"] == [] and sessions["claude"]["account_dirs"] == []
+    assert sessions["claude"]["archives"] == []
     assert sessions["codex"]["archives"] == [] and sessions["cowork"]["enabled"] is False
     assert sessions["guard"]["transcript_read"] is True
     assert sessions["cut_list"] == str(added.path / snapshot.CUT_LIST)

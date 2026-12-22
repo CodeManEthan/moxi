@@ -120,7 +120,10 @@ calls and its subagents' through turns' plugin (below, "Under turns' OpenCode ho
 object the host lays into its server.
 
 Each long-lived turns process also records the Moxi code it holds and the harness plugin
-copy placed for it. The socket's `session` answer includes `code`: `current`, `old` or
+copy it was handed: the file the harness loaded, which Claude Code's runner and Pi's
+extension name to their endpoint, else the copy placed for it (OpenCode's host, or a
+runner from before that name). That copy reads as old only when a restart would load a
+newer one. The socket's `session` answer includes `code`: `current`, `old` or
 `unknown`, the packages that changed, the update time, why an answer is unknown, and
 `asked`, which stays empty for now. The answer never waits for installed files to be
 compared, so the first read after an update can be `unknown` while they are, and a read a
@@ -620,7 +623,9 @@ A guard's judge that needs to know where a call writes reads it with
 its order. Claude Code's `Write`, `Edit` and `NotebookEdit` and OpenCode's `write` and
 `edit` give one `write` entry, its path from OpenCode 1's `filePath` or OpenCode 2's
 `path`; Claude Code's `MultiEdit` gives one from its `file_path` and each of its `edits`'
-`new_string`, joined by a newline; Pi's `write`
+`new_string`, joined by a newline; Copilot's `Write` and `Edit` give one from `path` and
+`file_text` or `new_str`, and Muse's `write_file` and `edit_file` one from `path` and
+`content` or `replace`; Pi's `write`
 gives one from its `path` and `content`, and Pi's `edit` one from its `path` and each of
 its `edits`' `newText`, joined by a newline; a Codex `apply_patch` gives one per section, `add`, `update` or `delete`,
 and an update with `*** Move to:` gives `moved-from` and `moved-to`. The path is as the

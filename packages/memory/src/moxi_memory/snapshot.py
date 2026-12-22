@@ -738,8 +738,8 @@ CONFIG_KEYS = {
     "memory": {"guard.snapshot_read": True, "ingest.timer.enabled": False},
     "notes": {"export.after_snapshot": False, "snapshot.session_end": False,
               "snapshot.timer": False},
-    "sessions": {"claude.account_dirs": [], "claude.archives": [], "codex.archives": [],
-                 "cowork.enabled": False, "guard.transcript_read": True},
+    "sessions": {"claude.archives": [], "codex.archives": [], "cowork.enabled": False,
+                 "guard.transcript_read": True},
 }
 
 

@@ -1626,7 +1626,8 @@ def main(argv: list[str] | None = None) -> int:
     """`moxi-turns-endpoint`: spawned by the runner, never typed by a person. With
     `--headless` its guards run nobody watching, and in a host's run (`hosted`) it runs
     as `GuardsOnly`. With `--harness pi` it is Pi's endpoint (`pi_endpoint.run`), spawned
-    by Pi's extension."""
+    by Pi's extension. `--plugin-file` names the runner or extension file the harness
+    loaded, which the held-code reading compares."""
     import argparse
 
     parser = argparse.ArgumentParser(prog="moxi-turns-endpoint", allow_abbrev=False)
@@ -1636,11 +1637,12 @@ def main(argv: list[str] | None = None) -> int:
                         help=argparse.SUPPRESS)
     parser.add_argument("--harness", choices=("claude", "pi"), default="claude",
                         help="the harness whose runner spawned the endpoint")
+    parser.add_argument("--plugin-file", help=argparse.SUPPRESS)
     args = parser.parse_args(sys.argv[1:] if argv is None else argv)
     if args.harness == "pi":
         from . import pi_endpoint
 
-        return pi_endpoint.run(headless=args.headless)
+        return pi_endpoint.run(headless=args.headless, plugin_file=args.plugin_file)
     # The leg owns the real stdout. Anything else that prints (a listener, a library)
     # goes to stderr, so it can never break a line the runner reads.
     leg_out = os.fdopen(os.dup(1), "wb", buffering=0)
@@ -1668,7 +1670,7 @@ def main(argv: list[str] | None = None) -> int:
     from .endpoint import Endpoint
 
     try:
-        ep = Endpoint(harness)
+        ep = Endpoint(harness, plugin_file=args.plugin_file)
     except ConfigError as exc:
         log.error("turns' config cannot be read; no endpoint: %s", exc)
         leg.LineWriter(leg_out).write({"op": leg.LINE_FAILED, "leg": leg.LEG,

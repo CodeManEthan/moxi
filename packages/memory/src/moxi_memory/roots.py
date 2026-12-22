@@ -1,9 +1,10 @@
 """Each folder of each harness as memory's last run found it, kept in the index's `meta`.
 
 A harness's folders are its live roots and the archive folders sessions' config names for
-it, read through `moxi_sessions.api.corpus`. Claude's include every account in sessions'
-`claude.account_dirs`; memory keeps no account list of its own. A run (one walk or one rebuild, in one ingest
-child) records, for each folder it lists, one `Root` under the meta key
+it, read through `moxi_sessions.api.corpus`. Sessions receives every configured account
+root from the core `accounts` list; memory keeps no account list of its own. A run (one
+walk or one rebuild, in one ingest child) records, for each folder it lists, one `Root`
+under the meta key
 `folders.<harness>`, a JSON list in the order sessions lists them.
 
 **A folder answered a run only when the run listed it, every listing and every read of it

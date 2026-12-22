@@ -565,6 +565,16 @@ export declare function components(module: string): ComponentInfo[];
  */
 export declare function api(module: string, path: string, body?: object): Promise<ApiResult>;
 /**
+ * Sends `file` whole as the body of `module`'s upload route at `path` (relative to
+ * `/m/<module>/`, its query included: `"api/files?n=1"`), with the session key and
+ * `Content-Type: application/octet-stream`, which an upload route asks for. `onProgress`
+ * hears the bytes sent so far and the body's size as it goes. Like `api`, it never retries
+ * and never throws for an answer: it resolves with the status and the answer's JSON, and
+ * a network failure is status 0. It throws a TypeError for a path that leaves
+ * `/m/<module>/`.
+ */
+export declare function upload(module: string, path: string, file: Blob, onProgress?: (sent: number, total: number) => void): Promise<ApiResult>;
+/**
  * Runs `module`'s confirmed act at `path` (relative to `/m/<module>/`) with `body`, once
  * the user confirms it. It shows `<moxi-ui-confirm>`, a sheet with the module's title,
  * the component's `sheet` lines and the body. On Confirm it mints a key from 32 random
