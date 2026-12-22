@@ -5,6 +5,7 @@ every time, because it moves."""
 from __future__ import annotations
 
 import shutil
+import subprocess
 
 import pytest
 from conftest import GitRepo
@@ -110,3 +111,38 @@ def test_snapshots_read_each_repo_once(git_repo, counted):
     assert snapshots.git(git_repo.root) is first
     assert snapshots.git(str(git_repo.root)) is first
     assert sum("for-each-ref" in call for call in counted) == 1, counted
+
+
+#: A file name whose bytes are not UTF-8 (`é` as Latin-1 writes it), and one that is.
+ODD_NAME, UTF8_NAME = b"caf\xe9.txt", "café.txt".encode()
+
+
+def git_bytes(repo: GitRepo, *args: str, stdin: bytes = b"") -> bytes:
+    """Run git in `repo` with `stdin` as bytes; what it printed, as bytes."""
+    done = subprocess.run(["git", "-C", str(repo.root), *args], env=repo.env(),
+                          input=stdin, capture_output=True, check=True)
+    return done.stdout
+
+
+def with_files(repo: GitRepo, base: str, files: dict[bytes, bytes],
+               message: str = "files with any name") -> str:
+    """A commit on `base` whose tree is `base`'s and a file for each name of `files`,
+    made through git's plumbing, so no name need be one this system's disk can hold."""
+    entries = git_bytes(repo, "ls-tree", "-z", base)
+    for name, data in files.items():
+        blob = git_bytes(repo, "hash-object", "-w", "--stdin", stdin=data).strip()
+        entries += b"100644 blob " + blob + b"\t" + name + b"\0"
+    tree = git_bytes(repo, "mktree", "-z", stdin=entries).strip().decode()
+    return git_bytes(repo, "commit-tree", tree, "-p", base, "-m", message).strip().decode()
+
+
+def test_a_changed_path_that_is_not_utf_8_is_read_with_its_odd_bytes_written_out(
+        git_repo):
+    base = git_repo.rev()
+    head = with_files(git_repo, base, {ODD_NAME: b"odd\n", UTF8_NAME: b"utf-8\n"})
+
+    found = Git(git_repo.root).changed_paths(base, head)
+
+    assert found == frozenset({"caf\\xe9.txt", "café.txt"})
+    # Each can be written as UTF-8: no lone surrogate stands for a byte.
+    assert [one.encode("utf-8") for one in sorted(found)] == [b"caf\\xe9.txt", UTF8_NAME]

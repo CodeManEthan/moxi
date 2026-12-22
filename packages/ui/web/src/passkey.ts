@@ -98,7 +98,7 @@ export function errorText(data: unknown): string | null {
   return typeof error === "string" && error ? error : null;
 }
 
-export const PAIR_AGAIN = "Pair again from Moxi on the computer: the Gateway section of its modules view, or the command moxi ui gateway pair.";
+export const PAIR_AGAIN = "Pair again from Moxi on the computer: Settings › ui, or the command moxi ui gateway pair.";
 
 /** What the pairing page says for an answer from begin or finish that isn't a 200. */
 export function pairRefusal(step: "begin" | "finish", status: number, data: unknown): string {

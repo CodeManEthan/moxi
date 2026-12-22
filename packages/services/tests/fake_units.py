@@ -13,7 +13,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from moxi.units import Acted, Applied, ArmedTimers, UnitChange, UnitState, Wrapped
+import moxi.units
+from moxi.units import (Acted, Applied, ArmedTimers, Definition, UnitChange, UnitState,
+                        Wrapped)
 
 from moxi_services import units as services_units
 
@@ -87,6 +89,12 @@ class FakeUnits:
     armed: tuple[str, ...] = ()
     #: a failed inventory read, or None.
     armed_problem: str | None = None
+    #: unit definitions as the supervisor holds them, by ref: a tuple of `(source, name,
+    #: value)` fields, or a problem's text. A foreign unit with none set reads as one
+    #: command named for it (a timer's with a schedule and the service it triggers).
+    definitions: dict = field(default_factory=dict)
+    #: the refs `definition` was asked for, in order.
+    defined: list = field(default_factory=list)
 
     # -- the calls services makes ------------------------------------------------------
 
@@ -281,6 +289,34 @@ class FakeUnits:
                          log=f"journalctl --user -u {name}", triggers=triggers,
                          pid=unit.pid if running and unit.kind == "daemon" else None,
                          since=unit.since if running else None)
+
+    def definition(self, ref, *, runner=None):
+        """A unit's definition, as `definitions` sets it, else one made from the foreign
+        unit of that ref; a ref the fake supervisor doesn't hold has a problem."""
+        self.defined.append(ref)
+        found = self.definitions.get(ref)
+        if isinstance(found, str):
+            return Definition(ref, self.supervisor, problem=found)
+        if found is not None:
+            return Definition(ref, self.supervisor, tuple(found))
+        if self.supervisor is None:
+            return Definition(ref, None, problem=moxi.units.NO_SUPERVISOR)
+        if ref not in self.foreign:
+            return Definition(ref, self.supervisor, problem=f"{ref} is not loaded (not-found)")
+        stem = ref.rsplit(".", 1)[0]
+        service = f"{stem}.service"
+        run = (service, "ExecStart", f"{{ path=/usr/bin/{stem} ; argv[]=/usr/bin/{stem} }}")
+        if ref.endswith(".timer"):
+            return Definition(ref, self.supervisor, (
+                (ref, "TimersCalendar", "{ OnCalendar=*-*-* 02:00:00 }"),
+                (ref, "Triggers", service), run))
+        return Definition(ref, self.supervisor, (run,))
+
+    def declarations(self, module, *, env=None):
+        return moxi.units.declarations(module, env=env)
+
+    def digest(self, entry):
+        return moxi.units.digest(entry)
 
     def last_runs(self, module, timer, n=1):
         """The newest `n` run lines of a written or module timer, oldest first."""

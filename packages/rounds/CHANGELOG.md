@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- rounds can send a project's cloud checks itself. With `cloud_check.start` naming a cloud
+  task, `moxi rounds check --wait` and `--if-due` ask for the check, push the tip to the
+  check's branch, start the task, wait for its result and record it; `at_once` bounds the
+  sessions going at once and `push_env` sets variables for that push alone. One request
+  starts at most one session, held by two new records, `check.sending` and `check.sent`.
+  There, `--again` records one request and ends, and is refused beside `--wait` and
+  `--if-due`; an end worth running again exits 75. A waiting check holds no update of the
+  install up and starts itself again after one. It needs the new `cloud` extra and the cloud
+  release that offers interface 3. The README gives the task's contract and a prompt to fill
+  in. With `start` empty, its default, a check does what it did.
 - The rounds notice pass tells work that started and then sat free, once it has been
   untouched for `defaults.stall_notice_minutes`. A stage nobody has taken up is not a
   stall. The queue owner gets every stall of a pass in one message, and each round's
@@ -20,6 +30,33 @@
   stalls and held jobs of a round that ended or is no longer listed end. An install
   that is behind still gets one notice per prefix, host and step owner, and its steps
   are not stalls. The pass that tells reads each repo's open builds once.
+- `moxi rounds queue` says under each queue how many of the repo's builds aren't
+  completed, started or not, and in how many rounds; the started ones by step (building,
+  being fixed, in checks, waiting to land, quiet); and how many are new, landed and
+  dropped since a time, with the sum that bridges the two and whose the builds started
+  since are. `--since` sets the time (6 hours back by default), and `--json` prints the
+  figures alone, as data.
+- A build stage says what can be run or seen once it does what it is for: `done_when` in
+  its `[[stage]]`, with `touches` and an optional `done_run`, and a round of two or more
+  builds a `done_when` of its own. `moxi rounds check` runs a stage's `done_run` as the
+  `done-when` step once its check passes, a build report and a retrospective answer the
+  rest in `[done_when]`, finish's new gate 12 waits for the answer at the tip, and gate 2
+  also waits while a rejected decision of the build owes its fix.
+- A lane's session asks ssh to end (SIGTERM) when it doesn't end by itself in its time,
+  and kills it only if it is still there after machines' `SSH_END_GRACE_S` (3 s where
+  machines offers no interface 2), so ssh closes its connection and the far side's session
+  goes at once; a second interrupt does the same and is still raised.
+- A write whose update of the index found it locked by other commands writing tries once
+  more, waiting up to 2 s, before it warns that what is kept was not brought up to date.
+- A removal's walk of a folder is the core's (`moxi.owned.mount_points` and
+  `tree_problem`); `removal.mount_points` and rounds' own copy of the mount table are gone.
+  An entry whose error gives no reason is now named with the error's own words.
+- The lander keeps each run's attempt in a cancel of a red read, and the built-in `status`
+  command asks gh for `attempt`. A run read at a later attempt was run again by hand: it is
+  not held as being cancelled or cancelled again past the bound, and its own result counts.
+- A changed path whose name is not UTF-8 is read with each odd byte written as `\xNN`, so
+  a cloud check's result commit that also adds such a file reads as unusable and names it,
+  where every read of it ended in a traceback.
 - A project with no shot runner of its own can set `render.command` to `moxi ui shots`
   (moxi-ui), whose index `moxi rounds render` takes as any command's. The README's "The
   render index" points to the line to copy.

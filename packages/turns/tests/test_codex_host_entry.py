@@ -27,9 +27,8 @@ from moxi_turns.codex import CodexHarness, launch_args, verify_options
 from moxi_turns.codex_host import UsageError, main
 from moxi_turns.codex_window import RESTORE_SCREEN
 from moxi_turns.endpoint import Endpoint
-from moxi_turns.guards import seen
 
-from conftest import SHELL_GUARD, end_endpoint, write_config
+from conftest import end_endpoint, write_config
 from fake_codex import calls, events, install
 from test_codex_host import FakeAppServer, FakeClient
 
@@ -880,8 +879,9 @@ def test_the_window_shares_the_hosts_terminal_and_its_close_ends_the_host(rig):
 NO_UNIX = pytest.mark.skipif(sys.platform == "win32", reason="Windows: Python has no "
                              "AF_UNIX there, and the Codex host's sockets are Unix sockets")
 REMOVAL_ON = "[guards]\nremoval = true\n"
-SWITCH = list(codex_tty.OFF_FLAGS)
-UNJUDGED = "text an agent types into a running shell isn't judged by the removal guard"
+TTY_KEY = "features.unified_exec_tty"
+#: Words of a line about terminal shells a host could say.
+TERMINAL_WORDS = ("terminal shell", "running shell", "unified_exec_tty")
 
 
 def _started(turns_env, *, config_at_attach=None, **kwargs):
@@ -906,90 +906,35 @@ def _started(turns_env, *, config_at_attach=None, **kwargs):
     return endpoint, harness, argv
 
 
+def _never_asked(*_args, **_kwargs):
+    raise AssertionError("Codex was asked about terminal shells")
+
+
 @NO_UNIX
 @pytest.mark.parametrize("how", [{}, {"resume": "thread-1"}, {"fork": "thread-9"}])
-def test_the_removal_guard_puts_the_switch_on_the_app_servers_command_line(turns_env, how):
-    write_config(turns_env, REMOVAL_ON)
-    endpoint, harness, argv = _started(turns_env, **how)
+@pytest.mark.parametrize("config", [
+    "", REMOVAL_ON, '[guards]\nrun = ["turns.removal"]\n', "[guards\n"])
+def test_the_host_neither_sets_the_terminal_key_nor_asks_codex(turns_env, monkeypatch,
+                                                               how, config):
+    monkeypatch.setattr(codex_tty, "terminal_shells", _never_asked)
+    endpoint, harness, argv = _started(turns_env, config_at_attach=config,
+                                       binary="/x/codex", **how)
     try:
-        assert argv[1] == "app-server" and argv[-2:] == SWITCH
-        assert harness.unjudged is None
-        # A restart starts the one app-server it made, so the same command line.
-        server = harness.app_server
-        server.alive = False
-        assert _until(lambda: server.starts == 2)
-        assert harness.app_server is server
+        assert argv[1] == "app-server"
+        assert not any(TTY_KEY in word for word in argv)
+        assert not hasattr(harness, "unjudged")
     finally:
         end_endpoint(endpoint)
 
 
-@NO_UNIX
-@pytest.mark.parametrize(("config", "record", "is_set"), [
-    ("", None, False),
-    ("[guards]\nno_nested_agents = true\nquestion_mode = true\n", None, False),
-    ('[guards]\nrun = ["turns.removal"]\n', None, True),
-    ('[guards]\nremoval = true\nrun = ["turns.removal"]\n', None, True),
-    ("[guards\n", None, True),
-    ("[guards\n", True, True),
-    ("[guards\n", False, False),
-])
-def test_the_guard_runners_own_answer_says_whether_the_guard_is_on(turns_env, config,
-                                                                  record, is_set):
-    if record is not None:
-        seen.write_record(dict.fromkeys(seen.FACTS, False) | {"removal": record})
-    endpoint, _, argv = _started(turns_env, config_at_attach=config, binary="/x/codex")
-    try:
-        assert (argv[-2:] == SWITCH) is is_set
-        assert (SWITCH[1] in argv) is is_set
-    finally:
-        end_endpoint(endpoint)
-
-
-@NO_UNIX
-def test_another_guard_on_the_shell_tool_sets_and_asks_nothing(turns_env, monkeypatch,
-                                                               tmp_path):
-    monkeypatch.setattr(codex_module, "terminal_shells",
-                        lambda *args, **given: pytest.fail("asked"))
-    guard = tmp_path / "shell.toml"
-    guard.write_text(SHELL_GUARD)
-    write_config(turns_env, f"[guards]\nrun = [{json.dumps(str(guard))}]\n")
-    endpoint, harness, argv = _started(
-        turns_env, options={"config": {"features": {"unified_exec_tty": True}}})
-    try:
-        assert "Bash" in {p for on in harness.guards.loaded.on
-                          for p in on.guard.patterns("codex")}
-        assert SWITCH[1] not in argv and harness.unjudged is None
-    finally:
-        end_endpoint(endpoint)
-
-
-@NO_UNIX
-def test_codex_is_asked_with_what_the_app_server_starts_with(turns_env, monkeypatch):
-    write_config(turns_env, REMOVAL_ON)
-    asked = []
-
-    def ask(program, **given):
-        asked.append((program, given))
-        return codex_tty.Answer(codex_tty.OFF)
-
-    monkeypatch.setattr(codex_module, "terminal_shells", ask)
-    endpoint, harness, argv = _started(turns_env, env={"CODEX_HOME": "/srv/codex"})
-    try:
-        (program, given), = asked
-        assert program == argv[0] and given["cwd"] == harness.cwd
-        assert given["env"]["CODEX_HOME"] == "/srv/codex"
-        assert argv[-len(given["flags"]):] == given["flags"]
-    finally:
-        end_endpoint(endpoint)
-
-
-KEY_FORMS = [{"features": {"unified_exec_tty": True}}, {"features.unified_exec_tty": True}]
+KEY_FORMS = [{"features": {"unified_exec_tty": True}}, {"features.unified_exec_tty": True},
+             {"features": {"unified_exec_tty": False}}]
 
 
 @NO_UNIX
 @pytest.mark.parametrize("config", KEY_FORMS)
 @pytest.mark.parametrize("by", ["options", "additions"])
-def test_a_launch_that_sets_the_key_is_refused_only_with_the_guard_on(
+def test_a_launch_that_sets_the_key_is_not_refused_with_the_guard_on(
         turns_env, monkeypatch, config, by):
     given = ({"options": {"config": config}} if by == "options" else
              {"additions": LaunchAdditions("codex", options={"config": config})})
@@ -1001,14 +946,11 @@ def test_a_launch_that_sets_the_key_is_refused_only_with_the_guard_on(
 
     monkeypatch.setattr("moxi_turns.codex_appserver.AppServer.start", refuse_start)
     monkeypatch.setattr(CodexHarness, "start", lambda self: self.app_server.start())
+    monkeypatch.setattr(codex_tty, "terminal_shells", _never_asked)
     write_config(turns_env, REMOVAL_ON)
-    with pytest.raises(ValueError, match="turn the guard off"):
-        codex_module.launch(turns_env, window=False, **given)
-    assert started == []
-    write_config(turns_env, "")
     with pytest.raises(RuntimeError, match="stopped here"):
         codex_module.launch(turns_env, window=False, **given)
-    assert started and SWITCH[1] not in started[0]
+    assert started and not any(TTY_KEY in word for word in started[0])
 
 
 @LINUX
@@ -1017,48 +959,34 @@ def test_a_launch_that_sets_the_key_is_refused_only_with_the_guard_on(
     ["--option", '"features.unified_exec_tty"=true'],
     *KEY_FORMS,
 ])
-def test_the_hosts_flags_and_options_file_meet_the_same_refusal(rig, turns_env, flags):
+def test_the_hosts_flags_and_options_file_setting_the_key_start(rig, turns_env, flags):
     write_config(turns_env, REMOVAL_ON)
     if isinstance(flags, dict):
         path = rig.work / "options.json"
         path.write_text(json.dumps({"config": flags}))
         flags = ["--options-file", str(path)]
     host = rig.spawn("--no-window", *flags)
-    assert _exit(host) == 1
-    said = host.out.read_text()
-    assert "features.unified_exec_tty" in said and "turn the guard off" in said
-    assert events(rig.records) == []
+    assert not any(TTY_KEY in word for word in rig.app_server()["argv"])
+    assert turns_client.wait_ready(harness_pid=host.pid, timeout_s=WAIT)
+    host.send_signal(signal.SIGTERM)
+    assert _exit(host) == 0
 
 
 @LINUX
-@pytest.mark.parametrize(("answer", "words"), [
-    ("absent", "this Codex can't turn terminal shells off"),
-    ("on", "something stronger than turns' setting"),
-    ("broken", "failed to load configuration"),
-    ("", None),
-])
-def test_a_host_with_no_window_says_its_line_once(rig, turns_env, answer, words):
+@pytest.mark.parametrize("answer", ["absent", "on", ""])
+def test_a_host_with_no_window_says_no_line_of_terminal_shells(rig, turns_env, answer):
     write_config(turns_env, REMOVAL_ON)
-    home = rig.work / "codex-home"
-    home.mkdir()
-    env = {**rig.env, "FAKE_CODEX_TTY": answer, "CODEX_HOME": str(home)}
-    if answer == "broken":
-        (home / "config.toml").write_text("model = [\n")
-    host = rig.spawn("--no-window", env=env)
-    server = rig.app_server()
-    assert server["argv"][-2:] == SWITCH
-    if answer != "broken":    # the stand-in's app-server doesn't list hooks then
-        assert turns_client.wait_ready(harness_pid=host.pid, timeout_s=WAIT)
+    host = rig.spawn("--no-window", env={**rig.env, "FAKE_CODEX_TTY": answer})
+    assert not any(TTY_KEY in word for word in rig.app_server()["argv"])
+    assert turns_client.wait_ready(harness_pid=host.pid, timeout_s=WAIT)
     host.send_signal(signal.SIGTERM)
     _exit(host)
     said = host.out.read_text()
-    assert said.count(UNJUDGED) == (0 if words is None else 1)
-    assert words is None or words in said
+    assert not any(words in said for words in TERMINAL_WORDS), said
 
 
 @LINUX
-@pytest.mark.parametrize("end", ["it quits", "it is killed", "the host is stopped"])
-def test_a_host_with_a_window_says_it_before_the_window_and_after_it(rig, turns_env, end):
+def test_a_host_with_a_window_says_no_line_before_the_window_or_after_it(rig, turns_env):
     import fcntl
     import termios
 
@@ -1076,7 +1004,6 @@ def test_a_host_with_a_window_says_it_before_the_window_and_after_it(rig, turns_
                 return
             out.extend(chunk)
 
-    line = UNJUDGED.encode()
     host = subprocess.Popen(rig.argv(), env={**rig.env, "FAKE_CODEX_TTY": "absent"},
                             stdin=slave, stdout=slave, stderr=slave, start_new_session=True,
                             preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0))
@@ -1087,18 +1014,13 @@ def test_a_host_with_a_window_says_it_before_the_window_and_after_it(rig, turns_
     try:
         assert _until(lambda: events(rig.records, "window"))
         assert turns_client.wait_ready(harness_pid=host.pid, timeout_s=WAIT)
-        assert out.count(line) == 1 and RESTORE_SCREEN not in out
-        if end == "it quits":
-            (rig.records / "quit").touch()
-        elif end == "it is killed":
-            os.kill(events(rig.records, "window")[0]["pid"], signal.SIGKILL)
-        else:
-            host.send_signal(signal.SIGTERM)
+        (rig.records / "quit").touch()
         assert _exit(host) == 0
-        assert _until(lambda: out.count(line) == 2), bytes(out).decode(errors="replace")
-        assert out.rindex(RESTORE_SCREEN) < out.rindex(line)
+        assert _until(lambda: RESTORE_SCREEN in out), bytes(out).decode(errors="replace")
     finally:
         os.close(slave)
         os.close(master)
+    said = bytes(out).decode(errors="replace")
+    assert not any(words in said for words in TERMINAL_WORDS), said
     logs = list(Path(os.environ["MOXI_TURNS_STATE_HOME"]).rglob(codex_host.LOG_FILE))
-    assert [p.read_text().count(UNJUDGED) for p in logs] == [1]
+    assert logs and not any(words in p.read_text() for p in logs for words in TERMINAL_WORDS)

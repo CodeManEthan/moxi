@@ -112,6 +112,11 @@ index keeps the step the log alone gives, and marks it so (`at`).
   then it waits, as `check` does, for the build to have work and for its worktree to
   be clean. A run of one step is never read for another. It is read from what `Asked.seen` says of the stage's build.
   (`command_row` gives its row; `row_of` finds it for a step the flow lists.)
+- `done-when` of a stage that names `done_run`: a command step as above, its argv the
+  stage's `done_run` from the stage's record (`checking.stage_entry`), given after
+  `check` (or `build`) though the flow does not list it, and only for such a stage.
+  Where the flow has a command step of its own of that name, a stage that names
+  `done_run` runs its `done_run` under it, and any other stage the flow's argv.
 - a report step of the user's own, of a stage: done once its newest report for the
   build is `publishable` and counts at the tip by `verify-build`'s rule, read on this
   step's reports alone (`Seen.reported`), and once the build is finished. Until then
@@ -158,9 +163,9 @@ from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from . import (brake, builds, checking, decisions, findings, finish_actions, finish_gates,
-               flows, holds, needs, queue_log, questions, render_step, skips, stages,
-               tracing, versions)
+from . import (brake, builds, checking, decisions, done_when, findings, finish_actions,
+               finish_gates, flows, holds, needs, queue_log, questions, render_step,
+               skips, stages, tracing, versions)
 from . import ci as ci_reads
 from . import settings as own
 from . import state as states
@@ -827,7 +832,7 @@ def command_row(step: str) -> Row:
                              "tip", about.name)
         if seen.problem is not None:
             return Step(step, WAITING, stage=stage, waits=(seen.problem,))
-        argv = _command_argv(step, checking.step_entry(state, step), seen)
+        argv = _command_argv(step, checking.stage_entry(state, step, stage), seen)
         if (argv is not None and seen.head is not None
                 and checking.passes(state, stage, step, tip=seen.head, argv=argv)):
             return Step(step, DONE, stage=stage)
@@ -919,12 +924,28 @@ def order(steps) -> tuple[tuple[str, Mapping | None], ...]:
     return tuple(found)
 
 
+def _ordered(state: states.State) -> tuple[tuple[str, Mapping | None], ...]:
+    """The steps of the round's flow in order (`order`), with the `done-when` step
+    after `check` (or `build`) where a stage names `done_run` and the flow has no step
+    of that name: it is no step of the flow, and no worker is given it."""
+    found = list(order(state.steps))
+    names = [name for name, _entry in found]
+    if done_when.STEP in names or not done_when.runs_anywhere(state):
+        return tuple(found)
+    beside = CHECK if CHECK in names else "build"
+    if beside in names:
+        found.insert(names.index(beside) + 1, (done_when.STEP, None))
+    return tuple(found)
+
+
 def _is_of_a_stage(step: str) -> bool:
     # A step of the user's own is done for each build, like the stage steps.
     return flows.STEPS.get(step, flows.STAGE) == flows.STAGE
 
 
 def _read(state: states.State, step: str, entry: Mapping | None, about: Asked) -> Step:
+    if step == done_when.STEP and about.stage is not None:
+        entry = checking.stage_entry(state, step, about.stage) or entry
     # The questions step's own row reads its skip: such a skip lets a stage past the
     # questions it lists, and the stage is held again by one asked afterwards.
     if step != QUESTIONS and skips.is_skipped(state, step, about.stage):
@@ -938,9 +959,13 @@ def _read(state: states.State, step: str, entry: Mapping | None, about: Asked) -
     return Step(step, NOT_BUILT, stage=about.stage, waits=waits, entry=entry)
 
 
-def _has(step: str, stage: str | None, seen: Mapping[str, Seen] | None) -> bool:
+def _has(step: str, stage: str | None, seen: Mapping[str, Seen] | None,
+         state: states.State) -> bool:
     """Whether the stage has the step: a stage whose repo, as read, declares no check
-    has no `check` step."""
+    has no `check` step, and only a stage that names `done_run`, or a round whose flow
+    has a step of its own of that name, has a `done-when` step."""
+    if step == done_when.STEP:
+        return done_when.has_step(state, stage)
     if step != CHECK or stage is None or seen is None or stage not in seen:
         return True
     found = seen[stage]
@@ -951,12 +976,12 @@ def _each(state: states.State, name: str, on_closed: Callable[[str], bool] | Non
           register: states.State | None,
           seen: Mapping[str, Seen] | None, but: Collection[str] = ()) -> Iterator[Step]:
     planned = [stage.id for stage in stages.in_plan(state)]
-    for step, entry in order(state.steps):
+    for step, entry in _ordered(state):
         if step in but:
             continue
         of_stages = planned if _is_of_a_stage(step) and planned else [None]
         for stage in of_stages:
-            if _has(step, stage, seen):
+            if _has(step, stage, seen, state):
                 yield _read(state, step, entry, Asked(name, stage, on_closed, register, seen))
 
 
@@ -980,9 +1005,9 @@ def one(state: states.State, step: str, stage: str | None = None, *,
     """The step `step` of the round, for the stage `stage` when it is a step of one
     stage; None when the round's flow has no such step, or the stage has none. The
     questions step asked of a stage reads the questions that hold that stage."""
-    if not _has(step, stage, seen):
+    if not _has(step, stage, seen, state):
         return None
-    for found, entry in order(state.steps):
+    for found, entry in _ordered(state):
         if found == step:
             return _read(state, step, entry, Asked(name, stage, on_closed, register, seen))
     return None

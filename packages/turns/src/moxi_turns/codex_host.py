@@ -25,11 +25,8 @@ as one JSON object; flags beside it replace its keys, and `--sandbox` or
 `--sandbox` (or the file's `sandbox`), so `sandbox_mode` in `config` is refused; a
 thread that names a sandbox has its load answers checked by
 `turns.codex.verify_options`. A key turns owns is refused before anything starts. These
-refusals rest on the flags alone, so the host exits 2 for them. While the removal guard is
-on, `features.unified_exec_tty` set to true is refused before Codex starts too, with exit
-1, since that rests on a setting: the host then starts Codex with it off. Where Codex
-doesn't answer that it is off, the host says so in one line on stderr, with a window again
-once it has closed.
+refusals rest on the flags alone, so the host exits 2 for them. What the options set of
+Codex's own features, `features.unified_exec_tty` among them, goes through as given.
 
 The host ends on a lifeline only when it was given one, which it learns from
 `moxi.proc.lifeline_kind()`: a Moxi parent that spawned it with `lifeline="fd"` ends it

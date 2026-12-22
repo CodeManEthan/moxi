@@ -71,6 +71,11 @@ def overview(page):
     return panel
 
 
+def part_of(name: str) -> str:
+    """The selector of `PARTS` that marks the part `parts_in_order` calls `name`."""
+    return next(one for one in PARTS.split(", ") if one.endswith(f"={name}]"))
+
+
 def parts_in_order(panel) -> list[str]:
     return view_of(panel).evaluate(f"""el => [...el.querySelectorAll({json.dumps(PARTS)})]
         .map((node) => node.dataset.part || node.dataset.group)""")
@@ -92,10 +97,12 @@ def key_of(row: dict) -> str:
 def test_overview_runs_limits_warning_cost_looks_buys_then_history(page):
     panel = overview(page)
     view = view_of(panel)
-    expect(view.locator("[data-group=dearest]")).to_be_visible()
-    expect(view.locator("[data-group=calendar]")).to_be_visible()
-    assert parts_in_order(panel) == ["head", "cost-figure", "looks", "buys", "chart", "kinds",
-                                     "calendar", "dearest"]
+    order = ["head", "cost-figure", "looks", "buys", "chart", "kinds", "calendar", "dearest"]
+    # Most parts come from a read of their own, in no set order: the order is read once
+    # each is drawn.
+    for name in order:
+        expect(view.locator(part_of(name))).to_be_visible()
+    assert parts_in_order(panel) == order
     # The warning sits over the strip, on every tab; Overview does not draw it again
     # while the band holds it.
     band = panel.locator("[data-part=band]")
