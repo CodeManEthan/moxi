@@ -5,8 +5,9 @@ adds `mcp_tokens`, the hashes of the per-session tokens comms' tools take, versi
 adds `reserved.holder`, which says who holds a send-only name, version 5 adds
 `scoped`, the words modules declare for scoped senders, version 6 adds `spans`, the
 session ids each binding served and when, version 7 adds `grants` and `grant_posts`,
-version 8 adds durable expiry notices, and version 9 marks a granted post as a report or
-finding. Each table names what it holds; the rules
+version 8 adds durable expiry notices, version 9 marks a granted post as a report or
+finding, and version 10 adds `hands`, each time a message was sent into a terminal that
+takes texts itself. Each table names what it holds; the rules
 about who writes which table live in
 `store/__init__.py`.
 
@@ -55,6 +56,9 @@ REVOKED_WHY = ("session-ended", "name-lost", "superseded", "port-taken", "uninst
 EXPIRY_NOTICE_STATES = ("pending", "queued", "delivered", "refused")
 #: What a granted post carries to turns.
 GRANT_POST_KINDS = ("report", "finding")
+#: How a hand ended: seen in its terminal, put back after the tool refused it or never
+#: had it, put back by a choice to send it again, or let go by a choice.
+HAND_ENDS = ("seen", "refused", "never-had-it", "sent-again", "let-go")
 
 
 def _among(column: str, values) -> str:
@@ -342,13 +346,50 @@ ALTER TABLE grant_posts ADD COLUMN kind TEXT NOT NULL DEFAULT 'report'
     {_among("kind", GRANT_POST_KINDS)};
 """
 
+#: Version 10: `hands`, one row per time a message was sent into the terminal of a
+#: session that takes texts itself (`unseen.py`): `id` is the hand's number, `name` the
+#: recipient, `launch` the claim key its adapter bound with, `adapter` that binding's
+#: kind, `binding_id` its `bindings` row, `queued_at` the message's first queue time,
+#: `sent_at` when it was given to the terminal, `told_at` when its sender and the
+#: operator's connector were told it hasn't shown, and `told_to` whom (space-separated,
+#: empty when nobody could be). While `ended_at` is NULL the message has no `queue` row
+#: for the name; `ended` says how it ended (`HAND_ENDS`) and `ended_by` who ended it.
+#: The reason the tool gave for refusing it has a column of its own, and `withdrawn_at`
+#: is a withdrawal its author made while it was open. The two partial unique indexes keep one open hand
+#: per message and recipient, and one per recipient and launch.
+V10 = f"""
+CREATE TABLE hands (
+    id             INTEGER PRIMARY KEY,
+    message_id     INTEGER NOT NULL,
+    name           TEXT NOT NULL,
+    launch         TEXT NOT NULL,
+    adapter        TEXT NOT NULL,
+    binding_id     INTEGER,
+    queued_at      TEXT NOT NULL,
+    sent_at        TEXT NOT NULL,
+    told_at        TEXT,
+    told_to        TEXT,
+    ended_at       TEXT,
+    ended          TEXT {_among("ended", HAND_ENDS).replace(
+        "CHECK (", "CHECK (ended IS NULL OR ")},
+    ended_by       TEXT,
+    refused        TEXT,
+    withdrawn_at   TEXT,
+    CHECK ((ended_at IS NULL) = (ended IS NULL))
+);
+CREATE INDEX hands_message ON hands(message_id, name);
+CREATE UNIQUE INDEX hands_open_message ON hands(message_id, name) WHERE ended_at IS NULL;
+CREATE UNIQUE INDEX hands_open_launch ON hands(name, launch) WHERE ended_at IS NULL;
+"""
+
 #: The steps, oldest first; the store's `user_version` counts those run.
-STEPS = (V1, V2, V3, V4, V5, V6, V7, V8, V9)
+STEPS = (V1, V2, V3, V4, V5, V6, V7, V8, V9, V10)
 
 #: The tables the steps make, in the order above.
 TABLES = ("meta", "rooms", "messages", "queue", "digests", "cursors", "bindings",
           "identities", "operators", "reserved", "dropped", "principals", "denied",
-          "mcp_tokens", "scoped", "spans", "grants", "grant_posts", "expiry_notices")
+          "mcp_tokens", "scoped", "spans", "grants", "grant_posts", "expiry_notices",
+          "hands")
 
 __all__ = [
     # keep-sorted start
@@ -356,6 +397,7 @@ __all__ = [
     "DROP_REASONS",
     "EXPIRY_NOTICE_STATES",
     "GRANT_POST_KINDS",
+    "HAND_ENDS",
     "IDENTITY_KINDS",
     "IDENTITY_STATUSES",
     "ID_BASE",
@@ -372,6 +414,7 @@ __all__ = [
     "STEPS",
     "TABLES",
     "V1",
+    "V10",
     "V2",
     "V3",
     "V4",
