@@ -607,6 +607,7 @@ def test_after_the_decision_a_proof_gets_503_and_a_new_connect_is_refused(served
     runner.close_lifeline()
     # Each proof answered 204 before the decision renews the connection's promise, so
     # the proof after it is taken however long the decision takes to come.
+    # The refusal of new connects may follow the 503 by a moment: the flag is set first.
     answers = []
 
     def proof_refused():
