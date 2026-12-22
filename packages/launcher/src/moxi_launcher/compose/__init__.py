@@ -151,6 +151,9 @@ def context(values: Mapping[str, object], *, request_id: str,
         "instructions_file", values.get("instructions_file"))
 
     compaction_enabled = bool(settings.current()["compaction.enabled"])
+    # Read only for a launch set to relaunch, the one launch it changes.
+    relaunch_after_update = (values.get("recycle_at_limit") != "relaunch"
+                             or bool(settings.current()["relaunch.after_update"]))
     keeps = harness in skills.HARNESSES and bool(skills.kept_names(values))
     listing = (skills.installed(harness, str(values.get("cwd") or ""), launch_env,
                                 skills.added_dirs(values) if harness == "claude" else ())
@@ -257,6 +260,7 @@ def context(values: Mapping[str, object], *, request_id: str,
                    handoff_dir=handoff_dir, role_found=role_found, additions=additions,
                    settings=given, user_settings=user_settings,
                    compaction_enabled=compaction_enabled,
+                   relaunch_after_update=relaunch_after_update,
                    own_key=own_key.kept(harness, launch_env),
                    codex_context_window=codex_context_window, codex_trust=trust,
                    pi_trust=pi_trust, pi_fork_file=pi_fork_file,

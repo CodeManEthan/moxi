@@ -1120,6 +1120,10 @@ How messages are routed, delivered and attributed is in
   Or run the daemon in a terminal: `"$(uv tool dir)/moxi/bin/moxi-comms-daemon"`.
 - **The daemon refuses to start because a token is missing.** The token store lost
   credentials the store expects; see [docs/security.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.3/packages/comms/docs/security.md).
+- **A session says Moxi was updated while it ran.** A session with a comms name holds
+  comms' wire module from its start, so any change to that file, a compatible one
+  included, makes the session read as running old code. Restart it at a pause to run the
+  new code.
 
 ## Contributing
 
