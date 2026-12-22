@@ -1887,6 +1887,14 @@ class Daemon:
             # checked against the operator's credential whoever holds the name.
             operator = who == OPERATOR_NAME and (params.get("user") is not None
                                                  or who not in self.bindings)
+        # The person mark: the sender says the person test held where it sent. It is
+        # kept for the operator's lane alone; beside any other name it is refused.
+        person = params.get("person")
+        if person is not None and not isinstance(person, bool):
+            raise Refusal("send: `person` is true or false", code=wire.INVALID_PARAMS)
+        if person and not operator:
+            raise Refusal("send: only the operator's lane carries the person mark",
+                          code=wire.INVALID_PARAMS)
         if operator:
             return self._send_as_operator(params, token, content)
         with self._lock, self._db() as db:
@@ -2203,7 +2211,8 @@ class Daemon:
         try:
             message = self.record.post_as_user(user, self._names_channel(), content,
                                                token=token if isinstance(token, str)
-                                               else None)
+                                               else None,
+                                               person=params.get("person") is True)
         except Forbidden as exc:
             raise Refusal(f"the operator's credential was refused: {exc}",
                           code=wire.CREDENTIAL, credential=True) from None
@@ -2614,7 +2623,7 @@ class Daemon:
                            "attribution": "verified"},
                 "recipients": ["operator"], "resolved": ["operator"],
                 "text": "the body, line zero removed",
-                "timestamp": "2026-01-01T12:00:00Z"}
+                "timestamp": "2026-01-01T12:00:00Z", "person": false}
 
         `author` is `attribute(msg, live=False)`: the record and the binding history,
         the function replay delivers by and `moxi comms history` and `moxi comms reply` print. It
@@ -2625,7 +2634,9 @@ class Daemon:
         payload carries them; `resolved` is each tag as the daemon resolves it now,
         by the one rule (null for a tag that does not resolve). A message with
         no machine line has no recipients, and its `text` is the whole body. `room` is the
-        room's name; only `#names` is routed.
+        room's name; only `#names` is routed. `person` is the person mark the message
+        was sent with, true only for a message on the operator's lane whose sender said
+        the person test held there; a message from before the mark was kept has none.
 
         An id the record does not hold is refused `unknown-message`, naming the id. An
         id that is not a message id is refused as a bad param.
@@ -2656,7 +2667,9 @@ class Daemon:
                            "attribution": author.attribution},
                 "recipients": tags, "resolved": resolved,
                 "text": ml.text if ml is not None else msg.content,
-                "timestamp": msg.timestamp}
+                "timestamp": msg.timestamp,
+                "person": msg.author_kind == AUTHOR_OPERATOR
+                and self.record.person_of(msg.id) is True}
 
     def _explain_query(self, frame: dict) -> dict:
         """Every live fact behind one identity's classification.

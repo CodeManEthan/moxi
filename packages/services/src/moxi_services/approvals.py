@@ -63,7 +63,11 @@ from .errors import Busy, Refused
 from .rows import MODULE, ModuleRow, UserRow
 
 #: The comms interface whose API has `attributed`, `caller_identity` and `chat_link`.
+#: `attributed` at 8 passes the daemon's fields through, so a newer daemon's `person`
+#: reads here as well; an older one gives none, which is no mark.
 COMMS_INTERFACE = 8
+#: The comms interface that says whether the daemon keeps the person mark.
+MARK_INTERFACE = 11
 #: Seconds a read of comms (who asks, whether a chat is linked) gets.
 COMMS_SECONDS = 3.0
 #: Who an approval given at the operator's own terminal is recorded as given by.
@@ -197,12 +201,13 @@ def _bounded(fn: Callable[[], object]):
     return value if done else None
 
 
-def comms_api():
-    """comms' API at interface 8, or None without comms or without that interface."""
+def comms_api(interface: int = COMMS_INTERFACE):
+    """comms' API at `interface` (8 by default), or None without comms or without that
+    interface."""
     from moxi import modules
 
     try:
-        found = modules.load("comms", interface=COMMS_INTERFACE)
+        found = modules.load("comms", interface=interface)
     except Exception:  # noqa: BLE001 - a comms that won't load is no comms
         return None
     return found.api if found.ok else None
@@ -550,10 +555,21 @@ def chat_link():
     return _bounded(api.chat_link)
 
 
+def person_mark() -> bool:
+    """Whether the running comms daemon keeps the person mark, so a message of the
+    operator's own can approve. No comms at interface 11, a read that fails or overruns,
+    and an older daemon all say no."""
+    api = comms_api(MARK_INTERFACE)
+    if api is None or not callable(getattr(api, "keeps_person_mark", None)):
+        return False
+    return _bounded(api.keeps_person_mark) is True
+
+
 def ways(row, code_words: str) -> list[str]:
     """One line for each way to approve that works here: the operator's own terminal,
     always; a message through the connector's chat only when comms reads the chat as
-    linked."""
+    linked; a comms message of the operator's own only when comms keeps the person
+    mark."""
     name = arg(row)
     out = [f"at their own terminal: moxi services approve {name}"]
     link = chat_link()
@@ -562,6 +578,9 @@ def ways(row, code_words: str) -> list[str]:
         out.append(f"through {escape(identity)}: it sends you a message that says "
                    f'"approve {code_words}", and you run moxi services enable {name} '
                    "--approved comms:<id>")
+    if person_mark():
+        out.append(f'in a comms message of their own that says "approve {code_words}", '
+                   f"and you run moxi services enable {name} --approved comms:<id>")
     return out
 
 
@@ -976,6 +995,7 @@ __all__ = [
     "DECLINED",
     "Digest",
     "ENDED",
+    "MARK_INTERFACE",
     "NEGATIONS",
     "NONE",
     "NO_SESSION",
@@ -1004,6 +1024,7 @@ __all__ = [
     "message_refusal",
     "moved",
     "other",
+    "person_mark",
     "phrase_approves",
     "read_digest",
     "read_message",

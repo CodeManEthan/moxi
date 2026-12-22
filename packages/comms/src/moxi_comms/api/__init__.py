@@ -1,9 +1,11 @@
-"""comms' interfaces 2 through 9: the module other code reaches (`moxi_comms.api`).
+"""comms' interfaces 2 through 9 and 11: the module other code reaches (`moxi_comms.api`).
 Interface 3 is interface 2 plus scoped senders and rings, and interface 4 is interface 3
 plus granted senders and the teller (all below). Interfaces 5 through 7 add the queue
 owner route, alert heads-ups and the operator tell. Interface 8 adds the linked-chat
-read and `operator_words`, and interface 9 adds `replies_to`. A module for which comms
-is optional loads the interface it needs to tell an older comms without it.
+read and `operator_words`, and interface 9 adds `replies_to`. This version doesn't offer
+interface 10. Interface 11 is interface 9 plus the person mark: `attributed`'s `person`
+and `keeps_person_mark()`. A module for which comms is optional loads the interface it
+needs to tell an older comms without it.
 
 Everything named here is public and pinned by comms' own tests; anything else in
 `moxi_comms` is private. A Moxi module reaches only this module (the contract check
@@ -313,8 +315,8 @@ from .operator import OperatorTell, tell_operator
 from ..sending import (DELIVERIES, EXIT_CODES, OUTCOMES, DeleteResult, Recipient, Refusal,
                        Sender, SendResult)
 
-#: The newest interface this module is (it offers 2 through 9).
-INTERFACE = 9
+#: The newest interface this module is (it offers 2 through 9, and 11).
+INTERFACE = 11
 
 #: The Codex wrapper takes `--resume THREAD_ID` (with `--name`) and reports a resume.
 CODEX_RESUME = True
@@ -414,9 +416,22 @@ def check(sender: Sender, to, text: str, *, posture, reply_to=None, new: bool = 
                 asked=asked, check=True)
 
 
+def _page_send(sender: Sender, to, text: str, *, person: bool, posture, reply_to=None,
+               held: bool = False, new_name: bool = False, timeout_s: float = 30.0,
+               words=None) -> SendResult:
+    """`send` for comms' page server alone, whose acts read the page's own person mark
+    (`person`, ui's mark on the request) and pass it with the operator's send. Every other
+    caller of `send` sends no mark."""
+    return _run(sender, to, text, posture=posture, reply_to=reply_to, new=False,
+                audience=None, held=held, cap=None, no_cap=False, deadline=timeout_s,
+                standing=False, new_name=new_name, interrupt=False, expires=None,
+                ask=(), asks=(), see=(), on=None, words=words, asked=None, check=False,
+                person=person is True)
+
+
 def _run(sender, to, text, *, posture, reply_to, new, audience, held, cap, no_cap,
          deadline, standing, new_name, interrupt, expires, ask, asks, see, on, words,
-         asked, check) -> SendResult:
+         asked, check, person: bool = False) -> SendResult:
     if not isinstance(sender, Sender):
         raise TypeError(f"sender must be an api.Sender, not {type(sender).__name__}")
     if expires is not None:
@@ -432,7 +447,8 @@ def _run(sender, to, text, *, posture, reply_to, new, audience, held, cap, no_ca
                            see=_texts(see, "see"),
                            on=None if on is None else str(on),
                            words=words, asked=asked,
-                           check=check, reply_to=None, message_id=None)
+                           check=check, reply_to=None, message_id=None,
+                           person=person is True)
     tags = None
     if to is None:
         if reply_to is None:
@@ -790,11 +806,31 @@ _REPLIES_CAPABILITY = "connector"
 def attributed(message_id, *, timeout_s: float = READ_DEADLINE) -> dict | None:
     """One message with its author as the daemon attributes it, or None when the record
     holds no such id: `message_id`, `room`, `author` (`name`, `tier`, `attribution`),
-    `recipients`, `resolved`, `text`, `timestamp`. Raises `DaemonOffline` or
+    `recipients`, `resolved`, `text`, `timestamp`, and (interface 11) `person`, True only
+    for a message on the operator's lane whose sender said the person test held there.
+    A daemon that keeps no mark gives None, which is no mark. Raises `DaemonOffline` or
     `DaemonError`."""
     client = _daemon(timeout_s)
     try:
         return client.attributed_message(message_id)
+    finally:
+        client.close()
+
+
+#: The daemon capability that keeps the person mark (`wire.CAPABILITIES`).
+_PERSON_CAPABILITY = "person-mark"
+
+
+def keeps_person_mark(*, timeout_s: float = READ_DEADLINE) -> bool:
+    """Whether the running daemon keeps the person mark: the terminal's `send` and
+    `reply` on the operator's lane, and the comms page's send, mark a message whose
+    sender's person test held, and `attributed` gives the mark. False for an older
+    daemon. The mark is as strong as the operator's credential and no stronger: any
+    program of the same user that reads the credential can set it. Raises
+    `DaemonOffline`."""
+    client = _daemon(timeout_s)
+    try:
+        return _PERSON_CAPABILITY in client.capabilities
     finally:
         client.close()
 
@@ -1506,6 +1542,7 @@ __all__ = [
     "Standing", "Waiting", "Owner", "roster_rows", "RosterRow", "CacheFact",
     "identity_state", "IdentityState", "Holder", "IDENTITY_STATES", "record_dir",
     "daemon_socket", "GLOBAL", "qualify", "split_tag", "NAME_RE", "policy_directors",
+    "keeps_person_mark",
     "queue_owner",
     "replies_to",
     "effective", "POLICY_DIRECTORS_ENV",
