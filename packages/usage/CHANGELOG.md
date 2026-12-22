@@ -31,6 +31,15 @@
   Neon tokens as unpriced.
 - `moxi usage limits` says what a window's fill time rests on: `full by 7:40 PM on a
   straight line over the last 60 minutes`, the minutes being `limits.projection_minutes`.
+- With no accounts list, usage reads the sign-in of the folder the harness's own variable
+  names (`CLAUDE_CONFIG_DIR` for Claude), the one its transcripts and limits readings come
+  from. Before, it read the default folder's.
+- Usage notes who each account's folder is signed in to, as a digest of the name the
+  sign-in read gives, and when a folder is signed in to another account it files the
+  readings and session files of that time under no account, takes no tier from that
+  sign-in, and says so, with what to type, in `moxi usage accounts`, `moxi usage limits`
+  and `moxi doctor usage`. `SigninResult` gains `changed_since` and `same_as`. The readings
+  store takes a step: an older usage refuses the store once this one has opened it.
 - The model table knows Claude Opus 5.6 and Claude Sonnet 5.6: their prices, Opus 5.6's
   fast tier and their 1M-token windows. Before, a session on either had no context
   window and no restart point, so its context warning never came.

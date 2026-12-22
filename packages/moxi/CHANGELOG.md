@@ -23,6 +23,8 @@
   record keeps `since` only from one updating by the same run, so an update started
   after one that was killed starts its own clock, and the doctor no longer calls it
   stalled at once. Without `--run` the record is as before.
+- `moxi.harnesses.SigninStatus` gains `who`, the field of a sign-in answer that names the
+  signed-in account (Claude's `email`), None for a row whose answer names nobody.
 - New `moxi.units.armed_timers()`: a read-only inventory of this account's armed timers,
   with supervisor refs, and a problem when the inventory cannot be read in full (one
   LaunchAgents plist that can't be parsed, for example). It covers user

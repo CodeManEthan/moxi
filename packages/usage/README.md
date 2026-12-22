@@ -359,6 +359,64 @@ not used and never rejects job measurements; differing windows still may. Usage'
 interface 15 exports read-only `signin_state`, `signin_states` and `SigninResult`, and
 `/api/limits` carries `signin_state` on each window row.
 
+Usage also notes who each account's folder is signed in to, where the sign-in command's
+answer names the account (Claude's `email`): it keeps only a SHA-256 digest of that name,
+never the name, and shows neither. The first signed-in read that names someone sets the
+digest. A later read that names another account opens a changed span, from the last read
+that matched to the next read that matches. A limits reading observed inside the span, or
+an indexed session file whose first request falls inside it, belongs to no account: no
+rate, profile, plan epoch or reset record uses it, and nothing moves to another account.
+A file is filed whole, so one begun before the span keeps its account, a session resumed
+after the change included. A read that names nobody (signed out, failed, or a harness
+with no sign-in command) opens and ends no span, and a changed sign-in never supplies a
+tier, a provider plan id or a plan epoch. This has three limits. A span is as wide as the
+reads around it, so right readings lose their account too: those from up to one read
+interval (an hour) before the folder changed, and those from after it was put right until
+the next read. They are kept without an account, and rates and resets see a gap there.
+And the digest is of whoever the first read names, so a folder already signed in to
+another account by then is not seen as changed; when two accounts of one harness have the
+same digest, both are named as signed in to one account, which opens no span. And the
+name is the email alone, so a change between two organizations that share one email is
+never seen.
+Readings from before the change was seen are not repaired.
+
+`moxi usage accounts`, `moxi usage limits` and `moxi doctor usage` (as a warning) say a
+change, what follows from it, and the ways out with what to type:
+
+- It was a mistake: sign the folder back in with the harness's own command
+  (`claude auth login` for Claude, with `CLAUDE_CONFIG_DIR` as that account has it), then
+  run `moxi usage accounts`, which reads it at once.
+- It is meant to stay: give the folder an account of its own, with an id no account has
+  had. While no list has a row for the harness, one command does it, printed with the id
+  and name filled in:
+
+      moxi config set moxi accounts --add "{id = 'claude-2', harness = 'claude', name = 'Claude Code 2', home = 'default'}"
+
+  Where the account is listed, change the `id` of its row by hand, in the file
+  `moxi config moxi path` names (`moxi config usage path` for a `[[usage_account]]` row
+  that is the account), then in its `[[usage_account]]` plan row and in each queue entry whose
+  `usage_account` is the old id. Don't add a second row for the same folder: two accounts
+  of one harness may not share one, and the whole list is refused.
+
+  The next pass files the folder's older session files under the new id too, those from
+  before the change included, so that account's burn can read high until
+  `points.burn_hours` have passed. No rate counts them: a rate reads only between the new
+  account's own limits readings.
+
+With no row for the harness, the account's folder is the one the harness's own variable
+names where the command runs (`CLAUDE_CONFIG_DIR` for Claude), else the default one. The
+sign-in is read there, and the printed ways out name that folder. If your shells set that
+variable and the timer doesn't, the two read different folders. When those are signed in to
+different accounts, each switch reads as a change of account and the figures lose readings
+to it, so give both folders a row in the core `accounts` list.
+
+What follows depends on the list. A listed account keeps only its own readings, so a
+queue entry with limit marks finds its last one too old after `limits.max_age_s` and has
+no room (unless its rule says `when_unknown = "go"`) until that window's reset time, when
+the window counts as 0% used again. With no row for the harness, limits and the room
+check also read the readings that have no account, so they show and go by the other
+sign-in's figures.
+
 Before the core list has a row for a harness, usage keeps reading its old account rows
 in full. Such a row gives a stable `id`, display `name`, `harness`, and `home`.
 `home = "default"` means the harness's normal home; another absolute or home-relative
@@ -1048,6 +1106,10 @@ The age counts from the last report of that reading's figures.
 `accounts` reads every declared sign-in on demand and prints the state, tier, provider
 plan id, a pending tier confirmation, and a configured-tier mismatch. Its JSON answer
 also carries the confirmed tier, the pending candidate, and the last tier-change time.
+Where an account's folder is signed in to another account, or to the same account as
+another account's, it says so with the ways out, and the JSON carries `changed_since` (the
+start of the open changed span, in epoch seconds) and `same_as` (the id of the other
+account); both are null otherwise.
 
 `points` prints one table per window length, `5h` then `7d`, each with every account, and
 then a table for any other length with the accounts that have it. Its columns are the
