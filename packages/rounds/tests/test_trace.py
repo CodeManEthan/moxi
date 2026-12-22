@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 
+import design_kit
 import pytest
 
 from moxi_rounds import freezing, log, opening, ruling, state, steps, tracing, versions
@@ -55,7 +56,7 @@ def question(id_, **more) -> str:
 
 def stage(id_, repo="proj-a") -> str:
     return "\n".join(["[[stage]]", f'id = "{id_}"', f'repo = "{repo}"',
-                      f'branch = "branch-{id_.lower()}"', "after = []"])
+                      f'branch = "branch-{id_.lower()}"', 'done_when = "tests"', "after = []"])
 
 
 def row(id_, how="carried", *, where="the index", record=None, asks=None,
@@ -92,7 +93,7 @@ def fold(round_dir, *entries, plan=PLAN, search=SEARCH, **how):
     searches = () if search is None else (search,)
     text = (f"# A design\n\nDraft {next(_folds)}.\n\n```toml rounds\n"
             + "\n\n".join([*plan, *entries, *searches]) + "\n```\n")
-    (round_dir / "design.md").write_text(text, encoding="utf-8")
+    (round_dir / "design.md").write_text(design_kit.with_round_line(text), encoding="utf-8")
     return freezing.freeze(ROUND, by="scout", **how)
 
 
@@ -339,8 +340,8 @@ def test_every_clause_that_fails_is_recorded_at_once(round_dir):
 def test_a_version_that_fails_is_frozen_and_the_freezing_says_what_fails(
         round_dir, capsys):
     plain = rule()
-    (round_dir / "design.md").write_text(
-        "```toml rounds\n" + "\n\n".join([*PLAN, commitment("R1"), SEARCH]) + "\n```\n",
+    (round_dir / "design.md").write_text(design_kit.with_round_line(
+        "```toml rounds\n" + "\n\n".join([*PLAN, commitment("R1"), SEARCH]) + "\n```\n"),
         encoding="utf-8")
     capsys.readouterr()
 

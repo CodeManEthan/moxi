@@ -1825,6 +1825,8 @@ def _frozen(plan) -> list[str]:
     lines = [f"added: {what} {', '.join(added[key])}"
              for key, what in (("questions", "questions"), ("stages", "stages"))
              if added.get(key)]
+    lines += [f"added: {stage} now has the done-when line its block gives it"
+              for stage in added.get("done_when", ())]
     lines += [f"added: {stage} now waits for {', '.join(more)} too"
               for stage, more in added.get("after", {}).items()]
     lines += [f"added: {stage} now needs {', '.join(more)} too"
@@ -2268,7 +2270,8 @@ def _check(args, out) -> int:
                          say=lambda line: print(line, file=sys.stderr, flush=True),
                          urgent=args.urgent, lane=args.lane, if_due=args.if_due,
                          ask_again=args.again, wait_for_result=args.wait,
-                         local=args.local, early=args.early, first=args.first)
+                         local=args.local, early=args.early, first=args.first,
+                         on_done_when=lambda one: _done_when_ran(one, name, stage, out))
     if isinstance(ran, precheck_owed.Stopped):
         for line in ran.lines:
             print(line, file=out)
@@ -2302,6 +2305,27 @@ def _check(args, out) -> int:
     if ran.passed and ran.step == checking.CHECK:
         _proof_push(ran.name, ran.stage, ran.commit, ran.merge_base, out)
     return codes.OK if ran.passed else codes.ERROR
+
+
+def _done_when_ran(one, name: str, stage: str, out) -> None:
+    """Print the run of a stage's `done-when` step that followed its check's pass, or
+    why it did not run here; its answer never changes the check's exit code."""
+    from . import done_when
+
+    if isinstance(one, Refused):
+        print(f"{done_when.STEP} {name} {stage}: not run here, so it is left to be run "
+              f"by hand: moxi rounds check {name} {stage} --step {done_when.STEP}",
+              file=out)
+        for unmet in one.unmet:
+            print(f"  {unmet.reason}", file=out)
+        return
+    code = one.exit_code
+    said = ("yes" if one.passed else "no, ended at its time limit" if code is None
+            else f"no, exit {code}")
+    print(f"{done_when.STEP} {one.name} {one.stage} at {one.commit[:12]}: {said}, in "
+          f"{one.duration_s:g} s", file=out)
+    print(f"ran: {shlex.join(one.argv)}", file=out)
+    print(f"output: {one.output}", file=out)
 
 
 def _proof_push(name: str, stage: str, tip: str, merge_base: str | None, out) -> None:

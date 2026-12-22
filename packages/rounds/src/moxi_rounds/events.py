@@ -77,11 +77,14 @@ TYPES = _types(
     # off it and `blocks` the hold that leaves), and `not_applied` the ones it leaves,
     # each with `why`. `flags` are what is noted of
     # the report and refuses nothing. A build report's `switches` are its `[[switch]]`
-    # rows, each `{id, key, what, how, needs}`.
+    # rows, each `{id, key, what, how, needs}`. A build or retro report's `done_when` is
+    # its answer to the stage's or the round's done-when line, `{answer, ran, saw}` with
+    # `until` and the waiting item's `wait` id for an answer that waits.
     EventType("verdict.recorded",
               ("kind", "pass", "verdict", "design", "stage", "stages", "head",
                "merge_base", "step", "model", "by", "report", "sha256", "findings",
-               "waits", "decisions", "switches", "applied", "not_applied", "flags")),
+               "waits", "decisions", "switches", "applied", "not_applied", "flags",
+               "done_when")),
     # A question was put: its id, sentence, origin and what it holds up, its state, and
     # who asked it and when, which outlive a move to another log. `record` is the
     # operator's pointer when the question is the operator's own; it is then the origin too.
@@ -131,10 +134,12 @@ TYPES = _types(
     # round it stands for, the stages it comes after, the builds of other rounds it
     # needs, its slices, the pages its build's shots always take in (`render_pages`,
     # each `<module>[:<route>]`) and the systems its fix targets (`systems`, each
-    # `macos` or `windows`), each of those two written only when it names some.
+    # `macos` or `windows`), each of those two written only when it names some; and its
+    # done-when line (`done_when`), what outside the package it touches (`touches`) and
+    # the command that answers the line (`done_run`), each written only when declared.
     EventType("stage.declared",
               ("id", "repo", "branch", "round", "after", "slices", "why", "render_pages",
-               "systems", "needs")),
+               "systems", "needs", "done_when", "touches", "done_run")),
     # A stage changed: it waits for more stages (`after`, the ones added) or needs more
     # builds of other rounds (`needs`, the ones added), which a mark writes. A stage
     # waits for fewer, or leaves the plan, by the operator's ruling or by a verdict that

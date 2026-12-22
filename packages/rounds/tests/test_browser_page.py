@@ -35,6 +35,7 @@ import time
 import pytest
 from playwright.sync_api import expect
 
+import design_kit
 import page_kit
 from moxi import modules
 from moxi_rounds import (asking, freezing, log, notices, opening, options, queue_file, ruling,
@@ -462,7 +463,7 @@ def test_a_long_name_and_branch_show_whole_on_two_lines(ui_shells, install_optio
                            flow="staged")
         page_kit.design(rounds_dir / LONG_NAME, name,
                         f'[[stage]]\nid = "B1"\nrepo = "kestrel"\nbranch = "{LONG_BRANCH}"\n'
-                        "after = []\n")
+                        'done_when = "tests"\nafter = []\n')
         page_kit.append(rounds_dir / LONG_NAME, "build.commissioned", stage="B1",
                         repo="kestrel", branch=LONG_BRANCH, base=page_kit.BASE,
                         target="main", builder="builder-1", build="0123456789abcdef",
@@ -539,7 +540,7 @@ def test_the_full_flow_fits_a_desk_width_page(ui_shells, install_options, times_
             rounds_dir = home / f"{project}-notes" / "rounds" / slug
             page_kit.design(rounds_dir, name, "\n".join(
                 f'[[stage]]\nid = "{stage}"\nrepo = "{project}"\nbranch = "{branch}"\n'
-                "after = []\n" for stage, branch in stages.items()))
+                'done_when = "tests"\nafter = []\n' for stage, branch in stages.items()))
             for stage, branch in list(stages.items())[:-1]:
                 page_kit.append(rounds_dir, "build.commissioned", stage=stage, repo=project,
                                 branch=branch, base=page_kit.BASE, target="main",
@@ -605,7 +606,7 @@ def seed_busy_board(own):
             rounds_dir = home / f"{project}-notes" / "rounds" / slug
             page_kit.design(rounds_dir, name, "\n".join(
                 f'[[stage]]\nid = "{stage}"\nrepo = "{project}"\nbranch = "{branch}"\n'
-                "after = []\n" for stage, branch in stages.items()))
+                'done_when = "tests"\nafter = []\n' for stage, branch in stages.items()))
             for stage, branch in list(stages.items())[:-1]:
                 in_git = name == FOUR_CODES and stage == "B2"
                 page_kit.append(rounds_dir, "build.commissioned", stage=stage, repo=project,
@@ -1170,9 +1171,9 @@ def seed_timed(own) -> None:
                            flow="full", at=at["opened"])
         opening.open_round(FRESH_TIMED, description="a round with its design owed",
                            by="planner", flow="full", at=at["fresh"])
-        (rounds_dir / "design.md").write_text(
+        (rounds_dir / "design.md").write_text(design_kit.with_round_line(
             "# A design\n\n```toml rounds\n" + page_kit.stage("B1") + "\n"
-            + page_kit.stage("B2") + "```\n", encoding="utf-8")
+            + page_kit.stage("B2") + "```\n"), encoding="utf-8")
         freezing.freeze(TIMED, by="lead", at=at["frozen"])
         report = rounds_dir / "report-1.md"
         report.write_text('# Report\n\n```toml rounds\nverdict = "publishable"\npass = "full"\n'

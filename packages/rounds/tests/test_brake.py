@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 
+import design_kit
 import pytest
 from moxi import times as moxi_times
 
@@ -48,7 +49,8 @@ def question(id_, text=ASKED, **more) -> str:
 
 def stage(id_, *, after="[]", minutes=40) -> str:
     return "\n".join(["[[stage]]", f'id = "{id_}"', 'repo = "proj-a"',
-                      f'branch = "branch-{id_.lower()}"', f"after = {after}", "",
+                      f'branch = "branch-{id_.lower()}"', 'done_when = "tests"',
+                      f"after = {after}", "",
                       "  [[stage.slice]]", '  id = "1a"', '  what = "a piece"',
                       f"  minutes = {minutes}"])
 
@@ -64,7 +66,7 @@ def fold(round_dir, *entries, **how):
     freeze it. The prose differs each time, as a design's does."""
     text = (f"# A design\n\nDraft {next(_folds)}.\n\n```toml rounds\n"
             + "\n\n".join(entries or PLAN) + "\n```\n")
-    (round_dir / "design.md").write_text(text, encoding="utf-8")
+    (round_dir / "design.md").write_text(design_kit.with_round_line(text), encoding="utf-8")
     return freezing.freeze(ROUND, by="scout", **how)
 
 
@@ -913,7 +915,7 @@ def test_the_text_of_an_older_version_frozen_again_is_counted_as_a_new_one(round
     text = (round_dir / "design.md").read_text(encoding="utf-8")
     first = verdict(round_dir, pass_="full")
     fold(round_dir)
-    (round_dir / "design.md").write_text(text, encoding="utf-8")
+    (round_dir / "design.md").write_text(design_kit.with_round_line(text), encoding="utf-8")
     freezing.freeze(ROUND, by="scout")
 
     second = verdict(round_dir, design=3)

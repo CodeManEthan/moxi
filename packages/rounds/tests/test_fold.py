@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 
+import design_kit
 import pytest
 
 from moxi import times as moxi_times
@@ -45,7 +46,8 @@ def stage(id_, *, after="[]", round_=None, branch=None, slices=(), size=()) -> s
     if round_ is not None:
         lines.append(f'round = "{round_}"')
     else:
-        lines += ['repo = "proj-a"', f'branch = "{branch or "branch-" + id_.lower()}"']
+        lines += ['repo = "proj-a"', f'branch = "{branch or "branch-" + id_.lower()}"',
+                  'done_when = "tests"']
     lines.append(f"after = {after}")
     lines += list(size)
     for slice_id, what, minutes in slices:
@@ -57,8 +59,9 @@ def stage(id_, *, after="[]", round_=None, branch=None, slices=(), size=()) -> s
 def design(round_dir, *entries, prose="What the round builds.") -> bytes:
     """Write `design.md` with a block of `entries`, and return its bytes: written as
     bytes, so its line ends are `\n` on every system."""
-    data = (f"# A design\n\n{prose}\n\n```toml rounds\n" + "\n\n".join(entries)
-            + "\n```\n\nMore prose.\n").encode("utf-8")
+    data = design_kit.with_round_line(
+        f"# A design\n\n{prose}\n\n```toml rounds\n" + "\n\n".join(entries)
+        + "\n```\n\nMore prose.\n").encode("utf-8")
     (round_dir / "design.md").write_bytes(data)
     return data
 
@@ -108,7 +111,7 @@ def test_a_fold_copies_the_design_to_its_first_version_and_records_its_digest(ro
         "declared": {
             "question": [{"id": "Q1", "text": ASKED, "blocks": "all"}],
             "stage": [{"id": "B1", "after": [], "repo": "proj-a",
-                       "branch": "branch-b1", "slices": []}],
+                       "branch": "branch-b1", "slices": [], "done_when": "tests"}],
             "trace": [], "commitment": [], "checklist": []},
         "added": {"stages": ["B1"], "questions": ["Q1"]}, "pending": [], "searches": []}
     found = folded(round_dir)
@@ -246,7 +249,7 @@ def test_a_stage_a_design_declares_joins_the_plan_with_its_slices(round_dir):
         state.Stage(id="B1", repo="proj-a", branch="branch-b1", round=None, after=(),
                     slices=({"id": "1a", "what": "the log and its fold", "minutes": 40},
                             {"id": "1b", "what": "the verbs", "minutes": 30}),
-                    why=None, version=1, actor="scout", at=AT),
+                    why=None, version=1, actor="scout", at=AT, done_when="tests"),
         state.Stage(id="B2", repo=None, branch=None, round="proj-a/a-child",
                     after=("B1",), slices=(), why=None, version=1, actor="scout", at=AT)]
     assert questions.recorded_stages(folded(round_dir)) == ("B1", "B2")
@@ -692,7 +695,7 @@ def test_a_stage_declared_on_its_own_and_left_out_of_the_block_is_pending(round_
                {"id": "B2", "repo": "proj-a", "branch": "branch-b2"}, by="planner")
     log.append(log.round_log(round_dir), "finish.done", {"stage": "B2", "tip": "0" * 40},
                by="coder")
-    design(round_dir, stage("B3"))
+    design(round_dir, design_kit.ROUND_LINE, stage("B3"))
 
     frozen = fold()
 
@@ -871,7 +874,7 @@ def test_a_round_moved_up_to_a_flow_with_a_design_step_is_folded(
 @pytest.mark.parametrize("entries, needle, says", [
     (('[[question]]\nid = "Q1"\ntext = "Is it so?"\nblocks = []',), "blocks = []", None),
     (('[[question]]\nid = "Q1"',), "[[question]]", None),
-    (('[[stage]]\nid = "B1"\nrepo = "proj-a"\nbranch = "b"\nlands = "soon"',),
+    (('[[stage]]\nid = "B1"\nrepo = "proj-a"\nbranch = "b"\ndone_when = "tests"\nlands = "soon"',),
      "lands", None),
     (('id = ',), "id = ", None)])
 def test_a_block_that_cant_be_read_is_refused_with_its_file_and_line(
