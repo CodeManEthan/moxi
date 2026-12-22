@@ -18,9 +18,11 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
    base job only after the displacement pass in step 5, unless that pass ended it, and
    only once presets.toml reads; one whose entry is gone ends `no-entry-accepts`); a
    run that has ended and was not settled by its waiter is settled here (`settle`);
-   then reads, once, for each job of a stage's build step that ended `done` (by its
-   waiter or here), whether the stage's check follows it, and queues it if so
-   (`moxi_launcher.queued_check`);
+   then reads, for each job of a stage's build, verification or check step that ended
+   `done` (by its waiter or here), and for each early job or check job the tick queued
+   that ended at all, whether the stage's check follows it, and queues the early job or
+   the check job if so, at most one check job per tip; a reading that failed to read is
+   read again a minute later, up to ten tries (`moxi_launcher.queued_check`);
 3. sweeps ended jobs older than `queue.keep_days` and their hand-off folders, lets the
    teller try again the queue's sends it still holds, and tells the notices not yet
    told; this runs at every tick, the switch on or off, so a send held over the
@@ -42,8 +44,8 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
    (`queue add --watcher`) started while `queue.watchers_max` is above 0 counts against
    that cap instead and waits `watchers-full` at it; one with no `--one-per` holds no
    folder place. An agent job follows the rotation walk. Every job is held, before the
-   walk, by `after <id>`, `after-failed <id>` (never for a check the tick queued after a
-   build, which lets the jobs after it go on whatever its end), `after-unknown <id>`,
+   walk, by `after <id>`, `after-failed <id>` (never for the check job the tick queued,
+   which lets the jobs after it go on whatever its end), `after-unknown <id>`,
    `folder-busy <id>`, `harness-not-in-rotation <h>...` (only when no
    harness of its list has an entry in rotation) and `no-entry-accepts <work>`. Otherwise
    the walk: a list's harnesses in its order, each harness's entries in rotation order
@@ -575,7 +577,7 @@ def tick(*, env: Mapping[str, str] | None = None, room_api: Any = ...,
          check_api: Any = ...) -> Ticked:
     """Run one tick. `room_api` is usage's room interface, `teller` comms' teller (None:
     none), `launch` the launcher's `api.launch`, `rounds_api` rounds' read API at
-    interface 2 and `check_api` at interface 4 (None: none); each found as installed
+    interface 2 and `check_api` at interface 12 (None: none); each found as installed
     when left out."""
     round_dirs = _ROUND_DIRS.set({})
     try:
@@ -815,8 +817,9 @@ class _Tick:
                                  env=self.env, at=self.at, limit=entry_limit))
 
     def _checks(self) -> None:
-        """Read, for each build job that ended `done` and owes it, whether its stage's
-        check follows it (`queued_check`)."""
+        """Read, for each ended job that owes it (`queue_store.CHECK_OWED`), whether its
+        stage's check follows it (`queued_check`); a job whose last reading failed less
+        than `queued_check.READ_EVERY_S` ago is passed over."""
         owed = queue_store.owed_checks(self.conn)
         if not owed:
             return
@@ -3243,9 +3246,11 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
     if state in ("continuing", "waiting"):
         changes["settings"] = {k: v for k, v in job.settings.items()
                                if k not in WAIT_KEYS}
-    if state == "done" and queued_check.build_step(job.settings) is not None:
-        # The next tick reads whether the stage's check follows it.
-        changes["settings"] = {**job.settings, queue_store.CHECK_OWED: True}
+    if state == "done" and queued_check.read_step(job.settings) is not None:
+        # The next tick reads whether the stage's check follows it, from no tries.
+        changes["settings"] = {**{k: v for k, v in job.settings.items()
+                                  if k not in queue_store.CHECK_OWED_KEYS},
+                               queue_store.CHECK_OWED: True}
     new = queue_store.update(conn, job.seq, expect=("launching", "running"),
                              events=events, at=store.stamp(moment), **changes)
     return new
