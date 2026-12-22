@@ -69,7 +69,8 @@ other, so its row says when the stage reads as skipped.
   target (`ci.why_not`), in a queue project checked by CI (`Seen.check_by`), once the
   newest check by CI passed at the tip under the build workflows named now
   (`ci.build_why_not`), in a queue project checked in a cloud session, once the newest
-  check in the cloud read green at the tip (`cloud_check.why_not`), and once the build
+  check in the cloud read green at the tip (`cloud_check.why_not`; one that didn't run
+  to its end meets nothing, and `Step.owes` says so), and once the build
   is finished. For a stage that names `systems`, each of these also needs the newest
   read of its target systems at the tip to cover each one, each met
   (`system_check.owed`), whatever `Seen.check_by` is; until then `Step.owes` names

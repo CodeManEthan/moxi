@@ -1382,7 +1382,9 @@ def _check_run(name: str, stage: str, *, by: str, step: str | None = None,
     its result (`cloud_check.check`, giving a `cloud_check.CloudChecked`): `ask_again` asks
     afresh at the same tip and `wait_for_result` reads a pending result until it is
     there or the project's `cloud_check.wait_s` pass; neither is taken by any other
-    check. `local` runs such a build's check here in place of the cloud's, as a
+    check. A build whose pick holds no package, more than the project's
+    `cloud_check.packages_max` or one of its `not_packages` (`cloud_check.KeptHere`) is
+    checked here instead, as with `local`, and there the two change nothing. `local` runs such a build's check here in place of the cloud's, as a
     project checked here would (the scoped check, with no pre-check gate, since such a
     build has none), and its pass meets the check as any run here does; it is taken by
     no other check. `timeout_s` is the time limit of the run rounds makes, in place of its own.
@@ -1409,6 +1411,11 @@ def _check_run(name: str, stage: str, *, by: str, step: str | None = None,
     fails, or the project has the rest wait for a verdict that does not count yet, the
     check does not run and a `precheck_owed.Stopped` says why. `early` runs the parts the
     project runs before that verdict, never the check.
+
+    For a check in the cloud, `if_due` means `wait_for_result` after the same look, made
+    once, at the start: with a run recorded at the tip it gives the `NotRun`, and else it
+    waits for the result. Where the newest request there ended with a check that didn't
+    finish, it says so and asks for nothing. Beside `ask_again` it changes nothing.
 
     `first` puts the run's tickets ahead of every other waiting check, as `moxi rounds
     line --first` does; a check that takes no place here is not changed by it.
@@ -1492,9 +1499,20 @@ def _check_run(name: str, stage: str, *, by: str, step: str | None = None,
         from . import cloud_check
 
         cloud_check.refuse_elsewhere(urgent=urgent, lane=lane)
-        return cloud_check.check(name, stage, by=by, settings=settings, home=home,
-                                 slug=slug, again=ask_again, wait=wait_for_result,
-                                 wait_s=wait_s, at=at, env=env, say=say)
+        # An asked-for fresh run looks for no run on record and waits only when told to.
+        yields = if_due and not ask_again
+        try:
+            return cloud_check.check(name, stage, by=by, settings=settings, home=home,
+                                     slug=slug, again=ask_again,
+                                     wait=wait_for_result or yields, if_due=yields,
+                                     wait_s=wait_s, at=at, env=env, say=say)
+        except _AlreadyChecked as exc:
+            return exc.found
+        except cloud_check.KeptHere as exc:
+            # From here on the run is the one `--local` makes.
+            if say is not None:
+                say(f"{exc.why}, so its check runs here, as --local runs it")
+            local, ask_again, wait_for_result = True, False, False
     if ask_again or wait_for_result:
         raise BadArgument("--again and --wait read a check in a cloud session, and this "
                           "build's check is not one", "leave them out")
@@ -2917,28 +2935,38 @@ def _queue_look(found: _Look, *, full: bool, name: str, stage: str) -> None:
     found.argv = fill_base(found.argv, found.merge_base)
 
 
-def _read_pick(found: _Look, *, settings, say) -> tuple[list[str] | None, str | None]:
-    """Run a scoped check's optional package pick before it takes a ticket. A failed
-    pick is said once and leaves the run with no pick; it never refuses the check."""
+def run_pick(found: _Look, *, settings
+             ) -> tuple[list[str] | None, str | None, str | None]:
+    """Run the package pick of the build read in `found` (`check.pick`) in its worktree:
+    the packages it printed, the template of a package's folder, and why it failed. All
+    None where no pick goes with the run: a project that declares none, `--full`, a check
+    by CI, and a project with no queue."""
     from . import ci
 
     build = found.build
     if (build is None or found.full or found.ci is not None
             or not queued(settings, build.repo)):
-        return None, None
+        return None, None, None
     check = own.build_setting(settings, build.repo, "check")
     table = check.get("pick") if isinstance(check, Mapping) else None
     words, timeout_s = ci.packages_command(table)
     if words is None or timeout_s is None:
-        return None, None
+        return None, None, None
     packages, why = ci.run_packages(words, timeout_s, cwd=found.worktree,
                                     base=found.merge_base)
+    if why is not None:
+        return None, None, why
+    return packages, table.get(own.PICK_DIR_KEY, "{name}"), None
+
+
+def _read_pick(found: _Look, *, settings, say) -> tuple[list[str] | None, str | None]:
+    """Run a scoped check's optional package pick before it takes a ticket. A failed
+    pick is said once and leaves the run with no pick; it never refuses the check."""
+    packages, pick_dir, why = run_pick(found, settings=settings)
     if why is not None:
         if say is not None:
             say(f"the pick could not be read ({why}); this check's need is its repo's "
                 "figure")
-        return None, None
-    pick_dir = table.get(own.PICK_DIR_KEY, "{name}")
     return packages, pick_dir
 
 

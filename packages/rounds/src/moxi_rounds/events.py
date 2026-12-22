@@ -288,10 +288,19 @@ TYPES = _types(
     # A queue project's check in a cloud session was asked for: the stage, the tip
     # (`commit`) and its merge-base with the target, and the branch the check's code and
     # result are pushed to. Nothing else rounds records means a check asked of someone
-    # else and not yet run; the `check.ran` by the cloud for that branch answers it.
+    # else and not yet run; the `check.ran` by the cloud for that branch answers it, or
+    # the `check.unfinished`.
     EventType("check.requested",
               ("stage", "commit", "merge_base", "branch"),
               required=("stage", "commit", "merge_base", "branch")),
+    # The result of a check in a cloud session was read and says the check didn't run to
+    # its end: the request's fields, the commit the result was read from
+    # (`result_commit`), the result's own exit code (`result_exit`, None when it gave
+    # none) and why in a line (`why`). It ends the request, and is no run of the check.
+    EventType("check.unfinished",
+              ("stage", "commit", "merge_base", "branch", "result_commit", "result_exit",
+               "why"),
+              required=("stage", "commit", "merge_base", "branch", "result_commit", "why")),
     EventType("ci.read",
               ("stage", "commit", "merge_base", "status_argv", "ids_argv", "jobs_argvs",
                "workflows", "reading", "pushed", "candidate", "batch", "run", "excused",

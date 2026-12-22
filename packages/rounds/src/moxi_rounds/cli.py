@@ -2170,7 +2170,8 @@ def _declare_check(verbs) -> None:
             "(check_by = \"cloud\"), it runs nothing here: it asks for the check, "
             "recording the request and the branch its code and result go to, and exits "
             "1 while it is pending; once the result is on that branch it reads it and "
-            "records it, exiting 0 when it is green and 1 otherwise. For a stage that "
+            "records it, exiting 0 when it is green and 1 otherwise; one that says the check "
+            "didn't run to its end is recorded as unfinished, never as red. For a stage that "
             "names target systems, a check that finds the tip checked also prints the "
             "git commands that push the tip to its proof ref, <full_ref prefix><B12>-"
             "<branch>, and remove it; rounds pushes nothing. With --systems it runs no "
@@ -2214,11 +2215,14 @@ def _declare_check(verbs) -> None:
     parser.add_argument("--again", action="store_true",
                         help="for a check in a cloud session: ask for a fresh run at the "
                              "same tip, on a branch of its own (-r<n>), after a result "
-                             "that was not green or a run that left none")
+                             "that was not green, a check that didn't finish or a run "
+                             "that left no result; it changes nothing for a build whose "
+                             "pick has it checked here")
     parser.add_argument("--wait", action="store_true",
                         help="for a check in a cloud session: read a pending result again "
                              "every 60 s until it is there or the project's "
-                             "cloud_check.wait_s pass")
+                             "cloud_check.wait_s pass; it changes nothing for a build "
+                             "whose pick has it checked here")
     parser.add_argument("--local", action="store_true",
                         help="for a build checked in a cloud session: run its scoped "
                              "check here, as a project checked here would, in place of "
@@ -2238,7 +2242,9 @@ def _declare_check(verbs) -> None:
                              "check line, then the check; a part that fails ends it, exit "
                              "1. Where the project's check table sets wait_for_verdict, "
                              "only the parts precheck_before_verdict names run until a "
-                             "publishable verdict counts at the tip, and it exits 0")
+                             "publishable verdict counts at the tip, and it exits 0. "
+                             "For a check in a cloud session it reads for a run at the "
+                             "tip once, at its start, then does what --wait does")
     parser.add_argument("--early", action="store_true",
                         help="with --if-due: run only the parts precheck_before_verdict "
                              "names, whatever the verdict, and never the check; nothing "
@@ -2859,6 +2865,18 @@ def _cloud_checked(ran, args, out) -> int:
         else:
             print(f"  next: {again} reads again, or {again} --wait waits for it",
                   file=out)
+    elif ran.state == cloud_check.UNFINISHED:
+        how = "recorded before" if ran.already else "recorded"
+        print(f"read: {cloud_check.RESULT_FILE} at "
+              f"{str(ran.ran.get('result_commit'))[:12]}, exit "
+              f"{ran.ran.get('result_exit')}; {how} as a check that didn't run to its end",
+              file=out)
+        for line in ran.why:
+            print(f"  why: {line}", file=out)
+        print(f"  next: {again} --again, then {again} --wait, for a fresh session",
+              file=out)
+        print(f"  or: {again} --local runs the build's scoped check here, and its pass "
+              "meets the check", file=out)
     else:
         recorded = ran.ran
         how = "recorded before" if ran.already else "recorded"
