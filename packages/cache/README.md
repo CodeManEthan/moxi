@@ -8,8 +8,8 @@ Codex threads from their rollout files, OpenCode sessions from OpenCode's databa
 opened read-only, and Pi sessions from their session files through sessions' Pi reader.
 Codex and OpenCode lifetimes come from a lifetime table shipped with the
 module, keyed on harness, provider and model, which you can extend in cache's config. A
-watcher keeps a clock record for every live Claude Code session and every OpenCode
-session Moxi turns' OpenCode host runs, a status line segment
+watcher keeps a clock record for every live Claude Code session and every OpenCode and
+Codex session Moxi turns' OpenCode and Codex hosts run, a status line segment
 shows a session's cache age from that record, and a timer runs the commands that modules
 or your config subscribe, at set times before or after a session's cache expires. cache
 says what a session's cache is and leaves what to do about it to the caller. Other Moxi
@@ -45,6 +45,23 @@ reads `cold`, code `changed`. For Pi,
 `--source` is the Pi sessions root; with none, every Pi root sessions knows is asked. Pi
 keeps its own cache warm while idle, so the watcher and the timer don't time Pi sessions.
 
+The watcher times the Codex sessions turns' Codex host runs, so on Linux and macOS. It
+finds each one's rollout under the sessions folder the host reports, and reads its clock
+when the session is new, when the rollout or the folder changes, when the drift record
+changes, and when the last read was `unknown`. A model on a measured row, such as
+`gpt-5.6-sol`, is read with a read-only copy of the lifetimes comms' daemon learns, and
+with the shipped number where nothing learns. A session from a Codex whose rollout holds
+anything the reader doesn't know (line 1 keys or line kinds sessions doesn't list) reads
+`unknown`, so nothing acts on it, and `moxi cache read SESSION --harness codex --source
+PATH` says why. On Codex, keep-warm works on a headless launch with a comms name;
+recycle on expiry acts on no launch the launcher makes. With a launcher that doesn't know
+`api.TIMED_HEADLESS_HARNESSES`, neither setting is offered on Codex. With a turns whose
+Codex host reports no sessions folder, a Codex session has a record with no clock, so
+`keep_warm` is taken at launch and never acts. On `gpt-5.6-sol` and
+`gpt-5.6-terra`, once a session has started a subagent, recycle on expiry no longer acts
+on it and keep-warm no longer nudges it for its own subagent; open holds and the agents it
+directs still keep it warm.
+
 The watcher watches every Claude account in the core's accounts list (`moxi config
 moxi`, the `accounts` setting): it reads each account's sessions folder and runs `claude
 agents --json` once per account, with that account's `CLAUDE_CONFIG_DIR`, and finds each
@@ -76,10 +93,12 @@ row `daemon watch health`. It fails when the watcher has stopped or can't list C
 Code's sessions, and when two or more live sessions whose process started 30 minutes ago
 or more all have no clock, so the timer asks nothing about any of them; one such session
 alone warns. A session whose missing clock is its model's or its host's doing takes no
-part: a `no-cache` one (a model with no lifetime row, or a free one) and an OpenCode one
-that reads `unknown` (its host reported no database or model); `moxi cache read` shows
-each one's code. Stopping the watcher, or uninstalling cache, also stops keep-warm and
-recycle on expiry for OpenCode launches, and the fix the row gives says so. It warns too
+part: a `no-cache` one (a model with no lifetime row, or a free one), an OpenCode one
+that reads `unknown` (its host reported no database or model) and a Codex one that reads
+`unknown`; `moxi cache read` shows each one's code. Stopping the watcher, or uninstalling
+cache, also stops keep-warm and recycle on expiry for OpenCode and Codex launches, and
+the fix the row gives says so. Where Claude Code isn't used, the row passes while a hosted
+OpenCode or Codex session is live and fails, not reading, while none is. It warns too
 when the watcher has been active over 10 minutes and has written no reading, when it can't
 list one account's sessions, and when a live Claude session is in no watched account; such
 a session never makes the row fail. It reads only the reading, the clock records and the unit's state.
@@ -156,7 +175,12 @@ has made a request since reads `moxi_cache.api.last_requests(harness, session_id
 time of the main conversation's newest request and of each subagent's, or `unknown` with a
 reason when a transcript or the subagents' folder can't be read, or a file holds lines
 that will not parse and no request. A session with no subagents reads with none. It
-writes nothing.
+writes nothing. For a Codex thread (`cache_source` its sessions folder) the main
+thread's time is the clock's request, read by the clock's rule, and each subagent thread
+the rollout's spawn items name, at any depth, gives the newest request in its own
+rollout; a line the reader doesn't recognise, a split or compressed rollout, or a spawn
+sessions can't follow reads `unknown`. It looks up no lifetime, so a model with no row
+gives its times too.
 
 A read goes back at most 64 MB (and one 64 KB block) from a transcript's end. Where every
 request of the main conversation in that stretch is one Claude Code made up itself, as it
@@ -215,8 +239,12 @@ turns' list also gives the OpenCode sessions its OpenCode host runs, each with t
 database and default agent's model the host read from OpenCode; the watcher keeps their
 records from turns' list alone, whether or not `claude agents` can be read, and reads
 each one's clock when the database or its `-wal` file changes, when its last read was
-`unknown`, or at least every third tick. `api.TIMED_HARNESSES` names the harnesses
-the watcher times, `claude` and `opencode`. Its
+`unknown`, or at least every third tick. turns' list also gives the Codex sessions its
+Codex host runs, each with the `sessions` folder of the Codex home the host's app-server
+uses, and the watcher keeps their records from turns' list alone too. `api.TIMED_HARNESSES`
+names the harnesses the watcher times, `claude` and `opencode`, and
+`api.TIMED_HEADLESS_HARNESSES` the ones it times too whose cache settings a launcher may
+offer only where it refuses them on a launch with a window, `codex`. Its
 unit is written by the core, so it needs a supervisor the core writes units for: a
 systemd user manager on Linux, launchd on macOS or Task Scheduler on Windows.
 

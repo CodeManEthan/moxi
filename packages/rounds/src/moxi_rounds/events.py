@@ -143,8 +143,11 @@ TYPES = _types(
     # What the lead gave ahead for the self-start of a stage: the builder `commission`
     # gets (`builder`), and the body of a queued builder's brief (`brief`, its
     # `brief_sha256`, and `harness` as given). Each event holds the whole of it, so the
-    # newest for a stage is what stands; one with all four empty takes it back.
-    EventType("stage.start_set", ("stage", "builder", "brief", "brief_sha256", "harness"),
+    # newest for a stage is what stands; one with all four empty takes it back. `kind`
+    # is the kind the lead gives the stage's build ahead; the self-start reads only the
+    # builder and the brief.
+    EventType("stage.start_set",
+              ("stage", "builder", "brief", "brief_sha256", "harness", "kind"),
               required=("stage",)),
     # Work waits on purpose, or does so no longer: the `state` the mark gives it (`held`
     # or `released`) and the pointer to the ruling that says so (`record`). In a round's
@@ -208,6 +211,21 @@ TYPES = _types(
     EventType("build.claimed",
               ("stage", "build", "role", "harness", "session", "act", "sole", "launch"),
               required=("stage", "build", "role", "act")),
+    # A build's kind, level or rank was set or changed: the stage, the build's id
+    # (`build`, as its commission recorded it), its `kind`, the `level`'s name, what that
+    # level declared when it was set (`as_set`: `{runs, lands_while_paused, side}`, and
+    # `keeps_urgent_place` true for a build marked urgent before levels raised to a level
+    # that asks, which keeps its place in the queue while the operator's answer is out),
+    # its `rank` within the level (a whole number from -99 to 99, higher first), what the
+    # build unblocks for a kind that names it (`unblocks`: `B<n>` or `Q<n>`, either with
+    # `<round>:` before it), why in words (`reason`), the pointer to where that was said
+    # (`record`), the ruling that agreed to a level that asks (`agreed`) and who set it
+    # (`by`). The newest after the build's commission is what stands; a later edit of the
+    # config changes nothing of it.
+    EventType("build.level",
+              ("stage", "build", "kind", "level", "as_set", "rank", "unblocks", "reason",
+               "record", "agreed", "by"),
+              required=("stage", "level", "as_set", "rank", "by")),
     # A worker claimed a round's own step: the `step`, the `role` it works in, the
     # `harness` and `session` turns found above the command (both None where it found
     # none), the act's id (`act`), the agents gate's answer (`sole`) and the launcher's
@@ -398,11 +416,15 @@ TYPES = _types(
     EventType("finish.kept", ("stage", "tip", "what", "where", "why"),
               required=("stage", "what", "where", "why")),
     # A build of a queue project joined its repo's queue at its tip `tip`, the target's
-    # head being `main`; `urgent` puts it ahead of every member that is not.
-    EventType("queue.join", ("stage", "tip", "main", "urgent", "by"),
+    # head being `main`; `urgent` puts it ahead of every member that is not. A build
+    # with a level on record names the `level` it joined at, with its `as_set` and
+    # `rank` as `build.level` holds them; one with none joins without them.
+    EventType("queue.join",
+              ("stage", "tip", "main", "urgent", "by", "level", "as_set", "rank"),
               required=("stage", "tip")),
     # The build was marked urgent by `by`, by a finish with --urgent at `tip`: every join
-    # of it is urgent from then on, until it lands or is dropped.
+    # of it is urgent from then on, until it lands or is dropped. The mark counts only
+    # while the build has no `build.level` on record.
     EventType("queue.urgent", ("stage", "tip", "by"), required=("stage", "by")),
     # A member left the queue: by hand, because its branch moved, or a gate it failed.
     EventType("queue.left", ("stage", "tip", "reason", "by", "batch"),
