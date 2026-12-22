@@ -14,6 +14,8 @@ from test_cloud_pull import CALLER, build_copy, cloud_line, cloud_session, compa
 from moxi_sessions import cloud, cloudmerge
 
 SID = cloud.store_id("session_01AbCdEfGhIjKlMnOpQr")
+#: When the pull that made these copies began: after every cloud line, before its own.
+SINCE = cloud.stamp_seconds("2026-12-08T12:00:00.000Z")
 PULL_DIR = "/home/you/.local/state/moxi/sessions/cloud-pull"
 
 
@@ -28,7 +30,7 @@ def stored_form(lines: list[dict], *, local_id: str = "11111111-aaaa-4bbb-8ccc-0
                 cwd: str = PULL_DIR) -> list[dict]:
     """The pull's cloud lines of a copy of `lines`, as the store keeps them."""
     return [cloudmerge.as_stored(line, SID)
-            for line in cloudmerge.cloud_lines(copy_of(lines, local_id=local_id, cwd=cwd))]
+            for line in cloudmerge.cloud_lines(copy_of(lines, local_id=local_id, cwd=cwd), SINCE)]
 
 
 def uuids(lines) -> list[str]:
@@ -41,7 +43,7 @@ def test_only_the_clouds_lines_are_kept_with_the_clouds_stop_hook_summary():
     lines = cloud_session("c", 4)
     copy = copy_of(lines)
     assert any(line.get("type") == "derived-from" for line in copy)
-    kept = cloudmerge.cloud_lines(copy)
+    kept = cloudmerge.cloud_lines(copy, SINCE)
     assert uuids(kept) == ["c-000", "c-001", "c-002", "c-003", "c-stop-0"]
     assert kept[-1]["subtype"] == "stop_hook_summary" and "remoteSourced" not in kept[-1]
 
@@ -49,7 +51,7 @@ def test_only_the_clouds_lines_are_kept_with_the_clouds_stop_hook_summary():
 def test_every_line_of_the_copys_own_and_every_bookkeeping_line_is_dropped():
     local_id = "22222222-aaaa-4bbb-8ccc-000000000002"
     copy = copy_of(cloud_session("c", 2), local_id=local_id)
-    kept = cloudmerge.cloud_lines(copy)
+    kept = cloudmerge.cloud_lines(copy, SINCE)
     own = [line for line in copy if str(line.get("uuid", "")).startswith(local_id)]
     assert {line["uuid"].removeprefix(local_id) for line in own} == {
         "-meta", "-resumed", "-prompt", "-env", "-model", "-tokens", "-thinking", "-text",
@@ -67,16 +69,16 @@ def test_a_stop_hook_summary_whose_parent_is_the_copys_own_is_dropped():
     own_stop = {"type": "system", "subtype": "stop_hook_summary", "uuid": "own-stop",
                 "parentUuid": "own-1"}
     lines = [*cloud_session("c", 2, summary=False), own_parent, own_stop]
-    assert uuids(cloudmerge.cloud_lines(lines)) == ["c-000", "c-001"]
+    assert uuids(cloudmerge.cloud_lines(lines, SINCE)) == ["c-000", "c-001"]
 
 
 def test_a_cut_last_line_is_skipped():
     copy = copy_of(cloud_session("c", 2), own=False, cut_last=True)
-    assert uuids(cloudmerge.cloud_lines(copy)) == ["c-000", "c-001", "c-stop-0"]
+    assert uuids(cloudmerge.cloud_lines(copy, SINCE)) == ["c-000", "c-001", "c-stop-0"]
 
 
 def test_a_kept_line_gets_the_store_id_and_loses_its_cwd_and_nothing_else_changes():
-    line = cloudmerge.cloud_lines(copy_of(cloud_session("c", 1)))[0]
+    line = cloudmerge.cloud_lines(copy_of(cloud_session("c", 1)), SINCE)[0]
     stored = cloudmerge.as_stored(line, SID)
     assert stored["sessionId"] == SID and "cwd" not in stored
     assert {k: v for k, v in stored.items() if k != "sessionId"} == {
@@ -101,43 +103,57 @@ def test_a_pull_that_covers_the_stored_lines_and_more_appends():
     assert (merged.new_lines, merged.gap) == (2, None)
 
 
-def test_a_compaction_whose_parent_is_stored_keeps_the_stored_lines_up_to_it():
+def compacted(shape: str) -> list[dict]:
+    """A compacted session's copy: the boundary first, or the kept messages before it."""
+    boundary = compact_boundary("b-1", "c-005", minute=30)
+    after = cloud_session("n", 2, start=40, parent="b-1", summary=False)
+    if shape == "boundary-first":
+        return stored_form([boundary, *after])
+    return stored_form([*cloud_session("c", 2, start=4, parent="c-003", summary=False),
+                        boundary, *after])
+
+
+@pytest.mark.parametrize("shape", ["boundary-first", "kept-first"])
+def test_a_compacted_copy_drops_no_stored_line(shape):
     stored = stored_form(cloud_session("c", 6, summary=False))
-    pulled = stored_form([compact_boundary("b-1", "c-003"),
-                          *cloud_session("n", 2, start=40, parent="b-1", summary=False)])
-    merged = cloudmerge.merge(stored, pulled)
-    assert uuids(merged.lines) == ["c-000", "c-001", "c-002", "c-003", "b-1", "n-040",
-                                   "n-041"]
+    merged = cloudmerge.merge(stored, compacted(shape))
+    assert uuids(merged.lines) == [*uuids(stored), "b-1", "n-040", "n-041"]
     assert (merged.new_lines, merged.gap) == (3, None)
 
 
-def test_a_compaction_whose_parent_isnt_stored_records_a_gap():
+@pytest.mark.parametrize("shape", ["boundary-first", "kept-first"])
+def test_turns_missing_before_a_compacted_copy_are_a_gap_with_both_times(shape):
     stored = stored_form(cloud_session("c", 2, summary=False))
-    pulled = stored_form([compact_boundary("b-1", "c-gone"),
-                          *cloud_session("n", 2, start=40, parent="b-1", summary=False)])
+    pulled = compacted(shape)
     merged = cloudmerge.merge(stored, pulled)
-    assert uuids(merged.lines) == ["c-000", "c-001", "b-1", "n-040", "n-041"]
-    assert merged.gap == cloudmerge.GAP_COMPACTED
+    assert uuids(merged.lines) == [*uuids(stored), *uuids(pulled)]
+    assert merged.gap == cloudmerge.Gap("2026-12-01T10:01:00.000Z", pulled[0]["timestamp"])
+    assert cloudmerge.merge(merged.lines, pulled).gap is None
+    assert cloudmerge.merge([], pulled).gap == cloudmerge.Gap(None, pulled[0]["timestamp"])
 
 
-def test_a_first_pull_of_a_compacted_session_records_the_gap_before_it():
-    pulled = stored_form([compact_boundary("b-1", "c-gone"),
-                          *cloud_session("n", 2, start=40, parent="b-1", summary=False)])
-    merged = cloudmerge.merge([], pulled)
-    assert merged.lines == pulled and merged.gap == cloudmerge.GAP_FIRST
+def test_the_lines_a_copy_makes_up_for_a_running_call_are_dropped():
+    made_up = [dict(cloud_line(uid, "c-001"), version="9.9.9",
+                    timestamp="2026-12-08T12:00:01.000Z") for uid in ("m-1", "m-2")]
+    late = dict(cloud_line("c-late", "c-001"), timestamp="2026-12-08T12:00:01.000Z")
+    late.pop("version", None)
+    lines = [*cloud_session("c", 2, summary=False), late, *made_up]
+    assert uuids(cloudmerge.cloud_lines(copy_of(lines), SINCE)) == ["c-000", "c-001", "c-late"]
 
 
-def test_a_placeholder_the_cloud_no_longer_holds_is_replaced():
+def test_a_shorter_version_of_a_stored_line_never_replaces_it():
     first = cloud_session("c", 2, summary=False)
-    placeholder = cloud_line("c-wait", "c-001", minute=2, text="placeholder result")
-    stored = stored_form([*first, placeholder])
-    real = cloud_line("c-real", "c-001", minute=2, text="the call's real result")
-    rewritten = dict(first[1], message={"role": "assistant", "content": "made-up final"})
-    pulled = stored_form([first[0], rewritten, real])
-    merged = cloudmerge.merge(stored, pulled)
-    assert uuids(merged.lines) == ["c-000", "c-001", "c-real"]
-    assert merged.lines[1]["message"]["content"] == "made-up final"
-    assert merged.new_lines == 1
+    cut = dict(first[1], message={"role": "assistant", "content": "cut"}, note="x" * 500)
+    longer = dict(first[0], message={"role": "user", "content": "made-up text, and more of it"})
+    merged = cloudmerge.merge(stored_form(first), stored_form([longer, cut]))
+    assert merged.lines == [stored_form([longer])[0], stored_form(first)[1]]
+    assert merged.new_lines == 0
+
+
+def test_an_older_copy_after_a_newer_one_loses_nothing():
+    newer = stored_form(cloud_session("c", 6, summary=False))
+    merged = cloudmerge.merge(newer, newer[:3])
+    assert (merged.lines, merged.new_lines, merged.gap) == (newer, 0, None)
 
 
 def test_no_uuid_is_kept_twice():
@@ -146,18 +162,7 @@ def test_no_uuid_is_kept_twice():
     pulled = stored_form([compact_boundary("b-1", "c-001"), *again, again[0],
                           cloud_line("c-000", None, minute=0)])
     merged = cloudmerge.merge(stored, pulled)
-    assert uuids(merged.lines) == ["c-000", "c-001", "b-1", "n-040"]
-
-
-def test_a_cut_pull_only_adds_and_never_replaces_or_drops():
-    stored = stored_form([*cloud_session("c", 3, summary=False),
-                          cloud_line("c-wait", "c-002", minute=3)])
-    shorter = cloud_session("c", 2, summary=False)
-    shorter[1] = dict(shorter[1], message={"role": "assistant", "content": "changed"})
-    pulled = stored_form([*shorter, cloud_line("c-new", "c-001", minute=9)])
-    merged = cloudmerge.merge(stored, pulled, is_whole=False)
-    assert merged.lines == [*stored, pulled[-1]]
-    assert merged.new_lines == 1
+    assert uuids(merged.lines) == [*uuids(stored), "b-1", "n-040"]
 
 
 # --- writing ----------------------------------------------------------------------------

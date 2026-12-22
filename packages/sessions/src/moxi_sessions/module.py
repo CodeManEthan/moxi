@@ -72,8 +72,7 @@ QUESTIONS = {
     "cowork.enabled": "read Claude Desktop's local Cowork sessions where Desktop keeps "
                       "them",
     "cloud.enabled": "pull the transcripts of the cloud Claude Code sessions Moxi learns "
-                     "of into a store on this machine, on a timer (each pull runs one "
-                     "short model turn on your own sign-in)",
+                     "of into a store on this machine, on a timer",
 }
 #: Prints each harness's transcript retention; asks nothing and changes nothing.
 SETUP = "moxi_sessions.setup:setup"

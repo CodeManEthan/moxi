@@ -9,8 +9,7 @@ pulls, and `moxi-sessions-cloud`, the timer's console script.
 
 `add` records a session by its `session_` or `cse_` id or its claude.ai/code link, and
 refuses any other form, exit 2. `list` shows each session's key and store id, state,
-sources, last pull and its answer, lines stored, gaps, and what its pulls' turns have
-cost. `pull` pulls one session, or every due one, now, and prints each result; it exits 1
+sources, last pull and its answer, lines stored and gaps. `pull` pulls one session, or every due one, now, and prints each result; it exits 1
 when any pull failed. `remove` forgets a session and removes its stored copy; its rows
 stay in memory's search until `moxi memory reindex`. Each refuses, exit 3, while
 `cloud.enabled` is false, except `list` and `remove`. `moxi-sessions-cloud --due` is the
@@ -93,11 +92,10 @@ def _list(args) -> int:
         print("no cloud sessions recorded")
         return 0
     for entry in rows:
-        cost = entry.get("cost_usd_total") or 0.0
         print(f"{entry['key']}  {entry['store_id']}  {entry['state']}  "
               f"from {','.join(entry['sources'])}  last pull {_shown(entry['last_pull_at'])} "
               f"{entry['last_answer'] or '-'}  {entry['lines_stored']} lines  "
-              f"{len(entry['gaps'])} gaps  ${cost:.4f}")
+              f"{len(entry['gaps'])} gaps")
         if entry.get("last_answer_line"):
             print(f"    {entry['last_answer_line']}")
     return 0
@@ -114,7 +112,7 @@ def _pull(args) -> int:
             else pulled.line or ""
         print(f"{pulled.key}: {pulled.answer}  {said}".rstrip())
         if pulled.gap:
-            print(f"    gap: {pulled.gap}")
+            print("    turns are missing before what this pull brought")
     return 1 if any(_failed(p) for p in results) else 0
 
 
@@ -131,7 +129,7 @@ def _remove(args, prog: str) -> int:
 def _failed(pulled: cloudpull.Pulled) -> bool:
     """True for a pull that counts as failed: `failed`, or `refused`, which the form
     check keeps from happening and which counts as a failure if it does."""
-    return pulled.answer not in (cloud.OK, *cloud.MISSES)
+    return pulled.answer not in (cloud.OK, cloud.NOT_FOUND, cloud.NO_HISTORY)
 
 
 def timer_main(argv: Sequence[str] | None = None) -> int:

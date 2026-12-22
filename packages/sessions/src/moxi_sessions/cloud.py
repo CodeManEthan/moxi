@@ -26,8 +26,13 @@ store id, and `forget(key)` removes one entry. Each entry holds the session's ke
 form it was given, its sources, when it was recorded, its store id, its last pull and that
 pull's answer and first error line, when a pull last brought a new line, its newest stored
 line's time, its interval, its state (`STATES`), its counts of misses and failures in a
-row, its gaps, how many lines are stored, and the newest pull's and every pull's summed
-`total_cost_usd`. The list's `leftover` names a pull's copy the last pull couldn't remove.
+row, its gaps, how many lines are stored, and `repo`, the repository's name Claude Code
+asked a checkout of. The list's `leftover` names a pull's copy the last pull couldn't
+remove. The stop that holds every pull is no part of the list (`moxi_sessions.cloudstop`).
+
+**Gaps.** A gap is turns no pull brought: `since` and `until`, the times of the lines on
+either side of it (`since` None for a session whose start was never pulled), and
+`found_at`. `lacks(entry)` says in words what a stored copy doesn't hold.
 
 **Due.** `is_due(entry, now=...)` says whether the timer pulls a session now: a `new`,
 `live` or `failing` one whose interval has passed since its last pull. `is_settled(entry,
@@ -36,9 +41,11 @@ now=..., settle_days=...)` says whether a session whose newest line is older tha
 never does, so an id that reaches Moxi again is pulled at least once. `after_pull(entry,
 answer, ...)` changes an entry for a
 pull's answer: the interval starts at `INTERVAL_MIN_S`, doubles after each pull that
-brought no new line up to `INTERVAL_MAX_S`, and goes back after one that did; three
-misses in a row (`not-found`, `no-history`) make a session `unpullable`, three failures
-in a row make it `failing`, and an `ok` pull makes it `live`.
+brought no new line up to `INTERVAL_MAX_S`, and goes back after one that did. Refusals in
+a row (`MISSES`) set a session aside as `unpullable`, and each doubles the interval:
+`IN_A_ROW` of one whose words name the session or the empty repository, `REFUSED_IN_A_ROW`
+of any other, which a machine that is offline may give for hours. Three failures in a row
+make a session `failing`, and an `ok` pull makes it `live`.
 """
 
 from __future__ import annotations
@@ -51,7 +58,7 @@ from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 
-from moxi import files
+from moxi import files, times
 from moxi.paths import Layout
 
 #: The namespace of every store id. Fixed: a store id must be the same on every machine.
@@ -87,17 +94,22 @@ STATES = (NEW, LIVE, SETTLED, UNPULLABLE, FAILING)
 OK = "ok"
 NOT_FOUND = "not-found"
 NO_HISTORY = "no-history"
+NO_CHECKOUT = "no-checkout"
 REFUSED = "refused"
 FAILED = "failed"
-MISSES = (NOT_FOUND, NO_HISTORY)
+#: Claude Code's refusals: no answer, no transcript, nothing run.
+MISSES = (NOT_FOUND, NO_HISTORY, NO_CHECKOUT, REFUSED)
 
 #: Where a session's id came from.
 SOURCES = ("hand", "startup", "cloud-cli")
 
-INTERVAL_MIN_S = 15 * 60
+INTERVAL_MIN_S = 5 * 60
 INTERVAL_MAX_S = 2 * 60 * 60
-#: Misses or failures in a row before a session turns `unpullable` or `failing`.
+#: Refusals or failures in a row before a session turns `unpullable` or `failing`.
 IN_A_ROW = 3
+#: The same for a refusal whose words say nothing of the session: at doubling intervals,
+#: about 15 hours.
+REFUSED_IN_A_ROW = 12
 #: How much of a head the pull-folder test reads before it gives up finding a `cwd`.
 _HEAD_LINES = 40
 _HEAD_BYTES = 256 * 1024
@@ -321,7 +333,7 @@ def new_entry(key: str, form: str, source: str, now: float) -> dict:
         "store_id": store_id(key), "last_pull_at": None, "last_answer": None,
         "last_answer_line": None, "new_line_at": None, "newest_line_at": None,
         "interval_s": INTERVAL_MIN_S, "state": NEW, "misses": 0, "failures": 0,
-        "gaps": [], "lines_stored": 0, "last_cost_usd": None, "cost_usd_total": 0.0,
+        "gaps": [], "lines_stored": 0, "repo": None,
     }
 
 
@@ -387,14 +399,13 @@ def is_settled(entry: Mapping, *, now: float, settle_days: int) -> bool:
 def after_pull(entry: dict, answer: str, *, now: float, line: str | None = None,
                new_lines: int = 0, newest_line_at: str | None = None,
                lines_stored: int | None = None, gap: dict | None = None,
-               cost_usd: float | None = None) -> None:
+               repo: str | None = None) -> None:
     """Change `entry` for a pull's `answer`: its last pull, interval, state and counts."""
     entry["last_pull_at"] = now_stamp(now)
     entry["last_answer"] = answer
     entry["last_answer_line"] = line
-    if cost_usd is not None:
-        entry["last_cost_usd"] = cost_usd
-        entry["cost_usd_total"] = round(entry.get("cost_usd_total", 0.0) + cost_usd, 6)
+    if repo is not None:
+        entry["repo"] = repo
     if gap is not None:
         entry["gaps"].append(gap)
     if answer == OK:
@@ -413,7 +424,8 @@ def after_pull(entry: dict, answer: str, *, now: float, line: str | None = None,
     if answer in MISSES:
         entry["failures"] = 0
         entry["misses"] += 1
-        if entry["misses"] >= IN_A_ROW:
+        entry["interval_s"] = min(entry["interval_s"] * 2, INTERVAL_MAX_S)
+        if entry["misses"] >= (REFUSED_IN_A_ROW if answer == REFUSED else IN_A_ROW):
             entry["state"] = UNPULLABLE
         return
     entry["misses"] = 0
@@ -423,12 +435,49 @@ def after_pull(entry: dict, answer: str, *, now: float, line: str | None = None,
         entry["interval_s"] = INTERVAL_MAX_S
 
 
+# --- what a copy lacks ---------------------------------------------------------------
+
+NO_SUBAGENTS = ("A cloud copy never holds a subagent's own turns, only the call that "
+                "started it and its report.")
+
+
+def lacks(entry: Mapping) -> list[str]:
+    """What the stored copy of `entry` doesn't hold, a sentence or two a line: its gaps,
+    one line for them all, then the subagents' turns no copy holds."""
+    gaps = [gap for gap in entry.get("gaps") or () if isinstance(gap, dict)]
+    if not gaps:
+        return [NO_SUBAGENTS]
+    whole = f"The whole session is at {link(entry['key'])}."
+
+    def shown(stamp) -> str:
+        seconds = stamp_seconds(stamp if isinstance(stamp, str) else None)
+        return "an unknown time" if seconds is None else times.moment(seconds)
+
+    first = gaps[0]
+    if first.get("since") is None:
+        said = ("Copied from the cloud without its start: Claude Code had compacted this "
+                f"session before Moxi first copied it, at {shown(first.get('found_at'))}. "
+                "What it kept is a summary.")
+    else:
+        said = (f"Turns between {shown(first['since'])} and {shown(first.get('until'))} are "
+                "missing: Claude Code compacted this session before Moxi copied them.")
+    if len(gaps) > 1:
+        said += f" There are {len(gaps)} such gaps in all."
+    return [f"{said} {whole}", NO_SUBAGENTS]
+
+
+def lacks_of(sid: str, env: Mapping[str, str] | None = None) -> list[str]:
+    """`lacks` for the stored copy whose store id is `sid`; empty for any other session."""
+    entry = by_store_id(env).get(sid)
+    return [] if entry is None else lacks(entry)
+
+
 __all__ = ["CloudRefused", "FAILED", "FAILING", "FORM_RE", "HARNESS", "INTERVAL_MAX_S", "INTERVAL_MIN_S",
-           "IN_A_ROW", "LINK_PREFIX", "LIVE", "MISSES", "NAMESPACE", "NEW", "NOT_FOUND",
+           "IN_A_ROW", "NO_CHECKOUT", "NO_SUBAGENTS", "REFUSED_IN_A_ROW", "LINK_PREFIX", "LIVE", "MISSES", "NAMESPACE", "NEW", "NOT_FOUND",
            "NO_HISTORY", "OK", "REFUSED", "Refused", "SETTLED", "SOURCES", "STATES",
            "STORE_PROJECT", "UNPULLABLE", "after_pull", "by_store_id", "change",
            "cloud_add", "cloud_sessions", "entries", "entry_for", "forget", "head_cwd", "is_due",
-           "is_pull_copy", "is_pull_cwd", "is_settled", "link", "list_path",
+           "is_pull_copy", "is_pull_cwd", "is_settled", "lacks", "lacks_of", "link", "list_path",
            "may_hold_pull_copies", "new_entry",
            "now_stamp", "parse", "pull_dir", "pull_lock_path", "read_list", "revive",
            "stamp_seconds", "state_dir", "store_dir", "store_id", "store_path",

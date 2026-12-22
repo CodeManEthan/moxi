@@ -6,12 +6,11 @@
   sessions keeps a list of cloud Claude Code sessions and pulls each one's transcript on
   the `cloud` timer (every 15 minutes, backing off to 2 hours while nothing changes, and
   stopping after `cloud.settle_days`) with `claude -p --teleport --safe-mode
-  --strict-mcp-config --tools "" --model haiku` and one fixed prompt, using the `claude`
-  and config folder the core's terminal record holds. Each pull runs one model turn on the
-  user's own sign-in; its cost is kept and `cloud list` shows each session's total. Every
-  pull merges into one stored copy per session under sessions' data folder, keeping lines
-  compaction dropped and recording gaps, and the copy Claude Code wrote is removed with
-  `claude purge`.
+  --strict-mcp-config --tools "" --model haiku` and `/model`, a command Claude Code
+  answers itself, using the `claude` and config folder the core's terminal record holds.
+  Every pull merges into one stored copy per session under sessions' data folder. No merge
+  drops a stored line or puts a shorter version in its place, turns no pull brought are
+  recorded as gaps, and the copy Claude Code wrote is removed with `claude purge`.
 - `moxi sessions cloud add|list|pull|remove` and the timer's script
   `moxi-sessions-cloud --due`. `remove` says the session's rows stay in memory's search
   until `moxi memory reindex`.

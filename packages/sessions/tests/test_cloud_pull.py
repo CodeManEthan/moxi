@@ -53,7 +53,7 @@ def cloud_line(uid: str, parent: str | None, *, kind: str = "user", minute: int 
     `cwd` are added."""
     line = {"parentUuid": parent, "isSidechain": False, "type": kind, "uuid": uid,
             "timestamp": f"2026-12-01T10:{minute:02d}:00.000Z", "remoteSourced": True,
-            "entrypoint": "sdk-cli", "version": "9.9.9"}
+            "entrypoint": "sdk-cli"}
     if kind == "assistant":
         line["message"] = {"role": "assistant", "model": "claude-model-x",
                            "content": [{"type": "text", "text": text}]}
@@ -453,7 +453,7 @@ def test_a_pull_runs_the_fixed_command_in_the_pull_dir_with_stdin_closed(fake):
     for call, key in zip(starts, (KEY, KEY_B), strict=True):
         assert call["argv"] == ["-p", "--teleport", key, "--safe-mode",
                                 "--strict-mcp-config", "--tools", "", "--model", "haiku",
-                                "--output-format", "json", "Reply with the single word ok."]
+                                "--output-format", "json", "/model"]
         assert cloud._same_place(call["cwd"], cloud.pull_dir())
         if not WINDOWS:
             assert call["stdin_closed"] is True
@@ -616,14 +616,6 @@ def test_a_copy_whose_turn_answered_an_error_is_still_merged(fake, logged):
     assert not any("made-up usage limit text" in line for line in logged)
 
 
-def test_the_turns_cost_is_kept_and_summed(fake):
-    pull()
-    pull(add=False)
-    entry = cloud.entry_for(KEY)
-    assert entry["last_cost_usd"] == 0.0012
-    assert entry["cost_usd_total"] == pytest.approx(0.0024)
-
-
 def test_the_answers_result_text_is_never_logged_or_kept(fake, enabled, logged, capsys):
     secret = "RESULT-TEXT-made-up-41"
     fake.scenario(answer={"total_cost_usd": 0.001, "is_error": True, "result": secret})
@@ -677,7 +669,7 @@ def test_a_pull_is_stopped_at_the_bound_with_its_whole_process_tree(fake):
     assert not alive(fake.calls("start")[0]["pid"])
 
 
-def test_a_killed_pulls_copy_is_merged_append_only_and_its_cut_line_skipped(fake):
+def test_a_killed_pulls_copy_is_merged_and_its_cut_line_skipped(fake):
     first = cloud_session("c", 4, summary=False)
     placeholder = cloud_line("c-held", "c-003", minute=4, text="in-flight placeholder")
     fake.scenario(cloud=[*first, placeholder])
@@ -685,7 +677,7 @@ def test_a_killed_pulls_copy_is_merged_append_only_and_its_cut_line_skipped(fake
     path = cloud.store_path(cloud.store_id(KEY))
     before = path.read_bytes()
     changed = [dict(line) for line in first[:3]]
-    changed[2]["message"] = {"role": "user", "content": "made-up rewritten text"}
+    changed[2]["message"] = {"role": "user", "content": "cut"}
     newer = cloud_session("c", 2, start=10, parent="c-002", summary=False)
     fake.scenario(cloud=[*changed, *newer], own=False, cut_last=True, sleep_after_s=120)
     pulled = pull(wait_s=SHORT_WAIT_S, add=False)
@@ -945,7 +937,8 @@ def test_a_store_that_cant_be_replaced_fails_the_pull_and_stays_as_it_was(fake, 
     path = cloud.store_path(cloud.store_id(KEY))
     before = path.read_bytes()
     fake.scenario(cloud=[*cloud_session("c", 2, summary=False),
-                         cloud_line("c-real", "c-001", minute=2)])
+                         cloud_line("c-wait", "c-001", minute=2,
+                                    text="made-up text, and more of it")])
 
     replace = files.replace
 

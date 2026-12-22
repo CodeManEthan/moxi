@@ -132,9 +132,9 @@ def test_the_interval_doubles_to_2_hours_and_goes_back_after_a_new_line():
         assert cloud.is_due(entry, now=now)
         cloud.after_pull(entry, cloud.OK, now=now, new_lines=0)
         seen.append(entry["interval_s"])
-    assert seen == [900, 1800, 3600, 7200, 7200, 7200]
+    assert seen == [300, 600, 1200, 2400, 4800, 7200]
     cloud.after_pull(entry, cloud.OK, now=now, new_lines=1)
-    assert entry["interval_s"] == cloud.INTERVAL_MIN_S == 900
+    assert entry["interval_s"] == cloud.INTERVAL_MIN_S == 300
     assert entry["new_line_at"] == cloud.now_stamp(now)
 
 
@@ -164,7 +164,7 @@ def test_misses_and_failures_count_only_in_a_row():
 def test_three_failures_in_a_row_make_a_session_failing_tried_at_the_longest_interval():
     entry = fresh()
     for n in range(3):
-        cloud.after_pull(entry, cloud.FAILED if n != 1 else cloud.REFUSED, now=T0,
+        cloud.after_pull(entry, cloud.FAILED, now=T0,
                          line=f"made-up failure {n}")
     assert entry["state"] == cloud.FAILING
     assert entry["last_answer_line"] == "made-up failure 2"
@@ -183,13 +183,28 @@ def test_an_ok_pull_brings_an_unpullable_or_failing_session_back():
         assert entry["interval_s"] == cloud.INTERVAL_MIN_S
 
 
-def test_cost_is_kept_and_summed():
-    entry = fresh()
-    cloud.after_pull(entry, cloud.OK, now=T0, cost_usd=0.0012)
-    cloud.after_pull(entry, cloud.FAILED, now=T0, cost_usd=0.0003)
-    cloud.after_pull(entry, cloud.OK, now=T0)
-    assert entry["last_cost_usd"] == 0.0003
-    assert entry["cost_usd_total"] == pytest.approx(0.0015)
+def test_any_refusal_repeated_for_one_session_sets_it_aside():
+    for answer, times in ((cloud.NO_CHECKOUT, cloud.IN_A_ROW),
+                          (cloud.REFUSED, cloud.REFUSED_IN_A_ROW)):
+        entry = fresh()
+        for n in range(times):
+            assert entry["state"] != cloud.UNPULLABLE, (answer, n)
+            cloud.after_pull(entry, answer, now=T0)
+        assert entry["state"] == cloud.UNPULLABLE
+        assert not cloud.is_due(entry, now=T0 + 10 * DAY_S)
+
+
+def test_what_a_copy_lacks_is_said_in_words():
+    entry = cloud.new_entry(KEY, "session", "hand", T0)
+    assert cloud.lacks(entry) == [cloud.NO_SUBAGENTS]
+    entry["gaps"] = [{"since": None, "until": "2026-12-01T10:00:00Z",
+                      "found_at": "2026-12-01T11:00:00Z"}]
+    assert cloud.lacks(entry)[0].startswith("Copied from the cloud without its start")
+    entry["gaps"] = [{"since": "2026-12-01T10:00:00Z", "until": "2026-12-01T10:05:00Z",
+                      "found_at": "2026-12-01T11:00:00Z"}] * 2
+    said = cloud.lacks(entry)[0]
+    assert said.startswith("Turns between ") and "2 such gaps" in said
+    assert cloud.link(KEY) in said
 
 
 def set_fields(key: str, **fields) -> None:
@@ -290,11 +305,11 @@ def test_add_records_and_list_shows_it(enabled, capsys):
     assert cli.main(["cloud", "add", f"cse_{SUFFIX}"]) == 0
     sid = cloud.store_id(KEY)
     assert sid in capsys.readouterr().out
-    set_fields(KEY, cost_usd_total=0.0123, lines_stored=7,
+    set_fields(KEY, lines_stored=7,
                gaps=[{"at": cloud.now_stamp(T0), "note": "made-up"}])
     assert cli.main(["cloud", "list"]) == 0
     out = capsys.readouterr().out
-    for shown in (KEY, sid, "new", "from hand", "7 lines", "1 gaps", "$0.0123"):
+    for shown in (KEY, sid, "new", "from hand", "7 lines", "1 gaps"):
         assert shown in out
     assert cli.main(["cloud", "list", "--json"]) == 0
     doc = json.loads(capsys.readouterr().out)

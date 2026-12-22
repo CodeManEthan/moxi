@@ -782,47 +782,33 @@ brings no new line doubles that session's wait, up to 2 hours; one that brings a
 sets it back to 15 minutes. A session with no new line for `cloud.settle_days` (7) is
 `settled` and the timer stops pulling it; adding it again or pulling it by hand makes it
 live again. Three pulls in a row that find no such session, or can't load its history,
-turn it `unpullable`, and three that fail turn it `failing`, pulled every 2 hours. Each pull runs Claude Code's own
+turn it `unpullable`, as twelve refused for another reason do, and three that fail turn it `failing`, pulled every 2 hours. Each pull runs Claude Code's own
 teleport, bounded by `cloud.pull_wait_s` with everything it started:
 
     claude -p --teleport <session> --safe-mode --strict-mcp-config --tools "" \
-      --model haiku --output-format json "Reply with the single word ok."
+      --model haiku --output-format json "/model"
 
 It runs in a folder of sessions' own, `<sessions state dir>/cloud-pull`, with stdin
 closed. `--safe-mode` loads none of your hooks, plugins, MCP servers or `CLAUDE.md`
-files, `--strict-mcp-config` loads no MCP server, and `--tools ""` leaves the turn no
-tool, so it can only answer. It uses the `claude` and the Claude config folder your
+files, `--strict-mcp-config` loads no MCP server, and `--tools ""` gives it no tool. It uses the `claude` and the Claude config folder your
 terminal uses: the `PATH` and `CLAUDE_CONFIG_DIR` the core's terminal record holds (made
 by `moxi modules` typed in your own terminal), with every `MOXI_*` name and a Claude Code
 session's own `CLAUDE*` names removed, so a pull from the timer finds what your terminal
-finds. Claude Code fetches a teleported session only when a turn runs, so a pull runs one
-turn with that fixed prompt. sessions takes the cloud's lines from the copy Claude Code
+finds. `/model` is a command Claude Code answers itself, so a pull runs no model turn. sessions takes the cloud's lines from the copy Claude Code
 writes, merges them into the store, and removes the copy with `claude purge`. The pull's
-own prompt and answer are never stored, and the cloud session doesn't show them. A copy
+own command and its output are never stored, and the cloud session doesn't show them. A copy
 a pull couldn't remove is never listed as a session, and `moxi doctor sessions` warns of
 it.
 
-**What a pull's turn costs.** The turn runs on your own claude.ai sign-in and draws on
-your plan's usage like any `claude -p` run. Its input is Claude Code's system prompt plus
-the pulled conversation since the session's last compaction, so its cost grows with the
-session, not with the prompt. Estimates at API rates, from one small probe and Haiku's
-rate table: about $0.003 for a session of one exchange, about 1 cent while the session's
-live context is under 100K tokens, about 10 cents at 200K, and up to about 50 cents near a
-1M context. A session that keeps writing is pulled up to 96 times a day; an idle one about
-12 times a day until it settles. Each pull's `total_cost_usd` is kept, and `moxi sessions
-cloud list` shows each session's total. A pull also downloads everything since the
-session's last compaction, up to a few MB.
-
-**Privacy.** Every pull downloads the session's transcript to this machine. Its one turn
-sends the pulled conversation back to Anthropic, to the same endpoint your own `claude`
-uses, as one model request on your own sign-in. Nothing goes anywhere else, and the cloud
-session gains nothing from it. The store and the list are private to your account (mode
+**Privacy.** Every pull downloads the session's transcript to this machine, up to a few MB,
+and sends nothing of it anywhere. The store and the list are private to your account (mode
 0700 and 0600 where the system has modes), outside any repository. Logs and the list hold
 ids, times, counts and Claude Code's first error line, never a transcript's text.
 
 **The store.** Every pull of a session merges into one stored copy, matched by each
-line's id, so lines the cloud has since dropped in a compaction stay. A turn lost between
-two pulls is recorded as a gap. The store is laid out as Claude Code lays out its projects folder,
+line's id. No merge drops a stored line or puts a shorter version in its place, so what the
+cloud has since dropped in a compaction stays. Turns written between the last pull and a
+compaction are lost, and recorded as a gap. The store is laid out as Claude Code lays out its projects folder,
 `<sessions data dir>/cloud/claude/sessions/<store id>.jsonl`, where the store id is a
 UUID made from the session's id, the same on every machine. The list is `<sessions state
 dir>/cloud.json`. Nothing removes a stored copy unless you set `cloud.keep_days`: the
@@ -842,8 +828,7 @@ it indexes each stored copy on its next walk, which a pull that stored lines sta
 - `moxi sessions cloud add SESSION` records a session by its id or link (exit 2 for a form
   Moxi can't pull).
 - `moxi sessions cloud list [--json]` shows each session: its id and store id, state,
-  where its id came from, the last pull and its answer, lines stored, gaps, and what its
-  pulls' turns have cost.
+  where its id came from, the last pull and its answer, lines stored and gaps.
 - `moxi sessions cloud pull [SESSION] [--json]` pulls one session, or every due one, now;
   exit 1 when a pull failed.
 - `moxi sessions cloud remove SESSION` forgets the session and removes its stored copy.

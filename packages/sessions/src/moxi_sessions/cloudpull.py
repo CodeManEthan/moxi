@@ -1,16 +1,16 @@
 """One pull of a cloud Claude Code session's transcript, and a run of pulls.
 
-A pull runs Claude Code's own teleport with one fixed prompt (`PROMPT`) on the cheapest
-model (`MODEL`) and no tools, in sessions' pull folder (`cloud.pull_dir()`), with stdin
+A pull runs Claude Code's own teleport with one fixed local command (`PROMPT`), which
+Claude Code answers itself with no model turn, and no tools, in sessions' pull folder (`cloud.pull_dir()`), with stdin
 closed and output captured, bounded by `cloud.pull_wait_s` with its whole process tree:
 
     claude -p --teleport <session_ key> --safe-mode --strict-mcp-config --tools ""
-           --model haiku --output-format json "Reply with the single word ok."
+           --model haiku --output-format json "/model"
 
 `--safe-mode` loads none of the user's hooks, plugins, MCP servers or instruction files,
-`--strict-mcp-config` with no config loads no MCP server, and `--tools ""` leaves the turn
-no tool, so it can do nothing but answer. The answer's JSON gives `total_cost_usd`, kept in
-the list, and its error flag, logged; its `result` text is never read.
+`--strict-mcp-config` with no config loads no MCP server, and `--tools ""` gives it no
+tool. The answer's JSON gives `total_cost_usd` and an error flag, which is logged; its
+`result` text is never read.
 
 **The environment** (`pull_env`): this process's, then every `MOXI_*` name removed, the
 `CLAUDE*` half of a session's stamps removed by the core's `scrub_claude` (which keeps the
@@ -49,7 +49,7 @@ import os
 import subprocess
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from moxi import files, modules, paths, proc, terminal
@@ -57,7 +57,7 @@ from moxi import files, modules, paths, proc, terminal
 from . import cloud, cloudmerge
 from .formats import STORED_GROUP
 
-PROMPT = "Reply with the single word ok."
+PROMPT = "/model"
 MODEL = "haiku"
 NOT_FOUND_TEXT = "Session not found"
 NO_HISTORY_TEXT = "Couldn't load the history of cloud session"
@@ -78,7 +78,7 @@ _log = logging.getLogger("moxi.sessions")
 @dataclass
 class Pulled:
     """One pull's outcome: the session's `key`, its `answer` and that answer's `line`,
-    how many lines it brought (`new_lines`), how many are stored, a recorded gap's note,
+    how many lines it brought (`new_lines`), how many are stored, the gap it found,
     the turn's `cost_usd`, and how the store was written (`append`, `rewrite`, `same`)."""
 
     key: str
@@ -87,7 +87,7 @@ class Pulled:
     new_lines: int = 0
     lines_stored: int | None = None
     newest_line_at: str | None = None
-    gap: str | None = None
+    gap: dict | None = None
     cost_usd: float | None = None
     written: str | None = None
     leftover: str | None = None
@@ -261,7 +261,7 @@ def pull_locked(key: str, *, wait_s: float, env: Mapping[str, str],
     cost, turn_failed = turn_of(stdout) if not stopped else (None, False)
     if turn_failed:
         _log.warning("cloud pull %s: the pull's turn answered an error", key)
-    pulled = _judge(key, sid, found, stderr, stopped=stopped, wait_s=wait_s)
+    pulled = _judge(key, sid, found, stderr, since=started, stopped=stopped, wait_s=wait_s)
     pulled.cost_usd = cost
     if found or left:
         _purge(claude, env, pull_dir, wait_s)
@@ -273,18 +273,18 @@ def pull_locked(key: str, *, wait_s: float, env: Mapping[str, str],
     return pulled
 
 
-def _judge(key: str, sid: str, found: list[Path], stderr: str, *, stopped: bool,
-           wait_s: float) -> Pulled:
+def _judge(key: str, sid: str, found: list[Path], stderr: str, *, since: float,
+           stopped: bool, wait_s: float) -> Pulled:
     if len(found) > 1:
         return Pulled(key, cloud.FAILED, MANY_COPIES, store_id=sid)
     if len(found) == 1:
         try:
             with open(found[0], "rb") as fh:
-                pulled_lines = cloudmerge.cloud_lines(cloudmerge.parse_lines(fh))
+                pulled_lines = cloudmerge.cloud_lines(cloudmerge.parse_lines(fh), since)
         except OSError as exc:
             return Pulled(key, cloud.FAILED, first_line(str(exc)), store_id=sid)
         if pulled_lines:
-            return _store(key, sid, pulled_lines, is_whole=not stopped)
+            return _store(key, sid, pulled_lines)
     miss = miss_of(stderr)
     if miss is not None:
         return Pulled(key, miss, first_line(stderr), store_id=sid)
@@ -295,11 +295,11 @@ def _judge(key: str, sid: str, found: list[Path], stderr: str, *, stopped: bool,
     return Pulled(key, cloud.FAILED, first_line(stderr) or NO_COPY, store_id=sid)
 
 
-def _store(key: str, sid: str, pulled_lines: list[dict], *, is_whole: bool) -> Pulled:
+def _store(key: str, sid: str, pulled_lines: list[dict]) -> Pulled:
     path = cloud.store_path(sid)
     stored = cloudmerge.read_stored(path)
     pulled_lines = [cloudmerge.as_stored(line, sid) for line in pulled_lines]
-    merged = cloudmerge.merge(stored, pulled_lines, is_whole=is_whole)
+    merged = cloudmerge.merge(stored, pulled_lines)
     try:
         written = cloudmerge.write(path, stored, merged.lines)
     except OSError as exc:
@@ -307,7 +307,8 @@ def _store(key: str, sid: str, pulled_lines: list[dict], *, is_whole: bool) -> P
                       store_id=sid)
     return Pulled(key, cloud.OK, None, new_lines=merged.new_lines,
                   lines_stored=len(merged.lines),
-                  newest_line_at=cloudmerge.newest_time(merged.lines), gap=merged.gap,
+                  newest_line_at=cloudmerge.newest_time(merged.lines),
+                  gap=None if merged.gap is None else asdict(merged.gap),
                   written=written, store_id=sid)
 
 
@@ -317,7 +318,7 @@ def record_outcome(pulled: Pulled, *, now: float) -> None:
     """Write the pull's outcome into its list entry, under the list lock."""
     gap = None
     if pulled.gap:
-        gap = {"at": cloud.now_stamp(now), "note": pulled.gap}
+        gap = {**pulled.gap, "found_at": cloud.now_stamp(now)}
 
     def apply(doc: dict) -> None:
         doc["leftover"] = pulled.leftover
@@ -326,8 +327,7 @@ def record_outcome(pulled: Pulled, *, now: float) -> None:
             return
         cloud.after_pull(entry, pulled.answer, now=now, line=pulled.line,
                          new_lines=pulled.new_lines, newest_line_at=pulled.newest_line_at,
-                         lines_stored=pulled.lines_stored, gap=gap,
-                         cost_usd=pulled.cost_usd)
+                         lines_stored=pulled.lines_stored, gap=gap)
 
     cloud.change(apply)
 
