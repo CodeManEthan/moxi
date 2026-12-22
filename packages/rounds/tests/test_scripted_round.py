@@ -148,7 +148,8 @@ def design_report(version: int, verdict: str, pass_: str, state: str) -> list[st
 
 def finding(state: str) -> list[str]:
     return ["", "[[finding]]", 'id = "L1"', 'severity = "major"', f'state = "{state}"',
-            'text = "the reader drops the last line"']
+            'text = "the reader drops the last line"',
+            *(['goes = "fix"'] if state == "open" else [])]
 
 
 DECISION = ['', '[[decision]]', 'id = "M1"', 'weight = "major"', 'forecloses = false',

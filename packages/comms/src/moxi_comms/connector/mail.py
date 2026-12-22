@@ -1,5 +1,5 @@
 """comms' section of the connector's `startup` tool: the mail waiting for the provider's
-identity, as one line a new chat in the Claude apps reads first.
+identity, as one or two lines a new chat in the Claude apps reads first.
 
 The section is read from the daemon's `unread` read of the identity's binding
 (`Link.unread`), brief, in at most two calls bounded together by `READ_WAIT_S`: it opens

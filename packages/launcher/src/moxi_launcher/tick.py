@@ -30,14 +30,22 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
    then pulls round work (`moxi_launcher.round_pull`): with rounds there, a job for each
    step it gives to the queue and not yet queued, each unlaunched one whose step left
    that list removed, and a refused pull written and told once per step and code; its
-   notices are told in this tick;
+   notices are told in this tick. Right before the notices are told, the switch on or
+   off, it reads the answer to each request the allow list holds asked (`allow`): a
+   launch's while `allow.enabled` is on, a change's always; the declarer of each answer
+   is told once through the teller, and a comms failure ends that read for the tick;
 4. stops here while the switch is off;
 5. picks. First the displacement pass: each job below, walked as if no base job held a
    lane or a place, that would take an entry a launching or running base job fills, or
    a place it holds, ends that base (`forkbase`): its build `displaced`, its job
    `removed` (`displaced`) at once, so it no longer counts, its run ended, and its base
-   asked for again; the job is told. Then `continuing` jobs, then waiting ones, each by
-   rank and then added order.
+   asked for again; the job is told. Then the continuing and waiting jobs together, by
+   the urgency level of the build each is tied to (`moxi_launcher.levels_read`, read
+   once per round for the pass): the level's order, its rank, continuing before
+   waiting, the job's own urgent mark, `queue first`'s order, added order. A job whose
+   build's level runs `never` is passed over, keeping its state, its stale wait words
+   dropped; one whose level can't be read is passed over and keeps its place, each cause
+   written and told once (`levels-unread`).
    Those places are the positions `queue list` prints. A command job needs no rotation
    entry and runs on its own lane, up to `queue.commands_max`; past it, or while a job
    out of the count wants in, the job waits `commands-full` (`counting`). A watcher
@@ -285,9 +293,9 @@ from moxi import modules
 from moxi import store as core_store
 from moxi.config import ConfigError
 
-from . import (accounts, catalog, counting, jobcap, live, own_key, presets, queue,
-               queue_store, queued_check, quota, room, rotation, round_pull, round_step,
-               run_limit, store, targets, usage_client, waiter)
+from . import (accounts, catalog, counting, jobcap, levels_read, live, own_key, presets,
+               queue, queue_store, queued_check, quota, room, rotation, round_pull,
+               round_step, run_limit, store, targets, usage_client, waiter)
 from .tick_stamp import LOCK_NAME, STAMP_NAME, read_stamp, stamp_path, state_dir
 
 #: The warning an entry gets whose own preset's run limit its wall-clock bound would cut
@@ -706,8 +714,10 @@ class _Tick:
         if gone.get("queue_jobs"):
             self.lines.append(f"swept {gone['queue_jobs']} ended job(s)")
             sweep_handoffs(self.conn, env=self.env)
-        self.lines += round_pull.pull(self.conn, self.rounds_api, env=self.env)
+        self.lines += round_pull.pull(self.conn, self.rounds_api, env=self.env,
+                                      levels=self._level_reader())
         if not enabled:
+            self._allow_answers()
             self.data["told"] = tell_notices(self.conn, self.teller)
             self.lines.append("the queue is off (queue.enabled): nothing launched")
             self.data["enabled"] = False
@@ -715,9 +725,19 @@ class _Tick:
         self.data["enabled"] = True
         self._pick()
         self._wrap_ups()
+        self._allow_answers()
         self.data["told"] = tell_notices(self.conn, self.teller)
         self._write_room()
         return self._done()
+
+    def _allow_answers(self) -> None:
+        """Read the answer to every request the allow list holds asked (`allow`): a
+        launch's while the list is on, a change's always; the declarer of each answer is
+        told once. Nothing here stops the tick."""
+        from . import allow
+
+        self.lines += allow.read_at_tick(self.conn, found=self.settings,
+                                         teller=self.teller, at=self.at)
 
     def _done(self) -> Ticked:
         if not self.lines:
@@ -906,7 +926,7 @@ class _Tick:
         bases = forkbase.Bases(self)
         if self.entries_read:
             bases.reconcile()
-        order = queue_store.walk_order(queue_store.jobs(self.conn, queue_store.PICKABLE))
+        order = self._by_level(queue_store.jobs(self.conn, queue_store.PICKABLE))
         self._displace(order, running, held_places)
         for job, item, request_id in self.relaunch:
             now = queue_store.get(self.conn, job.seq)
@@ -959,6 +979,62 @@ class _Tick:
             self._started(self._admitted(admission, started), item, running, held_places)
         self._stalls(stalled)
         self._base_pass(bases, running, held_places)
+
+    def _level_reader(self) -> levels_read.Reader:
+        """The pass's one read of the levels, from `rounds_api` when it offers them."""
+        reader = getattr(self, "_levels", None)
+        if reader is None:
+            reader = self._levels = levels_read.Reader(self.rounds_api)
+        return reader
+
+    def _by_level(self, jobs: list[queue_store.Job]) -> list[queue_store.Job]:
+        """`jobs` in walk order by their levels, without those the walk passes over: a
+        parked job loses its stale wait words, and each cause of a level unread is
+        written and told once."""
+        reader = self._level_reader()
+        levels = reader.place(jobs)
+        order = []
+        for job in queue_store.walk_order(jobs, levels):
+            if levels[job.seq].walks:
+                order.append(job)
+            elif levels[job.seq].parked:
+                self._parked(job)
+        self._levels_unread(reader, [job for job in jobs if not levels[job.seq].read])
+        return order
+
+    def _parked(self, job: queue_store.Job) -> None:
+        """Drop a parked job's stored reason and wait clocks, in one write with no
+        event, so nothing stale is shown and its stall clock starts anew."""
+        settings = {k: v for k, v in job.settings.items() if k not in WAIT_KEYS}
+        if job.reason is None and len(settings) == len(job.settings):
+            return
+        queue_store.update(self.conn, job.seq, expect=(job.state,), reason=None,
+                           settings=settings)
+
+    def _levels_unread(self, reader: levels_read.Reader,
+                       unread: list[queue_store.Job]) -> None:
+        """Say each cause of a level unread that holds a job of the walk, and write and
+        tell it once."""
+        for cause in reader.unread.values():
+            mine = [job for job in unread if cause.round_name is None
+                    or (levels_read.tie(job) or ("",))[0] == cause.round_name]
+            if not mine:
+                continue
+            if cause.round_name is None:
+                text = (f"queue: rounds' urgency levels can't be read ({cause.kind}: "
+                        f"{cause.words}); no job tied to a build is picked until they can "
+                        "be.")
+            else:
+                text = (f"queue: the levels of {cause.round_name} can't be read "
+                        f"({cause.kind}: {cause.words}); its jobs are not picked until "
+                        "they can be, or until they are removed.")
+            detail = {"cause": cause.key, "round": cause.round_name, "kind": cause.kind,
+                      "words": cause.words, "jobs": [job.job_id for job in mine]}
+            queue_store.levels_unread(self.conn, cause.key, detail, text,
+                                      at=store.stamp(self.at))
+            where = cause.round_name or "rounds' levels"
+            self.lines.append(f"{len(mine)} job(s) not picked: {where} can't be read "
+                              f"({cause.kind})")
 
     def _displace(self, order: Sequence[queue_store.Job], running: dict[str, int],
                   held_places: dict[str, str]) -> None:
@@ -1117,9 +1193,11 @@ class _Tick:
                           held_places)
 
     def _waiting_bases(self) -> list[queue_store.Job]:
-        return [job for job in queue_store.walk_order(queue_store.jobs(self.conn,
-                                                                       ("waiting",)))
-                if job.settings.get("base")]
+        bases = [job for job in queue_store.jobs(self.conn, ("waiting",))
+                 if job.settings.get("base")]
+        levels = self._level_reader().place(bases)
+        return [job for job in queue_store.walk_order(bases, levels)
+                if levels_read.walks(levels, job)]
 
     def _unaccepted(self, job: queue_store.Job, why: str) -> None:
         """End base job `job`, waiting or launching, which no entry accepts or its
@@ -4396,10 +4474,14 @@ def _running_facts(conn: Any, job: queue_store.Job) -> dict[str, Any]:
     }
 
 
-def listing(*, env: Mapping[str, str] | None = None, room_api: Any = ...) -> queue.Said:
+def listing(*, env: Mapping[str, str] | None = None, room_api: Any = ...,
+            levels: levels_read.Reader | None = None) -> queue.Said:
     """`queue list`: each rotation entry, then the jobs running, waiting in pick order
-    with their reasons and positions, and the last ended. Continuations come first, then
-    waiting jobs, each urgent first, then by rank and added order. Writes nothing."""
+    with their reasons and positions, and the last ended. The waiting jobs walk as the
+    pick walks them: by the level each stands at (`levels`, read from the installed
+    rounds when left out, once the launch log is closed), its rank, continuations before
+    waiting jobs, each urgent first, then by `queue first`'s order and added order; a
+    held job by the group it waits in. Writes nothing."""
     lines: list[str] = ["entries:"]
     entries_data: list[dict[str, Any]] = []
     presets_error: str | None = None
@@ -4515,14 +4597,13 @@ def listing(*, env: Mapping[str, str] | None = None, room_api: Any = ...) -> que
     finally:
         if conn is not None:
             conn.close()
-    waiting = []
-    for group in ("continuing", "waiting"):
-        waiting += sorted(
-            (j for j in jobs if j.state == group or (
-                j.state == "held"
-                and (j.settings.get("held_from") or "waiting") == group)),
-            key=queue_store.walk_key)
-    pos = queue_store.positions(jobs)
+    placed = _listed_levels(jobs, levels)
+    waiting = sorted(
+        (j for j in jobs if j.state in queue_store.PICKABLE or (
+            j.state == "held"
+            and (j.settings.get("held_from") or "waiting") in queue_store.PICKABLE)),
+        key=lambda j: queue_store.walk_key(j, placed))
+    pos = queue_store.positions(jobs, placed)
     lines.append(f"running: {counting.header(found_counts)}")
     lines += [f"  {j.job_id}  on {j.entry}, {_job_kind(j)}, "
               + ("no folder held" if j.is_command and not j.place and not holds_place(j)
@@ -4541,12 +4622,14 @@ def listing(*, env: Mapping[str, str] | None = None, room_api: Any = ...) -> que
               for j in running] or ["  none"]
     lines.append("waiting:")
     lines += [f"  {j.job_id}  {j.state}"
+              + (f", {placed[j.seq].said}" if placed[j.seq].said else "")
               + (", urgent" if j.urgent else "")
               + (", first" if j.first_rank is not None else "")
               + (f", position {pos[j.seq]} of {len(pos)}" if j.seq in pos
                  else ", no position")
               + f", work {j.work}, {_job_kind(j)}"
-              + (f": {j.reason}" if j.reason else "") for j in waiting] or ["  none"]
+              + (f": {_listed_reason(j, placed)}" if _listed_reason(j, placed) else "")
+              for j in waiting] or ["  none"]
     lines.append("ended:")
     lines += [f"  {j.job_id}  {j.state}, {_job_kind(j)}"
               + (f" ({j.reason})" if j.reason else "")
@@ -4559,10 +4642,29 @@ def listing(*, env: Mapping[str, str] | None = None, room_api: Any = ...) -> que
             "running": running_data,
             "waiting": [{**j.as_json(), "position": pos.get(j.seq),
                          "moved_first": j.first_rank is not None,
-                         "urgent": j.urgent} for j in waiting],
+                         "urgent": j.urgent, "reason": _listed_reason(j, placed),
+                         "level": placed[j.seq].level, "rank": placed[j.seq].rank,
+                         "level_read": placed[j.seq].read} for j in waiting],
             "walked": len(pos),
             "ended": [j.as_json() for j in ended]}
     return queue.Said(tuple(lines), data)
+
+
+def _listed_levels(jobs: Sequence[queue_store.Job],
+                   levels: levels_read.Reader | None) -> dict[int, levels_read.Placed]:
+    """Where each waiting, held or continuing job of `jobs` stands, as the pick reads it."""
+    reader = levels if levels is not None else levels_read.Reader()
+    return reader.place([j for j in jobs if j.state in ("waiting", "held", "continuing")])
+
+
+def _listed_reason(job: queue_store.Job,
+                   placed: Mapping[int, levels_read.Placed]) -> str | None:
+    """Why a listed job waits: the walk's words for a parked or unread job that is not
+    held by hand, else its stored reason."""
+    found = placed.get(job.seq)
+    if found is not None and not found.walks and job.state != "held":
+        return found.reason
+    return job.reason
 
 
 def _job_kind(job: queue_store.Job) -> str:

@@ -287,6 +287,7 @@ from .. import directors as _directors
 from .. import directory as _directory
 from .. import kinds as _kinds
 from .. import machine_line as _machine_line
+from .. import name_holders as _name_holders
 from .. import paths as _paths
 from .. import ring as _ring
 from .. import reserved as _reserved_mod
@@ -1159,6 +1160,18 @@ def _reserved(qualified: str) -> tuple[bool, str | None, str | None]:
     return (qualified in rows), module, holder
 
 
+def _held_for_connector(qualified: str) -> bool:
+    """Whether `qualified` is held for the connector now (`name_holders`). A config that
+    can't be read, or any other failure, holds nothing."""
+    try:
+        if not _name_holders.connector_installed():
+            return False
+        return _name_holders.is_held(qualified, _name_holders.held_names(
+            _config.load(), installed=True))
+    except Exception:  # noqa: BLE001 - a question this can't answer holds nothing
+        return False
+
+
 def owner(session_id: str, *, timeout_s: float = READ_DEADLINE) -> Owner:
     """Which identity owns `session_id` now, with its directors (launch-declared and
     policy, `policy_directors` saying which) and whom it awaits. Raises `DaemonOffline`,
@@ -1340,8 +1353,10 @@ class IdentityState:
     `state` is one of `IDENTITY_STATES`: `free`; `held` by a live binding (`holder`, a
     `Holder`); `standing` (a standing identity's directory row, not bound now);
     `reserved` as a send-only name (`module`, None for a name no module owns, and
-    `registered` True for a name a program registered); `retired`; or `offline`, when
-    the daemon can't be asked (`reason` says why). Branch on `state`, never on text."""
+    `registered` True for a name a program registered), or as a name held for the
+    connector and not bound (`module` "connector", `registered` False); `retired`; or
+    `offline`, when the daemon can't be asked (`reason` says why). Branch on `state`,
+    never on text."""
 
     qualified: str
     state: str
@@ -1373,8 +1388,12 @@ class ChatLink:
 def identity_state(name: str, scope: str | None = None, *,
                    timeout_s: float = READ_DEADLINE) -> IdentityState:
     """Whether `name` (in `scope`, else the global identity) is free for a launch to
-    claim, from the daemon's `resolve` and `session` answers and the store's reserved
-    names. `name` may be qualified (`name@scope`) when `scope` is None. Raises
+    claim, from the daemon's `resolve` and `session` answers, the store's reserved
+    names and the names held for the connector (its `[connector]` names while the
+    connector module is installed; a config that can't be read holds none). A held name
+    that is bound answers `held`; one that is not answers `reserved` for the connector,
+    ahead of `standing` and `free`. `name` may be qualified (`name@scope`) when `scope`
+    is None. Raises
     `ValueError` for what is not a name a launch can claim, and `DaemonError` for an
     answer it can't read as a state."""
     name, scope = _launch_name(name, scope)
@@ -1402,6 +1421,8 @@ def identity_state(name: str, scope: str | None = None, *,
     if reserved:
         return IdentityState(qualified, "reserved", module=module,
                              registered=holder == _reserved_mod.PROGRAM_HOLDER)
+    if _held_for_connector(qualified):
+        return IdentityState(qualified, "reserved", module=_name_holders.CONNECTOR_MODULE)
     if answer.get("standing_row"):
         return IdentityState(qualified, "standing")
     return IdentityState(qualified, "free")

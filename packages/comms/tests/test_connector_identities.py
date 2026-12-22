@@ -10,9 +10,10 @@ import os
 import pytest
 from moxi import modules
 
+from moxi_comms import api as comms_api
 from moxi_comms import chat_address as address
-from moxi_comms import connector, directory, machine_line
-from moxi_comms.client import DaemonClient
+from moxi_comms import cli, connector, directory, machine_line, name_holders, wire
+from moxi_comms.client import DaemonClient, DaemonError
 from moxi_comms.connector import mail
 from moxi_comms.connector import tools as tools_mod
 from moxi_comms.connector.link import BOUND, HELD, WAITING, Link
@@ -628,6 +629,47 @@ def test_on_an_older_host_only_identity_is_bound_and_the_others_wait(rig):
         assert directory.standing_row(db, CALL, "global") is not None
     finally:
         db.close()
+
+
+def test_on_an_older_host_the_listed_name_that_waits_unbound_is_held_too(rig):
+    write_config(None, LISTED)
+    comms, provider, _tools = built(interface_3(api))
+
+    async def go():
+        await provider.start(dict(os.environ))
+        try:
+            assert wait_until(lambda: comms.link.bound)
+            assert comms.links[CALL].state == WAITING
+            other = DaemonClient(daemon_socket()).connect()
+            try:
+                with pytest.raises(DaemonError) as caught:
+                    other.bind(name=CALL, global_=True, adapter="claude-shim")
+            finally:
+                other.close()
+            return caught.value, comms_api.identity_state(CALL)
+        finally:
+            await provider.stop()
+
+    refused, state = asyncio.run(go())
+    assert refused.code == wire.NAME_RESERVED
+    assert str(refused) == name_holders.bind_refusal(CALL)
+    assert CALL not in rig.daemon.bindings
+    assert (state.state, state.module) == ("reserved", "connector")
+
+
+def test_a_provisioned_connector_name_cant_be_registered_send_only(rig, capsys):
+    from moxi import exit as moxi_exit
+
+    write_config(None, LISTED)
+    _comms, provider, _tools = built(interface_3(api))
+
+    async def go():
+        await provider.start(dict(os.environ))
+        await provider.stop()
+
+    asyncio.run(go())
+    assert cli.main(["send-only", "add", CALL]) == moxi_exit.REFUSED
+    assert "it is a standing identity" in capsys.readouterr().out
 
 
 def test_the_older_hosts_refusal_says_why_and_that_nothing_was_done(rig):

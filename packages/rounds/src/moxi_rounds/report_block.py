@@ -80,10 +80,22 @@ line asks for one needs the record (`done_when`); here, `until` is refused witho
 `wait` and needed with one, and a `publishable` report's `no` is refused, a no being a
 finding.
 
+**Where a finding goes.** Each open finding of a build or step report, a render
+report's included, carries `goes`, the checker's word for who takes it next: `fix`, a
+code fix a fixer gets with nobody deciding it again; `design`, a change to the design;
+`question`, a question for the operator; `later`, work left for after the build (never
+on a `blocker` or a `major`, which would hold the build for ever). A `fixed` or
+`no-action` finding takes none, and a design report's findings take none.
+`read(file, reread=True)` reads a report written before the key was asked for: its
+open findings read as `lead` (`LEAD`), untagged and the lead's, a word no report may
+write.
+
 **What is checked here** is what the block shows on its own: every key and its value,
 that an id is used once among the findings, the waiting items, the decisions and the
 switches (a majors report's decisions once for each stage), that `switches` and the
-rows agree and a keyless row says what it is, that a decision which forecloses
+rows agree and a keyless row says what it is, that an open finding of a build or step
+report says where it `goes` and no other finding does, and that a blocker or a major
+does not go `later`, that a decision which forecloses
 something is major, that a `publishable` verdict lists no open blocker or major
 finding, that a publishable build report lists no open note, that each decision of
 a majors report is of a stage the report covers, that every finding of a render report
@@ -163,6 +175,15 @@ NEEDS = ("lead", "operator", "none")
 #: A commit as a report names it: its whole hash.
 HEAD = re.compile(r"[0-9a-f]{40}")
 
+#: Where an open finding of a build or step report goes, and what an open finding that
+#: says none reads as on a reread: the lead's.
+FIX = "fix"
+GOES_DESIGN = "design"
+GOES_QUESTION = "question"
+LATER = "later"
+GOES = (FIX, GOES_DESIGN, GOES_QUESTION, LATER)
+LEAD = "lead"
+
 #: A user step's name.
 STEP_NAME = re.compile(r"[a-z0-9-]+")
 
@@ -175,7 +196,9 @@ RENDER = "render"
 class Finding(Entry):
     """Something a pass found: how heavy it is, and whether it is still open. A render
     report's finding names the `page` it was seen on, and `before` says the judge
-    thinks the page had it before the build; None and false on any other report's."""
+    thinks the page had it before the build; None and false on any other report's.
+    `goes` is where an open finding of a build or step report goes, one of `GOES`, or
+    `LEAD` for one a reread finds untagged; None for any other finding."""
 
     id: str
     severity: str
@@ -183,6 +206,7 @@ class Finding(Entry):
     text: str
     page: str | None = None
     before: bool = False
+    goes: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -264,12 +288,23 @@ class ReportBlock(Entry):
 _RENDER_ONLY = {name: f"`{name}` is a key of a finding of a {RENDER} report only"
                 for name in ("page", "before")}
 
+#: Where `goes` belongs, for the refusal of one in a design report.
+_GOES_ONLY = {"goes": "`goes` is a key of a finding of a build or step report only"}
+
 FINDING = Table("finding", "one for each finding; none when the pass found nothing", (
     ident("id", FINDING_ID, "L<n>", "L<n>: a new one takes an id no earlier report used"),
     word("severity", SEVERITIES, "how heavy it is"),
     word("state", STATES, "open while it is not fixed at what the pass read"),
     line("text", "what is wrong, in one line"),
-), elsewhere=_RENDER_ONLY)
+), elsewhere={**_RENDER_ONLY, **_GOES_ONLY})
+
+#: Where an open finding of a build or step report goes.
+_GOES = word("goes", GOES, "on an open finding only: who takes it next; later never on "
+                           "a blocker or a major", required=False)
+
+#: A build report's finding: the shared keys and where an open one goes.
+BUILD_FINDING = Table("finding", FINDING.says, (*FINDING.keys, _GOES),
+                      elsewhere=_RENDER_ONLY)
 
 
 def _page(name: str, says: str) -> Key:
@@ -282,6 +317,7 @@ def _page(name: str, says: str) -> Key:
 #: it before the build.
 STEP_FINDING = Table("finding", FINDING.says, (
     *FINDING.keys,
+    _GOES,
     _page("page", f"a {RENDER} report's findings only, and each of them: the page it "
                   "was seen on, <module> or <module>:<route>"),
     flag("before", f"a {RENDER} report's findings only: true when the page had the "
@@ -384,7 +420,7 @@ def _keys(kind: str) -> tuple[Key, ...]:
 
 
 def _tables(kind: str) -> tuple[Table, ...]:
-    return {DESIGN: (FINDING,), BUILD: (FINDING, WAIT, DECISION, SWITCH, DONE_WHEN),
+    return {DESIGN: (FINDING,), BUILD: (BUILD_FINDING, WAIT, DECISION, SWITCH, DONE_WHEN),
             STEP: (STEP_FINDING, STEP_WAIT), MAJORS: (MAJORS_DECISION,),
             RETRO: (DONE_WHEN,)}[kind]
 
@@ -458,7 +494,7 @@ def read(file: Path | str, *, reread: bool = False) -> ReportBlock:
                               f"give kind = {says.takes}")
         raise BadBlock(found.file, WHAT, [problem])
     problems = (datablock.check(found, _schema(kind, reread=reread))
-                or _between(found, kind))
+                or _between(found, kind) + _goes_problems(found, kind, reread=reread))
     if problems:
         raise BadBlock(found.file, WHAT, problems)
     return ReportBlock(
@@ -469,7 +505,7 @@ def read(file: Path | str, *, reread: bool = False) -> ReportBlock:
         findings=tuple(
             Finding(id=one["id"], severity=one["severity"], state=one["state"],
                     text=one["text"], page=one.get("page"),
-                    before=one.get("before", False),
+                    before=one.get("before", False), goes=_goes_of(kind, one),
                     **_placed(found, ("finding", number), one))
             for number, one in enumerate(data.get("finding", ()))),
         waits=tuple(
@@ -497,6 +533,46 @@ def _done_when(found: Found) -> DoneWhen | None:
     return DoneWhen(answer=one["answer"], ran=one["ran"], saw=one["saw"],
                     until=one.get("until") or None,
                     **_placed(found, ("done_when",), one))
+
+
+def _goes_of(kind: str, one: dict) -> str | None:
+    """Where an open finding of a build or step report goes: its `goes`, or `LEAD` where
+    a reread finds none; None for any other finding."""
+    if kind not in (BUILD, STEP) or one["state"] != OPEN:
+        return None
+    return one.get("goes") or LEAD
+
+
+def _goes_problems(found: Found, kind: str, *, reread: bool) -> list[Problem]:
+    """The problems of `goes` in a build or step report whose keys are right: an open
+    finding that says none (but on a reread), a `later` on a blocker or a major, and a
+    `goes` on a finding that is not open."""
+    if kind not in (BUILD, STEP):
+        return []
+    words = ", ".join(GOES)
+    problems: list[Problem] = []
+    for number, one in enumerate(found.data.get("finding", ())):
+        goes = one.get("goes")
+        if one["state"] == OPEN and goes is None and not reread:
+            problems.append(Problem(
+                found.line_of("finding", number),
+                f"the open finding {one['id']} says nowhere it goes",
+                f"add goes = one of {words}: fix for a fixer, design for a change to "
+                "the design, question for the operator, later for after the build"))
+        elif one["state"] != OPEN and goes is not None:
+            problems.append(Problem(
+                found.line_of("finding", number, "goes"),
+                f"the finding {one['id']} is {one['state']} and gives `goes`, which "
+                "only an open finding has", "take goes out"))
+        elif goes == LATER and one["severity"] in (BLOCKER, MAJOR):
+            problems.append(Problem(
+                found.line_of("finding", number, "goes"),
+                f"the open {one['severity']} {one['id']} goes {LATER}: an open "
+                f"{one['severity']} keeps the build from {PUBLISHABLE}, so one left for "
+                "later would hold it for ever",
+                f"give it goes = one of {FIX}, {GOES_DESIGN}, {GOES_QUESTION}, or lower "
+                "its severity where it is minor"))
+    return problems
 
 
 def _placed(found: Found, at: tuple, entry: dict) -> dict:
@@ -674,6 +750,7 @@ __all__ = ["WHAT", "DESIGN", "BUILD", "STEP", "MAJORS", "RETRO", "KINDS", "PUBLI
            "WEIGHTS", "ANSWER_YES", "ANSWER_NO", "ANSWER_WAIT", "ANSWERS", "DONE_WHEN",
            "DoneWhen", "FINDING_ID", "WAIT_ID", "DECISION_ID", "SWITCH_ID", "SWITCH_KEY",
            "LISTED", "NO_SWITCHES", "SWITCHES", "NEEDS", "HEAD", "STEP_NAME", "RENDER",
+           "FIX", "GOES_DESIGN", "GOES_QUESTION", "LATER", "GOES", "LEAD", "BUILD_FINDING",
            "Finding", "Wait", "Decision", "Switch", "ReportBlock", "FINDING",
            "STEP_FINDING", "WAIT", "STEP_WAIT", "DECISION", "SWITCH", "MAJORS_DECISION",
            "SCHEMAS", "empty", "read"]

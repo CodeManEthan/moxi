@@ -194,6 +194,26 @@ class Profile:
     client_meta: Mapping[str, object] = field(default_factory=dict)
     session_meta: Callable[[Mapping[str, object]], Mapping[str, object]] = \
         lambda _launch: {}
+    #: The `_meta` at the top of `initialize`'s params, beside `clientCapabilities`.
+    initialize_meta: Mapping[str, object] = field(default_factory=dict)
+    #: The key of a new session's `_meta` that takes the start context and the
+    #: instructions as one text, start context first, in place of where `start_context` and
+    #: `instructions` put them; an empty text sends no key. A resume or load puts them
+    #: where those two say.
+    rules_meta_key: str | None = None
+    #: Whether `modes` are set as each session opens and not by an option: each value is
+    #: the field of the session's `_meta` the host sets true on every session/new, resume
+    #: and load of a launch in that mode, or empty for none. The host reads no mode back.
+    modes_at_open: bool = False
+    #: How the host stops one background shell of a session it leaves at a `clear` with
+    #: `stop_shells`: the call's method and params from the session's id and the shell's,
+    #: and the reader of its answer, None for a shell stopped or gone, else why it is left.
+    #: With it the host offers `stop-shells`.
+    stop_shell: tuple[Callable[[str, str], tuple[str, Mapping[str, object]]],
+                      Callable[[object], str | None]] | None = None
+    #: Why the guards can't be shown to see every call with the prompts off, in plain words,
+    #: where the harness has a way past them; the launcher's refusal of prompts off says it.
+    prompts_off_gap: str | None = None
     #: Whether this agent takes systemPrompt.content as ACP content blocks rather than text.
     system_prompt_blocks: bool = False
     #: Where the instructions file goes: `session`, `first-prompt`, or `process-config`.

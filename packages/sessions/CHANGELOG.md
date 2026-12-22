@@ -17,6 +17,10 @@
   the agent id of an `Agent` call's result that is a subagent's end, and
   `Subagent.plugin_steered`, read from a sidecar's `pluginSteered`. Interface 18 is not
   offered. The transcript's subagent ends are read by the same decoding.
+- `Upload`, drawn above the list before the list is read, stays the same button when
+  an empty list's first answer arrives, so a press that went down on it before the answer
+  and comes up after it opens the panel. It did nothing before, since the answer drew a
+  new button in its place.
 - The strict reading of a call reads Copilot's `Read`, `Grep` and `Glob` and Muse's
   `read_file` and `search` by their own fields, and both harnesses' writes through
   `touched_files`. Copilot's `Read` takes `path`. Muse's `search` takes each of its
