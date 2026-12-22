@@ -683,8 +683,15 @@ For that moment, under a millisecond on an idle machine, the run reads as free, 
 nothing again: it says the run is gone and ends. In this terminal on Linux and macOS the
 launch then fails before the harness starts; on any other target the session, whose folder
 is gone, is ended, and the row and the run log say the memory snapshot was removed. On
-Windows this terminal waits for the harness, and the launcher keeps the lock itself. A
-start that fails lets the lock go.
+Windows this terminal waits for the harness, and the launcher keeps the lock itself. The
+lock is let go only once no process of the session is left. A slot launch that fails
+`no-ready`, `screen-not-answered` or `screen-mismatch` leaves Claude Code running in the
+slot, so the holder takes the lock as for a started session; when the session's process
+can't be found, the launcher keeps the lock while its own process lives and says so. A
+start that fails before any process began, or whose process is gone, lets the lock go.
+
+Each run works in a new folder, its own clone, so Claude Code asks whether to trust the
+folder at every launch on a snapshot, even when the live folder is trusted.
 
 A launch from inside a seat that names no snapshot takes the caller's, and works in the
 caller's clone; another name is refused there. Before anything is written a launch is

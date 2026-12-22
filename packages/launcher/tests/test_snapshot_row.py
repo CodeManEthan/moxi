@@ -714,7 +714,7 @@ def test_the_holder_makes_nothing_for_a_run_that_is_gone(tmp_path):
     lock = tmp_path / "runs" / "r1" / "run.lock"
     me = proc.identity(os.getpid())
     done = subprocess.run([sys.executable, "-m", "moxi_launcher.memory_seat", "hold",
-                           str(lock), str(me.pid), repr(me.started)],
+                           str(lock), str(me.pid), repr(me.started), "t0ken"],
                           capture_output=True, text=True, timeout=60)
     assert done.returncode == memory_seat.GONE, done.stdout + done.stderr
     assert "gone" in done.stdout
@@ -768,6 +768,135 @@ def test_a_start_that_fails_lets_the_lock_go(snap, harness, rig, monkeypatch, ho
     assert got.state == "failed"
     assert (snap.path / snapshot.RUNS_DIR / "s1").is_dir()
     assert not files.lock_held(_lock(snap, "s1")) and holders == []
+
+
+#: A Python that starts the real one as its child and waits for it, as a virtual
+#: environment's python.exe does on Windows: the pid its spawner gets is not the holder's.
+STUB = "import subprocess, sys; sys.exit(subprocess.call(sys.argv[1:]))"
+
+
+def test_a_holder_whose_own_pid_isnt_the_spawned_one_still_takes_the_lock(
+        snap, harness, monkeypatch, holders):
+    """The holder is matched by the token on its lines and its own pid read from them,
+    never by the pid the spawn gave: here every holder runs under a stub, on every
+    system, and the lock is still handed over, held while the session runs and free
+    after."""
+    fake_turns.hide(monkeypatch)
+    spawn = memory_seat._spawn
+    monkeypatch.setattr(memory_seat, "_spawn",
+                        lambda argv, **kw: spawn([sys.executable, "-c", STUB, *argv], **kw))
+    got = launch(snap.repo, "h1", target="headless", brief="go")
+    assert got.state in ("started", "ready"), got.line
+    [stub] = holders
+    said = first.run_log("h1", None).read_text()
+    held = [line for line in said.splitlines() if "holds the run lock" in line]
+    assert len(held) == 1, said
+    own = int(held[0].split("pid ", 1)[1].split()[0])
+    assert own != stub
+    wait_for(harness.runs, timeout=30)
+    assert files.lock_held(_lock(snap, "h1"))
+    holder = proc.identity(own)
+    assert holder is not None and proc.alive(holder)
+    harness.end()
+    wait_for(lambda: not files.lock_held(_lock(snap, "h1")), timeout=30)
+    wait_for(lambda: not proc.alive(holder), timeout=30)
+
+
+def _settings(text: str) -> None:
+    path = Layout("launcher").config_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+@pytest.fixture
+def turns(tmp_path, monkeypatch):
+    """turns stood in for behind the launcher's seam, its session never ready."""
+    turns_dir = tmp_path / "fake-turns"
+    turns_dir.mkdir()
+    monkeypatch.setenv(first.TURNS_ENV, "launcher_fake_turns")
+    monkeypatch.setenv(fake_turns.DIR, str(turns_dir))
+    (turns_dir / "script.json").write_text(json.dumps({"ready": "timeout"}))
+
+
+#: A slot start that fails while its harness may still run in the slot, by its reason.
+LEFT_RUNNING = {
+    first.NO_READY: ({}, {}),
+    "screen-not-answered": ("[startup]\nwait_s = 3\ntrust_dialog = false\n",
+                            {"frames": [{"screen": "CLAUDE_TRUST_DIR"}]}),
+    "screen-mismatch": ("[startup]\nwait_s = 3\ntrust_dialog = true\n",
+                        {"frames": [{"screen": "CLAUDE_TRUST_DIR"}],
+                         "answers": [{"outcome": "mismatch", "why": "no option row"}]}),
+}
+
+
+@pytest.mark.parametrize("reason", sorted(LEFT_RUNNING))
+def test_a_slot_start_that_fails_while_its_session_runs_keeps_the_lock(
+        snap, harness, rig, turns, reason, holders):
+    """The lock is let go only once no process of the session is left: a slot launch that
+    fails while its harness stays in the slot hands the lock to the holder, so the run
+    reads as running and memory refuses to remove it until the session ends."""
+    settings, plan = LEFT_RUNNING[reason]
+    if settings:
+        _settings(settings)
+    rig.plan(run=True, **plan)
+    got = launch(snap.repo, "s1", target="slot", brief="go")
+    assert (got.state, got.reason) == ("failed", reason), got.line
+    [seen] = wait_for(harness.runs, timeout=30)
+    lock = _lock(snap, "s1")
+    assert files.lock_held(lock) and len(holders) == 1
+    assert snapshot.find(snap.name).running == ("s1",)
+    with pytest.raises(snapshot.Refused):
+        snapshot.remove(snap.name)
+    assert (snap.path / snapshot.RUNS_DIR / "s1").is_dir()
+    harness.end()
+    wait_for(lambda: not files.lock_held(lock), timeout=30)
+    assert snapshot.find(snap.name).running == ()
+    snapshot.remove(snap.name)
+    assert not os.path.lexists(snap.path)
+    assert seen["pid"]
+
+
+def _dead_pid() -> int:
+    done = subprocess.Popen([sys.executable, "-c", "pass"])
+    done.wait(timeout=60)
+    assert proc.identity(done.pid) is None
+    return done.pid
+
+
+@pytest.mark.parametrize("reason", sorted(LEFT_RUNNING))
+def test_a_slot_start_that_fails_once_its_session_is_gone_lets_the_lock_go(
+        snap, harness, rig, turns, reason, holders):
+    settings, plan = LEFT_RUNNING[reason]
+    if settings:
+        _settings(settings)
+    rig.plan(pane_pid=_dead_pid(), **plan)
+    got = launch(snap.repo, "s1", target="slot", brief="go")
+    assert (got.state, got.reason) == ("failed", reason), got.line
+    assert not files.lock_held(_lock(snap, "s1")) and holders == []
+    assert snapshot.find(snap.name).running == ()
+    snapshot.remove(snap.name)
+    assert not os.path.lexists(snap.path)
+
+
+def test_a_slot_start_whose_session_cant_be_found_keeps_the_lock_and_says_so(
+        snap, harness, rig, turns, holders):
+    """No pid in the start, the row or the slot: the session may still run, so the lock
+    stays in the launcher's process, and the launch's line says so."""
+    rig.plan(pane_pid=0)
+    got = launch(snap.repo, "s1", target="slot", brief="go")
+    assert (got.state, got.reason) == ("failed", first.NO_READY), got.line
+    assert "stays held only while the launcher's process lives" in got.line
+    lock = _lock(snap, "s1")
+    try:
+        assert files.lock_held(lock) and holders == []
+        with pytest.raises(snapshot.Refused):
+            snapshot.remove(snap.name)
+    finally:
+        kept = [run for run in memory_seat._KEPT if run.lock_path == lock]
+        for run in kept:
+            memory_seat._KEPT.remove(run)
+            run.release()
+    assert not files.lock_held(lock)
 
 
 # -- again, and from the row --------------------------------------------------------------
