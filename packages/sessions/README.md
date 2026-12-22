@@ -239,6 +239,12 @@ harness's own name for the line. A field the harness did not write is `UNKNOWN`,
 neither None nor 0 and refuses to be read as true or false or added to a number, so an
 unknown never turns into a zero by accident.
 
+Codex's lists of line kinds and line-1 keys were checked against Codex 0.153.0 and
+0.172.0 (`codex.CHECKED_VERSIONS`). When the newest rollout was written by a later Codex
+and holds a line kind or line-1 key these lists don't know, `moxi doctor sessions` says so
+in one `warn` row, `codex`, naming the version and those names, never their content: cache
+reads such sessions as `unknown` until Moxi is updated.
+
 The record fields follow the OpenTelemetry GenAI semantic conventions where those have a
 name: `session_id`, `model`, `provider`, `request_id`, the token counts and a tool's
 `name` and `call_id` are the tails of the `gen_ai.*` attributes. They were checked
