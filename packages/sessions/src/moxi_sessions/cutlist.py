@@ -52,17 +52,28 @@ in its file, or with none after it just after the last dated record before it, o
 none in the file the file's last-modified time; for a `tool-results` file the file's
 last-modified time. Cut at that time, a session keeps no hit's line.
 
-Nothing here writes anywhere but the cut list's own path; every transcript, account and
-archive file is opened read only.
+**A copy of a cut session (`copy_cut_session`).** A session's entries, each up to its byte
+and checked against its hash, written under a new session id into the live home the harness
+has in a given environment, where it looks for the sessions of a working folder, so the
+harness started with that environment can resume the copy: its main file last, through a
+staging folder, whole or not at all, never over a file that is there. `cut_list_holds` says
+whether a list holds a session of a harness to copy.
+
+Nothing else here writes anywhere but the cut list's own path; every transcript, account
+and archive file is opened read only.
 """
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import math
 import os
 import re
+import secrets
+import time
+import uuid
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -71,6 +82,7 @@ from typing import Any
 
 from moxi.files import atomic_write
 
+from . import claude, pi
 from .claude import parse_line, parse_timestamp
 from .shape import CLAUDE, CODEX, HARNESSES, PI
 from .source import ARCHIVE, COWORK, LIVE, Source
@@ -612,6 +624,370 @@ def check_cut_list(path: str | os.PathLike) -> CutListCheck:
                         short_sessions=tuple(short))
 
 
+# --- copying a cut session ----------------------------------------------------------------
+
+#: How long a Claude Code project folder's name may be before Claude Code shortens it.
+CLAUDE_PROJECT_NAME_CHARS = 200
+#: The folder a copy is staged in, under the harness's root, before it is put in place.
+COPY_STAGE = ".moxi-copy-{id}"
+
+_UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
+                   r"[0-9a-fA-F]{12}")
+_CODEX_NAME = re.compile(r"^rollout-(?P<y>\d{4})-(?P<m>\d{2})-(?P<d>\d{2})T[\d-]+-"
+                         r"(?P<thread>" + _UUID.pattern + r")(?P<rest>(?:_[^/]*)?\.jsonl)$")
+
+
+class CopyRefused(ValueError):
+    """A cut session that can't be copied as asked, with the reason; nothing was
+    written."""
+
+
+def claude_project_name(work_dir: str) -> str:
+    """The folder Claude Code keeps the sessions of `work_dir` in, under its projects
+    root: every UTF-16 unit that is not an ASCII letter or digit made `-`, and past
+    `CLAUDE_PROJECT_NAME_CHARS` characters cut there with `-` and a hash of the folder
+    after it, as Claude Code names it."""
+    name = "".join(ch if ch.isascii() and ch.isalnum() else "-" * (2 if ord(ch) > 0xFFFF
+                                                                     else 1)
+                   for ch in work_dir)
+    if len(name) <= CLAUDE_PROJECT_NAME_CHARS:
+        return name
+    units = work_dir.encode("utf-16-le")
+    value = 0
+    for index in range(0, len(units), 2):
+        value = ((value << 5) - value + int.from_bytes(units[index:index + 2], "little"))
+        value = (value + 2**31) % 2**32 - 2**31
+    return f"{name[:CLAUDE_PROJECT_NAME_CHARS]}-{_base36(abs(value))}"
+
+
+def _base36(number: int) -> str:
+    digits = "0123456789abcdefghijklmnopqrstuvwxyz"
+    out = ""
+    while True:
+        number, rest = divmod(number, 36)
+        out = digits[rest] + out
+        if number == 0:
+            return out
+
+
+def _new_id(like: str) -> str:
+    """A fresh session id of the shape of `like`: a time-ordered UUID (version 7) for a
+    version 7 id, a random one (version 4) for any other."""
+    if _UUID.fullmatch(like) and like[14] == "7":
+        stamp = (time.time_ns() // 1_000_000).to_bytes(6, "big")
+        raw = bytearray(stamp + secrets.token_bytes(10))
+        raw[6] = 0x70 | (raw[6] & 0x0F)
+        raw[8] = 0x80 | (raw[8] & 0x3F)
+        return str(uuid.UUID(bytes=bytes(raw)))
+    return str(uuid.uuid4())
+
+
+def _read_cut(entry: CutEntry) -> bytes:
+    """The bytes of `entry`'s file up to its byte, from its live file or else its archive
+    copy, checked against the entry's hash as read. Raises `CopyRefused` naming the file
+    when it changed since the cut or is gone."""
+    said = check_entry(entry)
+    if said.ok and said.path is not None:
+        try:
+            with open(said.path, "rb") as fh:
+                data = fh.read(entry.byte)
+        except OSError as exc:
+            raise CopyRefused(f"{said.path} can't be read ({exc.strerror or exc})") from None
+        tail = hashlib.sha256(data[-TAIL_BYTES:]).hexdigest()
+        if len(data) == entry.byte and tail == entry.tail_sha256:
+            return data
+    if said.reason == GONE:
+        where = entry.path if entry.archive is None else f"{entry.path} and {entry.archive}"
+        raise CopyRefused(f"{where}: gone since the snapshot")
+    raise CopyRefused(f"{entry.path}: changed since the snapshot")
+
+
+def _cwd_of(data: bytes) -> str | None:
+    """The first working folder a session file's records name (a Claude Code line's or Pi
+    header's `cwd`, a Codex line's `payload.cwd`)."""
+    for raw in data.splitlines():
+        obj = parse_line(raw)
+        if not isinstance(obj, dict):
+            continue
+        for holder in (obj, obj.get("payload")):
+            if isinstance(holder, dict) and isinstance(holder.get("cwd"), str):
+                return holder["cwd"]
+    return None
+
+
+def _moved(value: str, base: str, work_dir: str) -> str:
+    """`value`, a working folder, moved from under `base` to under `work_dir`; as it was
+    when it lies under neither."""
+    if value == base:
+        return work_dir
+    for sep in ("/", "\\"):
+        if base and value.startswith(base.rstrip(sep) + sep):
+            return work_dir.rstrip("/\\") + value[len(base.rstrip(sep)):]
+    return value
+
+
+def _swap_ids(value: Any, ids: Mapping[str, str]) -> tuple[Any, bool]:
+    """`value` with every string that is one of `ids`' keys (case folded) made its new
+    id, and whether anything changed."""
+    if isinstance(value, str):
+        new = ids.get(value.lower())
+        return (value, False) if new is None else (new, True)
+    if isinstance(value, dict):
+        changed = False
+        out = {}
+        for key, item in value.items():
+            out[key], one = _swap_ids(item, ids)
+            changed = changed or one
+        return out, changed
+    if isinstance(value, list):
+        changed = False
+        items = []
+        for item in value:
+            new_item, one = _swap_ids(item, ids)
+            items.append(new_item)
+            changed = changed or one
+        return items, changed
+    return value, False
+
+
+def _rewritten(data: bytes, ids: Mapping[str, str], base: str | None,
+               work_dir: str) -> bytes:
+    """A session file's lines with each session or thread id `ids` names made its new id
+    and each working folder (`cwd`, a Codex line's `payload.cwd`) under `base` moved under
+    `work_dir`. A line that changes is written again as compact JSON; every other line,
+    and one that doesn't decode, keeps its bytes."""
+    out = []
+    for raw in data.splitlines(keepends=True):
+        body = raw.rstrip(b"\r\n")
+        obj = parse_line(body) if body.lstrip()[:1] == b"{" else None
+        if not isinstance(obj, dict):
+            out.append(raw)
+            continue
+        new, changed = _swap_ids(obj, ids)
+        if base is not None:
+            for holder in (new, new.get("payload")):
+                if isinstance(holder, dict) and isinstance(holder.get("cwd"), str):
+                    moved = _moved(holder["cwd"], base, work_dir)
+                    if moved != holder["cwd"]:
+                        holder["cwd"] = moved
+                        changed = True
+        if not changed:
+            out.append(raw)
+            continue
+        text = json.dumps(new, ensure_ascii=False, separators=(",", ":"))
+        out.append(text.encode("utf-8") + raw[len(body):])
+    return b"".join(out)
+
+
+def _claude_dest(entry: CutEntry, new: str, project_dir: Path) -> Path:
+    """Where a Claude Code entry's copy goes: the main file as `<new>.jsonl` in the
+    project folder, a subagent's or saved tool output under `<new>/`, at the place it has
+    under the session's own folder."""
+    parts = entry.rel_path.split("/")
+    old = entry.session.lower()
+    if entry.role == MAIN and parts[-1].lower() == f"{old}.jsonl":
+        return project_dir / f"{new}.jsonl"
+    for index, part in enumerate(parts[:-1]):
+        if part.lower() == old:
+            return project_dir.joinpath(new, *parts[index + 1:])
+    raise CopyRefused(f"{entry.path} lies in no folder of session {entry.session}, so its "
+                      "copy can't be placed")
+
+
+def _codex_dest(entry: CutEntry, ids: Mapping[str, str], root: Path) -> Path:
+    """Where a Codex rollout's copy goes: under `<root>/YYYY/MM/DD` of its name's date,
+    named for its thread's new id."""
+    name = entry.rel_path.rsplit("/", 1)[-1]
+    found = _CODEX_NAME.match(name)
+    if found is None:
+        raise CopyRefused(f"{entry.path} is not named as a Codex rollout, so its copy "
+                          "can't be placed")
+    thread = found.group("thread")
+    renamed = name[:found.start("thread")] + ids[thread.lower()] + found.group("rest")
+    return root / found.group("y") / found.group("m") / found.group("d") / renamed
+
+
+def _pi_dest(entry: CutEntry, new: str, session_dir: Path) -> Path:
+    name = entry.rel_path.rsplit("/", 1)[-1]
+    found = pi.FILE_RE.match(name)
+    if found is None:
+        raise CopyRefused(f"{entry.path} is not named as a Pi session file, so its copy "
+                          "can't be placed")
+    return session_dir / f"{found.group('time')}_{new}.jsonl"
+
+
+def _thread_of(entry: CutEntry) -> str | None:
+    found = _CODEX_NAME.match(entry.rel_path.rsplit("/", 1)[-1])
+    return found.group("thread") if found else None
+
+
+def cut_list_holds(cut_list: str | os.PathLike, session: str, *, harness: str) -> bool:
+    """Whether the cut list at `cut_list` holds an entry for `session` (its id in any case)
+    of `harness`. Reads the list alone, not the files it names. Raises OSError when the list
+    can't be read and `BadCutList` when it isn't one."""
+    wanted = _key(session)
+    return any(entry.harness == harness and _key(entry.session) == wanted
+               for entry in load(cut_list).entries)
+
+
+def copy_cut_session(cut_list: str | os.PathLike, session: str, *, work_dir: str,
+                     env: Mapping[str, str] | None = None) -> str:
+    """Copy the cut list's entries for `session`, each up to its byte, under a new session
+    id into the live home the harness has in `env`, where it looks for the sessions of
+    `work_dir`, and return the new id. `env` is the environment the harness that resumes
+    the copy starts with, this process's with None.
+
+    * Claude Code: `<projects root>/<project>/<new>.jsonl` (`claude_project_name`), its
+      subagents and saved tool output under `<new>/` at the places they have under the
+      session's folder.
+    * Codex: `<sessions root>/YYYY/MM/DD/rollout-<time>-<new>.jsonl`, the date and time
+      the source rollout's name gives. Only the session's own entries are copied: a thread
+      Codex spawned is a session of its own in the list, copied by its own id.
+    * Pi: `<time>_<new>.jsonl` in the folder Pi looks in for `work_dir`
+      (`moxi_sessions.source.pi_session_dir`).
+
+    The roots are the harness's own rule over `env`. The source is read where its entry
+    says it lies, whatever home that is in. A new id has the shape of the old one
+    (time-ordered for a version 7 UUID). In each record the old session id, and the thread
+    id a copied rollout's name gives, become the new ones wherever a value is exactly one,
+    and a working folder (`cwd`, a Codex line's `payload.cwd`) at or under the one the
+    session's first record names moves to `work_dir`; a line that changes is written again
+    as compact JSON, and every other line keeps its bytes. Saved tool output is copied as
+    it is.
+
+    Every entry is read from its live file or else its archive copy and checked against
+    its hash before anything is written. The files are written in a staging folder under
+    the harness's root (`COPY_STAGE`) and moved into place, the session's main file last;
+    a copy that fails takes back what it placed, so the copy is there whole or not at all,
+    and no file that is there is ever written over. On Windows a place past 260 characters
+    is written as any other. The source files are only read.
+
+    Raises `CopyRefused` (a ValueError) for a session the list holds no entry for, an
+    entry changed or gone since the cut (naming the file), or a file whose copy can't be
+    placed; `BadCutList` and OSError when the list can't be read; OSError when the copy
+    can't be written."""
+    from .source import codex_root, pi_session_dir
+
+    if not isinstance(work_dir, str) or not work_dir:
+        raise CopyRefused("a copy needs the working folder it is for")
+    env = os.environ if env is None else env
+    listed = load(cut_list)
+    wanted = _key(str(session))
+    entries = [e for e in listed.entries if _key(e.session) == wanted]
+    if not entries:
+        raise CopyRefused(f"the cut list {cut_list} holds no entry for session {session}")
+    harnesses = {e.harness for e in entries}
+    if len(harnesses) != 1:
+        raise CopyRefused(f"the cut list {cut_list} holds session {session} for more than "
+                          f"one harness ({', '.join(sorted(harnesses))})")
+    harness = entries[0].harness
+    datas = [_read_cut(entry) for entry in entries]
+    new = _new_id(entries[0].session)
+    ids = {wanted: new}
+    if harness == CODEX:
+        for entry in entries:
+            thread = _thread_of(entry)
+            if thread is not None and thread.lower() not in ids:
+                ids[thread.lower()] = _new_id(thread)
+    main_index = next((i for i, e in enumerate(entries)
+                       if e.role == MAIN and (harness != CODEX
+                                              or (_thread_of(e) or "").lower() == wanted)),
+                      None)
+    if main_index is None:
+        raise CopyRefused(f"the cut list {cut_list} holds no main file of session {session}")
+    base = _cwd_of(datas[main_index])
+    if harness == CLAUDE:
+        root = claude.projects_root(env)
+        project_dir = root / claude_project_name(work_dir)
+        dests = [_claude_dest(entry, new, project_dir) for entry in entries]
+    elif harness == CODEX:
+        root = codex_root(env)
+        dests = [_codex_dest(entry, ids, root) for entry in entries]
+    else:
+        root = session_dir = pi_session_dir(work_dir, env)
+        dests = [_pi_dest(entry, new, session_dir) for entry in entries]
+    if len(set(dests)) != len(dests):
+        raise CopyRefused(f"two files of session {session} would be copied to one place")
+    bodies = [data if entry.role == TOOL_RESULT else _rewritten(data, ids, base, work_dir)
+              for entry, data in zip(entries, datas, strict=True)]
+    order = [i for i in range(len(entries)) if i != main_index] + [main_index]
+    _place(root, new, [(dests[i], bodies[i]) for i in order])
+    return new
+
+
+def _long_form(path: Path) -> Path:
+    """`path` as a call takes it at any length: on Windows its absolute long form
+    (`\\\\?\\C:\\...`, `\\\\?\\UNC\\server\\share\\...` for a share), since there a plain
+    path stops at 260 characters unless the system has long paths turned on; elsewhere
+    `path` as it is."""
+    if os.name != "nt":
+        return path
+    text = os.path.abspath(path)
+    if text.startswith(("\\\\?\\", "\\\\.\\")):
+        return Path(text)
+    if text.startswith("\\\\"):
+        return Path("\\\\?\\UNC\\" + text[2:])
+    return Path("\\\\?\\" + text)
+
+
+def _place(root: Path, new: str, files: Sequence[tuple[Path, bytes]]) -> None:
+    """Write `files` whole or not at all: each into a staging folder under `root`, then
+    each moved to its place in order, refusing a place that is taken. A failure takes back
+    every file placed and every folder made, and removes the staging folder. Each path is
+    used in its long form: a harness's folder name holds the whole working folder, so on
+    Windows a place can pass 260 characters, where the harnesses read and write too."""
+    import shutil
+
+    root = _long_form(root)
+    for dest, _body in files:
+        if os.path.lexists(_long_form(dest)):
+            raise CopyRefused(f"{dest} is there already, and a copy never writes over a "
+                              "session")
+    made: list[Path] = []
+    placed: list[Path] = []
+
+    def make_dirs(path: Path) -> None:
+        missing = []
+        while not path.exists():
+            missing.append(path)
+            if path.parent == path:
+                break
+            path = path.parent
+        for new_dir in reversed(missing):
+            new_dir.mkdir()
+            made.append(new_dir)
+
+    staging_dir = root / COPY_STAGE.format(id=new)
+    try:
+        make_dirs(root)
+        staging_dir.mkdir()
+        made.append(staging_dir)
+        staged = []
+        for number, (dest, body) in enumerate(files):
+            part = staging_dir / f"{number}.part"
+            atomic_write(part, body, mode=0o600)
+            staged.append((part, dest))
+        for part, dest in staged:
+            place = _long_form(dest)
+            make_dirs(place.parent)
+            if os.path.lexists(place):
+                raise CopyRefused(f"{dest} is there already, and a copy never writes over "
+                                  "a session")
+            os.rename(part, place)
+            placed.append(place)
+    except BaseException:
+        for place in reversed(placed):
+            with contextlib.suppress(OSError):
+                os.unlink(place)
+        if staging_dir in made:
+            shutil.rmtree(staging_dir, ignore_errors=True)
+        for made_dir in reversed(made):
+            with contextlib.suppress(OSError):
+                made_dir.rmdir()
+        raise
+    shutil.rmtree(staging_dir, ignore_errors=True)
+
+
 # --- the marker sweep ---------------------------------------------------------------------
 
 _WORD = re.compile(r"\w+")
@@ -795,8 +1171,11 @@ def find_markers(at: Any, markers: Sequence[str], *,
                       left_out=_left_out(named), problems=tuple(plan.problems))
 
 
-__all__ = ["BadCutList", "CHANGED", "CUT_HARNESSES", "CutEntry", "CutList", "CutListCheck",
+__all__ = ["BadCutList", "CHANGED", "CLAUDE_PROJECT_NAME_CHARS", "COPY_STAGE", "CUT_HARNESSES",
+           "CopyRefused", "CutEntry", "CutList", "CutListCheck",
            "CutListMade", "EntryCheck", "GONE", "MAIN", "MTIME_SLACK_S", "MarkerHit", "MarkerHits", "ROLES",
            "SUBAGENT", "TAIL_BYTES", "TOOL_RESULT", "TOOL_RESULTS_DIR", "VERSION",
-           "check_cut_list", "check_entry", "cut_byte", "find_markers", "load", "make_cut_list", "moment_of",
+           "check_cut_list", "check_entry", "claude_project_name", "copy_cut_session", "cut_byte",
+           "cut_list_holds",
+           "find_markers", "load", "make_cut_list", "moment_of",
            "tail_sha256"]

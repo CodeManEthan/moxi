@@ -8,11 +8,13 @@ and the guard's warning line. Every harness is a stand-in."""
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import importlib
 import itertools
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -24,9 +26,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from moxi import files, modules, proc
+from moxi import config, files, modules, proc
 from moxi.paths import Layout
-from moxi_dev.testing import console_script, wait_for
+from moxi_dev.testing import console_script, short_root, wait_for
 
 import launcher_fake_slots as fake_slots
 import launcher_fake_turns as fake_turns
@@ -132,7 +134,21 @@ def tree(top: Path) -> dict[str, str]:
 
 
 @pytest.fixture(autouse=True)
-def live_index():
+def top_dir(tmp_path, monkeypatch):
+    """The folder a test's repo and homes lie in: its own `tmp_path`, and on Windows its
+    short directory, memory's home among them. Under `tmp_path` a file in a run's clone,
+    and a session's copy, whose folder is named for the clone's whole path, pass 260
+    characters, which git and sessions' `find` don't read there while long paths are off
+    (sessions' tests place a longer copy)."""
+    if not WINDOWS:
+        return tmp_path
+    top = Path(os.path.realpath(short_root()))
+    monkeypatch.setenv("MOXI_MEMORY_HOME", str(top / "m"))
+    return top
+
+
+@pytest.fixture(autouse=True)
+def live_index(top_dir):
     """A live index whose first full read is done: what a cut asks before it copies."""
     with index.writer() as w:
         conn = w.connect()
@@ -141,11 +157,11 @@ def live_index():
 
 
 @pytest.fixture
-def snap(tmp_path):
+def snap(top_dir):
     """A memory snapshot `p5` memory cut of a live index holding one session read before
     the moment, a notes root with one note, and a repo with one commit; then, in the live
     places, a later session and a later note on the same word."""
-    repo = _repo(tmp_path / "proj")
+    repo = _repo(top_dir / "proj")
     root = _notes_root()
     notes = root / "proj"
     notes.mkdir()
@@ -978,6 +994,437 @@ def test_a_codex_seat_takes_no_writable_roots_from_the_live_project(
     place = str(scratch.place_of("r1"))
     assert given() == [own, place]
     assert given(memory_snapshot=None) == [project, place]
+
+
+# -- the main session as a copy of a cut session ------------------------------------------
+
+#: A Codex thread the memory snapshot `p7` holds.
+THREAD = "0190a000-0000-7000-8000-00000000c0d1"
+#: turns' own answer whether its Codex host can start, which conftest stands in for in
+#: every test, and the reason it gives on Windows.
+TURNS_REFUSAL = presets.codex_host_refusal
+NO_HOST = "it doesn't run on Windows yet"
+
+
+@pytest.fixture
+def homes(top_dir, monkeypatch):
+    """The folder of each harness's home, set before the snapshot is cut."""
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(top_dir / "claude-home"))
+    monkeypatch.setenv("CODEX_HOME", str(top_dir / "codex-home"))
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(top_dir / "pi-home"))
+    monkeypatch.delenv("PI_CODING_AGENT_SESSION_DIR", raising=False)
+    return top_dir
+
+
+def copies(harness_name: str) -> dict[str, str]:
+    """Every file under a harness's live root, with its bytes' hash."""
+    top = sessions.root(harness_name)
+    return tree(top) if top.is_dir() else {}
+
+
+def codex_seat_refused(monkeypatch, wanted: LaunchRequest, runs_dir: Path) -> None:
+    """The Codex launch `wanted` is refused with turns' reason its Codex host can't start,
+    in a window and headless, with no row, no run under `runs_dir` and no copy. On Windows
+    the reason is turns' own answer; elsewhere it is stood in for."""
+    monkeypatch.setattr(presets, "codex_host_refusal",
+                        TURNS_REFUSAL if WINDOWS else lambda: NO_HOST)
+    monkeypatch.setattr(presets, "_codex_extra_installed", lambda: True)
+    monkeypatch.setattr(presets, "codex_host", lambda: None)
+    live = copies("codex")
+    for target, problem in (
+            ("terminal", "a Codex launch in a window runs under turns' Codex host, which "
+                         f"can't start here: {NO_HOST}"),
+            ("headless", "only turns' Codex host resumes a Codex thread, and it can't start "
+                         f"here: {NO_HOST}")):
+        typed = {**wanted.typed, "target": target, "brief": "b"}
+        with pytest.raises(memory_seat.catalog.Refused) as caught:
+            api.launch(dataclasses.replace(wanted, typed=typed))
+        assert problem in caught.value.problem and caught.value.hint
+        assert row(wanted.request_id) is None and os.listdir(runs_dir) == []
+        assert copies("codex") == live
+
+
+def _argv(rid: str) -> list[str]:
+    return json.loads(row(rid).argv_json)
+
+
+def test_a_seat_resumes_a_copy_of_the_cut_session_in_its_runs_clone(
+        homes, snap, recorded, harness):
+    projects = sessions.root("claude")
+    live = copies("claude")
+    shown = api.preview(request(snap.repo, "r1", memory_snapshot_session=SESSION))
+    assert shown.argv[shown.argv.index("--resume") + 1] == SESSION
+    assert any("made under a new id when the launch starts" in w for w in shown.warnings)
+    assert copies("claude") == live and runs_of(snap) == []
+
+    got = launch(snap.repo, "r1", memory_snapshot_session=SESSION)
+
+    assert got.state == "started"
+    new = row("r1").session_id
+    assert new and new != SESSION and got.session_id == new
+    [start] = recorded
+    seat_dir = snap.path / snapshot.RUNS_DIR / "r1" / "work" / "proj"
+    assert start["cwd"] == str(seat_dir) and (seat_dir / "readme.md").is_file()
+    assert start["argv"][start["argv"].index("--resume") + 1] == new
+    assert "--session-id" not in start["argv"] and _argv("r1") == list(got.argv)
+    seen = os.path.realpath(seat_dir)
+    # Claude Code keeps a folder's sessions under its path with each other character `-`.
+    copy = projects / re.sub(r"[^A-Za-z0-9]", "-", seen) / f"{new}.jsonl"
+    text = copy.read_text(encoding="utf-8")
+    assert BEFORE in text and AFTER not in text
+    lines = [json.loads(line) for line in text.splitlines()]
+    assert {line["sessionId"] for line in lines} == {new}
+    assert {line["cwd"] for line in lines} == {seen}
+    assert {k: v for k, v in copies("claude").items() if k in live} == live
+    [hit] = sessions.find("claude", new).hits
+    assert hit.source.path == str(copy)
+    assert row("r1").values[memory_seat.SESSION_ROW] == SESSION
+    assert any(new in w and SESSION in w for w in got.warnings)
+    # The start listener records the session the seat starts, the copy, as the run's.
+    listener = importlib.import_module("moxi_memory.listener")
+    assert listener.record_seat(SimpleNamespace(harness="claude", session_id=new,
+                                                env=start["env"]))
+    ledger = [json.loads(line) for line in
+              snapshot.ledger_path().read_text(encoding="utf-8").splitlines()]
+    assert {(line["session"], line["run"]) for line in ledger} >= {(new, "r1")}
+
+
+@pytest.mark.parametrize("harness_name", ["codex", "pi"])
+def test_a_codex_or_pi_seat_resumes_its_copy_where_the_harness_looks(
+        homes, snap, recorded, harness, monkeypatch, harness_name):
+    """On Windows, where turns' Codex host doesn't run, the Codex seat is refused."""
+    if harness_name == "codex":
+        session, flag = THREAD, "--resume"
+        kept = T.CodexRollout(sessions.root("codex"), thread_id=THREAD, start=START,
+                              cwd=str(snap.repo))
+    else:
+        session, flag = "0190d000-0000-7000-8000-0000000000e1", "--session"
+        kept = T.PiSession(
+            sessions.root("pi"), session_id=session, start=START, cwd=str(snap.repo))
+        console_script(harness.out.parent / "bin", "pi", WAITING)
+    kept.user(f"{BEFORE} before the moment")
+    kept.clock = AT + 30
+    kept.user(f"{AFTER} after it")
+    kept.write()
+    p7 = snapshot.add(snapshot.Ask(name="p7", at=AT, repo_dirs=(str(snap.repo),))).path
+    wanted = request(snap.repo, "r1", memory_snapshot="p7", memory_snapshot_session=session,
+                     harness=harness_name)
+    if harness_name == "codex" and WINDOWS:
+        codex_seat_refused(monkeypatch, wanted, p7 / snapshot.RUNS_DIR)
+        return
+
+    got = api.launch(wanted)
+
+    new = row("r1").session_id
+    assert got.state == "started" and new and new != session
+    [start] = recorded
+    assert start["argv"][start["argv"].index(flag) + 1] == new
+    [hit] = sessions.find(harness_name, new).hits
+    copy = Path(hit.source.path)
+    seen = os.path.realpath(start["cwd"])
+    if harness_name == "codex":
+        # Codex finds a thread's rollout three folders down: its year, month and day.
+        assert copy.parent.parent.parent.parent == sessions.root("codex")
+        assert json.loads(copy.read_text(encoding="utf-8").splitlines()[0])["payload"][
+            "cwd"] == seen
+    else:
+        # Pi keeps a folder's sessions under the folder's path with `/`, `\` and `:` `-`.
+        assert copy.parent == sessions.root("pi") / (
+            "--" + re.sub(r"[/\\:]", "-", seen.lstrip("/")) + "--")
+    text = copy.read_text(encoding="utf-8")
+    assert BEFORE in text and AFTER not in text
+
+
+def test_with_the_row_empty_the_launch_composes_as_without_it(
+        homes, snap, recorded, harness):
+    live = copies("claude")
+    plain = api.preview(request(snap.repo, "r1", sid=PARENT_SID))
+    empty = api.preview(request(snap.repo, "r1", sid=PARENT_SID,
+                                memory_snapshot_session=""))
+    assert empty.argv == plain.argv and dict(empty.env) == dict(plain.env)
+    assert empty.warnings == plain.warnings
+
+    launch(snap.repo, "r1", sid=PARENT_SID, memory_snapshot_session="")
+
+    assert _argv("r1") == list(plain.argv) and row("r1").session_id == PARENT_SID
+    assert copies("claude") == live
+
+
+#: The variable that names each harness's home.
+HOME_ENVS = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME",
+             "pi": "PI_CODING_AGENT_DIR"}
+
+
+def _held_session(harness_name: str, root: Path, cwd: Path) -> str:
+    """A session of `harness_name` under `root`, said before and after the moment."""
+    if harness_name == "claude":
+        session = "0190b000-0000-7000-8000-00000000c0a1"
+        kept = T.ClaudeTranscript(root, session_id=session, start=START, cwd=str(cwd))
+    elif harness_name == "codex":
+        session = THREAD
+        kept = T.CodexRollout(root, thread_id=session, start=START, cwd=str(cwd))
+    else:
+        session = "0190d000-0000-7000-8000-0000000000e1"
+        kept = T.PiSession(root, session_id=session, start=START, cwd=str(cwd))
+    kept.user(f"{BEFORE} before the moment")
+    kept.clock = AT + 30
+    kept.user(f"{AFTER} after it")
+    kept.write()
+    return session
+
+
+def _accounts(harness_name: str, **homes: Path) -> None:
+    """The core's accounts list: one account of the harness for each home, the last the
+    list's default."""
+    last = list(homes)[-1]
+    config.set_value("moxi", "accounts", [
+        {"id": name, "harness": harness_name, "name": name.title(), "home": str(home),
+         **({"default": True} if name == last else {})}
+        for name, home in homes.items()], by="test")
+
+
+def _copied_to(start: dict, harness_name: str, home: Path, session: str) -> Path:
+    """The copy the started harness resumes, found under the home it was started with,
+    which is `home`."""
+    assert start["env"][HOME_ENVS[harness_name]] == str(home)
+    flag = "--session" if harness_name == "pi" else "--resume"
+    new = start["argv"][start["argv"].index(flag) + 1]
+    assert new != session and row("r1").session_id == new
+    root = sessions.root(harness_name, start["env"])
+    [hit] = sessions.find(harness_name, new, root=root).hits
+    text = Path(hit.source.path).read_text(encoding="utf-8")
+    assert Path(hit.source.path).is_relative_to(home)
+    assert BEFORE in text and AFTER not in text
+    return Path(hit.source.path)
+
+
+# The core's accounts list takes Claude Code and Codex; Pi's home moves by profile_dir.
+@pytest.mark.parametrize(("harness_name", "how"), [
+    *((name, how) for name in ("claude", "codex")
+      for how in ("account", "list-default", "profile_dir", "rotation")),
+    ("pi", "profile_dir")])
+def test_the_copy_lies_in_the_home_the_launch_gives_its_harness(
+        homes, snap, recorded, harness, monkeypatch, harness_name, how):
+    """On Windows, where turns' Codex host doesn't run, each Codex seat is refused."""
+    if harness_name == "pi":
+        console_script(harness.out.parent / "bin", "pi", WAITING)
+    session = _held_session(harness_name, sessions.root(harness_name), snap.repo)
+    p7 = snapshot.add(snapshot.Ask(name="p7", at=AT, repo_dirs=(str(snap.repo),))).path
+    other, spare = homes / "other home", homes / "spare home"
+    typed, asked = {}, {}
+    if how == "account":
+        _accounts(harness_name, other=other, spare=spare)
+        typed = {"account": "other"}
+    elif how == "rotation":
+        _accounts(harness_name, other=other, spare=spare)
+        asked = {"rotation_account": "other"}
+    elif how == "list-default":
+        _accounts(harness_name, spare=spare, other=other)
+    else:
+        typed = {"profile_dir": str(other)}
+    live = copies(harness_name)
+    wanted = dataclasses.replace(
+        request(snap.repo, "r1", memory_snapshot="p7", memory_snapshot_session=session,
+                harness=harness_name, **typed), **asked)
+    if harness_name == "codex" and WINDOWS:
+        codex_seat_refused(monkeypatch, wanted, p7 / snapshot.RUNS_DIR)
+        assert not other.exists() and not spare.exists()
+        return
+
+    api.preview(wanted)
+    assert not other.exists()
+    got = api.launch(wanted)
+
+    assert got.state == "started"
+    [start] = recorded
+    _copied_to(start, harness_name, other, session)
+    assert copies(harness_name) == live and not spare.exists()
+
+
+@pytest.mark.parametrize("harness_name", ["claude", "codex"])
+def test_a_session_of_one_account_is_copied_into_the_home_of_another(
+        homes, snap, recorded, harness, monkeypatch, harness_name):
+    """On Windows, where turns' Codex host doesn't run, the Codex seat is refused."""
+    one, other = homes / "one home", homes / "other home"
+    _accounts(harness_name, one=one, other=other)
+    source_root = sessions.root(harness_name, {**os.environ,
+                                               HOME_ENVS[harness_name]: str(one)})
+    session = _held_session(harness_name, source_root, snap.repo)
+    p7 = snapshot.add(snapshot.Ask(name="p7", at=AT, repo_dirs=(str(snap.repo),))).path
+    live, held = copies(harness_name), tree(one)
+    wanted = request(snap.repo, "r1", memory_snapshot="p7", memory_snapshot_session=session,
+                     harness=harness_name, account="other")
+    if harness_name == "codex" and WINDOWS:
+        codex_seat_refused(monkeypatch, wanted, p7 / snapshot.RUNS_DIR)
+        assert tree(one) == held and not other.exists()
+        return
+
+    api.launch(wanted)
+
+    [start] = recorded
+    _copied_to(start, harness_name, other, session)
+    assert tree(one) == held and copies(harness_name) == live
+
+
+def test_a_launch_its_target_refuses_makes_no_copy(homes, snap, harness, monkeypatch):
+    other = homes / "other home"
+    _accounts("claude", other=other)
+    live = copies("claude")
+
+    def absent(composition, env):
+        raise targets.NoCommand(composition.argv[0], "the harness")
+
+    monkeypatch.setattr(targets, "command_of", absent)
+    _refused(snap.repo, memory_snapshot_session=SESSION)
+    assert not other.exists()
+    _nothing_written(snap, live)
+
+
+def test_a_cut_list_sessions_cant_read_is_refused_in_its_words(homes, snap, harness):
+    path = snap.path / snapshot.CUT_LIST
+    os.chmod(path, 0o600)
+    # memory reads each entry's root alone; sessions reads the whole of it.
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write('{"root": "/gone", "rel_path": "a.jsonl"}\n')
+    live = copies("claude")
+    refused = _refused(snap.repo, memory_snapshot_session=SESSION)
+    assert refused.row == memory_seat.SESSION_ROW and str(path) in refused.problem
+    _nothing_written(snap, live)
+
+
+def _nothing_written(snap, live: dict[str, str], harness_name: str = "claude") -> None:
+    assert runs_of(snap) == [] and copies(harness_name) == live
+
+
+def test_a_session_the_cut_list_holds_no_entry_for_is_refused(homes, snap, harness):
+    live = copies("claude")
+    refused = _refused(snap.repo, memory_snapshot_session=LATER)
+    assert refused.row == memory_seat.SESSION_ROW
+    assert f"holds no claude entry for session {LATER}" in refused.problem
+    # The session is Claude Code's: a Codex launch finds no entry of its own for it.
+    refused = _refused(snap.repo, "x2", memory_snapshot_session=SESSION, harness="codex")
+    assert f"holds no codex entry for session {SESSION}" in refused.problem
+    _nothing_written(snap, live)
+
+
+def test_a_file_changed_since_the_snapshot_is_refused_by_name(homes, snap, harness):
+    [hit] = sessions.find("claude", SESSION).hits
+    path = Path(hit.source.path)
+    path.write_bytes(b"x" * path.stat().st_size)
+    live = copies("claude")
+
+    refused = _refused(snap.repo, memory_snapshot_session=SESSION)
+
+    assert refused.row == memory_seat.SESSION_ROW
+    assert str(path) in refused.problem and "changed since the snapshot" in refused.problem
+    _nothing_written(snap, live)
+
+
+def test_a_harness_the_launcher_cant_resume_is_refused(homes, snap, harness, monkeypatch):
+    rollout = T.CodexRollout(sessions.root("codex"), thread_id=THREAD, start=START,
+                             cwd=str(snap.repo))
+    rollout.user(f"{BEFORE} in a thread")
+    rollout.write()
+    p7 = snapshot.add(snapshot.Ask(name="p7", at=AT, repo_dirs=(str(snap.repo),))).path
+    live = copies("codex")
+    # Only turns' Codex host resumes a Codex thread, and here it can't start.
+    monkeypatch.setattr(presets, "codex_host", lambda: None)
+
+    refused = _refused(snap.repo, memory_snapshot="p7", memory_snapshot_session=THREAD,
+                       harness="codex")
+
+    assert refused.row == memory_seat.SESSION_ROW
+    assert "can't resume a codex session here" in refused.problem
+    assert "only turns' Codex host resumes" in refused.problem
+    assert copies("codex") == live
+    assert os.listdir(p7 / snapshot.RUNS_DIR) == []
+
+
+def test_a_codex_seat_is_refused_with_turns_reason_where_its_host_doesnt_run(
+        homes, snap, harness, monkeypatch):
+    session = _held_session("codex", sessions.root("codex"), snap.repo)
+    p7 = snapshot.add(snapshot.Ask(name="p7", at=AT, repo_dirs=(str(snap.repo),))).path
+    codex_seat_refused(monkeypatch, request(
+        snap.repo, "x1", memory_snapshot="p7", memory_snapshot_session=session,
+        harness="codex"), p7 / snapshot.RUNS_DIR)
+
+
+@pytest.mark.parametrize("how", ["missing", "too-old"])
+def test_a_sessions_missing_or_too_old_is_refused_with_its_fix(
+        homes, snap, harness, monkeypatch, how):
+    real = modules.load
+
+    def load(name, **kwargs):
+        # memory reads past sessions through sessions too: only the launcher's own ask,
+        # for the copy's interface, meets a sessions without it.
+        if name != "sessions" or kwargs.get("interface") != memory_seat.SESSIONS_INTERFACE:
+            return real(name, **kwargs)
+        if how == "missing":
+            return SimpleNamespace(ok=False, api=None, state="absent", reason="")
+        return SimpleNamespace(ok=True, api=SimpleNamespace(), state="present", reason="")
+
+    monkeypatch.setattr(modules, "load", load)
+    live = copies("claude")
+    refused = _refused(snap.repo, memory_snapshot_session=SESSION)
+    assert refused.row == memory_seat.SESSION_ROW and "interface 19" in refused.problem
+    assert "upgrade moxi-sessions" in refused.hint
+    _nothing_written(snap, live)
+
+
+def test_the_row_set_without_memory_snapshot_is_refused(homes, snap, harness):
+    live = copies("claude")
+    refused = _refused(snap.repo, memory_snapshot=None, memory_snapshot_session=SESSION)
+    assert refused.problem == "memory_snapshot_session needs memory_snapshot"
+    _nothing_written(snap, live)
+
+
+def test_a_fork_child_of_the_seat_starts_as_it_always_does(homes, snap, recorded, harness):
+    launch(snap.repo, "outer", memory_snapshot_session=SESSION)
+    [outer] = recorded
+    new = row("outer").session_id
+    made = copies("claude")
+
+    api.launch(api.ReplayRequest(row("outer"), fork_of=new, request_id="kid", actor="ann"),
+               env=outer["env"])
+
+    kid = recorded[1]
+    assert row("kid").values[memory_seat.SESSION_ROW] == ""
+    assert kid["argv"][kid["argv"].index("--resume") + 1] == new
+    assert "--fork-session" in kid["argv"] and kid["cwd"] == outer["cwd"]
+    assert copies("claude") == made
+
+
+@pytest.mark.skipif(WINDOWS, reason="the folder is reached through a symbolic link, which "
+                                    "Windows makes only with a privilege")
+def test_the_copy_is_asked_for_the_seat_dir_as_the_harness_sees_it(
+        tmp_path, monkeypatch):
+    real = tmp_path / "real place" / "work dir"
+    real.mkdir(parents=True)
+    (tmp_path / "linked").symlink_to(tmp_path / "real place")
+    asked = []
+
+    def copy_cut_session(cut_list, session, *, work_dir, env):
+        asked.append((cut_list, session, work_dir, env))
+        return "0190b000-0000-7000-8000-00000000c0ff"
+
+    monkeypatch.setattr(memory_seat, "sessions_api",
+                        lambda: SimpleNamespace(copy_cut_session=copy_cut_session))
+    seat = memory_seat.Seat(name="p5", snapshot="p5", work_dir="/live",
+                            seat_dir=str(tmp_path / "linked" / "work dir"), run_dir="/run",
+                            copy_of=SESSION, cut_list="/snap/cut-list.jsonl")
+    env = {"CLAUDE_CONFIG_DIR": "/accounts/other"}
+    got = memory_seat.copy_session(seat, env=env)
+    assert got.copy_id == "0190b000-0000-7000-8000-00000000c0ff"
+    assert asked == [("/snap/cut-list.jsonl", SESSION, str(real), env)]
+
+    def refuse(cut_list, session, *, work_dir, env):
+        raise ValueError("/x/a.jsonl: changed since the snapshot")
+
+    monkeypatch.setattr(memory_seat, "sessions_api",
+                        lambda: SimpleNamespace(copy_cut_session=refuse))
+    with pytest.raises(memory_seat.SeatRefused) as caught:
+        memory_seat.copy_session(seat, env=env)
+    assert "/x/a.jsonl: changed since the snapshot" in caught.value.problem
 
 
 # -- the guard's line ---------------------------------------------------------------------

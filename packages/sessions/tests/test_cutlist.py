@@ -4,8 +4,10 @@ byte, and the marker sweep over them."""
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import os
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -526,3 +528,401 @@ def test_cutting_a_session_at_its_hit_keeps_its_lead_up_and_drops_the_marker(
     assert [(e.role, e.byte) for e in listed.entries] == [("main", t.offset(3))]
     kept = t.path.read_bytes()[:listed.entries[0].byte].decode("utf-8")
     assert "two" in kept and "harbour" not in kept
+
+
+# --- copying a cut session ----------------------------------------------------------------
+
+#: A seat's working folder, with a space in it.
+WORK = "/runs/r1/work/my project"
+
+
+def files_under(top: Path) -> dict[str, bytes]:
+    """Every file under `top`, by its path under it, with its bytes."""
+    if not top.exists():
+        return {}
+    return {p.relative_to(top).as_posix(): p.read_bytes() for p in sorted(top.rglob("*"))
+            if p.is_file()}
+
+
+def lines_of(path: Path) -> list[dict]:
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+def text_of(line: dict) -> str:
+    """A Claude Code line's message text, whether its content is a string or blocks."""
+    content = line["message"]["content"]
+    return content if isinstance(content, str) else "".join(b["text"] for b in content)
+
+
+def read_back(harness: str, session: str) -> tuple:
+    """The one source sessions finds for `session` and the messages a read of it gives."""
+    found = api.find(harness, session)
+    mains = [hit for hit in found.hits if hit.source.agent_id is None]
+    assert len(mains) == 1, found
+    with api.records(mains[0].source, kinds={"message"}) as read:
+        texts = [record.text for record in read]
+    return mains[0].source, texts
+
+
+def test_copy_cut_session_is_on_the_api_with_its_signature():
+    assert "copy_cut_session" in api.__all__
+    assert api.copy_cut_session is cutlist.copy_cut_session
+    assert list(inspect.signature(api.copy_cut_session).parameters) == [
+        "cut_list", "session", "work_dir", "env"]
+    for name in ("work_dir", "env"):
+        parameter = inspect.signature(api.copy_cut_session).parameters[name]
+        assert parameter.kind is inspect.Parameter.KEYWORD_ONLY
+
+
+def test_cut_list_holds_a_session_of_its_own_harness_alone(roots, tmp_path):
+    claude_session(roots["claude"]).write()
+    api.make_cut_list(START + 60, tmp_path / "c.jsonl")
+    assert "cut_list_holds" in api.__all__
+    assert api.cut_list_holds(tmp_path / "c.jsonl", SESSION_A.upper(), harness="claude")
+    assert not api.cut_list_holds(tmp_path / "c.jsonl", SESSION_A, harness="codex")
+    assert not api.cut_list_holds(tmp_path / "c.jsonl", THREAD, harness="claude")
+    with pytest.raises(OSError):
+        api.cut_list_holds(tmp_path / "none.jsonl", SESSION_A, harness="claude")
+    (tmp_path / "bad.jsonl").write_text("{}\n", encoding="utf-8")
+    with pytest.raises(cutlist.BadCutList):
+        api.cut_list_holds(tmp_path / "bad.jsonl", SESSION_A, harness="claude")
+
+
+@pytest.mark.parametrize(("harness", "variable"), [
+    ("claude", "CLAUDE_CONFIG_DIR"), ("codex", "CODEX_HOME"),
+    ("pi", "PI_CODING_AGENT_DIR"), ("pi", "PI_CODING_AGENT_SESSION_DIR")])
+def test_a_copy_lies_in_the_home_env_names_and_its_source_is_read_where_it_lies(
+        roots, tmp_path, harness, variable):
+    if harness == "claude":
+        session, kept = SESSION_A, claude_session(roots["claude"])
+    elif harness == "codex":
+        session = THREAD
+        kept = CodexRollout(roots["codex"], thread_id=THREAD, start=START,
+                            cwd="/work/project")
+        kept.user("one")
+    else:
+        session = PI_SESSION
+        kept = PiSession(roots["pi"], session_id=PI_SESSION, start=START,
+                         cwd="/work/project")
+        kept.user("one")
+    kept.write()
+    api.make_cut_list(START + 60, tmp_path / "c.jsonl")
+    before = {name: files_under(root) for name, root in roots.items()}
+    other = tmp_path / "other home"
+    env = {**os.environ, "PI_CODING_AGENT_SESSION_DIR": "", variable: str(other)}
+
+    new = api.copy_cut_session(tmp_path / "c.jsonl", session, work_dir=WORK, env=env)
+
+    assert {name: files_under(root) for name, root in roots.items()} == before
+    [copy] = files_under(other)
+    assert copy.endswith(f"{new}.jsonl")
+    [hit] = api.find(harness, new, root=api.root(harness, env)).hits
+    assert hit.source.path == str(other / copy)
+
+
+def test_a_claude_copy_lies_in_the_project_dir_of_work_dir_cut_at_each_byte(
+        roots, tmp_path):
+    t = claude_session(roots["claude"])
+    agent = t.subagent("a0190b0000000001")
+    agent.user("look")                                   # START + 4
+    agent.assistant("seen")                              # START + 5
+    path = t.write()
+    results = t.path.parent / SESSION_A / "tool-results"
+    results.mkdir(parents=True)
+    saved = results / "toolu_1.txt"
+    saved.write_text("saved output", encoding="utf-8")
+    set_mtime(saved, START + 1)
+    api.make_cut_list(START + 5, tmp_path / "c.jsonl")
+    before = files_under(roots["claude"])
+    sources = {p: p.stat().st_mtime_ns for p in (path, agent.path, saved)}
+
+    new = api.copy_cut_session(tmp_path / "c.jsonl", SESSION_A, work_dir=WORK)
+
+    assert new != SESSION_A and uuid.UUID(new).version == uuid.UUID(SESSION_A).version
+    project = roots["claude"] / "-runs-r1-work-my-project"
+    main = project / f"{new}.jsonl"
+    copied = lines_of(main)
+    assert [text_of(line) for line in copied] == ["one", "two", "three", "four"]
+    assert {line["sessionId"] for line in copied} == {new}
+    assert {line["cwd"] for line in copied} == {WORK}
+    entry = {e.role: e for e in cutlist.load(tmp_path / "c.jsonl").entries}
+    assert entry["main"].byte == path.stat().st_size
+    sub = project / new / "subagents" / "agent-a0190b0000000001.jsonl"
+    assert [text_of(line) for line in lines_of(sub)] == ["look"]
+    assert {line["sessionId"] for line in lines_of(sub)} == {new}
+    assert (project / new / "tool-results" / "toolu_1.txt").read_bytes() == b"saved output"
+    # The source files are only read, and nothing else under the root changed.
+    assert {p: p.stat().st_mtime_ns for p in sources} == sources
+    after = files_under(roots["claude"])
+    assert {k: v for k, v in after.items() if k in before} == before
+    assert set(after) - set(before) == {
+        f"-runs-r1-work-my-project/{new}.jsonl",
+        f"-runs-r1-work-my-project/{new}/subagents/agent-a0190b0000000001.jsonl",
+        f"-runs-r1-work-my-project/{new}/tool-results/toolu_1.txt"}
+    source, texts = read_back("claude", new)
+    assert source.path == str(main) and texts == ["one", "two", "three", "four"]
+    assert [s.source.agent_id for s in api.subagents(source)] == ["a0190b0000000001"]
+
+
+def test_a_claude_copy_ends_at_the_cut_and_keeps_unchanged_lines_byte_for_byte(
+        roots, tmp_path):
+    t = ClaudeTranscript(roots["claude"], session_id=SESSION_A, cwd="/work/project")
+    t.user("one")                                                   # START
+    t.add({"type": "summary", "summary": "no session or folder"})   # kept as written
+    t.assistant("two")                                              # START + 1
+    t.user("AFTER")                                                 # START + 2
+    path = t.write()
+    api.make_cut_list(START + 2, tmp_path / "c.jsonl")
+
+    new = api.copy_cut_session(tmp_path / "c.jsonl", SESSION_A, work_dir=WORK)
+
+    main = roots["claude"] / "-runs-r1-work-my-project" / f"{new}.jsonl"
+    data = main.read_bytes()
+    assert b"AFTER" not in data and data.endswith(b"\n")
+    source_lines = path.read_bytes()[:t.offset(4)].splitlines(keepends=True)
+    copy_lines = data.splitlines(keepends=True)
+    assert len(copy_lines) == 3 and copy_lines[1] == source_lines[1]
+    assert json.loads(copy_lines[0])["sessionId"] == new
+
+
+def test_a_codex_copy_lies_under_its_date_with_a_new_thread_id(roots, tmp_path):
+    rollout = CodexRollout(roots["codex"], thread_id=THREAD, start=START,
+                           cwd="/work/project")
+    rollout.user("one")
+    rollout.assistant("two")
+    rollout.user("AFTER")
+    rollout.write()
+    api.make_cut_list(START + 3, tmp_path / "c.jsonl", harnesses=["codex"])
+
+    new = api.copy_cut_session(tmp_path / "c.jsonl", THREAD.upper(), work_dir=WORK)
+
+    assert new != THREAD and uuid.UUID(new).version == 7
+    main = rollout.path.parent / rollout.path.name.replace(THREAD, new)
+    assert main.parent.relative_to(roots["codex"]).as_posix() == datetime.fromtimestamp(
+        START, timezone.utc).strftime("%Y/%m/%d")
+    copied = lines_of(main)
+    assert (copied[0]["payload"]["id"], copied[0]["payload"]["cwd"]) == (new, WORK)
+    assert {line["payload"]["cwd"] for line in copied if "cwd" in line["payload"]} == {WORK}
+    assert main.stat().st_size and b"AFTER" not in main.read_bytes()
+    assert b'"two"' in main.read_bytes()
+    source, texts = read_back("codex", new)
+    assert source.path == str(main) and texts == ["one", "two"]
+
+
+def test_a_pi_copy_lies_where_pi_looks_for_work_dirs_sessions(roots, tmp_path, monkeypatch):
+    pi = PiSession(roots["pi"], session_id=PI_SESSION, start=START, cwd="/work/project")
+    pi.user("one")                                       # START + 1
+    pi.assistant("two")                                  # START + 2
+    pi.user("AFTER")                                     # START + 3
+    pi.write()
+    api.make_cut_list(START + 3, tmp_path / "c.jsonl", harnesses=["pi"])
+
+    # With a session folder set, Pi keeps every session flat in it.
+    flat = api.copy_cut_session(tmp_path / "c.jsonl", PI_SESSION, work_dir=WORK)
+    [placed] = [p for p in roots["pi"].iterdir() if p.is_file()]
+    assert placed.name.endswith(f"_{flat}.jsonl") and uuid.UUID(flat).version == 7
+    header = lines_of(placed)[0]
+    assert (header["type"], header["id"], header["cwd"]) == ("session", flat, WORK)
+    assert b"AFTER" not in placed.read_bytes() and b"two" in placed.read_bytes()
+    _, texts = read_back("pi", flat)
+    assert "one" in texts and "two" in texts and "AFTER" not in texts
+
+    # With none, in the folder of the working directory under the agent folder.
+    monkeypatch.delenv("PI_CODING_AGENT_SESSION_DIR")
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "agent"))
+    nested = api.copy_cut_session(tmp_path / "c.jsonl", PI_SESSION, work_dir=WORK)
+    session_dir = tmp_path / "agent" / "sessions" / "--runs-r1-work-my project--"
+    assert [p.name.endswith(f"_{nested}.jsonl") for p in session_dir.iterdir()] == [True]
+
+
+def test_the_archive_copy_is_read_when_the_live_file_is_gone(roots, tmp_path, own_config):
+    archive = tmp_path / "archive"
+    write_config(own_config, f"[claude]\narchives = [{str(archive)!r}]\n")
+    t = claude_session(roots["claude"])
+    path = t.write()
+    copy = archive / "-work-project" / f"{SESSION_A}.jsonl"
+    copy.parent.mkdir(parents=True)
+    copy.write_bytes(path.read_bytes())
+    api.make_cut_list(START + 2, tmp_path / "c.jsonl")
+    path.unlink()
+
+    new = api.copy_cut_session(tmp_path / "c.jsonl", SESSION_A, work_dir=WORK)
+
+    main = roots["claude"] / "-runs-r1-work-my-project" / f"{new}.jsonl"
+    assert [text_of(line) for line in lines_of(main)] == ["one", "two"]
+
+
+def test_a_session_the_list_holds_no_entry_for_is_refused_with_nothing_written(
+        roots, tmp_path):
+    claude_session(roots["claude"]).write()
+    claude_session(roots["claude"], SESSION_B, start=START + 100).write()
+    api.make_cut_list(START + 2, tmp_path / "c.jsonl")
+    before = files_under(tmp_path)
+
+    for session in (SESSION_B, "not-a-session"):
+        with pytest.raises(cutlist.CopyRefused, match="holds no entry for session"):
+            api.copy_cut_session(tmp_path / "c.jsonl", session, work_dir=WORK)
+    assert files_under(tmp_path) == before
+
+
+@pytest.mark.parametrize("how", ["changed", "gone"])
+def test_a_file_changed_or_gone_since_the_cut_is_refused_by_name_with_nothing_written(
+        roots, tmp_path, how):
+    t = claude_session(roots["claude"])
+    agent = t.subagent("a0190b0000000001")
+    agent.user("look")
+    t.write()
+    api.make_cut_list(START + 60, tmp_path / "c.jsonl")
+    if how == "changed":
+        agent.path.write_bytes(b"x" * agent.path.stat().st_size)
+    else:
+        agent.path.unlink()
+    before = files_under(tmp_path)
+
+    with pytest.raises(cutlist.CopyRefused) as caught:
+        api.copy_cut_session(tmp_path / "c.jsonl", SESSION_A, work_dir=WORK)
+
+    assert str(agent.path) in str(caught.value) and f"{how} since the snapshot" in str(
+        caught.value)
+    assert files_under(tmp_path) == before
+
+
+def test_a_session_that_is_there_is_never_written_over(roots, tmp_path, monkeypatch):
+    claude_session(roots["claude"]).write()
+    api.make_cut_list(START + 2, tmp_path / "c.jsonl")
+    there = roots["claude"] / "-runs-r1-work-my-project" / f"{SESSION_B}.jsonl"
+    there.parent.mkdir(parents=True)
+    there.write_bytes(b"kept\n")
+    before = files_under(tmp_path)
+    monkeypatch.setattr(cutlist, "_new_id", lambda like: SESSION_B)
+
+    with pytest.raises(cutlist.CopyRefused, match="there already"):
+        api.copy_cut_session(tmp_path / "c.jsonl", SESSION_A, work_dir=WORK)
+
+    assert files_under(tmp_path) == before and there.read_bytes() == b"kept\n"
+
+
+def test_a_copy_that_fails_while_placing_takes_back_everything_it_placed(
+        roots, tmp_path, monkeypatch):
+    t = claude_session(roots["claude"])
+    agent = t.subagent("a0190b0000000001")
+    agent.user("look")
+    t.write()
+    api.make_cut_list(START + 60, tmp_path / "c.jsonl")
+    before = sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*"))
+    real = os.rename
+
+    def rename(src, dst):
+        if str(dst).endswith(".jsonl") and "subagents" not in str(dst):
+            raise OSError(28, "No space left on device")
+        return real(src, dst)
+
+    monkeypatch.setattr(cutlist.os, "rename", rename)
+    with pytest.raises(OSError, match="No space"):
+        api.copy_cut_session(tmp_path / "c.jsonl", SESSION_A, work_dir=WORK)
+
+    assert sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*")) == before
+
+
+def any_length(path: Path) -> Path:
+    """`path` as Windows opens it past 260 characters; elsewhere `path` as it is."""
+    return Path("\\\\?\\" + str(path)) if os.name == "nt" else path
+
+
+@pytest.mark.parametrize("dir_chars", [240, 300], ids=["file-past-260", "dir-past-260"])
+@pytest.mark.parametrize(("harness", "variable", "below"), [
+    ("claude", "CLAUDE_CONFIG_DIR", "projects/-runs-r1-work-my-project"),
+    ("codex", "CODEX_HOME", "sessions/{date}"),
+    ("pi", "PI_CODING_AGENT_DIR", "sessions/--runs-r1-work-my project--")])
+def test_a_copy_past_260_characters_is_placed_whole_and_taken_back_whole(
+        roots, tmp_path, monkeypatch, harness, variable, below, dir_chars):
+    """Windows stops a plain path at 260 characters, and at 248 a folder to be made; the
+    harnesses read and write past both."""
+    if harness == "claude":
+        session, kept = SESSION_A, claude_session(roots["claude"], texts=("one",))
+        agent = kept.subagent("a0190b0000000001")
+        agent.user("look")
+    elif harness == "codex":
+        session = THREAD
+        kept = CodexRollout(roots["codex"], thread_id=THREAD, start=START,
+                            cwd="/work/project")
+        kept.user("one")
+    else:
+        session = PI_SESSION
+        kept = PiSession(roots["pi"], session_id=PI_SESSION, start=START,
+                         cwd="/work/project")
+        kept.user("one")
+    kept.write()
+    api.make_cut_list(START + 60, tmp_path / "c.jsonl")
+    [listed] = [e for e in cutlist.load(tmp_path / "c.jsonl").entries if e.role == "main"]
+    below = below.format(date=listed.rel_path.rsplit("/", 1)[0])
+    # The harness's home is as deep as makes the main file's folder `dir_chars` long.
+    top = home = tmp_path / "deep"
+    while (short := dir_chars - len(str(home / below))) > 0:
+        home = home / ("h" * (short - 1 if short <= 100 else 90))
+    assert len(str(home / below)) in (dir_chars, dir_chars + 1)
+    env = {**os.environ, "PI_CODING_AGENT_SESSION_DIR": "", variable: str(home)}
+
+    new = api.copy_cut_session(tmp_path / "c.jsonl", session, work_dir=WORK, env=env)
+
+    copied = files_under(any_length(home))
+    [main] = [name for name in copied if name.endswith(f"{new}.jsonl")]
+    assert main.rsplit("/", 1)[0] == below and len(str(home / main)) > 260
+    assert b"one" in copied[main] and new.encode() in copied[main]
+    assert session.encode() not in copied[main]
+    if harness == "claude":
+        assert set(copied) == {main, f"{below}/{new}/subagents/agent-a0190b0000000001.jsonl"}
+    else:
+        assert set(copied) == {main}
+
+    # One that fails at its main file, the last, leaves what was there and no more.
+    before = sorted(any_length(top).rglob("*"))
+    real = os.rename
+
+    def rename(src, dst):
+        if str(dst).endswith(".jsonl") and "subagents" not in str(dst):
+            raise OSError(28, "No space left on device")
+        return real(src, dst)
+
+    monkeypatch.setattr(cutlist.os, "rename", rename)
+    with pytest.raises(OSError, match="No space"):
+        api.copy_cut_session(tmp_path / "c.jsonl", session, work_dir=WORK, env=env)
+    assert sorted(any_length(top).rglob("*")) == before
+
+
+def test_a_windows_shaped_work_dir_is_placed_as_each_harness_names_it(
+        roots, tmp_path, monkeypatch):
+    work = "C:\\Users\\you\\my work\\proj"
+    claude_session(roots["claude"]).write()
+    pi = PiSession(roots["pi"], session_id=PI_SESSION, start=START)
+    pi.user("one")
+    pi.write()
+    api.make_cut_list(START + 60, tmp_path / "c.jsonl")
+
+    new = api.copy_cut_session(tmp_path / "c.jsonl", SESSION_A, work_dir=work)
+    main = roots["claude"] / "C--Users-you-my-work-proj" / f"{new}.jsonl"
+    assert {line["cwd"] for line in lines_of(main)} == {work}
+
+    monkeypatch.delenv("PI_CODING_AGENT_SESSION_DIR")
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "agent"))
+    pi_new = api.copy_cut_session(tmp_path / "c.jsonl", PI_SESSION, work_dir=work)
+    session_dir = tmp_path / "agent" / "sessions" / "--C--Users-you-my work-proj--"
+    [placed] = list(session_dir.iterdir())
+    assert placed.name.endswith(f"_{pi_new}.jsonl")
+    assert lines_of(placed)[0]["cwd"] == work
+
+
+def test_a_path_below_the_sessions_work_dir_moves_with_it():
+    assert cutlist._moved("/work/project/sub", "/work/project", WORK) == WORK + "/sub"
+    assert cutlist._moved("/work/project", "/work/project", WORK) == WORK
+    assert cutlist._moved("/work/projectile", "/work/project", WORK) == "/work/projectile"
+    assert cutlist._moved("C:\\w\\p\\sub", "C:\\w\\p", "D:\\seat") == "D:\\seat\\sub"
+
+
+def test_claude_project_names_follow_claude_codes_rule():
+    assert cutlist.claude_project_name("/home/you/my proj.v2") == "-home-you-my-proj-v2"
+    assert cutlist.claude_project_name("/w/caf\u00e9/\U0001F600") == "-w-caf----"
+    long = "/" + "a" * 250
+    name = cutlist.claude_project_name(long)
+    assert name.startswith("-" + "a" * 199 + "-") and len(name) > 201
+    assert name == cutlist.claude_project_name(long)

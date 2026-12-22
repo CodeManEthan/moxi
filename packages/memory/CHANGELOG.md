@@ -94,7 +94,7 @@
   when sessions stores uploaded sessions, memory starts one catch-up walk, which reads
   the upload store as it reads every root, its rows marked `uploaded`.
 - A seat on a snapshot (interface 5): `snapshot_plan` reads a snapshot and gives the
-  variables a seat runs with, making nothing; `make_snapshot_run` makes the run folder in
+  variables a seat runs with and the snapshot's cut list, making nothing; `make_snapshot_run` makes the run folder in
   the snapshot (the session table and recall log copied in, the run's lock, the run's
   clone of the frozen repo the working folder lies in under `work/`, and the
   run's protected paths: live notes folders, every installed module's folders but the

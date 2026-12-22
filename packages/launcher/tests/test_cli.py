@@ -1034,7 +1034,7 @@ def test_catalog_of_every_harness_names_what_a_plain_harness_leaves_out(capsys):
     left = out[out.index("grok") + 1]
     assert left.startswith(
         "  grok launches leave out the launcher rows inbox, usage_state_home, memory_snapshot, "
-        "identity, scope, ")
+        "memory_snapshot_session, identity, scope, ")
     assert "warn_at" in left and left.endswith("moxi launcher catalog grok says why")
     assert not any("leave out" in line for line in out[:out.index("antigravity")])
 

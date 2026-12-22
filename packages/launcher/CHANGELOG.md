@@ -21,6 +21,14 @@
   and ends `job-old`, the session untouched, when its own job runs old code. `moxi
   doctor` warns about an old launched session not set to relaunch (`old-code.<session
   id>`). The handoff skill gives the update as a reason to recycle.
+- `--memory-snapshot-session ID`, the `memory_snapshot_session` row (needs
+  `memory_snapshot`; dropped by a fork): the seat's main session resumes a copy of session
+  ID as the memory snapshot's cut list holds it, which sessions' `copy_cut_session`
+  (interface 19) writes under a new id into the home the launch's account gives the harness,
+  for the seat's folder in the run's clone. The row records the copy's id. The launch is refused, with nothing
+  written, when the cut list holds no entry for ID, a file of it changed since the
+  snapshot, the launcher can't resume a session in the seat's harness, or sessions doesn't
+  publish the copy. With the row empty the launch is as before.
 - Every launch and queued job now gets a scratch folder of its own under `<launcher cache
   dir>/scratch`, made last before its harness or command starts and named in
   `MOXI_LAUNCHER_SCRATCH`; Claude Code, Codex and Antigravity also get it as an added
