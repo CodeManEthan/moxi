@@ -150,6 +150,43 @@ def test_the_model_table_in_effect_gives_r():
     assert thresholds.read_multiplier("claude-opus-5") == (0.1, None)
 
 
+# --- what an estimate needs ------------------------------------------------------------
+
+def folded(model, read=20_000):
+    return thresholds.fold(thresholds.Call(40_000, cache_read=read, model=model)
+                           for _ in range(4))
+
+
+def test_a_point_keeps_what_an_estimate_needs_for_a_model_the_table_cannot_price():
+    found = thresholds.point(folded("claude-new-1"), table=table(), marks=("1x",))
+    state, held = folded("claude-new-1"), found.estimate
+    assert (held.s, held.p, held.g, held.share_1h) == (state.s, state.p, state.growth(),
+                                                       None)
+    assert (held.row, held.words) == (None, None)
+    assert (found.s, found.p, found.g, found.w, found.r) == (None,) * 5
+    assert found.reason == "the model table does not know claude-new-1"
+    assert found.marks["1x"].tokens is None and "estimate" not in found.as_dict()
+    lacking = table(**{"claude-new-1": {"input": 10.0, "output": 50.0}})
+    assert thresholds.point(folded("claude-new-1"), table=lacking).estimate is not None
+    rows = {"claude-new-1": {"input": 10.0, "output": 50.0, "provider": "anthropic"}}
+    filled = models.Table(doc(rows, defaults={"anthropic": {"cache_read": 0.1}}))
+    assert thresholds.point(folded("claude-new-1"), table=filled).estimate is not None
+
+
+def test_a_point_keeps_no_estimate_for_a_price_unstated_reads_no_model_or_no_table():
+    assert thresholds.point(folded("claude-opus-5"), table=table()).estimate is None
+    free = table(**{"claude-free-1": {"input": 0.0, "output": 0.0}})
+    assert thresholds.point(folded("claude-free-1"), table=free).estimate is None
+    zero = table(**{"claude-zero-1": {"input": 10.0, "output": 50.0, "cache_read": 0.0}})
+    assert thresholds.point(folded("claude-zero-1"), table=zero).estimate is None
+    unstated = thresholds.point(folded("claude-new-1", read=None), table=table())
+    assert unstated.estimate is None
+    assert thresholds.point(folded(None), table=table()).estimate is None
+    write_config("[[model]\n")
+    unreadable = thresholds.point(folded("claude-new-1"))
+    assert "cannot be read" in unreadable.reason and unreadable.estimate is None
+
+
 # --- interfaces 1 and 2, from the retired measure ---------------------------------------
 
 @pytest.mark.parametrize("population", ["main", "subagent", "claude"])

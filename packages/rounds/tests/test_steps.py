@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import shutil
 
+import design_kit
 import pytest
 
 from moxi_rounds import (api, asking, brake, checking, dropping, freezing, index, listing,
@@ -59,7 +60,7 @@ def question(id_, **more) -> str:
 
 def stage(id_, repo="proj-a") -> str:
     return "\n".join(["[[stage]]", f'id = "{id_}"', f'repo = "{repo}"',
-                      f'branch = "branch-{id_.lower()}"', "after = []", "",
+                      f'branch = "branch-{id_.lower()}"', 'done_when = "tests"', "after = []", "",
                       "  [[stage.slice]]", '  id = "1a"', '  what = "a piece"',
                       "  minutes = 40"])
 
@@ -80,7 +81,7 @@ SEARCH = '[[search]]\nwords = "zebrafinch"'
 def fold(round_dir, *entries):
     text = (f"# A design\n\nDraft {next(_folds)}.\n\n```toml rounds\n"
             + "\n\n".join([*entries, SEARCH]) + "\n```\n")
-    (round_dir / "design.md").write_text(text, encoding="utf-8")
+    (round_dir / "design.md").write_text(design_kit.with_round_line(text), encoding="utf-8")
     return freezing.freeze(ROUND, by="scout")
 
 

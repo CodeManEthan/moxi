@@ -45,8 +45,9 @@ LAUNCHER_ROWS = {"harness", "cwd", "project", "scratch", "inbox", "account", "pr
                  "posture", "target", "slot", "extra_flags", "name", "notes_dir", "warn_at",
                  "keep_warm", "recycle_on_expiry", "recycle_at_limit", "limit_at",
                  "stop_at", "headless_exit", "subconscious", "subconscious_route",
-                 "lead_fleet", "tool_limit", "tool_limit_list", "run_limit_s",
-                 "run_limit_calls", "skills", "hand_in_root", "stop_at_commit"}
+                 "lead_fleet", "tool_limit", "tool_limit_list", "usage_cli",
+                 "run_limit_s", "run_limit_calls", "skills", "hand_in_root",
+                 "stop_at_commit"}
 
 
 def test_each_shipped_catalog_holds_exactly_its_rows():
@@ -140,7 +141,7 @@ def test_only_the_posture_rows_are_posture():
                        ("claude", "disallowed_tools"), ("claude", "settings"),
                        ("codex", "sandbox"), ("codex", "profile"),
                        ("codex", "approval"), ("codex", "access_mode"),
-                       ("codex", "search"), ("copilot", "session_mode"),
+                       ("copilot", "session_mode"),
                        ("grok", "permission_mode"),
                        ("grok", "sandbox_profile"), ("muse", "session_mode"),
                        ("muse", "approval_mode"), ("muse", "approval_judge"),
@@ -298,7 +299,7 @@ CODEX_SPELLINGS = {
     "sandbox": ("-s", "-s", "--sandbox"),
     "approval": ("-a", None, None),
     "profile": ("-p", "-p", None),
-    "search": ("--search", None, None),
+    "search": ("--search", None, "--option"),
     "add_dir": ("--add-dir", "--add-dir", "--option"),
     "config": ("-c", "-c", "--option"),
     "model_auto_compact_token_limit": ("-c", "-c", "--option"),
@@ -338,6 +339,8 @@ TOKENS = [
     ("codex", "skip_git_check", "exec", True, ["--skip-git-repo-check"]),
     ("codex", "skip_git_check", "exec", False, []),
     ("codex", "search", "interactive", True, ["--search"]),
+    ("codex", "search", "host", True, ["--option", 'web_search="live"']),
+    ("codex", "search", "host", False, []),
     ("claude", "tools", "print", ["Bash", "Edit"], ["--tools", "Bash,Edit"]),
     ("claude", "allowed_tools", "interactive", ["Bash(git *)", "Edit"],
      ["--allowedTools", "Bash(git *)", "--allowedTools", "Edit"]),

@@ -18,6 +18,7 @@ from moxi_comms.daemon import WINDOW
 from moxi_comms.paths import comms_db
 
 from conftest import wait_until
+from connector_kit import interface_3
 
 _host = modules.load("connector", interface=2)
 if not _host.ok:
@@ -232,21 +233,29 @@ def test_the_section_counts_pending_mail_and_leaves_it_unread(rig, link):
 
 # --------------------------------------------------------------------------- the provider
 
-def test_the_provider_declares_the_mail_section_under_interface_2(rig, link):
+def test_the_provider_declares_the_mail_section_keyed_on_the_identifier(rig, link):
     comms, provider = connector.build(provider_api,
                                       make_link=lambda identity, operator: link,
                                       record=rig.record)
     section = provider.section
-    assert isinstance(section, provider_api.Section)
+    assert isinstance(section, provider_api.Section) and section.keyed is True
     assert (section.kind, section.title) == ("mail", "Mail for you")
     assert provider_api.section_problem(section) is None
     assert "mail" in provider_api.SECTION_KINDS
     # Before start there is no link: the section reads unreachable, and never raises.
-    assert section.read().lines == (mail.UNREACHABLE,)
+    assert section.read(ME).lines == (mail.UNREACHABLE,)
     asyncio.run(provider.start({"MOXI_COMMS_HOME": str(Path(comms_db()).parents[1])}))
     assert wait_until(lambda: link.bound)
-    got = section.read()
+    got = section.read("any-chat")
     assert isinstance(got, Reading) and got.counts == {"waiting": 0}
+
+
+def test_on_a_host_older_than_interface_6_the_section_is_unkeyed(rig, link):
+    comms, provider = connector.build(interface_3(provider_api),
+                                      make_link=lambda identity, operator: link,
+                                      record=rig.record)
+    assert provider.section.keyed is False
+    assert provider.section.read().lines == (mail.UNREACHABLE,)
 
 
 def _older_api():

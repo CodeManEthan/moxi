@@ -255,6 +255,20 @@ group = "access"
 sub = "Tool limit"
 label = "Tool list"
 
+# No `requires`, and stamped on a plain harness's launch too (Grok, Muse in plain mode,
+# Antigravity), though those link no usage: the stamp is read by `moxi usage`, which runs
+# in the session's shell wherever usage is installed, not by the harness or its links.
+# Nothing is stamped where the installed usage lacks the stamp's name.
+[usage_cli]
+type = "enum"
+default = "off"
+values = ["off", "own", "all"]
+doc = "Which usage commands an agent of this launch may run: off (none), own (only those naming its own session) or all. A run outside a launch, such as your own terminal or an agent you opened by hand, is never limited."
+fork = "copy"
+group = "access"
+sub = "Usage commands"
+label = "Usage commands"
+
 [skills]
 type = "list"
 default = []

@@ -16,7 +16,7 @@ import pytest
 from moxi_turns import additions, doctor, guards_ping, opencode, opencode_plugin
 from moxi_turns.acp import opencode as profile_of
 from moxi_turns.acp import profiles
-from moxi_turns.acp.host import launch
+from moxi_turns.acp.host import WORK_UPDATES, launch
 from moxi_turns.acp.opencode import CONFIG_ENV, PROFILE, process_config, tool_input
 from moxi_turns.acp.profiles import ProcessConfig, ProcessLaunch
 from moxi_turns.guards import Found, Guard, Loaded, On
@@ -430,7 +430,7 @@ def hosted(turns_env, tmp_path, monkeypatch):
     def start(*, kind="execute", mode="build", title="bash", deny=(),
               contact: str | None = None, initialize_delay: float | None = None,
               session_new_delay: float | None = None,
-              start_timeout_s: float = 30.0, agent_env=None):
+              start_timeout_s: float = 30.0, agent_env=None, resume=None, **fields):
         seen = []
 
         def config(given):
@@ -462,8 +462,9 @@ def hosted(turns_env, tmp_path, monkeypatch):
         if session_new_delay is not None:
             monkeypatch.setenv("FAKE_ACP_SESSION_NEW_DELAY", str(session_new_delay))
         profile = replace(PROFILE, command=lambda _s, _e: (sys.executable, str(FAKE)),
-                          server_name="moxi-test-acp", process_config=config)
-        host, endpoint = launch(profile, cwd=tmp_path, instructions="the seat")
+                          server_name="moxi-test-acp", process_config=config, **fields)
+        host, endpoint = launch(profile, cwd=tmp_path, instructions="the seat",
+                                resume=resume)
         started.append(endpoint)
         host.guards = GuardRunner(
             host.name, settings=lambda: ([], 3000), reads_name=True, acp_match=True,
@@ -733,3 +734,893 @@ def test_the_doctor_uses_the_launchs_plugin_refusal(monkeypatch):
 def test_the_profile_is_registered():
     assert "opencode" in profiles.names() and profiles.get("opencode") is PROFILE
     assert PROFILE.command({}, {"PATH": ""})[-1] == "acp"
+
+
+# -- OpenCode's child and retry marks ----------------------------------------------------
+
+CHILD_TITLE = "Explore the codebase"
+OPTIONS = [{"optionId": "once", "name": "Allow once", "kind": "allow_once"},
+           {"optionId": "always", "name": "Always allow", "kind": "allow_always"},
+           {"optionId": "no", "name": "Reject", "kind": "reject_once"}]
+SCHEMA = {"type": "object", "properties": {"colour": {"type": "string"}}}
+
+
+def until(check, timeout_s=5.0):
+    deadline = time.monotonic() + timeout_s
+    while not (got := check()):
+        assert time.monotonic() < deadline, "it never came"
+        time.sleep(0.01)
+    return got
+
+
+def child_mark(parent, child="ses_child", **more):
+    mark = {"id": child, "parentID": parent, "depth": 1, "title": CHILD_TITLE, **more}
+    return {"opencode/child-session": {k: v for k, v in mark.items() if v is not None}}
+
+
+def retry_mark(attempt, message="Rate limit exceeded"):
+    return {"opencode/retry": {
+        "attempt": attempt, "nextRetryAt": "2026-10-02T12:00:05.000Z",
+        "error": {"type": "provider.rate-limit", "message": message, "status": 429,
+                  "response": {"body": "the-response-body"}, "retryAfterMs": 5000}}}
+
+
+def emit(host, update):
+    host._call("test/emit", {"method": "session/update",  # noqa: SLF001 -- seam test
+                             "params": {"sessionId": host.session_id, "update": update}})
+
+
+def emit_request(host, number, method, params):
+    host._call("test/emit", {"id": f"emitted-{number}",  # noqa: SLF001 -- seam test
+                             "method": method,
+                             "params": {"sessionId": host.session_id, **params}})
+
+
+def chunk(text, meta=None):
+    update = {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}
+    return update if meta is None else {**update, "_meta": meta}
+
+
+def child_call(host, call="call_1", tool="read", status="pending", **more):
+    """The first update of a child's call, as OpenCode sends it under the prompt's id."""
+    return {"sessionUpdate": "tool_call", "toolCallId": f"ses_child:{call}",
+            "title": f"{CHILD_TITLE}: {tool}", "name": tool, "kind": "read",
+            "status": status, "_meta": child_mark(host.session_id), **more}
+
+
+def held(hosted, **given):
+    """A host whose prompt the fake agent holds until `finish`."""
+    host, endpoint, _ = hosted(**given)
+    delivery = endpoint.deliver("hold-me", by="test")
+    until(lambda: host._pending is not None)  # noqa: SLF001
+    return host, endpoint, delivery
+
+
+def finish(host, endpoint, delivery, how="answer"):
+    if how == "answer":
+        host._call("test/finish", {})  # noqa: SLF001 -- seam test
+    elif how == "cancel":
+        assert host.cancel() == "sent"
+    else:
+        host._call("test/finish", {  # noqa: SLF001 -- seam test
+            "error": {"code": -32603, "message": "the model failed"}})
+    return endpoint.wait(delivery.id, "ended", 5)
+
+
+def children(host):
+    return {a.id: a for a in host.agents().entries}
+
+
+def retry_lines(host):
+    return [item for item in latest(host) if item.get("event") == "retry"]
+
+
+def latest(host):
+    items = {}
+    for item in host.chat()["items"]:
+        items[item["id"]] = item
+    return list(items.values())
+
+
+def answers(log, number):
+    return [json.loads(line).get("result") for line in log.read_text().splitlines()
+            if json.loads(line).get("id") == f"emitted-{number}"]
+
+
+def opened(endpoint, count=1):
+    return until(lambda: len(endpoint.interactions()) >= count and endpoint.interactions())
+
+
+def test_the_marks_are_read_only_in_their_own_shape():
+    mark = child_mark("ses_123")
+    assert profile_of.child_of({"_meta": mark}) == ("ses_child", CHILD_TITLE, "ses_123")
+    assert profile_of.agent_of({"_meta": mark}) == "ses_child"
+    assert profile_of.child_of({"_meta": child_mark("ses_123", title=3)}) == (
+        "ses_child", None, "ses_123")
+    assert profile_of.retry_of({"_meta": retry_mark(2)}) == (2, "Rate limit exceeded")
+    assert profile_of.retry_of({"_meta": {"opencode/retry": None}}) == "over"
+    assert profile_of.retry_of({"_meta": {}}) is None
+    assert profile_of.retry_of({"_meta": retry_mark(attempt=True)}) is None
+
+
+def test_a_profile_without_the_mark_readers_has_none():
+    assert profiles.test_profile(("x",)).child_of is None
+    assert profiles.test_profile(("x",)).retry_of is None
+    assert [p for p in profiles.names()
+            if profiles.get(p).child_of or profiles.get(p).retry_of] == ["opencode"]
+
+
+def test_a_marked_update_lists_its_child_as_a_running_subagent(hosted):
+    host, endpoint, delivery = held(hosted)
+    emit(host, child_call(host))
+    child = children(host)["ses_child"]
+    assert (child.kind, child.state, child.description, child.parent_id) == (
+        "subagent", "running", CHILD_TITLE, None)
+    assert child.busy
+    deeper = child_mark("ses_child", child="ses_grandchild", title="Look closer")
+    emit(host, chunk("deeper", deeper))
+    assert children(host)["ses_grandchild"].parent_id == "ses_child"
+    # A later mark with no title keeps the title; a call's title never replaces it.
+    emit(host, chunk("more", child_mark(host.session_id, title=None)))
+    emit(host, {**child_call(host, "call_2"), "title": "Something else: grep"})
+    assert children(host)["ses_child"].description == CHILD_TITLE
+    finish(host, endpoint, delivery)
+
+
+def test_a_childs_text_is_its_own_and_not_the_answer(hosted):
+    host, endpoint, delivery = held(hosted)
+    late = host.late_pieces
+    emit(host, chunk("main before. "))
+    emit(host, chunk("child text", child_mark(host.session_id)))
+    emit(host, chunk("main after."))
+    ended = finish(host, endpoint, delivery)
+    assert ended.answer == "main before. main after."
+    texts = {item["text"]: item.get("agent_id") for item in latest(host)
+             if item["kind"] == "message" and item.get("role") == "agent"}
+    assert texts == {"main before. ": None, "child text": "ses_child", "main after.": None}
+    assert host.late_pieces == late
+
+
+def test_a_childs_updates_open_no_turn_and_are_no_late_pieces(hosted):
+    host, endpoint, _ = hosted()
+    ended = endpoint.wait(endpoint.deliver("hello", by="test").id, "ended", 5)
+    assert ended.outcome == "answer"
+    late = host.late_pieces
+    emit(host, chunk("child text", child_mark(host.session_id)))
+    emit(host, child_call(host))
+    assert host.late_pieces == late and endpoint.ledger.open is None
+    assert children(host)["ses_child"].state == "unknown"
+
+
+@pytest.mark.parametrize("how", ["answer", "cancel", "error"])
+def test_the_prompts_response_leaves_a_running_child_unknown(hosted, how):
+    host, endpoint, delivery = held(hosted)
+    emit(host, child_call(host))
+    assert children(host)["ses_child"].busy
+    finish(host, endpoint, delivery, how)
+    child = children(host)["ses_child"]
+    assert (child.state, child.final, child.busy) == ("unknown", None, False)
+    idle = endpoint.deliver("next", only_if_idle=True, refuse_agents=True)
+    assert endpoint.wait(idle.id, "ended", 5).outcome == "answer"
+
+
+def test_a_mark_in_a_later_turn_makes_the_child_running_again(hosted):
+    host, endpoint, delivery = held(hosted)
+    emit(host, child_call(host))
+    finish(host, endpoint, delivery)
+    assert children(host)["ses_child"].state == "unknown"
+    delivery = endpoint.deliver("hold-me again", by="test")
+    until(lambda: host._pending is not None)  # noqa: SLF001
+    emit(host, chunk("back", child_mark(host.session_id)))
+    assert children(host)["ses_child"].state == "running"
+    finish(host, endpoint, delivery)
+
+
+def test_a_clear_forgets_a_marked_child(hosted):
+    from moxi_turns.harness import CommandRequest
+
+    host, endpoint, delivery = held(hosted)
+    emit(host, child_call(host))
+    finish(host, endpoint, delivery)
+    host.command(CommandRequest("c1", "clear"))
+    assert "ses_child" not in children(host)
+
+
+@pytest.mark.parametrize("when", ["after-update", "first-sign", "after-response"])
+def test_a_childs_permission_request_is_the_childs(hosted, tmp_path, when):
+    log = tmp_path / "agent.jsonl"
+    host, endpoint, delivery = held(hosted, agent_env={"FAKE_ACP_LOG": str(log)})
+    if when == "after-update":
+        emit(host, child_call(host, tool="bash", kind="execute"))
+    if when == "after-response":
+        finish(host, endpoint, delivery)
+    emit_request(host, 1, "session/request_permission", {
+        "toolCall": {"toolCallId": "ses_child:call_1", "title": "ls -la", "kind": "execute",
+                     "name": "bash", "rawInput": {"command": "ls -la"},
+                     "_meta": child_mark(host.session_id)},
+        "options": OPTIONS})
+    [record] = opened(endpoint)
+    assert (record["agent_id"], record["session_id"]) == ("ses_child", host.session_id)
+    assert [o["option"] for o in record["options"]] == ["once", "always", "no"]
+    assert record["by"] is None
+    assert children(host)["ses_child"].state == (
+        "unknown" if when == "after-response" else "running")
+    assert endpoint.answer_interaction(record["interaction"], {"option": "once"})
+    assert until(lambda: answers(log, 1)) == [
+        {"outcome": {"outcome": "selected", "optionId": "once"}}]
+    if when != "after-response":
+        finish(host, endpoint, delivery)
+
+
+def test_a_request_without_the_mark_beside_a_running_child_is_the_main_sessions(hosted):
+    host, endpoint, delivery = held(hosted)
+    emit(host, child_call(host))
+    emit(host, {"sessionUpdate": "tool_call", "toolCallId": "call_9", "title": "webfetch",
+                "kind": "fetch", "status": "pending"})
+    emit_request(host, 1, "session/request_permission", {
+        "toolCall": {"toolCallId": "call_9", "title": "https://example.com",
+                     "kind": "fetch"}, "options": OPTIONS})
+    [record] = opened(endpoint)
+    assert record["agent_id"] is None
+    finish(host, endpoint, delivery)
+
+
+def judged(hosted, deny, *, named=True, tool="read", kind="read"):
+    """A child's request for `tool`, whose first update's title has the child's prefix:
+    its interaction once it is answered or left open."""
+    host, endpoint, delivery = held(hosted, deny=deny)
+    update = child_call(host, tool=tool, kind=kind)
+    if not named:
+        update.pop("name")
+    emit(host, update)
+    call = {"toolCallId": "ses_child:call_1", "title": f"{CHILD_TITLE}: {tool}",
+            "kind": kind, "rawInput": {}, "_meta": child_mark(host.session_id)}
+    if named:
+        call["name"] = tool
+    emit_request(host, 1, "session/request_permission",
+                 {"toolCall": call, "options": OPTIONS})
+    [record] = until(lambda: list(host._interactions.values()))  # noqa: SLF001
+    time.sleep(0.05)
+    return host, endpoint, delivery, dict(host._interactions[record["interaction"]])  # noqa: SLF001
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_a_guard_on_the_tools_own_name_refuses_a_childs_request(hosted, named):
+    host, endpoint, delivery, record = judged(
+        hosted, [found({"opencode": ("read",)})], named=named)
+    assert (record["by"], record["how"]) == ("policy", "answered")
+    finish(host, endpoint, delivery)
+
+
+@pytest.mark.parametrize(("who", "refused"), [("agents", True), ("main", False)])
+def test_a_childs_request_is_judged_as_a_subagents_call(hosted, who, refused):
+    host, endpoint, delivery, record = judged(
+        hosted, [found({"opencode": ("read",)}, who=who)])
+    assert (record["by"] == "policy") is refused
+    if not refused:
+        assert record["closed_at"] is None
+        host.answer_interaction(record["interaction"], {"option": "no"})
+    finish(host, endpoint, delivery)
+
+
+def test_a_forced_permission_is_allowed_by_policy_only_for_the_main_agent(hosted):
+    host, endpoint, delivery = held(hosted)
+    emit(host, {"sessionUpdate": "tool_call", "toolCallId": "call_1", "title": "bash",
+                "kind": "execute", "status": "pending"})
+    emit_request(host, 1, "session/request_permission", {
+        "toolCall": {"toolCallId": "call_1", "title": "ls", "kind": "execute",
+                     "rawInput": {"command": "ls"}}, "options": OPTIONS})
+    until(lambda: [r for r in host._interactions.values()  # noqa: SLF001
+                   if r["by"] == "policy"])
+    emit(host, child_call(host, call="call_2", tool="bash", kind="execute"))
+    emit_request(host, 2, "session/request_permission", {
+        "toolCall": {"toolCallId": "ses_child:call_2", "title": "ls", "kind": "execute",
+                     "name": "bash", "rawInput": {"command": "ls"},
+                     "_meta": child_mark(host.session_id)}, "options": OPTIONS})
+    [record] = opened(endpoint)
+    assert record["agent_id"] == "ses_child" and record["by"] is None
+    host.answer_interaction(record["interaction"], {"option": "no"})
+    finish(host, endpoint, delivery)
+
+
+@pytest.mark.parametrize(("call", "agent"), [
+    ("ses_child:call_q", "ses_child"), ("ses_child:call_unknown", None), (None, None),
+    ("ended", None)])
+def test_a_childs_question_goes_under_the_child_by_its_call(hosted, call, agent):
+    host, endpoint, delivery = held(hosted)
+    emit(host, child_call(host, call="call_q", tool="question"))
+    if call == "ended":
+        emit(host, {"sessionUpdate": "tool_call_update", "toolCallId": "ses_child:call_q",
+                    "status": "completed", "_meta": child_mark(host.session_id)})
+        call = "ses_child:call_q"
+    params = {"mode": "form", "message": f"{CHILD_TITLE}: Which colour?",
+              "requestedSchema": SCHEMA}
+    if call is not None:
+        params["toolCallId"] = call
+    emit_request(host, 1, "elicitation/create", params)
+    [record] = opened(endpoint)
+    assert record["agent_id"] == agent and record["session_id"] == host.session_id
+    host.answer_interaction(record["interaction"], {"action": "decline"})
+    finish(host, endpoint, delivery)
+
+
+# -- the retry line
+
+
+def test_a_retry_shows_one_line_that_changes_until_it_is_over(hosted):
+    host, endpoint, delivery = held(hosted)
+    emit(host, {"sessionUpdate": "session_info_update", "_meta": retry_mark(1)})
+    [line] = retry_lines(host)
+    assert (line["kind"], line["state"], line["turn_id"], line.get("agent_id")) == (
+        "moxi", "retrying", host._turn_id, None)  # noqa: SLF001
+    assert line["text"] == ("OpenCode is retrying a failed request (attempt 1): "
+                            "Rate limit exceeded")
+    emit(host, {"sessionUpdate": "session_info_update", "_meta": retry_mark(2)})
+    [again] = retry_lines(host)
+    assert again["id"] == line["id"] and again["state"] == "retrying"
+    assert "(attempt 2)" in again["text"]
+    emit(host, {"sessionUpdate": "session_info_update", "_meta": {"opencode/retry": None}})
+    [over] = retry_lines(host)
+    assert (over["id"], over["state"], over["text"]) == (
+        line["id"], "retried",
+        "OpenCode retried a failed request (attempt 2): Rate limit exceeded")
+    # A second step counts from 1 again: a new line.
+    emit(host, {"sessionUpdate": "session_info_update", "_meta": retry_mark(1)})
+    assert [one["state"] for one in retry_lines(host)] == ["retried", "retrying"]
+    emit(host, chunk("done"))
+    assert finish(host, endpoint, delivery).outcome == "answer"
+    assert "the-response-body" not in json.dumps(host.chat())
+
+
+@pytest.mark.parametrize("how", ["answer", "cancel", "error"])
+def test_a_retry_open_when_the_response_comes_is_ended(hosted, how):
+    host, endpoint, delivery = held(hosted)
+    emit(host, {"sessionUpdate": "session_info_update", "_meta": retry_mark(2)})
+    turn_id = host._turn_id  # noqa: SLF001
+    finish(host, endpoint, delivery, how)
+    [line] = retry_lines(host)
+    assert (line["state"], line["turn_id"], line["text"]) == (
+        "ended", turn_id, "OpenCode was retrying a failed request (attempt 2) when the "
+                          "turn ended: Rate limit exceeded")
+
+
+def test_a_childs_retry_is_its_own_line(hosted):
+    host, endpoint, delivery = held(hosted)
+    emit(host, {"sessionUpdate": "session_info_update", "_meta": retry_mark(1)})
+    emit(host, {"sessionUpdate": "session_info_update",
+                "_meta": {**retry_mark(3), **child_mark(host.session_id)}})
+    emit(host, {"sessionUpdate": "session_info_update",
+                "_meta": {"opencode/retry": None, **child_mark(host.session_id)}})
+    lines = retry_lines(host)
+    assert [(one.get("agent_id"), one["state"]) for one in lines] == [
+        (None, "retrying"), ("ses_child", "retried")]
+    assert "ses_child" in children(host)
+    finish(host, endpoint, delivery)
+
+
+def test_a_retry_message_is_cut_to_its_first_line(hosted):
+    host, endpoint, delivery = held(hosted)
+    emit(host, {"sessionUpdate": "session_info_update",
+                "_meta": retry_mark(1, "first line\nsecond line")})
+    emit(host, {"sessionUpdate": "session_info_update",
+                "_meta": {**retry_mark(1, "x" * 500), **child_mark(host.session_id)}})
+    short, long = retry_lines(host)
+    assert short["text"].endswith(": first line")
+    assert long["text"].endswith(": " + "x" * 200)
+    finish(host, endpoint, delivery)
+
+
+BAD_MARKS = [None, "a string", ["a", "list"], {}, {"title": CHILD_TITLE},
+             {"id": "ses_child"}, {"parentID": "P"}, {"id": 3, "parentID": "P"},
+             {"id": "", "parentID": "P"}, {"id": "ses_child", "parentID": 7},
+             {"id": "ses_child", "parentID": ""}]
+
+
+@pytest.mark.parametrize("meta", [None, "a string", ["a"], *(
+    {"opencode/child-session": mark} for mark in BAD_MARKS)])
+def test_a_child_mark_of_another_shape_is_no_mark(hosted, meta):
+    host, endpoint, delivery = held(hosted)
+    update = chunk("main text")
+    if meta is not None:
+        update["_meta"] = meta
+    emit(host, update)
+    call = {"toolCallId": "call_1", "title": "ls", "kind": "execute",
+            "rawInput": {"command": "ls"}}
+    if meta is not None:
+        call["_meta"] = meta
+    emit_request(host, 1, "session/request_permission", {"toolCall": call,
+                                                          "options": OPTIONS})
+    [record] = opened(endpoint)
+    assert record["agent_id"] is None and children(host) == {}
+    host.answer_interaction(record["interaction"], {"option": "no"})
+    assert finish(host, endpoint, delivery).answer == "main text"
+
+
+def test_a_child_mark_naming_the_session_itself_is_no_mark(hosted):
+    host, endpoint, delivery = held(hosted)
+    emit(host, chunk("mine", child_mark("ses_parent", child=host.session_id)))
+    assert children(host) == {}
+    assert finish(host, endpoint, delivery).answer == "mine"
+
+
+BAD_RETRIES = ["a string", ["a"], {}, {"attempt": 1}, {"attempt": "1", "error": {
+    "message": "m"}}, {"attempt": True, "error": {"message": "m"}},
+    {"attempt": 0, "error": {"message": "m"}}, {"attempt": 1.5, "error": {"message": "m"}},
+    {"attempt": 1, "error": "m"}, {"attempt": 1, "error": {"message": ""}},
+    {"attempt": 1, "error": {"message": 5}}, {"attempt": 1, "error": {}}]
+
+
+@pytest.mark.parametrize("mark", ["missing", None, *BAD_RETRIES])
+def test_a_retry_mark_of_another_shape_shows_nothing(hosted, mark):
+    host, endpoint, delivery = held(hosted)
+    meta = {} if mark == "missing" else {"opencode/retry": mark}
+    emit(host, {"sessionUpdate": "session_info_update", "_meta": meta})
+    assert retry_lines(host) == []
+    emit(host, chunk("done"))
+    assert finish(host, endpoint, delivery).outcome == "answer"
+
+
+def test_a_retry_mark_is_not_the_agent_acting_on_the_prompt(hosted):
+    host, endpoint, delivery = held(hosted)
+    emit(host, {"sessionUpdate": "session_info_update", "_meta": retry_mark(1)})
+    assert finish(host, endpoint, delivery).KIND == "lost"
+    assert [line["state"] for line in retry_lines(host)] == ["ended"]
+
+
+@pytest.mark.parametrize("mark", BAD_RETRIES)
+def test_a_retry_mark_of_another_shape_leaves_an_open_line(hosted, mark):
+    host, endpoint, delivery = held(hosted)
+    emit(host, {"sessionUpdate": "session_info_update", "_meta": retry_mark(1)})
+    emit(host, {"sessionUpdate": "session_info_update", "_meta": {"opencode/retry": mark}})
+    [line] = retry_lines(host)
+    assert line["state"] == "retrying"
+    finish(host, endpoint, delivery)
+
+
+def test_a_retry_mark_with_no_prompt_running_shows_nothing(hosted):
+    host, endpoint, _ = hosted()
+    endpoint.wait(endpoint.deliver("hello", by="test").id, "ended", 5)
+    emit(host, {"sessionUpdate": "session_info_update", "_meta": retry_mark(1)})
+    assert retry_lines(host) == [] and endpoint.ledger.open is None
+
+
+def test_a_replay_lists_no_child_and_shows_no_retry(hosted):
+    from moxi_turns.acp.profiles import Sessions
+
+    updates = [chunk("replayed", child_mark("ses_123")),
+               {"sessionUpdate": "session_info_update",
+                "_meta": {**retry_mark(1), **child_mark("ses_123")}}]
+    host, endpoint, _ = hosted(resume="saved-2", agent_env={
+        "FAKE_ACP_REPLAY_UPDATES": json.dumps(updates)},
+        sessions=Sessions(resume=False, load=True, close=True))
+    assert [item["text"] for item in latest(host)] == ["replayed"]
+    assert children(host) == {} and retry_lines(host) == []
+    # A replay while a prompt runs reads neither mark either.
+    delivery = endpoint.deliver("hold-me", by="test")
+    until(lambda: host._pending is not None)  # noqa: SLF001
+    host._replaying = True  # noqa: SLF001 -- seam test
+    for update in updates:
+        host._update(update, session_id=host.session_id)  # noqa: SLF001
+    host._replaying = False  # noqa: SLF001
+    assert children(host) == {} and retry_lines(host) == []
+    finish(host, endpoint, delivery)
+
+
+# -- OpenCode 2's ways, by the version `initialize` reports
+
+
+V2 = {"FAKE_ACP_AGENT_VERSION": json.dumps("2.4.5")}
+WORK = {
+    "agent_message_chunk": chunk("on its own"),
+    "agent_thought_chunk": {"sessionUpdate": "agent_thought_chunk",
+                            "content": {"type": "text", "text": "thinking"}},
+    "plan": {"sessionUpdate": "plan", "entries": []},
+    "tool_call": {"sessionUpdate": "tool_call", "toolCallId": "call_ROOT_1", "title": "bash",
+                  "kind": "execute", "status": "pending"},
+}
+#: The main agent's call that starts a subagent, frame by frame, as OpenCode 2.4.5 sent it.
+SUBAGENT_FRAMES = [
+    {"sessionUpdate": "tool_call", "toolCallId": "call_ROOT_0", "name": "subagent",
+     "title": "subagent", "kind": "think", "status": "pending", "locations": [],
+     "rawInput": {}},
+    {"sessionUpdate": "tool_call_update", "toolCallId": "call_ROOT_0",
+     "status": "in_progress", "kind": "think", "title": "subagent",
+     "rawInput": {"agent": "general", "description": "Look around", "prompt": "Look."}},
+    {"sessionUpdate": "tool_call_update", "toolCallId": "call_ROOT_0", "status": "completed",
+     "content": [{"type": "content", "content": {"type": "text", "text": "started"}}],
+     "rawOutput": {"metadata": {"sessionID": "ses_CHILD", "status": "running",
+                                "truncated": False}}},
+]
+
+
+def version_env(version):
+    return {"FAKE_ACP_AGENT_VERSION": json.dumps(version)}
+
+
+def own(host, update):
+    """`update` as it arrives at the host from the agent, with no process between, for a
+    test that sets the time the last turn closed."""
+    host._update(update, session_id=host.session_id)  # noqa: SLF001 -- seam test
+
+
+def tool_items(host):
+    return {item["id"]: item for item in latest(host) if item["kind"] == "tool"}
+
+
+def question(host, number, message, **more):
+    emit_request(host, number, "elicitation/create",
+                 {"mode": "form", "message": message, "requestedSchema": SCHEMA, **more})
+
+
+@pytest.mark.parametrize(("version", "v2"), [
+    ("2.4.5", True), ("2.0.0", True), ("2.0.0-beta.1", True), ("2.11.3+build.7", True),
+    ("2.4", True), ("1.19.5", False), ("3.0.0", False), ("20.1.0", False), ("2", False),
+    ("v2.4.5", False), (" 2.4.5", False), ("2.x", False), ("", False), (None, False),
+    (2, False), (2.4, False)])
+def test_only_a_2x_version_changes_the_profiles_fields(version, v2):
+    info = {"name": "OpenCode"} if version is None else {"name": "OpenCode", "version": version}
+    changed = profile_of.agent_fields(info)
+    assert bool(changed) is v2
+    if v2:
+        assert changed == {"self_start": True, "late_grace_ms": 500,
+                           "child_started": profile_of.child_started,
+                           "children_told_in_prompt": True}
+
+
+def test_the_profile_as_shipped_keeps_its_tested_ways():
+    assert PROFILE.tested == "1.19.5"
+    assert (PROFILE.self_start, PROFILE.late_grace_ms, PROFILE.child_started,
+            PROFILE.children_told_in_prompt) == (False, 2000, None, False)
+    assert PROFILE.agent_fields is profile_of.agent_fields
+    assert [p for p in profiles.names() if profiles.get(p).agent_fields] == ["opencode"]
+
+
+def test_v2_settles_its_ways_at_start_and_offers_turn_end(hosted):
+    host, _endpoint, _ = hosted(agent_env=V2)
+    assert host.agent_info["version"] == "2.4.5"
+    assert (host.profile.self_start, host.profile.late_grace_ms,
+            host.profile.children_told_in_prompt) == (True, 500, True)
+    assert "turn-end" in host.can
+
+
+def test_every_kind_of_work_is_one_the_v2_tests_open_a_turn_with():
+    assert set(WORK) == WORK_UPDATES
+
+
+@pytest.mark.parametrize("kind", sorted(WORK))
+def test_v2_work_with_no_prompt_in_flight_opens_a_turn(hosted, kind):
+    host, endpoint, _ = hosted(agent_env=V2)
+    emit(host, WORK[kind])
+    turn = until(lambda: endpoint.ledger.open)
+    assert host.chat()["turn_self_started"] is True
+    assert host.release(turn.turn_id)
+    assert endpoint.ledger.open is None
+
+
+@pytest.mark.parametrize("what", ["metadata", "tool_call_update", "child_update",
+                                  "child_permission", "child_question"])
+def test_v2_what_is_not_the_main_agents_work_opens_no_turn(hosted, what):
+    host, endpoint, delivery = held(hosted, agent_env=V2)
+    emit(host, chunk("child text", child_mark(host.session_id, title="Look around")))
+    finish(host, endpoint, delivery)
+    host._last_closed_at = time.monotonic() - 1  # noqa: SLF001 -- long past the grace
+    if what == "metadata":
+        for update in ({"sessionUpdate": "available_commands_update", "availableCommands": []},
+                       {"sessionUpdate": "usage_update", "used": 5, "size": 1000},
+                       {"sessionUpdate": "session_info_update", "title": "A title"},
+                       {"sessionUpdate": "current_mode_update", "currentModeId": "build"}):
+            emit(host, update)
+    elif what == "tool_call_update":
+        emit(host, {"sessionUpdate": "tool_call_update", "toolCallId": "call_ROOT_5",
+                    "status": "in_progress"})
+    elif what == "child_update":
+        emit(host, chunk("more child text", child_mark(host.session_id, title="Look around")))
+        emit(host, child_call(host))
+    elif what == "child_permission":
+        emit_request(host, 1, "session/request_permission", {
+            "toolCall": {"toolCallId": "ses_child:call_1", "title": "ls", "kind": "execute",
+                         "name": "bash", "rawInput": {"command": "ls"},
+                         "_meta": child_mark(host.session_id)}, "options": OPTIONS})
+    else:
+        question(host, 1, "Look around: Questions")
+    if what.startswith("child_"):
+        assert children(host)["ses_child"].state == "unknown"
+    if what in ("child_permission", "child_question"):
+        [record] = opened(endpoint)
+        assert (record["agent_id"], record["turn_id"]) == ("ses_child", None)
+        answer = {"option": "no"} if what == "child_permission" else {"action": "decline"}
+        assert endpoint.answer_interaction(record["interaction"], answer)
+    assert endpoint.ledger.open is None and host._turn_id is None  # noqa: SLF001
+
+
+@pytest.mark.parametrize("how", ["answer", "cancel"])
+def test_v2_work_right_after_a_response_opens_its_turn_past_the_grace(hosted, how):
+    host, endpoint, delivery = held(hosted, agent_env=V2)
+    emit(host, chunk("answered."))
+    ended = finish(host, endpoint, delivery, how)
+    assert ended.outcome == ("answer" if how == "answer" else "aborted")
+    # The agent goes on at once: what comes inside the grace opens no turn.
+    host._last_closed_at = time.monotonic()  # noqa: SLF001 -- it closed just now
+    own(host, chunk("late. "))
+    host._last_closed_at = time.monotonic() - 0.4  # noqa: SLF001 -- still inside it
+    own(host, {"sessionUpdate": "tool_call", "toolCallId": "call_ROOT_7", "title": "bash",
+               "kind": "execute", "status": "pending"})
+    assert endpoint.ledger.open is None and host.late_pieces == 0
+    # Its first piece past the grace opens the turn.
+    host._last_closed_at = time.monotonic() - 0.6  # noqa: SLF001 -- just past it
+    own(host, chunk("own."))
+    turn = endpoint.ledger.open
+    assert turn is not None and turn.turn_id == host._turn_id  # noqa: SLF001
+    turns = {item.get("text") or item["id"]: item.get("turn_id") for item in latest(host)
+             if item["kind"] in ("message", "tool") and item.get("role") != "user"}
+    assert turns == {"answered.": ended.turn_id, "late. ": None,
+                     f"tool:{host.session_id}:call_ROOT_7": None, "own.": turn.turn_id}
+    assert host.release(turn.turn_id)
+
+
+def test_v2_a_turn_the_agent_began_takes_cancel_and_stays_open_until_release(
+        hosted, tmp_path):
+    log = tmp_path / "agent.jsonl"
+    host, endpoint, _ = hosted(agent_env={**V2, "FAKE_ACP_LOG": str(log)})
+    emit(host, chunk("on its own"))
+    turn = until(lambda: endpoint.ledger.open)
+    assert host.cancel() == "sent"
+    until(lambda: any(json.loads(line).get("method") == "session/cancel"
+                      for line in log.read_text().splitlines()))
+    assert endpoint.ledger.open is not None
+    assert endpoint.ledger.open.turn_id == turn.turn_id
+    idle = endpoint.deliver("first", only_if_idle=True)
+    assert endpoint.wait(idle.id, "ended", 5).reason == "busy-turn"
+    waiting = endpoint.deliver("second", by="test")
+    time.sleep(0.05)
+    assert endpoint.ledger.open.turn_id == turn.turn_id
+    assert host.release(turn.turn_id)
+    assert endpoint.wait(waiting.id, "ended", 5).answer == "answer:second"
+    idle = endpoint.deliver("third", only_if_idle=True)
+    assert endpoint.wait(idle.id, "ended", 5).answer == "answer:third"
+
+
+@pytest.mark.parametrize("how", ["answer", "cancel", "error", "release"])
+def test_v2_a_subagents_open_call_is_settled_with_it(hosted, how):
+    host, endpoint, delivery = held(hosted, agent_env=V2)
+    if how == "release":
+        finish(host, endpoint, delivery)
+        host._last_closed_at = time.monotonic() - 1  # noqa: SLF001 -- past the grace
+        emit(host, chunk("on its own"))
+        turn = until(lambda: endpoint.ledger.open)
+    emit(host, child_call(host))
+    emit(host, {"sessionUpdate": "tool_call", "toolCallId": "call_ROOT_2", "title": "bash",
+                "kind": "execute", "status": "in_progress"})
+    assert children(host)["ses_child"].state == "running"
+    if how == "release":
+        assert host.release(turn.turn_id)
+    else:
+        finish(host, endpoint, delivery, how)
+    assert children(host)["ses_child"].state == "unknown"
+    items = tool_items(host)
+    assert items[f"tool:{host.session_id}:ses_child:call_1"]["status"] == "unknown"
+    assert items[f"tool:{host.session_id}:call_ROOT_2"]["status"] == "in_progress"
+    # A later update for the settled call changes its item again.
+    emit(host, {"sessionUpdate": "tool_call_update", "toolCallId": "ses_child:call_1",
+                "status": "completed", "_meta": child_mark(host.session_id)})
+    assert tool_items(host)[f"tool:{host.session_id}:ses_child:call_1"]["status"] == \
+        "completed"
+    assert endpoint.ledger.open is None
+
+
+def settled(hosted, **given):
+    """A 2.x host with a subagent's `bash` call the prompt's response settled."""
+    host, endpoint, delivery = held(hosted, agent_env=V2, **given)
+    emit(host, child_call(host, tool="bash", kind="execute"))
+    finish(host, endpoint, delivery)
+    assert tool_items(host)[f"tool:{host.session_id}:ses_child:call_1"]["status"] == "unknown"
+    return host, endpoint
+
+
+def ask_unmarked(host, number, call="ses_child:call_1"):
+    """A permission request for a subagent's `bash` call that carries no child mark."""
+    emit_request(host, number, "session/request_permission", {
+        "toolCall": {"toolCallId": call, "title": "ls", "kind": "execute", "name": "bash",
+                     "rawInput": {"command": "ls"}}, "options": OPTIONS})
+
+
+def test_v2_a_settled_calls_unmarked_requests_are_still_the_subagents(hosted):
+    host, endpoint = settled(hosted)
+    ask_unmarked(host, 1)
+    [record] = opened(endpoint)
+    # The main agent's `bash` is allowed once by policy; this one waits for the person.
+    assert (record["agent_id"], record["by"]) == ("ses_child", None)
+    host.answer_interaction(record["interaction"], {"option": "no"})
+    question(host, 2, "Which colour?", toolCallId="ses_child:call_1")
+    [record] = opened(endpoint)
+    assert record["agent_id"] == "ses_child"
+    host.answer_interaction(record["interaction"], {"action": "decline"})
+    assert endpoint.ledger.open is None
+
+
+@pytest.mark.parametrize(("who", "refused"), [("agents", True), ("main", False)])
+def test_v2_a_settled_calls_unmarked_request_is_judged_as_the_subagents(
+        hosted, who, refused):
+    host, endpoint = settled(hosted, deny=[found({"opencode": ("bash",)}, who=who)])
+    ask_unmarked(host, 1)
+    [record] = until(lambda: list(host._interactions.values()))  # noqa: SLF001
+    if refused:
+        until(lambda: host._interactions[record["interaction"]]["closed_at"])  # noqa: SLF001
+    else:
+        time.sleep(0.05)
+    record = dict(host._interactions[record["interaction"]])  # noqa: SLF001
+    assert record["agent_id"] == "ses_child"
+    assert (record["by"], record["how"]) == (
+        ("policy", "answered") if refused else (None, None))
+
+
+def test_v2_the_settled_calls_kept_are_bounded_and_go_when_a_call_ends(hosted, monkeypatch):
+    monkeypatch.setattr("moxi_turns.acp.host.SETTLED_CALLS_KEPT", 3)
+    host, endpoint, _ = hosted(agent_env=V2)
+    for n in range(5):
+        delivery = endpoint.deliver("hold-me", by="test")
+        until(lambda: host._pending is not None)  # noqa: SLF001
+        emit(host, child_call(host, call=f"call_{n}"))
+        finish(host, endpoint, delivery)
+    assert list(host._settled_calls) == [  # noqa: SLF001
+        f"ses_child:call_{n}" for n in (2, 3, 4)]
+    assert host._child_calls == {}  # noqa: SLF001
+    emit(host, {"sessionUpdate": "tool_call_update", "toolCallId": "ses_child:call_3",
+                "status": "completed", "_meta": child_mark(host.session_id)})
+    assert list(host._settled_calls) == ["ses_child:call_2", "ses_child:call_4"]  # noqa: SLF001
+
+
+def test_v2_release_ends_an_open_retry_line(hosted):
+    host, endpoint, _ = hosted(agent_env=V2)
+    emit(host, chunk("on its own"))
+    turn = until(lambda: endpoint.ledger.open)
+    emit(host, {"sessionUpdate": "session_info_update", "_meta": retry_mark(1)})
+    assert [line["state"] for line in retry_lines(host)] == ["retrying"]
+    assert host.release(turn.turn_id)
+    assert [line["state"] for line in retry_lines(host)] == ["ended"]
+
+
+def test_v2_a_subagent_that_sent_nothing_is_listed_from_the_call_that_starts_it(hosted):
+    host, endpoint, delivery = held(hosted, agent_env=V2)
+    for frame in SUBAGENT_FRAMES[:2]:
+        emit(host, frame)
+    assert children(host) == {}
+    emit(host, SUBAGENT_FRAMES[2])
+    child = children(host)["ses_CHILD"]
+    assert (child.kind, child.state, child.description, child.parent_id, child.busy) == (
+        "subagent", "running", "Look around", None, True)
+    finish(host, endpoint, delivery)
+    child = children(host)["ses_CHILD"]
+    assert (child.state, child.final, child.busy) == ("unknown", None, False)
+
+
+@pytest.mark.parametrize("case", ["failed", "no-id", "id-elsewhere", "childs-call",
+                                  "replay", "session-itself"])
+def test_v2_a_subagent_call_that_names_no_new_subagent_lists_none(hosted, case):
+    host, endpoint, delivery = held(hosted, agent_env=V2)
+    frames = copy_frames()
+    if case == "failed":
+        frames[2]["status"] = "failed"
+    elif case == "no-id":
+        frames[2]["rawOutput"] = {"metadata": {"status": "running"}}
+    elif case == "id-elsewhere":
+        frames[2]["rawOutput"] = {"sessionID": "ses_CHILD"}
+    elif case == "childs-call":
+        for frame in frames:
+            frame["_meta"] = child_mark(host.session_id)
+    elif case == "session-itself":
+        frames[2]["rawOutput"]["metadata"]["sessionID"] = host.session_id
+    if case == "replay":
+        host._replaying = True  # noqa: SLF001 -- seam test
+        for frame in frames:
+            own(host, frame)
+        host._replaying = False  # noqa: SLF001
+    else:
+        for frame in frames:
+            emit(host, frame)
+    assert "ses_CHILD" not in children(host)
+    assert host.session_id not in children(host)
+    finish(host, endpoint, delivery)
+
+
+def copy_frames():
+    return json.loads(json.dumps(SUBAGENT_FRAMES))
+
+
+def test_v2_a_subagent_already_listed_keeps_its_title_and_parent(hosted):
+    host, endpoint, delivery = held(hosted, agent_env=V2)
+    emit(host, chunk("deeper", child_mark("ses_other", child="ses_CHILD", title="Earlier")))
+    for frame in SUBAGENT_FRAMES:
+        emit(host, frame)
+    child = children(host)["ses_CHILD"]
+    assert (child.state, child.description, child.parent_id) == (
+        "running", "Earlier", "ses_other")
+    finish(host, endpoint, delivery)
+
+
+@pytest.mark.parametrize(("titles", "message", "placed"), [
+    (["Look around"], "Look around: Questions", "ses_a"),
+    (["Look around", "Other"], "Look around: Questions", "ses_a"),
+    (["Look: around"], "Look: around: Questions", "ses_a"),
+    ([], "Look around: Questions", None),
+    (["Look around", "Look around"], "Look around: Questions", None),
+    (["Look", "Look: around"], "Look: around: Questions", None),
+    (["Look around"], "Look around asks", None),
+    (["Look around"], "look around: Questions", None),
+    (["Look"], "Look around: Questions", None),
+])
+def test_v2_a_question_naming_no_call_is_placed_by_its_title(hosted, titles, message, placed):
+    host, endpoint, delivery = held(hosted, agent_env=V2)
+    for child, title in zip(("ses_a", "ses_b"), titles):
+        emit(host, chunk("x", child_mark(host.session_id, child=child, title=title)))
+    finish(host, endpoint, delivery)
+    question(host, 1, message)
+    [record] = opened(endpoint)
+    assert (record["agent_id"], record["session_id"], record["turn_id"]) == (
+        placed, host.session_id, None)
+    assert endpoint.ledger.open is None
+    assert endpoint.answer_interaction(record["interaction"], {"action": "decline"})
+
+
+def test_v2_a_question_with_its_call_is_placed_by_the_call(hosted):
+    host, endpoint, delivery = held(hosted, agent_env=V2)
+    emit(host, child_call(host, call="call_q", tool="question"))
+    emit(host, chunk("x", child_mark(host.session_id, child="ses_a", title=CHILD_TITLE)))
+    question(host, 1, f"{CHILD_TITLE}: Which colour?", toolCallId="ses_child:call_q")
+    [record] = opened(endpoint)
+    assert record["agent_id"] == "ses_child"
+    assert endpoint.answer_interaction(record["interaction"], {"action": "decline"})
+    finish(host, endpoint, delivery)
+
+
+@pytest.mark.parametrize("who", ["agents", "main"])
+@pytest.mark.parametrize("message", ["Look around: Questions", "Questions"])
+def test_v2_a_question_placed_by_its_title_is_judged_as_the_main_agents(
+        hosted, who, message):
+    host, endpoint, delivery = held(
+        hosted, agent_env=V2, question_tool="question",
+        deny=[found({"opencode": ("question",)}, who=who, step="ask")])
+    emit(host, chunk("x", child_mark(host.session_id, title="Look around")))
+    finish(host, endpoint, delivery)
+    question(host, 1, message)
+    [record] = until(lambda: list(host._interactions.values()))  # noqa: SLF001
+    if who == "main":
+        until(lambda: host._interactions[record["interaction"]]["closed_at"])  # noqa: SLF001
+    else:
+        time.sleep(0.05)
+    record = dict(host._interactions[record["interaction"]])  # noqa: SLF001
+    assert record["agent_id"] == ("ses_child" if ": " in message else None)
+    assert (record["by"], record["how"]) == (
+        ("policy", "answered") if who == "main" else (None, None))
+
+
+# -- any other version keeps the tested ways
+
+
+@pytest.mark.parametrize("version", ["1.19.5", None, "two", 2, "3.0.0"])
+def test_any_other_version_keeps_the_tested_ways(hosted, version):
+    host, endpoint, delivery = held(hosted, agent_env=version_env(version))
+    assert (host.profile.self_start, host.profile.late_grace_ms, host.profile.child_started,
+            host.profile.children_told_in_prompt) == (False, 2000, None, False)
+    assert "turn-end" not in host.can
+    for frame in SUBAGENT_FRAMES:
+        emit(host, frame)
+    emit(host, chunk("x", child_mark(host.session_id, title="Look around")))
+    emit(host, child_call(host))
+    finish(host, endpoint, delivery)
+    assert "ses_CHILD" not in children(host)
+    assert tool_items(host)[f"tool:{host.session_id}:ses_child:call_1"]["status"] == "pending"
+    question(host, 1, "Look around: Questions")
+    [record] = opened(endpoint)
+    assert record["agent_id"] is None
+    assert endpoint.answer_interaction(record["interaction"], {"action": "decline"})
+    # Work inside the old grace is no late piece; past it, a late piece opens nothing.
+    late = host.late_pieces
+    host._last_closed_at = time.monotonic() - 0.6  # noqa: SLF001
+    for update in WORK.values():
+        own(host, update)
+    assert host.late_pieces == late and endpoint.ledger.open is None
+    host._last_closed_at = time.monotonic() - 2.5  # noqa: SLF001
+    own(host, chunk("later"))
+    assert host.late_pieces == late + 1 and endpoint.ledger.open is None
+    assert host.chat()["turn_self_started"] is False

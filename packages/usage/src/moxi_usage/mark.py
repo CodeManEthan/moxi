@@ -63,6 +63,10 @@ floor at 0, and the next call fires what the folded state calls for.
 
 **Firing.** A purpose fires the first time its reader's context is at or above its
 live threshold while it is armed, and is then fired, keeping the threshold it fired at.
+For a model the table can't price the live threshold is an estimate
+(`moxi_usage.estimates`, through `bound_thresholds`): the notice and the crossing fire at
+it, capped by an assumed window when no window is known, and the stop at it, never capped
+by the assumed one.
 The notice and the crossing are armed again by a later reading of the same reader below
 the threshold they fired at (after a compaction, or a clear that keeps the session id),
 not below the live threshold, which can climb past the context after a run of big reads.
@@ -71,12 +75,14 @@ that compacts and climbs past the mark again is warned again. The stop fires onc
 session and stays latched.
 
 **Delivery.** The notice is one line, `context 412k: past the 1x mark for <model>` (the
-context in thousands, halves up). The lines crossing handlers return on the same call are
-appended to it, each after `. `, so the model sees one line; a crossing on a call with no
-notice gives its handlers' lines on their own. The stop text follows on its own line. A
-notice for an agent is the agent's own line, and leaves one line for its parent,
-`subagent agent-<id> <line>`; the main session's next call adds the waiting lines after
-its own.
+context in thousands, halves up); at an estimated mark the estimate's words follow in
+brackets, `(estimated from <row>; for the real numbers run moxi usage prices update)`.
+The lines crossing handlers return on the same call are appended to it, each after `. `,
+so the model sees one line; a crossing on a call with no notice gives its handlers' lines
+on their own. The stop text follows on its own line, and at an estimated stop mark the
+sentence that says so (`moxi_usage.stop.estimate_sentence`). A notice for an agent is the
+agent's own line, and leaves one line for its parent, `subagent agent-<id> <line>`; the
+main session's next call adds the waiting lines after its own.
 
 **Sent only in time.** turns drops an after-tool answer that comes back after the event's
 `deadline` (a `time.monotonic()` time). So the reader's step works out what fires, and
@@ -768,9 +774,18 @@ def bound_thresholds(point, *, hard_mark: str | None, reported_window: int | Non
                      provider: str | None = None, env=None) -> int | None:
     """Cap `point`'s marks at 90% of its context window and return that bound.
 
-    The harness-reported window wins over the model table. If the point has no restart
-    point, only `hard_mark` takes the bound; the other marks stay unavailable.
+    The harness-reported window wins over the model table. For a model the table can't
+    price (`point.estimate` set), the marks are first estimated and capped by
+    `moxi_usage.estimates.apply`, which returns None; a model the table prices goes
+    straight on here, with no search. If the point still has no restart point, only
+    `hard_mark` takes the bound; the other marks stay unavailable.
     """
+    if point.estimate is not None:
+        from . import estimates
+
+        if estimates.apply(point, hard_mark=hard_mark, reported_window=reported_window,
+                           provider=provider, env=env):
+            return None
     from moxi_sessions.api import UNKNOWN
 
     from .models import context_window
@@ -800,9 +815,19 @@ def thousands(tokens: int) -> int:
     return (int(tokens) + 500) // 1000
 
 
-def notice_line(tokens: int, mark: str, model: str | None) -> str:
-    """`context 412k: past the 1x mark for claude-opus-5-5`."""
-    return f"context {thousands(tokens)}k: past the {mark} mark for {model or 'an unnamed model'}"
+def notice_line(tokens: int, mark: str, model: str | None, *, words: str | None = None
+                ) -> str:
+    """`context 412k: past the 1x mark for claude-opus-5-5`, and `words` in brackets after
+    it when the mark is an estimate (`estimate_words`)."""
+    line = f"context {thousands(tokens)}k: past the {mark} mark for {model or 'an unnamed model'}"
+    return f"{line} ({words})" if words else line
+
+
+def estimate_words(point) -> str | None:
+    """The words of an estimated mark (`moxi_usage.estimates.words`), None when `point`'s
+    marks are no estimate."""
+    held = point.estimate if point is not None else None
+    return held.words if held is not None else None
 
 
 def agent_label(agent_id: str) -> str:
@@ -880,12 +905,12 @@ def observe(event, *, notice: str | None, crossing: str | None, stop: str | None
     with session.lock:
         handed = _standing(session, owed, handed)
         if due is not None:
-            mark, tokens, limit, shown, when = due
+            mark, tokens, limit, shown, when, words = due
             held = reader.purpose(NOTICE, mark)
             if held.fired_at is None:            # no other call has sent it meanwhile
                 held.fired_at, held.tokens, held.threshold = when, tokens, limit
                 held.model = shown
-                own = notice_line(tokens, mark, shown)
+                own = notice_line(tokens, mark, shown, words=words)
                 if agent_id is not None:
                     session.wait([f"subagent {agent_label(agent_id)} {own}"])
         if own is not None and agent_id is None and handed:
@@ -966,6 +991,14 @@ def _step(session: _Session, reader: _Reader, event, wanted: dict[str, str],
     if found is not None:
         bound_thresholds(found, hard_mark=stop, reported_window=reader.context_window,
                          provider=reader.provider, env=_env(event))
+    live = dict(found.marks) if found is not None else {}
+    if stop in wanted.values() and estimate_words(found) is not None:
+        # One mark is the stop and the notice or crossing: an assumed window caps the
+        # latter two and never the stop, so they have a threshold of their own.
+        apart = thresholds.point(state, marks=[stop])
+        bound_thresholds(apart, hard_mark=None, reported_window=reader.context_window,
+                         provider=reader.provider, env=_env(event))
+        live[stop] = apart.marks[stop]
     if found is not None and not catching:
         tokens = state.last_context
         shown = found.model or thresholds.base_model(state.model) or state.model
@@ -973,7 +1006,7 @@ def _step(session: _Session, reader: _Reader, event, wanted: dict[str, str],
         with session.lock:
             for name, mark in wanted.items():
                 held = reader.purpose(name, mark)
-                limit = found.marks[mark].tokens
+                limit = live[mark].tokens
                 if held.fired_at is not None:
                     fired_at = held.threshold if held.threshold is not None else limit
                     if fired_at is not None and tokens < fired_at:
@@ -985,7 +1018,7 @@ def _step(session: _Session, reader: _Reader, event, wanted: dict[str, str],
                 if limit is None or tokens < limit:
                     continue
                 if name == NOTICE:               # fired by `observe`, once it is in time
-                    due = (mark, tokens, limit, shown, when)
+                    due = (mark, tokens, limit, shown, when, estimate_words(found))
                     continue
                 held.fired_at, held.tokens, held.threshold = when, tokens, limit
                 held.model = shown
@@ -996,9 +1029,11 @@ def _step(session: _Session, reader: _Reader, event, wanted: dict[str, str],
                 session.owed = _Owed(crossed)
         if stop is not None:
             stopped = _stop(session, stop, tokens, shown, when, _env(event),
-                            found.marks[stop].tokens)
-    floors = ({} if found is None else
-              {mark: thresholds.floor_of(each, state) for mark, each in found.marks.items()})
+                            found.marks[stop].tokens,
+                            found if found.estimate is not None else None,
+                            reader.provider)
+    # `live` holds the lower of a shared mark's two thresholds, so no firing is skipped.
+    floors = {mark: thresholds.floor_of(each, state) for mark, each in live.items()}
     with session.lock:
         reader.caught_up = state.calls > 0 and not catching
         reader.settled = state.is_settled
@@ -1010,24 +1045,34 @@ def _step(session: _Session, reader: _Reader, event, wanted: dict[str, str],
 
 
 def _stop(session: _Session, mark: str, tokens: int, model: str | None, when: float,
-          env, limit: int | None) -> str | None:
+          env, limit: int | None, point=None, provider: str | None = None) -> str | None:
     """Fire the main session's stop when `tokens` is at or above the stop mark's threshold
     `limit` and it has not latched: write the latch and give the stop text. None
-    otherwise, and when the latch can't be written (logged once)."""
+    otherwise, and when the latch can't be written (logged once). `point` is the reader's
+    point when its marks may be an estimate: the latch then keeps what the mark rested on,
+    and the text says it."""
     from . import stop
 
     if limit is None or tokens < limit:
         return None
     if stop.latched(session.harness, session.session_id) is not None:
         return None
+    kept = None
+    if estimate_words(point) is not None:
+        from .estimates import record
+
+        kept = record(point, provider)
     try:
         made = stop.latch(session.harness, session.session_id, mark=mark, tokens=tokens,
                           threshold=limit, model=model, at=when,
-                          purpose=stop.way_out(env))
+                          purpose=stop.way_out(env), estimate=kept)
     except Exception:  # noqa: BLE001 - no latch: the next reading past the mark tries again
         _fail("stop", "the stop latch could not be written; the stop has not fired")
         return None
-    return stop.stop_text(env) if made else None
+    if not made:
+        return None
+    held = stop.latched(session.harness, session.session_id)
+    return stop.stop_text(env) + stop.estimate_sentence(held)
 
 
 def floor(event) -> int:
@@ -1372,6 +1417,7 @@ __all__ = [
     "WARN_AT_ENV",
     "agent_label",
     "cut_line",
+    "estimate_words",
     "floor",
     "gone",
     "handler_wait",

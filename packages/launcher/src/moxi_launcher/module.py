@@ -31,7 +31,9 @@ is an optional link, asked through `moxi.modules.load` where the feature needs i
 #: run, and `leave_count`, `rejoin_count` and `end_count_wait`, by which a process of
 #: that run tells the queue it waits outside the command count, can start its work, and
 #: its wait ended, each answered with a `CountAnswer`.
-INTERFACES = frozenset({1, 2, 3, 4, 5, 6, 7, 8})
+#: Interface 9 adds `own_sessions`: every session id of the launch a process runs in, read
+#: from the launch log by its request stamp, and of every run of its queued job.
+INTERFACES = frozenset({1, 2, 3, 4, 5, 6, 7, 8, 9})
 API = "moxi_launcher.api"
 #: What `moxi launcher` runs, in process, as `main(argv, prog="moxi launcher")`.
 CLI = "moxi_launcher.cli:main"
@@ -170,9 +172,9 @@ PAGE = "moxi_launcher.page:PAGE"
 #: What the launcher offers the browser UI shell, with no panel of its own: the piece for
 #: Home's main spot that starts a session, Home's Sessions row with the launches running
 #: now, Home's Launches row, last of Home's rows, with the launch log, the run queue, a
-#: block for the modules view with each launched session's state, one session's state that
-#: any host may place, and its facts for the Projects page. Each script is a file the web
-#: build writes into the page server's assets.
+#: block for the Modules page, under the launcher's Components, with each launched
+#: session's state, one session's state that any host may place, and its facts for the
+#: Projects page. Each script is a file the web build writes into the page server's assets.
 COMPONENTS = {
     "prompt": {"script": "prompt.js", "title": "Launch", "contract": 1, "place": "block",
                "home": True, "home_as": "main", "order": 10,
@@ -197,7 +199,7 @@ COMPONENTS = {
                      "details and hold, release, remove and tick acts",
               "attributes": {"open": {"type": "bool",
                                       "doc": "place usage's limits block beside the queue "
-                                             "on a host other than the modules view"}}},
+                                             "on a host other than the Modules page"}}},
     "queue-row": {"script": "queue-row.js", "title": "Queue", "contract": 1, "place": "block",
                   "home": True, "home_as": "row", "order": 400,
                   "doc": "How many queued jobs run, wait and are held, as Home's figures"},
@@ -226,16 +228,17 @@ ANNOUNCES = 3
 TIMERS = {"queue": {"command": "moxi-launcher-queue", "every": "1m",
                     "switch": "queue.enabled", "stop": "process",
                     "doc": "run the next queued jobs that have room"}}
-#: The watch's timer, `watch`, every 5 minutes, declared at run time because it has no
-#: switch: a config file the gate can't read would stop a gated timer with the queue's,
-#: so the watch reads `watch.enabled` itself (`moxi_launcher.watch`).
+#: The watch's timer (`watch`, every 5 minutes) and the scratch sweep's timer (`scratch`,
+#: every 15 minutes), declared at run time because neither has a switch: a config file
+#: the gate can't read would stop a gated timer with the queue's, so each reads its own
+#: `*.enabled` setting itself (`moxi_launcher.watch`, `moxi_launcher.scratch`).
 UNITS_FROM = "moxi_launcher.watch:declared"
 #: The launch log, the per-launch run files (prompt files and headless logs), the
 #: hash-named settings files of launches that keep skills, the handoff folder used when
-#: notes is absent, the queue tick's stamp and the watch's record. Each is made at its
-#: first write. The run files' and settings files' age is the shipped default of the
-#: `runs.keep_days` setting; the sweep that removes them reads the setting, so a user who
-#: changes it keeps them that long instead.
+#: notes is absent, the queue tick's stamp, the scratch sweep's trash log and the watch's
+#: record. Each is made at its first write. The run files' and settings files' age is the
+#: shipped default of the `runs.keep_days` setting; the sweep that removes them reads the
+#: setting, so a user who changes it keeps them that long instead.
 STORES = {
     "launches": {"root": "state", "path": "launcher.db", "kind": "sqlite",
                  "private": True, "retention": "keep", "rebuildable": False,
@@ -253,6 +256,9 @@ STORES = {
     "queue-tick": {"root": "state", "path": "queue-tick.json", "kind": "file",
                    "private": True, "retention": "keep", "rebuildable": True,
                    "lazy": True},
+    "scratch-sweep": {"root": "state", "path": "scratch-sweep.jsonl", "kind": "jsonl",
+                      "private": True, "retention": "2M", "rebuildable": False,
+                      "lazy": True},
     "watch": {"root": "state", "path": "watch.json", "kind": "file",
               "private": True, "retention": "keep", "rebuildable": True, "lazy": True},
 }
@@ -274,6 +280,8 @@ SESSION_ENV = {
                                        "session around its cache's expiry",
     "MOXI_USAGE_ACCOUNT": "usage's account id, set on a selected queue run; scrubbed "
                           "even without usage installed",
+    "MOXI_USAGE_CLI": "usage's level of usage commands a launched agent may run, set from "
+                      "usage_cli; scrubbed even without usage installed",
     "MOXI_USAGE_CROSSING_AT": "usage's crossing mark, set when the launch recycles at its "
                               "limit; scrubbed even without usage installed",
     "MOXI_USAGE_WARN_AT": "usage's warning mark, set from warn_at; scrubbed even without "

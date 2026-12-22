@@ -9,6 +9,7 @@ import os
 import shlex
 from pathlib import Path
 
+import design_kit
 import pytest
 from moxi_dev.testing import time_settings
 from test_switch_shown import finished as switch_stage_finished
@@ -84,7 +85,7 @@ def question(id_, **more) -> str:
 
 def stage(id_, repo="proj-a") -> str:
     return "\n".join(["[[stage]]", f'id = "{id_}"', f'repo = "{repo}"',
-                      f'branch = "branch-{id_.lower()}"', "after = []", "",
+                      f'branch = "branch-{id_.lower()}"', 'done_when = "tests"', "after = []", "",
                       "  [[stage.slice]]", '  id = "1a"', '  what = "a piece"',
                       "  minutes = 40"])
 
@@ -100,7 +101,7 @@ _drafts = iter(range(1, 1000))
 def design(round_dir, *entries) -> None:
     text = (f"# A design\n\nDraft {next(_drafts)}.\n\n```toml rounds\n"
             + "\n\n".join(entries) + "\n```\n")
-    (round_dir / "design.md").write_text(text, encoding="utf-8")
+    (round_dir / "design.md").write_text(design_kit.with_round_line(text), encoding="utf-8")
 
 
 #: A ruling search by words that no ruling of these tests matches, which a round

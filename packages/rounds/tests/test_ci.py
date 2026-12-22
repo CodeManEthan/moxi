@@ -376,6 +376,9 @@ def test_while_the_run_goes_a_completed_pick_can_mark_an_unmatched_pattern_skipp
 
 @pytest.mark.parametrize("pattern, name, matched", [
     ("browser (*)", "browser (ui, chromium)", True),
+    ("browser (*)", "browser (launcher, firefox, 1 of 3)", True),
+    ("browser (*)", "browser (every part)", True),
+    ("browser (*)", "browser-other (ui, macos-latest, webkit)", False),
     ("browser (*)", "browser", False),
     ("browser (*, firefox)", "browser (ui, chromium)", False),
     ("a.b", "axb", False),
@@ -442,6 +445,126 @@ def test_the_scoped_split_is_read_by_the_entries_on_either_side_of_it(
                             picked_of=lambda one: {None: list(picked),
                                                    "browser (*)": browsers})
     assert got == whole
+
+
+# Browser jobs a package's tests run in parts, each a job of its own, beside one that
+# counts the parts the pick gave (`browser (every part)`), and the full run's entry that
+# reads them by pattern, before and after the names change.
+_LAUNCHER_FIREFOX = [f"browser (launcher, firefox, {k} of 3)" for k in (1, 2, 3)]
+OLD_FULL = ["linux", "web (ubuntu-latest)", "browser (ui, chromium)",
+            "browser (ui, firefox)", "browser (launcher, chromium)",
+            "browser (launcher, firefox)", "browser (cache, chromium)",
+            "browser (cache, firefox)", "browser-other (ui, macos-latest, webkit)"]
+NEW_FULL = ["linux", "web (ubuntu-latest)", "browser (ui, chromium)",
+            "browser (ui, firefox, 1 of 2)", "browser (ui, firefox, 2 of 2)",
+            "browser (launcher, chromium, 1 of 2)", "browser (launcher, chromium, 2 of 2)",
+            *_LAUNCHER_FIREFOX, "browser (cache, chromium)", "browser (cache, firefox)",
+            "browser (every part)", "browser-other (ui, macos-latest, webkit)"]
+#: The full run's entry that reads the browser jobs by pattern, with no pick.
+FULL_BY_PATTERN = ci.Workflow(FLOW, ("linux", "web (ubuntu-latest)"), ("browser (*)",))
+#: The same with its pick job named, which lets a skipped browser job read skipped.
+FULL_WITH_PICK = ci.Workflow(FLOW, ("pick", "linux", "web (ubuntu-latest)"),
+                             ("browser (*)",), "pick")
+#: The full run's entry that names each browser job exactly, by the old names.
+FULL_BY_NAME = ci.Workflow(FLOW, ("linux", "web (ubuntu-latest)",
+                                  *(name for name in OLD_FULL if name.startswith("browser ("))))
+
+
+def full_read(flow, names, changed=None):
+    """The whole reading of a full run whose jobs are `names`, each green unless
+    `changed` gives its fields, one missing where they are None."""
+    jobs = [job(name, **(changed or {}).get(name, {}))
+            for name in ["pick", *names] if (changed or {}).get(name, {}) is not None]
+    _each, whole = ci.reading([flow], IDS, [run()], TIP, jobs_of=lambda one: jobs,
+                              picked_of=lambda one: {None: ["ui", "launcher", "cache"]})
+    return whole
+
+
+def test_a_part_of_a_split_package_is_read_by_the_browser_pattern():
+    jobs = [*FIXED, *(job(name) for name in _LAUNCHER_FIREFOX)]
+
+    flow, whole, _asked = scoped(jobs, picked=("launcher",))
+
+    assert whole == ci.GREEN
+    assert readings(flow)[3:] == [(name, ci.GREEN) for name in _LAUNCHER_FIREFOX]
+    assert all(one["matrix"] == "browser (*)" for one in flow["jobs"][3:])
+
+
+def test_two_parts_of_three_read_green_alone_and_red_beside_a_red_count_of_the_parts():
+    two = [job(name) for name in _LAUNCHER_FIREFOX[:2]]
+
+    # A pattern that matches a job can't see another one missing.
+    assert scoped([*FIXED, *two], picked=("launcher",))[1] == ci.GREEN
+    flow, whole, _asked = scoped(
+        [*FIXED, *two, job("browser (every part)", conclusion="failure")],
+        picked=("launcher",))
+    assert whole == ci.RED
+    assert readings(flow)[-1] == ("browser (every part)", ci.RED)
+
+
+def test_a_skipped_part_reads_skipped_and_the_red_count_of_the_parts_reads_red():
+    jobs = [*FIXED, job(_LAUNCHER_FIREFOX[0]), job(_LAUNCHER_FIREFOX[1]),
+            job(_LAUNCHER_FIREFOX[2], conclusion="skipped"),
+            job("browser (every part)", conclusion="failure")]
+
+    flow, whole, _asked = scoped(jobs, picked=("launcher",))
+
+    assert dict(readings(flow))[_LAUNCHER_FIREFOX[2]] == ci.SKIPPED
+    assert whole == ci.RED
+
+
+@pytest.mark.parametrize("names", [OLD_FULL, NEW_FULL], ids=["old-names", "new-names"])
+@pytest.mark.parametrize("flow", [FULL_BY_PATTERN, FULL_WITH_PICK],
+                         ids=["no-pick", "pick"])
+def test_the_full_run_s_entry_by_pattern_reads_the_old_names_and_the_new(flow, names):
+    assert full_read(flow, names) == ci.GREEN
+    red = next(name for name in names if name.startswith("browser ("))
+    assert full_read(flow, names, {red: {"conclusion": "failure"}}) == ci.RED
+    assert full_read(flow, names, {red: {"conclusion": "cancelled"}}) == ci.CANCELLED
+
+
+def test_the_full_run_s_entry_by_name_reads_the_new_names_absent():
+    assert full_read(FULL_BY_NAME, OLD_FULL) == ci.GREEN
+    assert full_read(FULL_BY_NAME, NEW_FULL) == ci.ABSENT
+
+
+@pytest.mark.parametrize("flow, whole", [(FULL_BY_PATTERN, ci.RED),
+                                         (FULL_WITH_PICK, ci.GREEN)],
+                         ids=["no-pick", "pick"])
+def test_a_skipped_part_of_the_full_run_reads_red_only_without_the_pick(flow, whole):
+    # Without the count of the parts beside it, as before that job ran.
+    names = [name for name in NEW_FULL if name != "browser (every part)"]
+    assert full_read(flow, names, {_LAUNCHER_FIREFOX[1]: {"conclusion": "skipped"}}) == whole
+    # With it, red either way: it fails on a skipped part.
+    assert full_read(flow, NEW_FULL, {_LAUNCHER_FIREFOX[1]: {"conclusion": "skipped"},
+                                      "browser (every part)": {"conclusion": "failure"}}) \
+        == ci.RED
+
+
+@pytest.mark.parametrize("flow", [FULL_BY_PATTERN, FULL_WITH_PICK], ids=["no-pick", "pick"])
+def test_a_missing_part_of_the_full_run_reads_red_by_the_count_of_the_parts(flow):
+    missing = {_LAUNCHER_FIREFOX[2]: None}
+    # The pattern alone can't see it.
+    assert full_read(flow, NEW_FULL, missing) == ci.GREEN
+    assert full_read(flow, NEW_FULL, {**missing,
+                                      "browser (every part)": {"conclusion": "failure"}}) \
+        == ci.RED
+    # The count itself skipped: red only where the entry names no pick.
+    assert full_read(flow, NEW_FULL, {**missing,
+                                      "browser (every part)": {"conclusion": "skipped"}}) \
+        == (ci.RED if flow.pick is None else ci.GREEN)
+
+
+@pytest.mark.parametrize("entry", [
+    '{ path = ".github/workflows/ci.yml", jobs = ["linux", "web (ubuntu-latest)"], '
+    'matrix = ["browser (*)"] }',
+    '{ path = ".github/workflows/ci.yml", pick = "pick", '
+    'jobs = ["pick", "linux", "web (ubuntu-latest)"], matrix = ["browser (*)"] }',
+], ids=["no-pick", "pick"])
+def test_the_config_check_accepts_the_full_run_s_entry_by_pattern(entry):
+    settings.check_text(f'[projects.proj-a]\n{CHECK}ci = {{ workflows = [{entry}, '
+                        f'{{ path = "q.yml", jobs = ["pick"], matrix = ["browser (*)"], '
+                        f'pick = "pick", reads_candidates = true }}], local = "none" }}\n')
 
 
 def test_stood_for_takes_the_exact_key_then_the_first_matching_pattern():

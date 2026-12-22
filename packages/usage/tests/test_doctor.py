@@ -75,6 +75,19 @@ def test_the_rows_come_in_order_and_each_is_usages():
     assert {r.module for r in found} == {"usage"}
 
 
+def test_the_points_row_says_what_evidence_there_is_without_a_bundle():
+    write_config('[[usage_account]]\nid = "work"\nname = "Work"\nharness = "codex"\n'
+                 'home = "default"\nplan = { tier = "Team", windows = ['
+                 '{ id = "codex", name = "5h", minutes = 300 }] }\n')
+    found = row("points")
+    assert found.state == "ok"
+    assert found.detail.startswith("1 of 7 accounts have complete plans, 2 have no usage "
+                                   "reader; 0 attributed requests and 0 attributed window "
+                                   "readings")
+    assert "5 complete intervals and 3 percentage points of movement" in found.detail
+    assert "bundle" not in found.detail
+
+
 def test_the_rows_write_nothing():
     list(doctor.rows(now=NOW))
     assert not store.index_path().exists()

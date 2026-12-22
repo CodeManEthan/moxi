@@ -1,10 +1,10 @@
-// <moxi-launcher-queue>: the run queue, a block on Home's modules view.
+// <moxi-launcher-queue>: the run queue, a block on the Modules page.
 // It reads `/api/queue` and follows the `queue` topic, showing rotation entries in rotation
 // order, then running jobs, waiting jobs in the exact order `queue list` gives them (never
 // sorted here), and the last ended jobs. Clicking any job opens its settings, brief, runs,
 // hand-offs and events from `/api/queue-job`.
 //
-// On the modules view ui places usage's `limits` card beside it in the grid. A host that
+// On the Modules page ui places usage's `limits` card beside it in the grid. A host that
 // sets `open` on it anywhere else gets usage's own `limits` block placed beside the queue
 // through `place()`, the column staying full width when usage is not installed. No Moxi
 // host sets `open` on it.

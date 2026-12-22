@@ -15,7 +15,7 @@ const dot = { kind: "dot", text: DOT };
 test("the row reads its ten text attributes and five flags, and no other", () => {
   assert.deepEqual([...TEXT_ATTRIBUTES],
                    ["name", "where", "fact", "lead", "lead-more", "time", "said-by", "rest", "tail", "note"]);
-  assert.deepEqual([...FLAG_ATTRIBUTES], ["fact-heavy", "lead-heavy", "rest-strong", "toggles", "open"]);
+  assert.deepEqual([...FLAG_ATTRIBUTES], ["fact-heavy", "fact-strong", "lead-heavy", "rest-strong", "toggles", "open"]);
   assert.deepEqual(ROW_ATTRIBUTES, [...TEXT_ATTRIBUTES, ...FLAG_ATTRIBUTES]);
   assert.equal(TOGGLE_EVENT, "moxi-row-toggle");
 });
@@ -41,6 +41,14 @@ test("a heavy fact is marked strong; the flag alone draws nothing", () => {
                    [{ kind: "fact", text: "goes cold at 19:22", strong: true }]);
   assert.deepEqual(plan({ "fact-heavy": "" }).one, []);
   assert.equal("strong" in plan({ fact: "cold" }).one[0], false);
+});
+
+test("a strong fact is in the text colour at normal weight; heavy wins; the flag alone draws nothing", () => {
+  assert.deepEqual(plan({ fact: "2 warnings", "fact-strong": "" }).one, [{ kind: "fact", text: "2 warnings", lit: true }]);
+  assert.deepEqual(plan({ fact: "1 check failing", "fact-strong": "", "fact-heavy": "" }).one,
+                   [{ kind: "fact", text: "1 check failing", strong: true }]);
+  assert.deepEqual(plan({ "fact-strong": "" }).one, []);
+  assert.equal("lit" in plan({ fact: "cold" }).one[0], false);
 });
 
 test("a row with a name alone is one line", () => {

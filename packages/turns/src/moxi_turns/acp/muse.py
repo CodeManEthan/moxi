@@ -211,6 +211,7 @@ PROFILE = Profile(
     tool_input=tool_input,
     reject_fallback="abort",
     pre_tool_complete=True,
+    no_ask_modes=("allow-all",),
     agents=("shell", "subagent"),
     modes=MODES,
     is_busy=is_busy,

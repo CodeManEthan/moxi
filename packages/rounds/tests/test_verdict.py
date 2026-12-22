@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import json
 
+import design_kit
 import pytest
 from moxi import times as moxi_times
 
@@ -47,7 +48,8 @@ def question(id_, **more) -> str:
 
 def stage(id_, *, after="[]") -> str:
     return "\n".join(["[[stage]]", f'id = "{id_}"', 'repo = "proj-a"',
-                      f'branch = "branch-{id_.lower()}"', f"after = {after}"])
+                      f'branch = "branch-{id_.lower()}"', 'done_when = "tests"',
+                      f"after = {after}"])
 
 
 #: A ruling search by words that no ruling of these tests matches, which a round
@@ -59,7 +61,7 @@ def fold(round_dir, *entries, prose="What the round builds."):
     """Write `design.md` with a block of `entries` and freeze it."""
     text = (f"# A design\n\n{prose}\n\n```toml rounds\n"
             + "\n\n".join([*entries, SEARCH]) + "\n```\n")
-    (round_dir / "design.md").write_text(text, encoding="utf-8")
+    (round_dir / "design.md").write_text(design_kit.with_round_line(text), encoding="utf-8")
     return freezing.freeze(ROUND, by="scout")
 
 
@@ -586,7 +588,7 @@ def test_a_verdict_for_an_earlier_version_leaves_what_the_design_declares_again(
         round_dir, capsys):
     whole = (question("Q1"), question("Q2"), stage("B1"), stage("B2"))
     fold(round_dir, *whole)
-    fold(round_dir, question("Q1"), stage("B1"))
+    fold(round_dir, design_kit.ROUND_LINE, question("Q1"), stage("B1"))
     fold(round_dir, *whole, prose="What the round builds, with both back.")
 
     assert main(["verdict", ROUND, str(report(round_dir, design=2)), "--as", "critic"]) == 0
