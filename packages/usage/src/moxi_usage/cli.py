@@ -17,6 +17,10 @@
     moxi usage skills [--utc] [--no-pass] [--json]
     moxi usage index [--rebuild] [--force] [--no-wait] [--check] [--json]
 
+An agent the launcher starts runs these at its launch's `usage_cli` level
+(`moxi_usage.access`): `off` none, `own` only those naming its own session, `all` every
+one. A refusal prints one line on stderr and exits 3.
+
 `prices MODEL` prints the model's facts and where each came from, and exits 1 when the
 table does not know the model; `prices` alone prints the layers in effect. `prices update`
 fetches LiteLLM's price file and writes the snapshot layer (`moxi_usage.prices`); a fetch
@@ -100,6 +104,7 @@ from moxi import exit as codes
 from moxi import times
 from moxi.config import ConfigError
 
+from . import access
 from . import harnesses
 
 #: How many model ids `prices update` names per change before it counts the rest.
@@ -108,8 +113,15 @@ SHOWN = 20
 
 def main(argv: Sequence[str] | None = None, *, prog: str = "moxi usage") -> int:
     args = list(sys.argv[1:] if argv is None else argv)
+    level = access.level()
+    if level == access.CLI_OFF:
+        return access.print_refusal(access.OFF_LINE.format(prog=prog))
     if args[:2] == ["prices", "update"]:
-        return _update(_update_parser(prog).parse_args(args[2:]), prog)
+        parsed_update = _update_parser(prog).parse_args(args[2:])
+        if level == access.CLI_OWN:
+            return access.print_refusal(
+                access.OWN_LINE.format(prog=prog, command="prices update"))
+        return _update(parsed_update, prog)
     parser = argparse.ArgumentParser(prog=prog, description="Model facts, limits, room "
                                      "under a limit rule, context and token costs.")
     verbs = parser.add_subparsers(dest="verb", metavar="VERB")
@@ -147,6 +159,10 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi usage") -> int:
     _skills_parser(verbs)
     _index_parser(verbs)
     parsed = parser.parse_args(args)
+    if level == access.CLI_OWN:
+        line = access.refusal(prog, *access.command(parsed))
+        if line is not None:
+            return access.print_refusal(line)
     try:
         if parsed.verb == "limits":
             return _limits(parsed, prog)

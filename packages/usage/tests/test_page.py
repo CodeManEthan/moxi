@@ -374,15 +374,18 @@ def test_the_announcement_offers_the_page_its_blocks_its_row_and_the_ui_extra():
     assert set(found.components) == {"page", "limits", "cost", "row", "project-facts"}
 
 
-def test_usage_offers_interfaces_1_to_15_and_no_other():
+def test_usage_offers_interfaces_1_to_16_and_no_other():
     from moxi_usage import api, module
 
-    assert module.INTERFACES == {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}
-    for interface in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15):
+    assert module.INTERFACES == {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+    for interface in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16):
         found = modules.load("usage", interface=interface)
         assert found.ok, found.reason
         assert found.api is api
-    assert not modules.load("usage", interface=16).ok
+    assert not modules.load("usage", interface=17).ok
+    # what interface 16 adds is the name of the launch's usage_cli stamp and its words
+    assert (api.CLI_ENV, api.CLI_OFF, api.CLI_OWN, api.CLI_ALL) == (
+        "MOXI_USAGE_CLI", "off", "own", "all")
     # what interface 15 adds is the read-only stored sign-in reads
     assert callable(api.signin_state) and callable(api.signin_states)
     assert "state" in api.SigninResult.__slots__

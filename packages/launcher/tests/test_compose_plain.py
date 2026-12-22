@@ -78,7 +78,7 @@ def test_compose_picks_the_general_composer_for_a_plain_harness(work):
     assert list(got.argv) == ["toy", "--permission-mode", "default", "--cwd", str(work)]
     assert got.first is None and got.prompt is None and got.brief_file is None
     assert got.unset_env == ("TOY_KEY",)
-    assert got.env == {"MOXI_LAUNCHER_REQUEST": "r1"}
+    assert got.env == {"MOXI_USAGE_CLI": "off", "MOXI_LAUNCHER_REQUEST": "r1"}
 
 
 def test_an_argv_first_turn_follows_the_command_and_its_args(work):
@@ -633,7 +633,8 @@ def test_compaction_off_composes_a_modes_control_and_drops_the_warning(
     # The control's words follow the rows and come before the flags passed on.
     assert list(got.argv) == ["toy", "--permission-mode", "default", "--cwd", str(work),
                               "--compact", "never", "--verbose"]
-    assert got.env == {"MOXI_LAUNCHER_REQUEST": "r1", "TOY_COMPACT": "100"}
+    assert got.env == {"MOXI_USAGE_CLI": "off", "MOXI_LAUNCHER_REQUEST": "r1",
+                       "TOY_COMPACT": "100"}
     assert got.compaction_controlled and got.warnings == ()
 
 
