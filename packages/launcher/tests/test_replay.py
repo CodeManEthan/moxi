@@ -1282,7 +1282,8 @@ def test_a_row_recorded_at_a_percent_replays_at_it(work, harness, no_exec, recyc
     replayed, new = replay(old)
     assert new.values["warn_at"] == "30%" and "usage" in replayed.links
     assert mark_said(replayed) == []
-    assert common.option_stamps(replayed.values) == {"MOXI_USAGE_CROSSING_AT": "30%"}
+    assert common.option_stamps(replayed.values) == {
+        "MOXI_USAGE_CROSSING_AT": "30%", "MOXI_TURNS_OLD_CODE_LINE": selfrecycle.OLD_CODE_LINE}
 
 
 def test_a_percent_the_usage_here_is_too_old_for_is_left_out(work, harness, no_exec,
