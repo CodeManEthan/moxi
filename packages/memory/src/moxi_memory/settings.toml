@@ -145,6 +145,13 @@ default = []
 doc = "Notes folders outside the notes root that every memory snapshot also freezes, each an absolute path or one starting with ~."
 read = "use"
 
+[snapshot.repo_dirs]
+type = "list"
+items = "str"
+default = []
+doc = "Repos every memory snapshot freezes, each cut to its last commit before the moment, an absolute path or one starting with ~."
+read = "use"
+
 [snapshot.marker_files]
 type = "list"
 items = "str"

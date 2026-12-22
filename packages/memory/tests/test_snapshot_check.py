@@ -8,6 +8,7 @@ inside a seat, or of a session no run of the snapshot holds, is refused."""
 import hashlib
 import os
 import shlex
+import subprocess
 import time
 from pathlib import Path
 
@@ -62,9 +63,37 @@ def plant():
                then=lambda args: None)
 
 
+def _git(repo, *args, when=None):
+    env = {**os.environ, "GIT_AUTHOR_NAME": "Snapshot Test",
+           "GIT_AUTHOR_EMAIL": "snapshot@example.com",
+           "GIT_COMMITTER_NAME": "Snapshot Test",
+           "GIT_COMMITTER_EMAIL": "snapshot@example.com"}
+    if when is not None:
+        env["GIT_AUTHOR_DATE"] = env["GIT_COMMITTER_DATE"] = f"{when} +0000"
+    done = subprocess.run(["git", "-C", os.fspath(repo), *args], env=env,
+                          capture_output=True, text=True)
+    if done.returncode != 0:
+        raise AssertionError(f"git {args[0]} failed: {done.stderr}")
+    return done.stdout
+
+
+def project_repo(tmp_path) -> Path:
+    """A live repo with one commit before the moment, which the snapshot freezes: a seat
+    launches from it and works in the run's own clone."""
+    repo = tmp_path / "proj"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    (repo / "readme.md").write_text("readme\n")
+    _git(repo, "add", "readme.md")
+    _git(repo, "commit", "-q", "-m", "readme", when=int(START))
+    return repo
+
+
 class Run:
     """A run on the snapshot `c1`: its seat's run folder, the run's own transcript in the
-    live harness home (`t`), and its line in the runs ledger."""
+    live harness home (`t`), and its line in the runs ledger. The seat launches from the
+    live repo the snapshot froze (`repo`); `work` is its working folder in the run's
+    clone."""
 
     def __init__(self, tmp_path):
         self.tmp = tmp_path
@@ -73,10 +102,11 @@ class Run:
         markers = tmp_path / "markers.txt"
         markers.write_text(MARKER + "\n")
         self.markers = markers
-        self.added = snapshot.add(snapshot.Ask(name="c1", at=AT, markers=(str(markers),)))
-        self.work = tmp_path / "work"
-        self.work.mkdir()
-        self.seat = snapshot_seat.make_snapshot_run("c1", launch_id="l1", work_dir=self.work)
+        self.repo = project_repo(tmp_path)
+        self.added = snapshot.add(snapshot.Ask(name="c1", at=AT, markers=(str(markers),),
+                                               repo_dirs=(str(self.repo),)))
+        self.seat = snapshot_seat.make_snapshot_run("c1", launch_id="l1", work_dir=self.repo)
+        self.work = self.seat.plan.seat_dir
         self.start = time.time() - 60
         self.t = T.ClaudeTranscript(sessions.root("claude"), session_id=RUN,
                                     start=self.start, cwd=str(self.work))
@@ -414,9 +444,8 @@ def test_another_seat_session_that_ran_meanwhile_is_named_and_read_when_asked(ru
 
 def test_each_session_is_judged_by_its_own_runs_protected_paths(run):
     other = "0190b000-0000-7000-8000-00000000c003"
-    work = run.tmp / "work2"
-    work.mkdir()
-    seat = snapshot_seat.make_snapshot_run("c1", launch_id="l2", work_dir=work)
+    seat = snapshot_seat.make_snapshot_run("c1", launch_id="l2", work_dir=run.repo)
+    work = seat.plan.seat_dir
     try:
         mine = notes_root() / "mine"
         mine.mkdir()
@@ -426,7 +455,7 @@ def test_each_session_is_judged_by_its_own_runs_protected_paths(run):
             made.snapshot_dir, made.run_dir,
             tuple(snapshot_seat.ProtectedPath(e.kind, e.path, e.real,
                                               (*e.exceptions, allowed))
-                  for e in made.entries)))
+                  for e in made.entries), made.work_dir))
         snapshot_seat.record_session(seat.run_dir, "claude", other, at=run.start)
         text = "1\tthe notes this run of its own may read, written in its folder"
         t = T.ClaudeTranscript(sessions.root("claude"), session_id=other, start=run.start,

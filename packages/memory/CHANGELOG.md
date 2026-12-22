@@ -12,6 +12,18 @@
   `snapshot.near_hours` before the moment, and other seat sessions that ran meanwhile.
   It exits 1 for a run with a flag. New settings `snapshot.flag_share` (0.5) and
   `snapshot.near_hours` (24). It needs moxi-sessions' interface 14, as a seat does.
+- A memory snapshot freezes each repo named by `--repo-dir` or `snapshot.repo_dirs`: a
+  clone cut to that folder's last commit before the moment, from its own HEAD by first
+  parent and committer date, with no remote, reflog or later commit. The cut refuses a
+  folder in no git repository, one with no commit before the moment, one that is, holds
+  or lies under a notes folder or another protected folder, and one whose tree at that
+  commit holds an excluded file, a marker line or the prompt file's opening (its words in
+  order, whatever stands between them), naming each file. Each run clones that
+  into its `work/` folder with `--no-hardlinks`, and `SnapshotPlan.seat_dir` names the
+  seat's working folder, the matching place in that clone. A seat whose working folder
+  is in no git repository is refused, a limit of this version, and so is one in a work
+  tree the snapshot holds no clone of, naming `--repo-dir`. This needs the repo extra (`moxi install
+  memory --with repo`); without it a named repo is refused.
 - `moxi memory snapshot list` and `show NAME` print each snapshot's moment, its runs and
   how many still hold their lock, and how many of its transcript files no longer check
   out (with moxi-sessions' interface 17), `show` naming each session with a file changed
@@ -31,18 +43,21 @@
   the upload store as it reads every root, its rows marked `uploaded`.
 - A seat on a snapshot (interface 5): `snapshot_plan` reads a snapshot and gives the
   variables a seat runs with, making nothing; `make_snapshot_run` makes the run folder in
-  the snapshot (the session table and recall log copied in, the run's lock, and the
+  the snapshot (the session table and recall log copied in, the run's lock, the run's
+  clone of the frozen repo the working folder lies in under `work/`, and the
   run's protected paths: live notes folders, every installed module's folders but the
-  core's, transcript and archive folders and harness history files, each with its kind,
-  memory's data folder with the snapshot's frozen notes as its exception). A launch from
+  core's, each live repo the snapshot cloned and, outside it, its linked worktrees and
+  common git folder, transcript and archive folders and harness history files, each with
+  its kind, memory's data folder with the snapshot's frozen notes and this run's `work/`
+  as its exceptions). A launch from
   inside a seat runs on its snapshot, and another snapshot's name or run folder is
   refused there. A snapshot whose cut list can't be read is refused, and so is every seat
   while the moxi-sessions installed doesn't offer interface 14.
 - The snapshot-read guard, `memory.snapshot-read`, registered with turns: in a session
   whose launch set `MOXI_MEMORY_SNAPSHOT` (now in memory's `SESSION_ENV`), while the new
   setting `guard.snapshot_read` is on (by default, and in every snapshot's config copy), it
-  refuses a call that names or searches above a protected place, a write anywhere in the
-  snapshot, a command that names a variable the launch set for the seat other than to read
+  refuses a call that names or searches above a protected place, a write in the snapshot
+  outside the run's `work/`, a command that names a variable the launch set for the seat other than to read
   it, and a loopback address outside the file tools, and refuses a call it can't judge. On
   Claude Code and Pi it reads every tool, one it doesn't know by its input; on Codex the
   shell and patches, and on OpenCode the shell and writes. It needs moxi-sessions'

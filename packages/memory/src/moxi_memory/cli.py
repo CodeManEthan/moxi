@@ -13,7 +13,8 @@
                                  [--exclude-notes GLOB]... [--exclude-session ID]...
                                  [--keep-session ID]... [--cut-session ID]...
                                  [--keep-notes PATH]... [--notes-dir DIR]...
-                                 [--sweep-transcripts] [--like NAME] [--replace]
+                                 [--repo-dir DIR]... [--sweep-transcripts]
+                                 [--like NAME] [--replace]
     moxi memory snapshot check NAME --session ID... [--prompt-file FILE]
     moxi memory snapshot list
     moxi memory snapshot show NAME
@@ -594,7 +595,8 @@ def _snapshot_add(args, out, prog: str) -> int:
             return codes.USAGE
     ask = snapshot.Ask(name=args.name, at=at, exclude_notes=tuple(args.exclude_notes),
                        exclude_sessions=tuple(args.exclude_session),
-                       notes_dirs=tuple(args.notes_dir), prompt_file=args.prompt_file,
+                       notes_dirs=tuple(args.notes_dir), repo_dirs=tuple(args.repo_dir),
+                       prompt_file=args.prompt_file,
                        markers=tuple(args.markers), keep_sessions=tuple(args.keep_session),
                        cut_sessions=tuple(args.cut_session),
                        keep_notes=tuple(args.keep_notes),
@@ -702,6 +704,8 @@ def _snapshot_show(args, out, prog: str) -> int:
                  if held.get("left_out") else ""), file=out)
     if notes and not notes.get("held"):
         print(f"  notes: none frozen ({notes.get('why')})", file=out)
+    for held in (found.get("repos") or {}).get("folders") or ():
+        print(f"  repo: {held.get('live')}: commit {str(held.get('commit'))[:12]}", file=out)
     print(f"  left out as earlier seat runs: {found.get('runs_left_out', 0)} sessions",
           file=out)
     print(f"  runs: {len(item.runs)}, {len(item.running)} still holding their lock", file=out)
@@ -850,8 +854,9 @@ def _parser(prog: str) -> argparse.ArgumentParser:
         "add", help="cut a memory snapshot",
         description="Cut a memory snapshot named NAME of everything dated before TIME: a "
                     "trimmed copy of the index and the session table, a list of the "
-                    "transcript files up to TIME, and the notes as they stood then. It "
-                    "runs no ingest and writes nothing outside memory's snapshots folder.")
+                    "transcript files up to TIME, the notes as they stood then, and each "
+                    "named repo cut to its last commit before TIME. It runs no ingest and "
+                    "writes nothing outside memory's snapshots folder.")
     p.add_argument("name", metavar="NAME",
                    help="the snapshot's name: lower-case letters, digits and -")
     p.add_argument("--at", metavar="TIME",
@@ -887,6 +892,9 @@ def _parser(prog: str) -> argparse.ArgumentParser:
     p.add_argument("--notes-dir", action="append", default=[], metavar="DIR",
                    help="also freeze this notes folder outside the notes root, beside "
                         "config snapshot.notes_dirs (repeatable)")
+    p.add_argument("--repo-dir", action="append", default=[], metavar="DIR",
+                   help="also freeze this repo, cut to its last commit before TIME, "
+                        "beside config snapshot.repo_dirs (repeatable)")
     p.add_argument("--like", metavar="NAME",
                    help="cut at the moment of the snapshot NAME with the parameters it "
                         "recorded, the options given here added")
