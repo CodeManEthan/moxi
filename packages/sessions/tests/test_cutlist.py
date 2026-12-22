@@ -824,6 +824,72 @@ def test_a_copy_that_fails_while_placing_takes_back_everything_it_placed(
     assert sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*")) == before
 
 
+def any_length(path: Path) -> Path:
+    """`path` as Windows opens it past 260 characters; elsewhere `path` as it is."""
+    return Path("\\\\?\\" + str(path)) if os.name == "nt" else path
+
+
+@pytest.mark.parametrize("dir_chars", [240, 300], ids=["file-past-260", "dir-past-260"])
+@pytest.mark.parametrize(("harness", "variable", "below"), [
+    ("claude", "CLAUDE_CONFIG_DIR", "projects/-runs-r1-work-my-project"),
+    ("codex", "CODEX_HOME", "sessions/{date}"),
+    ("pi", "PI_CODING_AGENT_DIR", "sessions/--runs-r1-work-my project--")])
+def test_a_copy_past_260_characters_is_placed_whole_and_taken_back_whole(
+        roots, tmp_path, monkeypatch, harness, variable, below, dir_chars):
+    """Windows stops a plain path at 260 characters, and at 248 a folder to be made; the
+    harnesses read and write past both."""
+    if harness == "claude":
+        session, kept = SESSION_A, claude_session(roots["claude"], texts=("one",))
+        agent = kept.subagent("a0190b0000000001")
+        agent.user("look")
+    elif harness == "codex":
+        session = THREAD
+        kept = CodexRollout(roots["codex"], thread_id=THREAD, start=START,
+                            cwd="/work/project")
+        kept.user("one")
+    else:
+        session = PI_SESSION
+        kept = PiSession(roots["pi"], session_id=PI_SESSION, start=START,
+                         cwd="/work/project")
+        kept.user("one")
+    kept.write()
+    api.make_cut_list(START + 60, tmp_path / "c.jsonl")
+    [listed] = [e for e in cutlist.load(tmp_path / "c.jsonl").entries if e.role == "main"]
+    below = below.format(date=listed.rel_path.rsplit("/", 1)[0])
+    # The harness's home is as deep as makes the main file's folder `dir_chars` long.
+    top = home = tmp_path / "deep"
+    while (short := dir_chars - len(str(home / below))) > 0:
+        home = home / ("h" * (short - 1 if short <= 100 else 90))
+    assert len(str(home / below)) in (dir_chars, dir_chars + 1)
+    env = {**os.environ, "PI_CODING_AGENT_SESSION_DIR": "", variable: str(home)}
+
+    new = api.copy_cut_session(tmp_path / "c.jsonl", session, work_dir=WORK, env=env)
+
+    copied = files_under(any_length(home))
+    [main] = [name for name in copied if name.endswith(f"{new}.jsonl")]
+    assert main.rsplit("/", 1)[0] == below and len(str(home / main)) > 260
+    assert b"one" in copied[main] and new.encode() in copied[main]
+    assert session.encode() not in copied[main]
+    if harness == "claude":
+        assert set(copied) == {main, f"{below}/{new}/subagents/agent-a0190b0000000001.jsonl"}
+    else:
+        assert set(copied) == {main}
+
+    # One that fails at its main file, the last, leaves what was there and no more.
+    before = sorted(any_length(top).rglob("*"))
+    real = os.rename
+
+    def rename(src, dst):
+        if str(dst).endswith(".jsonl") and "subagents" not in str(dst):
+            raise OSError(28, "No space left on device")
+        return real(src, dst)
+
+    monkeypatch.setattr(cutlist.os, "rename", rename)
+    with pytest.raises(OSError, match="No space"):
+        api.copy_cut_session(tmp_path / "c.jsonl", session, work_dir=WORK, env=env)
+    assert sorted(any_length(top).rglob("*")) == before
+
+
 def test_a_windows_shaped_work_dir_is_placed_as_each_harness_names_it(
         roots, tmp_path, monkeypatch):
     work = "C:\\Users\\you\\my work\\proj"

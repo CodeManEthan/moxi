@@ -790,9 +790,9 @@ line saying the copy is made at launch. Before anything is written the launch is
 with its fix, when the cut list holds no entry of the launch's harness for ID, a file of
 it changed or is gone since the snapshot, the launcher can't resume a session of that
 harness here (its composer refuses the resume, as a Codex launch without turns' host
-does), or sessions is missing or doesn't publish the copy. A fork child and a child
-preset's launch drop the row and start as they always do, and a resume of the launch makes
-no new copy.
+does, so every Codex one on Windows), or sessions is missing or doesn't publish the copy.
+A fork child and a child preset's launch drop the row and start as they always do, and a
+resume of the launch makes no new copy.
 
 ### The session's name
 

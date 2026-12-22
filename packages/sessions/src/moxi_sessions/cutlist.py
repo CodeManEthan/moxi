@@ -859,7 +859,8 @@ def copy_cut_session(cut_list: str | os.PathLike, session: str, *, work_dir: str
     its hash before anything is written. The files are written in a staging folder under
     the harness's root (`COPY_STAGE`) and moved into place, the session's main file last;
     a copy that fails takes back what it placed, so the copy is there whole or not at all,
-    and no file that is there is ever written over. The source files are only read.
+    and no file that is there is ever written over. On Windows a place past 260 characters
+    is written as any other. The source files are only read.
 
     Raises `CopyRefused` (a ValueError) for a session the list holds no entry for, an
     entry changed or gone since the cut (naming the file), or a file whose copy can't be
@@ -914,14 +915,32 @@ def copy_cut_session(cut_list: str | os.PathLike, session: str, *, work_dir: str
     return new
 
 
+def _long_form(path: Path) -> Path:
+    """`path` as a call takes it at any length: on Windows its absolute long form
+    (`\\\\?\\C:\\...`, `\\\\?\\UNC\\server\\share\\...` for a share), since there a plain
+    path stops at 260 characters unless the system has long paths turned on; elsewhere
+    `path` as it is."""
+    if os.name != "nt":
+        return path
+    text = os.path.abspath(path)
+    if text.startswith(("\\\\?\\", "\\\\.\\")):
+        return Path(text)
+    if text.startswith("\\\\"):
+        return Path("\\\\?\\UNC\\" + text[2:])
+    return Path("\\\\?\\" + text)
+
+
 def _place(root: Path, new: str, files: Sequence[tuple[Path, bytes]]) -> None:
     """Write `files` whole or not at all: each into a staging folder under `root`, then
     each moved to its place in order, refusing a place that is taken. A failure takes back
-    every file placed and every folder made, and removes the staging folder."""
+    every file placed and every folder made, and removes the staging folder. Each path is
+    used in its long form: a harness's folder name holds the whole working folder, so on
+    Windows a place can pass 260 characters, where the harnesses read and write too."""
     import shutil
 
+    root = _long_form(root)
     for dest, _body in files:
-        if os.path.lexists(dest):
+        if os.path.lexists(_long_form(dest)):
             raise CopyRefused(f"{dest} is there already, and a copy never writes over a "
                               "session")
     made: list[Path] = []
@@ -949,16 +968,17 @@ def _place(root: Path, new: str, files: Sequence[tuple[Path, bytes]]) -> None:
             atomic_write(part, body, mode=0o600)
             staged.append((part, dest))
         for part, dest in staged:
-            make_dirs(dest.parent)
-            if os.path.lexists(dest):
+            place = _long_form(dest)
+            make_dirs(place.parent)
+            if os.path.lexists(place):
                 raise CopyRefused(f"{dest} is there already, and a copy never writes over "
                                   "a session")
-            os.rename(part, dest)
-            placed.append(dest)
+            os.rename(part, place)
+            placed.append(place)
     except BaseException:
-        for dest in reversed(placed):
+        for place in reversed(placed):
             with contextlib.suppress(OSError):
-                os.unlink(dest)
+                os.unlink(place)
         if staging_dir in made:
             shutil.rmtree(staging_dir, ignore_errors=True)
         for made_dir in reversed(made):

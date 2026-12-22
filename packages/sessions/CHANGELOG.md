@@ -6,9 +6,9 @@
   session's entries of a cut list, each up to its byte and checked against its hash,
   copied under a new id into the live home the harness has in `env`, where Claude Code,
   Codex or Pi looks for the sessions of `work_dir`, its ids and working folder made the copy's; the new id is
-  returned. It is written whole or not at all, never over a file that is there, and a
-  session with no entry or an entry changed or gone since the cut is refused with
-  nothing written. `cut_list_holds(cut_list, session, *, harness)` says whether a list
+  returned. It is written whole or not at all, never over a file that is there, on Windows
+  also where its path passes 260 characters, and a session with no entry or an entry
+  changed or gone since the cut is refused with nothing written. `cut_list_holds(cut_list, session, *, harness)` says whether a list
   holds a session.
 - Cloud sessions: with `cloud.enabled` on (off by default; `moxi install sessions` asks),
   sessions keeps a list of cloud Claude Code sessions and pulls each one's transcript on

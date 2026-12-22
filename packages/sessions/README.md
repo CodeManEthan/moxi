@@ -1062,10 +1062,13 @@ Every entry is read from its live file or else its archive copy and checked agai
 hash before anything is written. The files go into a staging folder under the harness's
 root (`.moxi-copy-<new id>`) and are moved into place one by one, the session's main file
 last; a copy that fails takes back what it placed, so the copy is there whole or not at
-all, and no file that is there is ever written over. A session the list holds no entry
-for, or an entry changed or gone since the cut, is refused (`CopyRefused`, a
-`ValueError`) naming the session or the file, with nothing written. The source files are
-only read.
+all, and no file that is there is ever written over. On Windows a copy whose path passes 260
+characters is placed all the same: Claude Code and Pi open such a path whether or not the
+system has long paths turned on, and so does Codex while the file's folder stays under
+260. Without long paths on, sessions' own `find` doesn't read a file there. A session the
+list holds no entry for, or an entry changed or gone since the cut, is refused
+(`CopyRefused`, a `ValueError`) naming the session or the file, with nothing written. The
+source files are only read.
 
 ## The transcript-read guard
 
