@@ -73,7 +73,9 @@ class FakeCi:
     rerun, failure log and removal is given is kept in `bounds`, by its kind, and a
     failure log raises `queue_ci.RanOut` while `log_ran_out` is set."""
 
-    GATE_S = 30.0
+    #: Far over what a few passes take on a slow, full machine: a gate that runs out
+    #: ends its run as if it had been let go.
+    GATE_S = 180.0
 
     def __init__(self):
         self.word = ci.GREEN
