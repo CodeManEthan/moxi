@@ -2608,7 +2608,7 @@ The settings, each a flag of `queue add`:
 | `--cwd DIR`, `--add-dir DIR` | the preset's place, none | the working folder, and more folders the session may reach |
 | `--target headless\|slot` | the rotation entry's | `terminal` is refused (`no-terminal`): the tick that starts a job has none |
 | `--work W` | `build` | a label: `build`, `check`, `recheck`, `draft`, `bookkeeping`, `trial`, or a name of your own; a rotation entry takes only the work it accepts |
-| `--after ID` | none | launch only once that job ended `done` (repeatable); bound at add to the job holding the id then |
+| `--after ID` | none | launch only once that job ended `done` (repeatable), or ended at all for a check the tick queued after a build; bound at add to the job holding the id then |
 | `--pre-merge REF` | none | merge these refs together in the job's folder before its first run; a conflict is left for the job to resolve. A ref may not start with `-`. With `--cwd`, the folder must be in a git repository (`pre-merge-needs-git`); with no `--cwd` the folder is known only at the pick, where one outside git fails the job `pre-merge-failed` |
 | `--one-per repo\|folder` | `repo` | what one unfinished job holds: its folder's git repository, or only its folder |
 | `--chain C` | the job's id | the chain name its notices carry (`queue: C: ...`) |
@@ -2712,7 +2712,11 @@ job's chain ends and is told as it would be without it. The build job gets one e
 failed run already at its tip tells the round's lead once per tip (`check-failed-at-tip`):
 `ROUND B<n>: its build ended, but the check at its tip TIP failed (exit N): LOG`, or
 `was ended at its time limit` in place of `failed (exit N)` for a run that hit it. A chain
-that should wait on the check uses `--after` the job `check-queued` names. A job without a
+that should wait on the check uses `--after` the job `check-queued` names: its job waits
+until that check has ended, then goes on whatever the end, since a check the tick queued
+holds no job (after one that failed or was removed the job is told so once, and a landing
+released this way is refused at the finish gate because no check has passed at the tip; an
+`--again` copy belongs to whoever copied it and still holds its waiters). A job without a
 round step is never read as a build, and without rounds nothing is queued.
 
 ### Command jobs

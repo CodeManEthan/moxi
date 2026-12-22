@@ -42,7 +42,8 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
    (`queue add --watcher`) started while `queue.watchers_max` is above 0 counts against
    that cap instead and waits `watchers-full` at it; one with no `--one-per` holds no
    folder place. An agent job follows the rotation walk. Every job is held, before the
-   walk, by `after <id>`, `after-failed <id>`, `after-unknown <id>`,
+   walk, by `after <id>`, `after-failed <id>` (never for a check the tick queued after a
+   build, which lets the jobs after it go on whatever its end), `after-unknown <id>`,
    `folder-busy <id>`, `harness-not-in-rotation <h>...` (only when no
    harness of its list has an entry in rotation) and `no-entry-accepts <work>`. Otherwise
    the walk: a list's harnesses in its order, each harness's entries in rotation order
@@ -1123,6 +1124,8 @@ class _Tick:
         bindings = [dict(b) for b in job.settings.get("after") or []]
         changed = False
         for binding in bindings:
+            if binding.get("released"):
+                continue
             end = binding.get("end")
             dep = queue_store.get(self.conn, binding["seq"]) if binding.get("seq") else None
             if dep is None and binding.get("seq") is None and end is None:
@@ -1139,6 +1142,17 @@ class _Tick:
                              f"{binding['id']}")
             elif end is None:
                 out.append(f"after {binding['id']}")
+            elif end != "done" and dep is not None and queued_check.is_tick_check(dep):
+                binding["released"], changed = end, True
+                mark = dep.settings[round_step.ROUND_STEP]
+                text = (f"queue: {job.chain}: {job.job_id} waited on {binding['id']}, the "
+                        f"check the tick queued for {mark.get('round')} "
+                        f"{mark.get('stage')}, which ended {end}; a check the tick queued "
+                        f"holds no job, so {job.job_id} goes on. A landing released this "
+                        "way is refused at the finish gate, because no check has passed "
+                        "at the tip.")
+                _add_notices(self.conn, job, text, f"after-released:{job.seq}:"
+                             f"{binding['id']}")
             elif end != "done":
                 out.append(f"after-failed {binding['id']}")
                 text = (f"queue: {job.chain}: {job.job_id} waits on {binding['id']}, "
@@ -1148,6 +1162,9 @@ class _Tick:
         if changed:
             queue_store.update(self.conn, job.seq,
                                settings={**job.settings, "after": bindings})
+            # The pass goes on with this `job`, and what it writes next starts from its
+            # settings: they hold the bindings as written.
+            job.settings["after"] = bindings
         return out
 
     def _scope_left(self, job: queue_store.Job) -> str | None:
@@ -3571,6 +3588,10 @@ def _held_behind_words(conn, job: queue_store.Job) -> str:
     behind = _held_behind(conn, job)
     if not behind:
         return "Held behind it: 0 job(s)."
+    if queued_check.is_tick_check(job):
+        return (f"Waiting on it: {len(behind)} job(s), first {behind[0].job_id}; a check "
+                "the tick queued holds none of them. A landing released this way is "
+                "refused at the finish gate, because no check has passed at the tip.")
     return f"Held behind it: {len(behind)} job(s), first {behind[0].job_id}."
 
 
