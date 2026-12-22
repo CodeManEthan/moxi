@@ -453,6 +453,23 @@ read = "use"
 label = "End a job after verified context hand-offs"
 group = "Queue"
 
+[queue.stop_grace_minutes]
+type = "int"
+default = 10
+doc = "How many minutes a queued build job's run that is past its queue stop may go without a hand-in step (a listed test, moxi rounds check, a commit, a note in its hand-in roots, comms) before its waiter ends it, its hand-off written for it when it wrote none; a step's own time limit, else this, bounds a step whose result never comes. 1 to 120, a value outside is read as the nearer end. Read at each of the waiter's polls."
+read = "use"
+label = "End a stopped build run idle for"
+group = "Queue"
+unit = "minutes"
+
+[queue.no_notice_text]
+type = "bool"
+default = false
+doc = "Tell a queued build job's run that gets no context notice, in its first turn, to rewrite its hand-off file after each step of its slice, so the run can end at any point without losing work. A run that gets the notice is never told this."
+read = "use"
+label = "Tell an unmarked build run to keep its hand-off current"
+group = "Queue"
+
 [queue.notify_default]
 type = "string"
 default = ""

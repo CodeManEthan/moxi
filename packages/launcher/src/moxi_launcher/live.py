@@ -39,7 +39,8 @@ def alive(row: store.LaunchRow) -> bool:
 def end_words(conn: sqlite3.Connection, row: store.LaunchRow) -> str | None:
     """How the launch `row`'s process ended, or None while it runs or when no process
     was recorded. A failed launch says nothing; a waiter's end names its status or signal
-    and wall-clock cause, else a recorded process that is gone says `ended`."""
+    and its wall-clock or stop-idle cause, else a recorded process that is gone says
+    `ended`."""
     if row.state == "failed":
         return None
     event = store.last_event(conn, row.request_id, ENDED)
@@ -55,6 +56,8 @@ def end_words(conn: sqlite3.Connection, row: store.LaunchRow) -> str | None:
             words = "ended"
         if detail.get("cause") == "wall-clock":
             words += " at its wall-clock bound"
+        elif detail.get("cause") == "stop-idle":
+            words += " past its stop, with no hand-in progress"
         return words
     if not row.pid and not row.endpoint:
         return None
