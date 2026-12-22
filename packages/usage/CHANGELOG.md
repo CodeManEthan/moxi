@@ -5,6 +5,13 @@
 - The model table knows Claude Opus 5.6 and Claude Sonnet 5.6: their prices, Opus 5.6's
   fast tier and their 1M-token windows. Before, a session on either had no context
   window and no restart point, so its context warning never came.
+- A session on a model the price table doesn't know is now warned and stopped at an
+  estimated mark, from the prices of the model's previous version in the table (else
+  standing ratios), instead of running until its window is full. The notice, the stop's
+  text and refusals, a scope's warning and refusals and `moxi usage marks` say the mark is
+  an estimate, what it rests on, and that `moxi usage prices update` (or a `[[model]]` row,
+  once the fetched table is fresh) brings the real numbers. `moxi usage restart-point`
+  is unchanged.
 - Home's Usage row sends a meter per plan window, for every harness with a main window
   read, and an item per window that fills before it resets, in the shape ui's
   `docs/home.md` sets out; a window of any harness filling early now leads the line and

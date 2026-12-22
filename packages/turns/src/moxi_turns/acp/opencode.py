@@ -23,6 +23,14 @@ person's config set*, which is why each one is:
 A tool left unforced is named with its reason (`ProcessConfig.unforced`) for the doctor.
 A subagent's calls are never forced; turns' OpenCode plugin judges them where it is placed
 (`moxi_turns.opencode_plugin`).
+
+**Marks of its own.** OpenCode 2 puts two `_meta` keys ACP does not define on what it
+sends; 1.19.5 sends neither. `opencode/child-session`, on an update or on a permission
+request's tool call, says it comes from a subagent: a child session, named by its id, its
+title and its parent's id, though it arrives under the prompt's session (`child_of`,
+`agent_of`). `opencode/retry`, on a `session_info_update`, says OpenCode is retrying a
+failed model request, and null that the retry is under way (`retry_of`). A mark of another
+shape reads as none.
 """
 
 from __future__ import annotations
@@ -86,6 +94,10 @@ CALLS = {
 OTHER_NAMES = frozenset({"shell", "subagent"})
 #: Agents OpenCode runs for its own chores, never a session's.
 CHORES = frozenset({"compaction", "summary", "title"})
+#: The `_meta` key that marks what a child session sends under the prompt's session.
+CHILD_MARK = "opencode/child-session"
+#: The `_meta` key on a `session_info_update` that tells of a retried model request.
+RETRY_MARK = "opencode/retry"
 
 UNREAD = "OpenCode's resolved permissions could not be read"
 NO_INPUT_WHY = "its permission request does not carry the call's input"
@@ -457,6 +469,47 @@ def policy_allows(config: ProcessConfig, tool: str, kind: object) -> bool:
         and any(permission in found for found in config.forced.values())
 
 
+def child_of(given: Mapping[str, object]) -> tuple[str, str | None, str] | None:
+    """(the child session's id, its title or None, its parent session's id) from the
+    child mark on an update or a permission request's tool call; None for no such mark."""
+    meta = given.get("_meta")
+    mark = meta.get(CHILD_MARK) if isinstance(meta, Mapping) else None
+    if not isinstance(mark, Mapping):
+        return None
+    child, parent, title = mark.get("id"), mark.get("parentID"), mark.get("title")
+    if not isinstance(child, str) or not child or not isinstance(parent, str) or not parent:
+        return None
+    return child, title if isinstance(title, str) and title else None, parent
+
+
+def agent_of(given: Mapping[str, object]) -> str | None:
+    """The child session an update or a tool call comes from, or None for the prompt's."""
+    found = child_of(given)
+    return None if found is None else found[0]
+
+
+def retry_of(update: Mapping[str, object]) -> tuple[int, str] | str | None:
+    """What an update's retry mark says: `over` for null, (the attempt, the failure's
+    message) for a retry, None for no mark or one of another shape. The failure's other
+    fields, its response body among them, are not read."""
+    meta = update.get("_meta")
+    if not isinstance(meta, Mapping) or RETRY_MARK not in meta:
+        return None
+    mark = meta[RETRY_MARK]
+    if mark is None:
+        return "over"
+    if not isinstance(mark, Mapping):
+        return None
+    attempt, error = mark.get("attempt"), mark.get("error")
+    if isinstance(attempt, float) and attempt.is_integer():
+        attempt = int(attempt)
+    message = error.get("message") if isinstance(error, Mapping) else None
+    if type(attempt) is not int or attempt < 1 or not isinstance(message, str) \
+            or not message:
+        return None
+    return attempt, message
+
+
 def tool_kind(tool: str) -> str:
     """The ACP kind of a call by one of OpenCode's tools; `other` for an MCP tool's."""
     return CALLS.get(tool, "other")
@@ -481,8 +534,11 @@ PROFILE = Profile(
                 "only turns' OpenCode plugin judges those, and a subagent's calls"),
     guard_check=plugin_problem,
     guard_gaps=guard_gaps,
+    agent_of=agent_of,
+    child_of=child_of,
+    retry_of=retry_of,
 )
 
 
-__all__ = ["PROFILE", "guard_gaps", "parse_agents", "plugin_problem", "process_config", "tool_input",
-           "tool_kind"]
+__all__ = ["PROFILE", "agent_of", "child_of", "guard_gaps", "parse_agents", "plugin_problem",
+           "process_config", "retry_of", "tool_input", "tool_kind"]

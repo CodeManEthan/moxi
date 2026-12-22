@@ -14,6 +14,8 @@
 import type { ApiResult } from "/m/ui/client.js";
 
 import type { Owed } from "./agents-model.ts";
+import { RETRIES, RETRY_MS } from "./feed.ts";
+import { parseQueue } from "./messages-model.ts";
 import type { Queue } from "./messages-model.ts";
 import {
   checkWords, firstPosture, nameOf, POSTURES, sendWords, takeBackWords, transportWords,
@@ -117,6 +119,48 @@ export function waitingIn(queue: Queue | null, to: string): number | null {
   const listed = queue.messages.filter((message) =>
     (message.rows.find((row) => row.qualified === to) ?? message.rows[0])?.state === "waiting").length;
   return listed + queue.more;
+}
+
+/** Whether the receipt for `sent` counts the messages waiting for its address: a message
+ * sent and held for a recipient, by the receipt's own words (`sendWords`). */
+function countsWaiting(sent: SendAnswer): boolean {
+  return sent.outcome === "sent" && sendWords(sent, 0, () => "", 1, null, { offersTakeBack: false }).dim !== null;
+}
+
+/** Whether `queue`, read after a send that `sent` answered, is a read the receipt can count
+ * from: a queue that is `up` and, when the receipt counts what waits (`countsWaiting`), lists
+ * the message sent, or has rows past the cap, where it may be. comms answers a send once it
+ * has posted the message and queues it a moment later, so a read that comes first lists no
+ * row for it. */
+export function countable(queue: Queue | null, sent: SendAnswer | null): boolean {
+  if (queue === null || queue.state !== "up") return false;
+  if (sent === null || !countsWaiting(sent)) return true;
+  return queue.more > 0 || queue.messages.some((message) => message.message_id === sent.message_id);
+}
+
+type Wait = (ms: number) => Promise<void>;
+const sleep: Wait = (ms) => new Promise((done) => setTimeout(done, ms));
+
+/**
+ * Reads an address's queue after a send that `sent` answered, with `read` (a GET of
+ * `/api/queue`; the send itself is never repeated), and hands each readable queue to
+ * `onQueue`, until one is `countable`. Any other read (a refusal, no answer, a queue that
+ * can't be read, or one read before comms queued the message) is read again `RETRY_MS`
+ * apart, `RETRIES` times at most, as the page's `Feed` reads a 503 again. Once `stopped()`
+ * is true (the box was closed or replaced) it takes no answer and reads nothing more.
+ */
+export async function readQueueAfterSend(read: () => Promise<ApiResult>, sent: SendAnswer | null,
+                                         onQueue: (queue: Queue) => void, stopped: () => boolean,
+                                         wait: Wait = sleep): Promise<void> {
+  for (let tries = 0; ; tries += 1) {
+    const result = await read();
+    if (stopped()) return;
+    const queue = result.status === 200 ? parseQueue(result.data) : null;
+    if (queue !== null) onQueue(queue);
+    if (countable(queue, sent) || tries >= RETRIES) return;
+    await wait(RETRY_MS);
+    if (stopped()) return;
+  }
 }
 
 /** One entry of a menu: what it says, what it sets, and whether it is the one set. */

@@ -37,10 +37,12 @@ gets neither, and a seat with instructions says so in one warning line; the post
 then goes on the opening prompt's second line.
 
 In `host` mode `add_dir` and `trust_cwd` are `--option` items whose key is a TOML dotted
-key: `projects."<cwd>".trust_level` and `sandbox_workspace_write.writable_roots`. The
-host reads the key as TOML does, so the quoted directory stays one part, dots and all,
-and its quotes come off. Plain `codex -c` splits a key at every dot and keeps the quotes,
-which is why the other modes trust the directory with an inline table instead.
+key: `projects."<cwd>".trust_level` and `sandbox_workspace_write.writable_roots`; and
+`search`, which the host has no flag for, is the item `web_search="live"`, after the
+`config` items so the row wins over a `web_search` among them. The host reads the key as
+TOML does, so the quoted directory stays one part, dots and all, and its quotes come off.
+Plain `codex -c` splits a key at every dot and keeps the quotes, which is why the other
+modes trust the directory with an inline table instead.
 
 **The folder's trust** is settled on the argv in every mode (`codex_trust`, read into
 `Context.codex_trust`): `trusted` for the launch folder with `trust_cwd` on, and with it
@@ -62,6 +64,13 @@ has a row of its own), Codex's `--dangerously-bypass-approvals-and-sandbox` and
 passed on (`-c`, `--config`, `--option`) or as a `config` item (`catalog.POSTURE_FLAGS`,
 `catalog.POSTURE_KEYS`). The host's own `--resume`, `--fork`, `--no-window`,
 `--options-file` and `--instructions-file` are refused too (`catalog.HELD_FLAGS`).
+
+**Live web search.** A launch whose command turns live web search on gets one warning,
+`LIVE_SEARCH`, read off its flags and passed-on words once they are put together
+(`live_search`), never off its prompt: the window's `--search`, or a `web_search`
+override of `live` or `indexed` in what the started program reads (`-c` and `--config`
+in the window and `codex exec`, `--option` under the host). What a `--profile`, the
+user's own Codex config or a feature switch sets is not read.
 
 **Skills kept** (`skills`, `moxi_launcher.skills`). A launch with a `skills` row adds one
 `skills.config` override after its `config` items (`-c`, or the host's `--option`) that
@@ -132,7 +141,7 @@ ORDER = ("update_check",
 HOST_ORDER = ("cwd", "model", "sandbox", "update_check",
               "model_auto_compact_token_limit",
               "model_context_window",
-              "add_dir", "config", "trust_cwd")
+              "add_dir", "config", "search", "trust_cwd")
 #: The row whose spelling passes the folder's trust level.
 TRUST_ROW = "trust_cwd"
 #: The value a Codex launch records its folder's trust under: the case and the level.
@@ -149,6 +158,15 @@ REFUSED_HINT = ("run codex yourself in that folder (codex resume for an earlier 
 REFUSED_HINT_UNNAMED = ("run codex yourself in that folder (codex resume for an earlier "
                         "session), or launch headless, which runs codex exec")
 MODELS_CACHE = "models_cache.json"
+#: The warning of a launch whose command turns live web search on (`live_search`).
+LIVE_SEARCH = ("live web search is on: Codex searches the web without asking, and "
+               "Moxi's guards don't check its searches")
+#: The values of Codex's `web_search` that reach the live web.
+LIVE_SEARCH_VALUES = frozenset({"indexed", "live"})
+#: The flags whose `key=value` override the program started in each mode reads.
+OVERRIDE_FLAGS = {"exec": ("-c", "--config"), "host": ("--option",),
+                  "interactive": ("-c", "--config")}
+_UNSET = object()
 
 
 def refused(reason: str, *, named: bool) -> NotYet:
@@ -233,6 +251,87 @@ def context_window(model: object, env: Mapping[str, str]) -> int | None:
                 return value
         return None
     return None
+
+
+def live_search(words: Sequence[str], mode: str) -> bool:
+    """Whether `words`, the flags and passed-on words of a Codex launch in `mode` (never
+    its prompt), turn live web search on: the window's `--search`, which wins whatever
+    override stands beside it, or else the last `web_search` override the started
+    program reads (`OVERRIDE_FLAGS`) with a value in `LIVE_SEARCH_VALUES`. An override
+    is `-c key=value`, `-ckey=value`, `-c=key=value`, or a long flag with its value as
+    the next word or after `=`. Under `-c` and `--config` the key is the text before the
+    first `=`, trimmed; under the host's `--option` it is a TOML dotted key. The value
+    is read as TOML, else as the bare text with the quotes around it taken off, as Codex
+    and turns' host read it. Reading stops at a `--`."""
+    flags = OVERRIDE_FLAGS.get(mode, ())
+    found: object = None
+    words = [str(word) for word in words]
+    i = 0
+    while i < len(words):
+        word = words[i]
+        i += 1
+        if word == "--":
+            break
+        if word == "--search" and mode == "interactive":
+            return True
+        flag, item = _override(word, flags)
+        if flag is None:
+            continue
+        if item is None:
+            if i >= len(words):
+                break
+            item, i = words[i], i + 1
+        value = _web_search(item, dotted=flag == "--option")
+        if value is not _UNSET:
+            found = value
+    return isinstance(found, str) and found in LIVE_SEARCH_VALUES
+
+
+def _override(word: str, flags: Sequence[str]) -> tuple[str | None, str | None]:
+    """The override flag of `flags` that `word` is, and its attached item, if any."""
+    for flag in flags:
+        if word == flag:
+            return flag, None
+        if flag.startswith("--"):
+            if word.startswith(f"{flag}="):
+                return flag, word[len(flag) + 1:]
+        elif word.startswith(flag):
+            return flag, word[len(flag):].removeprefix("=")
+    return None, None
+
+
+def _web_search(item: str, *, dotted: bool) -> object:
+    """The value `item` gives `web_search`, or `_UNSET` when it overrides another key."""
+    if dotted:
+        at = item.find("=")
+        while at != -1 and _dotted_key(item[:at]) is None:
+            at = item.find("=", at + 1)
+        if at == -1 or _dotted_key(item[:at]) != ["web_search"]:
+            return _UNSET
+    else:
+        at = item.find("=")
+        if at == -1 or item[:at].strip() != "web_search":
+            return _UNSET
+    text = item[at + 1:]
+    try:
+        return tomllib.loads(f"value = {text}")["value"]
+    except tomllib.TOMLDecodeError:
+        return text.strip().strip("\"'")
+
+
+def _dotted_key(key: str) -> list[str] | None:
+    """`key`'s parts read as a TOML dotted key, or None when it is not one."""
+    if "\n" in key or "\r" in key:
+        return None
+    try:
+        node: object = tomllib.loads(f"{key} = 0")
+    except tomllib.TOMLDecodeError:
+        return None
+    parts: list[str] = []
+    while isinstance(node, dict) and len(node) == 1:
+        (part, node), = node.items()
+        parts.append(part)
+    return parts if node == 0 and not isinstance(node, bool) and parts else None
 
 
 def comms_identity(values: Mapping[str, object], ctx: Context) -> str | None:
@@ -402,6 +501,8 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     else:
         argv = [HARNESS] + (["exec"] if mode_ == "exec" else []) + (
             [prompt] if prompt is not None else []) + flags + extra
+    if live_search(flags + extra, mode_):
+        warnings.append(LIVE_SEARCH)
 
     env = common.stamps(ctx.request_id, turns="turns" in ctx.modules,
                         fork_of=ctx.fork_of,
@@ -593,8 +694,11 @@ __all__ = [
     "HARNESS",
     "HOST_MISSING",
     "HOST_ORDER",
+    "LIVE_SEARCH",
+    "LIVE_SEARCH_VALUES",
     "MODELS_CACHE",
     "ORDER",
+    "OVERRIDE_FLAGS",
     "REFUSED_HINT",
     "REFUSED_HINT_UNNAMED",
     "SHELL_POLICY",
@@ -609,6 +713,7 @@ __all__ = [
     "context_window",
     "include_only",
     "items_policy",
+    "live_search",
     "mode",
     "refuse_cache_rows",
     "refused",
