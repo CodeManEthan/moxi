@@ -1,9 +1,9 @@
 """The quiet gate: keep gated rounds work and install updates from running together.
 
-A gated rounds process (`check` from the moment it holds its check slot, `finish`,
-`verdict`, each lander pass, and a carry's background check) works only on the install
-it started on, and an update run through `moxi rounds quiet` runs only while no gated
-process is at work.
+A gated rounds process (`check` and `precheck` from the moment they hold a place, here or
+on a lane, `finish`, `verdict`, each lander pass, and a carry's background check) works only
+on the install it started on, and an update run through `moxi rounds quiet` runs only while
+no gated process is at work.
 
 Both sides coordinate through ticket files under `STATE/rounds/quiet/` (`quiet_dir`):
 

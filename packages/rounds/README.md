@@ -1989,10 +1989,10 @@ past that it is for you to look at the sessions, whose links it prints, and to u
 
 While it waits a check holds no ticket of the quiet gate, so no update of the install waits
 for it: when one is pending or was made, the check gives back what it holds, waits until the
-update is through, and starts itself again with the same words. As a job of the launcher's
-queue it leaves the queue's command count at its first wait, where `queue.run_waits_max` has
-room: set that to `at_once` or more, or each waiting check takes one of
-`queue.commands_max`'s places the whole time.
+update is through, and starts itself again with the same words (see The quiet gate). As a
+job of the launcher's queue it leaves the queue's command count at its first wait, where
+`queue.run_waits_max` has room: set that to `at_once` or more, or each waiting check takes
+one of `queue.commands_max`'s places the whole time.
 
 *The cloud task.* On claude.ai, make a scheduled task for the project's repository, with a
 prompt such as the one below and an API trigger, and no schedule of its own. Put the
@@ -2141,16 +2141,30 @@ member is not recorded complete until its finish is in the round log. A finish r
 for any other cause is said once in the lander's log, and the member is recorded
 landed without its Landed notice.
 
-**The quiet gate.** A check, from the moment it holds its check place, a finish, a
-verdict, each lander pass and a carry's background check write a holder ticket under
-`STATE/rounds/quiet/holders/` before they work. They then read `pending.json` and the
+**The quiet gate.** A check, a command step and a pre-check part from the moment they have
+their place, here or on a lane, a finish, a verdict, each lander pass and a carry's
+background check write a holder ticket under `STATE/rounds/quiet/holders/` before they work. They then read `pending.json` and the
 install's source record. A live pending update, an `updating` record or a record that
 changed since the process started makes the process remove its ticket and start again
 fresh after the update. Commands started by a holder inherit its ticket through
 `MOXI_ROUNDS_QUIET_TICKET`, so nested rounds commands use the same hold rather than
-waiting on their parent. A check that waits on a cloud session it sent holds a ticket only
-while it asks, sends or records, so no update waits for it; it looks between its reads
-instead (see Sending it from here, under The merge queue).
+waiting on their parent.
+
+A run's ticket stands until its result is on record, and a run that only waits has none, so
+no update waits for it: in the line here or in a lane's (`--lane` too), for a lane that is
+busy or turned out not to be ready, for a free place in the launcher's command count, for a
+locked round, between two pre-check parts, or for a cloud session. It looks before it asks
+for a place and at each poll of the wait. Where an update is pending or was made, it lets go
+of its place, its ticket in the line and its lane sessions, waits until the update is
+through, and starts itself again with the same words, at the end of the line. Two commands
+hold no ticket: a command of your own held in the line (`moxi rounds line --hold`), of which
+rounds records nothing, and a part `moxi rounds precheck` leaves running detached.
+
+**The launcher's command count.** A check that is a job of the launcher's queue leaves the
+queue's command count while it waits, where `queue.run_waits_max` has room, and is back in
+before its command starts here or on a lane; so is each pre-check part `--if-due` runs. One
+that waits for a cloud session leaves at its first wait and stays out. With `--lane` or
+`--no-wait` it stays in the count throughout.
 
 Only an update that is running holds that work back. With no live pending, a record left
 `updating` is read as `failed` once its `since` is 10 minutes old (the limit the doctor's
