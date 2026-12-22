@@ -43,6 +43,13 @@ raises or answers something other than a bool reads off and is a problem, listed
 A custom file has no module and is on the list already, so a `switch` or `sessions` there
 is refused.
 
+A harness may give one tool another name in another version. `TOOL_NAMES` holds, per
+harness, each tool's names, a pair going in only once a run or the harness's own source
+showed it: OpenCode's shell tool is `bash` on 1.x and `shell` on 2.x, and its tool that
+starts a subagent `task` and `subagent`. A guard's pattern that matches any name of such a
+tool covers the tool under all its names (`tool_names`); the call keeps the name the
+harness gave it.
+
 Codex's hook matcher also selects by alias (`Agent` for `spawn_agent`, `Write` and `Edit`
 for `apply_patch`), but turns matches the canonical tool name the hook input carries, so a
 guard naming an alias would never cover the call. `calls.codex` holds canonical names
@@ -130,6 +137,10 @@ MAX_WAIT_MS = 3000
 CODEX_ALIASES = {"Agent": "spawn_agent", "Write": "apply_patch", "Edit": "apply_patch"}
 #: The Codex version `CODEX_ALIASES` was read from.
 CODEX_ALIASES_VERSION = "0.153.0"
+#: Per harness, the names one tool has had across the harness's versions, each tuple one
+#: tool's, its oldest name first. A pair goes in only once a run or the harness's own source
+#: showed it.
+TOOL_NAMES = {"opencode": (("bash", "shell"), ("task", "subagent"))}
 #: The custom file forms.
 FILE_SUFFIXES = (".toml", ".py")
 #: Where a guard came from: a module's entry, or a custom file of either form.
@@ -296,6 +307,15 @@ class Guard:
     def deadline(self, max_wait_ms: int = MAX_WAIT_MS) -> int:
         """The judge's bound in milliseconds, clamped to `max_wait_ms`."""
         return max(1, min(int(self.deadline_ms), int(max_wait_ms)))
+
+
+def tool_names(harness: str, tool: str) -> tuple[str, ...]:
+    """Every name `harness` has given the tool `tool` names, oldest first; `(tool,)` for a
+    tool with one name."""
+    for names in TOOL_NAMES.get(harness, ()):
+        if tool in names:
+            return names
+    return (tool,)
 
 
 # -- the files a call touches ------------------------------------------------------------
@@ -1049,8 +1069,8 @@ NO_NESTED_AGENTS_DENY = (
 #: no-nested-agents names both, and judges by the call's `agent_id` (none on the main
 #: loop). On OpenCode a subagent runs in a child session, whose id is the call's agent id.
 #: OpenCode 1 names the shell call `bash` and a spawn `task`, OpenCode 2 `shell` and
-#: `subagent`; the names don't collide, so each guard names both. Pi's shell tools are
-#: `bash` and `powershell`, the extension's own `SHELL_TOOLS`; Pi has no subagent and no
+#: `subagent`; each guard names both, though one name would cover the other
+#: (`TOOL_NAMES`). Pi's shell tools are `bash` and `powershell`, the extension's own `SHELL_TOOLS`; Pi has no subagent and no
 #: question tool, so no-nested-agents and question mode name nothing there. Muse runs a
 #: command by `bash` or `powershell` and `monitor`, and types into a live shell by
 #: `bash_input` or `powershell_input`, whose text its profile gives as `command`. Muse
@@ -1116,7 +1136,8 @@ LISTENERS = (
 
 __all__ = ["GROUP", "ON_KEY", "MAX_WAIT_KEY", "HARNESSES", "WHO", "WANTS", "ON_ERROR",
            "MATCH_FLAGS", "DEADLINE_MS", "MAX_WAIT_MS", "CODEX_ALIASES",
-           "CODEX_ALIASES_VERSION", "FILE_SUFFIXES", "SOURCES", "Prompt", "ToolCall",
+           "CODEX_ALIASES_VERSION", "TOOL_NAMES", "tool_names", "FILE_SUFFIXES", "SOURCES",
+           "Prompt", "ToolCall",
            "Allow", "Deny", "Guard", "Found", "On", "Problem", "Loaded", "SwitchReader",
            "SessionsReader", "regex_problem", "compile_match", "is_file_entry", "load",
            "read_switch", "read_sessions", "TOUCH_KINDS", "TouchedFile", "touched_files",

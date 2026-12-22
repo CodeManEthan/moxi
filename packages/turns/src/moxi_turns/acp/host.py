@@ -57,6 +57,8 @@ PAGE = "page"
 STEP_WAIT_S = 30.0
 #: How long the start is quiet before it says what it waits for, in seconds.
 WAITING_AFTER_S = 5.0
+#: How often the start looks again for a plugin's mark that may come late, in seconds.
+PLUGIN_MARK_POLL_S = 0.05
 METADATA_UPDATES = frozenset({
     "available_commands_update",
     "config_option_update",
@@ -621,7 +623,10 @@ class AcpHost(Harness):
         if self.profile.server_name and self.agent_info.get("name") != self.profile.server_name:
             raise ProtocolError(f"expected {self.profile.server_name}, got "
                                 f"{self.agent_info.get('name') or 'an unnamed agent'}")
-        self._confirm_plugin()
+        check = self.process_config.initialize_check
+        if check is not None and (why := check(self.agent_info)) is not None:
+            raise ValueError(why)
+        mark_due = self._confirm_plugin()
         self._write_agent_record()
         self._resolve_sessions()
         self.mcp = self._plan_mcp(servers, notes)
@@ -640,6 +645,8 @@ class AcpHost(Harness):
             if not isinstance(session_id, str) or not session_id:
                 raise ProtocolError("the session response has no sessionId")
         self.session_id = session_id
+        if mark_due:
+            self._await_plugin()
         self._apply_posture()
         self._write_agent_record()
         self._started = True
@@ -714,21 +721,36 @@ class AcpHost(Harness):
                 raise ValueError(self._signed_out()) from exc
             raise
 
-    def _confirm_plugin(self) -> None:
-        """Read and remove the per-launch mark turns' OpenCode plugin wrote at load."""
+    def _confirm_plugin(self) -> bool:
+        """Read and remove the per-launch mark turns' OpenCode plugin wrote at load. True
+        when it isn't there yet and the profile lets it come after `initialize`
+        (`Profile.plugin_mark_late`), so the start goes on looking (`_await_plugin`)."""
         contact = self.process_config.plugin_contact
         if contact is None:
-            return
+            return False
         path, wanted = contact
         try:
             got = path.read_text(encoding="utf-8")
         except OSError:
+            if self.profile.plugin_mark_late:
+                return True
             got = None
         with contextlib.suppress(OSError):
             path.unlink()
         if got != wanted:
             raise ValueError(self.process_config.plugin_failure
                              or "turns' OpenCode plugin did not load")
+        return False
+
+    def _await_plugin(self) -> None:
+        """Look for the plugin's mark until the start's deadline, with the session open and
+        not yet announced, and refuse the launch when it doesn't come."""
+        ends = time.monotonic() + self._start_left_s()
+        while self._confirm_plugin():
+            if time.monotonic() >= ends:
+                raise ValueError(self.process_config.plugin_failure
+                                 or "turns' OpenCode plugin did not load")
+            time.sleep(PLUGIN_MARK_POLL_S)
 
     def _initialize_params(self) -> dict:
         capabilities = {"elicitation": {"form": {}}, "plan": {}, "subagents": {}}
@@ -2028,15 +2050,22 @@ class AcpHost(Harness):
         # The call-step entries judge the call as if at the tool call.
         call_step = decide(entries, tool, tc.agent_id, tool_input, step="call",
                            fallback_tool=fallback_tool, kind=kind)
+        breaks = ()
         if call_step.ask:
             answer = self.guards.ask(tc, call_step.ask, step="call")
+            breaks = answer.breaks
             if answer.deny is not None:
                 call_step = type(call_step)(call_step.covering, deny=answer.deny,
                                             ask=())
         deny = call_step.deny
-        if deny is None and tc.agent_id is None and reads_name \
+        # A subagent's request, one from a session this host did not open among them, is
+        # answered for the person only where the profile's stricter rule holds and every
+        # guard judged it.
+        child = tc.agent_id is not None
+        if deny is None and reads_name and not (child and breaks) \
                 and self.profile.policy_allows is not None \
-                and self.profile.policy_allows(self.process_config, tool, kind):
+                and self.profile.policy_allows(self.process_config, tool, kind,
+                                               subagent=child):
             # The person's config allows this call: no ask-step guard judges it.
             return self._allow_interaction(record)
         allowed = False

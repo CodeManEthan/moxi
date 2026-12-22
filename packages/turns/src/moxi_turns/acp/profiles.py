@@ -134,7 +134,9 @@ class ProcessConfig:
     `start_timeout_failure` the reason given past the deadline. `plugin_contact` is a path
     and a random value the agent's plugin must write before the host opens a session, and
     with one the plugin judges every call; `plugin_failure` is the refusal when it does
-    not."""
+    not. `free` holds the forced permissions no agent the session can run asks for or
+    denies any part of, and `initialize_check` reads `initialize`'s agent info and gives
+    the reason to refuse the launch, or None."""
 
     env: Mapping[str, str] = field(default_factory=dict)
     unset: tuple[str, ...] = ()
@@ -145,6 +147,8 @@ class ProcessConfig:
     start_timeout_failure: str | None = None
     plugin_contact: tuple[Path, str] | None = None
     plugin_failure: str | None = None
+    free: frozenset[str] = frozenset()
+    initialize_check: Callable[[Mapping[str, object]], str | None] | None = None
     #: A per-launch answer where guard completeness depends on the effective harness
     #: config (Codex's terminal-shell switch). None keeps the profile's declaration.
     pre_tool_complete: bool | None = None
@@ -188,9 +192,10 @@ class Profile:
     #: The process-wide config the harness reads, made before the agent starts.
     process_config: Callable[[ProcessLaunch], ProcessConfig] | None = None
     #: Whether a permission request is one `process_config` forced, from its answer, the
-    #: tool's name and the request's kind. The host allows such a request once the
+    #: tool's name and the request's kind; with `subagent=True`, for a request a subagent
+    #: sent or that can't be told from one. The host allows such a request once the
     #: call-step guards pass.
-    policy_allows: Callable[[ProcessConfig, str, object], bool] | None = None
+    policy_allows: Callable[..., bool] | None = None
     client_meta: Mapping[str, object] = field(default_factory=dict)
     session_meta: Callable[[Mapping[str, object]], Mapping[str, object]] = \
         lambda _launch: {}
@@ -249,6 +254,8 @@ class Profile:
     guard_note: str | None = None
     #: A pre-launch guard refusal the doctor can read in its own environment.
     guard_check: Callable[[ProcessLaunch], str | None] | None = None
+    #: The line naming the guards whose tools turns doesn't know on the harness, or None.
+    guard_unknown: Callable[[ProcessLaunch], str | None] | None = None
     #: The covered tools no permission request can be judged for, with why, and whether
     #: turns' plugin judges them in such a launch.
     guard_gaps: Callable[[ProcessLaunch], tuple[Mapping[str, str], bool]] | None = None
@@ -333,6 +340,10 @@ class Profile:
     #: subagent still open reads `unknown`, and a question that names no call is shown under
     #: the one listed subagent whose title starts its message.
     children_told_in_prompt: bool = False
+    #: Whether the agent's plugin may write its mark after `initialize` has answered: the
+    #: host then opens the session and looks for the mark until the start's deadline, and
+    #: sends no prompt and announces no session before it is there.
+    plugin_mark_late: bool = False
     #: Whether a tool call starts a subagent that may outlive it.
     starts_background: Callable[[Mapping[str, object]], bool] | None = None
     #: Why a launch is refused, from its values and its sign-in kind, or None.

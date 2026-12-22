@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -104,7 +105,15 @@ for line in sys.stdin:
         if contact := os.environ.get("MOXI_TURNS_OPENCODE_PLUGIN_CONTACT"):
             mark = json.loads(contact)
             how = os.environ.get("FAKE_ACP_PLUGIN_CONTACT", "right")
-            if how != "missing":
+            if how == "late":
+                # The right mark, written after initialize has answered, as a plugin that
+                # loads later does.
+                writer = threading.Timer(
+                    float(os.environ.get("FAKE_ACP_PLUGIN_CONTACT_DELAY", "0.3")),
+                    Path(mark["path"]).write_text, (mark["value"],), {"encoding": "utf-8"})
+                writer.daemon = True
+                writer.start()
+            elif how != "missing":
                 Path(mark["path"]).write_text(
                     mark["value"] if how == "right" else "wrong", encoding="utf-8")
         bad = os.environ.get("FAKE_ACP_BAD")
