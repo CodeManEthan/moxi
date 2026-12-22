@@ -10,6 +10,7 @@ import os
 import py_compile
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -278,12 +279,24 @@ def test_a_guard_that_refuses_on_error_refuses_though_it_holds_the_interpreter(c
 
 class Late(GuardRunner):
     """A runner whose asking ends only after the check's wall, whatever its judges said,
-    as when one of them holds the interpreter."""
+    as when one of them holds the interpreter: it waits for `finish`."""
+
+    def __init__(self, *args, **more):
+        super().__init__(*args, **more)
+        self._over = threading.Event()
 
     def ask(self, *args, **more):
         answer = super().ask(*args, **more)
-        time.sleep(30)
+        self._over.wait(60)
         return answer
+
+    def finish(self) -> None:
+        """End the asking, and wait for the check's thread, which still writes its record."""
+        self._over.set()
+        for thread in threading.enumerate():
+            if thread.name == "turns-guards-ping":
+                thread.join(20)
+                assert not thread.is_alive()
 
 
 class Lost(GuardRunner):
@@ -305,7 +318,10 @@ def test_the_wall_gives_the_kept_refusal_then_a_refusal_on_error_then_no_answer(
         cloud, command, on_error, reason):
     cloud.file(on_error)
     cloud.guards = runner(cloud, Late)
-    answer = cloud.check(tool_input={"command": command}, wait_s=2.5)
+    try:
+        answer = cloud.check(tool_input={"command": command}, wait_s=2.5)
+    finally:
+        cloud.guards.finish()
     assert refusal(answer) == reason and not allowed(answer)
 
 
