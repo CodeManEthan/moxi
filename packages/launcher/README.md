@@ -3056,6 +3056,47 @@ fork base, with the last hand-off when one was written, and gets its own marks f
 own restart point; a stopped session is never resumed. A fork base whose run would
 continue fails `base-not-done`, as before.
 
+**A build job's run past its stop.** A build job is a queued agent job whose brief's
+rounds line names the role build or fix and that carries a `--hand-in-root` of its own;
+the round folder the tick stamps by itself makes no job one. Once such a run is past its
+stop it may only hand in, and its waiter ends it when it stops doing so: every minute the
+waiter reads whether the run is latched (a marked run's queue stop, as the tick reads
+which marks fired), and from then on usage's reading of its hand-in steps (usage's
+`hand_in`: listed tests, `moxi rounds check` where listed, a commit, `.md` notes in its
+hand-in roots, comms). A step that runs within its own limit (a `timeout` or
+`--timeout-s` in its words, else the grace) holds the clock; one whose result never comes
+counts as ended at its start plus its limit. Once the run has gone
+`queue.stop_grace_minutes` (1 to 120, default 10, read at each poll) since the later of
+the latch and the end of its last hand-in step, the waiter ends its process tree with the
+same tree ender as at the wall clock, and the `ended` event carries the cause
+`stop-idle` and `stop_end` (when, the latch's time, the idle seconds, the grace, and
+whether a hand-off was written for it). It never ends a run of any other job, a slot run
+added with `--keep-open`, a run that is not latched, or a run whose hand-in usage can't
+see (a record with no tool calls, a Muse or Grok run, a usage without interface 11): its
+wall clock stays its bound, and the waiter says why once in the run log. A reading that
+fails is one line in the run log and ends nothing. When the run wrote no hand-off, or one
+whose first line names no state, the waiter writes it one before the `ended` event:
+`state: left`, that the queue ended it and that it wrote none, its folder's HEAD and
+whether its tree was clean; text the file held follows under a line that says the run
+wrote it. Such an end settles by the hand-off like any other, with no completed turn
+needed: `blocked` fails the job, `done` ends it done, `left` continues it `left`,
+spending `queue.context_handoffs` when a mark fired and counting toward the
+`hand-off-loop` when none did; the notify name is told how many minutes after its last
+hand-in step the queue ended it. At the wall clock the waiter of a latched build run
+reads the hand-in once more, and the `ended` event and the run carry `in_hand_in`: true
+when a step was open or the idle time was under the grace. It is a wall-clock cut-off as
+any. A build job's run that gets no marks records those a marked run on its harness would
+have had (`outside_marks`, beside `marks_missing`, never `marks`), and where usage can
+see its hand-in its waiter reads its record from outside instead: the run counts as
+latched from the first poll at which a request is at or past that hard mark, or a
+main-loop compaction's own count before it is at or past the 1x mark's tokens (one with
+no count, once an earlier poll read the run past 1x). A run whose row names no session
+(`codex exec`) is looked for among the sessions under its own root that started at or
+after its process and name its folder; none or more than one starts no clock. While
+`queue.no_notice_text` is on (default off), such an unmarked run's first turn is told to
+rewrite its hand-off file after each step of its slice, so it can end at any point
+without losing work.
+
 In a git repository each run records the HEAD it ended on and its commits: the
 first-parent line from the HEAD it started on, so a merge it made counts once and a
 commit made before a hand-off is not counted again by the next run. A run that rewrote

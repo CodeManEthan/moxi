@@ -30,6 +30,13 @@
   past its notice mark while its hand-off file's first line names no state, with a line
   naming that file. `round_step.is_build_job` says whether a job is a build job: a build
   or fix brief with a `hand_in_root` of its own.
+- A queued build job's run past its stop is ended by its waiter once it makes no hand-in
+  progress for `queue.stop_grace_minutes` (default 10), its tree ended and its `ended`
+  event caused `stop-idle` with `stop_end`; a hand-off is written for a run that wrote
+  none, and the run settles by it. A run whose hand-in usage can't see, and a run of any
+  other job, run to their wall clock, whose end of a latched build run carries
+  `in_hand_in`. A build job's unmarked run records `outside_marks` and is read from
+  outside; `queue.no_notice_text` tells such a run to keep its hand-off current.
 - `moxi doctor` has a row `session.clock`, with cache installed: it fails when a live launch
   with keep-warm on or a clear or compact at expiry set has a session cache's watcher
   doesn't cover, naming the launch, the setting and the folder. It warns when the launch log
