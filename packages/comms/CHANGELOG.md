@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The connector's `startup` line counts each of the name's unread messages once, from
+  the daemon's `unread` read, mail held back or in an open digest included, instead of
+  at most the 64 pushed to the connector, and a second line counts its late replies and
+  urgent messages. The count is bounded to a second; when it fails, the line counts the
+  pushed mail as `N or more`. `Link.unread` takes an optional `timeout`.
 - The connector's `send` tool and a session's comms `send` and `reply` tools take the
   operator's words as `words` (1 to 8 quotes, each exactly as heard) and `asked` (the
   question as it was put), which go on the message's `::words` line after its text and
