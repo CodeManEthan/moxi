@@ -299,6 +299,9 @@ class Profile:
     agent_lists: Mapping[str, Callable[[object], Iterable[Any]]] = field(default_factory=dict)
     #: Plain lines said by every launch of this profile.
     launch_notes: tuple[str, ...] = ()
+    #: The harness whose reading of `@` names (`moxi.mentions`) the host writes plain in
+    #: every text but one typed on the page; None sends each text as it is.
+    mentions: str | None = None
     #: Private session events, keyed by method name: what each tells the host of the main
     #: loop's turn and the subagents, and the subagent it is about, or None.
     signals: Mapping[str, Callable[[Mapping[str, object]],
