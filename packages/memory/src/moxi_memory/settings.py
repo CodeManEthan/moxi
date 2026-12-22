@@ -43,7 +43,7 @@ FLOORS = {
     "snapshot.review_shown": 1,
 }
 #: The list keys whose every item is a path: absolute, or starting with `~`.
-PATH_LISTS = ("snapshot.marker_files", "snapshot.notes_dirs")
+PATH_LISTS = ("snapshot.marker_files", "snapshot.notes_dirs", "snapshot.repo_dirs")
 
 #: The inclusive range each bounded setting may take.
 RANGES = {"prompt_note.wait_ms": (100, 1500),

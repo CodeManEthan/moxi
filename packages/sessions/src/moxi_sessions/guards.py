@@ -2,11 +2,12 @@
 
 turns reads `GUARDS` from the `moxi.turns.guards` entry `sessions`, so the guard's id is
 `sessions.transcript-read`. It covers Claude Code's Read, Grep, Glob and Bash, Codex's
-shell calls and Pi's read, grep, find, ls, bash and powershell, the main loop's and every
-subagent's, and runs only when turned on: by sessions' switch `guard.transcript_read`,
-which the install asks about, or by naming `sessions.transcript-read` on turns'
-`guards.run`. A break lets the call run, as the judge
-itself does on any error.
+shell calls, Copilot's Read, Grep, Glob and Bash, Muse's read_file, search and shell tools
+(bash, bash_input, monitor, powershell, powershell_input) and Pi's read, grep, find, ls,
+bash and powershell, the main loop's and every subagent's, and runs only when turned on:
+by sessions' switch `guard.transcript_read`, which the install asks about, or by naming
+`sessions.transcript-read` on turns' `guards.run`. A break lets the call run, as the
+judge itself does on any error.
 
 The guard declares the rows of `readguard.CALLS` whose harness turns' guard table
 (`moxi_turns.guards.HARNESSES`) lists when this module is imported, since turns' loader
@@ -41,8 +42,8 @@ GUARDS = (
         name=NAME, calls=DECLARED_CALLS, who="any", judge="moxi_sessions.readguard:judge",
         on_error="allow", switch=SWITCH,
         doc="Refuse an agent's Read, Grep, Glob or shell read of a harness transcript "
-            "(Pi's read, grep, find, ls, bash or powershell too, where turns lists Pi), "
-            "and point it to moxi sessions read."),
+            "(Copilot's, Muse's read_file, search and shell tools, and Pi's read, grep, "
+            "find, ls, bash or powershell too), and point it to moxi sessions read."),
 )
 
 __all__ = ["GUARDS"]

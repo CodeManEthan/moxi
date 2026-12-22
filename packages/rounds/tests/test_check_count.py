@@ -315,7 +315,8 @@ def test_a_local_run_on_the_coordinated_path_rejoins_before_it_holds_its_place_a
     with ExitStack() as keep:
         done = checking._local_coordinated(
             found, "fix", held=held, keep=keep, ticket=ticket, output=None,
-            limits=held.limits(), close=lambda: fake.calls.append("close"),
+            limits=held.limits(), line_state=[None],
+            close=lambda: fake.calls.append("close"),
             on_wait=lambda *_args: fake.calls.append("wait"),
             on_taken=lambda _taken: fake.calls.append("taken"))
 

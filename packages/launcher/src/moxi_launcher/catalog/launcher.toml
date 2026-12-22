@@ -360,6 +360,26 @@ group = "lifecycle"
 sub = "Context"
 label = "Stop mark"
 
+[stop_at_commit]
+type = "bool"
+default = false
+requires = ["usage", "turns"]
+doc = "Hold the session to wrapping up from its first commit past warn_at, before its stop mark; it acts only on a launch with a stop mark."
+fork = "drop"
+group = "lifecycle"
+sub = "Context"
+label = "Stop at commit"
+
+[hand_in_root]
+type = "path"
+default = ""
+requires = ["usage", "turns"]
+doc = "An existing folder a stopped session may still write its .md notes in, besides its handoff folder; it acts only on a launch with a stop mark."
+fork = "drop"
+group = "lifecycle"
+sub = "Context"
+label = "Hand-in folder"
+
 [headless_exit]
 type = "list"
 default = []

@@ -322,7 +322,7 @@ class _Reading:
             self.exact(given.get("file_path"), self.cwd, below=False)
         elif self.harness == "claude" and tool in ("Glob", "Grep"):
             self.search()
-        elif tool in readguard.CALLS.get(self.harness, ()):
+        elif tool in readguard.SHELLS.get(self.harness, ()):
             self.shell(given.get("command"), _dialects(tool), _base(self, given))
         else:
             self.any_input(given, key="")

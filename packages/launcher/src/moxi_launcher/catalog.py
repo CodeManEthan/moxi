@@ -156,8 +156,9 @@ What this module gives the rest of the launcher:
   class.
 - `refuse_values(harness, values, chosen=...)`: the rules between a launch's values that
   `when` and `offered_with` state, each refused with its own words, and the rules no row
-  states: a scratch launch can't recycle itself (`refuse_scratch_recycle`), and a
-  `stop_at` is a multiple `<k>x` past a `warn_at` mark (`refuse_stop_mark`).
+  states: a scratch launch can't recycle itself (`refuse_scratch_recycle`), a
+  `stop_at` is a multiple `<k>x` past a `warn_at` mark (`refuse_stop_mark`), and a
+  `hand_in_root` names an existing folder (`refuse_hand_in_root`).
 - `Row.check(value)` and `Row.tokens(mode, value, cwd=...)`: a value checked against its
   row, and the tokens one mode spells it as.
 - `fit(harness, mode, values, chosen)`: the modes rule. A composed command carries only
@@ -2603,13 +2604,14 @@ def refuse_values(harness: str, values: Mapping[str, object], *,
       `offered_with` row is at its default, which leaves it nothing to do.
 
     A row not in `values` is not offered here and is not looked at. First come
-    `refuse_scratch_recycle` and `refuse_stop_mark`, so a launch, its preview and
-    `presets check` all refuse those pairs in their own words. Run limits are checked
+    `refuse_scratch_recycle`, `refuse_stop_mark` and `refuse_hand_in_root`, so a launch,
+    its preview and `presets check` all refuse those in their own words. Run limits are checked
     here too, so a preset and a typed launch reject the same negative or unsupported
     value."""
     refuse_scratch_recycle(values)
     refuse_compact_recycle(values)
     refuse_stop_mark(values)
+    refuse_hand_in_root(values)
     from . import run_limit
 
     run_limit.refuse(harness, values)
@@ -2717,6 +2719,31 @@ def refuse_stop_mark(values: Mapping[str, object]) -> None:
     if k <= below:
         raise StopMark(STOP_AT, f"stop_at {stop} is not past warn_at {warn}",
                        f"set stop_at past {warn}, such as {below + 0.5:g}x")
+
+
+class HandInRoot(Refused):
+    """A `hand_in_root` that names no existing folder."""
+
+    code = "no-hand-in-root"
+
+
+#: The row naming the extra folder a stopped session may write its notes in.
+HAND_IN_ROOT = "hand_in_root"
+#: usage's interface that names that folder's stamp.
+STOP_ROOT_USAGE_INTERFACE = 11
+#: The row that latches the stop at the first commit past the warn mark.
+STOP_AT_COMMIT = "stop_at_commit"
+#: usage's interface that names that switch's stamp.
+STOP_AT_COMMIT_USAGE_INTERFACE = 13
+
+
+def refuse_hand_in_root(values: Mapping[str, object]) -> None:
+    """Refuse `HandInRoot` when `values` set a `hand_in_root` that is not an existing
+    folder."""
+    root = values.get(HAND_IN_ROOT)
+    if is_set(root) and not os.path.isdir(str(root)):
+        raise HandInRoot(HAND_IN_ROOT, f"hand_in_root {root} is not an existing folder",
+                         "name a folder that exists, or leave hand_in_root out")
 
 
 def _met(need: When, values: Mapping[str, object], avail: Callable[[str], bool],

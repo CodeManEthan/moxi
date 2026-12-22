@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- The core now records the exact text, declaration digest, resolved program and time of
+  every module daemon and timer write in `unit-writes.json`; uninstall removes that
+  module's rows. A yes to one of install's four timer questions is marked only when the
+  terminal person test holds and only for the declaration the question showed.
+- New `moxi.units.written(module, name)`, `program(ref)` and
+  `put_back(module, name, keep=...)` expose the write record, read the effective program
+  past Moxi's unchanged run gate, and copy every affected file before restoring the
+  recorded program. Systemd keeps non-program drop-in lines and leaves system drop-ins
+  alone; launchd and Task Scheduler restore the whole plist or task.
+- A systemd socket daemon's record holds its socket files too, and `put_back` restores
+  them. `put_back` always returns a `PutBack`: a failed copy, restore or read is its
+  `problem`, and it is `ok` only when nothing it left (a system drop-in, one it can't
+  read) may still set the program. `unit-writes.json` carries a schema version; one that
+  can't be read or a newer Moxi wrote raises `moxi.units.WriteRecordError` from
+  `written` and is never written over by install, uninstall or the record.
 - `moxi.paths.PYTEST_DEBUG_TEMPROOT_ENV` names pytest's temp-root variable, and
   `moxi.paths.TEST_TREE_MAX_BYTES` the room a test run's tree takes below its temp root,
   sockets included.
@@ -35,6 +50,11 @@
   background worker that neither an import nor a look waits for; a look answers `unknown`
   until it ends. A placed plugin copy can be included in the reading. A RECORD newer than
   the process on its first read now makes the process `old` without a timestamp tolerance.
+- On Linux, `moxi.code.Held` reads its process's start from `/proc` (start ticks against
+  `/proc/uptime`), floored so it is never later than the true start, instead of psutil's,
+  which can be up to a second early. A process started within about a second after an
+  install no longer reads `old` for that install and restarts once without need. Other
+  systems, and Linux when `/proc` can't be read, keep psutil's start.
 - An IPC client's send no longer gives up its write-lock wait a few milliseconds before
   its deadline on Windows under Python 3.13 and later.
 
