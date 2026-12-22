@@ -117,6 +117,8 @@ from .gitreads import Git, GitError
 REQUESTED = "check.requested"
 #: The record of a result that says the check didn't run to its end.
 UNFINISHED_EVENT = "check.unfinished"
+#: The option of `moxi rounds check` that asks for a fresh session.
+AGAIN = "--again"
 #: The most characters of a session's notes a `check.unfinished` keeps.
 NOTES_CHARS = 600
 #: The file a cloud session writes its result to, at the root of the branch.
@@ -621,7 +623,8 @@ def check(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
     caller holds a ticket itself.
 
     Raises `quiet.Blocked`, with no ticket left, where that gate says an update of the
-    install is pending or was made.
+    install is pending or was made; once the request of `again` is on record it names
+    `AGAIN` as done, so the check that starts again waits for that request.
     Raises `checking._AlreadyChecked`, with nothing recorded, when `if_due` finds one.
     Raises `KeptHere`, with nothing recorded, for a build its pick keeps on this machine;
     and `Refused` with every condition of the build that does not hold, with a tip
@@ -675,6 +678,10 @@ def check(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
                 say(f"{said}; reading {done.branch} again in {POLL_S:g} s ({waited_s:.0f} s "
                     f"of {limit_s:g} s waited)")
             pause()
+    except quiet.Blocked:
+        if again and not again_now:
+            raise quiet.Blocked(done=[AGAIN]) from None
+        raise
     finally:
         if count is not None:
             count.end()
@@ -832,7 +839,7 @@ def refuse_elsewhere(*, urgent: bool, lane: str | None) -> None:
                           "run the check outside the cloud")
 
 
-__all__ = ["REQUESTED", "UNFINISHED_EVENT", "NOTES_CHARS", "RESULT_FILE", "SKIP_CI", "RERUN_PASSED", "GREEN_EXITS",
+__all__ = ["REQUESTED", "UNFINISHED_EVENT", "AGAIN", "NOTES_CHARS", "RESULT_FILE", "SKIP_CI", "RERUN_PASSED", "GREEN_EXITS",
            "FETCH_TIMEOUT_S", "POLL_S", "PENDING", "UNUSABLE", "RESULT", "ASKED", "GREEN",
            "RED", "UNFINISHED", "branch_of", "requests", "results", "asked_at",
            "recorded", "result_of", "unfinished",

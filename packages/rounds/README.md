@@ -640,8 +640,9 @@ Who answers the line:
   CI, in a cloud session or in a lane runs it here once the result is read, and where
   it cannot run here (a worktree not clean, or elsewhere) prints that it is left for
   `--step done-when`. So does a check that ran without `--if-due` when an install goes
-  first just then, since starting it again would run it twice. `check --if-due` with the check already passed at the tip runs it
-  only when it has no run there. A stage without `done_run` has no such step. A flow
+  first just then, since starting it again would run it twice. `check --if-due` with the
+  check already passed at the tip runs it only when it has no run there. A stage without
+  `done_run` has no such step. A flow
   that declares its own command step named `done-when` keeps it, and a stage with
   `done_run` runs its own argv under that name;
 - the tests form on a stage with neither `touches` nor `systems`: the check step, which
@@ -2248,7 +2249,8 @@ busy or turned out not to be ready, for a free place in the launcher's command c
 locked round, between two pre-check parts, or for a cloud session. It looks before it asks
 for a place and at each poll of the wait. Where an update is pending or was made, it lets go
 of its place, its ticket in the line and its lane sessions, waits until the update is
-through, and starts itself again with the same words, at the end of the line. Two commands
+through, and starts itself again with the same words, at the end of the line (without
+`--again` once the fresh session it asks for is on record). Two commands
 hold no ticket: a command of your own held in the line (`moxi rounds line --hold`), of which
 rounds records nothing, and a part `moxi rounds precheck` leaves running detached.
 

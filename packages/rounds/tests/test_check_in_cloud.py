@@ -1102,6 +1102,38 @@ def test_an_update_during_the_wait_for_a_result_goes_first(
     assert events(path, checking.RAN) == []
 
 
+@pytest.fixture
+def restarted_as(monkeypatch) -> list[list[str]]:
+    """The words of each fresh start of a check begun as `moxi rounds check ... --again
+    --wait`, its `--again` cut short."""
+    found: list[list[str]] = []
+    monkeypatch.setattr(sys, "orig_argv", ["python", "-m", "moxi", "rounds", "check", ROUND,
+                                           "B1", "--aga", "--wait", "--as", "coder"])
+    monkeypatch.setattr(quiet, "_WINDOWS", True)
+    monkeypatch.setattr(quiet, "_run_child", lambda words, _env: found.append(words) or 0)
+    return found
+
+
+@pytest.mark.parametrize("sleep, asked, again", [(None, 1, True), (2, 2, False)],
+                         ids=["before it asks", "as it waits"])
+def test_a_check_with_again_that_starts_again_asks_no_second_session(
+        made, configure, update, clocked, restarted_as, sleep,  # noqa: F811 -- fixtures
+        asked, again):
+    path, tree, _bare = made()
+    lane_push(tree, ask().branch)
+    clocked(lambda n: update.start() if n == sleep else None)
+    if sleep is None:
+        update.start()
+
+    with pytest.raises(quiet.Restarted):
+        checking.check(ROUND, "B1", by="coder", ask_again=True, wait_for_result=True)
+
+    [words] = restarted_as
+    assert words[1:] == ["-m", "moxi", "rounds", "check", ROUND, "B1",
+                         *(["--aga"] if again else []), "--wait", "--as", "coder"]
+    assert len(events(path, cloud_check.REQUESTED)) == asked
+
+
 def test_a_waiting_check_holds_a_ticket_for_each_read_and_its_record_alone(
         made, configure, repo, tmp_path, clocked, monkeypatch):  # noqa: F811 -- fixtures
     path, tree, bare = made()

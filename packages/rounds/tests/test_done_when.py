@@ -14,8 +14,8 @@ import design_kit
 import pytest
 from quiet_kit import update  # noqa: F401 -- a fixture
 
-from moxi_rounds import (checking, commissioning, done_when, finish_gates, finishing,
-                         freezing, log, opening, quiet, ruling, steps, verdicts, waits)
+from moxi_rounds import (checking, cloud_check, commissioning, done_when, finish_gates,
+                         finishing, freezing, log, opening, quiet, ruling, steps, verdicts, waits)
 from moxi_rounds import settings as own
 from moxi_rounds import state as states
 from moxi_rounds.cli import main
@@ -547,6 +547,21 @@ def test_an_install_before_done_run_starts_a_check_if_due_again(
     # The fresh start, with the update through, yields to the pass and runs done_run.
     assert check("--if-due") == 0
     assert len(runs(path, checking.CHECK)) == 1 and len(runs(path, done_when.STEP)) == 1
+
+
+def test_an_install_before_done_run_makes_a_cloud_result_s_check_ask_no_fresh_session(
+        opened, update):  # noqa: F811 -- the fixture's value
+    path, tree = opened(done_when=LINE, done_run=SAYS_YES)
+    green = cloud_check.CloudChecked(
+        name=ROUND, stage="B1", commit=tree.rev(), merge_base=tree.rev(), branch="cloud/b1",
+        state=cloud_check.GREEN, request={})
+    update.start()
+
+    with pytest.raises(quiet.Blocked) as raised:
+        checking.done_when_after(green, by="coder", settings=own.load())
+
+    assert raised.value.done == (cloud_check.AGAIN,)
+    assert runs(path, done_when.STEP) == []
 
 
 def test_step_done_when_runs_it_alone(opened):

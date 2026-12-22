@@ -109,7 +109,13 @@ class Blocked(Exception):
 
     Its ticket is already removed; the caller gives back what it holds (a check gives
     back its slot), calls `wait_clear`, then `restart`. A verb under `restarts` lets this
-    pass through everything it holds, and the two follow there."""
+    pass through everything it holds, and the two follow there. `done` names the options
+    of the command that are carried out already and must not be again: the fresh start
+    leaves them out."""
+
+    def __init__(self, *, done: Iterable[str] = ()) -> None:
+        super().__init__()
+        self.done = tuple(done)
 
 
 class Restarted(Exception):
@@ -214,10 +220,18 @@ def restart(argv: Sequence[str] | None = None, *,
     raise Restarted(0)
 
 
+def _without(options: Sequence[str]) -> list[str]:
+    """This process's own command with none of `options` in it, however short the command
+    line gave them: an option may be cut as far as it stays the only one."""
+    return [sys.executable, *(word for word in sys.orig_argv[1:] if not (
+        len(word) > 2 and any(one.startswith(word) for one in options)))]
+
+
 def restarts(verb: Callable) -> Callable:
     """Decorate `verb`: where `Blocked` comes out of it, wait until the update is through
     (`wait_clear`, with the `env` the verb was given by name) and start this process again
-    fresh (`restart`), raising `Restarted` where a child ran in its place.
+    fresh (`restart`), without the options `Blocked.done` names, raising `Restarted` where
+    a child ran in its place.
 
     Every block of the verb has ended by then, so each lock, ticket and session it held is
     let go before the wait. That must hold: on Windows the fresh start is a child of this
@@ -226,10 +240,10 @@ def restarts(verb: Callable) -> Callable:
     def gated(*args, **options):
         try:
             return verb(*args, **options)
-        except Blocked:
-            pass
+        except Blocked as exc:
+            done = exc.done
         wait_clear(env=options.get("env"))
-        raise Restarted(restart())
+        raise Restarted(restart(_without(done) if done else None))
 
     return gated
 

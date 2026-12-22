@@ -1364,7 +1364,9 @@ def done_when_after(found, *, by: str, settings, wait_s: float = write.WAIT_S,
     Where an update of the install goes first, a check that ran just now is not to run
     again for this: the `done-when` run is left to be run by hand. After a check with
     `if_due`, or a read of CI or of a cloud session, `quiet.Blocked` goes out to
-    `quiet.restarts`: started again, that check yields to its pass, or reads it."""
+    `quiet.restarts`: started again, without `--again`, that check yields to its pass, or
+    reads it."""
+    from . import cloud_check
     tip, now = _passed_at(found)
     if tip is None:
         return None
@@ -1385,7 +1387,7 @@ def done_when_after(found, *, by: str, settings, wait_s: float = write.WAIT_S,
         ran = exc
     except quiet.Blocked:
         if if_due or not isinstance(found, Ran):
-            raise
+            raise quiet.Blocked(done=[cloud_check.AGAIN]) from None
         ran = Refused([Unmet(
             "an update of the install goes first, and started again after it this check "
             "would run a second time",
