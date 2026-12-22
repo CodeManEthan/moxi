@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- The sessions list has `Upload` at the end of its filter line, at the desk: a panel that
+  takes dropped or picked files or a folder and uploads each drop as one set, read by a
+  child the page server starts (`moxi sessions upload --run RUN`, for that child only). It
+  shows each file's bytes sent and what each brought, and the list reads again when it is
+  done. The record keeps a page upload's state and counts by file position, with no name.
+  The doctor's `uploads` row warns of an upload run left behind, which the page's next
+  upload removes, and shows the last finished upload's counts. Needs a moxi-ui with the
+  upload route and the client's `upload()`.
 - The API offers interface 17: `check_cut_list(path)` says how the entries of a cut list
   check out now, as a read through the list checks them (`CutListCheck`: the entries, how
   many are changed, gone or in an archive folder that doesn't answer, the sessions, and
