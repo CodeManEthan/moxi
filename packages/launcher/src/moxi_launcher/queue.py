@@ -2039,7 +2039,7 @@ def hold(job_id: str, *, reason: str | None = None,
         text = f"queue: {job.chain}: {job.job_id} held by hand: {why}."
         new = queue_store.update(
             conn, job.seq, expect=queue_store.PICKABLE, state="held", reason=why,
-            settings={**job.settings, "held_from": job.state},
+            settings=lambda now: {**now, "held_from": job.state},
             events=[queue_store.NewEvent("held", {"reason": why, "from": job.state,
                                                    "hold": hold_number}),
                     *tick.notices(conn, job, text,
@@ -2063,9 +2063,9 @@ def release(job_id: str, *, env: Mapping[str, str] | None = None) -> Said:
             raise QueueRefused("not-held", f"job {job_id} is {job.state}, not held",
                                "moxi launcher queue show " + job_id)
         back = job.settings.get("held_from") or "waiting"
-        settings = {k: v for k, v in job.settings.items() if k != "held_from"}
         new = queue_store.update(conn, job.seq, expect=("held",), state=back, reason=None,
-                                 settings=settings,
+                                 settings=lambda now: {k: v for k, v in now.items()
+                                                       if k != "held_from"},
                                  events=[queue_store.NewEvent("released", {"to": back})])
     finally:
         conn.close()

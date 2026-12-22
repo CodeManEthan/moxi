@@ -760,8 +760,10 @@ def update(conn: sqlite3.Connection, seq: int, *, expect: Iterable[str] | None =
            **changes: Any) -> Job | None:
     """Change one job and add `events`, in one transaction. With `expect`, only while the
     job's state is one of those; returns None and changes nothing otherwise. `changes`
-    names columns (`settings` and `runs` as values, written as JSON); a change of `state`
-    to an end state sets `ended_at`. A settings change cannot set or remove `first_rank`,
+    names columns (`settings` and `runs` as values, written as JSON); `settings` may be a
+    function, given the settings on the row read in this transaction and returning the new
+    ones, so a write made since the caller's read is not undone. A change of `state` to an
+    end state sets `ended_at`. A settings change cannot set or remove `first_rank`,
     `count_wait` or `count_apart`: it always keeps the values on the row read in this
     transaction. Only `counting`'s writes change the last two: `admit`, run after the
     job is read, returns them for a command job's first write (or raises, writing
@@ -780,7 +782,8 @@ def update(conn: sqlite3.Connection, seq: int, *, expect: Iterable[str] | None =
         for name, value in changes.items():
             if name in ("settings", "runs"):
                 if name == "settings":
-                    settings = {k: v for k, v in dict(value).items() if k not in KEPT}
+                    given = value(job.settings) if callable(value) else value
+                    settings = {k: v for k, v in dict(given).items() if k not in KEPT}
                     settings.update({k: job.settings[k] for k in KEPT if k in job.settings})
                     for key in COUNT_KEYS:
                         if key in counted:

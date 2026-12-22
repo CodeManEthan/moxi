@@ -717,6 +717,27 @@ def test_a_hold_between_the_checks_and_the_write_leaves_the_row_unwritten(
     assert not [e for e in events("j") if e.kind == "replaced"]
 
 
+@pytest.mark.parametrize("verb, state", [("hold", "held"), ("release", "waiting")])
+def test_a_replace_between_a_holds_or_releases_read_and_its_write_is_kept(
+        brief, new_brief, capsys, monkeypatch, verb, state):
+    added(capsys, "--brief-file", str(brief), "--id", "j", "--effort", "low")
+    if verb == "release":
+        queue.hold("j", teller=None)
+    real = queue_store.update
+
+    def update_after_a_replace(*args, **kwargs):
+        monkeypatch.setattr(queue_store, "update", real)
+        queue.replace("j", queue.Asked(brief_file=str(new_brief), effort="high"))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(queue_store, "update", update_after_a_replace)
+    queue.hold("j", teller=None) if verb == "hold" else queue.release("j")
+    job = find("j")
+    assert (job.state, job.brief) == (state, "Do the other work.\n")
+    assert job.settings["effort"] == "high"
+    assert ("held_from" in job.settings) is (verb == "hold")
+
+
 def test_a_fix_job_added_between_the_checks_and_the_write_refuses_it(
         brief, tmp_path, capsys, monkeypatch):
     added(capsys, "--brief-file", str(brief), "--id", "j")
