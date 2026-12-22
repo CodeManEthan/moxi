@@ -21,9 +21,9 @@ holds that stamp and the launcher's setting `foreground_guard.enabled` isn't fal
 (`queue_foreground.on_for`). A break lets the call run.
 
 `SETTING_KEYS` names, by guard, the launcher's setting that can move its verdict: its
-switch, or the one its `sessions` function reads. That function reads it from the same
-load of the config as turns reads a switch from (`settings.unchecked`), so a wrong
-relaunch key doesn't move it. No judge reads a setting.
+switch, or the one its `sessions` function reads. That function reads it without the
+launcher's check of the relaunch environment (`settings.unchecked`), so a wrong relaunch
+key doesn't move it. No judge reads a setting.
 
 turns is reached through `moxi.modules.load`, since the launcher installs it only as an
 extra; turns' loader is the only importer of this module, so turns is there when it runs.

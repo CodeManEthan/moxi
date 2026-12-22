@@ -62,8 +62,9 @@ target under no listed session are not this guard's.
 config folder when the launcher started it (`recycle.cache_read`); a launch log that can't
 be read leaves the session read as one the launcher didn't start. `cold` refuses; `warm`,
 `fresh`, `no-cache` (cache is not installed, or the launch's harness has no cache read) and
-an `unknown` cache came to by reading (no record of the session, a request with no time)
-pass.
+an `unknown` that names no failed read pass: no record of the session where cache looked,
+which a missing Claude projects folder reads as too, no place to look (a Codex, OpenCode
+or Pi session the launcher didn't start), or a record that doesn't say.
 
 **What raises.** A read that fails is no answer: cache is installed and its API doesn't
 load, cache's `unknown` says it couldn't read what it needed (`UNREAD_CODES`), or the
@@ -112,6 +113,8 @@ COLD, UNKNOWN = "cold", "unknown"
 WALK_LIMIT = 64
 #: The codes of cache's `unknown` that say the read failed: cache never raises, so a
 #: record, a config file or a lifetime table it can't read comes back as one of these.
+#: `no-record` and `no-source` are left out: an ordinary session under another config
+#: folder, or one the launcher didn't start, reads so, and would raise at every kill.
 UNREAD_CODES = frozenset({
     # keep-sorted start
     "config-error",

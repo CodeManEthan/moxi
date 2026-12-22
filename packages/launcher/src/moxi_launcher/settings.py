@@ -73,10 +73,9 @@ def current() -> Settings:
 
 
 def unchecked() -> Settings:
-    """The settings now, without `current`'s check of the relaunch environment: what turns
-    reads a guard's own switch from, so a guard that reads its switch here is on or off as
-    the switch says though a relaunch key is wrong. Raises `moxi.config.ConfigError` on a
-    file that cannot be read."""
+    """The settings now, without `current`'s check of the relaunch environment, so a guard
+    that reads its switch here is on or off as the switch says though a relaunch key is
+    wrong. Raises `moxi.config.ConfigError` on a file that cannot be read."""
     return load(MODULE, schema())
 
 

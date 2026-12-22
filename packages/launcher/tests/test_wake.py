@@ -595,6 +595,10 @@ def reads(read) -> SimpleNamespace:
 
 #: Every reason code cache's reads carry.
 CACHE_CODES = modules.load("cache").api.CODES
+#: The ones that say the read failed, written out here so that one dropped from
+#: `wake.UNREAD_CODES`, or added to it, fails a test.
+FAILED_READS = {"config-error", "read-failed", "source-unreadable", "table-not-loaded",
+                "unreadable"}
 #: cache, installed, whose API does not load.
 UNLOADABLE = SimpleNamespace(ok=False, api=None, state="broken",
                              reason="ImportError: no module named moxi_cache.api")
@@ -632,7 +636,7 @@ def test_the_judge_raises_where_caches_own_read_fails(world, monkeypatch, starte
 
 
 @pytest.mark.parametrize("started", [False, True], ids=["unlaunched", "launched"])
-@pytest.mark.parametrize("code", sorted(wake.UNREAD_CODES))
+@pytest.mark.parametrize("code", sorted(FAILED_READS))
 def test_the_judge_raises_where_cache_says_it_could_not_read(world, monkeypatch, code,
                                                              started):
     cache_as(monkeypatch, reads(unknown(code)))
@@ -644,7 +648,7 @@ def test_the_judge_raises_where_cache_says_it_could_not_read(world, monkeypatch,
 
 
 def test_the_failed_read_codes_are_caches_own():
-    assert wake.UNREAD_CODES < CACHE_CODES
+    assert FAILED_READS < CACHE_CODES
 
 
 @pytest.mark.parametrize("started", [False, True], ids=["unlaunched", "launched"])
@@ -658,7 +662,7 @@ def test_the_judge_raises_where_cache_is_installed_and_does_not_load(world, monk
     assert "does not load" in str(raised.value.__cause__)
 
 
-@pytest.mark.parametrize("code", [None, *sorted(CACHE_CODES - wake.UNREAD_CODES)])
+@pytest.mark.parametrize("code", [None, *sorted(CACHE_CODES - FAILED_READS)])
 def test_an_unknown_cache_read_its_way_to_lets_the_call_run(world, monkeypatch, code):
     cache_as(monkeypatch, reads(unknown(code)))
     launched(monkeypatch)

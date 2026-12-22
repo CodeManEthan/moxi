@@ -2657,9 +2657,10 @@ nothing.
 What passes: a kill of your own session's processes, of a session's own harness process
 (that ends the session rather than waking it), of processes under no session, or under a
 session whose cache is warm or fresh, has no cache read (cache isn't installed, or the
-session's harness has none), or is unknown though cache could read what it needed (a
-session with no transcript yet, say). A command the shell reader doesn't
-read passes too: one that needs running to know what it does (a variable, `eval`,
+session's harness has none), or is unknown for another reason than a failed read: cache
+found no record of the session where it looked, was told no place to look (a Codex,
+OpenCode or Pi session the launcher didn't start), or read a record that doesn't say.
+A command the shell reader doesn't read passes too: one that needs running to know what it does (a variable, `eval`,
 `printf ... | sh`, a script file, an option of `sudo` or `env` the reader doesn't know,
 such as `sudo --login`), a target the guard can't work out (a file it reads), and a kill
 written in another language, which the guard doesn't see. If the guard breaks or runs
