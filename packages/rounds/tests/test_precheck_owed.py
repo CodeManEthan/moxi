@@ -19,9 +19,10 @@ from pathlib import Path
 
 import pytest
 from moxi import proc
+from quiet_kit import comes_with_the_place, update  # noqa: F401 -- a fixture
 
 from moxi_rounds import (check_line, checking, commissioning, errors, log, opening,
-                         precheck_owed, prechecking, skips, write)
+                         precheck_owed, prechecking, quiet, skips, write)
 from moxi_rounds.cli import main
 from moxi_rounds.errors import BadArgument, Refused
 
@@ -653,6 +654,151 @@ def test_a_run_keeps_the_place_in_line_its_first_ticket_had(build, kit):
     check()
     given = [call["held"][0].get("line_n") for call in kit.calls()]
     assert given[0] == given[1] and given[0] >= 1
+
+
+# -- an update of the install ----------------------------------------------------------------
+
+def one_part(**given):
+    return precheck_owed.one_part(ROUND, "B1", by="coder", **given)
+
+
+#: The two commands that run a part.
+RUNS_A_PART = pytest.mark.parametrize("run", [check, one_part], ids=["if-due", "precheck"])
+
+
+def goes_first(update, run, **given) -> None:  # noqa: F811 -- the fixture's value
+    """`run()` waits for `update` with nothing held and starts again."""
+    with pytest.raises(quiet.Restarted) as raised:
+        run(**given)
+    assert raised.value.code == update.code and update.was_met()
+
+
+@RUNS_A_PART
+@pytest.mark.parametrize("comes", ["before", "in the line", "with the place"])
+def test_a_part_lets_an_update_in_wherever_it_comes(build, kit, holder, update, monkeypatch,
+                                                    run, comes):
+    path, _tree, _made = build
+    kit.plan("tests:a")
+
+    def say(line: str) -> None:
+        if comes == "in the line" and line.startswith("waiting for the machine's check lock"):
+            assert quiet.live_tickets() == []
+            update.start()
+
+    if comes == "before":
+        update.start()
+    elif comes == "in the line":
+        update.locks = []
+        holder(checking.lock_file())
+    else:
+        comes_with_the_place(monkeypatch, update)
+    goes_first(update, run, say=say)
+    assert kit.ran() == [] and events(path, prechecking.RAN) == []
+
+
+@RUNS_A_PART
+def test_a_part_holds_a_ticket_from_its_place_to_its_record_and_none_after(
+        build, kit, monkeypatch, run):
+    path, _tree, _made = build
+    kit.plan("tests:a", "tests:b")
+    seen: list[tuple] = []
+    enter, remove = quiet.Gate.enter, quiet.remove
+
+    def entered(gate) -> None:
+        # The place is held, and no ticket of the last part's stands.
+        seen.append(("enter", check_line.holder(checking.lock_file()) is not None,
+                     len(quiet.live_tickets()), len(events(path, prechecking.RAN))))
+        enter(gate)
+
+    def removed(at) -> None:
+        seen.append(("leave", len(events(path, prechecking.RAN)),
+                     len(events(path, "check.ran"))))
+        remove(at)
+
+    monkeypatch.setattr(quiet.Gate, "enter", entered)
+    monkeypatch.setattr(quiet, "remove", removed)
+    run()
+    parts = [("enter", True, 0, 0), ("leave", 1, 0)]
+    if run is check:
+        parts += [("enter", True, 0, 1), ("leave", 2, 0), ("enter", True, 0, 2), ("leave", 2, 1)]
+    assert seen == parts and quiet.live_tickets() == []
+
+
+def test_an_update_between_two_parts_goes_first_and_the_first_part_stays_on_record(
+        build, kit, update):
+    path, _tree, _made = build
+    kit.plan("tests:a", "tests:b")
+    goes_first(update, check, say=lambda line: (
+        update.start() if line == "tests:a: let check lock 1 go" else None))
+    assert kit.ran() == ["tests:a"] and len(events(path, prechecking.RAN)) == 1
+    assert check().passed and kit.ran() == ["tests:a", "tests:b", "check"]
+
+
+def test_an_update_after_the_last_part_goes_before_the_check(build, kit, update):
+    path, _tree, _made = build
+    kit.plan("tests:a")
+    goes_first(update, check, say=lambda line: (
+        update.start() if line == "tests:a: let check lock 1 go" else None))
+    assert kit.ran() == ["tests:a"] and events(path, "check.ran") == []
+
+
+def test_an_update_while_a_part_waits_for_a_locked_round_goes_first(build, kit, update,
+                                                                    monkeypatch):
+    kit.plan("tests:a")
+
+    def precheck(*_given, **_options):
+        raise locked()
+
+    def sleep(_seconds) -> None:
+        assert quiet.live_tickets() == [] and no_places()
+        update.start()
+
+    monkeypatch.setattr(prechecking, "precheck", precheck)
+    monkeypatch.setattr(precheck_owed, "_sleep", sleep)
+    goes_first(update, check)
+    assert kit.ran() == []
+
+
+def test_a_detached_part_that_is_waited_on_keeps_its_ticket_until_its_result(
+        build, kit, monkeypatch):
+    path, _tree, _made = build
+    kit.plan("tests:a", does={"tests:a": ["detach"], "wait": ["runs", "pass"]})
+    seen: list[tuple[int, int]] = []
+    monkeypatch.setattr(precheck_owed, "_sleep", lambda _seconds: seen.append(
+        (len(quiet.live_tickets()), len(events(path, prechecking.RAN)))))
+    assert check().passed
+    assert seen == [(1, 0)] and quiet.live_tickets() == []
+
+
+def test_a_part_a_precheck_leaves_running_holds_no_ticket(build, kit):
+    kit.plan("tests:a", does={"tests:a": ["detach"]})
+    assert one_part().exit_code == prechecking.DETACHED
+    assert quiet.live_tickets() == [] and quiet.ticket_name() is None
+
+
+@pytest.mark.parametrize("pending", [False, True])
+def test_a_precheck_inside_a_held_place_has_a_ticket_of_its_own(build, kit, update,
+                                                                monkeypatch, pending):
+    path, _tree, _made = build
+    kit.plan("tests:a")
+    seen: list[tuple[int, int]] = []
+    remove = quiet.remove
+    with check_line.slot(checking.lock_file(), {**check_line.me(), "step": "hold",
+                                                "name": "mine", "repo": "proj-a"}) as taken:
+        monkeypatch.setenv(proc.RUN_TAG_ENV, taken.tag)
+        if pending:
+            update.start()
+            with pytest.raises(quiet.Restarted):
+                one_part()
+            # The place is its caller's, so it stands; a ticket of the gate doesn't.
+            assert [step for step, _held in update.held] == update.steps
+            assert [held["tickets"] for _step, held in update.held] == [[], []]
+            assert kit.ran() == []
+            return
+        monkeypatch.setattr(quiet, "remove", lambda at: (seen.append(
+            (len(quiet.live_tickets()), len(events(path, prechecking.RAN)))), remove(at)))
+        assert one_part().exit_code == prechecking.PASSED
+    assert seen == [(1, 1)] and quiet.live_tickets() == []
 
 
 # -- a plain precheck -----------------------------------------------------------------------

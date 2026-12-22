@@ -14,7 +14,7 @@ import sys
 import pytest
 from moxi_dev.testing import PROC_WAIT_S, wait_for
 from quiet_kit import comes_with_the_place, update  # noqa: F401 -- a fixture
-from test_check import PASS, PY, ROUND, build, declare, ran, repo  # noqa: F401 -- fixtures
+from test_check import PASS, PY, ROUND, build, declare, ran, repo, stepped  # noqa: F401 -- fixtures
 from test_check_count import fake  # noqa: F401 -- a fixture
 from test_lane_check import WAITING_HERE, WAITING_THERE, lanes  # noqa: F401 -- a fixture
 
@@ -109,6 +109,45 @@ def test_a_check_whose_lane_the_queue_holds_it_back_from_lets_an_update_in(
     met(update, say=starting(update, "the queue's command count is full"))
     assert fake.calls == ["leave", "rejoin:False", "end"]
     assert ran(path) == [] and far_is_let_go(lanes)
+
+
+# -- a command step of the user's own ---------------------------------------------------------
+
+
+@pytest.mark.parametrize("comes", ["before", "in the line", "with the place"])
+def test_a_command_step_lets_an_update_in_wherever_it_comes(
+        stepped, holder, update, monkeypatch, comes):
+    path, _tree, _made, _script = stepped(PASS)
+    say = None
+    if comes == "before":
+        update.start()
+    elif comes == "in the line":
+        update.locks = []
+        holder(checking.lock_file())
+        say = starting(update, WAITING_HERE)
+    else:
+        comes_with_the_place(monkeypatch, update)
+    met(update, step="staging", say=say)
+    assert ran(path) == []
+
+
+def test_a_command_step_holds_a_ticket_from_its_place_to_its_record(stepped, monkeypatch):
+    path, _tree, _made, _script = stepped(PASS)
+    seen: list[tuple[str, int, int]] = []
+    run_held, remove = checking.run_held, quiet.remove
+
+    def running(*args, **options):
+        seen.append(("runs", len(quiet.live_tickets()), len(ran(path))))
+        return run_held(*args, **options)
+
+    def removed(ticket_path):
+        seen.append(("let go", len(quiet.live_tickets()), len(ran(path))))
+        return remove(ticket_path)
+
+    monkeypatch.setattr(checking, "run_held", running)
+    monkeypatch.setattr(quiet, "remove", removed)
+    assert checking.check(ROUND, "B1", by="coder", step="staging").passed
+    assert seen == [("runs", 1, 0), ("let go", 1, 1)] and quiet.live_tickets() == []
 
 
 # -- a check on a lane ---------------------------------------------------------------------
