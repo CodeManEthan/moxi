@@ -827,9 +827,10 @@ def test_the_command_runs_in_the_accounts_env(tmp_path):
     assert call["config_dir"] == str(tmp_path / "spare")
 
 
-def test_ring_chat_with_an_unlisted_account_runs_nothing_and_says_why(tmp_path):
+def test_ring_chat_with_an_unlisted_account_runs_nothing_and_says_why(monkeypatch):
     from conftest import write_config
 
+    monkeypatch.setattr(ring, "resolve", lambda s: CLAUDE)
     record()
     write_config(None, '[connector]\naccount = "gone"\n')
     runner = Runner()
@@ -838,9 +839,10 @@ def test_ring_chat_with_an_unlisted_account_runs_nothing_and_says_why(tmp_path):
     assert runner.calls == []
 
 
-def test_ring_chat_hands_the_accounts_env_to_the_run(tmp_path):
+def test_ring_chat_hands_the_accounts_env_to_the_run(tmp_path, monkeypatch):
     from conftest import write_config
 
+    monkeypatch.setattr(ring, "resolve", lambda s: CLAUDE)
     record()
     set_accounts(account_row("spare", tmp_path / "spare"))
     write_config(None, '[connector]\naccount = "spare"\n')
