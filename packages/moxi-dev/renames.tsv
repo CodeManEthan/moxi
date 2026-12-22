@@ -6756,6 +6756,7 @@ turns	packages/turns/src/moxi_turns/codex_hooks.py	command	name	wait_seconds	wai
 turns	packages/turns/src/moxi_turns/codex_hooks.py	compacted = getattr(self.harness, "compacted", None)	use	"compacted"	"on_compacted"
 turns	packages/turns/src/moxi_turns/codex_hooks.py	compacted()	keep	compacted	compacted
 turns	packages/turns/src/moxi_turns/codex_hooks.py	hooks_socket	name	directory	endpoint_dir
+turns	packages/turns/src/moxi_turns/codex_hooks.py	if not conn.closed:	keep	closed	closed
 turns	packages/turns/src/moxi_turns/codex_hooks.py	where.add_argument("--hooks", metavar="NAME")	keep	NAME	NAME
 turns	packages/turns/src/moxi_turns/codex_hooks.py	parser.add_argument("--wait-seconds", type=float, default=PING_TIMEOUT,	use	"--wait-seconds"	"--wait-s"
 turns	packages/turns/src/moxi_turns/codex_hooks.py	reply = self.conn.recv(self.wait_seconds)	use	self.wait_seconds	self.wait_s
@@ -6959,6 +6960,7 @@ turns	packages/turns/tests/test_codex_commands.py	assert s.command("compact", st
 turns	packages/turns/tests/test_codex_commands.py	result = s.command("compact", stop_shells=True, timeout=10)	use	timeout=	timeout_s=
 turns	packages/turns/tests/test_codex_commands.py	result = s.command("compact", stop_shells=True, timeout=15)	use	timeout=	timeout_s=
 turns	packages/turns/tests/test_codex_commands.py	t = threading.Thread(target=lambda: out.append(s.command("compact", timeout=5)),	use	timeout=	timeout_s=
+turns	packages/turns/tests/test_codex_hooks.py	calls=("Boom",), who="any", match=None, match_flags="", on_error="deny")])	keep	any	any
 turns	packages/turns/tests/test_codex_host.py	-	name	test_the_codex_sockets_sit_in_the_endpoint_directory_when_their_paths_are_short	test_the_codex_sockets_sit_in_the_endpoint_dir_when_their_paths_are_short
 turns	packages/turns/tests/test_codex_host.py	test_stopping_the_endpoint_reaps_the_owned_children_and_runtime_dir	name	directory	endpoint_dir
 turns	packages/turns/tests/test_codex_host_entry.py	-	name	test_missing_files_and_folders_are_usage_errors	test_missing_files_and_dirs_are_usage_errors
