@@ -25,11 +25,12 @@ with blank rows directly above that rule skipped; a pane with fewer than two ful
 rules has no such region.
 
 The rule: a screen fully matches when every phrase of one of its wordings (`phrases`,
-or a set of `other_phrases`) is in its region in order, its option row is there, exactly one row in the region is marked, its item rows are only of
-the kinds allowed, and the pane is not in copy mode. A card screen instead needs a
-question, at least two numbered options, at most one option marked, and its phrases as
-the last rows. Where the marker sits is not part of the match; it decides the key. A
-screen slots never answers needs no marked row, since no key is decided on it.
+or a set of `other_phrases`) is in its region in order, its option row is there, exactly
+one row in the region is marked, its item rows are only of the kinds allowed, and the
+pane is not in copy mode. A card screen instead needs a question, at least two numbered
+options, at most one option marked, and its phrases as the last rows. Where the marker
+sits is not part of the match; it decides the key. A screen slots never answers needs no
+marked row, since no key is decided on it.
 
 An option row is a region row whose text, without the marker, spaces and any
 `<digits>. ` index, equals the option. A marked row is a region row whose text starts
