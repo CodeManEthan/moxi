@@ -12,11 +12,12 @@ from pathlib import Path
 
 import pytest
 from moxi.config import ConfigError
+from quiet_kit import comes_with_the_place, update  # noqa: F401 -- a fixture
 from test_ci import Stub, bare_remote, run
 from test_queue_join import no_lander_process, repo, verify  # noqa: F401 -- fixtures
 
 from moxi_rounds import (checking, ci, commission_block, commissioning, doctor,
-                         finish_gates, joining, log, opening, settings, steps)
+                         finish_gates, joining, log, opening, quiet, settings, steps)
 from moxi_rounds import state as states
 from moxi_rounds.errors import Refused
 
@@ -228,6 +229,45 @@ def test_a_pending_or_absent_run_is_read_and_no_check_ran_is_written(made, stub,
     assert read["reading"] in (ci.PENDING, ci.ABSENT)
     assert not events(path, checking.RAN)
     assert check_step(path).state != steps.DONE
+
+
+@pytest.mark.parametrize("comes", ["before the push", "with the ticket"])
+def test_an_update_of_the_install_goes_before_a_check_by_ci(
+        made, stub, repo, update, monkeypatch, comes):  # noqa: F811 -- fixtures
+    path, tree, bare = made()
+    at(stub, tree.rev())
+    if comes == "before the push":
+        update.start()
+    else:
+        comes_with_the_place(monkeypatch, update)
+
+    with pytest.raises(quiet.Restarted) as raised:
+        checking.check(ROUND, "B1", by="coder")
+
+    assert raised.value.code == update.code and update.was_met()
+    pushed = repo.git("--git-dir", str(bare), "for-each-ref", "refs/heads/ci")
+    assert bool(pushed) == (comes == "with the ticket")
+    assert events(path, ci.READ) == events(path, checking.RAN) == []
+
+
+def test_a_check_by_ci_holds_a_ticket_from_its_read_to_its_record(made, stub, monkeypatch):
+    path, tree, _bare = made()
+    at(stub, tree.rev())
+    seen: list[tuple[str, int]] = []
+    read_runs, remove = ci.read_runs, quiet.remove
+
+    def read(*args, **options):
+        seen.append(("read", len(quiet.live_tickets())))
+        return read_runs(*args, **options)
+
+    def removed(ticket_path):
+        seen.append(("let go", len(events(path, checking.RAN))))
+        return remove(ticket_path)
+
+    monkeypatch.setattr(ci, "read_runs", read)
+    monkeypatch.setattr(quiet, "remove", removed)
+    assert checking.check(ROUND, "B1", by="coder").passed
+    assert seen == [("read", 1), ("let go", 1)] and quiet.live_tickets() == []
 
 
 def test_the_gate_reads_the_build_workflows_named_now(made, stub, configure):

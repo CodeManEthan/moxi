@@ -9,6 +9,21 @@
   alone batch needs. The queue file records the hold's start and lift (`critical hold`)
   and each decision (a `held` run); each `read` run carries its time (`at_s`); the owner
   and director are told of the start and lift, and `moxi rounds queue` shows the hold.
+- An install run through `moxi rounds quiet` now waits for every run that rounds records,
+  and for no check that only waits. A check sent with `--lane`, each pre-check part (under
+  `check --if-due` and in `moxi rounds precheck`), a check by CI and a check read from a
+  cloud session of the project's own lanes held no ticket, so an install could replace
+  rounds under them and lose the result. A check sent back to waiting by a lane that wasn't
+  ready kept its ticket and held the install up. Each run now looks for an install before it
+  asks for a place and at each poll of a wait, holds its ticket from its place until its
+  result is on record, and lets go of everything it holds before it waits for the install
+  and starts itself again. An install that comes between a passed check and its stage's
+  `done-when` run no longer makes that check run twice, nor does one that comes while a
+  check with `--again` waits make it ask for a second cloud session. No setting changes.
+- In a job of the launcher's queue, a pre-check part that `check --if-due` runs leaves the
+  queue's command count while it waits in the check line and is back in before it runs, as
+  the check does; and a check that waits for a cloud session of the project's own lanes
+  leaves it at its first wait. A check sent with `--lane` stays in the count, as before.
 - rounds can send a project's cloud checks itself. With `cloud_check.start` naming a cloud
   task, `moxi rounds check --wait` and `--if-due` ask for the check, push the tip to the
   check's branch, start the task, wait for its result and record it; `at_once` bounds the
