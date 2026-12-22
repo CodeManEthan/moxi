@@ -226,9 +226,12 @@ def test_without_turns_nothing_is_refused(monkeypatch, shop):
     import sys
 
     env = refusing("command:moxi memory search", "command:moxi sessions read")
+    # Both events are made first: turns loads SessionEvent on first use, which it can't
+    # once moxi_turns is hidden.
+    asked, started = event(env=env), event(cwd=shop, env=env)
     monkeypatch.setitem(sys.modules, "moxi_turns", None)
-    assert listener.refused(event(env=env), listener.SEARCH_COMMAND) is False
-    assert listener.start(event(cwd=shop, env=env)) == LINE_WITH_LABEL
+    assert listener.refused(asked, listener.SEARCH_COMMAND) is False
+    assert listener.start(started) == LINE_WITH_LABEL
 
 
 def test_the_reminder_is_silent_only_when_memory_search_is_refused():
