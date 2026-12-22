@@ -944,9 +944,15 @@ reads transcripts for its agents can be let through by adding its verb:
 
     moxi config set sessions guard.transcript_read_escapes '["sessions", "<verb>"]'
 
-A call it can't judge runs, so one fault never refuses every read; `moxi doctor sessions`
-shows the fault in its `guard` row. The one exception is a configured cut list that can't
-be read (above). That row is `off` when the guard is off, `ok` when it
+A call it can't judge runs, so one fault never refuses every read: the judge raises, and
+turns runs the call with one line to the model, `[turns] guard sessions.transcript-read
+could not check this call (it raised ...); it ran unchecked.`, the reason in the brackets.
+It raises when sessions' config or the core's list of accounts can't be read, when it
+can't reach turns' path reader or refusal, and on any other fault; the log says so once
+per kind and process, and a fault that lasts gives that line on every call it would judge.
+A call that isn't the guard's (another tool, or no input) passes with no line. `moxi
+doctor sessions` shows the fault in its `guard` row. The one exception is a configured
+cut list that can't be read (above), which refuses every call that names a path. That row is `off` when the guard is off, `ok` when it
 is on, turns is there to enforce it and turns offers the shell interface, and `warn` when
 it is on and turns is not installed, since then nothing enforces it, when turns is
 installed but offers no shell interface, since then shell commands aren't judged until

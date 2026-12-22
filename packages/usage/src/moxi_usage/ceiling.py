@@ -41,7 +41,19 @@ rested on under `ESTIMATE_KEY`, so a later refusal says the same.
 and `hard-<n>` for the thresholds `n` in force, made private with `moxi.files`. Making
 an agent's directory first sweeps agent directories older than `ceiling.max_age_days`.
 
-**Fail open.** Every error is logged once per kind and the call is allowed.
+**What raises.** A judge that can't check a call raises, and None means it looked. The
+judge raises when usage's config doesn't read; when the session's or the agent's record
+can't be found or read; when a scope's mark can't be worked out (the model has no price,
+or a row of the model table doesn't read; a mark that is an estimate is worked out); when a
+hard marker is there and can't be read and the record doesn't show the refusal itself; and
+on any other error of its own. An agent the ceiling hasn't read before, whose session's
+listing of subagents read whole and doesn't hold it yet, is no fault: its record isn't
+written yet (`_agent_source`). A refusal already earned stands: an agent latched in
+memory, or by its hard marker on disk where the latch is read before the record, is
+refused even when its record can't be read now. A marker that can't be written is no
+fault: the verdict stands, held in memory. Each fault is logged once per kind and process.
+The guard's `on_error` is `allow`, so where someone is asked turns lets the call run with
+one line that says it was not checked.
 
 Importing this module imports nothing beyond `_thread` and `os`; the core, sessions and
 turns load at the first call that needs them.
@@ -65,6 +77,12 @@ ESTIMATE_KEY = "estimate"
 #: The logger a problem goes to.
 LOGGER = "moxi.usage"
 _DAY = 86400.0
+#: How sessions' `last_request` ends a read that met its byte limit before a request.
+_READ_LIMIT = "limit"
+
+
+class Unchecked(Exception):
+    """The ceiling could not check a call; the message says why."""
 
 
 # --- the settings -----------------------------------------------------------------------
@@ -211,9 +229,9 @@ def rules_of(settings, *, file=None) -> Rules:
 _rules_cache: list = [None, None]
 
 
-def rules(env=None) -> Rules | None:
-    """The ceiling's settings now, read again only when usage's config file changes;
-    None when the config can't be read (logged once)."""
+def rules(env=None) -> Rules:
+    """The ceiling's settings now, read again only when usage's config file changes.
+    Raises `Unchecked` while the config can't be read (logged once)."""
     from moxi.paths import Layout
 
     path = Layout("usage").config_file(env)
@@ -224,12 +242,15 @@ def rules(env=None) -> Rules | None:
 
             settings = current(env)
             found = rules_of(settings)
-        except Exception:  # noqa: BLE001 - fail open: a config usage can't read is off
-            _fail("config", "usage's config could not be read; the worker ceiling allows "
-                            "every call")
-            found = None
+        except Exception as exc:  # noqa: BLE001 - any fault of the config is one
+            _fail("config", "usage's config could not be read; the worker ceiling can't "
+                            "check a subagent's calls")
+            found = f"usage's config can't be read: {exc}"
         _rules_cache[:] = [key, found]
-    return _rules_cache[1]
+    found = _rules_cache[1]
+    if isinstance(found, str):
+        raise Unchecked(found)
+    return found
 
 
 def _stat(path) -> tuple | None:
@@ -249,7 +270,7 @@ class _Agent:
     __slots__ = ("source", "baseline", "latched", "warned", "cursor", "fold",
                  "open_ids", "context_window", "provider", "prompt", "scope",
                  "scope_checked", "handoff_root", "history_start", "commits", "rereads",
-                 "lock", "estimate")
+                 "lock", "estimate", "unsized")
 
     def __init__(self, harness: str | None = None):
         self.source = None
@@ -275,6 +296,8 @@ class _Agent:
         self.lock = _thread.allocate_lock()
         #: What the scope's latched mark rested on when it was an estimate, else None.
         self.estimate: dict | None = None
+        #: Why a finished request of the agent gave no context, while none has, else None.
+        self.unsized: str | None = None
 
 
 _agents: dict[tuple[str, str, str], _Agent] = {}
@@ -301,24 +324,28 @@ def reset() -> None:
 # --- the judge --------------------------------------------------------------------------
 
 def judge(call):
-    """turns' judge for `usage.ceiling`: None, `Allow(line)` or `Deny(reason)`."""
+    """turns' judge for `usage.ceiling`: None, `Allow(line)` or `Deny(reason)`. Raises
+    what `decide` raises, logged once per kind."""
     try:
         return decide(call)
-    except Exception:  # noqa: BLE001 - fail open
-        _fail("judge", "the worker ceiling could not judge a call; it was allowed")
-        return None
+    except Unchecked:
+        raise                                # logged where it was found
+    except Exception:
+        _fail("judge", "the worker ceiling could not check a call")
+        raise
 
 
 def decide(call, *, now: float | None = None, env=None):
-    """The ceiling's answer for one call, as `judge` gives it but letting errors out.
-    `now` is the time the markers carry and the sweep reads, the clock when None."""
+    """The ceiling's answer for one call, as `judge` gives it. `now` is the time the
+    markers carry and the sweep reads, the clock when None. Raises `Unchecked`, or the
+    error a read met, when it can't check the call (the module's "What raises")."""
     agent_id = _text(getattr(call, "agent_id", None))
     session_id = _text(getattr(call, "session_id", None))
     harness = _text(getattr(call, "harness", None))
     if agent_id is None or session_id is None or harness is None:
         return None
     r = rules(env)
-    if r is None or not r.active:
+    if not r.active:
         return None
     if getattr(call, "tool", None) in r.return_tools:
         return None
@@ -330,20 +357,37 @@ def decide(call, *, now: float | None = None, env=None):
     where = marker_dir(session_id, agent_id, env)
     if r.scopes:
         with agent.lock:
-            scoped = _scope_read(agent, call, r, harness, session_id, agent_id, env)
+            try:
+                scoped = _scope_read(agent, call, r, harness, session_id, agent_id, env,
+                                     where)
+            except Exception:
+                if agent.latched is not None and agent.scope is not None:
+                    # A refusal already earned stands while the record can't be read.
+                    return _wrap_up(call, r, agent.latched[1], None, scope=agent.scope,
+                                    handoff_root=agent.handoff_root,
+                                    estimate=agent.estimate)
+                raise
             if scoped is not None:
                 return _scope_decide(agent, call, r, where, scoped, now=now, env=env)
             if not agent.scope_checked:
-                return None
+                return None                  # its record isn't written yet, or holds no request
     if r.warn <= 0 or r.hard <= 0:
         return None
+    unread = None
     if agent.latched is None or agent.latched[0] != r.hard:
-        growth = read_hard(where, r.hard) if where is not None else None
+        growth = None
+        if where is not None:
+            try:
+                growth = read_hard(where, r.hard)
+            except Unchecked as exc:         # the record may show the refusal itself
+                unread = exc
         agent.latched = (r.hard, growth) if growth is not None else None
     if agent.latched is not None:
         return _wrap_up(call, r, agent.latched[1], None)
-    reading = _measure(agent, call, harness, session_id, agent_id)
+    reading = _measure(agent, call, harness, session_id, agent_id, where)
     if reading is None:
+        if unread is not None:
+            raise unread
         return None
     current, baseline = reading
     growth = current - baseline
@@ -353,12 +397,14 @@ def decide(call, *, now: float | None = None, env=None):
             _mark(where, HARD, r.hard, body, r, now=now, env=env)
         agent.latched = (r.hard, growth)
         return _wrap_up(call, r, growth, current)
+    if unread is not None:
+        raise unread
     if growth >= r.warn:
         if agent.warned == r.warn:
             return None                      # this endpoint warned it, or saw the marker
-        if where is not None:
-            first = _mark(where, WARN, r.warn, body, r, now=now, env=env)
-        else:
+        first = _mark(where, WARN, r.warn, body, r, now=now, env=env) \
+            if where is not None else None
+        if first is None:
             first = agent.warned != r.warn
         agent.warned = r.warn
         if first:
@@ -430,8 +476,11 @@ def _deny(reason: str):
 # --- reading the agent's context --------------------------------------------------------
 
 def _scope_read(agent: _Agent, call, r: Rules, harness: str, session_id: str,
-                agent_id: str, env) -> dict | None:
-    """Read a scoped agent's own prompt and live restart-point marks."""
+                agent_id: str, env, where) -> dict | None:
+    """Read a scoped agent's own prompt and live restart-point marks; None while its
+    record isn't written yet (`_agent_source`), holds no request, or names no scope.
+    The reading's `fault` says why a mark can't be worked out, else None. Raises what a
+    read of the record raises."""
     from moxi_sessions import api as sessions
 
     from . import thresholds
@@ -448,7 +497,8 @@ def _scope_read(agent: _Agent, call, r: Rules, harness: str, session_id: str,
         watch.before_call(getattr(call, "tool_use_id", None), head)
     source = agent.source
     if source is None:
-        source = agent.source = _agent_source(sessions, call, harness, session_id, agent_id)
+        source = agent.source = _agent_source(sessions, call, harness, session_id, agent_id,
+                                              seen=_seen(agent, where))
     if source is None:
         return None
     kinds = ("marker", "message", "request") + (("tool_call",) if has_switched_scope else ())
@@ -462,6 +512,7 @@ def _scope_read(agent: _Agent, call, r: Rules, harness: str, session_id: str,
         agent.scope_checked = False
         agent.handoff_root = None
         agent.history_start = None
+        agent.unsized = None
         agent.rereads.clear()
         if agent.commits is not None:
             agent.commits.restart()
@@ -527,6 +578,8 @@ def _scope_read(agent: _Agent, call, r: Rules, harness: str, session_id: str,
             continue
         folded = thresholds.call_of(record)
         if folded is None or (folded.cache_read is None and not final):
+            if folded is None and final:
+                agent.unsized = f"agent {agent_id}'s request does not say its input tokens"
             if watching is not None and final:
                 watching.request(None)
             continue
@@ -555,6 +608,9 @@ def _scope_read(agent: _Agent, call, r: Rules, harness: str, session_id: str,
     elif agent.prompt is None and agent.fold.calls:
         agent.scope_checked = True
     scope = agent.scope
+    if scope is not None and not agent.fold.calls and agent.unsized is not None:
+        _fail("record", "the worker ceiling can't read an agent's context")
+        raise Unchecked(agent.unsized)
     if scope is None or not agent.fold.calls:
         return None
     point = point_for(scope)
@@ -567,9 +623,16 @@ def _scope_read(agent: _Agent, call, r: Rules, harness: str, session_id: str,
         from .estimates import record
 
         kept = record(point, agent.provider)
+    fault = None
+    if warn is None or hard is None:
+        missing = scope.warn_at if warn is None else scope.stop_at
+        fault = (f"scope {scope.name}'s mark {missing} for "
+                 f"{point.model or 'an unnamed model'} can't be worked out: "
+                 f"{point.marks[missing].reason}")
     return {"current": agent.fold.last_context, "warn": warn, "hard": hard,
             "hard_crossed": hard_crossed, "compacted": compacted_past_warn,
-            "committed": committed, "model": point.model, "estimate": kept}
+            "committed": committed, "model": point.model, "estimate": kept,
+            "fault": fault}
 
 
 def _select_scope(agent: _Agent, r: Rules) -> None:
@@ -598,8 +661,12 @@ def _scope_decide(agent: _Agent, call, r: Rules, where, reading: dict, *, now: f
     if agent.baseline is None:
         agent.baseline = current
         growth = 0
+    unread = None
     if agent.latched is None and hard is not None and where is not None:
-        doc = _hard_doc(where, hard)
+        try:
+            doc = _hard_doc(where, hard)
+        except Unchecked as exc:             # the record may show the refusal itself
+            doc, unread = None, exc
         if doc is not None:
             agent.latched = (hard, doc["growth"])
             kept = doc.get(ESTIMATE_KEY)
@@ -620,6 +687,11 @@ def _scope_decide(agent: _Agent, call, r: Rules, where, reading: dict, *, now: f
         agent.estimate = kept
         return _wrap_up(call, r, growth, current, scope=scope,
                         handoff_root=agent.handoff_root, estimate=kept)
+    if unread is not None:
+        raise unread
+    if reading["fault"] is not None:
+        _fail("mark", "the worker ceiling can't work out a scope's mark")
+        raise Unchecked(reading["fault"])
     if warn is not None and current >= warn:
         if agent.warned == warn:
             return None
@@ -628,7 +700,9 @@ def _scope_decide(agent: _Agent, call, r: Rules, where, reading: dict, *, now: f
         if kept is not None:
             body[ESTIMATE_KEY] = kept
         first = _mark(where, WARN, warn, body, r, now=now, env=env) \
-            if where is not None else agent.warned != warn
+            if where is not None else None
+        if first is None:
+            first = agent.warned != warn
         agent.warned = warn
         if first:
             return _allow(fill(r.warning_text, growth=growth, current=current, hard=hard)
@@ -649,47 +723,112 @@ def _first_line(record) -> bool:
     return _count(line) and line == 1
 
 
-def _measure(agent: _Agent, call, harness: str, session_id: str,
-             agent_id: str) -> tuple[int, int] | None:
-    """(current, baseline) for the agent, or None when either can't be read yet."""
+def _measure(agent: _Agent, call, harness: str, session_id: str, agent_id: str,
+             where=None) -> tuple[int, int] | None:
+    """(current, baseline) for the agent, or None while its record isn't written yet
+    (`_agent_source`) or holds no request. Raises `Unchecked` when the record can't be
+    found or its requests don't say their size, and what a read of it raises."""
     from moxi_sessions import api as sessions
 
     source = agent.source
     if source is None:
         source = agent.source = _agent_source(sessions, call, harness, session_id,
-                                              agent_id)
+                                              agent_id, seen=_seen(agent, where))
         if source is None:
             return None
-    request = sessions.last_request(source).request
+    last = sessions.last_request(source)
+    request = last.request
+    if request is None:
+        if last.ended == _READ_LIMIT:
+            _fail("record", "the worker ceiling can't find an agent's newest request")
+            raise Unchecked(f"agent {agent_id}'s newest request is further back than a "
+                            "read goes")
+        return None                          # it has made no request yet
     current = getattr(request, "input_tokens", None)
-    if request is None or not _count(current):
-        return None
+    if not _count(current):
+        _fail("record", "the worker ceiling can't read an agent's context")
+        raise Unchecked(f"agent {agent_id}'s newest request does not say its input tokens")
     if agent.baseline is None:
         agent.baseline = _first(sessions, source)
         if agent.baseline is None:
-            return None
+            _fail("record", "the worker ceiling can't read an agent's context")
+            raise Unchecked(f"agent {agent_id}'s first request does not say its input "
+                            "tokens")
     return current, agent.baseline
 
 
-def _agent_source(sessions, call, harness: str, session_id: str, agent_id: str):
+def _seen(agent: _Agent, where) -> bool:
+    """Whether the agent's own record was read before: by this process, or by any, when
+    its marker directory is there."""
+    return (agent.baseline is not None or agent.fold.calls > 0 or agent.prompt is not None
+            or (where is not None and os.path.isdir(where)))
+
+
+def _agent_source(sessions, call, harness: str, session_id: str, agent_id: str, *,
+                  seen: bool = False):
     """The agent's own source: on Codex the call's `record_path` is its own rollout;
-    elsewhere the session's `subagents()` entry for it."""
+    elsewhere the session's `subagents()` entry for it.
+
+    None when the agent's record isn't written yet: the session's listing of subagents
+    read whole (no part of it unreadable) and doesn't hold the agent, and the agent's
+    record was not read before (`seen`, false by default). Raises `Unchecked` when the
+    session's record can't be found, when a listing or a part of one can't be read, and
+    when an agent read before is no longer listed."""
     path = _text(getattr(call, "record_path", None))
     if harness == "codex" and path is not None:
         return sessions.Source("codex", path, agent_id, agent_id)
-    from .context import _agent as find_agent
     from .context import _source as find_session
 
     if path is not None:
         main = sessions.Source(harness, path, session_id)
     else:
-        main, _held_by, _why = find_session(sessions, session_id, harness)
+        main, _held_by, why = find_session(sessions, session_id, harness)
         if main is None:
-            return None
+            _fail("record", "the worker ceiling can't find a subagent's session")
+            raise Unchecked(why)
     if harness == "opencode" and getattr(main, "agent_id", None) == agent_id:
         return main
-    entry, _why = find_agent(sessions, main, agent_id)
-    return entry.source if entry is not None else None
+    entry, whole, why = _find_agent(sessions, main, agent_id)
+    if entry is not None:
+        return entry.source
+    if whole and not seen:
+        return None
+    _fail("record", "the worker ceiling can't find a subagent's own record")
+    raise Unchecked(why if not whole else f"agent {agent_id}, read before, is no longer "
+                                          "among the session's subagents")
+
+
+def _find_agent(sessions, source, agent_id: str):
+    """`(entry, whole, why)`: the agent's entry among the subagents of `source` and
+    theirs, as `moxi_usage.context` looks, or None; whether every listing read whole;
+    and why it is not found."""
+    from .context import AGENT_DEPTH
+
+    seen: set[str] = set()
+    level = [source]
+    problems: list[str] = []
+    for _ in range(AGENT_DEPTH):
+        nested = []
+        for parent in level:
+            listing = sessions.subagents(parent)
+            if listing.state in ("unreadable", "unsupported"):
+                problems.append(f"{listing.state}: {listing.reason}")
+                continue
+            problems.extend(f"{where} can't be read: {why}"
+                            for where, why in listing.unreadable_parts)
+            for entry in listing:
+                if entry.agent_id == agent_id:
+                    return entry, True, ""
+                if entry.agent_id not in seen:
+                    seen.add(entry.agent_id)
+                    nested.append(entry)
+        if not nested:
+            break
+        level = nested
+    why = f"no agent {agent_id} found among the session's subagents"
+    if problems:
+        why += f" ({'; '.join(problems)})"
+    return None, not problems, why
 
 
 def _first(sessions, source) -> int | None:
@@ -727,48 +866,64 @@ def marker_dir(session_id: str, agent_id: str, env=None):
 
 
 def read_hard(where, hard: int) -> int | None:
-    """The growth a valid `hard-<hard>` marker in `where` latched with, or None."""
+    """The growth a valid `hard-<hard>` marker in `where` latched with, or None. Raises
+    `Unchecked` for a marker that is there and can't be read (`_hard_doc`)."""
     doc = _hard_doc(where, hard)
     return doc["growth"] if doc is not None else None
 
 
 def _hard_doc(where, hard: int) -> dict | None:
-    """A valid `hard-<hard>` marker in `where`, or None. A scope's marker latched at an
-    estimated mark keeps what the mark rested on under `ESTIMATE_KEY`."""
+    """A valid `hard-<hard>` marker in `where`, or None when there is none or it latched
+    below `hard`. A scope's marker latched at an estimated mark keeps what the mark rested
+    on under `ESTIMATE_KEY`. Raises `Unchecked` for a marker that is there and can't be
+    read, or doesn't hold a JSON object (logged once)."""
     import json
 
+    path = os.path.join(where, f"{HARD}-{hard}")
     try:
-        with open(os.path.join(where, f"{HARD}-{hard}"), "rb") as fh:
+        with open(path, "rb") as fh:
             doc = json.loads(fh.read(4096))
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return None
-    growth = doc.get("growth") if isinstance(doc, dict) else None
+    except (OSError, ValueError) as exc:
+        _fail("marker", "the worker ceiling can't read an agent's hard marker")
+        raise Unchecked(f"the hard marker {path} can't be read: {exc}") from None
+    if not isinstance(doc, dict):
+        _fail("marker", "the worker ceiling can't read an agent's hard marker")
+        raise Unchecked(f"the hard marker {path} holds no JSON object")
+    growth = doc.get("growth")
     return doc if _count(growth) and growth >= hard else None
 
 
 def _mark(where, kind: str, threshold: int, body: dict, r: Rules, *, now: float,
-          env=None) -> bool:
+          env=None) -> bool | None:
     """Make the marker `<kind>-<threshold>` in `where` unless it is there; True only for
-    the call that made it. Making the agent's directory sweeps old ones first."""
+    the call that made it. Making the agent's directory sweeps old ones first. None when
+    the marker can't be written (logged once): the verdict stands, held in memory."""
     import json
 
     from moxi import files
 
-    if not os.path.isdir(where):
-        try:
-            sweep(now=now, max_age_days=r.max_age_days, env=env)
-        except Exception:  # noqa: BLE001 - a failed sweep never stops a marker
-            _fail("sweep", "the worker ceiling's sweep of old markers failed")
-        files.private_dir(where)
-    made = []
+    try:
+        if not os.path.isdir(where):
+            try:
+                sweep(now=now, max_age_days=r.max_age_days, env=env)
+            except Exception:  # noqa: BLE001 - a failed sweep never stops a marker
+                _fail("sweep", "the worker ceiling's sweep of old markers failed")
+            files.private_dir(where)
+        made = []
 
-    def create(old: bytes | None) -> bytes:
-        if old is not None:
-            return old
-        made.append(True)
-        return json.dumps({**body, "kind": kind, "threshold": threshold}).encode()
+        def create(old: bytes | None) -> bytes:
+            if old is not None:
+                return old
+            made.append(True)
+            return json.dumps({**body, "kind": kind, "threshold": threshold}).encode()
 
-    files.update(os.path.join(where, f"{kind}-{threshold}"), create)
+        files.update(os.path.join(where, f"{kind}-{threshold}"), create)
+    except Exception:  # noqa: BLE001 - a marker not written leaves the verdict as it is
+        _fail("marker-write", "the worker ceiling could not write a marker; its verdict "
+                              "stands")
+        return None
     return bool(made)
 
 
@@ -884,15 +1039,18 @@ _said: set[str] = set()
 
 
 def _fail(kind: str, message: str) -> None:
-    """Log `message` with the exception being handled, once per kind per process."""
+    """Log `message`, with the exception being handled when there is one, once per kind
+    per process."""
     if kind in _said:
         return
     _said.add(kind)
     import logging
+    import sys
 
-    logging.getLogger(LOGGER).warning(message, exc_info=True)
+    logging.getLogger(LOGGER).warning(message, exc_info=sys.exc_info()[0] is not None)
 
 
-__all__ = ["GUARD_ID", "NAME", "SWITCH", "STATE_DIR", "WARN", "HARD", "Rules", "rules",
+__all__ = ["GUARD_ID", "NAME", "SWITCH", "STATE_DIR", "WARN", "HARD", "Rules", "Unchecked",
+           "rules",
            "rules_of", "judge", "decide", "fill", "safe_id", "state_dir", "marker_dir",
            "read_hard", "sweep", "Latched", "latched", "reset"]
