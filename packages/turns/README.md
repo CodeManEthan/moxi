@@ -617,7 +617,10 @@ example `moxi config set turns guards.removal true`:
   it ran (turns plain-shell check)` and to run each command directly; a program that needs
   a terminal, such as `python3` or a debugger, still opens in one. A check that breaks lets
   the call run with one line. In a Codex started by hand it says nothing, so there the
-  removal guard doesn't see what is typed into an open shell.
+  removal guard doesn't see what is typed into an open shell. The launcher's wake guard
+  (`launcher.wake`) names `Bash` and is on by default where moxi-cache loads, so there the
+  check stays with every guard of turns' own off; `moxi config set launcher
+  wake_guard.enabled false` turns that guard off too.
 
 Which calls a guard judges on Claude Code: every agent's, a fork's that turns started
 among them. Only the runner's own calls skip the guards, and a call counts as the runner's
