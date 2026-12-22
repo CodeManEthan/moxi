@@ -446,20 +446,48 @@ def test_the_answer_is_consumed_before_any_child_inherits_it(tmp_path):
     assert done.stdout.splitlines() == ["True", "absent", "absent"]
 
 
-def test_execve_gets_no_answer_after_the_core_import(tmp_path):
-    # A file, because Windows' execve doesn't quote an argument that holds spaces.
+EXECS = {
+    # An explicit environment: what Python's own os.execve crashes on under Windows, in a
+    # process started with an explicit environment, with no Moxi in it.
+    "execve": "os.execve(sys.executable, [sys.executable, child], dict(os.environ))",
+    # The process's own environment, which the core's import unset the answer in
+    # (os.environ.pop unsets it there too).
+    "execv": "os.execv(sys.executable, [sys.executable, child])",
+}
+
+
+def exec_child(tmp_path, call: str, *, import_core: bool) -> str:
+    """What a process that sets the answer, maybe imports the core, and replaces itself
+    by `call` hands its replacement: the answer, or `absent`."""
+    # A file, because Windows' exec functions don't quote an argument that holds spaces.
     child = tmp_path / "child.py"
     child.write_text(
         "import os; print(os.environ.get('MOXI_CHECKOUT_STORE_UPGRADE', 'absent'))")
     code = textwrap.dedent(f"""
         import os, sys
         os.environ['MOXI_CHECKOUT_STORE_UPGRADE'] = '1'
-        import moxi
-        os.execve(sys.executable, [sys.executable, {str(child)!r}], dict(os.environ))
+        {'import moxi' if import_core else 'pass'}
+        child = {str(child)!r}
+        {EXECS[call]}
     """)
-    done = subprocess.run([sys.executable, "-c", code], text=True,
+    env = dict(os.environ)
+    env.pop(moxi.CHECKOUT_STORE_UPGRADE_ENV, None)
+    done = subprocess.run([sys.executable, "-c", code], env=env, text=True,
                           capture_output=True, check=True)
-    assert done.stdout.strip() == "absent"
+    return done.stdout.strip()
+
+
+@pytest.mark.parametrize("call", [
+    pytest.param("execve", marks=pytest.mark.skipif(
+        os.name != "posix", reason="Python's os.execve crashes on Windows in a process "
+                                   "started with an explicit environment; os.execv proves "
+                                   "the same there")),
+    "execv",
+])
+def test_execve_gets_no_answer_after_the_core_import(tmp_path, call):
+    assert exec_child(tmp_path, call, import_core=True) == "absent"
+    # Without the core's import the answer would reach it: the case can tell.
+    assert exec_child(tmp_path, call, import_core=False) == "1"
 
 
 def package_file(parent: Path, name: str = "moxi_demo") -> str:

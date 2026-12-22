@@ -556,7 +556,7 @@ def check_component(page: Any, module: str, name: str,
             raise AssertionError(f"place() refused {module}'s {name}: {placed['error']}")
         if not placed["placed"]:
             raise AssertionError(f"the shell did not place {module}'s {name}: it is not "
-                                 "installed, not declared, refused (see the modules view), "
+                                 "installed, not declared, refused (see the Modules page), "
                                  "or its script did not load or define its element")
         try:
             page.wait_for_function(_JS_RENDERED, arg=mark, timeout=RENDER_MS)
@@ -961,3 +961,22 @@ def tab(page: Any, *, back: bool = False) -> None:
     keyboard user of its engine and system presses: Option-Tab (Option-Shift-Tab) in WebKit
     on macOS, Tab (Shift+Tab) elsewhere."""
     page.keyboard.press(_focus_keys(page)[1 if back else 0])
+
+
+#: How many more times `fetch_read` sends a read whose connection was reset.
+READ_RETRIES = 2
+#: The methods `fetch_read` sends: reads, which may go out more than once.
+_READS = ("GET", "HEAD")
+
+
+def fetch_read(route: Any, **fetch_args: Any) -> Any:
+    """`route.fetch(**fetch_args)` (Playwright's sync API) for a read, sent again, up to
+    `READ_RETRIES` more times, when its connection is reset before any answer
+    (`ECONNRESET`), and for no other error. Playwright keeps its connections to the shell
+    open, and the shell's listener closes one left idle for 5 s, so a read sent on it just
+    then meets the close. Raises `ValueError` for any method but GET and HEAD: an act goes
+    out once, through `route.fetch` itself."""
+    method = str(fetch_args.get("method") or route.request.method).upper()
+    if method not in _READS:
+        raise ValueError(f"fetch_read sends a read (GET or HEAD), not {method}")
+    return route.fetch(max_retries=READ_RETRIES, **fetch_args)

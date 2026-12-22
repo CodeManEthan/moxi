@@ -1155,7 +1155,7 @@ def test_a_stop_end_spends_context_hand_offs_as_today(tmp_path, monkeypatch):
     assert tick._context_handoffs(runs) == 1
 
 
-def test_an_unfired_stop_end_counts_toward_the_hand_off_loop(tmp_path, monkeypatch):
+def test_an_unfired_stop_end_spends_context_hand_offs(tmp_path, monkeypatch):
     unmarked(monkeypatch)
     job = build(tmp_path)
     for n in range(3):
@@ -1164,9 +1164,10 @@ def test_an_unfired_stop_end_counts_toward_the_hand_off_loop(tmp_path, monkeypat
         stop_end_event(job)
         end_row_dead(job.request_id)
         tick.tick(room_api=Usage(), teller=None, launch=Launcher())
-        assert not find("j").runs[n].get("wrap_asked")
+        assert find("j").runs[n]["wrap_asked"] is True
+        assert find("j").runs[n]["context_handoff"] == {"stop_idle": True}
     job = find("j")
-    assert (job.state, job.reason) == ("failed", "hand-off-loop")
+    assert (job.state, job.reason) == ("failed", "context-handoff-loop")
 
 
 # -- the slot waiter ------------------------------------------------------------------------

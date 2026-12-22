@@ -17,14 +17,16 @@ from pathlib import Path
 
 import pytest
 from moxi_dev.testing import PROC_WAIT_S, wait_for
+from quiet_kit import update  # noqa: F401 -- fixture
 from test_check import PASS, ROUND, _WAITER, build, declare, ran, waiters  # noqa: F401 -- fixtures
 from test_check_by_ci import configure, made, stub  # noqa: F401 -- fixtures
+from test_check_count import fake  # noqa: F401 -- fixture
 from test_lane_check import WAITING_HERE, lanes  # noqa: F401 -- fixtures
 from test_precheck_owed import kit  # noqa: F401 -- fixture
 from test_queue_join import no_lander_process, repo  # noqa: F401 -- fixtures
 
 from moxi_rounds import (check_line, checking, cloud_check, folders, log, precheck_owed,
-                         prechecking, queue_log, write)
+                         prechecking, queue_log, quiet, write)
 from moxi_rounds import settings as own
 from moxi_rounds.cli import main
 from moxi_rounds.errors import BadArgument, Refused
@@ -369,6 +371,55 @@ def test_between_two_parts_of_a_precheck_a_parked_build_waits_and_is_not_refused
     assert done.passed and kit.ran() == ["static:tags", "tests:a", "check"]
     assert sum(LEAVES in line for line in said) == 1
     assert sum(COMES_BACK in line for line in said) == 1
+
+
+def test_a_build_parked_between_two_parts_waits_out_of_the_queues_command_count(
+        build, kit, fake):
+    path, _tree, _made = build
+    kit.plan("static:tags", "tests:a")
+    asked: list[list[str]] = []
+
+    def say(line: str) -> None:
+        if line == "static:tags: let check lock 1 go":
+            park(path)
+        elif LEAVES in line:
+            asked.append(list(fake.calls))
+            release(path)
+
+    done = checking.check(ROUND, "B1", by="coder", if_due=True, say=say)
+
+    assert done.passed and kit.ran() == ["static:tags", "tests:a", "check"]
+    # Out of the count before the wait, and back in, its place held, before the part runs.
+    assert asked == [["leave"]] and fake.calls == ["leave", "rejoin:True"]
+
+
+def test_an_update_while_a_waiting_checks_build_is_parked_goes_first_once_it_is_released(
+        build, declare, holder, update):
+    """Started again while its build is parked, the check would be refused: it waits on."""
+    path, _tree, _made = build
+    declare(PASS)
+    update.locks = []
+    holder(lock())
+    seen: list[str] = []
+
+    def say(line: str) -> None:
+        if line.startswith("waiting for the machine's check lock") and not seen:
+            seen.append("waits")
+            park(path)
+        elif LEAVES in line:
+            seen.append("leaves")
+            assert quiet.live_tickets() == [] and not check_line.tickets(lock())
+            update.start()
+            threading.Timer(0.3, release, [path]).start()
+        elif COMES_BACK in line:
+            seen.append("comes back")
+            assert update.held == []
+
+    with pytest.raises(quiet.Restarted):
+        checking.check(ROUND, "B1", by="coder", say=say)
+
+    assert seen == ["waits", "leaves", "comes back"]
+    assert update.was_met() and ran(path) == []
 
 
 def test_a_waiting_checks_ticket_moves_with_its_builds_level_and_rank(

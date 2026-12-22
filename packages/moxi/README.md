@@ -195,7 +195,11 @@ checkout's top with the subfolder as a path; only commits that touch a source's 
 count as its being behind. The record keeps the old record's file mode, or the umask's
 for a new one. `--update TEXT` gives the one line the doctor names as the fix (by default "update this
 environment from <root>"); `--state updating` before an update and `--state failed` after
-one that stopped keep the last finished record's sources. `moxi.source.carries(repo,
+one that stopped keep the last finished record's sources. `--run ID` names the run that
+writes, kept in the record: an updating record keeps the start of the update only from
+one updating by the same run, so an update started after one that was killed starts its
+own clock and the doctor doesn't take it for stalled; with no `--run` the start is kept
+from any record that is updating. `moxi.source.carries(repo,
 commit)` answers whether the install holds a commit, and `moxi.source.behind()` how many
 commits on each source's branch since its commit change its paths, each by asking git in
 the source repo.
@@ -245,7 +249,7 @@ Moxi knows each harness by one row of facts (`moxi.harnesses`):
 | `own_dir` | its own folder when that variable is unset or empty, `~`-relative or absolute |
 | `tool_marks` | variables it sets in the environment of every command its tools run |
 | `accounts` | whether its home variable moves both its transcripts and its sign-in, so it may have several accounts (below); only a shipped row says so |
-| `signin_status` | the command that says whether its folder is signed in: its arguments, and the JSON fields of its answer for signed in, tier and the provider's plan id; only a shipped row has one |
+| `signin_status` | the command that says whether its folder is signed in: its arguments, and the JSON fields of its answer for signed in, tier, the provider's plan id and `who`, the one that names the signed-in account (none when the answer names nobody); only a shipped row has one |
 
 Moxi ships these rows:
 
@@ -264,7 +268,7 @@ Of these, `claude` and `codex` have `accounts`: `CLAUDE_CONFIG_DIR` holds Claude
 OpenCode's transcripts and sign-in follow `XDG_DATA_HOME`, not `OPENCODE_CONFIG_DIR`, and
 the others are not checked. Only `claude` has `signin_status`: `claude auth status`, whose
 `loggedIn`, `subscriptionType` and `planTier` say whether it is signed in, its tier and its
-plan.
+plan, and whose `email` names the account signed in (`who`).
 
 An empty folder cell means the harness has none: OpenCode has no single folder of its own, and Muse keeps its
 files in the system's standard user folders with no variable to move them. Antigravity's row means the agy

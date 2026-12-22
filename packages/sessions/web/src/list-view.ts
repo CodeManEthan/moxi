@@ -924,8 +924,11 @@ export class SessionsList extends LitElement {
       class="n">${turnsTitle !== null ? this.#turnsLink(turnsTitle) : nothing}${turnsTitle !== null && uploads
       ? html`<span class="sep">·</span>` : nothing}${uploads ? this.#uploadButton() : nothing}</span></div>${panel}`
       : nothing;
-    if (status?.state === "gone") return html`${address}${alone}${this.#status(status)}`;
-    if (state === null) return html`${address}${alone}${status !== null ? this.#status(status) : nothing}`;
+    // Every state draws through one template, so the line above the list and its controls
+    // stay the same elements when the first answer lands and a press on one still counts.
+    const drawn = (head: unknown, rest: unknown) => html`${address}${head}${rest}`;
+    if (status?.state === "gone") return drawn(alone, this.#status(status));
+    if (state === null) return drawn(alone, status !== null ? this.#status(status) : nothing);
     const desk = !gateway();
     const clocks = this.#readsCache() ? this.#clocks : null;
     const now = clocks !== null ? serverNow(clocks, Date.now() / 1000) : null;
@@ -934,9 +937,8 @@ export class SessionsList extends LitElement {
                                    readsTurns: this.#readsTurns(), turnsRead: this.#turnsRead,
                                    cache: clocks !== null && now !== null ? { clocks, now } : null });
     const filters = filterLine(state, this.#filters(), { times, projects: this.#projects() });
-    return html`${address}
-      ${filters !== null ? html`${this.#find()}${this.#filt(filters, view.count, turnsTitle, uploads)}${panel}` : alone}
-      ${status !== null ? this.#status(status) : nothing}
+    return drawn(filters !== null ? html`${this.#find()}${this.#filt(filters, view.count, turnsTitle, uploads)}${panel}`
+      : alone, html`${status !== null ? this.#status(status) : nothing}
       ${reader?.moreStatus != null ? this.#status(reader.moreStatus) : nothing}
       ${view.empty !== null ? this.#empty(view.empty)
         : view.groups.length || view.running !== null ? html`<div class="grps" data-part="groups">
@@ -944,7 +946,7 @@ export class SessionsList extends LitElement {
             ${repeat(view.groups, (group) => group.key, (group) => this.#group(group))}</div>` : nothing}
       ${view.notices.map((notice) => html`<p class="note" data-line="unread" data-harness=${notice.harness}>${notice.line}${
         notice.reason !== null && !gateway() ? html`: <span data-line="reason">${notice.reason}</span>` : nothing}</p>`)}
-      ${view.unlisted !== null ? html`<p class="note" data-line="unlisted">${view.unlisted}</p>` : nothing}`;
+      ${view.unlisted !== null ? html`<p class="note" data-line="unlisted">${view.unlisted}</p>` : nothing}`);
   }
 
   #status(status: StatusLine) {

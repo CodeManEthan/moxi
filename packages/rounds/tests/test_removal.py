@@ -360,7 +360,7 @@ def test_a_mount_inside_keeps_the_dir(made, monkeypatch, kind):
     _path, tree, event = made
     place = Path(os.path.realpath(placed(event, kind)))
     (place / "node_modules").mkdir()
-    monkeypatch.setattr(removal, "_mount_table",
+    monkeypatch.setattr(owned, "_mount_table",
                         lambda: [str(place / "node_modules"), "/"])
 
     found = remove(event, kind)
@@ -497,7 +497,7 @@ def test_a_project_disposable_list_is_read_for_its_builds(made, write_config):
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the mount table is read on Linux")
 def test_the_mount_table_reads_escaped_mount_points():
-    assert removal._unescape("/srv/a\\040b") == "/srv/a b"
+    assert owned._unescape_mount("/srv/a\\040b") == "/srv/a b"
 
 
 # -- another device, and a repo whose git folder is elsewhere ---------------------------------

@@ -3,6 +3,7 @@ and what one waits for."""
 
 from __future__ import annotations
 
+import design_kit
 import pytest
 from test_system_check import fake, systems_readable  # noqa: F401 -- fixtures
 
@@ -13,6 +14,7 @@ from moxi_rounds.errors import BadArgument, BadBlock, Refused
 
 ROUND = "proj-a/a-round"
 CHILD = "proj-a/a-child"
+ON_A_MAC = "the fix runs on a mac"
 FLOWS = ("full", "small", "fix")
 DESIGNED = ("full", "small")
 
@@ -44,14 +46,17 @@ def planned(round_dir, *ids):
         declare(round_dir, stage_id)
 
 
-def stage(id_, *, repo=None, branch=None, round_=None, after="[]") -> str:
-    """One stage of a block: a build in a repo of its own, or the round `round_`."""
+def stage(id_, *, repo=None, branch=None, round_=None, after="[]",
+          done="tests") -> str:
+    """One stage of a block: a build in a repo of its own, or the round `round_`;
+    `done` is a build's done-when line."""
     lines = ["[[stage]]", f'id = "{id_}"']
     if round_ is not None:
         lines.append(f'round = "{round_}"')
     else:
         lines += [f'repo = "{repo or "repo-" + id_.lower()}"',
-                  f'branch = "{branch or "branch-" + id_.lower()}"']
+                  f'branch = "{branch or "branch-" + id_.lower()}"',
+                  f'done_when = "{done}"']
     lines.append(f"after = {after}")
     return "\n".join(lines)
 
@@ -59,7 +64,7 @@ def stage(id_, *, repo=None, branch=None, round_=None, after="[]") -> str:
 def design(round_dir, *entries) -> None:
     text = ("# A design\n\nWhat the round builds.\n\n```toml rounds\n"
             + "\n\n".join(entries) + "\n```\n")
-    (round_dir / "design.md").write_text(text, encoding="utf-8")
+    (round_dir / "design.md").write_text(design_kit.with_round_line(text), encoding="utf-8")
 
 
 def fold():
@@ -183,11 +188,11 @@ def test_a_stages_systems_are_recorded_by_the_freezing_and_never_change(
         opened, systems_readable, flow, again, said):  # noqa: F811 -- a fixture
     round_dir = opened(flow)
     systems_readable("repo-b1")
-    design(round_dir, stage("B1") + '\nsystems = ["macos"]')
+    design(round_dir, stage("B1", done=ON_A_MAC) + '\nsystems = ["macos"]')
     fold()
     assert [one.systems for one in folded(round_dir).stages] == [("macos",)]
     assert fold().version == 2
-    design(round_dir, stage("B1") + (f"\n{again}" if again else ""))
+    design(round_dir, stage("B1", done=ON_A_MAC) + (f"\n{again}" if again else ""))
     before = raw(round_dir)
 
     with pytest.raises(BadBlock) as refused:
@@ -240,10 +245,10 @@ def test_a_stage_declared_as_it_was_commissioned_keeps_its_place_across_a_step_u
     assert raw(round_dir) == before
 
     design(round_dir, stage("B1"))
-    assert fold().plan.added == {}
+    assert fold().plan.added == {"done_when": ["B1"]}
     [kept] = folded(round_dir).stages
-    assert (kept.id, kept.repo, kept.branch, kept.version) == (
-        "B1", "repo-b1", "branch-b1", None)
+    assert (kept.id, kept.repo, kept.branch, kept.version, kept.done_when) == (
+        "B1", "repo-b1", "branch-b1", None, "tests")
 
 
 def test_a_step_up_while_a_build_is_open_keeps_the_build_and_applies_the_new_flow(
@@ -840,7 +845,7 @@ def test_either_fix_named_for_a_wait_on_a_stage_left_out_lets_the_fold_freeze(
     if fixed == "declared again":
         design(round_dir, stage("B1", after='["B2"]'), stage("B2"))
     else:
-        design(round_dir, stage("B1"))
+        design(round_dir, design_kit.ROUND_LINE, stage("B1"))
 
     fold()
 
@@ -853,7 +858,7 @@ def test_a_fold_adds_a_wait_for_a_finished_stage_its_block_leaves_out(opened):
     design(round_dir, stage("B1"), stage("B2"))
     fold()
     log.append(log.round_log(round_dir), "finish.done", {"stage": "B2"}, by="planner")
-    design(round_dir, stage("B1", after='["B2"]'))
+    design(round_dir, design_kit.ROUND_LINE, stage("B1", after='["B2"]'))
 
     fold()
 
@@ -864,7 +869,7 @@ def test_a_wait_recorded_before_its_stage_was_left_out_is_not_refused(opened):
     round_dir = opened("full")
     design(round_dir, stage("B1", after='["B2"]'), stage("B2"))
     fold()
-    design(round_dir, stage("B1", after='["B2"]'))
+    design(round_dir, design_kit.ROUND_LINE, stage("B1", after='["B2"]'))
 
     fold()
 
@@ -916,8 +921,8 @@ def test_a_fold_refuses_a_wait_it_adds_for_a_stage_that_left_the_plan(opened):
         fold()
 
     assert [(one.what, one.line) for one in refused.value.problems] == [
-        (LEFT_FOR_GOOD, line_with(round_dir, 'id = "B1"') + 3),
-        (LEFT_FOR_GOOD.replace("B1", "B4"), line_with(round_dir, 'id = "B4"') + 3)]
+        (LEFT_FOR_GOOD, line_with(round_dir, 'id = "B1"') + 4),
+        (LEFT_FOR_GOOD.replace("B1", "B4"), line_with(round_dir, 'id = "B4"') + 4)]
     assert refused.value.problems[0].fix == "take B2 out of the after of B1"
     assert raw(round_dir) == before
     # The wait B3 had before the stage left is none this freezing adds.

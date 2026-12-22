@@ -174,3 +174,7 @@ A re-check reads what changed and what depends on it, not the whole.
 Restate every list in full: each finding still open on the build, with its id, in its
 state now. A new finding takes a new id. A re-check that grows into a full pass is the
 extra pass the brake counts.
+
+Each open finding of a build report `goes`: `fix` when a fixer can make it plainly;
+`design` when it changes the design; `question` when only the operator can say;
+`later` for after the build, never a blocker or a major.

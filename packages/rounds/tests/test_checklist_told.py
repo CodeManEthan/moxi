@@ -8,6 +8,7 @@ import json
 import shlex
 import sys
 
+import design_kit
 import pytest
 
 from moxi_rounds import (checking, checklist, commissioning, freezing, next_step, opening,
@@ -48,8 +49,8 @@ def round_dir_fixture(tmp_path, add_project, write_config, capsys):
 
 def fold(round_dir, top: str, *, repo: str = "proj-a", name: str = ROUND) -> None:
     text = (f"# A design\n\n```toml rounds\nchecklist = {top}\n\n[[stage]]\nid = \"B1\"\n"
-            f"repo = \"{repo}\"\nbranch = \"b1\"\nafter = []\n```\n")
-    (round_dir / "design.md").write_text(text, encoding="utf-8")
+            f"repo = \"{repo}\"\nbranch = \"b1\"\ndone_when = \"tests\"\nafter = []\n```\n")
+    (round_dir / "design.md").write_text(design_kit.with_round_line(text), encoding="utf-8")
     freezing.freeze(name, by="scout")
 
 

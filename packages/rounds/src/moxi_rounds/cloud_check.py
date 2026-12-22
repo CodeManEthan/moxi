@@ -41,7 +41,7 @@ path, the round's lock held only to read and to append:
    parent's tree is the tip's tree, the commit changes `CLOUD-CHECK.json` and nothing
    else, its message holds `[skip ci]`, and the file is a JSON object whose `tip` and
    `base` are `T` and `B`; any other head is unusable, said with why, and nothing is
-   recorded. A character of the file that can't be stored is replaced (`_storable`).
+   recorded. A character of the file that can't be stored is replaced (`storable`).
 4. **Judge and record.** The result is the build's check: nothing after it runs what it
    skipped. So it is green (`not_green` gives no reason) when its `exit` is 0 or 1,
    `failed_ids` is empty, `packages` names at least one package, and every environment
@@ -70,7 +70,10 @@ path, the round's lock held only to read and to append:
 6. With `wait`, a pending read is made again every `POLL_S` seconds until the result is
    there or the project's `cloud_check.wait_s` have passed since the call began. A read
    git couldn't make (`ReadFailed`) is said once and made again at the next poll; the
-   last one is refused when the time runs out.
+   last one is refused when the time runs out. The quiet gate's ticket is held for each
+   read and its record, not between them, so an update of the install waits for no wait.
+   A job of the launcher's queue leaves the queue's command count at the first of these
+   waits (`queue_count`) and never comes back.
 7. With `if_due`, given with `wait`, step 1 first looks, once, for a run of the check on
    record at the tip, of any result and wherever it ran, or for a finished build, as an
    `if_due` check here does (`checking.NotRun`): nothing is then asked or read. A newest
@@ -98,12 +101,13 @@ import re
 import subprocess
 import time
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
 from moxi import proc
 
-from . import builds, checking, folders, gitreads, places, write
+from . import builds, checking, folders, gitreads, places, quiet, write
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, Refused, Unmet
@@ -113,6 +117,8 @@ from .gitreads import Git, GitError
 REQUESTED = "check.requested"
 #: The record of a result that says the check didn't run to its end.
 UNFINISHED_EVENT = "check.unfinished"
+#: The option of `moxi rounds check` that asks for a fresh session.
+AGAIN = "--again"
 #: The most characters of a session's notes a `check.unfinished` keeps.
 NOTES_CHARS = 600
 #: The file a cloud session writes its result to, at the root of the branch.
@@ -346,22 +352,22 @@ def _git(argv: list[str], cwd: Path, *, ok: tuple[int, ...] = (0,)) -> tuple[int
     return done.returncode, (done.stdout or b"").decode(errors="replace")
 
 
-def _storable(value):
+def storable(value):
     """`value`, read from JSON, with each character UTF-8 can't encode (a lone surrogate,
     which JSON can escape) replaced by U+FFFD in every text and key, so that it can be
     recorded and printed. Keys that would then be the same stay apart."""
     if isinstance(value, str):
         return re.sub("[\ud800-\udfff]", "\ufffd", value)
     if isinstance(value, list):
-        return [_storable(one) for one in value]
+        return [storable(one) for one in value]
     if not isinstance(value, dict):
         return value
     kept: dict = {}
     for key, one in value.items():
-        key = _storable(key)
+        key = storable(key)
         while key in kept:
             key += "\ufffd"
-        kept[key] = _storable(one)
+        kept[key] = storable(one)
     return kept
 
 
@@ -406,7 +412,7 @@ def read_result(cwd: Path, *, remote: str, branch: str, tip: str, base: str) -> 
     except GitError as exc:
         raise ReadFailed(list(exc.argv), exc.reason) from None
     try:
-        data = _storable(json.loads(text))
+        data = storable(json.loads(text))
     except (ValueError, RecursionError):
         data = None
     if not isinstance(data, dict):
@@ -514,7 +520,8 @@ class CloudChecked:
     or `unfinished`. `request` is the request read or made, `ran` the `check.ran` by the
     cloud or the `check.unfinished` for it (recorded now, or before when `already`),
     `read` what the branch held, `why` what keeps it from green or makes it pending, `waited_s` how long a `wait` read for,
-    and `failed` the after-append callbacks that raised."""
+    `failed` the after-append callbacks that raised, and `sends` whether rounds itself
+    sends the project's checks (`cloud_check.start`), so `--wait` sends a request."""
 
     name: str
     stage: str
@@ -529,6 +536,7 @@ class CloudChecked:
     already: bool = False
     waited_s: float = 0.0
     failed: tuple = ()
+    sends: bool = False
 
     @property
     def passed(self) -> bool:
@@ -602,61 +610,92 @@ def check(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
           again: bool = False, wait: bool = False, if_due: bool = False,
           wait_s: float = write.WAIT_S,
           at: str | None = None, env=None,
-          say: Callable[[str], None] | None = None) -> CloudChecked:
+          say: Callable[[str], None] | None = None,
+          quiet_gate: quiet.Gate | None = None) -> CloudChecked:
     """Ask for, or read, the check in the cloud of the build of `stage` in the round
     `name` (`<project>/<slug>`, its project's `home` given), as the module's docstring
     says. `again` records a fresh request; `wait` reads a pending result again every
     `POLL_S` seconds up to the project's `cloud_check.wait_s`, saying each wait to
     `say`, and reads again a branch git couldn't read, saying the first such failure.
     `if_due` yields at the start to a run on record at the tip. `wait_s` is how long to
-    wait for the round's lock.
+    wait for the round's lock. `quiet_gate` holds its ticket for each ask or read with its
+    record, and none between them, where it is looked at after each pause; None where the
+    caller holds a ticket itself.
 
+    Raises `quiet.Blocked`, with no ticket left, where that gate says an update of the
+    install is pending or was made; once the request of `again` is on record it names
+    `AGAIN` as done, so the check that starts again waits for that request.
     Raises `checking._AlreadyChecked`, with nothing recorded, when `if_due` finds one.
     Raises `KeptHere`, with nothing recorded, for a build its pick keeps on this machine;
     and `Refused` with every condition of the build that does not hold, with a tip
     or worktree that changed during the read, and with a branch git can't read (with
     `wait`, still can't read when the time runs out), in which case nothing is
     recorded."""
+    from . import cloud_send, queue_count
+
     started = _monotonic()
     again_now = again
     look_first = if_due
     picked: set[tuple[str, str]] = set()
-    said_failed = False
-    while True:
-        try:
-            done = _once(name, stage, by=by, settings=settings, home=home, slug=slug,
-                         again=again_now, wait_s=wait_s, at=at, env=env, say=say,
-                         picked=picked, if_due=look_first)
-        except _ReadRefused as exc:
-            waited_s = _monotonic() - started
-            limit_s = float(own.cloud_check(settings, exc.repo)["wait_s"])
-            if not wait or waited_s + POLL_S > limit_s:
-                raise
-            if say is not None and not said_failed:
-                say(f"{exc.unmet[0].reason}; reading it again every {POLL_S:g} s until "
-                    f"{limit_s:g} s have passed")
-            said_failed = True
-            look_first = False
-            _sleep(POLL_S)
-            continue
-        again_now = look_first = False
-        waited_s = _monotonic() - started
-        limit_s = float(own.cloud_check(settings, str(done.request["repo"]))["wait_s"])
-        if not wait or done.state not in (ASKED, PENDING) or waited_s + POLL_S > limit_s:
-            return dataclasses.replace(done, waited_s=waited_s)
-        if say is not None:
-            said = done.why[0] if done.why else PENDING
-            say(f"{said}; reading {done.branch} again in {POLL_S:g} s ({waited_s:.0f} s "
-                f"of {limit_s:g} s waited)")
+    said_failed = left_count = False
+    count = queue_count.found(env, wait=wait, say=say)
+
+    def pause() -> None:
+        nonlocal left_count
+        if count is not None and not left_count:
+            count.leave(cloud_send.WAITS_ON)
+            left_count = True
         _sleep(POLL_S)
+        if quiet_gate is not None:
+            quiet_gate.look()
+
+    try:
+        while True:
+            try:
+                with nullcontext() if quiet_gate is None else quiet_gate.at_work():
+                    done = _once(name, stage, by=by, settings=settings, home=home, slug=slug,
+                                 again=again_now, wait_s=wait_s, at=at, env=env, say=say,
+                                 picked=picked, if_due=look_first)
+            except _ReadRefused as exc:
+                waited_s = _monotonic() - started
+                limit_s = float(own.cloud_check(settings, exc.repo)["wait_s"])
+                if not wait or waited_s + POLL_S > limit_s:
+                    raise
+                if say is not None and not said_failed:
+                    say(f"{exc.unmet[0].reason}; reading it again every {POLL_S:g} s until "
+                        f"{limit_s:g} s have passed")
+                said_failed = True
+                look_first = False
+                pause()
+                continue
+            again_now = look_first = False
+            waited_s = _monotonic() - started
+            limit_s = float(own.cloud_check(settings, str(done.request["repo"]))["wait_s"])
+            if not wait or done.state not in (ASKED, PENDING) or waited_s + POLL_S > limit_s:
+                return dataclasses.replace(done, waited_s=waited_s)
+            if say is not None:
+                said = done.why[0] if done.why else PENDING
+                say(f"{said}; reading {done.branch} again in {POLL_S:g} s ({waited_s:.0f} s "
+                    f"of {limit_s:g} s waited)")
+            pause()
+    except quiet.Blocked:
+        if again and not again_now:
+            raise quiet.Blocked(done=[AGAIN]) from None
+        raise
+    finally:
+        if count is not None:
+            count.end()
 
 
 def _once(name: str, stage: str, *, by: str, settings, home: folders.Home, slug: str,
           again: bool, wait_s: float, at: str | None, env, say,
-          picked: set[tuple[str, str]], if_due: bool) -> CloudChecked:
+          picked: set[tuple[str, str]], if_due: bool,
+          pinned: tuple[str, str] | None = None) -> CloudChecked:
     """One pass of `check`: ask, or read once. `picked` holds each tip and merge-base
     whose pick was read and sends the build to the cloud; this pass adds its own. With
-    `if_due` it raises `checking._AlreadyChecked` for a run on record at the tip."""
+    `if_due` it raises `checking._AlreadyChecked` for a run on record at the tip. With
+    `pinned`, a tip and its merge-base, it asks for nothing: it reads the newest request
+    there, and refuses a build that is no longer there or has none."""
     where = write.Where(home.project, home.rounds_dir, slug)
     command = f"moxi rounds check {name} {stage}"
     found = _Found()
@@ -674,6 +713,10 @@ def _once(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
             return look.unmet
         if not again:
             found.request = asked_at(view.state, stage, tip=look.tip, base=look.merge_base)
+        if pinned is not None and (found.request is None or
+                                   pinned != (look.tip, look.merge_base)):
+            return Unmet(f"the build is no longer at {pinned[0][:12]} with a check asked "
+                         "there, so nothing is recorded", command)
         if found.request is not None:
             found.recorded = result_of(view.state, stage, found.request)
         return None
@@ -797,11 +840,11 @@ def refuse_elsewhere(*, urgent: bool, lane: str | None) -> None:
                           "--local too, to run the check outside the cloud")
 
 
-__all__ = ["REQUESTED", "UNFINISHED_EVENT", "NOTES_CHARS", "RESULT_FILE", "SKIP_CI", "RERUN_PASSED", "GREEN_EXITS",
+__all__ = ["REQUESTED", "UNFINISHED_EVENT", "AGAIN", "NOTES_CHARS", "RESULT_FILE", "SKIP_CI", "RERUN_PASSED", "GREEN_EXITS",
            "FETCH_TIMEOUT_S", "POLL_S", "PENDING", "UNUSABLE", "RESULT", "ASKED", "GREEN",
            "RED", "UNFINISHED", "branch_of", "requests", "results", "asked_at",
            "recorded", "result_of", "unfinished",
            "open_request", "open_requests", "every_open_request", "why_not", "Read",
            "ReadFailed", "read_result", "not_green", "is_unfinished", "why_unfinished",
            "not_run_there", "KeptHere", "why_here", "CloudChecked",
-           "check", "refuse_elsewhere"]
+           "check", "refuse_elsewhere", "storable"]

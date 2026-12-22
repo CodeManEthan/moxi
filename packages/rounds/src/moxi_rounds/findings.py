@@ -15,6 +15,11 @@ a report that may speak for it said so, not because of where it sits on a page.
 - `fixed`: fixed.
 - `no-action`: the checker judged it needs none.
 
+**Where an open finding goes** is set the same way: the newest report that lists it
+gives its `goes` (`report_block.GOES`). An open finding whose record has none, as a
+report recorded before the key was asked for has, goes to the lead (`report_block.LEAD`);
+a finding that is not open goes nowhere.
+
 **The lead's mark.** The lead may mark a `minor` or `note` finding fixed without a
 re-check, naming every commit of the fix (`fixes.fix`). A mark sets the finding's state
 as a report would, and the newest of the reports and marks that speak of a finding
@@ -47,6 +52,9 @@ from . import state as states
 VERIFY_BUILD = "verify-build"
 FINISH = "finish"
 
+#: Where an open finding the checker left for later goes.
+LATER = report_block.LATER
+
 #: The event of the lead's mark of a finding.
 MARKED = "finding.marked"
 
@@ -59,7 +67,9 @@ class Finding:
     """One finding of a build as the reports leave it: its `stage` and `id`, the
     `severity`, `state` and `text` the newest report listing it gave, the `step` whose
     report raised it, and `raised` and `set_by`, the lines of the report that raised it
-    and of the newest that listed it."""
+    and of the newest that listed it. `goes` is where an open finding goes, as the
+    newest report that listed it said, `report_block.LEAD` where it said nothing; None
+    for a finding that is not open."""
 
     stage: str
     id: str
@@ -69,6 +79,7 @@ class Finding:
     step: str
     raised: int
     set_by: int
+    goes: str | None = None
 
     @property
     def key(self) -> str:
@@ -82,7 +93,7 @@ class Finding:
     def data(self) -> dict:
         return {"id": self.key, "severity": self.severity, "state": self.state,
                 "text": self.text, "step": self.step, "raised": self.raised,
-                "set_by": self.set_by}
+                "set_by": self.set_by, "goes": self.goes}
 
 
 def within(state: states.State, build: builds.Build, n: int | None) -> bool:
@@ -134,7 +145,9 @@ def of_build(state: states.State, build: builds.Build, *,
             id_ = str(what["id"]).split(".", 1)[1]
             was = found.get(id_)
             if was is not None:
-                found[id_] = replace(was, state=str(what.get("state")), set_by=n)
+                marked = str(what.get("state"))
+                found[id_] = replace(was, state=marked, set_by=n, goes=(
+                    was.goes if marked == report_block.OPEN else None))
             continue
         for one in what.findings:
             id_ = one.get("id")
@@ -145,8 +158,18 @@ def of_build(state: states.State, build: builds.Build, *,
                 stage=build.stage, id=id_, severity=str(one.get("severity")),
                 state=str(one.get("state")), text=str(one.get("text")),
                 step=step_of(what) if was is None else was.step,
-                raised=what.n if was is None else was.raised, set_by=what.n)
+                raised=what.n if was is None else was.raised, set_by=what.n,
+                goes=_goes(one))
     return tuple(found.values())
+
+
+def _goes(listed: dict) -> str | None:
+    """Where a finding as a verdict's event lists it goes: its `goes` while it is open,
+    the lead's where the event gives none; None once it is not open."""
+    if listed.get("state") != report_block.OPEN:
+        return None
+    goes = listed.get("goes")
+    return goes if isinstance(goes, str) and goes else report_block.LEAD
 
 
 def marked_commits(state: states.State, build: builds.Build) -> frozenset[str]:
@@ -211,6 +234,6 @@ def taken(state: states.State, stage: str) -> frozenset[str]:
     return frozenset(used)
 
 
-__all__ = ["VERIFY_BUILD", "FINISH", "MARKED", "Finding", "within", "verdicts_of",
+__all__ = ["VERIFY_BUILD", "FINISH", "LATER", "MARKED", "Finding", "within", "verdicts_of",
            "marks_of", "step_of", "of_build", "of_stage", "marked_commits",
            "why_not_counted", "taken"]

@@ -89,11 +89,42 @@ def test_a_subagents_header_carries_its_parent_and_sidecar_labels(tmp_path):
     assert header.parent == t.session_id and header.agent_id == "a01"
     assert header.labels == {"agent_type": "Explore", "description": "Look into it",
                              "tool_use_id": "toolu_1", "spawn_depth": 2,
-                             "parent_agent_id": "a00", "workflow_id": None}
+                             "parent_agent_id": "a00", "workflow_id": None,
+                             "plugin_steered": None}
     # A sidecar that cannot be read costs its labels, not the header.
     broken = header_of(Source("claude", str(wf.path), t.session_id, "a02")).labels
     assert broken["agent_type"] is None and broken["workflow_id"] == "wf_abc"
     assert sidecar_labels(bare.path)["description"] is None
+
+
+@pytest.mark.parametrize("said,steered", [
+    (True, True), (False, False), ("true", None), (1, None), (None, None), ({}, None)])
+def test_a_sidecars_plugin_mark_is_read_as_a_boolean_alone(tmp_path, said, steered):
+    t = ClaudeTranscript(tmp_path)
+    sub = t.subagent("a01")
+    sub.sidecar["pluginSteered"] = said
+    sub.user()
+    t.user()
+    t.write()
+    assert sidecar_labels(sub.path)["plugin_steered"] is steered
+    header = header_of(Source("claude", str(sub.path), t.session_id, "a01"))
+    assert header.labels["plugin_steered"] is steered
+
+
+def test_a_sidecar_that_does_not_say_leaves_the_plugin_mark_unknown(tmp_path):
+    t = ClaudeTranscript(tmp_path)
+    unsaid = t.subagent("a01")
+    unsaid.user()
+    bare = t.subagent("a02", sidecar=False)
+    bare.user()
+    broken = t.subagent("a03", sidecar='{"pluginSteered": true')
+    broken.user()
+    listed = t.subagent("a04", sidecar="[true]")
+    listed.user()
+    t.write()
+    for sub in (unsaid, bare, broken, listed):
+        assert sidecar_labels(sub.path)["plugin_steered"] is None
+    assert sidecar_labels(tmp_path / "nowhere" / "agent-a05.jsonl")["plugin_steered"] is None
 
 
 # --- Codex headers -----------------------------------------------------------------------

@@ -10,8 +10,12 @@ launch's session name is made from, `names`). Seats and project presets are a fi
 
 `check(text)` is the announcement's `CONFIG_CHECK`: the schema's reader over the text,
 then the rules the schema can't say: that neither relaunch environment list holds
-`MOXI_USAGE_STATE_HOME`, and that each `declare.names` pattern is one `name_patterns`
-reads. `moxi config set` runs it before it writes.
+`MOXI_USAGE_STATE_HOME`, that each `declare.names` pattern is one `name_patterns`
+reads, and that `allow.enabled`, `allow.agents` and `allow.door` change in an agent's
+process only by a change the user approved (`allow.check_change`, exit 3; the file as it
+stands is compared, a missing or unreadable one read as the shipped values, and the
+process is read only when one of the three differs). `moxi config set` runs it before it
+writes. `allow.wait_hours`, 1 to 24, is read as the nearer end when outside.
 """
 
 from __future__ import annotations
@@ -51,11 +55,14 @@ def _check_relaunch_env(found: Mapping[str, object], where: object) -> None:
 
 def check(text: str) -> None:
     """The whole check of a config file's text: the schema, the relaunch environment's
-    canonical-store fence and the `declare.names` patterns. Raises
+    canonical-store fence, the `declare.names` patterns and the allow list's keys. Raises
     `moxi.config.ConfigError`."""
     found = check_text(MODULE, schema(), text)
     _check_relaunch_env(found, found.file)
     names_problem(found)
+    from . import allow
+
+    allow.check_change(found, found.file)
 
 
 def current() -> Settings:

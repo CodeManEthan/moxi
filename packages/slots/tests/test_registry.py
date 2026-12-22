@@ -7,9 +7,11 @@ import os
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
+from moxi import files
 from moxi_dev.testing import PROC_WAIT_S
 from moxi_slots import places, registry
 from moxi_slots.errors import Refused, RegistryError, TryAgain
@@ -95,6 +97,75 @@ def test_a_registry_slots_cannot_read_raises_naming_the_file(text):
     places.registry().write_text(text)
     with pytest.raises(RegistryError, match="slots.json"):
         registry.read()
+
+
+class HeldClock:
+    """The core retry's clock, held by the test: a sleep moves it on at once."""
+
+    def __init__(self):
+        self.now = 0.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+
+@pytest.fixture
+def refused_read(monkeypatch):
+    """A written registry whose read is refused with `PermissionError` while `left[0]` is
+    above 0, each refusal taking one off; `tries` holds the held clock's time of each try.
+    `system(windows=...)` sets the system the core's retry believes it runs on."""
+    registry.write(Registry({3: Row(100.0, "review")}))
+    target = places.registry()
+    clock = HeldClock()
+    monkeypatch.setattr(files, "time", clock)
+    left = [0]
+    tries: list[float] = []
+    real = Path.read_text
+
+    def read_text(self, *args, **kwargs):
+        if self == target:
+            tries.append(clock.now)
+            if left[0] > 0:
+                left[0] -= 1
+                raise PermissionError(13, "Permission denied", str(self))
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+
+    def system(*, windows: bool) -> None:
+        monkeypatch.setattr(files, "_WINDOWS", windows)
+
+    return left, tries, clock, system
+
+
+def test_a_read_refused_while_windows_replaces_the_file_is_tried_again(refused_read):
+    left, tries, clock, system = refused_read
+    system(windows=True)
+    left[0] = 2
+    assert registry.read().by_name("review") == 3
+    assert len(tries) == 3 and left[0] == 0
+    assert clock.now < files.REPLACE_RETRY
+
+
+def test_a_read_refused_past_the_retry_window_raises_naming_the_file(refused_read):
+    left, tries, clock, system = refused_read
+    system(windows=True)
+    left[0] = 10_000
+    with pytest.raises(RegistryError, match="slots.json"):
+        registry.read()
+    assert len(tries) > 1 and clock.now >= files.REPLACE_RETRY
+
+
+def test_a_read_refused_elsewhere_than_windows_is_tried_once(refused_read):
+    left, tries, clock, system = refused_read
+    system(windows=False)
+    left[0] = 1
+    with pytest.raises(RegistryError, match="slots.json"):
+        registry.read()
+    assert len(tries) == 1 and clock.now == 0.0
 
 
 def test_registry_v3_writes_v3_only_while_a_backend_record_or_job_is_present():

@@ -228,6 +228,8 @@ mark, and that read clears the message's wait.
 | `moxi comms explain <name> [id]` | why a message did or didn't land |
 | `moxi comms notices [--json]` | message copies that expired undelivered and still need explicit resolution, newest first |
 | `moxi comms notices --resolve <message-id> <recipient> --as <name>` | mark one expiry obligation resolved, keeping its history |
+| `moxi comms unseen [--json]` | messages sent into a session's terminal that haven't shown there, also with the daemon down |
+| `moxi comms unseen --send-again\|--let-go <message-id> <recipient> --as <name>` | send one of them again, or let it go so the messages behind it move |
 | `moxi comms cache` | how cold each agent's prompt cache is (for the callers `[policy] cache_callers` names) |
 | `moxi comms doctor` | what this machine resolved, and whether the daemon answers |
 | `moxi comms whoami` | which comms identity this session holds |
@@ -346,6 +348,19 @@ obligation for that copy and tries a non-expiring, owner-only notice under
 `queued`, `delivered` or `refused`. `moxi comms notices` and the Comms page show the same
 unresolved list newest first. Resolving one with `moxi comms notices --resolve
 <message-id> <recipient> --as <name>` timestamps its record rather than deleting it.
+
+Some sessions' harnesses take a message into their own terminal, through a tool that may
+take a text and never show it, or show it much later. For such a session, a message that
+was sent into its terminal and hasn't shown there is unseen. comms never sends it again by
+itself: after 5 minutes it tells the message's sender and the operator's connector (or
+the queue owner) once, under `comms-notices`, and someone chooses. A notice that is itself
+unseen is told to the connector alone, and `moxi doctor` lists what nobody could be told
+of. `moxi comms unseen` lists the unseen messages. `--send-again <message-id> <recipient> --as <name>` sends it
+again (if it was only late, it then shows twice), and `--let-go` ends it there, so the
+messages behind it move. The first choice counts, and a message that showed before
+anyone chose stays shown. Mail such a session hasn't taken in 5 minutes is told the same
+way, with the reason, and needs no choice. This applies only to sessions whose harness
+takes messages in its own terminal.
 
 Every new `moxi comms send` says what it wants back with `--posture`: `none` (no reply; a
 reply to it is refused), `optional` (a reply only if the recipient has something to add;
@@ -747,7 +762,7 @@ items: the line itself is what needs you.
 With its `connector` extra, comms serves four tools to the Claude apps
 through the connector, Moxi's public MCP host: `agents`, `send`, `check_messages` and
 `send_and_wait`, sending and reading as one name of their own, `[connector] identity`
-(`claude-app` by default).
+(`claude-app` by default), or as one of several ("Several names" below).
 
 ```sh
 moxi install comms --with connector
@@ -797,6 +812,46 @@ kept one takes its place again and the same mail rings it at once, with no try c
 was refused before, the `claude` command couldn't be found or started when last tried, or
 the id is saved and not tested yet. It rings nothing to find out, and says nothing of it
 while `ring_chat` is off or with a connector without interface 10.
+
+### Several names
+
+One connector can act for several comms names: `[connector] identity` (the default
+name) and each name in `[connector] identities`, at most 7 more. Each listed name is a
+standing global name, bound as `connector` on a connection of its own, with its own mail,
+its own chat address and its own ring state. A call assistant can so read and send under
+a name of its own beside `claude-app`:
+
+```sh
+moxi config set comms connector.identities '["claude-call"]'
+```
+
+The connector reads the list at its start, so restart it after a change.
+
+A chat picks its name by its Moxi identifier, the one it passes to `startup`. Each of the
+four tools takes it as an optional `identifier`, and `startup` hands it to comms for the
+`mail` section and the session id:
+
+- an identifier that is a listed name acts for that name: its tools read and settle
+  only that name's mail and send as that name, its `Mail for you` line names that name,
+  and its session id becomes that name's chat address, which that name's mail rings;
+- an identifier that names no listed name (a chat for another assistant or a project),
+  or none, acts for `identity`, exactly as a call does with one name. So a chat that
+  drops or misspells its identifier reads and sends as `identity`. `startup` itself
+  refuses a call with no identifier and records nothing; with one that names no listed
+  name, it records the chat's session as `identity`'s chat address, which `identity`'s
+  mail then rings until `identity`'s own chat runs `startup` again;
+- an identifier that isn't a Moxi identifier is refused `bad-input`, and nothing is sent
+  or read;
+- on a connector older than provider interface 6, a listed name other than `identity`
+  waits unbound, its mail waiting in comms, and a call naming it is refused
+  `needs-interface-6`. `startup`'s line there names no name, and `startup` records no
+  chat's session while names are listed.
+
+List a name before you give a chat its identifier: until the name is listed, that chat
+acts for `identity`. A name taken out of the list is unbound at the next start and stays
+a standing name; its mail waits for it. Each listed name's sends count as a person's for
+the asks gate, as `identity`'s do. The identifier picks a name; it is not a lock:
+`docs/security.md` says what that means.
 
 ### Rings
 
@@ -1003,8 +1058,20 @@ they don't count. They count from:
   message.
 - you, from a message sent under the operator's name.
 
-No command, tool or page of comms writes the line in this version, and every send refuses
-a message whose own text ends in one.
+Only structured inputs write the line, never a message's text:
+
+- the connector's `send` tool and a session's comms `send` and `reply` tools take
+  `words` (the quotes) and `asked` (the question); `asked` without `words` is refused.
+  A relay of your words uses one of them; the connector's `send_and_wait` takes neither.
+- the page's send box sends what you type as your words, one quote per line with
+  something in it. A message of more than 8 such lines, or more than 1,800 characters,
+  goes as ordinary text with no words line, and `operator_words` says why it carries
+  none.
+- `moxi_comms.api.send` and `check` take `words` and `asked` as keywords.
+
+`moxi comms send` and `moxi comms reply` never write it: a shell can change quotes and
+characters on the way, without a mark. Every send refuses a message whose own text ends
+in a words line (`words-line`), and words that can't go on one (`words-shape`).
 
 **What it doesn't prove.** The line is text, and comms knows only who sent the message.
 

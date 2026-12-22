@@ -779,7 +779,8 @@ def test_a_send_end_to_end_then_take_back(page_shell, rig, ui_contexts):
     expect(box.locator("textarea")).to_have_value("")
     # Posted as him, to planner.
     posted = last(rig)
-    assert machine_line.parse(posted.content).text == "The parser change is yours."
+    assert machine_line.parse(posted.content).text == (
+        'The parser change is yours.\n::words {"said": ["The parser change is yours."]}')
     assert machine_line.parse(posted.content).recipients == ("planner",)
     held = root.locator('[data-line="held"]')
     expect(held).to_contain_text(re.compile(rf"{T} from you · The parser change is yours\."))
