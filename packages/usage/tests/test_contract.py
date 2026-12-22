@@ -75,3 +75,16 @@ def test_interface_16_exports_the_usage_cli_stamp_and_its_levels():
     assert "MOXI_USAGE_CLI" in module.INTERNAL_ENV
     assert "MOXI_USAGE_CLI" in module.SESSION_ENV
     assert not modules.load("usage", interface=17).ok
+
+
+def test_interface_18_exports_the_models_a_session_was_told_of():
+    from moxi import modules
+    from moxi_usage import estimates, module
+
+    assert 18 in module.INTERFACES
+    found = modules.load("usage", interface=18)
+    assert found.ok, found.state
+    assert found.api.session_estimates is estimates.session_estimates
+    assert found.api.SessionEstimate is estimates.SessionEstimate
+    assert {"SessionEstimate", "session_estimates"} <= set(found.api.__all__)
+    assert not modules.load("usage", interface=17).ok

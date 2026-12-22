@@ -38,6 +38,10 @@
 # Firefox on Linux, and ui's and cache's in Chromium on Windows and macOS and in WebKit
 # on macOS. They run in the full workspace, every package with every extra, as
 # `moxi-dev check` installs it: the tests are written against it.
+# A package the pick's table splits runs its Linux browser tests in parts, each a job
+# named `browser (<package>, <engine>, k of n)`; one that isn't keeps the job
+# `browser (<package>, <engine>)`. The job `browser (every part)` fails the run when a
+# browser job the pick gave is missing, listed twice or skipped.
 # A newer push to a ci/ or ci-full/ branch cancels the run of that branch still going; a
 # run of any other ref shares its concurrency group with no other run, so none of main's
 # or a tag's is ever cancelled. Every job skips the push that deletes a branch.
@@ -376,14 +380,17 @@ jobs:
     # Chromium and Firefox on Linux. moxi-dev check runs them only where Chromium is
     # installed, which the linux job's runner is not. Each runs from its package's
     # directory in the full workspace, every package with every extra, which is what
-    # moxi-dev check syncs.
+    # moxi-dev check syncs. The pick gives one row per package, engine and part: a
+    # package the pick's table splits runs in parts side by side, each part every nth of
+    # its browser tests (MOXI_TEST_PART), so each stays inside the limit.
     needs: pick
     if: ${{ !github.event.deleted && needs.pick.outputs.browser != '[]' }}
     strategy:
       fail-fast: false
       matrix:
-        package: ${{ fromJSON(needs.pick.outputs.browser) }}
-        engine: [chromium, firefox]
+        include: ${{ fromJSON(needs.pick.outputs.browser) }}
+    # Named by the row's name alone: GitHub otherwise adds every matrix value.
+    name: ${{ matrix.name }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -433,16 +440,47 @@ jobs:
             "") echo "fc-match found no font for Adwaita Sans"; exit 1 ;;
             *Adwaita*) echo "this runner has Adwaita, so the layouts would not meet a fallback face"; exit 1 ;;
           esac
+      # A part that holds no test ends with pytest's exit code 5, which fails the job.
+      # The slowest tests are listed at the end of the log.
       - name: the browser tests
         working-directory: packages/${{ matrix.package }}
-        run: uv run --locked --all-packages --all-extras pytest -m browser --ui-browser ${{ matrix.engine }} -n auto --ui-traces ui-traces
+        env:
+          MOXI_TEST_PART: ${{ matrix.part }}
+        run: uv run --locked --all-packages --all-extras pytest -m browser --ui-browser ${{ matrix.engine }} -n auto --durations=20 --ui-traces ui-traces
       - name: a failed test's Playwright traces
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: ui-traces-${{ matrix.package }}-${{ matrix.engine }}
+          name: ${{ matrix.traces }}
           path: packages/${{ matrix.package }}/ui-traces
           if-no-files-found: ignore
+
+  browser-every-part:
+    # Counts the run's browser jobs against the rows the pick gave, by
+    # tools/ci/every_part.py: it fails when a job is missing, listed twice or skipped, so
+    # a reader that matches the browser jobs by the pattern browser (*) reads that run as
+    # red. A browser job that failed is red by itself and this one passes. It runs
+    # whenever the pick gave browser rows and the run isn't cancelled, after a failed
+    # browser job too, and reads the run's latest jobs with the job's own token.
+    needs: [pick, browser]
+    if: ${{ !cancelled() && !github.event.deleted && needs.pick.result == 'success' && needs.pick.outputs.browser != '[]' }}
+    name: browser (every part)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9  # v9.0.0
+        with:
+          version: "0.12.19"
+          python-version: "3.12"
+      - name: every browser job the pick gave, each once and none skipped
+        env:
+          ROWS: ${{ needs.pick.outputs.browser }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: uv run --no-project --python 3.12 python tools/ci/every_part.py
 
   browser-other:
     # ui's and cache's tests in Chromium on Windows and macOS, and in WebKit on macOS, in

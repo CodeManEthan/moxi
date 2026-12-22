@@ -33,7 +33,8 @@ tz)` that returns a `Report`:
 Beside the reports, `session_context` and `session_contexts` read how full a session's
 context was at its newest request, one session at a time, `session_resume` what a cold
 resume would pay to write that context again, and `harness_sums` sums each harness's
-requests over several spans of time in one connection.
+requests over several spans of time in one connection, and `account_sums` one usage
+account's requests the same way.
 
 **What a report reads.** Only the requests that hold their key's claim (`won = 1`), joined
 to their files, through the `requests_won_ts` index for a time range (the `session`
@@ -102,8 +103,8 @@ _SESSION_SQL = "COALESCE(f.parent_session, f.session_id, 'file:' || f.id)"
 #: Whether a file is a session's main file, not a subagent's, a workflow's or a child's.
 _MAIN_FILE_SQL = "(f.kind = 'main' AND f.parent_session IS NULL)"
 #: Requests whose `unknown` names input, cache read or output; or a cache-write column.
-_CORE_UNKNOWN = ("input", "cache_read", "output")
-_WRITE_UNKNOWN = ("cache_write", "cache_write_1h")
+_CORE_UNKNOWN = cost.CORE_CLASSES
+_WRITE_UNKNOWN = cost.WRITE_CLASSES
 #: One request's fresh input and 5-minute write, floored at 0: the grouped query sums
 #: them and the requests report reads them per request, so both price the same terms.
 _FRESH_SQL = ("MAX(COALESCE(r.input, 0) - COALESCE(r.cache_read, 0)"
@@ -315,11 +316,14 @@ class _Query:
     session: str | None = None
     agent: str | None = None
     work_dir: tuple[str, ...] = ()
+    #: The usage account whose files the rows are of (`files.usage_account_id`), or None.
+    usage_account: str | None = None
 
     def where(self, *, claimed: bool = True) -> tuple[str, list[Any]]:
         """The `WHERE` text over `r` and `f` and its arguments: the claimed requests (every
         copy, with `claimed` false) in range, under the filters, of the session and, when
-        `agent` is set, of that agent's files."""
+        `agent` is set, of that agent's files, and of the usage account's files when
+        `usage_account` is set."""
         # One session's read goes by its files and their requests' primary key; the `+`
         # keeps SQLite from taking the won-and-time index over the whole index instead.
         clauses, args = [], []
@@ -341,6 +345,9 @@ class _Query:
         if self.model is not None:
             clauses.append(f"{MODEL_SQL} = ?")
             args.append(self.model)
+        if self.usage_account is not None:
+            clauses.append("f.usage_account_id = ?")
+            args.append(self.usage_account)
         if self.session is not None:
             agent = f" AND {_AGENT_SQL} = ?" if self.agent is not None else ""
             clauses.append(f"r.file_id IN (SELECT f.id FROM files f WHERE {_SESSION_SQL} = ?"
@@ -439,9 +446,10 @@ def _unknown_sql(names: Iterable[str]) -> str:
 
 
 def _grouped_sql(query: _Query, keys: Mapping[str, str], sizes: list[int],
-                 edges: list[float]) -> tuple[str, list[Any]]:
+                 edges: list[float], *, names: bool = False) -> tuple[str, list[Any]]:
     """The grouped query and its arguments. Every group column has an alias no table
-    column has, so `GROUP BY` cannot read a table's column of the same name."""
+    column has, so `GROUP BY` cannot read a table's column of the same name. With
+    `names`, each group also joins its requests' `unknown` texts."""
     where, args = query.where()
     columns = [f"{expr} AS k_{n}" for n, expr in enumerate(keys.values())]
     group = [f"k_{n}" for n in range(len(keys))]
@@ -461,6 +469,7 @@ def _grouped_sql(query: _Query, keys: Mapping[str, str], sizes: list[int],
         f" {_unknown_sql(_CORE_UNKNOWN)} AS unknown_core,"
         f" {_unknown_sql(_CORE_UNKNOWN + _WRITE_UNKNOWN)} AS unknown_any,"
         f" {_unknown_sql(_WRITE_UNKNOWN)} AS unknown_write"
+        f"{', GROUP_CONCAT(DISTINCT r.unknown) AS unknown_names' if names else ''}"
         " FROM requests r JOIN files f ON f.id = r.file_id"
         f" WHERE {where}"
         f" GROUP BY {', '.join(group)}")
@@ -469,20 +478,22 @@ def _grouped_sql(query: _Query, keys: Mapping[str, str], sizes: list[int],
 
 def grouped(conn: sqlite3.Connection, query: _Query, keys: Mapping[str, str],
             table: Table, *, span: tuple[float | None, float | None] | None = None,
-            ) -> list[tuple[dict[str, Any], cost.Priced, dict[str, Any]]]:
+            names: bool = False) -> list[tuple[dict[str, Any], cost.Priced, dict[str, Any]]]:
     """The claimed requests in range, summed per report key and price group, and priced.
 
     `keys` maps a name to its SQL expression over `r` (requests) and `f` (files). Each
     result is `(key values, the group's price, the group's facts)`, where the facts hold
     its model, provider, provenance, first and last time, harness cost, prompt-size
-    bound (`size`) and price period (`period`, an index into this call's edges). `span`
-    is the range `_span` gives, when the caller has it already.
+    bound (`size`), price period (`period`, an index into this call's edges) and the
+    token columns its requests name in their `unknown` (`unknown`, sorted), which only
+    a call with `names` reads, so the other reports' query stays as it was. `span` is
+    the range `_span` gives, when the caller has it already.
     """
     lo, hi = span if span is not None else _span(conn, query)
     edges = _periods(table, lo, hi)
     sizes = _size_bounds(conn, query, table, [0.0 if lo is None else lo, *edges])
-    sql, args = _grouped_sql(query, keys, sizes, edges)
-    names = list(keys)
+    sql, args = _grouped_sql(query, keys, sizes, edges, names=names)
+    columns = list(keys)
     out = []
     for row in conn.execute(sql, args):
         model, provider = row["g_model"], row["g_provider"]
@@ -492,13 +503,19 @@ def grouped(conn: sqlite3.Connection, query: _Query, keys: Mapping[str, str],
         sums = Sums(**{name: row[name] or 0 for name in Sums.__dataclass_fields__})
         priced = cost.price(sums, facts, defaults, size=row["g_size"],
                             service_tier=row["g_tier"], speed=row["g_speed"])
-        values = {name: row[f"k_{n}"] for n, name in enumerate(names)}
+        values = {name: row[f"k_{n}"] for n, name in enumerate(columns)}
         extra = {"model": model, "provider": provider, "facts": facts, "sums": sums,
                  "first_ts": row["first_ts"], "last_ts": row["last_ts"],
                  "harness_cost": row["harness_cost"], "size": row["g_size"],
-                 "period": row["g_period"]}
+                 "period": row["g_period"],
+                 "unknown": _unknown_names(row["unknown_names"]) if names else ()}
         out.append((values, priced, extra))
     return out
+
+
+def _unknown_names(text: str | None) -> tuple[str, ...]:
+    """The token columns named in a group's `unknown` texts, joined by commas, sorted."""
+    return tuple(sorted(set(text.split(",")))) if text else ()
 
 
 def explain(conn: sqlite3.Connection, *, since: Any = None, until: Any = None,
@@ -855,19 +872,6 @@ class Resume:
                 "reason": self.reason}
 
 
-def _size(tokens: int, tiers: Any) -> int:
-    """The prompt-size bound a prompt of `tokens` falls in: the highest `above_tokens` of
-    `tiers` it is above, else 0, as the reports bound a request's prompt."""
-    found = [0]
-    if isinstance(tiers, Mapping):
-        for tier in tiers.values():
-            above = tier.get("above_tokens") if isinstance(tier, Mapping) else None
-            if isinstance(above, (int, float)) and not isinstance(above, bool) \
-                    and tokens > above:
-                found.append(int(above))
-    return max(found)
-
-
 def _resume(conn: sqlite3.Connection, harness: str, session_id: str, tokens: int,
             name: str | None, provider: str | None, ts: float | None, speed: str | None,
             service_tier: str | None, table: Table) -> Resume:
@@ -885,7 +889,7 @@ def _resume(conn: sqlite3.Connection, harness: str, session_id: str, tokens: int
     one = 1 if write == "1h" else 0
     sums = Sums(requests=1, input=tokens, cache_write=tokens, write_5m=tokens * (1 - one),
                 cache_write_1h=tokens * one)
-    priced = cost.price(sums, facts, defaults, size=_size(tokens, facts.tiers),
+    priced = cost.price(sums, facts, defaults, size=cost.size_bound(tokens, facts.tiers),
                         service_tier=service_tier, speed=speed)
     if not priced.priced:
         return Resume(None, write, name,
@@ -1018,6 +1022,69 @@ def harness_sums(spans: Iterable[tuple[float, float]], *,
                                 lambda k, e: {"harness": k["harness"]})
             out.append({name: _json((rows.get((name,)) or _Row({"harness": name})).done())
                         for name in HARNESSES})
+    finally:
+        conn.close()
+    return out
+
+
+class _SpanRow(_Row):
+    """A report row that also keeps the token columns its requests left unknown
+    (`absent_classes`, by `cost.TOKEN_CLASSES`; the cache-write columns not where a
+    provider rule stood in for them) and the unknown rows of its unpriced groups."""
+
+    def __init__(self, values: Mapping[str, Any]):
+        super().__init__(values)
+        self.absent: set[str] = set()
+        self.unpriced_unknown_rows = 0
+
+    def add(self, priced: cost.Priced, extra: Mapping[str, Any]) -> None:
+        super().add(priced, extra)
+        absent = set(extra["unknown"]) & set(cost.TOKEN_CLASSES)
+        if priced.rule:
+            absent -= set(cost.WRITE_CLASSES)
+        self.absent |= absent
+        if not priced.priced:
+            self.unpriced_unknown_rows += priced.unknown_rows
+
+    def done(self, **kwargs: Any) -> dict[str, Any]:
+        row = super().done(**kwargs)
+        row["absent_classes"] = [name for name in cost.TOKEN_CLASSES if name in self.absent]
+        row["unpriced_unknown_rows"] = self.unpriced_unknown_rows
+        return row
+
+
+def account_sums(usage_account: str, spans: Iterable[tuple[float, float]], *,
+                 env: Mapping[str, str] | None = None, table: Table | None = None,
+                 ) -> list[dict[str, Any]] | None:
+    """One usage account's claimed requests in each span `(since, until)` of epoch
+    seconds, `since` included and `until` excluded, from the index as it is, in one
+    connection: one total per span, the requests of files whose `usage_account_id` is
+    `usage_account`. Each is a report row's sums with `cost`, `unpriced_models`,
+    `complete`, `rules` and `provenance` (`as_dict()` form: an unknown cost is left out
+    and named in `unknown`), `absent_classes`, the token columns its requests name in
+    their `unknown` (by `cost.TOKEN_CLASSES`, the cache-write ones left out where a
+    provider rule stood in), and `unpriced_unknown_rows`, the unknown rows of its unpriced
+    groups. A span with nothing in it sums to 0. None when there is no index at this
+    usage's version; raises `moxi.store.StoreTooNew` for one a newer usage wrote."""
+    from . import store
+
+    wanted = list(spans)
+    if not readable(env):
+        return None
+    current = _table(table)
+    # one query, its range set per span: spans are epoch seconds and nothing is cut by
+    # day, so no zone is read
+    base = replace(_query(None, None, None, None, None, "UTC"), usage_account=usage_account)
+    conn = store.connect(env=env, create=False)
+    try:
+        out = []
+        for since, until in wanted:
+            total = _SpanRow({})
+            if until > since:
+                query = replace(base, since=float(since), until=float(until))
+                _fold(grouped(conn, query, {}, current, names=True), lambda k, e: (),
+                      lambda k, e: {}, make=_SpanRow, total=total)
+            out.append(_json(total.done(provenance=True)))
     finally:
         conn.close()
     return out

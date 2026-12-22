@@ -1,50 +1,92 @@
-"""Comparable usage points, account calibration, burn, and recent job profiles.
+"""Usage points: each usage account's plan windows, what a job costs on them, burn, fill
+and recent work profiles, all in points of one window.
 
-One usage point is bundle v1: 1,000 fresh-input tokens, 10,000 cache-read
-tokens, 800 cache-write tokens, and 200 output tokens.  Each reported class is
-one quarter of a point at its bundle quantity.  Missing classes stay missing;
-they are never replaced by zero.
+A usage point is one percent of one usage account's window, so every window of every
+account holds 100. A window's used points are the provider's used percent and its left
+points are 100 less that, never below 0, both from a fresh reading only (state `fresh`,
+no older than `limits.max_age_s`). They need no rate: they are `measured`, and their
+three bounds are equal.
 
-The planner reads the account-aware token index and limits store as they stand.
+What a job costs on a window is its weighted size times that window's percent per size.
+The weighted size of a group of requests is what the cost tracker prices it at
+(`moxi_usage.cost`, over the model table in effect): fresh input, cache reads, 5-minute
+and 1-hour cache writes and output at the exact model's own prices, tiers included. It
+is worked out at each read and never stored, so a price update or a `[[model]]` row
+reweighs old and new requests alike, and is never shown.
+
+**The rate.** Per usage account, plan epoch and window, each climb of the provider's
+percent (`spend.climb_pairs`) is set against the account's whole indexed flow over the
+same half-open interval (`moxi_usage.reports.account_sums`). Only a complete interval
+enters the fit: no request with a token count left out, and every group priced. The rate
+is one nonnegative percent per size: typical is the pooled one, all complete movement
+over all complete size; conservative is the highest (the largest cost and burn, the
+earliest fill) and optimistic the lowest, each widened by the reading's quantum. A first
+rate needs `MIN_INTERVALS` complete intervals and `MIN_QUANTA` percentage points of
+movement; percentages never cross a plan epoch. A climb with no local flow shows that
+something elsewhere spent the plan: it counts only through the pooled rate. When the
+newest three complete intervals don't overlap the active ones, the rate is `changed`
+and every cost, burn and fill of that window is unknown.
+
+**Unknown is never 0.** A size with tokens of a model the table can't price is unknown,
+and that model is named. A group whose request left a token class out is partial: its
+reported classes are weighed and the result is an `estimate` naming the absent classes.
+Where a provider rule stands in for an unknown cache-write count, the tracker's pricing
+and the rule's name are kept and the rows are not partial. An account whose harness has
+no usage reader has no used or left points; Antigravity's windows each count a group of
+its models it does not name, so they have used and left points and no rate.
+
+**Labels.** Every derived number carries `configured` (a price row of usage's config
+priced one of its requests), `estimate` (fitted, partial or projected), `local-only`
+(what this machine's index sees of an account or a label), or `measured` alone when
+none of those applies.
+
+**Work profiles.** `work_profiles` holds the one rule for what a profile is: the ended
+runs of one work label as one harness ran them, on any of its accounts, in the last
+`PROFILE_DAYS` days. A run whose `outcome` says it started no turn (`NO_TURN_OUTCOMES`)
+is no job unless a model's tokens were recorded for it. A run with no end recorded is
+counted beside the profile and not in it. The profile's typical, low and high sizes stand
+only when every job has a size.
+
+The planner reads the account-aware token index and the readings store as they stand.
 It changes neither job observations nor provider readings.
 """
 
 from __future__ import annotations
 
-import hashlib
-import json
 import math
 import sqlite3
 import statistics
 import time
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
-from typing import Any, ClassVar
+from dataclasses import dataclass, replace
+from typing import Any
 
-from . import accounts, readings, spend
-
-BUNDLE_VERSION = 1
-BUNDLE_QUANTITIES: Mapping[str, int] = {
-    "cache_read": 10_000,
-    "cache_write": 800,
-    "fresh_input": 1_000,
-    "output": 200,
-}
-TOKEN_CLASSES = ("fresh_input", "cache_read", "cache_write", "output")
-_BUNDLE_DOCUMENT = {
-    "quantities": {name: BUNDLE_QUANTITIES[name] for name in TOKEN_CLASSES},
-    "version": BUNDLE_VERSION,
-}
-BUNDLE_FINGERPRINT = hashlib.sha256(
-    json.dumps(_BUNDLE_DOCUMENT, sort_keys=True, separators=(",", ":")).encode()
-).hexdigest()
+from . import accounts, cost, harnesses, readings, spend
+from . import windows as window_names
 
 PROVENANCE_LABELS = frozenset({"configured", "estimate", "local-only", "measured"})
 MIN_INTERVALS = 5
 MIN_QUANTA = 3.0
-MODEL_BLIND = "model-blind"
-#: Provider counters with a documented unit and period. No current harness exposes one.
-_PROVIDER_COUNTER_PERIODS: Mapping[tuple[str, str], str] = {}
+#: How far back a work profile looks, in days.
+PROFILE_DAYS = 30
+#: The run outcomes that say a run started no turn.
+NO_TURN_OUTCOMES = ("launch-failed", "synthetic-error")
+NO_READER = "no usage reader"
+NO_SUCH_WINDOW = "no such window"
+NO_WINDOW_YET = "no reading and no plan window"
+NO_INDEX = "there is no token index"
+NO_TOKENS = "no tokens were recorded"
+#: The harnesses whose windows each count a group of the account's models that the
+#: source doesn't name, and why such a window has no rate.
+UNNAMED_GROUPS: Mapping[str, str] = {
+    harnesses.ANTIGRAVITY: "Antigravity names no models for the group",
+}
+#: The fix for a model with no price.
+PRICE_FIX = ("add its published price to the model table (`moxi usage prices update`, "
+             "or a `[[model]]` row in usage's config)")
+
+#: The clock every read without a `now` takes.
+_clock = time.time
 
 
 def _as_labels(values: Iterable[str]) -> tuple[str, ...]:
@@ -58,7 +100,10 @@ def _as_labels(values: Iterable[str]) -> tuple[str, ...]:
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class ProvenancedNumber:
-    """One derived number and the evidence boundary that qualifies it."""
+    """One derived number and the evidence boundary that qualifies it. `absent_classes`
+    names the token classes (`cost.TOKEN_CLASSES`) it was worked out without;
+    `uncertainty` names what else qualifies it, such as a provider rule that stood in
+    for a count."""
 
     value: float | None
     provenance_labels: tuple[str, ...]
@@ -69,7 +114,7 @@ class ProvenancedNumber:
         object.__setattr__(self, "provenance_labels", _as_labels(self.provenance_labels))
         object.__setattr__(self, "uncertainty", tuple(sorted(set(self.uncertainty))))
         absent = tuple(sorted(set(self.absent_classes)))
-        if any(name not in TOKEN_CLASSES for name in absent):
+        if any(name not in cost.TOKEN_CLASSES for name in absent):
             raise ValueError("absent_classes contains an unknown token class")
         object.__setattr__(self, "absent_classes", absent)
         if self.value is not None and not math.isfinite(float(self.value)):
@@ -89,163 +134,160 @@ class ProvenancedNumber:
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
-class NormalizedTokenVector:
-    """The four conversion classes, with ``None`` for a class not reported."""
+class PointBounds:
+    """One figure in a window's points: typical, conservative and optimistic."""
 
-    fresh_input: int | None = None
-    cache_read: int | None = None
-    cache_write: int | None = None
-    output: int | None = None
-    contract_errors: tuple[str, ...] = ()
-
-    def __post_init__(self) -> None:
-        for name in TOKEN_CLASSES:
-            value = getattr(self, name)
-            if value is not None and (isinstance(value, bool) or not isinstance(value, int)
-                                      or value < 0):
-                raise ValueError(f"{name} must be a nonnegative whole number or None")
-        object.__setattr__(self, "contract_errors",
-                           tuple(sorted(set(self.contract_errors))))
-
-    @classmethod
-    def from_request(cls, request: Any, harness: str) -> NormalizedTokenVector:
-        """Normalize one sessions request by the reader identities in the module doc."""
-        inclusive = _known_int(_field(request, "input_tokens", "input", "inclusive_input"))
-        cache_read = _known_int(_field(request, "cache_read_input_tokens", "cache_read"))
-        cache_write = _known_int(
-            _field(request, "cache_creation_input_tokens", "cache_write"))
-        output = _known_int(_field(request, "output_tokens", "output"))
-        errors: list[str] = []
-        fresh: int | None = None
-        if harness == "antigravity":
-            if inclusive is not None:
-                fresh = inclusive if cache_read is None else inclusive - cache_read
-        elif inclusive is not None and cache_read is not None and cache_write is not None:
-            fresh = inclusive - cache_read - cache_write
-        if fresh is not None and fresh < 0:
-            errors.append("contract-error")
-            fresh = None
-        return cls(fresh_input=fresh, cache_read=cache_read, cache_write=cache_write,
-                   output=output, contract_errors=tuple(errors))
-
-    @property
-    def absent_classes(self) -> tuple[str, ...]:
-        return tuple(name for name in TOKEN_CLASSES if getattr(self, name) is None)
+    typical: ProvenancedNumber
+    conservative: ProvenancedNumber
+    optimistic: ProvenancedNumber
 
     def as_dict(self) -> dict[str, Any]:
-        out = {name: getattr(self, name) for name in TOKEN_CLASSES
-               if getattr(self, name) is not None}
-        if self.absent_classes:
-            out["unknown"] = list(self.absent_classes)
-        if self.contract_errors:
-            out["contract_errors"] = list(self.contract_errors)
-        return out
+        return {"typical": self.typical.as_dict(),
+                "conservative": self.conservative.as_dict(),
+                "optimistic": self.optimistic.as_dict()}
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class WindowCost:
+    """One job's cost on one window of one account. `limit_id`, `window` and
+    `window_minutes` are None for an account with no window to count it on; `reason`
+    says why the cost is unknown, or is None."""
+
+    usage_account: str
+    account_name: str
+    limit_id: str | None
+    window: str | None
+    window_minutes: int | None
+    points: PointBounds
+    reason: str | None = None
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"usage_account": self.usage_account, "account_name": self.account_name,
+                "limit_id": self.limit_id,
+                "window": self.window, "window_minutes": self.window_minutes,
+                "points": self.points.as_dict(), "reason": self.reason}
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class JobUsagePoints:
-    """One row or closed job sum in the common unit."""
+    """One job's cost on every window asked for. `unpriced_models` names the models of
+    its requests the table can't price; any makes every cost unknown."""
 
-    points: ProvenancedNumber
-    bundle_version: int = BUNDLE_VERSION
-    bundle_fingerprint: str = BUNDLE_FINGERPRINT
-    rows: int = 1
+    costs: tuple[WindowCost, ...]
+    rows: int
+    unpriced_models: tuple[str, ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
-        return {"usage_points": self.points.as_dict(), "rows": self.rows,
-                "bundle_version": self.bundle_version,
-                "bundle_fingerprint": self.bundle_fingerprint}
+        return {"costs": [item.as_dict() for item in self.costs], "rows": self.rows,
+                "unpriced_models": list(self.unpriced_models)}
 
 
-def job_usage_points(*, tokens: NormalizedTokenVector,
-                     env: Mapping[str, str] | None = None) -> JobUsagePoints:
-    """Convert one normalized token row to bundle-v1 usage points."""
-    del env
-    if not isinstance(tokens, NormalizedTokenVector):
-        raise TypeError("tokens must be a NormalizedTokenVector")
-    known = [name for name in TOKEN_CLASSES if getattr(tokens, name) is not None]
-    absent = tokens.absent_classes
-    value = None if not known else sum(
-        getattr(tokens, name) / BUNDLE_QUANTITIES[name] / 4 for name in known)
-    return JobUsagePoints(points=ProvenancedNumber(
-        value=value,
-        provenance_labels=("estimate",) if absent else ("measured",),
-        absent_classes=absent,
-        uncertainty=tokens.contract_errors,
-    ))
+@dataclass(frozen=True, kw_only=True, slots=True)
+class ProfileCost:
+    """A work profile's typical, low and high job on one window of one account."""
+
+    usage_account: str
+    account_name: str
+    limit_id: str | None
+    window: str | None
+    window_minutes: int | None
+    typical: PointBounds
+    low: PointBounds
+    high: PointBounds
+    reason: str | None = None
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"usage_account": self.usage_account, "account_name": self.account_name,
+                "limit_id": self.limit_id,
+                "window": self.window, "window_minutes": self.window_minutes,
+                "typical": self.typical.as_dict(), "low": self.low.as_dict(),
+                "high": self.high.as_dict(), "reason": self.reason}
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class UsagePointProfile:
-    """Recent past job costs for one work label."""
+    """One work label as one harness ran it: the costs of its typical, low and high jobs
+    on every window of every account, and what keeps them unknown.
+
+    `jobs` counts the jobs in the profile; `unpriced_jobs` those with tokens of a model
+    the table can't price (`unpriced_models`); `no_token_jobs` those with no recorded
+    tokens, the last of which leaves the profile at `no_tokens_clear_at`; `no_end_runs`
+    the runs with no end recorded; `left_out_runs` the runs that started no turn. `reason`
+    says why the costs are unknown, or is None."""
 
     work: str
-    typical: ProvenancedNumber
-    low: ProvenancedNumber
-    high: ProvenancedNumber
+    harness: str
     jobs: int
+    costs: tuple[ProfileCost, ...]
+    unpriced_jobs: int = 0
+    unpriced_models: tuple[str, ...] = ()
+    no_token_jobs: int = 0
+    no_tokens_clear_at: float | None = None
+    no_end_runs: int = 0
+    left_out_runs: int = 0
+    reason: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
-        return {"work": self.work, "typical": self.typical.as_dict(),
-                "low": self.low.as_dict(), "high": self.high.as_dict(),
-                "jobs": self.jobs}
+        out = {"work": self.work, "harness": self.harness, "jobs": self.jobs,
+               "costs": [item.as_dict() for item in self.costs],
+               "unpriced_jobs": self.unpriced_jobs,
+               "unpriced_models": list(self.unpriced_models),
+               "no_token_jobs": self.no_token_jobs,
+               "no_tokens_clear_at": self.no_tokens_clear_at,
+               "no_end_runs": self.no_end_runs, "left_out_runs": self.left_out_runs,
+               "reason": self.reason}
+        if self.no_tokens_clear_at is None:
+            del out["no_tokens_clear_at"]
+            out["unknown"] = ["no_tokens_clear_at"]
+        return out
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class UsagePointJobs:
-    """Recent job-cost profiles under one immutable bundle."""
+    """Recent work profiles, one per work label and harness, with every run they read
+    as an audit log (`observations`): its token rows by class and exact model."""
 
     since: float
     profiles: tuple[UsagePointProfile, ...]
     observations: tuple[Mapping[str, Any], ...] = ()
-    bundle_version: int = BUNDLE_VERSION
-    bundle_fingerprint: str = BUNDLE_FINGERPRINT
 
     def as_dict(self) -> dict[str, Any]:
         return {"since": self.since, "profiles": [item.as_dict() for item in self.profiles],
-                "observations": list(self.observations),
-                "bundle_version": self.bundle_version,
-                "bundle_fingerprint": self.bundle_fingerprint}
+                "observations": list(self.observations)}
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class Calibration:
-    """The evidence and fitted point capacity of one account window."""
+    """The evidence behind one account window's rate: its state (`ready`, `collecting`,
+    `changed`, `incomplete-plan`, `plan-mismatch`, `models-unnamed` or `no-window`), the
+    complete and left-out interval counts, the movement seen in percentage points
+    (`quanta`), the span the complete intervals cover, the reasons, and the models of the
+    left-out intervals the table can't price."""
 
     state: str
-    method: str | None
-    intervals: int
-    partial_intervals: int
-    percent_delta: float
-    span_s: float | None
-    usage_points_per_percent: ProvenancedNumber
-    conservative: ProvenancedNumber
-    optimistic: ProvenancedNumber
-    class_percent_per_token: Mapping[str, ProvenancedNumber] = field(default_factory=dict)
-    class_tokens_per_percent: Mapping[str, ProvenancedNumber] = field(default_factory=dict)
+    intervals: int = 0
+    partial_intervals: int = 0
+    quanta: float = 0.0
+    span_s: float | None = None
     reasons: tuple[str, ...] = ()
+    unpriced_models: tuple[str, ...] = ()
+
+    @property
+    def reason(self) -> str:
+        """Why the window has no rate: its first reason, else its state."""
+        return self.reasons[0] if self.reasons else self.state
 
     def as_dict(self) -> dict[str, Any]:
-        return {
-            "state": self.state, "method": self.method, "intervals": self.intervals,
-            "partial_intervals": self.partial_intervals,
-            "percent_delta": self.percent_delta, "span_s": self.span_s,
-            "usage_points_per_percent": self.usage_points_per_percent.as_dict(),
-            "conservative": self.conservative.as_dict(),
-            "optimistic": self.optimistic.as_dict(),
-            "class_percent_per_token": {
-                name: value.as_dict() for name, value in self.class_percent_per_token.items()
-            },
-            "class_tokens_per_percent": {
-                name: value.as_dict() for name, value in self.class_tokens_per_percent.items()
-            },
-            "reasons": list(self.reasons),
-        }
+        return {"state": self.state, "intervals": self.intervals,
+                "partial_intervals": self.partial_intervals, "quanta": self.quanta,
+                "span_s": self.span_s, "reasons": list(self.reasons),
+                "unpriced_models": list(self.unpriced_models)}
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class UsageWindowPoints:
-    """One plan window's provider evidence and common-unit planner values."""
+    """One plan window: the provider's percentage evidence, used and left points, burn,
+    fill time and the rate's evidence."""
 
     limit_id: str
     name: str
@@ -254,16 +296,16 @@ class UsageWindowPoints:
     resets_at: float | None
     reading_age_s: float | None
     provider_percent_per_hour: ProvenancedNumber
-    calibration: Calibration
-    capacity: ProvenancedNumber
-    capacity_conservative: ProvenancedNumber
-    capacity_optimistic: ProvenancedNumber
+    usage_points_used: ProvenancedNumber
     usage_points_left: ProvenancedNumber
     usage_points_left_conservative: ProvenancedNumber
     usage_points_left_optimistic: ProvenancedNumber
     burn_per_hour: ProvenancedNumber
+    burn_per_hour_conservative: ProvenancedNumber
+    burn_per_hour_optimistic: ProvenancedNumber
     fills_at: ProvenancedNumber
     fill_reason: str
+    calibration: Calibration
 
     def as_dict(self) -> dict[str, Any]:
         out = {
@@ -272,14 +314,15 @@ class UsageWindowPoints:
             "used_percent": self.used_percent, "resets_at": self.resets_at,
             "reading_age_s": self.reading_age_s,
             "provider_percent_per_hour": self.provider_percent_per_hour.as_dict(),
-            "calibration": self.calibration.as_dict(), "capacity": self.capacity.as_dict(),
-            "capacity_conservative": self.capacity_conservative.as_dict(),
-            "capacity_optimistic": self.capacity_optimistic.as_dict(),
+            "usage_points_used": self.usage_points_used.as_dict(),
             "usage_points_left": self.usage_points_left.as_dict(),
             "usage_points_left_conservative": self.usage_points_left_conservative.as_dict(),
             "usage_points_left_optimistic": self.usage_points_left_optimistic.as_dict(),
             "burn_per_hour": self.burn_per_hour.as_dict(),
+            "burn_per_hour_conservative": self.burn_per_hour_conservative.as_dict(),
+            "burn_per_hour_optimistic": self.burn_per_hour_optimistic.as_dict(),
             "fills_at": self.fills_at.as_dict(), "fill_reason": self.fill_reason,
+            "calibration": self.calibration.as_dict(),
         }
         unknown = [name for name in ("used_percent", "resets_at", "reading_age_s")
                    if out[name] is None]
@@ -292,7 +335,9 @@ class UsageWindowPoints:
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class UsageAccountPoints:
-    """Every common-unit window and the binding scalar of one usage account."""
+    """Every window of one usage account and its one figure: the least conservative
+    left points of its applicable windows (`deciding_window` names that window).
+    `reason` says why the account has no windows to show, or is None."""
 
     id: str
     name: str
@@ -302,38 +347,199 @@ class UsageAccountPoints:
     windows: tuple[UsageWindowPoints, ...]
     usage_points_left: ProvenancedNumber
     deciding_window: str | None
+    reason: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {"id": self.id, "name": self.name, "harness": self.harness,
                 "plan": self.plan, "plan_epoch_id": self.plan_epoch_id,
                 "windows": [window.as_dict() for window in self.windows],
                 "usage_points_left": self.usage_points_left.as_dict(),
-                "deciding_window": self.deciding_window}
+                "deciding_window": self.deciding_window, "reason": self.reason}
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class UsagePoints:
-    """The planner tables for every selected usage account."""
+    """Every selected usage account's windows. `unpriced_models` names each model with
+    no price that a shown burn or rate met."""
 
     now: float
     accounts: tuple[UsageAccountPoints, ...]
-    bundle_version: int = BUNDLE_VERSION
-    bundle_fingerprint: str = BUNDLE_FINGERPRINT
     notes: tuple[str, ...] = ()
+    unpriced_models: tuple[str, ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
         return {"now": self.now, "accounts": [item.as_dict() for item in self.accounts],
-                "bundle_version": self.bundle_version,
-                "bundle_fingerprint": self.bundle_fingerprint,
-                "notes": list(self.notes)}
+                "notes": list(self.notes), "unpriced_models": list(self.unpriced_models)}
+
+
+# --- sizes ----------------------------------------------------------------------------
+
+@dataclass(frozen=True, slots=True)
+class _Size:
+    """A group of requests' weighted size, never shown: the tracker's price of them, or
+    None with `reason` (and `unpriced_models` for a model with no price)."""
+
+    value: float | None
+    partial: bool = False
+    configured: bool = False
+    absent: tuple[str, ...] = ()
+    rules: tuple[str, ...] = ()
+    unpriced_models: tuple[str, ...] = ()
+    reason: str | None = None
+
+    @property
+    def complete(self) -> bool:
+        return self.value is not None and not self.partial
+
+    def labels(self, *, local: bool) -> set[str]:
+        found = set()
+        if self.configured:
+            found.add("configured")
+        if self.partial:
+            found.add("estimate")
+        if local:
+            found.add("local-only")
+        return found or {"measured"}
+
+
+def _model_label(model: Any) -> str:
+    return model if isinstance(model, str) and model else "(no model)"
+
+
+def _configured(facts: Any) -> bool:
+    """Whether a price row of usage's config priced these facts."""
+    from .models import OVERRIDE_LAYER
+    from .settings import PRICE_FIELDS
+
+    provenance = getattr(facts, "provenance", None)
+    return (provenance is not None and provenance.layer == OVERRIDE_LAYER
+            and any(name in PRICE_FIELDS for name in provenance.overridden))
+
+
+def _holds(group: cost.RecordGroup) -> bool:
+    sums = group.sums
+    return bool(sums.input or sums.cache_read or sums.cache_write or sums.cache_write_1h
+                or sums.output or sums.unknown_any)
+
+
+def _groups_size(groups: Sequence[cost.RecordGroup]) -> _Size:
+    """The size of priced record groups (`cost.price_records`). Unknown with no group, and
+    with a group of an unpriced model that holds tokens or unknown counts."""
+    if not groups:
+        return _Size(None, reason=NO_TOKENS)
+    unpriced = sorted({_model_label(group.model) for group in groups
+                       if not group.priced.priced and _holds(group)})
+    if unpriced:
+        return _Size(None, unpriced_models=tuple(unpriced),
+                     reason=_no_price(unpriced))
+    priced = [group for group in groups if group.priced.priced]
+    absent = {name for group in groups for name in group.absent}
+    return _Size(
+        float(sum(group.priced.cost for group in priced)),
+        partial=any(group.priced.unknown_rows for group in groups),
+        configured=any(_configured(group.facts) for group in priced),
+        absent=tuple(name for name in cost.TOKEN_CLASSES if name in absent),
+        rules=tuple(sorted({group.priced.rule for group in groups if group.priced.rule})))
+
+
+def _span_size(span: Mapping[str, Any] | None) -> _Size:
+    """The size of one span of `reports.account_sums`: unknown with no index, and when an
+    unpriced group holds tokens or unknown counts."""
+    from .models import OVERRIDE_LAYER
+    from .settings import PRICE_FIELDS
+
+    if span is None:
+        return _Size(None, reason=NO_INDEX)
+    if span["unpriced_tokens"] or span["unpriced_unknown_rows"]:
+        models = tuple(span["unpriced_models"])
+        return _Size(None, unpriced_models=models, reason=_no_price(models))
+    configured = any(item.get("layer") == OVERRIDE_LAYER
+                     and any(name in PRICE_FIELDS for name in item.get("overridden", ()))
+                     for item in span.get("provenance", ()))
+    return _Size(float(span.get("cost", 0.0)), partial=bool(span["unknown_rows"]),
+                 configured=configured, absent=tuple(span["absent_classes"]),
+                 rules=tuple(span["rules"]))
+
+
+def _no_price(models: Iterable[str]) -> str:
+    names = sorted(models)
+    return (f"{_and(names)} {'has' if len(names) == 1 else 'have'} no price")
+
+
+def _and(names: Sequence[str]) -> str:
+    if len(names) <= 1:
+        return "".join(names)
+    return ", ".join(names[:-1]) + " and " + names[-1]
+
+
+def _sum_sizes(sizes: Sequence[_Size]) -> _Size:
+    """Several known sizes as one, for the labels of a profile."""
+    absent = {name for size in sizes for name in size.absent}
+    return _Size(None, partial=any(size.partial for size in sizes),
+                 configured=any(size.configured for size in sizes),
+                 absent=tuple(name for name in cost.TOKEN_CLASSES if name in absent),
+                 rules=tuple(sorted({rule for size in sizes for rule in size.rules})))
+
+
+# --- rates and conversion -------------------------------------------------------------
+
+@dataclass(frozen=True, slots=True)
+class _Rate:
+    """One window's percent per size, never shown."""
+
+    typical: float
+    conservative: float
+    optimistic: float
+    labels: tuple[str, ...]
+    rules: tuple[str, ...] = ()
+
+
+def _convert(size: _Size, rate: _Rate | None, *, local: bool,
+             scale: float = 1.0) -> PointBounds:
+    """A size in a window's points: the size times the rate, each bound, labelled with the
+    union of the size's and the rate's labels, less `measured`."""
+    labels = (size.labels(local=local) | set(() if rate is None else rate.labels)
+              | {"estimate"}) - {"measured"}
+    if rate is None:
+        labels.add("local-only")
+    uncertainty = tuple(size.rules) + (() if rate is None else rate.rules)
+
+    def one(per: float | None) -> ProvenancedNumber:
+        value = (None if size.value is None or per is None
+                 else size.value * scale * per)
+        return ProvenancedNumber(value=value, provenance_labels=tuple(labels),
+                                  uncertainty=uncertainty, absent_classes=size.absent)
+
+    if rate is None:
+        return PointBounds(typical=one(None), conservative=one(None), optimistic=one(None))
+    return PointBounds(typical=one(rate.typical), conservative=one(rate.conservative),
+                       optimistic=one(rate.optimistic))
+
+
+def _measured(value: float | None) -> ProvenancedNumber:
+    return ProvenancedNumber(value=value, provenance_labels=("measured",))
+
+
+# --- the windows of each account ------------------------------------------------------
+
+@dataclass(frozen=True, slots=True)
+class _Window:
+    plan_window: accounts.PlanWindow
+    calibration: Calibration
+    rate: _Rate | None
 
 
 @dataclass(frozen=True, slots=True)
-class _Sum:
-    value: float | None
-    absent: tuple[str, ...]
-    vectors: int
-    classes: Mapping[str, int]
+class _Frame:
+    """One account's plan, epoch and windows, each with its rate."""
+
+    account: accounts.UsageAccount
+    plan: accounts.Plan | None
+    epoch_id: int | None
+    windows: tuple[_Window, ...]
+    reason: str | None = None
+    #: Windows made up from the harness's reader for an account with none to show.
+    stand_ins: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -342,361 +548,89 @@ class _Interval:
     end: float
     percent_delta: float
     percent_quantum: float
-    total: _Sum
-    consistent: bool
+    size: _Size
 
 
-def usage_point_jobs(*, work: str | None = None, since: float | None = None,
-                     env: Mapping[str, str] | None = None) -> UsagePointJobs:
-    """Profile completed queued jobs by work label, without an index pass."""
-    cutoff = time.time() - 30 * readings.DAY if since is None else float(since)
-    conn = readings.open_store(env)
-    try:
-        args: list[Any] = [cutoff]
-        where = "j.kind = 'run' AND j.ended_at IS NOT NULL AND j.ended_at >= ?"
-        if work is not None:
-            where += " AND j.work = ?"
-            args.append(work)
-        rows = conn.execute(
-            "SELECT j.run_id, j.work, j.harness, t.inclusive_input, t.fresh_input, "
-            "t.cache_read, t.cache_write, t.output, j.usage_account_id, j.model, "
-            "j.started_at, j.ended_at, t.source_request_key, t.source_generation, "
-            "t.requested_at, t.model, t.service_tier, t.speed FROM usage_jobs j "
-            "LEFT JOIN usage_job_tokens t ON t.run_id = j.run_id WHERE " + where +
-            " ORDER BY j.work, j.run_id, t.requested_at, t.source_request_key", args
-        ).fetchall()
-    finally:
-        conn.close()
-    grouped: dict[tuple[str, str, str], list[NormalizedTokenVector]] = {}
-    job_facts: dict[tuple[str, str, str], tuple[Any, ...]] = {}
-    sources: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
-    for row in rows:
-        key = (row[0], row[1] or "unknown", row[2])
-        job_facts[key] = row[8:12]
-        if row[3] is not None or any(value is not None for value in row[4:8]):
-            vector = _stored_vector(row, 2)
-            grouped.setdefault(key, []).append(vector)
-            sources.setdefault(key, []).append({
-                "source_request_key": row[12],
-                "source_generation": row[13],
-                "requested_at": row[14],
-                "model": row[15],
-                "service_tier": row[16],
-                "speed": row[17],
-                "tokens": vector.as_dict(),
-                "usage_points": job_usage_points(tokens=vector).points.as_dict(),
-            })
-        else:
-            grouped.setdefault(key, [])
-            sources.setdefault(key, [])
-    by_work: dict[str, list[_Sum]] = {}
-    observations = []
-    for key, vectors in grouped.items():
-        run_id, label, harness = key
-        summed = _sum_vectors(vectors, closed=True)
-        labels = ("estimate",) if summed.absent else ("measured",)
-        job_points = ProvenancedNumber(
-            value=summed.value, provenance_labels=labels, absent_classes=summed.absent)
-        usage_account_id, job_model, started_at, ended_at = job_facts[key]
-        observations.append({
-            "run_id": run_id,
-            "work": label,
-            "usage_account_id": usage_account_id,
-            "harness": harness,
-            "model": job_model,
-            "started_at": started_at,
-            "ended_at": ended_at,
-            "usage_points": job_points.as_dict(),
-            "source_observations": sources[key],
-            "bundle_version": BUNDLE_VERSION,
-            "bundle_fingerprint": BUNDLE_FINGERPRINT,
-        })
-        if summed.value is not None:
-            by_work.setdefault(label, []).append(summed)
-    profiles = []
-    for label, sums in sorted(by_work.items()):
-        known = sorted(item.value for item in sums if item.value is not None)
-        absent = tuple(sorted({name for item in sums for name in item.absent}))
-        labels = ("estimate", "local-only") if absent else ("local-only",)
-        typical = statistics.median(known) if known else None
-        profiles.append(UsagePointProfile(
-            work=label,
-            typical=ProvenancedNumber(value=typical, provenance_labels=labels,
-                                       absent_classes=absent),
-            low=ProvenancedNumber(value=known[0] if known else None,
-                                   provenance_labels=labels, absent_classes=absent),
-            high=ProvenancedNumber(value=known[-1] if known else None,
-                                    provenance_labels=labels, absent_classes=absent),
-            jobs=len(sums),
-        ))
-    return UsagePointJobs(since=cutoff, profiles=tuple(profiles),
-                          observations=tuple(observations))
-
-
-def usage_points(*, usage_account: str | None = None, harness: str | None = None,
-                 window: str | None = None, fresh: bool = True, pull: bool = True,
-                 now: float | None = None,
-                 env: Mapping[str, str] | None = None) -> UsagePoints:
-    """Read comparable account capacities, headroom, burn, and calibration evidence."""
-    at = time.time() if now is None else float(now)
-    if fresh:
-        from . import index
-
-        index.pass_(env=env, now=at)
-    settings = _settings(env)
-    selected = accounts.all_accounts(settings, env=env)
-    if usage_account is not None:
-        selected = [account for account in selected if account.id == usage_account]
-        if not selected:
-            raise ValueError(f"unknown usage account {usage_account!r}")
-    if harness is not None:
-        selected = [account for account in selected if account.harness == harness]
-    limit_rows: dict[tuple[str, str, int], Any] = {}
-    lengthless: set[str] = set()
-    notes: list[str] = []
-    from . import limits
-
+def _frames(selected: Sequence[accounts.UsageAccount], readings_conn: sqlite3.Connection,
+            now: float, env: Mapping[str, str] | None, table: Any,
+            known_windows: Mapping[str, Sequence[tuple[str, int]]]) -> list[_Frame]:
+    """Each account's windows with their rates, worked out once. `known_windows` gives
+    each account's read windows, `(limit id, minutes)`, for an account whose plan has
+    none."""
+    out = []
     for account in selected:
-        if account.harness not in limits.HARNESSES:
+        if account.harness not in harnesses.LIMITS:
+            out.append(_Frame(account, account.plan, None, (), NO_READER))
             continue
-        try:
-            result = limits.limits(harness=account.harness, usage_account=account.id,
-                                   now=at, pull=pull, env=env)
-        except ValueError as exc:
-            notes.append(str(exc))
-            continue
-        notes.extend(result.notes)
-        for row in result.rows:
-            minutes = _known_int(row.window_minutes)
-            if minutes is not None:
-                limit_rows[(account.id, row.limit_id, minutes)] = row
-            elif (account.harness in limits.CHOSEN_LENGTH
-                  and _known_number(row.used_percent) is not None):
-                lengthless.add(account.id)
-        if account.id in lengthless:
-            notes.append(f"{account.name}: a window was read with no length, so it can't be "
-                         "valued and what the account has left is unknown")
-    index_conn = _index_conn(env)
-    readings_conn = readings.open_store(env)
-    readings_conn.row_factory = sqlite3.Row
-    try:
-        out = tuple(_account_points(account, limit_rows, index_conn, readings_conn,
-                                    settings, at, window, env,
-                                    lengthless=account.id in lengthless)
-                    for account in selected)
-    finally:
-        if index_conn is not None:
-            index_conn.close()
-        readings_conn.close()
-    return UsagePoints(now=at, accounts=out, notes=tuple(dict.fromkeys(notes)))
+        epoch = readings_conn.execute(
+            "SELECT * FROM account_plan_epochs WHERE usage_account_id = ? "
+            "AND ended_at IS NULL ORDER BY started_at DESC LIMIT 1",
+            (account.id,)).fetchone()
+        epoch_id = None if epoch is None else int(epoch["id"])
+        plan = account.plan
+        if ((plan is None or not plan.complete) and epoch is not None
+                and not bool(epoch["mismatch"])):
+            stored_plan = _epoch_plan(epoch)
+            if stored_plan is not None:
+                plan = stored_plan
+        plan_windows = () if plan is None else plan.windows
+        stand_ins = False
+        if not plan_windows:
+            plan_windows = tuple(
+                accounts.PlanWindow(limit_id, _window_name(minutes), minutes)
+                for limit_id, minutes in sorted(known_windows.get(account.id, ()),
+                                                key=lambda key: (key[1], key[0])))
+        if not plan_windows:
+            stand_ins = True
+            plan_windows = tuple(
+                accounts.PlanWindow(window_names.MAIN_LIMIT[account.harness], name,
+                                    _READER_MINUTES[name])
+                for name in window_names.READERS.get(account.harness, ()))
+        found = []
+        for plan_window in plan_windows:
+            if stand_ins:
+                calibration, rate = Calibration(state="no-window",
+                                                reasons=(NO_WINDOW_YET,)), None
+            elif account.harness in UNNAMED_GROUPS:
+                calibration, rate = Calibration(
+                    state="models-unnamed", reasons=(UNNAMED_GROUPS[account.harness],)), None
+            else:
+                calibration, rate = _calibrate(account, plan, plan_window, readings_conn,
+                                               epoch_id, epoch, now, env, table)
+            found.append(_Window(plan_window, calibration, rate))
+        out.append(_Frame(account, plan, epoch_id, tuple(found), stand_ins=stand_ins))
+    return out
 
 
-def _account_points(account: accounts.UsageAccount, limit_rows: Mapping[tuple[str, str, int], Any],
-                    index_conn: sqlite3.Connection | None,
-                    readings_conn: sqlite3.Connection,
-                    settings: Any, now: float, wanted_window: str | None,
-                    env: Mapping[str, str] | None, *, lengthless: bool = False,
-                    ) -> UsageAccountPoints:
-    epoch = readings_conn.execute(
-        "SELECT * FROM account_plan_epochs WHERE usage_account_id = ? AND ended_at IS NULL "
-        "ORDER BY started_at DESC LIMIT 1", (account.id,)).fetchone()
-    epoch_id = None if epoch is None else int(epoch["id"])
-    plan = account.plan
-    if (plan is None or not plan.complete) and epoch is not None and not bool(epoch["mismatch"]):
-        stored_plan = _epoch_plan(epoch)
-        if stored_plan is not None:
-            plan = stored_plan
-    effective_account = account if plan is account.plan else replace(account, plan=plan)
-    plan_windows = () if plan is None else plan.windows
-    if not plan_windows:
-        keys = sorted((key for key in limit_rows if key[0] == account.id),
-                      key=lambda key: (key[2], key[1]))
-        plan_windows = tuple(accounts.PlanWindow(limit_id, _window_name(minutes), minutes)
-                             for _, limit_id, minutes in keys)
-    burn = _burn(effective_account, index_conn, now, float(settings["points.burn_hours"]))
-    windows: list[UsageWindowPoints] = []
-    for plan_window in plan_windows:
-        row = limit_rows.get((account.id, plan_window.id, plan_window.minutes))
-        calibration = _calibrate(effective_account, plan_window, index_conn, readings_conn,
-                                 epoch_id, epoch, now)
-        counter_key = (account.harness, plan_window.unit or "")
-        if (plan_window.allowance is not None
-                and plan_window.unit != "usage_point"
-                and counter_key not in _PROVIDER_COUNTER_PERIODS
-                and row is None
-                and calibration.state != "ready"):
-            calibration = replace(
-                calibration, state="unsupported-counter",
-                reasons=(f"no documented {account.harness} provider counter for "
-                         f"unit {plan_window.unit!r}",))
-        age_s = _known_number(None if row is None else row.age_s)
-        row_is_fresh = (row is not None and row.state == "fresh" and age_s is not None
-                        and age_s <= float(settings["limits.max_age_s"]))
-        used = _known_number(row.used_percent) if row_is_fresh else None
-        reset = _known_number(row.resets_at) if row_is_fresh else None
-        if reset is None and plan_window.unit == "usage_point":
-            reset = _allowance_reset(plan_window, now)
-        provider_pace = _provider_pace(
-            effective_account, plan_window, row_is_fresh=row_is_fresh, now=now, env=env)
-        headroom = None if used is None else max(0.0, 100.0 - used)
-        capacity = _scaled(calibration.usage_points_per_percent, 100.0,
-                           uncertainty=(MODEL_BLIND,))
-        capacity_conservative = _scaled(calibration.conservative, 100.0,
-                                        uncertainty=(MODEL_BLIND,))
-        capacity_optimistic = _scaled(calibration.optimistic, 100.0,
-                                      uncertainty=(MODEL_BLIND,))
-        left = _scaled(calibration.usage_points_per_percent, headroom,
-                       uncertainty=(MODEL_BLIND,))
-        left_conservative = _scaled(calibration.conservative, headroom,
-                                    uncertainty=(MODEL_BLIND,))
-        left_optimistic = _scaled(calibration.optimistic, headroom,
-                                  uncertainty=(MODEL_BLIND,))
-        if (left.value is None and plan_window.allowance is not None
-                and plan_window.unit == "usage_point"):
-            allowance = ProvenancedNumber(value=plan_window.allowance,
-                                           provenance_labels=("configured",),
-                                           uncertainty=(MODEL_BLIND,))
-            capacity = capacity_conservative = capacity_optimistic = allowance
-            used_points = _flow_since_reset(effective_account, plan_window, index_conn, now)
-            if used_points.value is not None:
-                labels = tuple(sorted(set(allowance.provenance_labels)
-                                      | set(used_points.provenance_labels)))
-                left = ProvenancedNumber(
-                    value=max(0.0, allowance.value - used_points.value),
-                    provenance_labels=labels, uncertainty=(MODEL_BLIND,),
-                    absent_classes=used_points.absent_classes)
-                left_conservative = left_optimistic = left
-        fill, fill_reason = _fill(left, burn, reset, now)
-        windows.append(UsageWindowPoints(
-            limit_id=plan_window.id, name=plan_window.name,
-            window_minutes=plan_window.minutes, used_percent=used, resets_at=reset,
-            reading_age_s=age_s, provider_percent_per_hour=provider_pace,
-            calibration=calibration, capacity=capacity,
-            capacity_conservative=capacity_conservative,
-            capacity_optimistic=capacity_optimistic,
-            usage_points_left=left,
-            usage_points_left_conservative=left_conservative,
-            usage_points_left_optimistic=left_optimistic,
-            burn_per_hour=burn, fills_at=fill, fill_reason=fill_reason,
-        ))
-    known_left = [(item.usage_points_left_conservative.value, item)
-                  for item in windows if item.usage_points_left_conservative.value is not None]
-    applicable_unknown = any(item.usage_points_left_conservative.value is None
-                             for item in windows)
-    if not windows or applicable_unknown or lengthless:
-        scalar = ProvenancedNumber(value=None, provenance_labels=("estimate", "local-only"),
-                                    uncertainty=(MODEL_BLIND,),
-                                    absent_classes=tuple(sorted({name for item in windows
-                                                                 for name in item.usage_points_left_conservative.absent_classes})))
-        deciding = None
-    else:
-        _, chosen = min(known_left, key=lambda pair: pair[0])
-        scalar = chosen.usage_points_left_conservative
-        deciding = chosen.name
-    shown_windows = tuple(
-        item for item in windows
-        if wanted_window is None or wanted_window in (item.name, f"{item.window_minutes}m"))
-    return UsageAccountPoints(
-        id=account.id, name=account.name, harness=account.harness,
-        plan=None if plan is None else plan.as_dict(), plan_epoch_id=epoch_id,
-        windows=shown_windows, usage_points_left=scalar, deciding_window=deciding)
+_READER_MINUTES = {"5h": window_names.FIVE_HOUR, "7d": window_names.SEVEN_DAY}
 
 
-def _provider_pace(account: accounts.UsageAccount, window: accounts.PlanWindow, *,
-                   row_is_fresh: bool, now: float,
-                   env: Mapping[str, str] | None) -> ProvenancedNumber:
-    value = None
-    if row_is_fresh:
-        from . import limits
-
-        try:
-            found = limits.readings(
-                account.harness, window.id, window.minutes, now=now, env=env,
-                usage_account=account.id)
-        except ValueError:
-            found = None
-        if found is not None and found.paces:
-            value = _known_number(found.paces[0].per_hour)
-    return ProvenancedNumber(value=value, provenance_labels=("measured",))
+def _stored_windows(readings_conn: sqlite3.Connection, selected: Sequence[Any],
+                    now: float, days: float) -> dict[str, list[tuple[str, int]]]:
+    """Each account's windows with a length in the readings store's recent history."""
+    out: dict[str, list[tuple[str, int]]] = {}
+    for account in selected:
+        rows = readings_conn.execute(
+            "SELECT DISTINCT limit_id, window_minutes FROM readings "
+            "WHERE usage_account_id = ? AND harness = ? AND window_minutes IS NOT NULL "
+            "AND observed_at >= ?",
+            (account.id, account.harness, now - days * readings.DAY)).fetchall()
+        out[account.id] = [(str(row[0]), int(row[1])) for row in rows]
+    return out
 
 
-def _allowance_reset(window: accounts.PlanWindow, now: float) -> float | None:
-    if window.reset_anchor is None:
-        return None
-    duration_s = window.minutes * 60.0
-    cycles = math.floor((now - float(window.reset_anchor)) / duration_s)
-    start = float(window.reset_anchor) + cycles * duration_s
-    return start + duration_s
+def _calibrate(account: accounts.UsageAccount, plan: accounts.Plan | None,
+               window: accounts.PlanWindow, readings_conn: sqlite3.Connection,
+               epoch_id: int | None, epoch: Any, now: float,
+               env: Mapping[str, str] | None, table: Any,
+               ) -> tuple[Calibration, _Rate | None]:
+    from . import reports
 
-
-def _fill(left: ProvenancedNumber, burn: ProvenancedNumber,
-          resets_at: float | None, now: float) -> tuple[ProvenancedNumber, str]:
-    labels = set(left.provenance_labels) | set(burn.provenance_labels) | {
-        "estimate", "local-only"}
-    labels.discard("measured")
-    absent = tuple(sorted(set(left.absent_classes) | set(burn.absent_classes)))
-    common = {"provenance_labels": tuple(sorted(labels)),
-              "uncertainty": (MODEL_BLIND,), "absent_classes": absent}
-    if left.value is None:
-        return ProvenancedNumber(value=None, **common), "usage points left are unknown"
-    if burn.value is None:
-        return ProvenancedNumber(value=None, **common), "burn is unknown"
-    if burn.value <= 0:
-        return ProvenancedNumber(value=None, **common), "burn is not positive"
-    projected = now + left.value / burn.value * 3600
-    if resets_at is None:
-        return ProvenancedNumber(value=projected, **common), "provider reset is unknown"
-    if resets_at <= projected:
-        return ProvenancedNumber(value=resets_at, **common), "resets first"
-    return ProvenancedNumber(value=projected, **common), "projected exhaustion"
-
-
-def _epoch_plan(epoch: Any) -> accounts.Plan | None:
-    """The effective plan facts stored with an active plan epoch."""
-    try:
-        raw_windows = json.loads(epoch["windows"])
-    except (TypeError, ValueError):
-        return None
-    if not isinstance(raw_windows, list):
-        return None
-    windows = []
-    for raw in raw_windows:
-        if not isinstance(raw, Mapping):
-            return None
-        minutes = _known_int(raw.get("minutes"))
-        limit_id = raw.get("id")
-        name = raw.get("name")
-        if minutes is None or not isinstance(limit_id, str) or not isinstance(name, str):
-            return None
-        windows.append(accounts.PlanWindow(
-            limit_id, name, minutes, _known_number(raw.get("allowance")), raw.get("unit"),
-            raw.get("period"), _known_number(raw.get("reset_anchor"))))
-    tier = epoch["tier"]
-    provider_plan_id = epoch["provider_plan_id"]
-    source = epoch["source"]
-    return accounts.Plan(
-        tier if isinstance(tier, str) else None, tuple(windows),
-        provider_plan_id if isinstance(provider_plan_id, str) else None,
-        source if isinstance(source, str) else "detected",
-        _known_number(epoch["observed_at"]))
-
-
-def _calibrate(account: accounts.UsageAccount, window: accounts.PlanWindow,
-               index_conn: sqlite3.Connection | None, readings_conn: sqlite3.Connection,
-               epoch_id: int | None, epoch: Any, now: float) -> Calibration:
-    labels = ("estimate", "local-only")
-    unknown = ProvenancedNumber(value=None, provenance_labels=labels,
-                                uncertainty=(MODEL_BLIND,))
-    if account.plan is None or not account.plan.complete:
-        return Calibration(state="incomplete-plan", method=None, intervals=0,
-                           partial_intervals=0, percent_delta=0, span_s=None,
-                           usage_points_per_percent=unknown, conservative=unknown,
-                           optimistic=unknown, reasons=("plan is incomplete",))
+    if plan is None or not plan.complete:
+        return Calibration(state="incomplete-plan", reasons=("plan is incomplete",)), None
     if epoch is not None and bool(epoch["mismatch"]):
-        return Calibration(state="plan-mismatch", method=None, intervals=0,
-                           partial_intervals=0, percent_delta=0, span_s=None,
-                           usage_points_per_percent=unknown, conservative=unknown,
-                           optimistic=unknown, reasons=("configured and detected plans disagree",))
+        return Calibration(state="plan-mismatch",
+                           reasons=("configured and detected plans disagree",)), None
     stored = readings_conn.execute(
         "SELECT * FROM readings WHERE usage_account_id = ? AND harness = ? "
         "AND limit_id = ? AND window_minutes = ? AND used_percent IS NOT NULL "
@@ -704,157 +638,94 @@ def _calibrate(account: accounts.UsageAccount, window: accounts.PlanWindow,
         "ORDER BY observed_at, id",
         (account.id, account.harness, window.id, window.minutes,
          now - 2 * readings.DAY)).fetchall()
-    intervals: list[_Interval] = []
-    for start, end in _calibration_pairs(stored, window.minutes):
-        if epoch_id is not None and end["plan_epoch_id"] != epoch_id:
-            continue
-        total, consistent = _index_sum(index_conn, account, float(start["observed_at"]),
-                                       float(end["observed_at"]))
-        intervals.append(_Interval(float(start["observed_at"]), float(end["observed_at"]),
-                                   float(end["used_percent"] - start["used_percent"]),
-                                   _pair_quantum(start, end), total, consistent))
-    complete = [item for item in intervals if item.consistent and item.total.value is not None]
-    partial = len(intervals) - len(complete)
+    pairs = [(start, end) for start, end in _calibration_pairs(stored, window.minutes)
+             if epoch_id is None or end["plan_epoch_id"] == epoch_id]
+    spans = [(float(start["observed_at"]), float(end["observed_at"]))
+             for start, end in pairs]
+    sums: Sequence[Mapping[str, Any] | None] = []
+    if spans:
+        found = reports.account_sums(account.id, spans, env=env, table=table)
+        sums = [None] * len(spans) if found is None else found
+    intervals = [
+        _Interval(span[0], span[1], float(end["used_percent"] - start["used_percent"]),
+                  _pair_quantum(start, end), _span_size(total))
+        for (start, end), span, total in zip(pairs, spans, sums, strict=True)]
+    complete = [item for item in intervals if item.size.complete]
+    left_out = [item for item in intervals if not item.size.complete]
+    unpriced = tuple(sorted({model for item in left_out
+                             for model in item.size.unpriced_models}))
     movement = sum(item.percent_delta for item in complete)
-    absent = tuple(sorted({name for item in complete for name in item.total.absent}))
-    unknown = ProvenancedNumber(value=None, provenance_labels=labels,
-                                uncertainty=(MODEL_BLIND,), absent_classes=absent)
-    span = None if not complete else max(item.end for item in complete) - min(
+    span_s = None if not complete else max(item.end for item in complete) - min(
         item.start for item in complete)
+    common = {"intervals": len(complete), "partial_intervals": len(left_out),
+              "quanta": movement, "span_s": span_s, "unpriced_models": unpriced}
     enough = len(complete) >= MIN_INTERVALS and movement >= MIN_QUANTA
-    if not enough or not any(item.total.value for item in complete):
-        reasons = ("no climb holds a request this index has read",) if enough else (
-            f"needs {MIN_INTERVALS} class-consistent intervals and "
-            f"{MIN_QUANTA:g} percentage points of movement",)
-        return Calibration(state="collecting", method=None, intervals=len(complete),
-                           partial_intervals=partial, percent_delta=movement, span_s=span,
-                           usage_points_per_percent=unknown, conservative=unknown,
-                           optimistic=unknown, reasons=reasons)
+    if not enough:
+        reasons = [f"needs {MIN_INTERVALS} complete intervals and {MIN_QUANTA:g} "
+                   "percentage points of movement"]
+        if left_out and any(item.size.reason == NO_INDEX for item in left_out):
+            reasons.append(NO_INDEX)
+        return Calibration(state="collecting", reasons=tuple(reasons), **common), None
+    if not any(item.size.value for item in complete):
+        return Calibration(state="collecting",
+                           reasons=("no climb holds a request this index has read",),
+                           **common), None
     if _rate_changed(complete):
         return Calibration(
-            state="changed", method=None, intervals=len(complete),
-            partial_intervals=partial, percent_delta=movement, span_s=span,
-            usage_points_per_percent=unknown, conservative=unknown,
-            optimistic=unknown,
-            reasons=("the newest three intervals do not overlap the active rate",))
-    method, typical, class_coefficients = _fit_intervals(complete)
-    # A climb with no local flow shows that something else spent the plan, not that a
-    # point costs nothing. It lowers the pooled rate and gives no ratio of its own.
-    pooled = (sum(item.total.value for item in complete)
-              / (movement + sum(item.percent_quantum for item in complete)))
-    conservative_ratios = [pooled, *(
-        item.total.value / (item.percent_delta + item.percent_quantum)
-        for item in complete
-        if item.total.value and item.percent_delta > 0
-    )]
-    optimistic_ratios = [
-        item.total.value / max(item.percent_quantum,
-                               item.percent_delta - item.percent_quantum)
-        for item in complete
-        if item.total.value is not None and item.percent_delta > 0
-    ]
-    common = {"provenance_labels": labels, "uncertainty": (MODEL_BLIND,),
-              "absent_classes": absent}
-    class_percent_per_token = {
-        name: ProvenancedNumber(value=value, **common)
-        for name, value in class_coefficients.items()
-    }
-    class_tokens_per_percent = {
-        name: ProvenancedNumber(value=None if value <= 0 else 1.0 / value, **common)
-        for name, value in class_coefficients.items()
-    }
-    return Calibration(
-        state="ready", method=method, intervals=len(complete), partial_intervals=partial,
-        percent_delta=movement, span_s=span,
-        usage_points_per_percent=ProvenancedNumber(value=typical, **common),
-        conservative=ProvenancedNumber(value=min(conservative_ratios), **common),
-        optimistic=ProvenancedNumber(value=max(optimistic_ratios), **common),
-        class_percent_per_token=class_percent_per_token,
-        class_tokens_per_percent=class_tokens_per_percent,
-        reasons=())
+            state="changed",
+            reasons=("the newest three intervals do not overlap the active rate",),
+            **common), None
+    return Calibration(state="ready", **common), _fit(complete)
+
+
+def _fit(intervals: Sequence[_Interval]) -> _Rate:
+    """One nonnegative percent per size and its bounds, from complete intervals.
+
+    Typical is all movement over all size. Conservative is the highest of the pooled rate
+    with each interval's quantum added and each flowing interval's own rate so widened;
+    optimistic the lowest of each flowing, moving interval's rate narrowed by its
+    quantum. A climb with no local flow counts only through the pooled rates."""
+    size = sum(item.size.value or 0.0 for item in intervals)
+    movement = sum(item.percent_delta for item in intervals)
+    quanta = sum(item.percent_quantum for item in intervals)
+    typical = max(0.0, movement) / size
+    conservative = max([(movement + quanta) / size, *(
+        (item.percent_delta + item.percent_quantum) / item.size.value
+        for item in intervals if item.size.value and item.percent_delta > 0)])
+    optimistic = min([
+        max(0.0, item.percent_delta - item.percent_quantum) / item.size.value
+        for item in intervals if item.size.value and item.percent_delta > 0
+    ], default=typical)
+    labels = {"estimate", "local-only"}
+    if any(item.size.configured for item in intervals):
+        labels.add("configured")
+    return _Rate(typical=typical, conservative=max(conservative, typical),
+                 optimistic=min(optimistic, typical), labels=tuple(sorted(labels)),
+                 rules=tuple(sorted({rule for item in intervals
+                                     for rule in item.size.rules})))
 
 
 def _rate_changed(intervals: Sequence[_Interval]) -> bool:
-    """Whether three new complete intervals sit outside the prior usable rate bounds."""
+    """Whether the newest three complete intervals all sit on one side of the earlier
+    ones' rates: the pooled one and each flowing interval's own, as `_fit` counts them. A
+    newest interval with no local flow moved the percent for no size, so it sits above."""
     if len(intervals) < MIN_INTERVALS + 3:
         return False
     active = intervals[:-3]
     newest = intervals[-3:]
     if len(active) < MIN_INTERVALS or sum(item.percent_delta for item in active) < MIN_QUANTA:
         return False
-    active_ratios = [item.total.value / item.percent_delta for item in active
-                     if item.total.value is not None and item.percent_delta > 0]
-    newest_ratios = [item.total.value / item.percent_delta for item in newest
-                     if item.total.value is not None and item.percent_delta > 0]
-    if len(active_ratios) != len(active) or len(newest_ratios) != len(newest):
+
+    size = sum(item.size.value or 0.0 for item in active)
+    if not size:
         return False
-    return (max(newest_ratios) < min(active_ratios)
-            or min(newest_ratios) > max(active_ratios))
-
-
-def _fit_intervals(intervals: Sequence[_Interval]) -> tuple[str, float, Mapping[str, float]]:
-    present = [name for name in TOKEN_CLASSES
-               if any(item.total.classes.get(name, 0) for item in intervals)]
-    matrix = [[float(item.total.classes.get(name, 0)) for name in present]
-              for item in intervals]
-    target = [item.percent_delta for item in intervals]
-    coefficients = _least_squares(matrix, target)
-    if coefficients is not None and all(value >= 0 for value in coefficients):
-        totals = {name: sum(item.total.classes.get(name, 0) for item in intervals)
-                  for name in present}
-        token_total = sum(totals.values())
-        if token_total > 0:
-            points_per_token = sum(
-                totals[name] / token_total / BUNDLE_QUANTITIES[name] / 4
-                for name in present)
-            percent_per_token = sum(
-                coefficients[pos] * totals[name] / token_total
-                for pos, name in enumerate(present))
-            if percent_per_token > 0:
-                return ("class-fit", points_per_token / percent_per_token,
-                        dict(zip(present, coefficients, strict=True)))
-    points = [float(item.total.value) for item in intervals if item.total.value is not None]
-    movement = sum(target)
-    if movement <= 0:
-        typical = statistics.median(
-            item.total.value / item.percent_delta for item in intervals
-            if item.total.value is not None and item.percent_delta > 0)
-    else:
-        typical = sum(points) / movement
-    return "single-rate", typical, {}
-
-
-def _least_squares(matrix: Sequence[Sequence[float]], target: Sequence[float],
-                   ) -> list[float] | None:
-    if not matrix or not matrix[0]:
-        return None
-    width = len(matrix[0])
-    norms = [math.sqrt(sum(row[col] * row[col] for row in matrix))
-             for col in range(width)]
-    if any(norm <= 0 for norm in norms):
-        return None
-    scaled = [[row[col] / norms[col] for col in range(width)] for row in matrix]
-    normal = [[sum(row[i] * row[j] for row in scaled) for j in range(width)]
-              for i in range(width)]
-    values = [sum(row[i] * target[pos] for pos, row in enumerate(scaled))
-              for i in range(width)]
-    for col in range(width):
-        pivot = max(range(col, width), key=lambda row: abs(normal[row][col]))
-        if abs(normal[pivot][col]) <= 1e-10:
-            return None
-        normal[col], normal[pivot] = normal[pivot], normal[col]
-        values[col], values[pivot] = values[pivot], values[col]
-        scale = normal[col][col]
-        normal[col] = [value / scale for value in normal[col]]
-        values[col] /= scale
-        for row in range(width):
-            if row == col:
-                continue
-            factor = normal[row][col]
-            normal[row] = [normal[row][j] - factor * normal[col][j]
-                           for j in range(width)]
-            values[row] -= factor * values[col]
-    return [value / norms[pos] for pos, value in enumerate(values)]
+    active_rates = [sum(item.percent_delta for item in active) / size,
+                    *(item.percent_delta / item.size.value for item in active
+                      if item.size.value)]
+    newest_rates = [item.percent_delta / item.size.value if item.size.value else math.inf
+                    for item in newest]
+    return (max(newest_rates) < min(active_rates)
+            or min(newest_rates) > max(active_rates))
 
 
 def _calibration_pairs(stored: Sequence[Any], window_minutes: int,
@@ -897,100 +768,507 @@ def _percent_precision(value: Any) -> float:
     return 1.0 if "." not in text else 10.0 ** -len(text.rsplit(".", 1)[1])
 
 
-def _index_sum(conn: sqlite3.Connection | None, account: accounts.UsageAccount,
-               start: float, end: float) -> tuple[_Sum, bool]:
-    if conn is None:
-        return _Sum(None, tuple(sorted(TOKEN_CLASSES)), 0,
-                    dict.fromkeys(TOKEN_CLASSES, 0)), False
-    rows = conn.execute(
-        "SELECT c.harness, c.input, c.cache_read, c.cache_write, c.output "
-        "FROM claimed c WHERE c.usage_account_id = ? AND c.ts >= ? AND c.ts < ? "
-        "ORDER BY c.ts, c.file_id, c.key", (account.id, start, end)).fetchall()
-    vectors = [_index_vector(row) for row in rows]
-    total = _sum_vectors(vectors, closed=False)
-    consistent = all(
-        all(getattr(vector, name) is not None for vector in vectors)
-        or all(getattr(vector, name) is None for vector in vectors)
-        for name in TOKEN_CLASSES)
-    return total, consistent
+def _epoch_plan(epoch: Any) -> accounts.Plan | None:
+    """The effective plan facts stored with an active plan epoch. A window's stored
+    allowance is read and left out: no window is valued from one."""
+    import json
+
+    try:
+        raw_windows = json.loads(epoch["windows"])
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(raw_windows, list):
+        return None
+    windows = []
+    for raw in raw_windows:
+        if not isinstance(raw, Mapping):
+            return None
+        minutes = _known_int(raw.get("minutes"))
+        limit_id = raw.get("id")
+        name = raw.get("name")
+        if minutes is None or not isinstance(limit_id, str) or not isinstance(name, str):
+            return None
+        windows.append(accounts.PlanWindow(limit_id, name, minutes))
+    tier = epoch["tier"]
+    provider_plan_id = epoch["provider_plan_id"]
+    source = epoch["source"]
+    return accounts.Plan(
+        tier if isinstance(tier, str) else None, tuple(windows),
+        provider_plan_id if isinstance(provider_plan_id, str) else None,
+        source if isinstance(source, str) else "detected",
+        _known_number(epoch["observed_at"]))
 
 
-def _burn(account: accounts.UsageAccount, conn: sqlite3.Connection | None, now: float,
-          hours: float) -> ProvenancedNumber:
-    total, _ = _index_sum(conn, account, now - hours * 3600, now)
-    labels = ("estimate", "local-only") if total.absent else ("local-only",)
-    return ProvenancedNumber(value=None if total.value is None else total.value / hours,
-                              provenance_labels=labels,
-                              absent_classes=total.absent)
+# --- usage_points ---------------------------------------------------------------------
+
+def usage_points(*, usage_account: str | None = None, harness: str | None = None,
+                 window: str | None = None, fresh: bool = True, pull: bool = True,
+                 now: float | None = None,
+                 env: Mapping[str, str] | None = None) -> UsagePoints:
+    """Every selected account's windows: used and left points, burn, fill time, the
+    provider's evidence and the rate's. `window` narrows the windows shown, never the
+    account's figure."""
+    at = _clock() if now is None else float(now)
+    if fresh:
+        from . import index
+
+        index.pass_(env=env, now=at)
+    settings = _settings(env)
+    selected = accounts.all_accounts(settings, env=env)
+    if usage_account is not None:
+        selected = [account for account in selected if account.id == usage_account]
+        if not selected:
+            raise ValueError(f"unknown usage account {usage_account!r}")
+    if harness is not None:
+        selected = [account for account in selected if account.harness == harness]
+    limit_rows: dict[tuple[str, str, int], Any] = {}
+    known: dict[str, list[tuple[str, int]]] = {}
+    lengthless: set[str] = set()
+    notes: list[str] = []
+    from . import limits
+
+    for account in selected:
+        if account.harness not in limits.HARNESSES:
+            continue
+        try:
+            result = limits.limits(harness=account.harness, usage_account=account.id,
+                                   now=at, pull=pull, env=env)
+        except ValueError as exc:
+            notes.append(str(exc))
+            continue
+        notes.extend(result.notes)
+        for row in result.rows:
+            minutes = _known_int(row.window_minutes)
+            if minutes is not None:
+                limit_rows[(account.id, row.limit_id, minutes)] = row
+                if _known_number(row.observed_at) is not None:
+                    known.setdefault(account.id, []).append((row.limit_id, minutes))
+            elif (account.harness in limits.CHOSEN_LENGTH
+                  and _known_number(row.used_percent) is not None):
+                lengthless.add(account.id)
+        if account.id in lengthless:
+            notes.append(f"{account.name}: a window was read with no length, so it can't be "
+                         "valued and what the account has left is unknown")
+    table = _table(env)
+    _check_index(env)
+    readings_conn = readings.open_store(env)
+    readings_conn.row_factory = sqlite3.Row
+    try:
+        frames = _frames(selected, readings_conn, at, env, table, known)
+    finally:
+        readings_conn.close()
+    burn_hours = float(settings["points.burn_hours"])
+    out = []
+    unpriced: set[str] = set()
+    for frame in frames:
+        burn = _burn(frame, at, burn_hours, env, table)
+        account_points = _account_points(frame, limit_rows, burn, settings, at, window, env,
+                                         lengthless=frame.account.id in lengthless)
+        out.append(account_points)
+        if frame.reason is None:
+            unpriced.update(burn.unpriced_models)
+            for item in frame.windows:
+                unpriced.update(item.calibration.unpriced_models)
+    return UsagePoints(now=at, accounts=tuple(out), notes=tuple(dict.fromkeys(notes)),
+                       unpriced_models=tuple(sorted(unpriced)))
 
 
-def _flow_since_reset(account: accounts.UsageAccount, window: accounts.PlanWindow,
-                      conn: sqlite3.Connection | None, now: float) -> ProvenancedNumber:
-    labels = ("configured", "estimate", "local-only")
-    if window.reset_anchor is None:
-        return ProvenancedNumber(value=None, provenance_labels=labels,
-                                  uncertainty=(MODEL_BLIND,))
-    duration = window.minutes * 60
-    cycles = math.floor((now - float(window.reset_anchor)) / duration)
-    start = float(window.reset_anchor) + cycles * duration
-    total, _ = _index_sum(conn, account, start, now)
-    flow_labels = ("estimate", "local-only") if total.absent else ("local-only",)
-    return ProvenancedNumber(value=total.value, provenance_labels=flow_labels,
-                              absent_classes=total.absent)
+def _burn(frame: _Frame, now: float, hours: float, env: Mapping[str, str] | None,
+          table: Any) -> _Size:
+    """The account's whole indexed flow over the last `hours` hours."""
+    from . import reports
+
+    if frame.reason is not None:
+        return _Size(None, reason=frame.reason)
+    found = reports.account_sums(frame.account.id, [(now - hours * 3600, now)],
+                                 env=env, table=table)
+    return _span_size(None if found is None else found[0])
 
 
-def _sum_vectors(vectors: Sequence[NormalizedTokenVector], *, closed: bool) -> _Sum:
-    classes = {name: sum(getattr(vector, name) or 0 for vector in vectors
-                         if getattr(vector, name) is not None)
-               for name in TOKEN_CLASSES}
-    absent = (tuple(sorted(TOKEN_CLASSES)) if closed and not vectors else
-              tuple(sorted({name for vector in vectors for name in vector.absent_classes})))
-    values = [job_usage_points(tokens=vector).points.value for vector in vectors]
-    known = [value for value in values if value is not None]
-    value = sum(known) if known else (0.0 if not closed and not vectors else None)
-    return _Sum(value, absent, len(vectors), classes)
+def _account_points(frame: _Frame, limit_rows: Mapping[tuple[str, str, int], Any],
+                    burn: _Size, settings: Any, now: float, wanted_window: str | None,
+                    env: Mapping[str, str] | None, *, lengthless: bool = False,
+                    ) -> UsageAccountPoints:
+    account = frame.account
+    hours = float(settings["points.burn_hours"])
+    windows: list[UsageWindowPoints] = []
+    for item in frame.windows:
+        plan_window = item.plan_window
+        row = limit_rows.get((account.id, plan_window.id, plan_window.minutes))
+        age_s = _known_number(None if row is None else row.age_s)
+        row_is_fresh = (row is not None and row.state == "fresh" and age_s is not None
+                        and age_s <= float(settings["limits.max_age_s"]))
+        used = _known_number(row.used_percent) if row_is_fresh else None
+        reset = _known_number(row.resets_at) if row_is_fresh else None
+        left = None if used is None else max(0.0, 100.0 - used)
+        burn_points = _convert(burn, item.rate, local=True, scale=1.0 / hours)
+        fill, fill_reason = _fill(_measured(left), burn_points.typical, reset, now,
+                                  None if item.rate is not None else item.calibration)
+        windows.append(UsageWindowPoints(
+            limit_id=plan_window.id, name=plan_window.name,
+            window_minutes=plan_window.minutes, used_percent=used, resets_at=reset,
+            reading_age_s=age_s,
+            provider_percent_per_hour=_provider_pace(
+                account, plan_window, row_is_fresh=row_is_fresh, now=now, env=env),
+            usage_points_used=_measured(used),
+            usage_points_left=_measured(left),
+            usage_points_left_conservative=_measured(left),
+            usage_points_left_optimistic=_measured(left),
+            burn_per_hour=burn_points.typical,
+            burn_per_hour_conservative=burn_points.conservative,
+            burn_per_hour_optimistic=burn_points.optimistic,
+            fills_at=fill, fill_reason=fill_reason, calibration=item.calibration))
+    deciding = None
+    if (frame.reason is not None or not windows or lengthless
+            or any(item.usage_points_left_conservative.value is None for item in windows)):
+        scalar = _measured(None)
+    else:
+        chosen = min(windows, key=lambda item: item.usage_points_left_conservative.value)
+        scalar = chosen.usage_points_left_conservative
+        deciding = chosen.name
+    shown = tuple(
+        item for item in windows
+        if wanted_window is None or wanted_window in (item.name, f"{item.window_minutes}m"))
+    plan = frame.plan
+    return UsageAccountPoints(
+        id=account.id, name=account.name, harness=account.harness,
+        plan=None if plan is None else plan.as_dict(), plan_epoch_id=frame.epoch_id,
+        windows=shown, usage_points_left=scalar, deciding_window=deciding,
+        reason=frame.reason)
 
 
-def _stored_vector(row: Any, harness_position: int) -> NormalizedTokenVector:
-    harness = row[harness_position]
-    start = harness_position + 1
-    inclusive, fresh, cache_read, cache_write, output = row[start:start + 5]
-    if harness == "antigravity":
-        fresh = inclusive if cache_read is None else (
-            None if inclusive is None else inclusive - cache_read)
-    elif fresh is None and all(value is not None
-                               for value in (inclusive, cache_read, cache_write)):
-        fresh = inclusive - cache_read - cache_write
-    errors = ()
-    if fresh is not None and fresh < 0:
-        fresh, errors = None, ("contract-error",)
-    return NormalizedTokenVector(fresh_input=fresh, cache_read=cache_read,
-                                 cache_write=cache_write, output=output,
-                                 contract_errors=errors)
+def _provider_pace(account: accounts.UsageAccount, window: accounts.PlanWindow, *,
+                   row_is_fresh: bool, now: float,
+                   env: Mapping[str, str] | None) -> ProvenancedNumber:
+    value = None
+    if row_is_fresh:
+        from . import limits
+
+        try:
+            found = limits.readings(
+                account.harness, window.id, window.minutes, now=now, env=env,
+                usage_account=account.id)
+        except ValueError:
+            found = None
+        if found is not None and found.paces:
+            value = _known_number(found.paces[0].per_hour)
+    return ProvenancedNumber(value=value, provenance_labels=("measured",))
 
 
-def _index_vector(row: Any) -> NormalizedTokenVector:
-    return NormalizedTokenVector.from_request(
-        {"input": row[1], "cache_read": row[2], "cache_write": row[3],
-         "output": row[4]}, row[0])
+def _fill(left: ProvenancedNumber, burn: ProvenancedNumber, resets_at: float | None,
+          now: float, calibration: Calibration | None) -> tuple[ProvenancedNumber, str]:
+    """When the left points run out at the typical burn, capped at the reset."""
+    labels = (set(left.provenance_labels) | set(burn.provenance_labels)
+              | {"estimate"}) - {"measured"}
+    common = {"provenance_labels": tuple(labels), "uncertainty": burn.uncertainty,
+              "absent_classes": burn.absent_classes}
+    if left.value is None:
+        return ProvenancedNumber(value=None, **common), "usage points left are unknown"
+    if calibration is not None:
+        return (ProvenancedNumber(value=None, **common),
+                f"burn is unknown: {calibration.reason}")
+    if burn.value is None:
+        return ProvenancedNumber(value=None, **common), "burn is unknown"
+    if burn.value <= 0:
+        return ProvenancedNumber(value=None, **common), "burn is not positive"
+    projected = now + left.value / burn.value * 3600
+    if resets_at is None:
+        return ProvenancedNumber(value=projected, **common), "provider reset is unknown"
+    if resets_at <= projected:
+        return ProvenancedNumber(value=resets_at, **common), "resets first"
+    return ProvenancedNumber(value=projected, **common), "projected exhaustion"
 
 
-def _scaled(source: ProvenancedNumber, factor: float | None, *,
-            uncertainty: tuple[str, ...] = ()) -> ProvenancedNumber:
-    value = None if source.value is None or factor is None else source.value * factor
-    return ProvenancedNumber(value=value, provenance_labels=source.provenance_labels,
-                              uncertainty=tuple(set(source.uncertainty) | set(uncertainty)),
-                              absent_classes=source.absent_classes)
+# --- job costs ------------------------------------------------------------------------
+
+def job_usage_points(*, rows: Iterable[Mapping[str, Any]], usage_account: str | None = None,
+                     now: float | None = None,
+                     env: Mapping[str, str] | None = None) -> JobUsagePoints:
+    """What one job costs on every window of every account, or of `usage_account`.
+
+    `rows` are the job's requests, each mapping its token classes by the index's names
+    (`input`, the whole prompt; `cache_read`; `cache_write`; `cache_write_1h`;
+    `output`), None where not reported, and its exact `model`, `provider`,
+    `service_tier`, `speed` and `requested_at` (epoch seconds; now when absent). Reads
+    the index and the readings store as they stand."""
+    at = _clock() if now is None else float(now)
+    records = list(rows)
+    table = _table(env)
+    size = _groups_size(cost.price_records(records, table)
+                        if cost.reports_tokens(records) else [])
+    frames = _rate_frames(usage_account, at, env, table)
+    costs = []
+    for frame in frames:
+        for found in _frame_costs(frame, [size], local=False):
+            account_id, limit_id, name, minutes, (points,), reason = found
+            costs.append(WindowCost(usage_account=account_id,
+                                    account_name=frame.account.name, limit_id=limit_id,
+                                    window=name, window_minutes=minutes, points=points,
+                                    reason=reason))
+    return JobUsagePoints(costs=tuple(costs), rows=len(records),
+                          unpriced_models=size.unpriced_models)
 
 
-def _field(value: Any, *names: str) -> Any:
-    for name in names:
-        if isinstance(value, Mapping) and name in value:
-            return value[name]
-        if hasattr(value, name):
-            return getattr(value, name)
-    return None
+def _rate_frames(usage_account: str | None, now: float, env: Mapping[str, str] | None,
+                 table: Any) -> list[_Frame]:
+    """Every account's (or one's) windows and rates from the stores as they stand."""
+    _check_index(env)
+    settings = _settings(env)
+    selected = accounts.all_accounts(settings, env=env)
+    if usage_account is not None:
+        selected = [account for account in selected if account.id == usage_account]
+        if not selected:
+            raise ValueError(f"unknown usage account {usage_account!r}")
+    readings_conn = readings.open_store(env)
+    readings_conn.row_factory = sqlite3.Row
+    try:
+        known = _stored_windows(readings_conn, selected, now,
+                                float(settings["limits.history_days"]))
+        return _frames(selected, readings_conn, now, env, table, known)
+    finally:
+        readings_conn.close()
 
+
+def _frame_costs(frame: _Frame, sizes: Sequence[_Size], *, local: bool,
+                 ) -> list[tuple[str, str | None, str | None, int | None,
+                                 tuple[PointBounds, ...], str | None]]:
+    """Each size's cost on each window of one account, with the reason it is unknown."""
+    account = frame.account.id
+    if frame.reason is not None:
+        unknown = _convert(_Size(None), None, local=local)
+        return [(account, None, None, None, tuple(unknown for _ in sizes), frame.reason)]
+    out = []
+    for item in frame.windows:
+        reason = None
+        if item.rate is None:
+            reason = item.calibration.reason
+        else:
+            reason = next((size.reason for size in sizes if size.value is None), None)
+        out.append((account, item.plan_window.id, item.plan_window.name,
+                    item.plan_window.minutes,
+                    tuple(_convert(size, item.rate, local=local) for size in sizes),
+                    reason))
+    return out
+
+
+# --- work profiles --------------------------------------------------------------------
+
+@dataclass(frozen=True, slots=True)
+class WorkProfile:
+    """What `work_profiles` decides one work label and harness hold, in sizes.
+
+    `sizes` holds a size per job in the profile; `typical`, `low` and `high` are the
+    median, least and greatest of them when every job has one, else None. The counts and
+    `unpriced_models` say what keeps them unknown; `clear_at` is when the last job with
+    no recorded tokens leaves the profile."""
+
+    work: str
+    harness: str
+    sizes: tuple[_Size, ...]
+    typical: _Size | None
+    low: _Size | None
+    high: _Size | None
+    unpriced_jobs: int
+    unpriced_models: tuple[str, ...]
+    no_token_jobs: int
+    clear_at: float | None
+    no_end_runs: int
+    left_out_runs: int
+    reason: str | None
+
+
+def work_profiles(conn: sqlite3.Connection, *, now: float, since: float | None = None,
+                  work: str | None = None, table: Any = None,
+                  ) -> tuple[list[WorkProfile], list[dict[str, Any]]]:
+    """Every work profile, one per work label and harness, and the runs they read.
+
+    This is the one place that decides what a profile holds. A profile is the ended runs
+    of one work label as one harness ran them, on any of its accounts, that ended in the
+    look-back: the last `PROFILE_DAYS` days, or from `since` to `now`. A run that ended
+    `launch-failed` or `synthetic-error` started no turn and is no job, unless a model's
+    tokens were recorded for it (rows of the harness's stand-in model, `<synthetic>`,
+    are no model's). Any other ended run is a job, one with no recorded tokens included:
+    one with no rows, or whose rows report no token class at all.
+    A run with no end recorded that started in the look-back is counted beside the
+    profile. The typical, low and high sizes stand only when every job has a size. The
+    runs come back too, as JSON-ready audit records with no size."""
+    from .models import SYNTHETIC
+
+    if table is None:
+        table = _table(None)
+    look_back = PROFILE_DAYS * readings.DAY if since is None else max(0.0, now - since)
+    cutoff = now - look_back
+    where = ("j.kind = 'run' AND ((j.ended_at IS NOT NULL AND j.ended_at >= ?) "
+             "OR (j.ended_at IS NULL AND j.started_at >= ?))")
+    args: list[Any] = [cutoff, cutoff]
+    if work is not None:
+        where += " AND j.work = ?"
+        args.append(work)
+    previous = conn.row_factory
+    conn.row_factory = sqlite3.Row
+    try:
+        rows = conn.execute(
+            "SELECT j.run_id, j.work, j.harness, j.usage_account_id, j.model AS job_model, "
+            "j.started_at, j.ended_at, j.outcome, j.telemetry_state, "
+            "t.source_request_key, t.source_generation, t.requested_at, t.model, "
+            "t.service_tier, t.speed, t.inclusive_input AS input, t.cache_read, "
+            "t.cache_write, t.cache_write_1h, t.output, t.completeness "
+            "FROM usage_jobs j LEFT JOIN usage_job_tokens t ON t.run_id = j.run_id "
+            "WHERE " + where + " ORDER BY j.work, j.harness, j.started_at, j.run_id, "
+            "t.requested_at, t.source_request_key", args).fetchall()
+    finally:
+        conn.row_factory = previous
+    runs: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        run = runs.get(row["run_id"])
+        if run is None:
+            run = runs[row["run_id"]] = {"row": row, "tokens": []}
+        if row["source_request_key"] is not None:
+            run["tokens"].append(row)
+    grouped: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    records: list[dict[str, Any]] = []
+    for run in runs.values():
+        head = run["row"]
+        label = head["work"] or "unknown"
+        tokens = run["tokens"]
+        recorded = [row for row in tokens if row["model"] != SYNTHETIC]
+        if not cost.reports_tokens(recorded):
+            recorded = []
+        of_a_model = [row for row in recorded if row["model"]]
+        size: _Size | None = None
+        if head["ended_at"] is None:
+            state = "no end recorded"
+        elif head["outcome"] in NO_TURN_OUTCOMES and not of_a_model:
+            state = "started no turn"
+        elif not recorded:
+            state, size = NO_TOKENS, _Size(None, reason=NO_TOKENS)
+        else:
+            size = _groups_size(cost.price_records(recorded, table))
+            state = ("unpriced" if size.value is None
+                     else "partial" if size.partial else "complete")
+        grouped.setdefault((label, head["harness"]), []).append(
+            {"head": head, "size": size, "state": state})
+        records.append(_observation(head, label, tokens, size, state))
+    profiles = [_profile(label, harness, runs_of, look_back)
+                for (label, harness), runs_of in sorted(grouped.items())]
+    return profiles, records
+
+
+def _profile(label: str, harness: str, runs: Sequence[Mapping[str, Any]],
+             look_back: float) -> WorkProfile:
+    jobs = [run for run in runs if run["size"] is not None]
+    sizes = tuple(run["size"] for run in jobs)
+    unpriced = [size for size in sizes if size.unpriced_models]
+    no_tokens = [run for run in jobs if run["state"] == NO_TOKENS]
+    clear_at = (max(float(run["head"]["ended_at"]) for run in no_tokens) + look_back
+                if no_tokens else None)
+    no_end = sum(run["state"] == "no end recorded" for run in runs)
+    left_out = sum(run["state"] == "started no turn" for run in runs)
+    typical = low = high = None
+    reason = None
+    if not jobs:
+        reason = "no job ended in the look-back"
+        if left_out:
+            reason = (f"no job: {left_out} {_plural(left_out, 'run')} started no turn")
+    elif unpriced or no_tokens:
+        reasons = []
+        if unpriced:
+            models = sorted({model for size in unpriced for model in size.unpriced_models})
+            reasons.append(f"{len(unpriced)} {_plural(len(unpriced), 'job')} used "
+                           f"{_and(models)}, which {'has' if len(models) == 1 else 'have'} "
+                           "no price")
+        if no_tokens:
+            reasons.append(f"{len(no_tokens)} {_plural(len(no_tokens), 'job')} "
+                           f"{'has' if len(no_tokens) == 1 else 'have'} no recorded tokens")
+        reason = "; ".join(reasons)
+    else:
+        values = sorted(size.value or 0.0 for size in sizes)
+        labels = _sum_sizes(sizes)
+        typical = replace(labels, value=float(statistics.median(values)))
+        low = replace(labels, value=values[0])
+        high = replace(labels, value=values[-1])
+    return WorkProfile(
+        work=label, harness=harness, sizes=sizes, typical=typical, low=low, high=high,
+        unpriced_jobs=len(unpriced),
+        unpriced_models=tuple(sorted({model for size in unpriced
+                                      for model in size.unpriced_models})),
+        no_token_jobs=len(no_tokens), clear_at=clear_at, no_end_runs=no_end,
+        left_out_runs=left_out, reason=reason)
+
+
+def _plural(count: int, word: str) -> str:
+    return word if count == 1 else word + "s"
+
+
+def _observation(head: Any, label: str, tokens: Sequence[Any], size: _Size | None,
+                 state: str) -> dict[str, Any]:
+    """One run as the audit log keeps it: its facts and its token rows, with no size."""
+    sources = []
+    for row in tokens:
+        classes = {name: row[name] for name in cost.TOKEN_CLASSES}
+        shown: dict[str, Any] = {name: value for name, value in classes.items()
+                                 if value is not None}
+        missing = [name for name, value in classes.items() if value is None]
+        if missing:
+            shown["unknown"] = missing
+        sources.append({
+            "source_request_key": row["source_request_key"],
+            "source_generation": row["source_generation"],
+            "requested_at": row["requested_at"], "model": row["model"],
+            "service_tier": row["service_tier"], "speed": row["speed"],
+            "tokens": shown, "completeness": row["completeness"]})
+    return {
+        "run_id": head["run_id"], "work": label, "harness": head["harness"],
+        "usage_account_id": head["usage_account_id"], "model": head["job_model"],
+        "started_at": head["started_at"], "ended_at": head["ended_at"],
+        "outcome": head["outcome"], "telemetry_state": head["telemetry_state"],
+        "in_profile": size is not None, "state": state,
+        "unpriced_models": [] if size is None else list(size.unpriced_models),
+        "absent_classes": [] if size is None else list(size.absent),
+        "source_observations": sources,
+    }
+
+
+def usage_point_jobs(*, work: str | None = None, since: float | None = None,
+                     env: Mapping[str, str] | None = None) -> UsagePointJobs:
+    """Every work profile (`work_profiles`) in every window's points of every account:
+    the typical, low and high job's cost on each, from the stores as they stand."""
+    now = _clock()
+    table = _table(env)
+    conn = readings.open_store(env)
+    try:
+        found, records = work_profiles(conn, now=now, since=since, work=work, table=table)
+    finally:
+        conn.close()
+    frames = _rate_frames(None, now, env, table)
+    profiles = []
+    for item in found:
+        sizes = ((item.typical, item.low, item.high) if item.typical is not None
+                 else (_Size(None),) * 3)
+        costs = []
+        for frame in frames:
+            for found_cost in _frame_costs(frame, sizes, local=True):
+                account_id, limit_id, name, minutes, (typical, low, high), reason = found_cost
+                if item.typical is None:
+                    reason = item.reason
+                costs.append(ProfileCost(usage_account=account_id,
+                                         account_name=frame.account.name,
+                                         limit_id=limit_id,
+                                         window=name, window_minutes=minutes,
+                                         typical=typical, low=low, high=high,
+                                         reason=reason))
+        profiles.append(UsagePointProfile(
+            work=item.work, harness=item.harness, jobs=len(item.sizes),
+            costs=tuple(costs), unpriced_jobs=item.unpriced_jobs,
+            unpriced_models=item.unpriced_models, no_token_jobs=item.no_token_jobs,
+            no_tokens_clear_at=item.clear_at, no_end_runs=item.no_end_runs,
+            left_out_runs=item.left_out_runs, reason=item.reason))
+    look_back = PROFILE_DAYS * readings.DAY if since is None else max(0.0, now - since)
+    return UsagePointJobs(since=now - look_back, profiles=tuple(profiles),
+                          observations=tuple(records))
+
+
+# --- small helpers --------------------------------------------------------------------
 
 def _known_int(value: Any) -> int | None:
     if value is None or isinstance(value, bool):
@@ -1013,11 +1291,7 @@ def _known_number(value: Any) -> float | None:
 
 
 def _window_name(minutes: int) -> str:
-    if minutes == 300:
-        return "5h"
-    if minutes == 10_080:
-        return "7d"
-    return f"{minutes}m"
+    return window_names.LABELS.get(minutes, f"{minutes}m")
 
 
 def _settings(env: Mapping[str, str] | None) -> Any:
@@ -1026,45 +1300,55 @@ def _settings(env: Mapping[str, str] | None) -> Any:
     return current(env)
 
 
-def _index_conn(env: Mapping[str, str] | None) -> sqlite3.Connection | None:
+def _check_index(env: Mapping[str, str] | None) -> None:
+    """Refuse an index at another version than this usage's, naming the fix; no index
+    is no refusal."""
     from . import store
 
     path = store.index_path(env)
-    if path.exists():
-        conn = store.connect(env=env, create=False)
+    if not path.exists():
+        return
+    conn = store.connect(env=env, create=False)
+    try:
         version = conn.execute("PRAGMA user_version").fetchone()[0]
-        if version != store.INDEX_VERSION:
-            conn.close()
-            import moxi.store
+    finally:
+        conn.close()
+    if version == store.INDEX_VERSION:
+        return
+    import moxi.store
 
-            if version > store.INDEX_VERSION:
-                raise moxi.store.StoreTooNew(str(path), version, store.INDEX_VERSION)
-            from . import access
+    if version > store.INDEX_VERSION:
+        raise moxi.store.StoreTooNew(str(path), version, store.INDEX_VERSION)
+    from . import access
 
-            raise ValueError(f"the token index is at version {version}; " + access.wording(
-                "moxi usage index", env=env,
-                run=f"run `moxi usage index` to bring it to {store.INDEX_VERSION}",
-                person=f"the user brings it to {store.INDEX_VERSION} with moxi usage "
-                       "index at their own terminal"))
-        return conn
-    return None
+    raise ValueError(f"the token index is at version {version}; " + access.wording(
+        "moxi usage index", env=env,
+        run=f"run `moxi usage index` to bring it to {store.INDEX_VERSION}",
+        person=f"the user brings it to {store.INDEX_VERSION} with moxi usage "
+               "index at their own terminal"))
+
+
+def _table(env: Mapping[str, str] | None) -> Any:
+    from . import models
+
+    return models.table(env)
 
 
 __all__ = [
-    "BUNDLE_FINGERPRINT",
-    "BUNDLE_QUANTITIES",
-    "BUNDLE_VERSION",
     "Calibration",
     "JobUsagePoints",
-    "NormalizedTokenVector",
+    "PointBounds",
+    "ProfileCost",
     "ProvenancedNumber",
-    "TOKEN_CLASSES",
     "UsageAccountPoints",
     "UsagePointJobs",
     "UsagePointProfile",
     "UsagePoints",
     "UsageWindowPoints",
+    "WindowCost",
+    "WorkProfile",
     "job_usage_points",
     "usage_point_jobs",
     "usage_points",
+    "work_profiles",
 ]

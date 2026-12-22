@@ -236,9 +236,9 @@ def test_the_page_keeps_the_contract(seeded, ui_page, ui_component_check):
     expect(check.locator.locator('section[data-part="list"]')).to_have_attribute("data-state", "up")
 
 
-def test_the_blocks_link_on_the_modules_view_opens_the_page_which_it_then_marks(seeded, ui_page):
-    ui_page.goto("/m/ui/modules")
-    link = ui_page.locator("#moxi-panel > moxi-ui-page #home moxi-services-summary h2 a")
+def test_the_blocks_link_on_the_modules_page_opens_the_page_which_it_then_marks(seeded, ui_page):
+    ui_page.goto("/m/ui/modules/services/components")
+    link = ui_page.locator("#moxi-panel moxi-ui-modules .blocks moxi-services-summary h2 a")
     expect(link).to_have_text("Services")
     press(link)
     expect(ui_page.locator('#moxi-panel > moxi-services-page section[data-part="list"]')).to_have_attribute(
@@ -810,8 +810,14 @@ def test_a_start_that_does_not_hold_keeps_the_row_open_with_its_lines(seeded, ui
     expect(part.locator('[data-line="ended"]')).to_have_count(0)
 
 
-def _failed_start_with_rows_held(ui_shell, ui_page):
-    """Starts `nostart`, holding the list answer that makes its row rise."""
+#: How long a test waits for a route it holds to reach its handler.
+HELD_MS = 10_000
+
+
+def _failed_start_with_rows_held(ui_shell, ui_page, *, late_ms: int = 0):
+    """Starts `nostart`, holding the list answer that makes its row rise. The handler that
+    holds it runs after the request is announced, so this waits for it, inside Playwright
+    calls so that it runs. `late_ms` makes the handler wait that long before it holds."""
     listed = get(ui_shell, "api/rows")
     before = deepcopy(listed)
     after = deepcopy(listed)
@@ -832,7 +838,12 @@ def _failed_start_with_rows_held(ui_shell, ui_page):
             first[0] = False
             route.fulfill(json=before)
         elif holding[0]:
-            held.append(route)
+            if late_ms:
+                ui_page.wait_for_timeout(late_ms)
+            if holding[0]:
+                held.append(route)
+            else:
+                route.fulfill(json=after)
         else:
             route.fulfill(json=after)
 
@@ -843,13 +854,18 @@ def _failed_start_with_rows_held(ui_shell, ui_page):
     with ui_page.expect_request("**/m/services/api/rows"):
         item.get_by_role("button", name="Start nostart", exact=True).click()
         expect(item.locator('[data-line="ended"] [data-line="heavy"]')).to_have_text("Start did not hold.")
+    for _ in range(HELD_MS // 50):
+        if held:
+            break
+        ui_page.wait_for_timeout(50)
     assert held, "the list answer was not held"
     expect(panel.locator('section[data-group="yours"] .item[data-id="services/nostart"]')).to_have_count(1)
 
     def release() -> None:
+        # A handler that runs while this fulfils, a late one included, answers by itself.
         holding[0] = False
-        for route in held:
-            route.fulfill(json=after)
+        while held:
+            held.pop(0).fulfill(json=after)
 
     return panel, item, release
 
@@ -883,6 +899,15 @@ def test_a_press_that_straddles_the_list_answer_still_counts(seeded, ui_shell, u
         assert sent.value.post_data_json["act"] == "start"
         expect(item).to_have_attribute("data-open", "true")
         expect(panel.locator('section[data-group="yours"] .item[data-id="services/nostart"]')).to_have_count(1)
+
+
+def test_a_list_answer_held_by_a_late_handler_is_waited_for(seeded, ui_shell, ui_page):
+    """The handler that holds the list answer runs a moment after the request is announced;
+    the helper waits for it, so the row stays in its group until the release."""
+    panel, item, release = _failed_start_with_rows_held(ui_shell, ui_page, late_ms=1500)
+    release()
+    expect(item).to_have_attribute("data-verdict", "fail")
+    expect(panel.locator('section[data-group="yours"] .item[data-id="services/nostart"]')).to_have_count(1)
 
 
 def test_an_open_row_rises_only_after_it_closes(seeded, ui_shell, ui_page):

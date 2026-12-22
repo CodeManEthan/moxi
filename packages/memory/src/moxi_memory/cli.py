@@ -66,8 +66,9 @@ the fix, and exits 3, having left nothing behind. With `--prompt-file` it review
 records most likely to carry the prompt or its plan (`moxi_memory.snapshot_review`).
 `--like NAME` cuts at NAME's moment with the parameters NAME recorded, the options given
 beside it added, not config's lists of today, and takes no `--at`, warning of each
-prompt or marker file that changed since; `--replace` lets the cut take the name of a
-snapshot that exists, which goes once the new one is whole.
+prompt or marker file that changed since, and of each repo or notes folder that gives
+another commit for the moment; `--replace` lets the cut take the name of a snapshot that
+exists, which goes once the new one is whole.
 
 `snapshot list` prints a line per snapshot: its name, moment, runs and how many of them
 still hold their lock, how many of its transcript files no longer check out, and
@@ -76,7 +77,9 @@ still hold their lock, how many of its transcript files no longer check out, and
 naming each session with a file changed or gone. Both read and write nothing, and exit 0;
 `show` exits 3 for a name no snapshot has. `snapshot remove NAME` takes away the
 snapshot's folder with its runs, keeping the runs ledger, and exits 0; while a run still
-holds its lock it refuses and exits 3, unless `--force`.
+holds its lock it refuses and exits 3, unless `--force`. Where the system doesn't let the
+folder go, as Windows doesn't while a run holds its lock, it exits 3 even with `--force`
+and the snapshot stays as it was.
 
 `snapshot check` reads a finished run of a seat on the snapshot NAME, outside the seat,
 through the live sessions (`moxi_memory.snapshot_check`): the session `--session` names,
@@ -232,7 +235,7 @@ def _search(args, out, prog: str) -> int:
         print(json.dumps({
             "tokens": list(result.tokens), "rows": result.rows,
             "hits": [{"harness": h.harness, "held_in": h.held_in,
-                      "session_id": h.session_id,
+                      "is_cloud": h.is_cloud, "session_id": h.session_id,
                       "agent_id": h.agent_id, "time": h.time,
                       "at": None if h.time is None else searching.stamp(h.time),
                       "project": h.project, "kind": h.kind, "writer": h.writer,
@@ -256,7 +259,7 @@ def _search(args, out, prog: str) -> int:
             print(f"fewer than {args.limit} hits had every word; the rest have any word",
                   file=out)
         harness_label = (f"{hit.harness} {hit.held_in}"
-                         if hit.held_in in ("cowork", "uploaded")
+                         if hit.held_in in ("cowork", "uploaded", "cloud")
                          else hit.harness)
         print(f"{n}. {harness_label}  {hit.session_id}  {show(hit.time)}  "
               f"{hit.project or '-'}  {_kind(hit)}", file=out)
@@ -726,6 +729,9 @@ def _snapshot_remove(args, out, prog: str) -> int:
     if removed.forced:
         line += f" ({len(removed.forced)} still held their lock)"
     print(line, file=out)
+    if removed.left is not None:
+        print("  some of its files couldn't be taken away yet; the next cut removes them: "
+              f"{removed.left}", file=out)
     return codes.OK
 
 
@@ -933,7 +939,8 @@ def _parser(prog: str) -> argparse.ArgumentParser:
     p.add_argument("name", metavar="NAME",
                    help="the snapshot's name")
     p.add_argument("--force", action="store_true",
-                   help="remove it even while a run still holds its lock")
+                   help="remove it even while a run still holds its lock; Windows "
+                        "doesn't allow that, and the remove is refused there")
     return parser
 
 

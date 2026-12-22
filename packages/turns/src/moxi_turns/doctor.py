@@ -62,6 +62,7 @@ MODULE = "turns"
 ADAPTER_ROWS: tuple[str, ...] = (
     "moxi_turns.claude_setup:rows", "moxi_turns.codex:rows", "moxi_turns.opencode:rows",
     "moxi_turns.pi_endpoint:rows", "moxi_turns.pi_setup:rows",
+    "moxi_turns.terminal:rows",
 )
 #: Each harness's adapter class, whose `tool_points` say where a guard can run there.
 HARNESS_CLASSES = adapters.ADAPTER_CLASSES
@@ -464,7 +465,9 @@ def _code_warning(value, info: dict, newest_record: float | None) -> str | None:
             names = [name for name in packages if isinstance(name, str)] \
                 if isinstance(packages, list) else []
             changed = f" ({' and '.join(names)} changed)" if names else ""
-            return f"runs Moxi from before the update at {when}{changed}"
+            words = f"runs Moxi from before the update at {when}{changed}"
+            asking = _asking_words(value)
+            return f"{words}; {asking}" if asking else words
         return None
     started = info.get("started")
     if (isinstance(started, (int, float)) and newest_record is not None
@@ -472,6 +475,22 @@ def _code_warning(value, info: dict, newest_record: float | None) -> str | None:
         return (f"started before the last update at {times.moment(newest_record)}; "
                 "which parts changed is not known")
     return None
+
+
+def _asking_words(value: dict) -> str | None:
+    """Where an old session's process holds the old-code line (`asks`), what became of
+    it; None for a process that holds none, or one from before `asks`."""
+    if value.get("asks") is not True:
+        return None
+    asked = value.get("asked")
+    at = [t for t in asked if isinstance(t, (int, float)) and not isinstance(t, bool)] \
+        if isinstance(asked, list) else []
+    if len(at) >= 2:
+        return (f"asked twice, the last at {times.moment(at[-1])}, and still running: "
+                "restart it when it suits you")
+    if at:
+        return f"asked at {times.moment(at[0])} to restart at its next pause"
+    return "it will be asked when it next runs"
 
 
 def _code_detail(value) -> str | None:
@@ -611,6 +630,9 @@ def _acp_rows(settings, records: list[tuple[object, dict, dict]]) \
                                  plugin_judged.get(name, {}), settings)
         if profile.doctor_rows is not None:
             for title, state, detail in profile.doctor_rows(os.environ):
+                # A harness that isn't installed here has nothing to warn about.
+                if state == "warn" and profile not in installed:
+                    state, detail = "off", f"{profile.title} isn't installed here; {detail}"
                 yield moxi_doctor.Row(MODULE, title, state, detail)
         if profile in installed:
             for what, detail in profile.doctor_notes.items():
@@ -650,9 +672,7 @@ def _acp_hook_guard_row(profile, settings=None) -> moxi_doctor.Row:
                             .get(system, system) for system in profile.hooks.systems)
         question_mode = next(g for g in GUARDS if g.name == "question-mode")
         unnamed = "" if question_mode.patterns(profile.name) else ", question mode among them,"
-        typed = ("" if profile.prompt_guard is None else
-                 ", but not text typed into a running shell where the terminal shells row "
-                 "says case 2")
+        typed = "" if profile.guard_note is None else f", but {profile.guard_note}"
         kinds = ("judges only what " if not profile.kind_tools else
                  f"judges the tools of {', '.join(sorted(profile.kind_tools))} and, for any "
                  "other kind, only what ")

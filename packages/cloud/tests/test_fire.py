@@ -421,7 +421,7 @@ def test_a_url_the_setting_refuses_is_not_shown(url):
     started = firing.fire("check", "x")
 
     assert not started.ok and kind(started) == (False, False, None, None)
-    assert "gives check = <url>, which " in started.refused
+    assert "gives the task 'check' a Fire URL that " in started.refused
     assert "made-up" not in repr(started)
 
 

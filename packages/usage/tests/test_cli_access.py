@@ -477,7 +477,7 @@ def reports_behind(_tmp_path) -> str:
 def points_behind(_tmp_path) -> str:
     behind_index()
     with pytest.raises(ValueError) as caught:
-        points._index_conn(None)
+        points._check_index(None)
     return str(caught.value)
 
 

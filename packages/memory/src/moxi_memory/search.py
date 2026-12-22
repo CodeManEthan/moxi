@@ -49,6 +49,7 @@ from datetime import datetime
 
 from . import index
 from .index import IndexMissing, IndexUnreadable, StateUnreadable
+from .roots import CLOUD
 from .table import CHILD, FORK, SCRATCH
 
 #: The most tokens a query keeps; the rest are dropped.
@@ -86,6 +87,9 @@ class Hit:
     delivered message's `hook`, `channel`, `peer`, `coordinator` or `task`, and so on),
     or None for a tier 2 hit and a row stored with none. `every_word` says whether the
     row holds every token of the query; False only on a hit added to fill the list.
+    `held_in` is the kind of root the row's session was read from (`live`, `cowork`,
+    `cloud`, `uploaded`, `archive`); `is_cloud` says it was sessions' store of pulled
+    cloud copies.
     """
 
     harness: str
@@ -102,6 +106,10 @@ class Hit:
     writer: str | None = None
     every_word: bool = True
     held_in: str = "live"
+
+    @property
+    def is_cloud(self) -> bool:
+        return self.held_in == CLOUD
 
 
 @dataclass(frozen=True)

@@ -3,8 +3,13 @@ operator.
 
 `check` and `send` run the send verb's own path (`api.check`, `api.send`) as the
 operator's lane, `api.Sender.operator(<the operator's user id>)`, with the posture always given and
-`new_name` set (the page offers only names the roster or the record holds); `take_back`
-runs `api.delete` (`moxi comms remove`) the same way. Each gives every daemon call
+`new_name` set (the page offers only names the roster or the record holds), and the
+box's text passed as the operator's words too (`words.quotes`): the box is the operator's
+own input, so each line with something in it goes as one quote, exactly as typed, with no
+`asked` (a question typed in the box is itself a quote). Text with more lines than one
+words line carries, or more characters, goes as an ordinary message with no words,
+never refused for it; `api.operator_words` says why such a message carries none.
+`take_back` runs `api.delete` (`moxi comms remove`) the same way. Each gives every daemon call
 `ACT_TIMEOUT_S`. The verb reads the operator's credential from its chain in this process for the one
 call and keeps nothing; no answer carries it. The verb closes the record it opened before
 it returns, so the page server holds no writing connection past an act's answer.
@@ -41,7 +46,7 @@ import traceback
 from collections.abc import Callable
 from typing import Any
 
-from . import api
+from . import api, words
 from .constants import OPERATOR_ENV
 from .pagereads import is_message_id
 from .paths import comms_db
@@ -132,10 +137,12 @@ def _act(call: Any, verb: Callable[..., api.SendResult], broke: str) -> dict[str
         return refused(RECORD_UNREADABLE, OUTCOME_FAILED)
     if user is None:
         return refused(OPERATOR_UNKNOWN)
+    said = words.quotes(body["text"])
     try:
         result = verb(api.Sender.operator(user), [body["to"]], body["text"],
                       posture=body["posture"], reply_to=body.get("reply_to"),
-                      held=body["held"], new_name=True, timeout_s=ACT_TIMEOUT_S)
+                      held=body["held"], new_name=True, timeout_s=ACT_TIMEOUT_S,
+                      words=None if said is None else list(said.said))
     except Exception as exc:
         _log_once(exc, "the page's send box failed")
         return refused(PAGE_ERROR, broke)

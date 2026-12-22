@@ -55,7 +55,8 @@ def report(round_dir, *findings, stage="B1", name="check-b1.md", switches=True):
              f'head = "{HEAD}"']
     for id_, severity, state in findings:
         lines += ["", "[[finding]]", f'id = "{id_}"', f'severity = "{severity}"',
-                  f'state = "{state}"', f'text = "the text of {id_}"']
+                  f'state = "{state}"', f'text = "the text of {id_}"',
+                  *(['goes = "fix"'] if state == "open" else [])]
     path = round_dir / name
     path.write_text("\n".join([*lines, "```", ""]), encoding="utf-8")
     return path

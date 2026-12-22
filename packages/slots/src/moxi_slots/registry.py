@@ -26,7 +26,8 @@ upgrades to version 2 at the first write.
 Every change runs under the one module lock, `locked()`: read the registry, read the
 multiplexer, act, write with `write()`, which replaces the file in one step. The lock is
 held for the critical section only, never across a wait. Reads take no lock: the atomic
-replace always hands them a whole file.
+replace always hands them a whole file. On Windows a read the replace refuses for a moment
+is tried again (`moxi.files.windows_retry`).
 
 A write drops holds that have run out, which read as absent anyway, and keeps every hold
 with a null `until`.
@@ -151,10 +152,14 @@ def locked(timeout: float = LOCK_WAIT, path: Path | None = None) -> Iterator[Non
 
 def read(path: Path | None = None) -> Registry:
     """The registry; empty when the file does not exist. Raises `RegistryError` when it
-    cannot be read or is not a registry this code knows."""
+    cannot be read or is not a registry this code knows. On Windows a read refused with
+    `PermissionError`, as one is while another process replaces the file, is tried again
+    for as long as `moxi.files.replace` tries, and raises only then."""
+    from moxi import files
+
     path = places.registry() if path is None else path
     try:
-        text = path.read_text(encoding="utf-8")
+        text = files.windows_retry(lambda: path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return Registry()
     except OSError as exc:

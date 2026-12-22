@@ -374,15 +374,21 @@ def test_the_announcement_offers_the_page_its_blocks_its_row_and_the_ui_extra():
     assert set(found.components) == {"page", "limits", "cost", "row", "project-facts"}
 
 
-def test_usage_offers_interfaces_1_to_16_and_no_other():
+def test_usage_offers_interfaces_1_to_16_18_and_19_and_no_other():
     from moxi_usage import api, module
 
-    assert module.INTERFACES == {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
-    for interface in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16):
+    assert module.INTERFACES == {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 19}
+    for interface in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 19):
         found = modules.load("usage", interface=interface)
         assert found.ok, found.reason
         assert found.api is api
-    assert not modules.load("usage", interface=17).ok
+    # a number this version leaves out is refused, and the reason names it
+    for missing in (17, 20):
+        refused = modules.load("usage", interface=missing)
+        assert not refused.ok and refused.api is None
+        assert refused.reason.endswith(f"the caller speaks {missing}")
+    # what interface 19 gives is the usage points' present shape
+    assert callable(api.job_usage_points) and "PointBounds" in api.__all__
     # what interface 16 adds is the name of the launch's usage_cli stamp and its words
     assert (api.CLI_ENV, api.CLI_OFF, api.CLI_OWN, api.CLI_ALL) == (
         "MOXI_USAGE_CLI", "off", "own", "all")
