@@ -116,7 +116,9 @@ history: 1 event
     assert list(found) == ["name", "project", "slug", "folder", "notice", "status",
                            "ended", "description", "lead", "parent", "inherits",
                            "flow",
-                           "steps", "checklist", "step", "close", "skips",
+                           "steps", "checklist",
+                           "broken",
+                           "step", "close", "skips",
                            "stages", "on_hold", "step_workers", "step_claims",
                            "versions",
                            "standing", "trace", "threads",
@@ -124,13 +126,14 @@ history: 1 event
                            "decisions",
                            "questions",
                            "rulings", "verdicts", "repairs", "history"]
-    assert {key: found[key] for key in list(found)[:26]} == {
+    assert {key: found[key] for key in list(found)[:27]} == {
         "name": B, "project": "proj-a", "slug": "b-round",
         "folder": str(rounds / "b-round"), "notice": None, "status": "open",
         "ended": None, "description": "a placeholder round", "lead": None,
         "parent": None,
         "inherits": [], "flow": "fix",
         "steps": steps, "checklist": None,
+        "broken": None,
         "step": {"step": "commission", "stage": None, "state": "ready",
                  "waits": [], "questions": []},
         "close": {"waits": [*OPENED_WAITS]},

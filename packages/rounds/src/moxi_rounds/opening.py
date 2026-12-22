@@ -33,6 +33,14 @@ each with a note of the same name as the one written here and no log. A folder t
 holds such a note and no log is that tool's round: opening it is refused and the note is
 left as it is, so the two tools never claim one round.
 
+Where the project keeps small fixes on its list (`small_fixes = "grouped"`), a round
+whose flow has no design step, after any step up its checklist marks make, is opened
+only by a group (`small_fixes.make`) or with `broken` and its `proof`, for a fix to
+something broken in use, losing messages or data, or stopping other builds from landing
+now; the opening records the setting, and `broken` and `proof` are recorded too and
+told to the project's lead. `broken` with a flow that has a design step is refused
+(`small_fixes.opening_unmet`).
+
 Nothing says that a new round is the work of one that was dropped. So an opening gives
 the questions a dropped round of the project left on the project's list, and whoever
 opens the round adopts the ones it takes up.
@@ -40,13 +48,13 @@ opens the round adopts the ones it takes up.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from . import checklist as marks
 from . import (corrections, dropping, flows, folders, leads, log, pointers, ruling,
-               stepping, write)
+               small_fixes, stepping, telling, write)
 from .rendering import NOTE_FILE
 from . import settings as own
 from .errors import BadArgument, RoundsError, Unmet
@@ -63,7 +71,9 @@ class Opened:
     stepped the round up (`flow` and `steps` stay the flow it was opened with), else
     None. `failed` pairs
     each after-append callback that raised with what it raised. `inherits` are the
-    standing rulings of the project it starts from, by id."""
+    standing rulings of the project it starts from, by id. `untold` says why nobody
+    was told of an opening with `broken`, None when the lead was told and for an
+    opening without it."""
 
     name: str
     round_dir: Path
@@ -74,13 +84,16 @@ class Opened:
     left: tuple[dropping.Left, ...] = ()
     failed: tuple[tuple[Callable, Exception], ...] = ()
     stepped: dict | None = None
+    untold: str | None = None
 
 
 def open_round(name: str, *, description: str, by: str, flow: str | None = None,
                record: str | None = None, inherits: Iterable[str] | None = None,
                lead: str | None = None, checklist: Iterable[str] | None = None,
                settings=None, wait_s: float = write.WAIT_S,
-               at: str | None = None) -> Opened:
+               at: str | None = None, group: Sequence[str] | None = None,
+               broken: str | None = None, proof: str | None = None,
+               comms=telling.LOAD) -> Opened:
     """Open the round `name`, `<project>/<slug>`, and return it as opened.
 
     - `description`: what the round is for, in a line.
@@ -101,6 +114,11 @@ def open_round(name: str, *, description: str, by: str, flow: str | None = None,
     - `settings`: rounds' settings as `settings.load()` gives them, read now when left
       out.
     - `wait_s`: how long to wait for the round's lock; `at`: the event's time.
+    - `group`: the names of the small fixes a group's round is opened for; only
+      `small_fixes.make` gives it.
+    - `broken` and `proof`: what is broken now, one of `small_fixes.BROKEN_REASONS`,
+      and the pointer that shows it, given together; the project's lead is told
+      through `comms` (comms' teller, `telling.LOAD` to load it, None for none).
 
     Raises `BadName` or `BadArgument` for a name, description or lead that can't be
     used, `UnknownProject` or `NoFolder` for a project with no rounds folder to open it
@@ -110,7 +128,9 @@ def open_round(name: str, *, description: str, by: str, flow: str | None = None,
     what is built and still stands, or the checklist marks are wrong: a mark of no
     item, marks on a flow with a design step, none said where the home project has a
     checklist and the flow no design step, or marks whose step up to `stepping.FULL`
-    is no step up (`stepping.judge_from`).
+    is no step up (`stepping.judge_from`), or the small fixes' refusal holds
+    (`small_fixes.opening_unmet`). `BadArgument` also for `broken` without `proof`,
+    or the other way, and a reason that is none of the three.
     A refusal leaves no folder and no event behind.
     """
     project, slug = folders.split(name)
@@ -119,6 +139,7 @@ def open_round(name: str, *, description: str, by: str, flow: str | None = None,
                           "say what the round is for with --description TEXT")
     if lead is not None:
         leads.check(lead, f"moxi rounds open {name} --description TEXT --lead NAME")
+    small_fixes.check_broken(broken, proof)
     settings = own.load() if settings is None else settings
     home = folders.home(project, settings)
     name = f"{home.project}/{slug}"
@@ -221,6 +242,16 @@ def open_round(name: str, *, description: str, by: str, flow: str | None = None,
                 unmet.append(Unmet(why, again))
         return unmet
 
+    def small_fixes_held(view):
+        if steps is None:
+            return None
+        design_after = bool(marked) and not flows.has(steps, DESIGN) and flows.has(
+            stepping.judge_from(flow, flows.recorded(steps), stepping.FULL,
+                                settings).steps or [], DESIGN)
+        return small_fixes.opening_unmet(
+            name=name, project=home.project, steps=steps, design_after=design_after,
+            settings=settings, group=group, broken=broken, proof=proof)
+
     def opened(view, result):
         fields = {"description": description, "flow": flow, "steps": flows.recorded(steps),
                   "ruling_search": True}
@@ -232,6 +263,8 @@ def open_round(name: str, *, description: str, by: str, flow: str | None = None,
             fields["lead"] = lead
         if marked is not None:
             fields["marked"] = list(marked)
+        fields.update(small_fixes.opened_fields(project=home.project, settings=settings,
+                                                group=group, broken=broken, proof=proof))
         entries = [write.Entry("round.opened", fields)]
         if marked and not flows.has(steps, DESIGN):
             move = stepping.judge_from(flow, flows.recorded(steps), stepping.FULL,
@@ -244,10 +277,14 @@ def open_round(name: str, *, description: str, by: str, flow: str | None = None,
     written = write.record(write.Where(home.project, home.rounds_dir, slug), by=by,
                            gates=[not_yet_opened, not_another_tools, flow_exists,
                                   go_is_a_pointer, inherits_what_stands,
-                                  marks_what_applies, steps_up],
+                                  marks_what_applies, steps_up, small_fixes_held],
                            act=make_round_dir,
                            event=opened, opens=True, wait_s=wait_s, at=at)
+    untold = None
+    if broken is not None:
+        untold = small_fixes.tell_broken(name, broken, proof, lead=home.lead, comms=comms)
     return Opened(name=name, round_dir=round_dir, flow=flow, steps=tuple(steps),
+                  untold=untold,
                   event=written.events[0], failed=written.failed, inherits=inherited,
                   stepped=written.events[1] if len(written.events) > 1 else None,
                   left=dropping.left_behind(written.view.project_state, home,

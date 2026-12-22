@@ -1,7 +1,8 @@
 """One timer pass: close the install steps this environment carries, retry the lander
 notices of each repo that has one owed (`_owed`) and the Landed lines, start the stages
-the self-start finds ready, then, while `notices.tell_stalls` is true, record and tell
-round stalls.
+the self-start finds ready, make the due groups of small fixes in each project whose
+`small_fixes` setting is `grouped` and tell its lead of each, then, while
+`notices.tell_stalls` is true, record and tell round stalls.
 
 A stall is told to the queue owner with the round's lead as a named copy. An install
 that is behind is told once for each owner of its steps (the project's director, or the
@@ -18,8 +19,8 @@ import hashlib
 import sys
 import time
 
-from . import (checking, folders, landed, leads, needs, next_step, notices, queue_file,
-               showing, starting, telling, write)
+from . import (checking, folders, landed, leads, log, needs, next_step, notices, queue_file,
+               showing, small_fixes, starting, telling, write)
 from . import settings as own
 from .errors import RoundsError, UnfencedTest
 
@@ -328,6 +329,19 @@ def _start_ready(*, settings, env, comms) -> None:
         pass
 
 
+def _group_small_fixes(*, settings, env, comms, now: float) -> None:
+    """The small fixes' pass: each due group of a project whose setting is `grouped`
+    is made and its lead told (`small_fixes.pass_due`). A failure in it stops nothing
+    else this pass does."""
+    try:
+        small_fixes.pass_due(settings=settings, comms=comms, env=env,
+                             now=log.stamp(now))
+    except UnfencedTest:
+        raise
+    except Exception:  # one failed group cannot hide the round stalls this pass tells
+        pass
+
+
 def _close_installed(*, settings) -> None:
     """Close the install steps this environment carries. A failure is left for the
     next pass and does not stop the stalls this pass tells."""
@@ -344,7 +358,8 @@ def _close_installed(*, settings) -> None:
 def scan(*, settings=None, env=None, comms=telling.LOAD,
          interface: int = telling.HEADS_UP_INTERFACE, clock=time.time) -> list[dict]:
     """Run one pass: close the install steps this environment carries, retry lander
-    notices, start the stages the self-start finds ready, then record the round
+    notices, start the stages the self-start finds ready, make the due groups of small
+    fixes, then record the round
     stalls and tell the due ones; return the notice events this pass appended. While
     `notices.tell_stalls` is false it reads no round for stalls and records none.
     `comms` is comms' API at `interface` (None for none), `LOAD` to load it. The whole
@@ -363,6 +378,7 @@ def _scan(*, settings, env, comms, interface: int, clock) -> list[dict]:
     _lander_retries(env=env, comms=api, settings=settings)
     written = _retry_stalls(api, env=env, now=now)
     _start_ready(settings=settings, env=env, comms=api)
+    _group_small_fixes(settings=settings, env=env, comms=api, now=now)
     if not settings["notices.tell_stalls"]:
         return written
     prior = notices.folded(env=env)

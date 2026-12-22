@@ -62,7 +62,8 @@ from datetime import datetime
 from moxi import store, times
 
 from . import (builds, checking, decisions, export, flows, folders, index, leads, log,
-               notices, on_hold, open_builds, questions, steps, switches, waits)
+               notices, on_hold, open_builds, questions, small_fixes, steps, switches,
+               waits)
 from . import numbers as counted
 from . import settings as own
 from . import state as states
@@ -184,6 +185,9 @@ class Round:
     #: Each stage of it on hold whose build has not finished, as `on_hold.listed` gives
     #: them.
     on_hold: tuple[Mapping, ...] = ()
+    #: What its opening said is broken now, `{"broken", "proof"}`, for a round opened
+    #: past the small fixes' list; None for any other.
+    broken: Mapping | None = None
 
     def data(self) -> dict:
         if self.unreadable is not None:
@@ -197,6 +201,7 @@ class Round:
                 "standing": self.standing,
                 "stalls": [dict(one) for one in self.stalls],
                 "on_hold": [dict(one) for one in self.on_hold],
+                "broken": None if self.broken is None else dict(self.broken),
                 "ended": None if self.ended is None else dict(self.ended)}
 
 
@@ -273,6 +278,8 @@ def rounds(project: str | None = None, *, ended: bool = False, settings=None,
                     stalls=tuple(notices.stalled_rows(summary.name,
                                                       settings=one.settings)),
                     on_hold=() if ended else on_hold.listed(summary, own_log),
+                    broken=next((dict(item.body)
+                                 for item in summary.of(index.BROKEN)), None),
                     step=_step(summary, one, opened, seen=seen.get(summary.name),
                                on_closed=on_closed, read_git=read_git),
                     standing=next((item.body.get("standing")
@@ -308,6 +315,8 @@ def rounds_as_text(listing: Rounds) -> str:
         stalled = "" if not one.stalls else f"   stalled: {len(one.stalls)}"
         waits = ("" if not one.on_hold
                  else f"   {on_hold.WORDS}: {on_hold.listed_said(one.on_hold)}")
+        broken = small_fixes.broken_line(one.broken)
+        waits += "" if broken is None else f"   {broken}"
         lines.append(f"{one.name}   {how}   flow {one.flow}{step}{design}{stalled}{waits}   "
                      f"{counts}")
     if not listing.rounds:
