@@ -96,7 +96,8 @@ process's start), and passes its ticket to the commands it runs (`quiet.passing`
 On a live pending or a changed record it gives the place back, waits until the
 update clears (`quiet.wait_clear`) and starts again fresh (`quiet.restart`: `exec`
 on POSIX, a child on Windows). Started nested under a live ticket
-(`quiet.TICKET_ENV`) it writes no ticket and does not wait.
+(`quiet.TICKET_ENV`) it writes no ticket and does not wait. A check that rounds sends to
+a cloud session holds its ticket only while it works, never while it waits (`cloud_send`).
 
 **The pre-check's gate.** Where the repo's check table names `precheck` (with
 `precheck_run` and `settings`, the pre-check's commands `prechecking` runs), a run of
@@ -1336,6 +1337,11 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
     waits for the result. Where the newest request there ended with a check that didn't
     finish, it says so and asks for nothing. Beside `ask_again` it changes nothing.
 
+    Where the project names a cloud task (`cloud_check.start`), rounds sends its checks
+    itself (`cloud_send`): with `wait_for_result` or `if_due` the check asks where nothing
+    was asked, sends, waits and records, and starts again after an update of the install;
+    `ask_again` records one request and ends, and is refused beside either of them.
+
     `first` puts the run's tickets ahead of every other waiting check, as `moxi rounds
     line --first` does; a check that takes no place here is not changed by it.
 
@@ -1387,13 +1393,24 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
     settings = own.load() if settings is None else settings
     home = folders.home(project, settings)
     name = f"{home.project}/{slug}"
-    in_the_cloud = step is None and not full and _in_the_cloud(
-        home, slug, stage, settings, wait_s=wait_s, env=env)
+    cloud_repo = None if step is not None or full else _cloud_repo(
+        home, slug, stage, settings, wait_s=wait_s, env=env,
+        say=say if wait_for_result or if_due else None)
+    in_the_cloud = cloud_repo is not None
     if local and not in_the_cloud:
         raise BadArgument(f"--local runs here the check of a build whose project is "
                           f"checked in a cloud session (check_by = \"cloud\"), and the "
                           f"check of {name} {stage} is not: it runs here already",
                           "leave --local out")
+    if in_the_cloud and ask_again and (wait_for_result or if_due):
+        from . import cloud_send
+
+        if cloud_send.starts(settings, cloud_repo):
+            command = f"moxi rounds check {name} {stage}"
+            raise BadArgument(
+                "--again asks for a fresh cloud session and ends, and --wait and --if-due "
+                "send what is asked for, so that a check started again never asks twice",
+                f"run {command} --again, then {command} --wait")
     standing: dict = {}
     where = write.Where(home.project, home.rounds_dir, slug)
     if if_due and step is None:
@@ -1415,16 +1432,23 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
         if stopped is not None:
             return stopped
     if in_the_cloud and not local:
-        from . import cloud_check
+        from . import cloud_check, cloud_send
 
         cloud_check.refuse_elsewhere(urgent=urgent, lane=lane)
         # An asked-for fresh run looks for no run on record and waits only when told to.
         yields = if_due and not ask_again
+        waits = wait_for_result or yields
+        sends = cloud_send.starts(settings, cloud_repo)
+        run = cloud_send.check if sends else cloud_check.check
+        options = {"repo": cloud_repo, "stamp": gate["stamp"]} if sends else {}
         try:
-            return cloud_check.check(name, stage, by=by, settings=settings, home=home,
-                                     slug=slug, again=ask_again,
-                                     wait=wait_for_result or yields, if_due=yields,
-                                     wait_s=wait_s, at=at, env=env, say=say)
+            done = run(name, stage, by=by, settings=settings, home=home, slug=slug,
+                       again=ask_again, wait=waits, if_due=yields, wait_s=wait_s, at=at,
+                       env=env, say=say, **options)
+            if done.ran is not None:
+                # A result on record ends its session, whoever recorded it.
+                cloud_send.Sessions(cloud_repo, env, say).remove(done.branch)
+            return done
         except _AlreadyChecked as exc:
             return exc.found
         except cloud_check.KeptHere as exc:
@@ -1577,17 +1601,26 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
                failed=written.failed, lane=one.get("lane"), lane_host=one.get("lane_host"))
 
 
-def _in_the_cloud(home: folders.Home, slug: str, stage: str, settings, *,
-                  wait_s: float, env) -> bool:
-    """Whether the current build of `stage` is in a repo checked in a cloud session
-    (`by_cloud`), read under the round's lock; False when no project is, with nothing
-    read."""
+def _cloud_repo(home: folders.Home, slug: str, stage: str, settings, *,
+                wait_s: float, env, say=None) -> str | None:
+    """The repo of the current build of `stage` where it is checked in a cloud session
+    (`by_cloud`), read under the round's lock; None where it isn't, with nothing read when
+    no project is. For a check that waits (`say` given) a round's lock that is held is
+    waited for where rounds starts the cloud checks of the project the stage is built in
+    (`cloud_send.past_lock`)."""
     if not any(table.get("check_by") == own.CHECK_BY_CLOUD
                for table in settings["projects"].values()):
-        return False
+        return None
     where = write.Where(home.project, home.rounds_dir, slug)
-    build = builds.current(write.look(where, wait_s=wait_s, env=env).state, stage)
-    return build is not None and by_cloud(settings, build.repo)
+    if say is None:
+        view = write.look(where, wait_s=wait_s, env=env)
+    else:
+        from . import cloud_send
+
+        view = cloud_send.past_lock(where, stage, settings=settings, wait_s=wait_s,
+                                    say=say, env=env)
+    build = builds.current(view.state, stage)
+    return build.repo if build is not None and by_cloud(settings, build.repo) else None
 
 
 def _one_at_a_time() -> check_line.Limits:
