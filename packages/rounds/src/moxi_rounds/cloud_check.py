@@ -677,7 +677,8 @@ def _once(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
         found.look = look
         if if_due:
             already = checking._checked_already(view.state, stage, checking.CHECK,
-                                                name=name, tip=look.tip)
+                                                name=name, tip=look.tip,
+                                                settings=settings)
             if already is not None:
                 raise checking._AlreadyChecked(already)
         if look.unmet or look.tip is None or look.merge_base is None:

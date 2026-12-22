@@ -599,7 +599,8 @@ class Checked:
                                    settings=self.settings, again=self.command)
         if if_due:
             already = checking._checked_already(view.state, self.stage, checking.CHECK,
-                                                name=self.name, tip=look.tip)
+                                                name=self.name, tip=look.tip,
+                                                settings=self.settings)
             if already is not None:
                 raise checking._AlreadyChecked(already)
         if look.unmet:

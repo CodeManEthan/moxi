@@ -302,6 +302,51 @@ def test_a_green_here_by_another_command_leaves_the_check_due(built, configure):
     assert "is now make other --base" in why
 
 
+def test_a_check_only_if_due_runs_after_a_green_here_by_another_command(built, configure):
+    built.here(0)
+    configure(scoped="git rev-parse {base}", lane=None)
+
+    done = checking.check(ROUND, "B1", by="coder", if_due=True)
+    again = checking.check(ROUND, "B1", by="coder", if_due=True)
+
+    assert isinstance(done, checking.Ran) and done.passed
+    assert isinstance(again, checking.NotRun) and again.exit_code == 0
+    assert again.run["declared"] == ["git", "rev-parse", "{base}"]
+
+
+@pytest.mark.parametrize("ran, yields_to", [
+    (("here",), 0),
+    (("lane",), 0),
+    (("cloud",), 0),
+    (("old",), 0),
+    (("red",), 0),
+    (("lane", "red"), 1),
+    (("red", "lane"), 1),
+    (("lane", "cut"), 0),
+    (("red", "cut"), 0),
+    (("cut", "cut"), 1),
+])
+@pytest.mark.parametrize("changed", [False, True])
+def test_a_check_only_if_due_yields_to_the_run_that_decides(built, configure, ran, changed,
+                                                            yields_to):
+    make = {"here": lambda: built.here(0), "old": lambda: built.here(0, old=True),
+            "red": lambda: built.here(1), "cut": lambda: built.here(None),
+            "lane": lambda: built.lane(0), "cloud": lambda: built.cloud(0)}
+    made = [make[one]() for one in ran]
+    if changed:
+        configure(scoped="make other --base {base}")
+
+    found = checking._checked_already(built.state, "B1", "check", name=ROUND,
+                                      tip=built.tree.rev(), settings=own.load())
+
+    if changed and ran == ("here",):
+        assert found is None
+    else:
+        assert found.run["n"] == made[yields_to]["n"]
+    if ran != ("old",):  # a record that names no words is yielded to, whatever they are now
+        assert (found is None) == api.check_due(ROUND, "B1")["due"]
+
+
 @pytest.mark.parametrize("full", [False, True])
 def test_an_old_record_here_is_compared_by_its_argv(built, configure, full):
     built.here(0, full=full, old=True)

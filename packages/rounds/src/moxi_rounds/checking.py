@@ -960,7 +960,7 @@ class Ran:
 class NotRun:
     """What `check` with `if_due` did when it found the stage checked already: nothing
     ran and nothing was recorded. `commit` is the tip it read (None where it read none),
-    `run` the `check.ran` it yielded to, the newest at the tip, or for a `finished`
+    `run` the `check.ran` it yielded to at the tip, or for a `finished`
     build with none there its build's newest (None with none at all)."""
 
     name: str
@@ -1005,20 +1005,46 @@ class _AlreadyChecked(Exception):
 
 
 def _checked_already(state: states.State, stage: str, step: str, *, name: str,
-                     tip: str | None) -> NotRun | None:
-    """What a check with `if_due` yields to: the newest `check.ran` of `step` recorded
-    at `tip` for the stage's build, of any result, or the build being finished; None
-    when neither holds."""
+                     tip: str | None, settings) -> NotRun | None:
+    """What a check with `if_due` yields to: a run of `step` on record at `tip` for the
+    stage's build, of any result (`_stands`), or the build being finished; None when
+    neither holds."""
     build = builds.current(state, stage)
     every = runs(state, stage, step)
+    finished = build is not None and build.ended == builds.FINISHED
     at_tip = [one for one in every if tip is not None and one.get("commit") == tip]
-    if at_tip:
-        return NotRun(name=name, stage=stage, step=step, commit=tip, run=at_tip[-1],
-                      finished=build is not None and build.ended == builds.FINISHED)
-    if build is not None and build.ended == builds.FINISHED:
+    run = at_tip[-1] if at_tip else None
+    if step == CHECK and build is not None and not finished:
+        run = _stands(at_tip, tip=tip, settings=settings, repo=build.repo)
+    if run is not None:
+        return NotRun(name=name, stage=stage, step=step, commit=tip, run=run,
+                      finished=finished)
+    if finished:
         return NotRun(name=name, stage=stage, step=step, commit=tip,
                       run=every[-1] if every else None, finished=True)
     return None
+
+
+def _stands(at_tip: Sequence[dict], *, tip: str | None, settings,
+            repo: str) -> dict | None:
+    """The one of `at_tip`, a build's runs of the whole check at its tip, oldest first,
+    that leaves nothing to run there: the one that decides (`decides`), or the newest
+    where every one was cut. None with none, and where the one that decides is a green
+    here by words the project no longer declares, which `check_due` reads as due too. In a
+    project checked by CI it is the newest."""
+    if not at_tip:
+        return None
+    if by_ci(settings, repo):
+        return at_tip[-1]
+    run = decides(at_tip, tip=tip)
+    if run is None:
+        return at_tip[-1]
+    ran = run.get("declared")
+    if (run.get("exit_code") == 0 and ran is not None and not run.get("lane")
+            and run.get("by") not in (BY_CLOUD, BY_CI)
+            and _words(ran) not in [_words(one) for one in declared_now(settings, repo)]):
+        return None
+    return run
 
 
 @dataclass
@@ -1402,7 +1428,8 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
 
     With `if_due`, a run of `run_as` (the check, or `step`) recorded at the tip, of any
     result, or the build being finished, makes it run nothing and record nothing and
-    give a `NotRun`: read under the round's lock before it takes its place in the line,
+    give a `NotRun`; a green here by a command the project no longer declares does not
+    (`_stands`). It is read under the round's lock before it takes its place in the line,
     and read again once it holds a place of the check lock, or a lane it chose itself
     has placed it (`_Held.on_held`), so a check that ran while it waited in line is
     yielded to. Between the two, for the repo's own check, every part its pre-check still
@@ -1570,7 +1597,8 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
 
     def checked(state: states.State) -> None:
         tip = looks[0].tip if looks else None
-        found = _checked_already(state, stage, run_as, name=name, tip=tip)
+        found = _checked_already(state, stage, run_as, name=name, tip=tip,
+                                 settings=settings)
         if found is not None:
             raise _AlreadyChecked(found)
 

@@ -1961,7 +1961,8 @@ cloud_check = { wait_s = 5400, packages_max = 8, not_packages = ["browser-tests"
 *With `--if-due`,* which the launcher's automatic check gives, a check in the cloud waits for
 its result as `--wait` does: it asks if nothing was asked, reads every 60 s, and ends at
 `wait_s`. First, once, it looks for a run of the check on record at the tip, of any result
-and wherever it ran, and then runs nothing and exits with that run's code. Where the newest
+and wherever it ran, and then runs nothing and exits with that run's code. A green here by a
+command the project no longer declares doesn't count, as in `check_due`. Where the newest
 request at the tip ended unfinished it says so, asks for nothing and exits 1. `--again`
 beside `--if-due` asks afresh and ends, or waits where `--wait` is given too.
 
