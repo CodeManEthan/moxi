@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 
 import pytest
+from moxi_dev.testing import short_dir
 from moxi_sessions import api as sessions
 
 from moxi_memory import cli, index, links, snapshot, snapshot_check, snapshot_seat
@@ -36,7 +37,19 @@ REFUSAL = ("Refused before it ran (memory snapshot-read guard): this call reache
 
 
 @pytest.fixture(autouse=True)
-def live_index():
+def short_home(monkeypatch):
+    """On Windows, memory's home in a short folder: a snapshot's clone under the test's
+    profile passes 260 characters, which Windows refuses while long paths are off."""
+    if os.name != "nt":
+        yield
+        return
+    with short_dir() as home:
+        monkeypatch.setenv("MOXI_MEMORY_HOME", os.path.realpath(home))
+        yield
+
+
+@pytest.fixture(autouse=True)
+def live_index(short_home):
     """A live index whose first full read is done: what a cut asks before it copies."""
     with index.writer() as w:
         conn = w.connect()
