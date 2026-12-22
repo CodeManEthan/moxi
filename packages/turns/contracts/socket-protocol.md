@@ -110,6 +110,7 @@ The session's capabilities:
 | `mcp-token` | no | yes | no | no | no | no | no | no | no | no | `mcp.reload` |
 | `only-if-idle` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | `deliver` with `only_if_idle` |
 | `options` | no | no | no | yes | yes | yes | yes | yes | yes | yes | `options` and `options.set` |
+| `put-in` | no | no | no | no | no | no | no | no | no | no | `put_in` and `shown` |
 | `reply-text` | yes | yes | no | no | no | no | no | no | no | no | listener events can carry the main loop's visible assistant text |
 | `shells` | no | yes | no | no | no | no | no | no | no | no | `shells` |
 | `stale-agents` | yes | no | no | no | no | no | no | no | no | no | `agents`, `facts.agents` and the busy checks read a stale `waiting` subagent `idle` |
@@ -121,6 +122,11 @@ The session's capabilities:
 
 `profile` means the ACP profile offers the capability only when the agent version that
 runs and the launch path provide it. The hello is authoritative for that live session.
+
+`put-in` is offered by none of these: only the terminal host (`moxi-turns-terminal-host`),
+which opens an agent tool in the person's own terminal, offers it, with `environ`. Its
+`put_in` puts a text into the conversation the terminal shows by the tool's own way in,
+and its `shown` says from the tool's evidence whether the text showed there.
 
 `session`, `facts`, `watch` and `wait` are always there and carry no capability. A method or
 option the session lacks is answered with the `capability` error, never a refusal. OpenCode
@@ -146,7 +152,7 @@ conditional question: "no, a turn is open" is its answer, not a failure of the r
 | -32700 | parse error | a line that is not JSON |
 | -32600 | invalid request | not a JSON-RPC request, a batch, or a line over the cap |
 | -32601 | method not found | a method turns does not have |
-| -32602 | invalid params | params that break this contract: an empty or missing `text`; a `ref` that is not a string, or longer than 256 bytes as UTF-8; `if_turn_number`, `refuse_draft` or `refuse_agents` without `only_if_idle: true`, or of the wrong type; `by` that is not a non-empty string or null; `senders` that is not a list of non-empty strings; a bad `until` or `timeout_ms`; a `wait` with both or neither of `delivery` and `ref`; an unknown command name; `stop_shells` not a boolean, or given with `exit`; `environ`'s `names` not a list, longer than 64, or holding something that is not a variable name; `cached` not a boolean; `keep` not a boolean, or true without a `ref`, or true under a `ref` that a kept end of the session still holds (see `ack`; after its ack the same request is taken); a `round_timeout_ms` that is not a number above 0 and at most 2147483647, or null; an `ack` without a `ref` |
+| -32602 | invalid params | params that break this contract: an empty or missing `text`; a `ref` that is not a string, or longer than 256 bytes as UTF-8; `if_turn_number`, `refuse_draft` or `refuse_agents` without `only_if_idle: true`, or of the wrong type; `by` that is not a non-empty string or null; `senders` that is not a list of non-empty strings; a bad `until` or `timeout_ms`; a `wait` with both or neither of `delivery` and `ref`; an unknown command name; `stop_shells` not a boolean, or given with `exit`; `environ`'s `names` not a list, longer than 64, or holding something that is not a variable name; `cached` not a boolean; `keep` not a boolean, or true without a `ref`, or true under a `ref` that a kept end of the session still holds (see `ack`; after its ack the same request is taken); a `round_timeout_ms` that is not a number above 0 and at most 2147483647, or null; an `ack` without a `ref`; a `put_in` `text` without a `ref` or `ref` without a `text`, a `sender` that is not a non-empty string or null, and a `shown` without a `ref` |
 | -32001 | hello refused | no version in both ranges; `data` names both |
 | -32002 | hello required | a first request other than `rpc.hello`; the connection closes |
 | 1001 | `gone` | the endpoint is ending or has ended |
@@ -178,6 +184,8 @@ turn, an agent, a shell) is a plain object with no `kind`.
 | `ran` | `new_session_id`, `shells`, `warning` |
 | `failed` | `reason` |
 | `passed` | `warning` (an exit the harness's gate let through; see `command`) |
+| `put-in` | `state`, `code`, `reason` (`code` and `reason` only when `state` is `refused`) |
+| `shown` | `state`, `code`, `reason` (`code` and `reason` only when `state` is `refused`) |
 | `stop` | `turn_id`, `session_id`, `stop_hook_active`, `task_types`, `crons` (each null when the harness did not give it) |
 
 Every value of a delivery (`started`, `refused`, `lost`, `ended`) names the `delivery` id
@@ -459,6 +467,8 @@ Params are an object; a missing optional param takes its default. In short:
 | `options.set` | `{config_id, value}` | `{taken}` |
 | `cancel` | `{}` | `{result}` |
 | `turn.end` | `{turn_id}` | `{taken}` |
+| `put_in` | `{text?, ref?, sender?}` | `<put-in>` |
+| `shown` | `{ref}` | `<shown>` |
 
 `text` is a non-empty string. `ref` is a string of at most 256 bytes as UTF-8, or absent
 or null.
@@ -472,8 +482,9 @@ and turns' state folder. `facts` and `agents` answer within the harness's live b
 (above) whatever the harness is doing. The first `chat` read may wait for a bounded
 `session/load`, and `options.set` waits for the agent's bounded setting call; their RPC
 handlers run on answering threads, as do `cancel`, `wait` with a bound, `command`,
-`usage.codex_limits` (one app-server request, unless `cached`) and `mcp.reload` (the host's
-settle, bounded by its deadline). The long-lived `watch` and `stops.handle` wait for their
+`usage.codex_limits` (one app-server request, unless `cached`), `mcp.reload` (the host's
+settle, bounded by its deadline), and `put_in` and `shown` (the tool asked, or a `put_in`
+of the same ref waited for, within a bound short of the library's read). The long-lived `watch` and `stops.handle` wait for their
 own events without blocking the loop.
 
 ### `session`
@@ -503,7 +514,8 @@ after_tool_dropped?, code}`.
   with. `agent_model` is
   `{agent, model}`, the agent a prompt that names none runs on and its model, as the host
   read them. Each is absent when the harness did not report it.
-- `transport` is `acp` on an ACP host and absent on another endpoint.
+- `transport` is `acp` on an ACP host, `terminal` on the terminal host, and absent on
+  another endpoint.
 - `trouble` is absent when the endpoint is healthy, and otherwise gives the host's current
   load warning or failure.
 - `after_tool_dropped` is absent until an after-tool row that names a tool got a call of
@@ -1095,6 +1107,42 @@ or `refused` when no turn is open. The turn ends when the agent's prompt ends.
 `turn.end {turn_id}` releases a turn the agent began by itself where the agent gives no
 signal when it is idle, and answers `{taken}`, false when that turn is not open.
 
+### `put_in` and `shown`
+
+Both need `put-in`. They stand beside `deliver`, which is unchanged: nothing is held in
+a queue of turns' and nothing runs out. A ref is written down before the tool is written
+to and kept for the endpoint's whole life; neither call expires, and a text may wait in the
+tool's own queue for hours.
+
+`put_in {text, ref, sender?}` puts `text` into the session the terminal shows, by the
+tool's own way in, never by typing, and answers a `put-in` value: `state` `taken`, or
+`refused` with a `code` and a `reason` in plain words. `put_in {}`, with neither `text`
+nor `ref`, puts nothing in and answers `can`, or `refused` with the code and reason a text
+would get now. A `text` needs a `ref`, and a `ref` without a `text` is invalid params, as
+are an empty `text` and a `ref` as `deliver`'s rules forbid it. `sender`, a non-empty
+string or absent or null, is kept with the ref for the log; the text is never changed.
+A ref that went in answers `taken` again and is never written twice. It answers within
+the library's read bound.
+
+`code` is one of:
+
+- `turn-runs`: a turn runs in the tool, or an earlier text from Moxi still waits in its
+  queue;
+- `no-session`: the terminal shows no session a text can go into yet (a sign-in, trust or
+  start screen);
+- `which-session`: it isn't certain which session the terminal shows;
+- `tool-refused`: the tool's own no; `reason` is the tool's own words;
+- `no-answer`: the tool or its client doesn't answer now;
+- `ref-ended`: this ref was refused before, or `shown` answered `never-had-it` for it.
+
+`shown {ref}` answers a `shown` value: `state` `shown` once the tool shows the very text
+back in the session it went into, live or in a replay; `refused`, with the `code` and
+`reason` (a refusal by the tool that came after `put_in` answered); `not-yet`; or
+`never-had-it` for a ref no `put_in` wrote down, after which that ref is refused for good,
+so that a late copy can't go in. While a `put_in` of the ref is still at work, `shown`
+waits for it shortly or answers `not-yet`, never `never-had-it`. In any doubt the answer
+is `not-yet`, however long it lasts.
+
 ## Notifications
 
 On a `watch` connection, in the order the endpoint's ledger saw them:
@@ -1126,8 +1174,9 @@ On a `watch` connection, in the order the endpoint's ledger saw them:
 - `command` is `compact` for a turn the harness ran to compact on a turns command (Codex),
   else null.
 - `error` is the harness's one-line turn error when it supplied one, else null.
-- `stop_reason` is the ACP stop reason on an ACP turn and null on another transport. It is
-  an optional notification field, so an older caller ignores it.
+- `stop_reason` is the ACP stop reason on an ACP turn, the tool's own on the terminal
+  host's, and null on another transport. It is an optional notification field, so an
+  older caller ignores it.
 - `synthetic` is true when the turn ended `error` on a reply the harness made up with no
   real model request (a usage limit or an API error before a model turn); false otherwise.
   `error_kind` is that error's kind and `resets_at` its stated reset (Unix seconds), each
