@@ -1624,6 +1624,7 @@ launcher	packages/launcher/src/moxi_launcher/resume.py	resume	name	environ	calle
 launcher	packages/launcher/src/moxi_launcher/resume.py	resume	name	met	exc
 launcher	packages/launcher/src/moxi_launcher/seed.py	return done(REFUSED.format(why="changed"))	keep	changed	changed
 launcher	packages/launcher/src/moxi_launcher/seed.py	return {"folder": self.root_dir, "file": self.file, "outcome": self.outcome}	keep	folder	folder
+launcher	packages/launcher/src/moxi_launcher/seed.py	return {"folder": self.root_dir, "file": self.file, "verdict": self.verdict,	keep	folder	folder
 launcher	packages/launcher/src/moxi_launcher/slots.py	-	name	SEAM	SLOTS_ENV
 launcher	packages/launcher/src/moxi_launcher/startup.py	"claude": (("startup.trust_dialog", "CLAUDE_TRUST_FOLDER"),	use	CLAUDE_TRUST_FOLDER	CLAUDE_TRUST_DIR
 launcher	packages/launcher/src/moxi_launcher/startup.py	answer = api.answer_screen(slot, screen, wait=wait)	use	wait=	wait_s=
@@ -1981,6 +1982,10 @@ launcher	packages/launcher/tests/test_seed.py	assert seed.settings_file(env) == 
 launcher	packages/launcher/tests/test_seed.py	got = seed.seed(env["HOME"], env)	keep	HOME	HOME
 launcher	packages/launcher/tests/test_seed.py	path = write_config(Path(env["HOME"]) / ".claude.json")	keep	HOME	HOME
 launcher	packages/launcher/tests/test_seed.py	return {"HOME": str(home), "USERPROFILE": str(home),	keep	HOME	HOME
+launcher	packages/launcher/tests/test_seed.py	home = git_repo(Path(env["HOME"]))	keep	HOME	HOME
+launcher	packages/launcher/tests/test_seed.py	found = read_unwritten(env["HOME"], env)	keep	HOME	HOME
+launcher	packages/launcher/tests/test_seed.py	write_config(Path(env["HOME"]) / ".claude.json", trusting(repo))	keep	HOME	HOME
+launcher	packages/launcher/tests/test_seed.py	str(Path(env["HOME"]) / ".claude.json"))	keep	HOME	HOME
 launcher	packages/launcher/tests/test_skill.py	-	name	test_the_skill_ships_in_the_skills_folder_with_its_name_and_description	test_the_skill_ships_in_the_skills_dir_with_its_name_and_description
 launcher	packages/launcher/tests/test_skill.py	-	name	test_the_skill_states_the_folder_and_the_file_name_rule	test_the_skill_states_the_dir_and_the_file_name_rule
 launcher	packages/launcher/tests/test_skill.py	skill_text	name	folder	skill_dir
@@ -4120,6 +4125,9 @@ rounds	packages/rounds/src/moxi_rounds/doctor.py	found = [index.read(home.projec
 rounds	packages/rounds/src/moxi_rounds/doctor.py	git_version	name	error	exc
 rounds	packages/rounds/src/moxi_rounds/doctor.py	rows	name	error	exc
 rounds	packages/rounds/src/moxi_rounds/doctor.py	yield from _folders(len(homes), unresolved)	use	_folders	_round_dirs
+rounds	packages/rounds/src/moxi_rounds/done_when.py	if stage.round is not None or not is_tests(stage.done_when):	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/done_when.py	if stage.round is None and stage.id not in recorded]	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/done_when.py	if have is None or stage.id in left or have.round or stage.round:	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/dropping.py	-	name	_remove_folders	_remove_dirs
 rounds	packages/rounds/src/moxi_rounds/dropping.py	-	name	his_acts	operator_acts
 rounds	packages/rounds/src/moxi_rounds/dropping.py	`drop("<project>/<slug>", by=..., record=..., actor=...)` withdraws a round. From then	use	actor=	run_by=
@@ -8361,6 +8369,7 @@ comms	packages/comms/tests/test_reply_enforcement.py	late = rig.shim(**REVIEWER,
 launcher	packages/launcher/src/moxi_launcher/pagehandlers.py	made = any(e.kind == targets.SLOT_MADE for e in events)	keep	any	any
 launcher	packages/launcher/tests/test_page.py	"refused": None, "why": None,	keep	refused	refused
 launcher	packages/launcher/tests/test_slot.py	rig.plan(start="refused", refused={"reason": "no-free-slot", "words": words})	keep	refused	refused
+launcher	packages/launcher/tests/test_slot.py	assert check.detail == {"folder": str(work), "file": str(path), "verdict": "untrusted",	keep	folder	folder
 publishing	packages/publishing/src/moxi_publishing/push.py	return not records or any(value != fingerprint for value in records)	keep	any	any
 slots	packages/slots/tests/test_doctor.py	@pytest.mark.parametrize(("written", "used"), [(0, 1), (-4, 1), (1200, 999)])	keep	used	used
 slots	packages/slots/tests/test_wezterm.py	loop.call_soon_threadsafe(ev.set)	keep	set	set
@@ -9290,3 +9299,20 @@ launcher	packages/launcher/src/moxi_launcher/pagehandlers.py	"chosen": True, "fo
 launcher	packages/launcher/tests/test_browser_home_options.py	home_dir = str(ui_shell.env["HOME"])	keep	HOME	HOME
 launcher	packages/launcher/tests/test_browser_home_options.py	backup = str(ui_shell.env["HOME"]) + "/backup-account"	keep	HOME	HOME
 launcher	packages/launcher/tests/test_page.py	return [(a["id"], a["name"], a["marks"], a["chosen"], a["folder"])	keep	folder	folder
+comms	packages/comms/src/moxi_comms/cli.py	return moxi_exit.REFUSED if exc.refused else moxi_exit.ERROR	keep	refused	refused
+comms	packages/comms/src/moxi_comms/cli.py	un.add_argument("--as", dest="as_name", metavar="NAME",	keep	NAME	NAME
+comms	packages/comms/src/moxi_comms/daemon.py	ours = mid in b.delivered	keep	delivered	delivered
+comms	packages/comms/src/moxi_comms/daemon.py	if b is None or message_id in b.delivered:	keep	delivered	delivered
+comms	packages/comms/src/moxi_comms/daemon.py	b.delivered.discard(message_id)	keep	delivered	delivered
+comms	packages/comms/src/moxi_comms/daemon.py	"handed": len(b.delivered - b.handled), "asks": b.asks}	keep	delivered	delivered
+comms	packages/comms/src/moxi_comms/store/books.py	REFUSED = "refused"	keep	refused	refused
+comms	packages/comms/src/moxi_comms/store/schema.py	HAND_ENDS = ("seen", "refused", "never-had-it", "sent-again", "let-go")	keep	refused	refused
+comms	packages/comms/src/moxi_comms/unseen.py	"refused": hand.refused, "withdrawn_at": hand.withdrawn_at}	keep	refused	refused
+comms	packages/comms/src/moxi_comms/unseen.py	pushed = message_id in b.delivered	keep	delivered	delivered
+comms	packages/comms/tests/test_explain.py	"ended_by": None, "refused": None, "withdrawn_at": None,	keep	refused	refused
+comms	packages/comms/tests/test_store.py	"sent_at", "told_at", "told_to", "ended_at", "ended", "ended_by", "refused",	keep	refused	refused
+comms	packages/comms/tests/test_unseen.py	assert mid not in b.delivered and mid not in b.window	keep	delivered	delivered
+comms	packages/comms/tests/test_unseen.py	assert mid in rig.daemon.bindings[RECIPIENT].delivered	keep	delivered	delivered
+comms	packages/comms/tests/test_unseen.py	assert (answer["state"], answer["refused"]) == ("refused", "the prompt is busy")	keep	refused	refused
+comms	packages/comms/tests/test_unseen.py	code, out = rig.send(RECIPIENT, "take it back", sender=dict(name="planner"))	keep	fail	fail
+comms	packages/comms/tests/test_unseen.py	@pytest.mark.parametrize("outcome", ["refused", "offline"])	keep	refused	refused

@@ -296,6 +296,14 @@ def builds(round_state: states.State) -> tuple[Build, ...]:
 
 
 def _builds(history: list[dict]) -> tuple[Build, ...]:
+    """The builds of the events `history`, in the order commissioned, each `ended` by its
+    `finish.done`, its `build.dropped` or its round's `round.dropped`.
+
+    `build_count.builds_of` makes builds of the same events too, for the counts under a
+    queue, and ends one at more of them: `queue.landed`, `round.closed` and a new
+    commission of the stage as well. Here none of the three sets `ended`; after a new
+    commission the stage's records go to the new build. A change to what ends a build is
+    made in both places."""
     found: list[dict] = []
     open_by_stage: dict[str, dict] = {}
     credited: list[dict] = []

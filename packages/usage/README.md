@@ -199,7 +199,8 @@ so a counter cleared before its reset shows its new number. Codex's takes the ne
 reading. When a window has three or more
 readings of its current period in the last `limits.projection_minutes` (60), a straight
 line through them says when it reaches 100%, given only when that comes after now and
-before the reset. Of what else a reading says, the line prints only a spend limit's
+before the reset. The line names that basis: `full by 7:40 PM on a straight line over the
+last 60 minutes`. Of what else a reading says, the line prints only a spend limit's
 dollars; `--json` keeps all of it.
 
 After a window resets, it reads `not reported` when a newer reading of the same harness
@@ -375,49 +376,98 @@ responses, credentials, environment values, or configured home paths. Repeating 
 call is safe. `moxi doctor usage` prints the canonical usage store and warns if the
 launcher last observed another one.
 
-### Comparable usage points
+### Usage points
 
-`moxi usage points` measures work in one fixed unit across every harness and account.
-Bundle v1 is 1,000 fresh-input tokens, 10,000 cache-read tokens, 800 cache-write tokens,
-and 200 output tokens. Each class is one quarter of a point at that quantity, so one
-whole four-class bundle is one usage point. The bundle is shipped code, not a setting;
-models and accounts never change it. Its version and SHA-256 fingerprint accompany
-every conversion.
+`moxi usage points` counts each usage account's plan windows in usage points. A usage
+point is one percent of one account's window, so every window of every account holds 100.
+A usage account is a `[[usage_account]]` row, a row of the core accounts list, or the one
+implicit account of a harness with neither.
 
-A source class it did not report stays absent. The converter adds only reported classes
-and labels the result `estimate`; a complete four-class row is `measured`. Account-wide
-intervals, burn, capacity and work profiles are `local-only` because the index can miss
-work done on another machine or app. Calibrated values also carry `estimate`, and values
-that predict future work carry `model-blind`.
+A window's used points are the provider's used percent, and its left points are 100 less
+that, never below 0. Both come from a fresh reading only (state `fresh`, no older than
+`limits.max_age_s`); with a stale or missing reading both are unknown. They need no rate,
+so they show while a rate still collects, and they are `measured`.
 
-For each account, usage pairs a provider window's climbs with all attributed indexed
-requests in the same half-open intervals. A rate starts after five class-consistent
-intervals and at least three percentage points of movement. It fits token classes
-separately when their mix identifies them, and otherwise publishes a `single-rate`
-fallback. A class fit publishes each class's percent-per-token and tokens-per-percent
-rate. Plan changes never share a rate. Each window publishes conservative, typical and
-optimistic capacity and remaining-point values. A climb with no local requests counts in
-the conservative value through the rate over all climbs, so work on another machine
-lowers it without making it zero. When no climb has a local request, the window stays
-collecting, because nothing says what a point costs. The account shorthand takes the least
-conservative remaining value across every window, even when `--window` narrows the rows
-shown. Capacity and remaining points stay unknown while evidence is collecting, the plan
-is incomplete, or configured and detected plan facts disagree.
-Muse chooses its shorter window's length and can leave it out. Such a window can't be
-valued: the shorthand is unknown then, and a note says so. A limit that isn't a usage
-window, such as Claude's spend limit, doesn't count here.
+What a job costs on a window is its weighted size times the window's percent per size.
+The weighted size of a group of requests is what the cost tracker prices it at
+(`moxi usage terms`): fresh input, cache reads, 5-minute and 1-hour cache writes and
+output at the exact model's own prices, tiers included. It is worked out at each read and
+never stored, so a price update or a `[[model]]` row reweighs old and new requests alike
+without starting a new plan epoch. No size, rate or dollar figure is ever shown.
 
-An account without a percentage window still has numeric local burn. Its plan may set a
-window allowance in `usage_point`; then usage can also show capacity and remaining
-points once the plan gives a reset anchor. Without that anchor, capacity is known but
-used flow and remaining points stay unknown. Provider-native allowances stay unknown;
-no current harness exposes a qualifying documented counter. Unsupported provider fields
-remain absent.
+For each account, plan epoch and window, usage sets each climb of the provider's percent
+against the account's whole indexed flow over the same half-open interval, queued work
+and not. Only a complete interval counts: none of its requests left a token count out,
+and every group of them was priced. A rate needs five complete intervals and three
+percentage points of movement, and percentages never cross a plan epoch. The typical rate
+is all complete movement over all complete size; the conservative one is the highest
+(the largest cost and burn, the earliest fill) and the optimistic one the lowest, each
+widened by the reading's quantum. A climb with no local flow shows that something
+elsewhere spent the plan, and counts only in the pooled rate. When no complete climb has
+local flow, the window keeps collecting. When the newest three complete intervals don't
+overlap the earlier ones, the window is `changed`: its costs, burn and fill are unknown
+while its used and left points stay. A climb with no local flow among those three counts
+as above any rate. An incomplete plan or one whose configured and detected facts
+disagree has no rate either.
 
-`moxi usage points jobs` profiles completed queued jobs with numeric points by work
-label. A profile is past work, not a prediction; it shows the median, low and high job
-cost and keeps the union of every contributing row's absent classes. JSON also keeps
-every matching job and source observation, including its exact model audit fields.
+Unknown is never 0. A request that left a token class out makes its group partial: its
+reported classes are weighed, and the result is an `estimate` that names the absent
+classes. A job none of whose requests reported any class has no recorded tokens, and its
+cost is unknown. Where a provider bills a cache write as input, an unknown write count is
+priced as the tracker prices it, the rule is named, and the request is not partial.
+Tokens of a model the table can't price have an unknown size: a job's cost, a work profile holding
+such a job, an interval (left out and counted) and an account's burn are unknown, and the
+text names the model once, with the fix: its published price goes into the model table
+(`moxi usage prices update`, or a `[[model]]` row in usage's config).
+
+An account whose harness has no usage reader (OpenCode and Pi) has no used or left points,
+burn, fill or cost: each is unknown, with the reason `no usage reader`. A window its plan
+lacks has no share and decides nothing; its table names the account with `no such window`.
+A window that counts only some of its account's models gets a rate only when its source
+names them. Antigravity's groups (`gemini`, `3p`) don't, so each shows its used and left
+points from its own reading, and its costs, burn and fill are unknown.
+
+Burn is the account's whole indexed flow over the last `points.burn_hours` hours, per hour,
+in each window's points, with the three bounds. Fill extends the typical burn to where the
+left points run out; a reset before that shows as `resets first`, and a burn that isn't
+positive or isn't known gives no fill time, with its reason. The provider's own pace in
+percent per hour stays beside it.
+
+The account's one figure, `usage_points_left`, is the least conservative left points of its
+windows, with the deciding window named, even when `--window` narrows the rows shown; it
+is unknown while any window's left is unknown. Muse chooses its shorter window's length
+and can leave it out. Such a window can't be valued: the figure is unknown then, and a
+note says so. A limit that isn't a usage window, such as Claude's spend limit, doesn't
+count here.
+
+A plan window's `allowance` may name only a documented provider counter's unit. No harness
+documents one, so usage refuses its config while a plan window has an `allowance`, naming
+the account row and the window, until you remove it.
+
+Every derived number carries its provenance labels: `configured` when a price row of
+usage's config priced one of its requests, `estimate` when it is fitted, partial or a
+projection (fill time is the only projection), `local-only` when it is what this machine's
+index sees of an account or a label (rates, burn and profiles), and `measured`, alone, when
+none of those applies. A job's own size is `measured` when complete; in a window's points it
+takes the rate's labels too, so every cost and burn is at least `estimate` and `local-only`.
+
+`moxi usage points jobs` gives a work profile per work label and harness: the ended runs of
+that label as that harness ran them, on any of its accounts, in the last 30 days, with the
+costs of the typical (median), low and high job on every window of every account. The
+figures stand only when every job has a size. A job on a model with no price makes them
+unknown until a price is added; a job with no recorded tokens makes them unknown until the
+last such job is more than 30 days old, and the line gives that date. A run that started no
+turn spent nothing and is no job: the stored `outcome` `launch-failed` or `synthetic-error`
+leaves it out, unless a model's tokens were recorded for it. A run with no end recorded is
+counted beside the figures. JSON keeps every run read, those left out included, with its
+token rows by class and exact model, as an audit log.
+
+A run marked `launch-failed` may have begun a turn, and then its spend is missing from the
+profile.
+`--since` changes the profile and the clearing date that are printed, and never a room
+check.
+A run cut off in its last prompt can read a little low, since that prompt's tokens may
+never have been written.
 
 Every request every harness wrote is kept in one SQLite file, `STATE/usage/index.db`, so a
 report never reads the harnesses' files itself. A pass brings it up to date: it lists each
@@ -999,13 +1049,19 @@ The age counts from the last report of that reading's figures.
 plan id, a pending tier confirmation, and a configured-tier mismatch. Its JSON answer
 also carries the confirmed tier, the pending candidate, and the last tier-change time.
 
-`points` prints one row per account window: provider percent and pace, reading age,
-reset, conservative, typical and optimistic common-point capacity and headroom, recent
-burn, fill time and its reason, and calibration state. It never turns unknown into zero.
-`jobs` prints recent work-label profiles. `--no-pass` reads the index as it is;
-`--no-pull` does not run a provider usage command. JSON keeps provenance labels,
-uncertainty, absent classes, source observations, exact model audit fields, bundle
-version and fingerprint as fields.
+`points` prints one table per window length, `5h` then `7d`, each with every account, and
+then a table for any other length with the accounts that have it. Its columns are the
+account, harness and plan, used and left points, burn per hour, fill time and the
+evidence: the reading's age, reset and provider pace, and the rate's state, intervals and
+movement with its reasons. Every number shows one decimal and its labels; a figure a rate
+isn't ready for shows the rate's state, and an unknown one `?` with why. `jobs` prints a
+line per work label and harness: its typical job's cost and the low-to-high range on every
+window of every account (`Work 7d typical 4.3 of 100 (range 2.1-7.0)`), or `?` with why,
+and the runs with no end recorded. `--since` looks back to that time instead of 30 days.
+`--no-pass` reads the index as it is; `--no-pull` does not run a provider usage command.
+JSON keeps every figure at full precision with its three bounds, provenance labels,
+uncertainty and absent classes, and the runs read as an audit log; it never carries a
+weighted size, a rate or a dollar figure.
 
 `room HARNESS` prints whether that harness has room under the marks you give, and `wrap`
 on its own line when a wrap mark is over. It exits 0 when there is room, 1 when there is
@@ -1635,9 +1691,8 @@ firings `STATE/usage/notices.json` (kept 8 days).
   yet, since a harness you don't run or a window your account never reports is no
   fault. A warning only when the config or the store cannot be read. It does not create
   the store.
-- `points`: bundle v1's fingerprint, complete account plans, and the attributed token
-  and window evidence available for passive calibration. Collecting evidence is not a
-  fault.
+- `points`: how many accounts have complete plans and a usage reader, and the attributed
+  token and window evidence each window's rate has. Collecting evidence is not a fault.
 
 ## From Python
 
@@ -1729,16 +1784,15 @@ api.room("claude", rule, usage_account=account.usage_account_id)
 # interface 13: modules.load("usage", interface=13)
 api.STOP_AT_COMMIT_ENV                         # "MOXI_USAGE_STOP_AT_COMMIT"
 
-# interface 14: modules.load("usage", interface=14)
-vector = api.NormalizedTokenVector(fresh_input=1000, cache_read=10000,
-                                   cache_write=800, output=200)
-api.job_usage_points(tokens=vector)            # one point, with bundle provenance
-api.usage_points(fresh=False, pull=False)       # account capacities and headroom
-api.usage_point_jobs(work="check")             # past job-cost profiles
-api.BUNDLE_VERSION, api.BUNDLE_FINGERPRINT
+# interface 19: modules.load("usage", interface=19)
+api.usage_points(fresh=False, pull=False)      # used and left points, burn, fill
+api.job_usage_points(rows=[{"model": "example-model", "input": 12000,
+                            "cache_read": 10000, "cache_write": 800,
+                            "cache_write_1h": 0, "output": 200}])  # its cost per window
+api.usage_point_jobs(work="check")             # work profiles by label and harness
 ```
 
-usage offers interfaces 1 to 15. Interface 2 is interface 1 plus those four: a limits
+usage offers interfaces 1 to 15 and 19. Interface 2 is interface 1 plus those four: a limits
 row's `opened`, `report`'s `folder` filter, the `projects` report by folder, and `saving`
 on a `terms` total. Interface 3 adds the multiple marks (`<k>x`, read by `cost_multiple`)
 and the stop's stamp names. Interface 4 adds `session_restart_point`, a session's own
@@ -1763,10 +1817,18 @@ Interface 12 adds the passive job-observation protocol and the launcher account 
 `begin_job`, `finish_job`, `JobStart`, `JobResult`, `account_home`, `state_home`,
 `AccountHome`, `ACCOUNT_ENV`, and `usage_account` on `limits` and `room`.
 Interface 13 adds `STOP_AT_COMMIT_ENV`, the stamp of the commit switch (see The stop).
-Interface 14 adds the fixed usage-point bundle, converter, account planner tables and
-recent job profiles: `job_usage_points`, `usage_points`, `usage_point_jobs`, their
-result types, and the bundle version, quantities and fingerprint.
+Interface 14 adds usage points: `usage_points`, `job_usage_points`, `usage_point_jobs`
+and their result types.
 Interface 15 adds the sign-in reads: `signin_state`, `signin_states` and `SigninResult`.
+This version doesn't offer interfaces 16, 17 and 18.
+Interface 19 gives usage points their present shape (see Usage points): a point is one
+percent of one account's window and a job's cost its priced requests times the window's
+rate. `job_usage_points` takes a job's request `rows` (token classes by the index's names,
+exact model, provider, tier and speed); the results carry used and left points, burn,
+fill, `PointBounds` costs per window (`WindowCost`, `ProfileCost`) and the rate's
+`Calibration`. Interface 14's fixed token bundle, its constants, its class rates and
+`NormalizedTokenVector` are retired: what 14 added has 19's shape under 14 and 15 too,
+and nothing outside usage loaded them.
 Interface 1's `threshold(model, mark, population)` and `restart_point()`
 answered from the measure of past sessions, which is retired: `threshold` is always
 unavailable with that reason, and `restart_point()` has no measure and no rows. A module

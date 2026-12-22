@@ -1,4 +1,4 @@
-"""sessions' interfaces 2 to 17, the module other Moxi modules import
+"""sessions' interfaces 2 to 17 and 19, the module other Moxi modules import
 (`moxi_sessions.api`).
 
 Interface 3 is interface 2 plus `retention()` and `Retention`; interface 4 is interface 3
@@ -45,6 +45,9 @@ Interface 16 is interface 15 plus uploads (`upload_files`, `uploads`, `remove_up
 `moxi.sessions.stored`), and the upload store as a root of `held_in` `UPLOADED`.
 Interface 17 is interface 16 plus how a cut list's entries check out now
 (`check_cut_list`, `CutListCheck`).
+This version doesn't offer interface 18. Interface 19 is interface 17 plus the end of a
+Claude Code subagent as a hook reads it (`ended_tasks`, `ended_subagent`) and whether a
+plugin started a subagent (`Subagent.plugin_steered`).
 A caller loads sessions with the newest interface whose names it uses, or whose readers
 it relies on.
 
@@ -75,6 +78,11 @@ Finding sessions:
   out the sessions an earlier one holds.
 * `subagents(source)`: a session's subagents, `listed`, `none`, `unreadable` or
   `unsupported` (`SubagentListing`, `Subagent`).
+* `ended_tasks(text)` (interface 19): the task ids whose end the Claude Code task
+  notifications a prompt opens with tell, as the prompt hook gets the prompt.
+* `ended_subagent(tool_response)` (interface 19): the agent id a Claude Code `Agent`
+  call's result tells the end of, as the `PostToolUse` hook gets the result; None for a
+  background start.
 * `Source`, `Header`, `Unreadable`; `root(harness, environ)` and `root_origin(harness)`,
   each harness's first live root and where it came from; `roots(harness, env)` and `HarnessRoot`
   (`path`, `held_in`), every root in shadowing order (`LIVE`, `COWORK`, `CLOUD`, `UPLOADED`,
@@ -285,6 +293,7 @@ _HOMES: dict[str, str] = {
     **dict.fromkeys(("archive_dirs", "archive_answers", "ArchiveAnswer"), "archives"),
     **dict.fromkeys(("find", "sources", "corpus", "subagents", "session_of", "Found", "Probe",
                      "Hit", "Listing", "Listed", "SubagentListing", "Subagent"), "find"),
+    **dict.fromkeys(("ended_tasks", "ended_subagent"), "catalog"),
     **dict.fromkeys(("records", "records_back", "last_request", "records_since",
                      "window", "Read", "Back", "LastRequest", "Batch", "Window",
                      "CURSOR_VERSION", "BLOCK", "BACK_LIMIT", "WINDOW_LIMIT"), "read"),

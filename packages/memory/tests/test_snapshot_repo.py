@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from moxi.paths import Layout
+from moxi_dev.testing import short_dir
 
 from moxi_memory import cli, index, links, settings, snapshot, snapshot_repo, snapshot_seat
 
@@ -20,7 +21,19 @@ MARKER = "the hand test marker line stays out of this frozen tree always"
 
 
 @pytest.fixture(autouse=True)
-def live_index():
+def short_home(monkeypatch):
+    """On Windows, memory's home in a short folder: a snapshot's clone under the test's
+    profile passes 260 characters, which Windows refuses while long paths are off."""
+    if os.name != "nt":
+        yield
+        return
+    with short_dir() as home:
+        monkeypatch.setenv("MOXI_MEMORY_HOME", os.path.realpath(home))
+        yield
+
+
+@pytest.fixture(autouse=True)
+def live_index(short_home):
     """A live index whose first full read is done, with no folder to wait on."""
     with index.writer() as w:
         conn = w.connect()

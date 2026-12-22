@@ -40,8 +40,9 @@ base job any more), and its base job, launch and session.
 `queue_base_demand` keeps, per key, that a job sent fresh asked for a base (`Demand`).
 `add_base` adds a base job and its registry row and clears the key's demand in one
 transaction; `displace` ends a building base for an ordinary job in one.
-`check_decision` reads whether a stage's check follows a build job that ended `done`
-(`CHECK_OWED`) and writes its decision, the check job it adds and their notices in one.
+`check_decision` reads whether a stage's check follows an ended job that owes the reading
+(`CHECK_OWED`) and writes its decision, the job it adds, the tip's key and their notices
+in one, or, for a reading that failed to read, the try it counts.
 `add` may take a decision that reads every job not ended and changes jobs beside the new
 one in the same transaction. The fix-job guard uses it to refuse a second fixer or replace
 one with its hand-off without a race between the check and insert. `replace` gives a job
@@ -948,18 +949,29 @@ def add_event(conn: sqlite3.Connection, job: Job | None, kind: str,
                           at or store.now())
 
 
-#: The settings key a build job that ended `done` carries until the tick has read
-#: whether its stage's check follows it.
+#: The settings key an ended job of a stage's build, verification or check carries until
+#: the tick has read whether the stage's check follows it: set at a `done` end, or on the
+#: early job and the check job the tick adds, which are read at any end.
 CHECK_OWED = "check_owed"
+#: The failed readings of that job counted so far, and when the last was tried.
+CHECK_OWED_TRIES = "check_owed_tries"
+CHECK_OWED_TRIED_AT = "check_owed_tried_at"
+CHECK_OWED_KEYS = (CHECK_OWED, CHECK_OWED_TRIES, CHECK_OWED_TRIED_AT)
 #: The once key of that reading's decision event, by the ended job's seq.
 CHECK_AFTER = "check-after:{seq}"
+#: The kind of the event that keeps the tip's once key of a job a reading added.
+CHECK_KEY = "check-key"
 
 
 def owed_checks(conn: sqlite3.Connection) -> list[Job]:
-    """The jobs ended `done` that still carry `CHECK_OWED`, in the order added."""
+    """The ended jobs that still carry `CHECK_OWED`, in the order added."""
     return [_job(v) for v in conn.execute(
-        _SELECT + " WHERE state = 'done' AND json_extract(settings_json, '$."
-        + CHECK_OWED + "') = 1 ORDER BY seq")]
+        _SELECT + " WHERE state IN ('done','failed','removed') AND json_extract("
+        "settings_json, '$." + CHECK_OWED + "') = 1 ORDER BY seq")]
+
+
+class _KeyKept(Exception):
+    """The tip's once key a reading would write is already kept: its write rolls back."""
 
 
 @dataclass(frozen=True)
@@ -977,24 +989,46 @@ class NewJob:
 
 
 def check_decision(conn: sqlite3.Connection, seq: int,
-                   decide: Callable[[Job, list[Job]], tuple[NewJob | None, NewEvent,
-                                                             Sequence[NewEvent]]], *,
+                   decide: Callable[[Job, list[Job]], tuple[NewJob | None,
+                                                            NewEvent | None,
+                                                            Sequence[NewEvent]] | None], *,
                    at: str | None = None) -> tuple[Job, Job | None] | None:
     """Read and write, in one transaction, whether a check follows the ended job `seq`:
     `decide` is given the job and every job not ended, and returns the job to add (or
     None), the decision event (its `job` filled with the added job's id) and the
-    notices beside it. The decision is kept once (`CHECK_AFTER`) and `CHECK_OWED`
-    leaves the job's settings. None, writing nothing, when the job no longer owes it.
-    Returns the job and the job added. Raises `IdInUse` for an id held, writing
-    nothing."""
+    notices beside it. The decision is kept once (`CHECK_AFTER`), and `CHECK_OWED`, the
+    tries and the last try's time leave the job's settings. A decision event with a
+    once key (the tip's key of the job added) also writes a `CHECK_KEY` event under that
+    key, `{round, stage, tip, job}`; a key already kept rolls the whole write back.
+    `decide` returns `(None, None, ())` for a reading that failed to read: the mark
+    stays, `CHECK_OWED_TRIES` goes up by one and `CHECK_OWED_TRIED_AT` takes `at`; and
+    None to write nothing. None, writing nothing, when the job no longer owes it, or
+    `decide` wrote nothing. Returns the job and the job added. Raises `IdInUse` for an
+    id held, writing nothing."""
     when = at or store.now()
+    try:
+        return _check_decision(conn, seq, decide, when)
+    except _KeyKept:
+        return None
+
+
+def _check_decision(conn: sqlite3.Connection, seq: int, decide, when: str):
     with store._writing(conn):
         job = get(conn, seq)
-        if job is None or job.state != "done" or job.settings.get(CHECK_OWED) is not True:
+        if job is None or job.state not in ENDED or job.settings.get(CHECK_OWED) is not True:
             return None
         open_jobs = [_job(v) for v in conn.execute(
             _SELECT + " WHERE state NOT IN ('done','failed','removed') ORDER BY seq")]
-        to_add, decision, notices = decide(job, open_jobs)
+        decided = decide(job, open_jobs)
+        if decided is None:
+            return None
+        to_add, decision, notices = decided
+        if decision is None:
+            tries = int(job.settings.get(CHECK_OWED_TRIES) or 0) + 1
+            settings = {**job.settings, CHECK_OWED_TRIES: tries, CHECK_OWED_TRIED_AT: when}
+            conn.execute("UPDATE queue_jobs SET settings_json = ?, updated_at = ? "
+                         "WHERE seq = ?", (_encode(settings), when, seq))
+            return get(conn, seq), None
         added = None
         if to_add is not None:
             held = conn.execute(
@@ -1016,12 +1050,18 @@ def check_decision(conn: sqlite3.Connection, seq: int,
             decision = NewEvent(decision.kind, {**dict(decision.detail),
                                                 "job": added.job_id},
                                 decision.once_key)
-        settings = {k: v for k, v in job.settings.items() if k != CHECK_OWED}
+        settings = {k: v for k, v in job.settings.items() if k not in CHECK_OWED_KEYS}
         conn.execute("UPDATE queue_jobs SET settings_json = ?, updated_at = ? WHERE seq = ?",
                      (_encode(settings), when, seq))
         job = get(conn, seq)
         _add_event(conn, job, NewEvent(decision.kind, decision.detail,
                                        CHECK_AFTER.format(seq=seq)), when)
+        if decision.once_key is not None:
+            kept = {name: decision.detail.get(name)
+                    for name in ("round", "stage", "tip", "job")}
+            if not _add_event(conn, job, NewEvent(CHECK_KEY, kept, decision.once_key),
+                              when):
+                raise _KeyKept(decision.once_key)
         for notice in notices:
             _add_event(conn, job, notice, when)
         return job, added
@@ -1161,7 +1201,11 @@ __all__ = [
     "Base",
     "BaseKey",
     "CHECK_AFTER",
+    "CHECK_KEY",
     "CHECK_OWED",
+    "CHECK_OWED_KEYS",
+    "CHECK_OWED_TRIED_AT",
+    "CHECK_OWED_TRIES",
     "COUNT_APART",
     "COUNT_KEYS",
     "COUNT_WAIT",
