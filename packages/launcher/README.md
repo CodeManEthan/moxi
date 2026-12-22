@@ -480,7 +480,11 @@ any harness. Resume, exit, steer and the wrap-up reach such a launch whatever th
 harness's own traits say; a resume passes the stored id to the host, and is refused
 only when the profile offers neither resume nor load. A model the harness's ACP mode
 doesn't take, flags passed on, a fork and a comms name are refused on this target for
-now, never dropped. A harness with an `acp` mode in its catalog (Codex, OpenCode, Copilot,
+now, never dropped. So are `keep_warm` on and `recycle_on_expiry` set, on every harness:
+turns' ACP host doesn't tell cache where the session is kept, so nothing would keep it warm
+or recycle it. From your `[defaults]` either is left out with a warning and the launch goes
+on, and a resume or relaunch leaves out, with the same warning, one its row holds.
+A harness with an `acp` mode in its catalog (Codex, OpenCode, Copilot,
 Grok and Muse) has its other rows checked against it: one you chose that the mode doesn't take is
 refused, and one that is only a default is left out and recorded on the launch.
 Grok's `acp` mode takes the folder alone, and
@@ -2167,7 +2171,8 @@ Keep-warm and recycle on expiry are offered wherever turns and cache are install
 each harness whose sessions cache's timer asks about: cache's `TIMED_HARNESSES`, then its
 `TIMED_HEADLESS_HARNESSES` (those whose rows a launcher may offer only where it refuses
 them on a launch with a window, as this one does), or Claude Code alone with a cache that
-names neither. A value from your `[defaults]` that a launch would refuse below is left out
+names neither; an ACP launch refuses both (above).
+A value from your `[defaults]` that a launch would refuse below is left out
 of that launch with one warning line, and the launch goes on; the same value typed or set
 by the launch's preset is refused. On OpenCode the launcher reads each
 session's cache with the database and default agent model turns' live OpenCode host
@@ -2183,7 +2188,7 @@ when a row it sets can never act on that model: cache has no lifetime for it (a
 less, which leaves `keep_warm` and `compact` no window.
 
 On Codex both rows are offered once cache names Codex, and need turns' Codex host, Unix
-sockets for it, and no window. A launch without the host (`exec` or `interactive`)
+sockets for it, and no window. A launch without the host (`exec`, `interactive` or `acp`)
 refuses them, as nothing asks about its session; so does one with a window, since Codex
 doesn't show Moxi a half-typed prompt and Moxi starts no nudge, clear or compact there;
 and so does every Codex launch where Python has no Unix sockets, which is Windows: there
