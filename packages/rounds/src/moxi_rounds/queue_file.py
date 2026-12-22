@@ -328,6 +328,41 @@ def _ends_partly(path: Path) -> bool:
         return False
 
 
+@dataclass(frozen=True)
+class BadLine:
+    """A line of a queue file that `read` can't take: its number, from 1, and why
+    (`why`, in words)."""
+
+    line: int
+    why: str
+
+
+def bad_line(repo: str, env=None) -> BadLine | None:
+    """The first line of the repo's queue file that `read` can't take: bytes that are
+    not UTF-8, text that is not JSON, or JSON that is no object. None when every line is
+    one, or there is no file. Read without the file's lock and changing nothing, so the
+    doctor can name the line that `read` raises on; a cut-off last line is one too, which
+    `ends_partly` reads under the lock."""
+    try:
+        data = queue_file(repo, env).read_bytes()
+    except FileNotFoundError:
+        return None
+    for number, raw in enumerate(data.split(b"\n"), start=1):
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            return BadLine(number, "not UTF-8")
+        if not text.strip():
+            continue
+        try:
+            event = json.loads(text)
+        except ValueError:
+            return BadLine(number, "not JSON")
+        if not isinstance(event, dict):
+            return BadLine(number, "JSON but no object")
+    return None
+
+
 @dataclass
 class Member:
     """One build in the queue, from its newest `join`: the round `name`, the `stage`,
@@ -892,6 +927,7 @@ __all__ = [
     "BRANCH_PREFIX",
     "BUILT",
     "BY_HAND",
+    "BadLine",
     "Batch",
     "CANCEL",
     "EJECTED",
@@ -933,6 +969,7 @@ __all__ = [
     "WAITING",
     "append",
     "appending",
+    "bad_line",
     "ends_partly",
     "fold",
     "kept",

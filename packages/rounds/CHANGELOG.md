@@ -57,6 +57,31 @@
 - A changed path whose name is not UTF-8 is read with each odd byte written as `\xNN`, so
   a cloud check's result commit that also adds such a file reads as unusable and names it,
   where every read of it ended in a traceback.
+- `moxi doctor rounds` names a queue file it can't read in a `warn` row `queue <repo>`,
+  with the file, the line and the way back: a line that is not JSON, JSON that is no
+  object, or bytes that are not UTF-8 (`queue_file.bad_line`). It goes on with the other
+  queues and rows, where it raised before and showed one `fail` row for the module. The
+  lander still stops at such a line.
+- The doctor's `check lock` row reads who is first in line, and what holds it, as the
+  line's own poll does (`check_line.front`): a stale ticket is passed over, the window
+  after a whole check orders the line and is named when it holds a whole check back, a
+  lander's ticket leaves out the places of pre-check parts and held commands, and the
+  gate before any start (the free memory floor, the load and the spacing) is named, with
+  no place held too.
+- A run that has just started no longer reads as gone: in the instant of its exec its
+  environment can read empty, which says nothing of its tag now, and a run seen only by
+  its tag reads again those that read empty. The check line could give such a run's
+  place away.
+- The doctor's lane probe runs a project's preflight lines in a tree of its own, made
+  from the branch a send named last, when the lane holds one repository of the project,
+  and removes it after; else in an empty folder, where a line that exits other than 0 is
+  said not to be tried, in place of a warning that a working lane is broken. The answer
+  gains `preflight_where`; an older doctor or far side reads as before.
+- A signal that comes while a change to the check line takes or lets go its lock, a
+  Ctrl-C included, is raised once the change is over, in every command that waits in the
+  line. A Ctrl-C at that moment could leave the lock taken, and the command then waited
+  for ever, its place still held. `moxi rounds line --hold` sent a signal then still
+  exits 128 plus its number and leaves no ticket.
 - A project with no shot runner of its own can set `render.command` to `moxi ui shots`
   (moxi-ui), whose index `moxi rounds render` takes as any command's. The README's "The
   render index" points to the line to copy.

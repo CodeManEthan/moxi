@@ -955,3 +955,49 @@ def test_a_waiting_hold_sent_a_signal_leaves_no_ticket(kit, holder):
             if run.poll() is None:
                 run.kill()
     assert check_line.tickets(checking.lock_file()) == []
+
+
+#: `HOLDS`, sent the signal `argv[1]` by itself as the `argv[2]`-th change to the check
+#: line ends, at the line of `check_line.changing` that clears the mark of the thread
+#: that holds the line's lock, before that line runs. `os.kill` runs the handler before it
+#: returns, so the signal is raised right there.
+SIGNALLED_AS_THE_LINE_IS_LET_GO = textwrap.dedent("""
+    import linecache, os, signal, sys
+    from moxi_rounds import check_line
+    from moxi_rounds.cli import main
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    number, at = int(sys.argv[1]), int(sys.argv[2])
+    ends = []
+
+    def local(frame, event, _arg):
+        if event == "line" and linecache.getline(
+                frame.f_code.co_filename, frame.f_lineno).strip() == "_line_thread = None":
+            ends.append(frame.f_lineno)
+            if len(ends) == at:
+                os.kill(os.getpid(), number)
+        return local
+
+    def tracer(frame, _event, _arg):
+        code = frame.f_code
+        return (local if code.co_name == "changing"
+                and code.co_filename == check_line.__file__ else None)
+
+    sys.settrace(tracer)
+    sys.exit(main(sys.argv[3:]))
+""")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows ends a process with no signal")
+@pytest.mark.parametrize("at", [1, 2, 3], ids=["its ticket taken", "its first poll",
+                                               "its second poll"])
+def test_a_hold_signalled_as_the_lines_lock_is_let_go_leaves_no_ticket(kit, holder, at):
+    holder(checking.lock_file())
+    argv = [sys.executable, "-c", SIGNALLED_AS_THE_LINE_IS_LET_GO,
+            str(int(signal.SIGTERM)), str(at), "line", "--hold", "proj-a", "--name", "mine",
+            "--", sys.executable, "-c", "pass"]
+
+    code = subprocess.run(argv, timeout=60, check=False).returncode
+
+    assert code == 128 + signal.SIGTERM
+    assert check_line.tickets(checking.lock_file()) == []
+    assert not check_line.holder_file(checking.lock_file()).exists()
