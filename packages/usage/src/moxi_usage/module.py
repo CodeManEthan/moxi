@@ -31,9 +31,11 @@
 #: Interface 19 is 15 with the usage points in their present shape, a point being one
 #: percent of one account's window and a job's cost its priced requests times the
 #: window's rate; what 14 added has that shape under 14 and 15 too.
+#: Interface 20 is 19 plus `is_mark`: a warning mark is a named mark or a percent mark
+#: `<n>%` of the context window.
 #: A caller that needs a name asks for the interface that adds it: a later number
-#: doesn't promise it, as 18 and 19 don't promise 17's name. One written against 1
-#: still loads.
+#: doesn't promise it, as 18, 19 and 20 don't promise 17's name. One written against
+#: 1 still loads.
 INTERFACES = frozenset({
     1,
     2,
@@ -53,6 +55,7 @@ INTERFACES = frozenset({
     17,
     18,
     19,
+    20,
 })
 API = "moxi_usage.api"
 CLI = "moxi_usage.cli:main"

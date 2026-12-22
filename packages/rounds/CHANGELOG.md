@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- A green check lasts as long as what it checked. The newest whole check at a build's tip
+  now decides, on this machine, on a lane or in the cloud and by either `check_by`, for the
+  check step, finish, join, the read API's `check_due` and what `show` and the board
+  print. So a lane's green still counts after the lane's words change or the lane is
+  removed, a green here after the check's `workers` or `memory_mib` change, and a green in
+  the cloud after the project goes back to `check_by = "local"`. A later red at the same
+  tip now also ends a green from the cloud. A green here still ends when the project's own
+  `check.scoped` or `check.command` changes; `check_due` then reads due, and `moxi rounds
+  check --if-due` runs the check again, or asks the cloud afresh in a project checked
+  there. A run that
+  was cut (its time limit, memory, a signal, exit 75) hides no earlier result. Every
+  `check.ran` names its `place`, a run here also the words it was declared with
+  (`declared`), and a build's `check` in `show --json` its `place`; records without them
+  are read as before. A check by CI is read as before.
+- The lander reruns alone, at most twice, a job still red after a red run's one rerun
+  that ended cancelled in its attempt before, before it lists failures or halves.
 - The lander holds a critical hold while a member at a level that runs alone is in the
   queue: no other batch is built, each running batch is let finish when its CI left is
   under the new `let_finish_minutes` (10 by default; 0 to 240) or else ended with its
@@ -37,6 +53,14 @@
   group made of each fix alone (`small_fixes_least` 1, `small_fixes_days` 0); the person
   at the keyboard can. While `notices.timer` is off, `moxi rounds list` and the doctor name each due group with the
   command that makes it.
+- A ruling with a `comms:<digits>` pointer takes the operator's words from that message:
+  `moxi rounds rule` reads comms' `operator_words` (comms interface 8) before it locks
+  anything and copies them as `said`, and the event records `said_from` (`message`, or
+  `typed` for a `--said` given with any other pointer). A `--said` beside a comms pointer
+  is refused; a ruling given with `--text` whose message carries no words that count is
+  refused with the cure for its cause; a pick, a switch's answer or an act on the process
+  is recorded without them and with a note; a message rounds can't read refuses the
+  ruling. `--answered-by` carries the earlier ruling's `said` and `said_from`.
 - rounds can send a project's cloud checks itself. With `cloud_check.start` naming a cloud
   task, `moxi rounds check --wait` and `--if-due` ask for the check, push the tip to the
   check's branch, start the task, wait for its result and record it; `at_once` bounds the

@@ -22,8 +22,8 @@ from moxi import exit as codes, modules
 from moxi_dev.testing import time_settings
 
 from moxi_launcher import (api, brief as brief_result, catalog, cli, module, presets,
-                           queue, queue_store, quota, rotation, round_step, store, targets,
-                           tick, usage_client, waiter)
+                           queue, queue_store, quota, rotation, round_step, scratch, store,
+                           targets, tick, usage_client, waiter)
 
 REAL_UNDER_WAITER = targets._under_waiter
 CLAUDE_SUPPORT = tick.claude_stable_prefix_supported
@@ -969,8 +969,9 @@ def test_an_antigravity_run_composes_its_hand_off_parent_dir_as_an_added_dir(
     job = find("j")
     handoff_dir = tick.handoff_path(job, job.runs[0]).parent
     argv = launcher.composition.argv
-    assert argv.count("--add-dir") == 1
-    assert argv[argv.index("--add-dir") + 1] == str(handoff_dir)
+    own = scratch.place_of("x", scratch.JobOwner(job.seq, job.job_id, job.created_at))
+    assert [argv[at + 1] for at, word in enumerate(argv) if word == "--add-dir"] == [
+        str(handoff_dir), str(own)]
     assert launcher.composition.values["reach"]["dirs"] == [str(handoff_dir)]
 
 
@@ -1930,7 +1931,8 @@ def entry_for(harness: str) -> None:
 def the_launch(job: queue_store.Job, launcher: Composing) -> str:
     """Everything one launch was: the request given to `launch_call`, its environment,
     what the preview composes from them, the launch row, and the run's account fields;
-    with each id fresh for the run, and the row's times, set equal."""
+    with each id fresh for the run, the job's own scratch folder, and the row's times,
+    set equal."""
     import re
 
     request, env = launcher.requests[-1], launcher.envs[-1]
@@ -1945,6 +1947,11 @@ def the_launch(job: queue_store.Job, launcher: Composing) -> str:
     whole = repr((request, env, launcher.compositions[-1], row, run))
     if request.declaration is not None:
         whole = whole.replace(request.declaration, "<declaration>")
+    # the scratch folder is the job's, named by its number and creation time
+    owner = scratch.JobOwner(job.seq, job.job_id, job.created_at)
+    assert request.scratch_job == owner
+    whole = whole.replace(repr(owner), "<scratch job>")
+    whole = whole.replace(scratch.place_of(request.request_id, owner).name, "<scratch dir>")
     return re.sub(FRESH_ID, "<id>", whole)
 
 

@@ -193,14 +193,15 @@ TYPES = _types(
     # `<round>:C<n>`. A ruling
     # that replaces an earlier one names it in `supersedes`, and one that takes an
     # earlier one back in `revokes`; the earlier ruling's line is never changed. `said`
-    # holds the operator's words, and the ask they answered, as whoever heard them
-    # wrote them down. `tags` are the ruling's index words, written only when it has
-    # some.
+    # holds the operator's words, and the ask they answered; `said_from` says where
+    # they came from, `message` (copied from the comms message of `record`) or `typed`
+    # (by whoever recorded it), and is absent from a line written before it was kept.
+    # `tags` are the ruling's index words, written only when it has some.
     EventType("ruling.recorded",
               ("id", "text", "record", "reason", "scope", "stages", "kind", "rules",
                "chose", "question", "state", "until", "blocks", "covers", "supersedes",
                "revokes", "moved_to", "was", "flow", "steps", "build", "head",
-               "settlement", "answered_by", "said", "tags"),
+               "settlement", "answered_by", "said", "said_from", "tags"),
               required=("id", "record", "kind")),
     # A ruling's tags were set: the ruling's `id` and its `tags` from then on, an empty
     # list for none. Tags are an index, not the operator's words, so the event carries
@@ -297,10 +298,14 @@ TYPES = _types(
     # argv: the request's `branch`, the commit its result was read from
     # (`result_commit`), the result's own exit code (`result_exit`), the `packages` it
     # checked, its `failed_ids`, `flaky` tests and `environment_failures`, and the exit
-    # code 0 for a green result, 1 for any other.
+    # code 0 for a green result, 1 for any other. Every run names its `place`: `here`, the
+    # lane's name, `ci` or `cloud`; a record without one is read by its `lane` and `by`
+    # (`checking.place_of`). A run of the repo's check here names the words the settings
+    # gave for it before any placeholder or figure was filled in (`declared`), which is
+    # what the check's gate compares; one without them is compared by its argv.
     EventType("check.ran",
-              ("stage", "step", "by", "commit", "merge_base", "argv", "exit_code",
-               "workflows", "run", "branch", "result_commit", "result_exit", "packages",
+              ("stage", "step", "by", "place", "commit", "merge_base", "argv", "declared",
+               "exit_code", "workflows", "run", "branch", "result_commit", "result_exit", "packages",
                "failed_ids", "flaky", "environment_failures", "duration_s",
                "output", "pick", "pick_folder", "pushed", "candidate", "batch",
                "check_lock", "available_mib", "need_mib", "estimate_mib", "reserved_mib",

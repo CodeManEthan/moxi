@@ -17,7 +17,7 @@ def test_show_json_gives_the_switch_table_a_label_and_a_line(capsys):
     capsys.readouterr()
     assert cli.main(["config", "services", "show", "--json"]) == 0
     found = {key["name"]: key for key in json.loads(capsys.readouterr().out)}
-    assert sorted(found) == ["adopted", "alerts.enabled"]
+    assert sorted(found) == ["adopted", "alerts.enabled", "schedule_guard.enabled"]
     key = found["adopted"]
     assert key["label"] == "Adopted timers"
     assert key["line"] and key["common"] is False and key["hurts"] is None

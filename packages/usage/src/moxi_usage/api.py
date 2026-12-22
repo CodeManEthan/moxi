@@ -1,4 +1,4 @@
-"""usage's interfaces 1 to 15 and 17 to 19, the module other Moxi modules import (`moxi_usage.api`).
+"""usage's interfaces 1 to 15 and 17 to 20, the module other Moxi modules import (`moxi_usage.api`).
 
 Interface 2 is interface 1 plus four things, each marked below: `report`'s `work_dir`
 filter, the `projects` kind by folder, `saving` on a `terms` total, and `opened` on a
@@ -53,6 +53,10 @@ requests times the window's percent per price. `job_usage_points` takes a job's 
 rows, and the results carry used and left points, burn, fill and costs per window. The
 fixed token bundle, its constants, the class rates and `NormalizedTokenVector` are gone,
 under 14 and 15 as well. A caller that reads usage points loads usage with `interface=19`.
+Interface 20 is interface 19 plus `is_mark`, marked below: whether a value is a warning
+mark, one of the named marks or a percent mark `<n>%` of the context window, which the
+notice's and the crossing's stamps may hold. A caller that reads or stamps a percent mark
+loads usage with `interface=20`.
 
 Model facts (`moxi_usage.models`):
 
@@ -250,6 +254,12 @@ The warn-at mark (`moxi_usage.marks`; the listener is `moxi_usage.mark`):
   write its `.md` notes in. Under interface 13, `STOP_AT_COMMIT_ENV`: the commit switch;
   stamped `1` on a marked launch, the stop latches at the run's first commit after its
   stop mark (`MOXI_USAGE_WARN_AT`).
+* Under interface 20, `is_mark(value)`: true for one of `MARKS` and for a percent mark
+  `<n>%`, n a whole number from 1 to 90 written in ASCII digits with no leading zero,
+  false for anything else (`off`, None, a multiple such as `3x`, a number). A percent mark
+  in `WARN_AT_ENV` or `CROSSING_AT_ENV` fires at n% of the main session's context window,
+  as `context` measures it; an agent's notice then fires at `2x`. `MARKS` stays the three
+  named marks.
 
 Estimated marks (`moxi_usage.estimates`), under interface 18:
 
@@ -378,7 +388,7 @@ _HOMES: dict[str, str] = {
         "STOP_WAY_OUT_ENV",
         "WARN_AT_ENV",
     ), "mark"),
-    **dict.fromkeys(("cost_multiple",), "thresholds"),
+    **dict.fromkeys(("cost_multiple", "is_mark"), "thresholds"),
     **dict.fromkeys(("begin_job", "finish_job", "JobStart", "JobResult"), "jobs"),
     **dict.fromkeys((
         "Calibration",

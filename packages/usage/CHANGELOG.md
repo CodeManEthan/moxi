@@ -10,11 +10,21 @@
   account's or the launch stamps another account. The launcher uses it to log a queued
   run that selects no account under that account, so every queued run of a harness
   usage reads has a job row. This version does not offer interface 16.
+- `MOXI_USAGE_WARN_AT` and `MOXI_USAGE_CROSSING_AT` take a percent of the context window,
+  `<n>%` with n from 1 to 90, besides `1x`, `1.5x` and `2x`: it fires when `moxi usage
+  context` reads that percent, for the main session only (an agent's notice is then at
+  `2x`), and says it is an estimate when the window is borrowed or assumed. Interface 20
+  adds `is_mark`.
 - A session whose context marks are estimated is told so at its first tool call, in one
   line per model: what the marks go by, how the real numbers get in and the window they
   are capped to. `moxi doctor usage`'s `models.unpriced` also names a model with no
   cache-read price of its own and says what each model's marks would go by, and
   interface 18 adds `session_estimates`, the models a session was told of.
+- Usage records an unscheduled reset, a window whose share fell from 5% or more to 1% or
+  less before its reset time, in a new `unscheduled_resets` table of the readings store,
+  shows it in `moxi usage limits`, its `--json` and the page, and tells it through a new
+  `[[notice]]` kind, `unscheduled-reset`, to the recipients its row names; with no such
+  row nobody is told.
 - A window's rate still turns `changed` when one of its climbs had no use on this machine:
   such a climb among the newest three counts as above any rate. A job whose requests
   reported no token count at all has no recorded tokens, so its cost is unknown, not 0.

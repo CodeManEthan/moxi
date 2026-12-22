@@ -80,13 +80,19 @@ takes a sentence or none. A second ruling of it replaces the first and names it,
 one taken back leaves the switch with no answer.
 
 **The operator's words.** `said` holds what the operator said, and the ask it answered,
-as whoever heard the operator wrote them down, copied unchanged: rounds never writes it
-itself. Any ruling takes it, up to `SAID_MAX_CHARS` characters, and it is stored in the
-event as given. A ruling given with a sentence (`text`) is worded by whoever records it,
-so it is refused without `said`. A pick (an answer by `chose` alone, or a decision's
-`accept` or `reject`) keeps its ask and answer in its record: the question's or the
-decision's sentence and the option. An act on the process given as an item takes `said`
-when the one recording has the words, and is never refused for lacking it.
+up to `SAID_MAX_CHARS` characters. On a ruling whose pointer is a comms message it is
+that message's words, copied by rounds (`heard`): the message is read before any lock is
+taken, a `said` given beside such a pointer is refused, and a message rounds can't read
+refuses the ruling. On a ruling with any other pointer it is what whoever heard the
+operator wrote down, stored as given. The event's `said_from` says which, `message` or
+`typed` (`heard.MESSAGE`, `heard.TYPED`); an event written before it has none. A ruling
+given with a sentence (`text`) is worded by whoever records it, so it is refused without
+the operator's words, with the cure for why the message carries none. A pick (an answer by
+`chose` alone, or a decision's `accept` or `reject`), a switch's answer and an act on the
+process are recorded without them, with a note saying why none were copied. A pick keeps
+its ask and answer in its record: the question's or the decision's sentence and the
+option. An answer by an earlier ruling (`answered_by`) carries that ruling's words and
+where they came from, read from its log, not from the message again.
 
 **Tags.** Any ruling takes tags (`tagging`), short index words stored in the event as
 `tags`; none is needed, and a ruling carrying none is recorded all the same. An answer
@@ -106,8 +112,9 @@ import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 
-from . import (answering, builds, corrections, decisions, ending, folders, open_builds,
-               pointers, questions, skips, stages, stepping, switches, tagging, write)
+from . import (answering, builds, corrections, decisions, ending, folders, heard,
+               open_builds, pointers, questions, skips, stages, stepping, switches,
+               tagging, write)
 from . import options as choices
 from . import settings as own
 from . import state as states
@@ -192,7 +199,9 @@ class Ruled:
     the correction is recorded and the round stays as it ended. `answers` is the
     question or decision it answers and the option it chose, as `answering.of_item`
     gives them, None for a ruling that answers none, and `asked_by` who asked the
-    question. `failed` pairs each after-append callback that raised with what it raised."""
+    question. `failed` pairs each after-append callback that raised with what it raised.
+    `note` says why no words were copied from the comms message the ruling points at,
+    None when they were or it points at none."""
 
     id: str
     name: str
@@ -205,6 +214,7 @@ class Ruled:
     failed: tuple[tuple[Callable, Exception], ...] = ()
     #: Who asked the question an answer is to, None when it answers none or a decision.
     asked_by: str | None = None
+    note: str | None = None
 
     @property
     def holder(self) -> str:
@@ -217,6 +227,13 @@ class Ruled:
         """The operator's words kept with the ruling, as the event holds them; None
         when none were given."""
         return self.event.get("said")
+
+    @property
+    def said_from(self) -> str | None:
+        """Where `said` came from, `heard.MESSAGE` or `heard.TYPED`; None when the
+        ruling keeps no words, or keeps them from before rounds said where from."""
+        return self.event.get("said_from")
+
 
 def rule(target: str, *, by: str, record: str | None = None, text: str | None = None,
          reason: str | None = None, standing: bool = False, scope: str | None = None,
@@ -253,13 +270,14 @@ def rule(target: str, *, by: str, record: str | None = None, text: str | None = 
       replaces, `C<n>` for a round's own and `S<n>` for one in the register.
     - `said`: the operator's words, and the ask they answered where no question on
       record holds it, as whoever heard them wrote them; up to `SAID_MAX_CHARS`
-      characters. A ruling given with `text` needs it, unless `answered_by` names the
-      earlier ruling whose sentence and pointer are the answer.
+      characters. Refused beside a comms pointer, whose message gives them. A ruling
+      given with `text` needs the words, unless `answered_by` names the earlier ruling
+      whose sentence and pointer are the answer.
     - `answered_by`: with a question's id, the earlier ruling whose sentence answers
       it: `C<n>` of the same round, `S<n>` of the project's register, or
       `<project>/<slug>:C<n>` of another round. The answer recorded is `Answered by
-      <REF>: <its sentence>`, with that ruling's own pointer as its record, so no
-      `text`, `chose`, `record` or `said` goes with it.
+      <REF>: <its sentence>`, with that ruling's own pointer as its record and its
+      `said` and `said_from`, so no `text`, `chose`, `record` or `said` goes with it.
     - `tags`: the ruling's tags, `a,b` as `--tags` takes them or a list; none when left
       out or empty. An answer to a question takes the question's tags before them.
     - `settings`: rounds' settings as `settings.load()` gives them, read now when left
@@ -267,11 +285,13 @@ def rule(target: str, *, by: str, record: str | None = None, text: str | None = 
     - `wait_s`: how long to wait for each lock; `at`: the event's time.
 
     Raises `BadName` or `BadArgument` for a value that can't be used, a ruling given with
-    `text` and no `said` among them, `UnknownProject` or
+    `text` and none of the operator's words and a `said` beside a comms pointer among
+    them, `UnknownProject` or
     `NoFolder` for a project with no rounds folder, `NoRound` for a round that was never
     opened, and `Refused` when a gate does not hold, the pointer's among them: a stage named that
     the round does not have, an item
-    that names no question, a question already ruled or withdrawn, a skip of a step
+    that names no question, a comms message that can't be read (`heard.of_message`), a
+    question already ruled or withdrawn, a skip of a step
     that is never skipped or that the round's flow does not have, a flow the config
     does not have or that the round follows already, a stage to take out that has
     an open or finished build or that left already, a wait a stage does not have, a
@@ -307,6 +327,10 @@ def rule(target: str, *, by: str, record: str | None = None, text: str | None = 
                           f"{SAID_MAX_CHARS} a ruling keeps",
                           "quote only the ask and what the operator said to it: it is "
                           "a quote, not a transcript")
+    from_message = answered_by is None and pointers.shape(record) == pointers.COMMS
+    if said is not None and from_message:
+        raise BadArgument(f"said comes from comms message {pointers.number(record)}",
+                          "leave --said out (your own account goes in --reason)")
     if until is not None and not (item or "").startswith(_PARK):
         raise BadArgument("--until says what a parked question waits for",
                           f"give it with {_PARK}Q<n>, or leave --until out")
@@ -335,15 +359,33 @@ def rule(target: str, *, by: str, record: str | None = None, text: str | None = 
     given_tags = (() if tags is None else tagging.parse(tags) if isinstance(tags, str)
                   else tagging.checked(tags))
     settings = own.load() if settings is None else settings
+    said_from = None if said is None else heard.TYPED
     if answered_by is not None:
-        text, record = _answered_by(target, item, answered_by, text=text, chose=chose,
-                                    record=record, said=said, settings=settings)
+        text, record, said, said_from = _answered_by(
+            target, item, answered_by, text=text, chose=chose, record=record, said=said,
+            settings=settings)
     home = folders.home(project, settings)
     name = home.project if slug is None else f"{home.project}/{slug}"
     form = _form(item, Asked(name=name, standing=standing, text=text, stages=staged,
                              slug=slug, record=record, until=until,
                              scoped=scope is not None, chose=chose,
                              supersedes=supersedes, at=at, settings=settings))
+    note = None
+    if from_message:
+        # Read before any lock is taken: no comms call is made under the round's.
+        got = heard.of_message(record)
+        if got.said is not None:
+            said, said_from = got.said, heard.MESSAGE
+        elif text is not None:
+            raise BadArgument(
+                "a ruling given with --text is worded by whoever records it, and needs "
+                f"the operator's words with it; comms message {got.message} carries "
+                f"none that count: {got.why}",
+                f"{got.fix}; an answer that is one of the question's options is "
+                "--chose K with no --text")
+        else:
+            note = (f"no words of the operator's were copied from comms message "
+                    f"{got.message}: {got.why}")
     if text is not None and said is None and answered_by is None:
         # The sentence is the recorder's wording, so the operator's own words go with it.
         # An answer by an earlier ruling copies that ruling's sentence and pointer.
@@ -418,6 +460,8 @@ def rule(target: str, *, by: str, record: str | None = None, text: str | None = 
             fields["supersedes"] = supersedes
         if said is not None:
             fields["said"] = said
+        if said_from is not None:
+            fields["said_from"] = said_from
         if answered_by is not None:
             fields["answered_by"] = answered_by.strip()
         carried = carried_tags(view)
@@ -447,7 +491,8 @@ def rule(target: str, *, by: str, record: str | None = None, text: str | None = 
     sentence = event.get("text")
     return Ruled(id=event["id"], name=name, standing=standing, text=sentence, event=event,
                  long=sentence is not None and len(sentence) > LONG, ended=ended[0],
-                 answers=answers[0], failed=written.failed, asked_by=asked_by[0])
+                 answers=answers[0], failed=written.failed, asked_by=asked_by[0],
+                 note=note)
 
 
 #: A ruling an answer names as the one that answers it: `C<n>`, `S<n>`, or
@@ -456,11 +501,12 @@ _ANSWERED_BY = re.compile(r"(?:(?P<elsewhere>[^\s:]+/[^\s:]+):)?(?P<id>[CS][1-9]
 
 
 def _answered_by(target: str, item: str | None, ref: str, *, text, chose, record, said,
-                 settings) -> tuple[str, str]:
-    """The sentence and the pointer of an answer that the earlier ruling `ref` gives:
-    `Answered by <ref>: <its sentence>` and its own pointer. Raises `BadArgument` for
-    what can't go with it and `Refused` for a ruling not on record, or replaced or taken
-    back."""
+                 settings) -> tuple[str, str, str | None, str | None]:
+    """The sentence, the pointer and the operator's words of an answer that the earlier
+    ruling `ref` gives: `Answered by <ref>: <its sentence>`, its own pointer, and its
+    `said` and `said_from` as its log holds them (None for what it keeps none of). Raises
+    `BadArgument` for what can't go with it and `Refused` for a ruling not on record, or
+    replaced or taken back."""
     if not _QUESTION.fullmatch(item or ""):
         raise BadArgument("--answered-by closes a question with an earlier ruling",
                           "give it with the question's id, Q<n> or P<n>")
@@ -505,7 +551,8 @@ def _answered_by(target: str, item: str | None, ref: str, *, text, chose, record
                              if again else fix)])
     if not ruled.text:
         raise Refused([Unmet(f"{ref} has no sentence to answer {item} with", fix)])
-    return f"Answered by {ref.strip()}: {ruled.text}", ruled.record
+    return (f"Answered by {ref.strip()}: {ruled.text}", ruled.record, ruled.said,
+            ruled.said_from)
 
 
 def _whose(ruling_id: str) -> str:

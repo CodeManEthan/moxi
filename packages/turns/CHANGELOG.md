@@ -2,6 +2,50 @@
 
 ## Unreleased
 
+- `moxi turns cloud-hook enable --expect -` lets the guards decide in a Claude Code cloud
+  session: it places the guards' hook in Claude Code's user settings, and seals the
+  expectations on its stdin when the guards, settings and files there match them. `moxi
+  turns cloud-hook disable`, and turns' uninstall, take both out.
+  `moxi_turns.cloud_hook()` says whether the guards decide in this session, and why not.
+- The README says what a guard's judge owes: one that can't check a call raises, and None
+  means it looked and lets the call run.
+- `moxi_turns.cloud_guards()` (interface 11) reads which guards are on for Claude Code and
+  gives a cloud setup script what they need in the session: the modules, each setting the
+  guards name, the user's own guard files, and the expectations, a digest of each. It
+  refuses, with every reason, a guard that hasn't said which settings it depends on, a
+  setting whose path isn't under the home folder, and a machine where no guard judges
+  calls before they run. The cloud check compares those expectations, kept as the seal in
+  turns' state folder, with what is loaded at each call.
+- `moxi-turns-ping --guards-only --harness claude` judges one Claude Code call in a cloud
+  session, before it runs (`--point pre`) or when Claude Code would ask the person
+  (`--point ask`). It refuses as the guards do. It allows a call only in a cloud session
+  whose guards are sealed as they were set up, when every guard that covers the call
+  judged it and let it through. A refusal stands whatever the other guards do after it,
+  also when one of them holds the check past its time. At the ask step it refuses or gives no answer. What Codex
+  and OpenCode get is unchanged.
+- `moxi_turns.guards.SETTING_KEYS` names, beside `GUARDS`, the settings each shipped guard
+  depends on. Another module's file of guards may hold the same name; a turns that
+  doesn't know it never reads it.
+- The ACP host writes plain, through the core's `moxi.mentions` and a lookup on the
+  session's folder, each file Grok Build would attach for an `@` before its name in a
+  delivery, a steer and the context of a first prompt; what you type on the Sessions page
+  goes as typed. A name it can't look up is written plain too. The launch and
+  `moxi doctor turns` no longer say that such a file is attached. It needs a core with
+  `moxi.mentions`; with an older one, each text goes as given.
+- A guard that names one name of an OpenCode tool covers it under both, on every version:
+  `bash` and `shell`, `task` and `subagent`, and `apply_patch` and `patch` (`TOOL_NAMES`,
+  `tool_names`). A guard that names only `shell`, only `subagent` or only `patch` now covers
+  1.x's `bash`, `task` or `apply_patch`, so it needs
+  turns' OpenCode plugin there too, and a launch without the plugin is refused. A guard
+  naming a tool OpenCode doesn't list is named at launch and by `moxi doctor turns`. On
+  OpenCode 2 the host sets a forced ask under that version's permission name, read with
+  `opencode --version`, and refuses a launch whose `initialize` reports another major
+  version; waits, with the session open and unannounced, for the plugin's mark until the
+  start's deadline; and answers a subagent's forced ask only where every agent of the
+  session allows the whole permission and every guard judged the call. It reads the agents'
+  rules there from `opencode --standalone debug agents`, since 2.x has no `agent list`, and
+  gives an edit's and a write's path, `path` on 2.x, to guards as `filePath` too. A guard
+  that matches a field 2.x's requests don't carry is named at launch and by the doctor.
 - A Grok Build session names itself `moxi` to Grok, so an "always allow" given in Moxi is
   saved apart from Grok's own terminal (those saved before still apply); takes the start
   context and the instructions as its rules on a new session and a clear; opens in the

@@ -214,10 +214,12 @@ def _offline(e: DaemonOffline) -> int:
 def cmd_send(args, ctx: Context) -> int:
     """`moxi comms send`: the library's send, rendered. It decides nothing of its own.
     With `--as NAME`, a program's send under the send-only name NAME
-    (`cmd_send_under`)."""
+    (`cmd_send_under`). On the operator's lane the send runs the person test, and a
+    test that holds marks the message (`sending.PERSON_TEST`)."""
     tags = [t.strip() for t in args.to.split(",") if t.strip()]
     if getattr(args, "as_name", None) is not None:
         return cmd_send_under(args, ctx, tags)
+    args.person = sending.PERSON_TEST
     return _render(ctx, sending.run(ctx, args, tags=tags))
 
 
@@ -259,7 +261,9 @@ def cmd_send_under(args, ctx: Context, tags) -> int:
 
 
 def cmd_reply(args, ctx: Context) -> int:
-    """`moxi comms reply`: the library's reply, rendered."""
+    """`moxi comms reply`: the library's reply, rendered, with the person test on the
+    operator's lane as `cmd_send` runs it."""
+    args.person = sending.PERSON_TEST
     return _render(ctx, sending.run(ctx, args))
 
 

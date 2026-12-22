@@ -787,11 +787,20 @@ ordinary mail that the check counted but could not list yet. Every cleared messa
 remains in `moxi comms history`.
 
 comms also gives the connector's `startup` tool, which a new chat calls first, its
-`mail` section, titled `Mail for you`: one line naming that name, how many messages wait
-for it, how old the oldest is and who sent them (`You are claude-app in comms. 2 messages
-wait, the oldest 14 minutes old, from planner and reviewer.`), or `No mail waits.` It
-holds no message text and no id, and marks nothing read, so `check_messages` still
-returns the mail. The line goes through secrets' chat redaction; while that can't run
+`mail` section, titled `Mail for you`: one line naming that name, how many of its unread
+messages wait, each counted once (mail held back for a next turn or open in another
+call's digest too), how old the oldest is and who sent them (`You are claude-app in
+comms. 2 messages wait, the oldest 14 minutes old, from planner and reviewer.`), or `No
+mail waits.` While some of that mail isn't handed to the connector yet, the senders read
+`some of them from planner`. While late replies or urgent mail under a day old wait, a
+second line counts them by kind: `First on your next send or check_messages: 2 late
+replies and 1 urgent message.` The count takes at most a second. When comms can't count
+the mail in that time, the line says `3 or more messages wait`, counting only the mail
+the connector already holds, or, with none held, `Your mail couldn't be counted now;
+check_messages reads it.` A comms daemon not restarted since the update counts only the
+held mail, at most `64 or more`. The lines hold no message text and no id, and mark
+nothing read, so `check_messages` still returns the mail. Each line goes through
+secrets' chat redaction; while that can't run
 (secrets removed, say) the section is off and the `comms mail section` row of
 `moxi connector status` says why. A connector older than 0.1.1 gets the four tools and no
 section.
@@ -832,7 +841,8 @@ four tools takes it as an optional `identifier`, and `startup` hands it to comms
 `mail` section and the session id:
 
 - an identifier that is a listed name acts for that name: its tools read and settle
-  only that name's mail and send as that name, its `Mail for you` line names that name,
+  only that name's mail and send as that name, its `Mail for you` lines name that name
+  and count only that name's unread and front mail,
   and its session id becomes that name's chat address, which that name's mail rings;
 - an identifier that names no listed name (a chat for another assistant or a project),
   or none, acts for `identity`, exactly as a call does with one name. So a chat that

@@ -43,11 +43,16 @@ INTERNAL_ENV = {
     "MOXI_MEMORY_SNAPSHOT": "launch stamp: the run folder of the memory snapshot seat the "
                             "session runs in, whose protected paths the snapshot-read "
                             "guard reads",
+    "MOXI_MEMORY_SNAPSHOT_SANDBOXED": "launch stamp: 1 in a seat whose shell commands run in "
+                                      "the OS sandbox, where every memory command probes "
+                                      "the sandbox before it runs",
 }
 #: The variables a launch stamps per session, which a launcher scrubs before every
 #: launch so no session inherits another's seat.
 SESSION_ENV = {
     "MOXI_MEMORY_SNAPSHOT": "the run folder of the memory snapshot seat the session runs in",
+    "MOXI_MEMORY_SNAPSHOT_SANDBOXED": "1 when that seat's shell commands run in the OS "
+                                      "sandbox",
 }
 #: The config schema; every key is read at its use.
 SETTINGS = "settings.toml"

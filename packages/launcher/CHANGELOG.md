@@ -7,6 +7,22 @@
   job log too, under the account whose source root its launch's own environment gives
   (usage's `observed_account`, interface 17). This only watches: the launch is what it
   would be without usage, and a usage fault is kept on the run as `usage_error`.
+- Every launch and queued job now gets a scratch folder of its own under `<launcher cache
+  dir>/scratch`, made last before its harness or command starts and named in
+  `MOXI_LAUNCHER_SCRATCH`; Claude Code, Codex and Antigravity also get it as an added
+  folder, and Codex keeps the variable through its shell policy. A folder that can't be
+  made fails the launch with `no-scratch`, one already taken with `scratch-taken`. The
+  folder takes its name only once its marker is written, and the sweep removes one a crash
+  left half made. Codex's include-only policy warning, `moxi doctor` row and host
+  `writable_roots` read the profile the launch names and a trusted project's own
+  `.codex/config.toml`, and say a file they can't read.
+- Interface 11 adds a module's request for one act of the user's: `ask_approval` sends
+  the module's own words by the allow list's door (or answers `no-door`), `read_approval`
+  gives its state and answer, `use_approval` uses a yes once for that module and digest
+  within `allow.wait_hours`, and `free_approval` gives a use back. The request is a
+  `declarations` row of kind `request` (schema step 15), read at the tick and answered at
+  the terminal whether the allow list is on or off; an agent quotes a yes given in its
+  session with `moxi launcher answer ID yes --said WORDS`.
 - A launch an agent makes itself that types a seat's comms name without `--seat` is
   refused (`seat-name`, exit 3), naming the seat's command; a person's launch, a launch
   asked on Home and one the launcher makes are not. Interface 10 adds `seat_name`, whether
