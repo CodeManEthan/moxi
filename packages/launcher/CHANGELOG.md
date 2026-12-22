@@ -42,6 +42,10 @@
   other job, run to their wall clock, whose end of a latched build run carries
   `in_hand_in`. A build job's unmarked run records `outside_marks` and is read from
   outside; `queue.no_notice_text` tells such a run to keep its hand-off current.
+- An ACP launch (`--target acp`) refuses `keep_warm` on and `recycle_on_expiry` set, on
+  every harness, since turns' ACP host doesn't tell cache where the session is kept. From
+  `[defaults]` either is left out with a warning and the launch goes on; a resume, relaunch
+  or restore of an ACP launch whose row holds one leaves it out with the same warning.
 - `moxi doctor` has a row `session.clock`, with cache installed: it fails when a live launch
   with keep-warm on or a clear or compact at expiry set has a session cache's watcher
   doesn't cover, naming the launch, the setting and the folder. It warns when the launch log
