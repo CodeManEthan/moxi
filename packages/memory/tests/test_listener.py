@@ -306,7 +306,8 @@ def test_in_a_snapshot_seat_a_turn_starts_no_ingest_and_the_session_is_recorded(
     assert line["snapshot"] == "0123456789ab" and line["run"] == "l1"
     assert before <= line["at"] <= time.time()
     assert snapshot.ledger_sessions() == ("s1",)
-    assert snapshot.ledger_path().stat().st_mode & 0o777 == 0o600
+    if os.name == "posix":                           # Windows keeps no POSIX mode bits
+        assert snapshot.ledger_path().stat().st_mode & 0o777 == 0o600
 
 
 def test_a_seat_start_records_the_session_once_and_still_answers(monkeypatch, shop):
