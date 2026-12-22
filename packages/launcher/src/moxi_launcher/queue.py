@@ -1507,14 +1507,16 @@ class _Replacing:
 
 
 def replace(job_id: str, asked: Asked, *, fresh: bool = False,
-            env: Mapping[str, str] | None = None, comms: Any = ...) -> Said:
+            env: Mapping[str, str] | None = None, comms: Any = ...,
+            levels: levels_read.Reader | None = None) -> Said:
     """Give queued job `job_id` (waiting, held or continuing) the new brief or argv and
     the settings flags in `asked`, in its own row: its place, urgency, rank, runs, state
     and waiters stay, and every setting not given. Checked as `add` checks a job, on the
     job as it would stand; a refusal writes nothing. Works under the queue's lock, waited
     for up to `tick.SETTLE_WAIT_S` (`busy`, exit 75, without it); the checks that read
     other jobs run in the store write itself. `fresh` starts the job's next run from the
-    brief alone. Nobody is told."""
+    brief alone. Nobody is told. The levels its place is counted by (`levels`, the
+    installed rounds' when left out) are read once the lock is let go."""
     from moxi import files
 
     from . import tick
@@ -1537,7 +1539,7 @@ def replace(job_id: str, asked: Asked, *, fresh: bool = False,
                     raise QueueRefused("busy", f"job {job_id} changed while it was "
                                        "replaced", "try again",
                                        exit_code=codes.TEMPFAIL)
-                walked = queue_store.positions(queue_store.jobs(conn, queue_store.PICKABLE))
+                walkable = queue_store.jobs(conn, queue_store.PICKABLE)
                 waiters = [other.job_id for other in queue_store.jobs(conn)
                            if not other.ended and other.seq != new.seq
                            and _waits_after(other, new)]
@@ -1547,8 +1549,14 @@ def replace(job_id: str, asked: Asked, *, fresh: bool = False,
                                "try again", exit_code=codes.TEMPFAIL) from None
     finally:
         conn.close()
-    position = walked.get(new.seq)
-    place = f"kept place {position}" if position is not None else "held, no place"
+    placed = (levels if levels is not None else levels_read.Reader()).place(walkable)
+    position = queue_store.positions(walkable, placed).get(new.seq)
+    if position is not None:
+        place = f"kept place {position}"
+    elif new.seq in placed:
+        place = f"no place ({placed[new.seq].reason})"
+    else:
+        place = "held, no place"
     line = (f"replaced {new.job_id}: {place}, chain {new.chain}, {len(waiters)} job(s) "
             "waiting after it")
     warnings = planned.warnings

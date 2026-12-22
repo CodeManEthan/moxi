@@ -781,6 +781,45 @@ def test_again_keeps_the_tie_level_rank_and_urgent_and_a_new_tie_drops_the_level
     assert own["job"]["settings"]["level"] == "priority"
 
 
+def test_a_replaced_job_keeps_its_tie_level_rank_urgent_mark_and_place(
+        rounds, brief, tmp_path, capsys):
+    rounds.answers[(ROUND, "B2")] = at_level("priority", 7)
+    make("plain")
+    queue.add(queue.Asked(brief_file=str(brief), caller_cwd=str(tmp_path), job_id="tied",
+                          round=ROUND, stage="B2", step="fix", harness="claude",
+                          urgent=True))
+    add_cli(capsys, brief, "--id", "own", "--level", "priority", "--rank", "4", "--urgent")
+    before = {job_id: find(job_id) for job_id in ("tied", "own")}
+    new = tmp_path / "new.md"
+    new.write_text("Do the other work.\n")
+    for place, job_id in enumerate(("tied", "own"), start=1):
+        code, out, err = cli_run(capsys, "replace", job_id, "--brief-file", str(new))
+        assert code == codes.OK, err
+        assert out.startswith(f"replaced {job_id}: kept place {place}, ")
+        now = find(job_id)
+        assert now.brief == "Do the other work.\n"
+        assert now.settings == before[job_id].settings
+        assert now.urgent
+    assert levels_read.tie(find("tied")) == (ROUND, "B2")
+    assert levels_read.own_level(find("own").settings) == ("priority", 4)
+    assert [row["job_id"] for row in tick.listing().data["waiting"]] == [
+        "tied", "own", "plain"]
+
+
+def test_a_replaced_job_the_walk_passes_over_says_why_it_has_no_place(
+        rounds, brief, capsys):
+    make("sitting", tie=(ROUND, "B4"))
+    rounds.answers[(ROUND, "B4")] = at_level("parked")
+    code, out, _ = cli_run(capsys, "replace", "sitting", "--brief-file", str(brief))
+    assert code == codes.OK
+    assert out.startswith("replaced sitting: no place (p/r B4 is at level parked), ")
+    rounds.broken[ROUND] = Unreadable("its log can't be read")
+    code, out, _ = cli_run(capsys, "replace", "sitting", "--brief-file", str(brief),
+                           "--json")
+    assert code == codes.OK
+    assert json.loads(out)["position"] is None
+
+
 def test_a_stored_level_gone_or_now_never_walks_plain_and_show_says_why(
         rounds, brief, tmp_path):
     make("gone", level="hotfix", rank=5)
