@@ -30,6 +30,11 @@
   too whenever turns can't tell what is on, and says nothing in a Codex started by hand.
   turns no longer sets `features.unified_exec_tty`, asks Codex about it or refuses a launch
   that sets it; a guarded ACP launch and the doctor say what no guard sees.
+- The doctor's `ACP copilot borrowed hooks` row names the project's `.claude` settings files that
+  hold Claude Code hooks, which Copilot runs in a folder it trusts with no per-run switch to
+  stop them, and the events they hook.
+- `moxi doctor turns` no longer warns about the own settings of a harness that isn't installed here;
+  a row that would warn reads `off` there and says so.
 - `touched_files` reads a Copilot `Write` and `Edit` from `path` and `file_text` or
   `new_str`, and a Muse `write_file` and `edit_file` from `path` and `content` or
   `replace`.
