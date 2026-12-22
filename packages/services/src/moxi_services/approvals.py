@@ -26,8 +26,8 @@ The rule, which `acts` and the CLI follow:
   stands. The alert pass records it too, for a row that moved with no act (`moved`).
 - An on and an off both made outside `moxi services` during a pause go unseen, and leave
   the approval standing, when no `enable`, `disable` or alert pass of services came while
-  the row was on: no supervisor keeps a record of a turn-on that was undone, and `list`,
-  `show`, the page and the doctor write nothing of what they saw. The exception is a row
+  the row was on: services reads no supervisor's log for a turn-on that was undone, and
+  `list`, `show`, the page and the doctor write nothing of what they saw. The exception is a row
   behind a settings switch (a module row, an adopted Linux timer): the core's settings
   history names who changed the switch last, so the off is seen there afterwards.
 
