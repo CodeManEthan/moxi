@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- On a connector with provider interface 6, comms' `mail` section of `startup` is keyed
+  on the chat's Moxi identifier and shows the line of the name the identifier picks, and
+  `startup` records the chat's session id as that name's chat address, which that
+  name's mail rings. An identifier that names no listed name, as a tool call's does,
+  picks `[connector] identity`. The README's "Several names" says how a chat picks its
+  name, and `docs/security.md` that the identifier is a selector, not a lock.
 - Home's Comms row sends the count of messages waiting as its figure `waiting`, in the
   shape ui's `docs/home.md` sets out, and no items.
 - `moxi comms acp` (also `moxi-comms-acp`) starts an ACP session with a comms name,

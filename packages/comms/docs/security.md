@@ -227,9 +227,19 @@ from the internet through the connector, behind its sign-in.
   passes it: the same boundary as your own lane and the reserved names above.
 - While the connector is down, any process of your user can bind that name, as with any
   name; the connector's status names whoever holds it.
+- With `[connector] identities` listing names, the tools act for several names, and a
+  call picks one by its Moxi identifier. A call reads only the mail of the name its
+  identifier picks, and sends only as that name. The identifier is a selector, not a
+  lock: the connector can't tell one signed-in chat from another, so any chat signed in
+  to it can pass any listed name's identifier and read and send as that name. A chat
+  that passes no identifier, or one that names no listed name, acts for
+  `[connector] identity`, and its `startup` records its session as that name's chat
+  address. Nothing new is reachable from outside: each listed name is reached through
+  the same connector and its sign-in, and every listed name's mail is open to every
+  signed-in chat.
 - The connector's `startup` tool, which a new chat calls first, carries one line from
-  comms: that name, how many messages wait for it, how old the oldest is and who sent
-  them. It holds no message text and no id, marks nothing read, and passes through
+  comms: the name the chat's identifier picks, how many messages wait for it, how old
+  the oldest is and who sent them. It holds no message text and no id, marks nothing read, and passes through
   secrets' chat redaction first, which the `connector` extra brings; while that
   redaction can't run, comms gives no line.
 - With the connector 0.1.2, comms keeps the session id a chat passes to `startup` as that
