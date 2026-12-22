@@ -1,14 +1,26 @@
 from __future__ import annotations
 
+import json
+import os
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+import moxi_turns
 from fake_harness import FakeHarness
 from moxi import code as core_code
+from moxi import modules
+from moxi import terminal
+from moxi_dev.testing import PROC_WAIT_S
 from moxi_turns import code as turns_code
-from moxi_turns import doctor
+from moxi_turns import doctor, module
+from moxi_turns import endpoint as endpoint_mod
+from moxi_turns import old_code as turns_old_code
+from moxi_turns.endpoint import OLD_CODE_FLOOR_ROW
 
 
 class Reading:
@@ -46,7 +58,7 @@ def test_each_long_lived_process_reports_its_code(route, make_endpoint, monkeypa
 
     assert endpoint.session()["code"] == {
         "state": "current", "packages": [], "since": None, "why": None,
-        "asked": []}
+        "asked": [], "asks": False}
     endpoint.stop("test")
     assert made[0].was_closed
 
@@ -152,3 +164,262 @@ def test_an_unknown_code_reading_keeps_the_endpoint_row_healthy(monkeypatch):
     row = next(row for row in doctor._endpoint_rows()
                if row.name == "endpoint claude pid 41")
     assert row.state == "ok" and "not known" in row.detail and row.fix is None
+
+
+#: The old-code line a test's launch stamps.
+OLD_LINE = "Finish what you are doing, write your handoff, then restart."
+
+
+class OldReading:
+    """A held-code reading the test turns old by setting `STATE["value"]`."""
+
+    STATE = {"value": "current"}
+
+    def __init__(self, harness, env):
+        pass
+
+    def look(self):
+        old = self.STATE["value"] == "old"
+        return {"state": self.STATE["value"], "packages": ["turns"] if old else [],
+                "since": 100.0 if old else None, "why": None}
+
+    def close(self):
+        pass
+
+
+@pytest.fixture
+def old_launch(monkeypatch):
+    """A launch stamped with `OLD_LINE`, no agent harness above it, its code read old."""
+    OldReading.STATE["value"] = "old"
+    monkeypatch.setattr(turns_code, "Held", OldReading)
+    monkeypatch.setattr(turns_old_code, "harness_above", lambda pid, env, view=None: None)
+    monkeypatch.setenv(turns_old_code.OLD_CODE_LINE_ENV, OLD_LINE)
+    return OldReading.STATE
+
+
+def test_the_old_code_line_is_a_per_launch_stamp_at_interface_10():
+    assert moxi_turns.OLD_CODE_LINE_ENV == "MOXI_TURNS_OLD_CODE_LINE"
+    assert moxi_turns.OLD_CODE_LINE_ENV in module.INTERNAL_ENV
+    assert moxi_turns.OLD_CODE_LINE_ENV in module.SESSION_ENV
+    assert 10 in module.INTERFACES
+    modules.reset()
+    found = modules.load("turns", interface=10)
+    assert found.state == modules.PRESENT, found.reason
+    assert found.api.OLD_CODE_LINE_ENV == moxi_turns.OLD_CODE_LINE_ENV
+    assert moxi_turns.OLD_CODE_LINE_ENV in found.session_env
+
+
+@pytest.mark.parametrize("value", [None, ""])
+def test_with_no_line_stamped_nothing_is_ever_asked(make_endpoint, monkeypatch, value):
+    OldReading.STATE["value"] = "old"
+    monkeypatch.setattr(turns_code, "Held", OldReading)
+    if value is None:
+        monkeypatch.delenv(turns_old_code.OLD_CODE_LINE_ENV, raising=False)
+    else:
+        monkeypatch.setenv(turns_old_code.OLD_CODE_LINE_ENV, value)
+    endpoint, _ = make_endpoint()
+    assert endpoint.after_tool("Read") is None
+    assert endpoint.prompt("hi", "composer") is None
+    assert OLD_CODE_FLOOR_ROW not in endpoint.gate_floors()
+    code = endpoint.session()["code"]
+    assert (code["asks"], code["asked"]) == (False, [])
+
+
+def test_a_prompt_answered_with_no_loan_gives_the_line_when_it_returns_in_time(
+        make_endpoint, old_launch):
+    """Pi's endpoint and the Codex, headless Claude and ACP hosts call `prompt` with no
+    loan: the line counts as given once the answer returns inside the wait. A caller
+    that does not pass the answer on (an ACP stop reason) takes none."""
+    endpoint, _ = make_endpoint()
+    assert OLD_CODE_FLOOR_ROW in endpoint.gate_floors()
+    assert endpoint.session()["code"]["asks"] is True
+    assert endpoint.prompt("held on", "stop", opens=False, passed_on=False) is None
+    assert endpoint.session()["code"]["asked"] == []
+    context, later = endpoint.prompt("hi", "composer", hold_later=True)
+    assert (context, later) == (OLD_LINE, None)
+    assert len(endpoint.session()["code"]["asked"]) == 1
+    assert OLD_CODE_FLOOR_ROW not in endpoint.gate_floors()
+    assert endpoint.prompt("again", "composer") is None
+
+
+def test_a_late_no_loan_prompt_answer_leaves_the_line_owed(make_endpoint, old_launch,
+                                                          monkeypatch):
+    endpoint, _ = make_endpoint()
+    margin = endpoint_mod.RUNNER_ASK_MARGIN_S
+    monkeypatch.setattr(endpoint_mod, "RUNNER_ASK_MARGIN_S", -endpoint.prompt_wait_s - 1.0)
+    assert endpoint.prompt("hi", "composer") is None
+    monkeypatch.setattr(endpoint_mod, "RUNNER_ASK_MARGIN_S", margin)
+    assert endpoint.session()["code"]["asked"] == []
+    assert endpoint.after_tool("Read") == OLD_LINE
+
+
+def test_a_session_that_is_not_old_owes_no_line(make_endpoint, old_launch):
+    old_launch["value"] = "current"
+    endpoint, _ = make_endpoint()
+    assert endpoint.after_tool("Read") is None
+    assert OLD_CODE_FLOOR_ROW not in endpoint.gate_floors()
+    assert endpoint.session()["code"]["asks"] is True
+
+
+@pytest.fixture
+def walks(monkeypatch):
+    """The core's agent test, answering `found["harness"]` (or raising it), with each run
+    it was asked about kept in `found["runs"]`."""
+    found = {"harness": None, "runs": []}
+
+    def agent(view=None, run=None):
+        found["runs"].append(run)
+        if isinstance(found["harness"], BaseException):
+            raise found["harness"]
+        return found["harness"]
+
+    monkeypatch.setattr(terminal, "agent", agent)
+    return found
+
+
+@pytest.mark.parametrize("above", ["claude", "codex", "opencode"])
+def test_a_harness_above_the_sessions_own_drops_the_line(walks, above):
+    walks["harness"] = above
+    env = {turns_old_code.OLD_CODE_LINE_ENV: OLD_LINE}
+    assert turns_old_code.read_line(env, 4321) is None
+
+
+def test_the_walk_starts_at_the_sessions_own_harness_not_at_the_turns_process(walks):
+    """A Claude or Pi endpoint's own harness is its parent: the walk starts there and
+    reads only what is above it, so that harness drops nothing."""
+    env = {turns_old_code.OLD_CODE_LINE_ENV: OLD_LINE,
+           terminal.TEST_RUN_PID_ENV: "77"}
+    assert turns_old_code.read_line(env, 4321) == OLD_LINE
+    [run] = walks["runs"]
+    assert (run.pid, run.tool_marks, run.started_by) == (4321, (), None)
+    assert run.pid != os.getpid() and run.test_run_pid == "77"
+
+
+def test_a_process_tree_that_cant_be_read_drops_nothing(walks):
+    env = {turns_old_code.OLD_CODE_LINE_ENV: OLD_LINE}
+    walks["harness"] = OSError("the walk has no process reader here")
+    assert turns_old_code.read_line(env, 4321) == OLD_LINE
+    walks["harness"] = RuntimeError("a read failed")
+    assert turns_old_code.read_line(env, 4321) == OLD_LINE
+
+
+def test_the_walk_is_asked_only_with_a_line_stamped(walks):
+    assert turns_old_code.read_line({}, 4321) is None
+    assert turns_old_code.read_line({turns_old_code.OLD_CODE_LINE_ENV: ""}, 4321) is None
+    assert walks["runs"] == []
+
+
+def test_an_endpoint_looks_above_its_harness_once_as_it_starts(make_endpoint,
+                                                               monkeypatch):
+    OldReading.STATE["value"] = "old"
+    monkeypatch.setattr(turns_code, "Held", OldReading)
+    monkeypatch.setenv(turns_old_code.OLD_CODE_LINE_ENV, OLD_LINE)
+    looked = []
+
+    def above(pid, env, view=None):
+        looked.append(pid)
+        return "claude"
+
+    monkeypatch.setattr(turns_old_code, "harness_above", above)
+    harness = FakeHarness(pid=4321)
+    endpoint, _ = make_endpoint(harness)
+    assert looked == [4321]
+    assert endpoint.session()["code"]["asks"] is False
+    assert endpoint.after_tool("Read") is None
+    assert looked == [4321]
+
+
+def test_the_line_is_owed_twice_at_most_by_the_clock_given():
+    clock = [50.0]
+    line = turns_old_code.Line(OLD_LINE, clock=lambda: clock[0])
+    assert not line.owed()
+    line.saw({"state": "old"})
+    line.saw({"state": "current"})
+    assert line.owed() and line.take() == OLD_LINE and not line.owed()
+    line.back()
+    assert line.take() == OLD_LINE
+    line.given()
+    assert line.asked == [50.0] and not line.owed()
+    clock[0] += turns_old_code.SECOND_AFTER_S
+    assert line.take() == OLD_LINE
+    line.given()
+    clock[0] += 100 * turns_old_code.SECOND_AFTER_S
+    assert not line.owed() and line.take() is None
+    assert line.asked == [50.0, 50.0 + turns_old_code.SECOND_AFTER_S]
+
+
+@pytest.mark.parametrize(("code", "words"), [
+    ({"asks": True, "asked": []}, "it will be asked when it next runs"),
+    ({"asks": True, "asked": [300.0]}, "asked at 3:00 PM to restart at its next pause"),
+    ({"asks": True, "asked": [300.0, 7500.0]},
+     "asked twice, the last at 5:00 PM, and still running: restart it when it suits you"),
+    ({"asks": False, "asked": []}, None),
+    ({"asked": []}, None),
+])
+def test_doctor_words_what_became_of_an_old_sessions_line(monkeypatch, code, words):
+    monkeypatch.setattr(doctor.times, "moment",
+                        lambda at: {300.0: "3:00 PM", 7500.0: "5:00 PM"}[at])
+    value = {"state": "old", "packages": ["turns"], "since": 300.0, "why": None, **code}
+    base = "runs Moxi from before the update at 3:00 PM (turns changed)"
+    assert doctor._code_warning(value, {}, None) == (f"{base}; {words}" if words else base)
+    assert "resume it in Claude Code" in doctor._restart_words("claude")
+
+
+#: Run in a child process: an endpoint started from a copy of turns, whose module files
+#: are then replaced by broken ones, still looks at its code and gives the line.
+BROKEN_FILES = r"""
+import importlib, json, pathlib, sys
+copy, tests = pathlib.Path(sys.argv[1]), sys.argv[2]
+sys.path[:0] = [str(copy), tests]
+from moxi_turns import code as turns_code
+from moxi_turns import endpoint as endpoint_mod
+from moxi_turns import listeners, old_code
+assert pathlib.Path(endpoint_mod.__file__).is_relative_to(copy), endpoint_mod.__file__
+from fake_harness import FakeHarness
+
+looks = []
+
+class Reading:
+    def __init__(self, harness, env):
+        pass
+
+    def look(self):
+        looks.append(1)
+        return {"state": "old" if len(looks) > 1 else "current", "packages": ["turns"],
+                "since": 1.0, "why": None}
+
+    def close(self):
+        pass
+
+turns_code.Held = Reading
+old_code.harness_above = lambda pid, env, view=None: None
+ep = endpoint_mod.Endpoint(FakeHarness(), registry=listeners.Registry(), session_id="s-1",
+                           env={**__import__("os").environ,
+                                old_code.OLD_CODE_LINE_ENV: "restart now"}).open()
+try:
+    for path in sorted((copy / "moxi_turns").rglob("*.py")):
+        path.write_text("raise ImportError('a broken turns file')\n")
+    importlib.invalidate_caches()
+    before = len(looks)
+    code = ep.refresh_code()
+    print(json.dumps({"looked": len(looks) > before, "state": code["state"],
+                      "asks": code["asks"], "floor": endpoint_mod.OLD_CODE_FLOOR_ROW
+                      in ep.gate_floors(), "given": ep.after_tool("Read"),
+                      "asked": len(ep.session()["code"]["asked"])}))
+finally:
+    ep.stop("the test ended")
+"""
+
+
+def test_an_endpoint_whose_turns_files_break_still_looks_and_gives_the_line(tmp_path):
+    copy = tmp_path / "copy"
+    shutil.copytree(Path(moxi_turns.__file__).parent, copy / "moxi_turns",
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "node_modules"))
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    done = subprocess.run([sys.executable, "-c", BROKEN_FILES, str(copy),
+                           str(Path(__file__).parent)], capture_output=True, text=True,
+                          env=env, timeout=PROC_WAIT_S * 4)
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout.strip().splitlines()[-1]) == {
+        "looked": True, "state": "old", "asks": True, "floor": True,
+        "given": "restart now", "asked": 1}

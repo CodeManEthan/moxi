@@ -200,6 +200,8 @@ out of the harness. This package is turns' whole public API, the announcement's
     turns.glob_links(paths, *, untouched=())   # ShellPaths: where the patterns of paths
                               # lead through a symbolic link there now, within fixed limits;
                               # nothing under a folder of untouched is opened or stated
+    turns.OLD_CODE_LINE_ENV   # the variable a launcher stamps with the line turns gives
+                              # the session's main agent once its process holds old code
 
 A request the endpoint never got reads as refused (`Refused("gone")`); one it got and
 did not answer in time has an unknown outcome, never a refusal (the `Delivery` above,
@@ -269,6 +271,7 @@ _WHERE = {
     "claude_host_refusal": "claude_host",
     **dict.fromkeys(("codex_rate_limits", "CodexLimits"), "codex_appserver"),
     "FORK_OF_ENV": "fork_context",
+    "OLD_CODE_LINE_ENV": "old_code",
     **dict.fromkeys(("start_plan", "StartPlan", "StartEntry", "SMALLEST_START_CHARS"),
                     "listeners"),
     "opencode": "opencode",     # a host's namespace (`turns.opencode.launch`): the module
@@ -306,6 +309,7 @@ __all__ = [
     "codex_host_available", "claude_host_refusal",
     "codex_host_refusal",
     "codex_command_lookup",
+    "OLD_CODE_LINE_ENV",
     "opencode",
     "opencode_host_available",
     "opencode_command_lookup",

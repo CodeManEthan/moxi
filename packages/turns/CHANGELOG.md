@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Interface 10 adds `OLD_CODE_LINE_ENV` (`MOXI_TURNS_OLD_CODE_LINE`), a per-launch stamp
+  with the line a launcher wants an old session's main agent to read. Once the process's
+  held code reads old, turns gives it with the next prompt answer or main-agent tool
+  result, never to a subagent, opening no turn and waking nobody, and names the floor row
+  `turns.old-code` at 0 while it is owed. It counts as given only once its answer went
+  out: a lost prompt answer puts it back. A session still old two hours later is given it
+  once more, never a third time; one started inside another agent's session drops it.
+  The `session` answer's `code` gains `asks`, and `asked` lists the times it was given;
+  `moxi doctor turns` says whether an old session holding a line will be asked, was
+  asked, or was asked twice.
 - Every long-lived turns process now reports whether it holds Moxi code or a placed
   harness plugin from before an update. The socket `session` answer carries `code`, and
   `moxi doctor turns` warns for old sessions with their changed packages and how to

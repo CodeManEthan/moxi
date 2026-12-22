@@ -207,6 +207,7 @@ class PiHarness(Harness):
 
     def handle(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
         ep = self.endpoint
+        ep.refresh_code()
         if path == leg.PATH_REPORT:
             return self.report(body)
         if path == leg.PATH_LIVE:
