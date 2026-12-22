@@ -548,7 +548,7 @@ def test_last_weeks_session_is_found_by_day_filter_and_id_but_not_by_a_project(o
         # There are three filters; without projects the first is by folder.
         expect(view.locator("[data-filter]")).to_have_count(3)
         expect(view.locator('[data-part="filters"]')).to_have_text(
-            re.compile(rf"^\s*Folder\s*all.*Harness\s*all.*When\s*any time.*{ALL} sessions\s*$", re.S))
+            re.compile(rf"^\s*Folder\s*all.*Harness\s*all.*When\s*any time.*{ALL} sessions\s*·\s*Upload\s*$", re.S))
 
         # By the find field: a folder's name, then an id; a session a program started
         # weeks ago is found by its id too.

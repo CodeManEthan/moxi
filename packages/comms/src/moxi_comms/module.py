@@ -13,8 +13,9 @@ module, dispatch `moxi comms`, offer its extras and check its contract.
 #: 7 adds the operator tell, a copy and a ring in one call (`api.tell_operator`);
 #: interface 8 adds the linked-chat read (`api.chat_link`) and the operator's words in a
 #: message: their read (`api.operator_words`) and the `words` and `asked` keywords of
-#: `api.send` and `api.check` that write them.
-INTERFACES = frozenset({2, 3, 4, 5, 6, 7, 8})
+#: `api.send` and `api.check` that write them; interface 9 adds the read of the replies to
+#: one message (`api.replies_to`).
+INTERFACES = frozenset({2, 3, 4, 5, 6, 7, 8, 9})
 #: The module other code calls: sending, the reads, the names, `api.tokens`.
 API = "moxi_comms.api"
 #: What `moxi comms` runs, in process, as `main(argv, prog="moxi comms")`.

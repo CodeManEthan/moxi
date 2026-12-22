@@ -12,6 +12,13 @@
 - Comms API interface 8 adds `api.chat_link(identity=None)`, a read of whether the
   connector holds the identity, an address is recorded and a ring to that chat has
   worked. Its result contains no session id, rings nothing and writes nothing.
+- `[connector] account` names the Claude account, by its id in the core's accounts list
+  (`moxi.accounts`), that the ring runs `claude -p --cloud` as: the ring runs with that
+  account's environment, or the default Claude account's when it is empty, which with no
+  accounts listed is the process's own, as before. An id the core doesn't list rings
+  nothing; the ring row, `ring_chat`'s answer and the doctor's new `ring account` row say
+  why. comms' config refuses an id that isn't written as one (`ring.ring_env` makes the
+  listing check each time a ring reads the list).
 - Home's Comms row sends the count of messages waiting as its figure `waiting`, in the
   shape ui's `docs/home.md` sets out, and no items.
 - `moxi comms acp` (also `moxi-comms-acp`) starts an ACP session with a comms name,
@@ -88,6 +95,10 @@
   own message.
 - A send whose text ends in a `::words` line is refused (`words-line`), and nothing is
   sent.
+- Comms API interface 9 adds `replies_to(identity, reply_to, author)`: the replies one
+  name sent to another in answer to one message, each with its attribution, text and id,
+  read through the daemon's existing `replies_to` query, so nothing new is read. A
+  daemon older than the query raises `DaemonError`, with the restart that cures it.
 
 ## 0.3.3 (2026-12-19)
 

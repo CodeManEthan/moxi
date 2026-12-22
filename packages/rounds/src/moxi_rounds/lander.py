@@ -242,11 +242,12 @@ def queue_repos(settings=None) -> list[str]:
 # -- the run -----------------------------------------------------------------------------
 
 def settled(repo: str, queue: queue_file.Queue, *, env=None) -> bool:
-    """Whether nothing keeps the lander: no member waits, no batch runs (one whose
+    """Whether nothing keeps the lander: no member waits that may be taken (one at the
+    level that never runs keeps none, `Queue.live`), no batch runs (one whose
     members all left runs until the lander ends it), no message comms could not take is
     still being tried by the shared teller (`telling.trying`), and no head
     the lander pushed is still owed a read (`batching.main_owed`)."""
-    return (not queue.queued() and not queue.running_batches()
+    return (not queue.live() and not queue.running_batches()
             and not telling.trying(queue) and not batching.main_owed(queue))
 
 
