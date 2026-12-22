@@ -18,6 +18,8 @@ from playwright.sync_api import expect
 
 from tab_shells import SESSIONS, open_tab, seed_shell, view_of
 
+fetch_read = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed").fetch_read
+
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
               pytest.mark.skipif(not sys.platform.startswith("linux"),
                                  reason="usage's page is checked in a browser on Linux; the "
@@ -126,7 +128,7 @@ def test_the_places_table_fits_its_box_and_cuts_only_a_long_name(shell, ui_conte
     page = ui_contexts(shell, viewport={"width": width, "height": 900}).pages[0]
 
     def long_place(route):
-        answer = route.fetch()
+        answer = fetch_read(route)
         body = answer.json()
         body["rows"][0].update(project=LONG_NAME, cost=6130.42, complete=False, output=7.5e6)
         route.fulfill(response=answer, json=body)
@@ -158,6 +160,9 @@ def test_the_places_table_fits_its_box_and_cuts_only_a_long_name(shell, ui_conte
             assert cell["cellLeft"] - 0.5 <= cell["left"] and cell["right"] <= cell["cellRight"] + 0.5, cell
     long = next(cell for cell in cells if cell["text"] == LONG_NAME)
     assert long["cut"], long
+    # A read the page sends again may still be in its handler as the context closes; what
+    # it meets then is not the test's.
+    page.unroute_all(behavior="ignoreErrors")
 
 
 def test_a_place_row_opens_sessions_filtered_to_it(page):

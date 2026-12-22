@@ -23,6 +23,7 @@ from playwright.sync_api import expect
 from tab_shells import DEAREST, SESSIONS, open_tab, seed_shell, view_of
 
 _browser = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed")
+fetch_read = _browser.fetch_read
 press = _browser.press
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
@@ -168,7 +169,7 @@ def test_each_other_windows_line_says_its_fill_time_exactly_when_its_row_has_one
 def test_with_no_fill_time_on_its_row_the_head_says_none(times_page, ui_times):
     page = times_page
     def without_fill(route):
-        answer = route.fetch()
+        answer = fetch_read(route)
         body = answer.json()
         for row in body["rows"]:
             row["full_at"] = None
@@ -261,7 +262,7 @@ def test_a_long_token_kinds_line_keeps_its_count_at_the_lines_end(shell, ui_cont
     page = ui_contexts(shell, viewport={"width": 1280, "height": 900}).pages[0]
 
     def long_figures(route):
-        answer = route.fetch()
+        answer = fetch_read(route)
         body = answer.json()
         body["total"]["unknown_rows"] = 3
         for item in body["total"]["split"]:
