@@ -4,7 +4,8 @@ turns calls `on_tool(event)` after each tool call it lets reach usage's row, in 
 session's endpoint, and `floor(event)` at each `ready` and after each call of the row, for
 the context below which the main loop's calls skip the row. `on_prompt(event)`, its prompt
 listener, gives the main session what still waits for it when a prompt comes before the
-next tool call. `gone(event)` is called when
+next tool call, and reads a task's end from the prompt (see "Reminders"). `on_turn(event)`
+notes that a main-loop turn ended. `gone(event)` is called when
 the endpoint is ending. turns may call `on_tool` on several threads at once.
 
 **Readers and purposes.** A reader is the main session or one of its agents; each has
@@ -107,6 +108,34 @@ since a compaction or a clear) its lines stay waiting and no handler is asked ag
 way to lose a line is left: turns lets go of the call in the instant between the last
 look at the deadline and the answer's return, and nothing here can see that.
 
+**Reminders.** While the crossing stands, each end of one of the main session's
+subagents asks the handlers again, with a `Crossing` that keeps the fired crossing's own
+fields and has `is_reminder` true, unless a line of the crossing already went out and
+nothing since shows that the main session made a new request. A line goes out when the
+listener returns it, handed on the call or taken from the waiting lines. What shows a new
+request: a main-loop tool call (noted before its call's lines go out, whatever its
+reading did), a turn's end (`on_turn`, whatever its outcome), a prompt that opens a turn,
+and a request in the record stamped after the line. When the listener can't tell, it asks.
+An end is told by a prompt that opens with Claude Code's task notifications (sessions'
+`ended_tasks`), each id looked up among the main session's subagents (sessions'
+`subagents`): an id the listing doesn't hold is a background shell and doesn't count,
+unless the listing, or a part of it, could not be read; an entry a plugin started (marked
+`plugin_steered`, its own starting call a `toolu_plugin_` one) doesn't count either. Or it
+is told by a main-loop call of `AGENT_TOOLS`, whose result turns hands the row (its
+`tools` option): a result that names an ended agent (sessions' `ended_subagent`), a call
+that failed, or one whose result was too big to be handed in. A prompt that tells an end
+first takes the main reader's step for the crossing mark alone, so a crossing the turn's
+last request passed fires there and its first line is asked there; the listing is read
+only once the crossing is fired. The end of the call that fired the crossing, and one
+while the crossing's account is still open, add nothing: that line serves them too. An
+end under the mark is not remembered. A reminder is asked as a later try is, once a
+reading says the crossing still stands; a replaced endpoint's first read, made at a prompt
+that tells an end and complete, counts for a crossing already fired when it shows the
+context still past the mark. From there it is the crossing's account: tries, late answers,
+the cap, the save, and its end when the crossing re-arms. When the last line went out and
+what was noted since are kept in memory only, so a replaced endpoint asks at the next end.
+A fault in reading an end costs the reminder alone.
+
 **State.** In memory per session, in the endpoint's process, and in the session's file
 `STATE/usage/marks/<harness>-<session_id>.json` (written with `moxi.files.update`): the
 fired notice and crossing (on a firing and on a re-arm), the waiting lines (when one is
@@ -127,9 +156,10 @@ is fired (so the reading that re-arms it is seen), while the main reader has no 
 call or is catching up, until the fourth call of its cycle is folded, and from a `ready`
 whose source is `compact` or `clear` until a step whose read began after that `ready`
 (a compaction or clear seen only by the `ready` may start a cycle whose marks sit under
-the old floor). With no threshold known it is 0; with every purpose off, the stop
-latched or off, it is `NEVER`, since the listener has nothing to do. turns reads the
-floor again at each `ready` and after each call.
+the old floor). A step at a prompt publishes the crossing mark's floor alone, so until the
+next tool call another mark reads 0 for it. With no threshold known it is 0; with every
+purpose off, the stop latched or off, it is `NEVER`, since the listener has nothing to do.
+turns reads the floor again at each `ready` and after each call.
 
 **Fail open.** Every error is logged once per kind and the listener answers None. A
 crossing handler's error, or one that runs past `marks.handler_wait_ms`, holds up only its
@@ -189,6 +219,8 @@ WAITING_CHARS = 4000
 HANDLER_TRIES = 3
 #: The share of a session's context window no mark may pass.
 WINDOW_SHARE = 0.9
+#: Claude Code's tool that runs a subagent, and its older name.
+AGENT_TOOLS = ("Agent", "Task")
 #: The logger a problem goes to.
 LOGGER = "moxi.usage"
 
@@ -229,12 +261,17 @@ class Crossing:
 
     `mark` is the crossing's mark, `tokens` the context that crossed, `threshold` the
     mark's threshold in tokens for `model`, and `at` the time of the reading that crossed
-    (epoch seconds)."""
+    (epoch seconds). `is_reminder` is true when the handlers are asked again about a
+    crossing that still stands because one of the main session's subagents ended: every
+    other field is the crossing's own, as on the first ask. `as_dict` holds it only when
+    it is true."""
 
-    __slots__ = ("harness", "session_id", "mark", "tokens", "threshold", "model", "at")
+    __slots__ = ("harness", "session_id", "mark", "tokens", "threshold", "model", "at",
+                 "is_reminder")
 
     def __init__(self, harness: str, session_id: str, mark: str, tokens: int,
-                 threshold: int, model: str | None, at: float):
+                 threshold: int, model: str | None, at: float, *,
+                 is_reminder: bool = False):
         self.harness = harness
         self.session_id = session_id
         self.mark = mark
@@ -242,9 +279,14 @@ class Crossing:
         self.threshold = threshold
         self.model = model
         self.at = at
+        self.is_reminder = is_reminder
 
     def as_dict(self) -> dict:
-        return {name: getattr(self, name) for name in self.__slots__}
+        out = {name: getattr(self, name) for name in self.__slots__
+               if name != "is_reminder"}
+        if self.is_reminder:
+            out["is_reminder"] = True
+        return out
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, Crossing):
@@ -277,10 +319,12 @@ class _Purpose:
 class _Reader:
     """One reader's state. `lock` is its step's; `cursor`, `fold`, `open_ids` and `at`
     change only inside the step. `caught_up`, `settled` and `floors` are what the step
-    publishes for the floor, under the session's lock."""
+    publishes for the floor, under the session's lock. `whole` says whether its newest
+    read reached the end of what was written."""
 
     __slots__ = ("agent_id", "source", "purposes", "lock", "cursor", "fold", "open_ids",
-                 "at", "context_window", "provider", "caught_up", "settled", "floors")
+                 "at", "context_window", "provider", "caught_up", "settled", "floors",
+                 "whole")
 
     def __init__(self, agent_id: str | None):
         from .thresholds import Fold
@@ -298,6 +342,7 @@ class _Reader:
         self.caught_up = False
         self.settled = False
         self.floors: dict[str, int | None] = {}
+        self.whole = False
 
     def purpose(self, name: str, mark: str) -> _Purpose:
         held = self.purposes.get(name)
@@ -336,10 +381,13 @@ class _Session:
     """One session's readers. `readies` counts the `ready` events that may start a cycle
     unseen; `unsettled` is the count at the newest one still waiting for a step whose read
     began after it, else None, and `cycle_at` that one's time. `owed` is the fired
-    crossing's account, None while the crossing is armed."""
+    crossing's account, None while the crossing is armed. `told_at` is when the fired
+    crossing's last line went out, None while none has in this process, and `signs`
+    whether something has shown a new request of the main session since; both are kept
+    in memory only."""
 
     __slots__ = ("harness", "session_id", "lock", "source", "readers", "pending", "dropped",
-                 "readies", "unsettled", "cycle_at", "owed")
+                 "readies", "unsettled", "cycle_at", "owed", "told_at", "signs")
 
     def __init__(self, harness: str, session_id: str):
         self.harness = harness
@@ -353,6 +401,8 @@ class _Session:
         self.unsettled: int | None = None
         self.cycle_at: float | None = None
         self.owed: _Owed | None = None
+        self.told_at: float | None = None
+        self.signs = False
 
     def reader(self, agent_id: str | None) -> _Reader:
         found = self.readers.get(agent_id)
@@ -373,45 +423,71 @@ class _Session:
                 _warn(f"a crossing's line of {len(line)} characters is lost past the waiting "
                       "lines' cap")
 
-    def is_current(self) -> bool:
+    def is_current(self, *, fresh: bool = False) -> bool:
         """Whether the main reader's newest reading tells if the fired crossing still
         stands: it has caught up, and no compaction or clear came after the request it
-        read last. Hold `lock`."""
+        read last. With `fresh`, the reader's first read, made by this call and complete,
+        counts too when it shows the context still at or above the fired crossing's
+        threshold, though it fires nothing. Hold `lock`."""
         main = self.readers.get(None)
-        if main is None or not main.caught_up or self.unsettled is not None:
+        if main is None or self.unsettled is not None:
+            return False
+        if not main.caught_up and not (fresh and main.whole and _stands(main)):
             return False
         return self.cycle_at is None or main.at is None or main.at >= self.cycle_at
 
-    def _held(self) -> list[str]:
+    def _held(self, *, fresh: bool = False) -> list[str]:
         """The waiting lines that can't go out yet: the crossing's own, while no reading
-        says whether it still stands. Hold `lock`."""
-        if self.owed is None or not self.owed.lines or self.is_current():
+        says whether it still stands (`is_current`, with `fresh`). Hold `lock`."""
+        if self.owed is None or not self.owed.lines or self.is_current(fresh=fresh):
             return []
         return list(self.owed.lines)
 
-    def sendable(self) -> bool:
+    def sendable(self, *, fresh: bool = False) -> bool:
         """True while a line waits that can go out now. Hold `lock`."""
-        return bool(self.dropped) or len(self.pending) > len(self._held())
+        return bool(self.dropped) or len(self.pending) > len(self._held(fresh=fresh))
 
-    def take(self) -> list[str]:
+    def take(self, now: float | None = None, *, fresh: bool = False) -> list[str]:
         """The waiting lines to send, the cut line first when lines were dropped; only
-        those that can't go out yet are left waiting. Hold `lock`."""
-        held = self._held()
+        those that can't go out yet are left waiting. A crossing's own line among them is
+        told as gone out at `now` (`told`). Hold `lock`."""
+        held = self._held(fresh=fresh)
         out = ([cut_line(self.dropped)] if self.dropped else [])
         out += [line for line in self.pending if line not in held]
         self.pending, self.dropped = held, 0
         if self.owed is not None:
+            if len(self.owed.lines) > len(held):
+                self.told(now)
             self.owed.lines = list(held)
         return out
+
+    def told(self, now: float | None = None) -> None:
+        """A line of the fired crossing went out at `now` (the wall clock when None): no
+        sign of a new request is noted since. Hold `lock`."""
+        if now is None:
+            import time
+
+            now = time.time()
+        self.told_at, self.signs = now, False
+
+    def shows_new_request(self) -> bool:
+        """Whether a later line of the fired crossing may go out: none has in this
+        process, or a sign came since the last one, or the main reader read a request
+        stamped after it. Hold `lock`."""
+        if self.told_at is None or self.signs:
+            return True
+        main = self.readers.get(None)
+        return main is not None and main.at is not None and main.at > self.told_at
 
     def waiting(self) -> bool:
         """True while a line waits. Hold `lock`."""
         return bool(self.pending or self.dropped)
 
     def forget_crossing(self) -> None:
-        """The crossing is over (its context fell below the mark): end its account and drop
-        its waiting lines. Hold `lock`."""
+        """The crossing is over (its context fell below the mark): end its account, drop
+        its waiting lines and forget when its last line went out. Hold `lock`."""
         owed, self.owed = self.owed, None
+        self.told_at, self.signs = None, False
         if owed is None or not owed.is_open():
             return
         for line in owed.lines:
@@ -745,6 +821,7 @@ def _read(reader: _Reader, source, *, opencode: bool) -> bool:
     for key in batch.closed:
         reader.open_ids.discard(key)
     reader.cursor = batch.cursor
+    reader.whole = bool(batch.complete)
     return not batch.complete or (first and folded > 1)
 
 
@@ -871,6 +948,8 @@ def observe(event, *, notice: str | None, crossing: str | None, stop: str | None
     session = _session(harness, session_id)
     with session.lock:
         reader = session.reader(agent_id)
+        if agent_id is None and crossing is not None:
+            session.signs = True                 # the main session made a request
     wanted = {NOTICE: notice} if agent_id is not None else {NOTICE: notice,
                                                            CROSSING: crossing}
     wanted = {name: mark for name, mark in wanted.items() if mark is not None}
@@ -887,8 +966,11 @@ def observe(event, *, notice: str | None, crossing: str | None, stop: str | None
                                                    now)
         finally:
             reader.lock.release()
-    owed, entries = _due(session, crossed) if stepped and CROSSING in wanted else (None, [])
-    if changed or entries:
+    reminded = (agent_id is None and crossing is not None and crossed is None
+                and _remind_at_tool(session, event, crossing))
+    owed, entries = (_due(session, crossed) if (stepped or reminded) and CROSSING in wanted
+                     else (None, []))
+    if changed or entries or reminded:
         _save(session, reader, marks, now)
     handed = _ask(session, reader, owed, entries, marks, now)
     if not in_time(event):                       # turns would drop the answer
@@ -904,6 +986,8 @@ def observe(event, *, notice: str | None, crossing: str | None, stop: str | None
     own: str | None = None
     with session.lock:
         handed = _standing(session, owed, handed)
+        if handed:
+            session.told(now)
         if due is not None:
             mark, tokens, limit, shown, when, words = due
             held = reader.purpose(NOTICE, mark)
@@ -919,7 +1003,7 @@ def observe(event, *, notice: str | None, crossing: str | None, stop: str | None
         lines = ([own] if own else []) + handed + ([stopped] if stopped else [])
         sent = agent_id is None and session.sendable()
         if sent:
-            lines.extend(session.take())
+            lines.extend(session.take(now))
     if own is not None or sent or entries:
         _save(session, reader, marks, now)
     return "\n".join(lines) if lines else None
@@ -927,8 +1011,14 @@ def observe(event, *, notice: str | None, crossing: str | None, stop: str | None
 
 def on_prompt(event) -> str | None:
     """turns' prompt listener: what the fired crossing still owes and the lines that wait
-    for the main session, when a prompt comes before the next tool call. It reads no
-    record and fires nothing; else None."""
+    for the main session, when a prompt comes before the next tool call; else None.
+
+    A prompt that tells the end of a task (sessions' `ended_tasks`) takes the main
+    reader's step for the crossing mark alone, so a crossing the turn's last request
+    passed fires here and its handlers are asked here; no notice and no stop is fired.
+    When the crossing was fired already and the task is one of the main session's own
+    subagents, the handlers are asked again (`_remind`). Any other prompt reads no record
+    and fires nothing."""
     try:
         env = _env(event)
         notice, crossing = selected(env)
@@ -946,21 +1036,186 @@ def on_prompt(event) -> str | None:
         session = _session(harness, session_id)
         with session.lock:
             reader = session.reader(None)
-        owed, entries = _due(session, None) if crossing is not None else (None, [])
-        if entries:
+            if crossing is not None and getattr(event, "opens", None) is True:
+                session.signs = True             # the turn before this one has ended
+        crossed, changed, reminded, fresh = (
+            _prompt_end(session, reader, event, crossing, now) if crossing is not None
+            else (None, False, False, False))
+        owed, entries = (_due(session, crossed, fresh=fresh) if crossing is not None
+                         else (None, []))
+        if entries or changed or reminded:
             _save(session, reader, marks, now)
         handed = _ask(session, reader, owed, entries, marks, now)
         with session.lock:
             lines = _standing(session, owed, handed)
-            sent = session.sendable()
+            if lines:
+                session.told(now)
+            sent = session.sendable(fresh=fresh)
             if sent:
-                lines = lines + session.take()
+                lines = lines + session.take(now, fresh=fresh)
         if entries or sent:
             _save(session, reader, marks, now)
         return "\n".join(lines) if lines else None
     except Exception:  # noqa: BLE001 - the listener fails open
         _fail("prompt", "the lines waiting for the session could not be given at a prompt")
         return None
+
+
+def on_turn(event) -> None:
+    """turns' `turn` listener: a main-loop turn ended, whatever its outcome, which shows
+    that the main session made a new request since the fired crossing's last line. It
+    looks the session up and never makes one or reads its file; with no crossing mark,
+    or a session this process doesn't hold, it does nothing. Answers None."""
+    try:
+        if getattr(event, "agent_id", None) is not None:
+            return None
+        if selected(_env(event))[1] is None:
+            return None
+        key = (_text(getattr(event, "harness", None)),
+               _text(getattr(event, "session_id", None)))
+        with _sessions_lock:
+            session = _sessions.get(key)
+        if session is not None:
+            with session.lock:
+                session.signs = True
+    except Exception:  # noqa: BLE001 - the listener fails open
+        _fail("turn", "a turn's end could not be noted for the crossing's reminder")
+    return None
+
+
+def _prompt_end(session: _Session, reader: _Reader, event, crossing: str,
+                now: float) -> tuple:
+    """What a main-session prompt that may tell a task's end does for the crossing: the
+    crossing that fired at its step, whether a fired purpose changed, whether a reminder
+    was opened, and whether the step was the main reader's first read and complete
+    (`_Session.is_current`). A fault costs the reminder alone, logged once."""
+    crossed: Crossing | None = None
+    changed = reminded = fresh = False
+    try:
+        from moxi_sessions import api as sessions
+
+        ended = sessions.ended_tasks(getattr(event, "text", None))
+        if not ended:
+            return crossed, changed, reminded, fresh
+        if reader.lock.acquire(blocking=False):  # held: the holder reads the record
+            try:
+                first = reader.cursor is None
+                _due_notice, crossed, _stopped, changed = _step(
+                    session, reader, event, {CROSSING: crossing}, None, now)
+                fresh = first
+            finally:
+                reader.lock.release()
+        if crossed is None and _fired(session, crossing) and _counts(session, event, ended):
+            reminded = _remind(session, crossing)
+    except Exception:  # noqa: BLE001 - only the reminder is lost; waiting lines still go
+        _fail("reminder", "a subagent's end could not be read for the crossing's reminder")
+    return crossed, changed, reminded, fresh
+
+
+def _remind_at_tool(session: _Session, event, crossing: str) -> bool:
+    """Open a reminder for the end of a foreground subagent that a main-session `Agent`
+    (or `Task`) call tells: its result names an ended agent (sessions'
+    `ended_subagent`), or the call failed, or its result was too big to be handed in.
+    True when one was opened. A fault costs the reminder alone, logged once."""
+    try:
+        if getattr(event, "tool", None) not in AGENT_TOOLS:
+            return False
+        if getattr(event, "is_error", None) is not True and getattr(
+                event, "tool_io_dropped", None) is not True:
+            response = getattr(event, "tool_response", None)
+            if response is None:
+                return False
+            from moxi_sessions import api as sessions
+
+            if sessions.ended_subagent(response) is None:
+                return False
+        return _fired(session, crossing) and _remind(session, crossing)
+    except Exception:  # noqa: BLE001 - only the reminder is lost
+        _fail("reminder", "a subagent's end could not be read for the crossing's reminder")
+        return False
+
+
+def _fired(session: _Session, crossing: str) -> bool:
+    """Whether the main reader holds the crossing of mark `crossing` fired."""
+    with session.lock:
+        main = session.readers.get(None)
+        held = main.purposes.get(CROSSING) if main is not None else None
+        return held is not None and held.mark == crossing and held.fired_at is not None
+
+
+def _stands(main: _Reader) -> bool:
+    """Whether `main`'s newest reading is at or above its fired crossing's threshold (true
+    when that threshold is not known)."""
+    held = main.purposes.get(CROSSING)
+    if held is None or held.fired_at is None or not main.fold.calls:
+        return False
+    return held.threshold is None or main.fold.last_context >= held.threshold
+
+
+def _counts(session: _Session, event, ended: tuple) -> bool:
+    """Whether one of the task ids `ended` is a subagent of the main session that a plugin
+    did not start, by sessions' `subagents` of the main session's source. An id the
+    listing doesn't hold is a background shell or the like, unless the listing, or a part
+    of it, could not be read: then it counts. An entry is a plugin's only when it is
+    marked `plugin_steered` and its own starting call is a plugin's (`toolu_plugin_`);
+    the notice's own call is never read."""
+    try:
+        source = _main_source(session, event)
+        if source is None:
+            return True
+        from moxi_sessions import api as sessions
+
+        listing = sessions.subagents(source)
+    except Exception:  # noqa: BLE001 - a listing that can't be read can't tell
+        _fail("listing", "the main session's subagents could not be listed; every ended "
+                         "task counts as one of them")
+        return True
+    entries = {entry.agent_id: entry for entry in listing.entries}
+    whole = listing.state in ("listed", "none") and not listing.unreadable_parts
+    for task_id in ended:
+        entry = entries.get(task_id)
+        if entry is None:
+            if not whole:
+                return True
+            continue
+        if not _plugins(entry):
+            return True
+    return False
+
+
+def _plugins(entry) -> bool:
+    """Whether a subagent's listed entry is a helper a plugin started: marked
+    `plugin_steered` and started by a call of a plugin's, an id `toolu_plugin_` that
+    does not go on with `toolu_`."""
+    call = entry.tool_use_id
+    prefix = "toolu_plugin_"
+    return (entry.plugin_steered is True and isinstance(call, str)
+            and call.startswith(prefix) and not call[len(prefix):].startswith("toolu_"))
+
+
+def _remind(session: _Session, crossing: str) -> bool:
+    """Open a reminder: a new account for the fired crossing, its `Crossing` marked as a
+    reminder, every handler owed, to be asked as a later try is (`_due`). Nothing is
+    opened while the crossing's account is still open (its line is on its way), nor when
+    a line went out and nothing since shows a new request (`_Session.shows_new_request`).
+    True when one was opened."""
+    names = {_name(entry) for entry in handlers()}
+    if not names:
+        return False
+    with session.lock:
+        main = session.readers.get(None)
+        held = main.purposes.get(CROSSING) if main is not None else None
+        if held is None or held.mark != crossing or held.fired_at is None:
+            return False
+        if session.owed is not None and session.owed.is_open():
+            return False
+        if not session.shows_new_request():
+            return False
+        owed = _Owed(Crossing(session.harness, session.session_id, held.mark, held.tokens,
+                              held.threshold, held.model, held.fired_at, is_reminder=True))
+        owed.tries = {name: 0 for name in names}
+        session.owed = owed
+    return True
 
 
 def _step(session: _Session, reader: _Reader, event, wanted: dict[str, str],
@@ -1186,10 +1441,12 @@ def handler_wait() -> float:
         return 0.2
 
 
-def _due(session: _Session, crossed: Crossing | None) -> tuple[_Owed | None, list]:
+def _due(session: _Session, crossed: Crossing | None, *, fresh: bool = False
+         ) -> tuple[_Owed | None, list]:
     """The fired crossing's account and the handlers to ask now, each counted as asked:
-    every handler for `crossed`, the crossing that fired on this call, else those that
-    raised on an earlier ask, once a reading says the crossing still stands."""
+    every handler for `crossed`, the crossing that fired on this call, else those still
+    owed (they raised on an earlier ask, or a reminder owes them all), once a reading says
+    the crossing still stands; `fresh` as `_Session.is_current` takes it."""
     with session.lock:
         owed = session.owed
         if owed is None or (crossed is None and not owed.tries):
@@ -1205,7 +1462,7 @@ def _due(session: _Session, crossed: Crossing | None) -> tuple[_Owed | None, lis
             return owed, []
         if crossed is not None:
             owed.tries = {_name(entry): 0 for entry in entries}
-        elif not session.is_current():
+        elif not session.is_current(fresh=fresh):
             return owed, []
         due = [entry for entry in entries
                if _name(entry) in owed.tries and _name(entry) not in owed.asking]
@@ -1427,6 +1684,7 @@ __all__ = [
     "observe",
     "on_prompt",
     "on_tool",
+    "on_turn",
     "read_record",
     "reset",
     "run_handlers",

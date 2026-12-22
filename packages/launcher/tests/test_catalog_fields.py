@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import pytest
 
+import launcher_fake_turns as fake_turns
 import launcher_plain_kit as kit
 from moxi_launcher import catalog, presets, store
 from moxi_launcher.catalog import CatalogError, NeedsModule
@@ -295,8 +296,8 @@ def plain_text(mode_tables: str, command: str = 'command = "toy"') -> str:
     ('[catalog.modes.one]\nwords = "toy"\ntargets = ["terminal", "slot"]\n'
      '[catalog.modes.two]\nwords = "toy x"\ntargets = ["slot"]\n', "names target slot"),
     ('[catalog.modes.one]\nwords = "toy"\ntargets = ["terminal"]\nhow = "x"\n',
-     "takes only args, compaction_off, prompt, prompt_flag, target_values, targets, "
-     "words"),
+     "takes only args, compaction_off, links, prompt, prompt_flag, target_values, "
+     "targets, words"),
     ('[catalog.modes.one]\nwords = "toy"\ntargets = ["terminal"]\ncompaction_off = 1\n',
      "compaction_off is not a table of args and env"),
     ('[catalog.modes.one]\nwords = "toy"\ntargets = ["terminal"]\n'
@@ -441,6 +442,206 @@ def test_a_preset_passing_flags_to_a_no_passthrough_harness_is_refused(monkeypat
     found = [p for p in presets.check_preset(preset, available=everything)
              if p.level == presets.ERROR]
     assert [p.code for p in found] == ["no-passthrough"]
+
+
+# -- what a launch takes, by harness and target -------------------------------------------
+
+#: The toy harness with a mode for the `acp` target whose `links` add comms.
+ACP_MODE = ('[catalog.modes.acp]\nwords = "toy acp"\ntargets = ["acp"]\n'
+            'links = ["slots", "projects", "comms"]\n'
+            '[catalog.help.acp]\ncommand = ["toy", "acp", "--help"]\nmodes = ["acp"]\n')
+#: The `links` line the toy's terminal and slot mode takes in `install_terminal_links`.
+TERMINAL_LINKS = 'links = ["slots", "projects", "comms"]\n'
+
+
+def install_acp(monkeypatch) -> catalog.Catalog:
+    """The toy harness with its `acp` mode (`ACP_MODE`)."""
+    return kit.install(monkeypatch, meta=ACP_MODE)
+
+
+def install_terminal_links(monkeypatch) -> catalog.Catalog:
+    """The toy harness whose terminal and slot mode names `links` with comms, and whose
+    headless mode names none of its own."""
+    monkeypatch.setattr(kit, "META", kit.META.replace(
+        'targets = ["terminal", "slot"]\nprompt = "argv"\n',
+        'targets = ["terminal", "slot"]\nprompt = "argv"\n' + TERMINAL_LINKS, 1))
+    return kit.install(monkeypatch)
+
+
+def nothing(module: str) -> bool:
+    return False
+
+
+def test_a_modes_links_replace_the_files_for_the_targets_it_takes(monkeypatch):
+    cat = install_acp(monkeypatch)
+    assert cat.modes["acp"].links == ("slots", "projects", "comms")
+    assert cat.modes["interactive"].links is None
+    assert catalog.linked("toy") == ("slots", "projects")
+    assert catalog.linked("toy", "acp") == ("slots", "projects", "comms")
+    for target in ("terminal", "slot", "headless", "nowhere", 3):
+        assert catalog.linked("toy", target) == ("slots", "projects"), target
+    assert catalog.launch_targets("toy") == ("acp", "headless", "slot", "terminal")
+    director = catalog.launcher()["director"]
+    assert director.offered(everything, "toy", "acp")
+    assert not director.offered(everything, "toy", "slot")
+    assert director.unoffered(everything, "toy", "slot") == (
+        "director is not taken by toy launches",
+        "leave director out: a toy launch uses slots, projects")
+    assert "director" in catalog.offered("toy", everything, "acp")
+    assert "director" not in catalog.offered("toy", everything)
+    assert director.taken_on(everything, "toy") == ("acp",)
+    assert "director" in catalog.offered_somewhere("toy", everything)
+    assert catalog.launcher()["notes_dir"].taken_on(everything, "toy") == ()
+
+
+def test_the_parser_takes_a_row_some_target_takes(monkeypatch):
+    install_acp(monkeypatch)
+    for argv in (["--director", "d"], ["--target", "acp", "--director", "d"],
+                 ["--target", "slot", "--director", "d"]):
+        assert catalog.parse(argv, "toy", available=everything).values["director"] == ["d"]
+    assert catalog.parse(["--identity", "x"], "toy", available=everything).values == {
+        "identity": "x"}
+    with pytest.raises(NeedsModule) as caught:
+        catalog.parse(["--notes-dir", "/n"], "toy", available=everything)
+    assert (caught.value.problem, caught.value.hint) == (
+        "notes_dir is not taken by toy launches",
+        "leave notes_dir out: a toy launch uses slots, projects")
+
+
+def test_a_row_no_target_takes_for_want_of_its_module_says_so(monkeypatch):
+    install_acp(monkeypatch)
+    with pytest.raises(NeedsModule) as caught:
+        catalog.parse(["--director", "d"], "toy", available=lambda m: m != "comms")
+    assert caught.value.problem == "director needs comms"
+    assert caught.value.hint.startswith("install ")
+    assert catalog.launcher()["director"].untaken(nothing, "toy")[0] == (
+        "director needs comms")
+
+
+def test_without_a_modes_links_the_harness_and_its_targets_answer_alike(monkeypatch):
+    install_terminal_links(monkeypatch)
+    director = catalog.launcher()["director"]
+    assert director.taken_on(everything, "toy") == ("slot", "terminal")
+    assert director.unoffered(everything, "toy", "headless") == (
+        "director is not taken by toy launches",
+        "leave director out: a toy launch uses slots, projects")
+    assert director.unoffered(everything, "toy") == director.unoffered(
+        everything, "toy", "headless")
+    assert director.unoffered(everything, "toy", "terminal") is None
+
+
+@pytest.mark.parametrize(("links", "said"), [
+    ("[]", r"\[catalog.modes.one\] links names no module"),
+    ('["comms", "Not A Module"]',
+     r"\[catalog.modes.one\] links is not a list of distinct module names"),
+    ('["comms", "comms"]',
+     r"\[catalog.modes.one\] links is not a list of distinct module names"),
+    ('"comms"', r"\[catalog.modes.one\] links is not a list of distinct module names"),
+])
+def test_a_modes_links_are_checked_as_the_files_are(links, said):
+    tables = f'[catalog.modes.one]\nwords = "toy"\ntargets = ["terminal"]\nlinks = {links}\n'
+    with pytest.raises(CatalogError, match=said):
+        catalog.parse_text(plain_text(tables), harness="toy", source="toy.toml")
+    good = catalog.parse_text(plain_text(
+        '[catalog.modes.one]\nwords = "toy"\ntargets = ["terminal"]\nlinks = ["comms"]\n'
+        ).replace('composer = "plain"\n', 'composer = "plain"\nlinks = []\n'),
+        harness="toy", source="toy.toml")
+    assert good.links == () and good.modes["one"].links == ("comms",)
+
+
+def test_a_harness_with_its_own_composer_takes_no_links_in_a_mode():
+    with pytest.raises(CatalogError,
+                       match=r"\[catalog.modes.interactive\] takes only compaction_off, "
+                             "words"):
+        catalog.parse_text(codex_text('[catalog.modes.interactive]\nwords = "codex"\n'
+                                      'links = ["comms"]\n'), harness="codex")
+
+
+def test_the_catalog_command_names_the_targets_that_take_a_row(monkeypatch, capsys):
+    import json
+
+    from moxi_launcher import cli, pagehandlers, slots
+
+    install_acp(monkeypatch)
+    monkeypatch.setattr(slots, "links", everything)
+    assert cli.main(["catalog", "toy", "--json"]) == 0
+    rows = {row["name"]: row for row in json.loads(capsys.readouterr().out)["launcher"]}
+    assert rows["director"]["offered"] is True and rows["director"]["option"] == "--director"
+    assert rows["director"]["targets"] == ["acp"]
+    assert rows["notes_dir"]["offered"] is False and rows["notes_dir"]["targets"] is None
+    assert rows["notes_dir"]["unoffered"] == "notes_dir is not taken by toy launches"
+    assert rows["identity"]["offered"] is False
+    assert rows["identity"]["unoffered"].startswith("toy launches take no ")
+    assert rows["brief"]["targets"] is None and rows["brief"]["offered"] is True
+    assert cli.main(["catalog", "toy"]) == 0
+    lines = {line.split()[0]: line for line in capsys.readouterr().out.splitlines()
+             if line.startswith("  ")}
+    assert "--director on acp" in lines["director"]
+    assert "notes_dir is not taken by toy launches." in lines["notes_dir"]
+    assert "--notes-dir" not in lines["notes_dir"]
+    assert cli.main(["catalog"]) == 0
+    left_out = next(line for line in capsys.readouterr().out.splitlines()
+                    if line.startswith("  toy launches leave out"))
+    assert " notes_dir," in left_out and "director" not in left_out
+    field = next(f for f in pagehandlers.fields("toy", everything) if f["name"] == "director")
+    assert field["needs_absent"] is True
+    assert field["note"] == "director is not taken by toy launches"
+
+
+#: The modules a launch may link to, for the comparisons below.
+EVERY_LINK = frozenset({"cache", "comms", "fleet", "notes", "projects", "slots", "turns",
+                        "usage"})
+
+
+def no_acp_reads(monkeypatch) -> None:
+    """turns' ACP host and its reads stood in for, so a context on the `acp` target is
+    gathered without them."""
+    monkeypatch.setattr(presets, "acp_command", lambda harness, env: ("acp-host",))
+    monkeypatch.setattr(presets, "check_posture_files", lambda harness, cwd, env: None)
+    monkeypatch.setattr(presets, "check_acp_guards", lambda harness, cwd, env: ())
+    monkeypatch.setattr(presets, "acp_host", lambda: "acp-host")
+
+
+@pytest.mark.parametrize("harness", catalog.HARNESSES)
+def test_a_target_whose_mode_names_no_links_answers_as_no_target(harness, tmp_path,
+                                                                 monkeypatch):
+    from moxi_launcher import compose, first
+    from moxi_launcher.compose import plain
+
+    no_acp_reads(monkeypatch)
+    # turns is optional: a stand-in gives a Claude or Pi context its launch additions.
+    monkeypatch.setenv(first.TURNS_ENV, "launcher_fake_turns")
+    monkeypatch.setenv(fake_turns.DIR, str(tmp_path))
+
+    cat = catalog.load(harness)
+    own = {target for mode in cat.modes.values() if mode.links is not None
+           for target in mode.targets}
+    rows = [*catalog.launcher(), *cat]
+    for available in (everything, nothing):
+        parser = catalog.build_parser(harness, available=available)
+        options = {a.dest for a in parser._actions}
+        somewhere = catalog.offered_somewhere(harness, available)
+        assert set(somewhere) - {catalog.EXTRA} <= options
+        if not own:
+            assert somewhere == catalog.offered(harness, available)
+        for target in catalog.launcher()["target"].values:
+            if target in own:
+                continue
+            assert catalog.linked(harness, target) == catalog.linked(harness), target
+            assert (catalog.offered(harness, available, target)
+                    == catalog.offered(harness, available)), target
+            for row in rows:
+                assert (row.unoffered(available, harness, target)
+                        == row.unoffered(available, harness)), (target, row.name)
+                assert (catalog.not_offered(row, available, harness, target)
+                        == catalog.not_offered(row, available, harness)), (target, row.name)
+                if row.harness is None and catalog.plain(harness):
+                    assert (plain.not_carried(harness, row.name, target)
+                            == plain.not_carried(harness, row.name)), (target, row.name)
+            values = {"harness": harness, "target": target}
+            ctx = compose.context(values, request_id="r1", modules=EVERY_LINK, env={})
+            assert ctx.modules == EVERY_LINK & frozenset(
+                catalog.linked(harness) or EVERY_LINK), target
 
 
 # -- the --help diff --------------------------------------------------------------------

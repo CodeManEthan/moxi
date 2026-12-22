@@ -1061,9 +1061,25 @@ def _ledger_path() -> Path:
 
 
 def _read_ledger() -> dict:
+    """The ledger, {} when it is missing. On Windows an open that meets another process
+    renaming a new ledger into place raises `PermissionError`, so the read is then tried
+    again for as long as `files.replace` tries; elsewhere every error is raised at once.
+    `files` is imported only then."""
     path = _ledger_path()
+
+    def read() -> bytes:
+        return path.read_bytes()
+
     try:
-        data = json.loads(path.read_bytes())
+        try:
+            raw = read()
+        except PermissionError:
+            if not _WINDOWS:
+                raise
+            from . import files
+
+            raw = files._windows_retry(read)
+        data = json.loads(raw)
     except FileNotFoundError:
         return {}
     except ValueError as exc:

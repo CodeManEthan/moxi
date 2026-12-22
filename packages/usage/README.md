@@ -359,6 +359,64 @@ not used and never rejects job measurements; differing windows still may. Usage'
 interface 15 exports read-only `signin_state`, `signin_states` and `SigninResult`, and
 `/api/limits` carries `signin_state` on each window row.
 
+Usage also notes who each account's folder is signed in to, where the sign-in command's
+answer names the account (Claude's `email`): it keeps only a SHA-256 digest of that name,
+never the name, and shows neither. The first signed-in read that names someone sets the
+digest. A later read that names another account opens a changed span, from the last read
+that matched to the next read that matches. A limits reading observed inside the span, or
+an indexed session file whose first request falls inside it, belongs to no account: no
+rate, profile, plan epoch or reset record uses it, and nothing moves to another account.
+A file is filed whole, so one begun before the span keeps its account, a session resumed
+after the change included. A read that names nobody (signed out, failed, or a harness
+with no sign-in command) opens and ends no span, and a changed sign-in never supplies a
+tier, a provider plan id or a plan epoch. This has three limits. A span is as wide as the
+reads around it, so right readings lose their account too: those from up to one read
+interval (an hour) before the folder changed, and those from after it was put right until
+the next read. They are kept without an account, and rates and resets see a gap there.
+And the digest is of whoever the first read names, so a folder already signed in to
+another account by then is not seen as changed; when two accounts of one harness have the
+same digest, both are named as signed in to one account, which opens no span. And the
+name is the email alone, so a change between two organizations that share one email is
+never seen.
+Readings from before the change was seen are not repaired.
+
+`moxi usage accounts`, `moxi usage limits` and `moxi doctor usage` (as a warning) say a
+change, what follows from it, and the ways out with what to type:
+
+- It was a mistake: sign the folder back in with the harness's own command
+  (`claude auth login` for Claude, with `CLAUDE_CONFIG_DIR` as that account has it), then
+  run `moxi usage accounts`, which reads it at once.
+- It is meant to stay: give the folder an account of its own, with an id no account has
+  had. While no list has a row for the harness, one command does it, printed with the id
+  and name filled in:
+
+      moxi config set moxi accounts --add "{id = 'claude-2', harness = 'claude', name = 'Claude Code 2', home = 'default'}"
+
+  Where the account is listed, change the `id` of its row by hand, in the file
+  `moxi config moxi path` names (`moxi config usage path` for a `[[usage_account]]` row
+  that is the account), then in its `[[usage_account]]` plan row and in each queue entry whose
+  `usage_account` is the old id. Don't add a second row for the same folder: two accounts
+  of one harness may not share one, and the whole list is refused.
+
+  The next pass files the folder's older session files under the new id too, those from
+  before the change included, so that account's burn can read high until
+  `points.burn_hours` have passed. No rate counts them: a rate reads only between the new
+  account's own limits readings.
+
+With no row for the harness, the account's folder is the one the harness's own variable
+names where the command runs (`CLAUDE_CONFIG_DIR` for Claude), else the default one. The
+sign-in is read there, and the printed ways out name that folder. If your shells set that
+variable and the timer doesn't, the two read different folders. When those are signed in to
+different accounts, each switch reads as a change of account and the figures lose readings
+to it, so give both folders a row in the core `accounts` list.
+
+What follows depends on the list. A listed account keeps only its own readings, so a
+queue entry with limit marks finds its last one too old after `limits.max_age_s` and has
+no room (unless its rule says `when_unknown = "go"`) until that window's reset time, when
+the window counts as 0% used again. With no row for the harness, limits and the room
+check also read the readings that have no account, so they show and go by the other
+sign-in's figures.
+
 Before the core list has a row for a harness, usage keeps reading its old account rows
 in full. Such a row gives a stable `id`, display `name`, `harness`, and `home`.
 `home = "default"` means the harness's normal home; another absolute or home-relative
@@ -704,14 +762,43 @@ notice reaches only turns' log.
 A launcher that recycles at a limit stamps `MOXI_USAGE_CROSSING_AT`; each rise of the
 main session past that mark calls every handler registered on the entry-point group
 `moxi.usage.crossings` with a `Crossing(harness, session_id, mark, tokens, threshold,
-model, at)`. Handlers run one after another, each waited on for at most
-`marks.handler_wait_ms` (200). A line a handler returns on the call that also fired the
+model, at, *, is_reminder=False)`. Handlers run one after another, each waited on for at
+most `marks.handler_wait_ms` (200). A line a handler returns on the call that also fired the
 notice is appended to it after `. `, so the model sees one line; on a call with no notice
 it is a line of its own. Each rise fires the crossing again: a reading below its mark arms
 it once more, so a launch told at its mark is told again at every rise. usage itself
 does nothing on a crossing. The wait is per handler, and turns bounds the whole listener
 call by its own `after_tool.wait_ms` (300). A handler should return at once and start any
 slow work on its own.
+
+A main session told to hand off while its subagents run waits for them, and can forget
+once they are done. So while the crossing stands, each end of one of the main session's
+subagents asks the handlers again with a reminder: a `Crossing` with `is_reminder` true
+(keyword-only, false on the first ask) and every other field the crossing's own, its
+`mark` and `at` included. A handler that knows nothing of reminders sees a crossing it
+already answered; one that gives its line once for each rise, as the launcher's does,
+answers nothing. usage gives no line of its own. A reminder is asked unless a line of the
+crossing already went out and nothing since shows that the main session made a new
+request: a tool call, a turn's end (a `turn` row, whatever the outcome), a prompt that
+opens a turn, or a request in the record stamped after the line. When usage can't tell,
+it asks: a doubled line is harmless, a lost one is not. An end is a background subagent's
+task notice, read from the prompt Claude Code submits, or the end of a foreground `Agent`
+(or `Task`) call, also one that failed. A background shell, a background start, a
+subagent's own events and a helper a plugin started (marked `pluginSteered` and started
+by a `toolu_plugin_` call) bring none; when the main session's subagents can't be listed,
+an end counts. Two ends in one step mid-turn bring one ask; two prompts that each open a
+turn bring one each, also when they were queued before one turn. An end on the call that
+fired the crossing, or while its first line is still owed, brings none: that line serves
+it. A prompt that tells an end reads the record first, so a crossing the turn's last
+request passed is seen there and its first line is asked there. A reminder is asked as a
+later try is: after a compaction it waits for a reading, and is dropped if the session is
+then under the mark. It is kept in the session's marks file while it is owed, as the
+first ask is; a marks file without one is as before, and `as_dict()` names
+`is_reminder` only when it is true. When the last line went out is kept in memory only,
+so a replaced endpoint asks at the next end. To see the ends, usage's after-tool row names
+the tools `Agent` and `Task` (turns' `tools` option): turns then sends usage the input and
+result of every `Agent` and `Task` call, up to 4 MiB, in every Claude Code session, which
+changes no mark and no stop.
 
 A handler's line comes once for each rise, also when the first ask goes wrong. One that
 answers after its wait has its line kept, and the next tool call gives it. One that raises
@@ -1048,6 +1135,10 @@ The age counts from the last report of that reading's figures.
 `accounts` reads every declared sign-in on demand and prints the state, tier, provider
 plan id, a pending tier confirmation, and a configured-tier mismatch. Its JSON answer
 also carries the confirmed tier, the pending candidate, and the last tier-change time.
+Where an account's folder is signed in to another account, or to the same account as
+another account's, it says so with the ways out, and the JSON carries `changed_since` (the
+start of the open changed span, in epoch seconds) and `same_as` (the id of the other
+account); both are null otherwise.
 
 `points` prints one table per window length, `5h` then `7d`, each with every account, and
 then a table for any other length with the accounts that have it. Its columns are the

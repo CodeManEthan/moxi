@@ -371,10 +371,12 @@ class _Session:
         self.popen.wait()
 
     def close_now(self) -> None:
-        """Close the lifeline without waiting for ssh or its readers."""
+        """Close the lifeline without waiting for ssh or its readers (`wait_ended`)."""
         self.close_stdin()
-        threading.Thread(target=self.end, args=(END_WAIT_S,), daemon=True,
-                         name="rounds-lane-end").start()
+        ending = threading.Thread(target=self.end, args=(END_WAIT_S,), daemon=True,
+                                  name="rounds-lane-end")
+        ending.start()
+        _ending[:] = [*(one for one in _ending if one.is_alive()), ending]
 
     def left_output(self) -> bytes:
         """The output frames read but not taken yet, as one piece."""
@@ -392,6 +394,18 @@ class _Session:
         thread reading it to reach its end; with 0, gives what is read so far."""
         self.threads[1].join(timeout=wait_s)
         return " | ".join(line for line in self.err if line.strip())
+
+
+#: The threads that end the sessions closed without waiting (`_Session.close_now`).
+_ending: list[threading.Thread] = []
+
+
+def wait_ended() -> None:
+    """Wait until each session closed without waiting has ended, its ssh killed once it had
+    `END_WAIT_S` for that. A process about to start itself again asks, so that no session
+    of its own stands in a lane's line beside the fresh one's."""
+    while _ending:
+        _ending.pop().join()
 
 
 class _Log:
@@ -443,11 +457,16 @@ def _message(payload: bytes) -> dict:
 
 def send(lane_name: str, lane: Mapping, request: Mapping, *, worktree: Path,
          output: Path, brought: object = (),
-         say: Callable[[str], None] | None = None) -> LaneRan:
+         say: Callable[[str], None] | None = None,
+         on_poll: Callable[[], None] | None = None,
+         on_place: Callable[[], None] | None = None) -> LaneRan:
     """Run `request` on the lane `lane_name`, as rounds' settings give it
     (`settings.lane`), by the steps above: send the build's
     commits from `worktree` and its brought private files (`brought`, the commission's
-    entries), write the command's output to `output`, and give the result. Raises
+    entries), write the command's output to `output`, and give the result. `on_poll` is
+    called while the far side's locks are waited for, at least every half second, and
+    `on_place` once they are had, before the build is sent; what either raises ends the
+    session, with nothing run. Raises
     `Busy`, `Unreachable` or `NotReady` when nothing ran, `Lost` when the run may have
     started and no result came, and `RoundsError` when the far side could not start the
     command."""
@@ -460,8 +479,8 @@ def send(lane_name: str, lane: Mapping, request: Mapping, *, worktree: Path,
     log = _Log(output)
     ended = False
     try:
-        found = _Exchange(session, lane_name, lane, request, log, say).run(
-            worktree=worktree, brought=brought)
+        found = _Exchange(session, lane_name, lane, request, log, say, on_poll=on_poll,
+                          on_place=on_place).run(worktree=worktree, brought=brought)
         session.end(checking.GRACE_S + END_WAIT_S)
         ended = True
         return LaneRan(exit_code=found.get("exit_code"),
@@ -517,7 +536,11 @@ def _unreachable(session: _Session, lane_name: str, lane: Mapping, why: str, *,
 
 class _Exchange:
     def __init__(self, session: _Session, lane_name: str, lane: Mapping,
-                 request: Mapping, log: _Log, say: Callable[[str], None]):
+                 request: Mapping, log: _Log, say: Callable[[str], None], *,
+                 on_poll: Callable[[], None] | None = None,
+                 on_place: Callable[[], None] | None = None):
+        self.on_poll = on_poll
+        self.on_place = on_place
         self.session = session
         self.name = lane_name
         self.lane = lane
@@ -540,13 +563,22 @@ class _Exchange:
         if not self.session.send(frames.REQUEST, _json(self.request)):
             raise self.unreachable("the session ended before the request was sent")
         placed = self.answer(answer_by)
+        # The far side's shared lock is waited for up to here.
         refs = self.refs(answer_by, placed)
+        self.on_poll = None
+        if self.on_place is not None:
+            self.on_place()
         self.send_build(worktree, brought, refs)
         return self.result()
 
+    def tick(self) -> float | None:
+        if self.on_poll is not None:
+            self.on_poll()
+        return self.log.tick()
+
     def frame(self, deadline: float | None, *, before: str):
         try:
-            return self.session.next(deadline, self.log.tick)
+            return self.session.next(deadline, self.tick)
         except _Late:
             raise _LateFor(before) from None
 
@@ -889,4 +921,4 @@ __all__ = ["ANSWER_WAIT_S", "LOG_EVERY_S", "BACKSTOP_S", "END_WAIT_S", "STDERR_L
            "BUNDLE_TIMEOUT_S", "SSH_FAILED", "NOT_FOUND", "LaneError", "Unreachable",
            "Busy", "NotReady", "Lost", "LaneRan", "SESSION_OPTIONS", "session_argv", "request_of",
            "bundle_of", "brought_files", "send", "PollSession", "PROBE_PAYLOAD",
-           "probe_argv", "probe"]
+           "probe_argv", "probe", "wait_ended"]
