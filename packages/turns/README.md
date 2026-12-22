@@ -951,23 +951,24 @@ shell-command guard on, the plain-shell check refuses a call that opens a plain 
   launch's options or `CODEX_CONFIG` say goes through as given, and a `false` there turns
   terminal shells off.
 - **In runs you start by hand** the plain-shell check says nothing, so the removal guard
-  doesn't see what is typed into an open shell there. `moxi install turns` writes
-  `unified_exec_tty = false` under `[features]` in your Codex config while the removal guard
-  is on, and says so. It writes only where your Codex lists the feature and the file doesn't
-  name it, so a value you set stays. Every setting, comment and their order stay too.
-  Turning the guard on or off doesn't write to the file by itself: run `moxi install turns`
-  afterwards. With the guard off that takes the line out again, and so does `moxi uninstall
-  turns`. While the line is there, a Codex that reads that config has terminal shells off,
-  one Moxi started included.
-- **Where that line doesn't hold.** A Codex without the feature (0.153.0 has none; 0.172.0
-  has it) runs as before, and so does one where something stronger keeps it on. A `codex` or
-  `codex exec` started with a flag or a profile that turns it on gets it, and a trusted
-  project's own config can turn it on in a run you start by hand. `moxi install turns` and
-  the doctor's "Codex terminal shells" row ask your Codex and say when it isn't off.
-- **The line is turns' while turns has its record of it**, `codex-terminal-shells.json` in
-  turns' state folder. If that folder is removed without the teardown (`moxi uninstall turns
-  --skip-teardown`), the line stays in your Codex config: it only keeps terminal shells off,
-  and you can take it out by hand.
+  doesn't see what is typed into an open shell there. turns writes nothing of Codex's
+  features in your Codex config.
+- **A line on turns' record.** `codex-terminal-shells.json` in turns' state folder names
+  each Codex config file that may hold turns' line, `unified_exec_tty = false` under
+  `[features]`. `moxi install turns` takes that line out of every file on the record,
+  whatever the guards, with the `[features]` table when turns made it and nothing else is
+  in it, and says so naming the file; every other setting and comment stays. Until then a Codex that reads that config has terminal shells
+  off. A line with no record, or one you changed to `true`, is yours and stays. If you took
+  turns' line out and wrote the same `false` yourself before the next install, the install
+  takes it out too: its line names the file, so you can put it back. A file on the record
+  that isn't valid TOML is left as it is and keeps its record, and the install fails
+  naming it (with Codex no longer installed, it doesn't fail). `moxi uninstall turns`
+  takes the line out too. The doctor's "Codex terminal shells" row warns while the line is
+  still in a file on the record, naming the file, and asks Codex nothing.
+- **After `moxi uninstall turns --skip-teardown`** the line stays. To take it out by hand,
+  delete `unified_exec_tty = false` under `[features]` in each file
+  `codex-terminal-shells.json` names (the `[features]` line too when nothing else is under
+  it), then that record.
 
 What the run check can't see. turns finds Codex's hook shell by Codex 0.170's own rule;
 a later Codex that picks the shell another way gets a command the check runs under the
