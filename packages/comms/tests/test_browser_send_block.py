@@ -90,7 +90,9 @@ def test_a_placed_box_sends_once_and_says_how_it_went(page_shell, rig, ui_contex
     expect(dry.locator(".d")).to_have_text("1 message now waits for it.")
     expect(box.locator("textarea")).to_have_value("")
     posted = machine_line.parse(last(rig).content)
-    assert (posted.text, posted.recipients) == ("The parser change is yours.", ("planner",))
+    assert (posted.text, posted.recipients) == (
+        'The parser change is yours.\n::words {"said": ["The parser change is yours."]}',
+        ("planner",))
     ui_width_check(page, width=390)
 
 

@@ -22,7 +22,7 @@ import pytest
 from claim_kit import World
 from conftest import wait_until
 from moxi.store import transaction
-from moxi_comms import api, machine_line, page, pageacts, pagereads, store
+from moxi_comms import api, machine_line, page, pageacts, pagereads, store, words
 from moxi_comms.paths import comms_db
 
 from test_page import PORT, TOKEN, run, served
@@ -163,10 +163,66 @@ def test_send_posts_as_him_with_the_posture_and_no_hold(rig):
         (MAIN, "unbound")]
     line = machine_line.parse(rig.record.get_message(answer["message_id"]).content)
     assert (line.recipients, line.text, line.posture, line.held) == (
-        (MAIN,), "ship it", "once", False)
+        (MAIN,), 'ship it\n::words {"said": ["ship it"]}', "once", False)
     found = api.attributed(answer["message_id"])
     assert found["author"] == {"name": "operator", "tier": "operator",
                                "attribution": "verified"}
+
+
+# --- the operator's words ----------------------------------------------------------------------
+
+#: What the box holds, and the quotes it sends: each line with something in it, exactly
+#: as typed (embedded double quotes, an emoji, characters outside cp1252), or none for a
+#: text past what one words line carries.
+BOXES = [
+    pytest.param('Yes, "B" first. 🚀 да, 好的 Ω', ('Yes, "B" first. 🚀 да, 好的 Ω',),
+                 id="one line"),
+    pytest.param('First "a".\n\n \t\nship it 🚀\r\n\r\n  да, 好的 Ω\n',
+                 ('First "a".', "ship it 🚀", "  да, 好的 Ω"), id="lines and empty lines"),
+    pytest.param("\n".join(f"point {n}" for n in range(1, 10)), None, id="nine lines"),
+    pytest.param("a" * 1801, None, id="past 1800 characters"),
+]
+
+
+@pytest.fixture
+def verbs(monkeypatch):
+    """The words each act passes to the verb, by the verb's name."""
+    seen = []
+    for name in ("check", "send"):
+        real = getattr(api, name)
+
+        def spy(*args, _real=real, _name=name, **kwargs):
+            seen.append((_name, kwargs.get("words"), kwargs.get("asked")))
+            return _real(*args, **kwargs)
+
+        monkeypatch.setattr(api, name, spy)
+    return seen
+
+
+@pytest.mark.parametrize("text, said", BOXES)
+def test_check_and_send_pass_the_box_as_the_operators_words(rig, verbs, text, said):
+    before = newest(rig)
+    checked = check(text=text)
+    assert (checked["outcome"], checked["refusal"]) == ("would-send", None)
+    assert newest(rig) == before
+    answer = send(text=text)
+    assert (answer["outcome"], answer["refusal"]) == ("sent", None)
+    passed = None if said is None else list(said)
+    assert verbs == [("check", passed, None), ("send", passed, None)]
+    found = api.operator_words(answer["message_id"])
+    assert (found.author, found.tier) == ("operator", "operator")
+    stored = api.attributed(answer["message_id"])["text"]
+    if said is None:
+        assert stored == text and found.said is None
+        assert "a message of this length carries none" in found.why
+    else:
+        assert stored.startswith(text) and (found.said, found.asked, found.why) == (
+            said, None, None)
+
+
+def test_a_box_of_only_spaces_carries_no_words():
+    assert words.quotes(" \n\t\n") is None and words.quotes("") is None
+    assert not words.too_long(" \n" * 20) and words.too_long("x\n" * 9)
 
 
 def test_held_puts_the_hold_on_line_zero_only_when_asked(rig):
