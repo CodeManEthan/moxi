@@ -45,6 +45,7 @@ Nothing here reads a transcript or asks sessions anything.
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -146,13 +147,14 @@ def write(conn, harness: str, records: list[Root]) -> None:
 
 def held(conn, harness: str, root: str) -> int:
     """How many sources the index holds that memory read from under `root`: a file below
-    it, or an OpenCode session of the database `root`."""
+    it (by the system's separator), or an OpenCode session of the database `root`."""
     if conn is None:
         return 0
+    below = root.rstrip(os.sep) + os.sep
     return conn.execute(
         "SELECT count(*) FROM sources WHERE harness = ? AND (source = ? "
         "OR substr(source, 1, ?) = ? OR substr(source, 1, ?) = ?)",
-        (harness, root, len(root) + 1, root + "/", len(root) + 1, root + "#")).fetchone()[0]
+        (harness, root, len(below), below, len(root) + 1, root + "#")).fetchone()[0]
 
 
 def not_read_yet(records: dict[str, list[Root]]) -> list[str]:

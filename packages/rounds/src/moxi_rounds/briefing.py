@@ -30,8 +30,12 @@ is a record.
    past the first a line names the build's base commit the slices before it are
    committed on. A `fix` with no slices file has no slice list: in its place a Findings
    list, the report's open findings in the report's order, each `<id> (<severity>):
-   <text>`, with no "Your slice" line. A `merge` is one slice, marked as a split `fix`'s
-   is. A `check` has no list: in its place, what `moxi rounds next` prints for the
+   <text>`, with no "Your slice" line. With `--goes fix` a `fix` holds only the open
+   findings the checker tagged `fix` (`report_block.GOES`), in the report's order, split
+   or not; one line after them names the ones left for later ("do not fix them"), and
+   where the report also holds findings that go to a design change, a question or the
+   lead, one more line names them with where they go ("not yours"). A `merge` is one
+   slice, marked as a split `fix`'s is. A `check` has no list: in its place, what `moxi rounds next` prints for the
    stage's verification step (`next_step.stage_lines`), and an earlier report's
    findings for a re-check to restate.
 6. For every role but `check`, a stop line, the same for every harness. A split `fix`
@@ -39,7 +43,8 @@ is a record.
    slices in order and hand off between them once the session says the context passed
    its mark, or where the next slice works in another area. A `fix` with no slices file
    carries `FIX_STOP_LINE`: fix the findings in order and hand off between them once the
-   session says the context passed its mark. None names a figure: the mark lives in
+   session says the context passed its mark; with `--goes fix`, `FIX_GOES_STOP_LINE`,
+   which says it holds the findings sent to a fixer. None names a figure: the mark lives in
    the run's own settings. In the same section, the foreground line
    (`FOREGROUND_LINE`) and the commit line (`COMMIT_LINE`); a `check` brief carries
    the foreground line alone, in a section of its own.
@@ -67,7 +72,9 @@ commission, whose briefs `mark` sizes one slice at a time; a `build` with no sli
 file or one with no line; a `fix` with no report, one that is not a report of the
 stage's build, or one with no open finding, and a slices line that names an id that is
 not an open finding, names none, or names one another line names, or an open finding
-no line names; a slices file for a `merge` or `check`; a report for a `build` or
+no line names; `--goes` for any role but `fix`, or with any word but `fix`; with
+`--goes fix`, a report with no open finding tagged `fix`, and a slices line that names
+an open finding that goes elsewhere; a slices file for a `merge` or `check`; a report for a `build` or
 `merge`; base reads for any role but `build`, and one that is neither a file in the
 round folder nor a path at the base commit; an `out` for `build` or `fix`, or outside
 the round folder, or a file already there.
@@ -136,6 +143,15 @@ FIX_STOP_LINE = (
     "uncommitted) and end. A fresh fixer goes on from it. If your session gives you a "
     "hand-off file, the hand-off goes there; otherwise it goes in your report as its "
     "last section.")
+
+#: The stop line a `fix` brief carries when it holds the findings the checker sent to a
+#: fixer (`--goes fix`).
+FIX_GOES_STOP_LINE = FIX_STOP_LINE.replace(
+    "every open finding of the report, in order.",
+    "every open finding of the report that the checker sent to a fixer, in order.", 1)
+
+#: The word `--goes` takes: the findings the checker sent to a fixer.
+GOES = (report_block.FIX,)
 
 #: The foreground line every brief carries: a worker's session ends when its turn
 #: ends, and every shell it still runs dies with it.
@@ -306,11 +322,51 @@ def _opened(report: report_block.ReportBlock,
     return opened
 
 
-def _fix_slices(report: report_block.ReportBlock, slices_file,
-                it: _Build) -> list[tuple[str, list[report_block.Finding]]]:
-    """The fix's slices: each as its line and the findings it names, in order."""
+def _chosen(report: report_block.ReportBlock, it: _Build,
+            goes: str | None) -> list[report_block.Finding]:
+    """The report's open findings a fix holds, in its order: every one, or with `goes`
+    those tagged so. A fix with none is refused."""
     opened = _opened(report, it)
+    if goes is None:
+        return opened
+    mine = [one for one in opened if one.goes == goes]
+    if not mine:
+        untagged = all(one.goes == report_block.LEAD for one in opened)
+        raise Refused([Unmet(
+            f"the report {report.file} lists no open finding with goes = \"{goes}\", "
+            "and --goes fix writes the findings the checker sent to a fixer",
+            "leave --goes off: the report's findings say nowhere they go, and the "
+            "brief then holds every open one" if untagged
+            else f"moxi rounds next {it.found.name}")])
+    return mine
+
+
+def _aside(report: report_block.ReportBlock, goes: str | None) -> list[str]:
+    """The lines after a fix's findings with `goes`: the open findings left for later,
+    and those that go to a design change, a question or the lead, with where."""
+    if goes is None:
+        return []
+    opened = _open_findings(report)
+    later = [one.id for one in opened if one.goes == report_block.LATER]
+    others = [one for one in opened
+              if one.goes not in (report_block.FIX, report_block.LATER)]
+    said = []
+    if later:
+        said.append(f"left for later by the checker: {', '.join(later)}; do not fix them")
+    if others:
+        said.append("not yours: " + ", ".join(f"{one.id} ({one.goes})" for one in others)
+                    + "; the lead settles them")
+    return said
+
+
+def _fix_slices(report: report_block.ReportBlock, slices_file,
+                it: _Build, goes: str | None = None
+                ) -> list[tuple[str, list[report_block.Finding]]]:
+    """The fix's slices: each as its line and the findings it names, in order; with
+    `goes`, of the open findings tagged so."""
+    opened = _chosen(report, it, goes)
     by_id = {one.id: one for one in opened}
+    elsewhere = {one.id: one for one in _open_findings(report) if one.id not in by_id}
     unmet, placed, said = [], {}, []
     for number, line in enumerate(_lines_of(slices_file, "slices file"), start=1):
         match = _IDS.match(line)
@@ -321,7 +377,12 @@ def _fix_slices(report: report_block.ReportBlock, slices_file,
                                "it groups, then what they share: <id> <id>: <words>"))
             continue
         for one in ids:
-            if one not in by_id:
+            if one in elsewhere:
+                unmet.append(Unmet(f"line {number} of {slices_file} names {one}, which "
+                                   f"goes {elsewhere[one].goes}, not {goes}",
+                                   f"name only the findings that go {goes}: "
+                                   f"{', '.join(by_id)}"))
+            elif one not in by_id:
                 unmet.append(Unmet(f"line {number} of {slices_file} names {one}, which is "
                                    f"not an open finding of {report.file}",
                                    f"name only its open findings: {', '.join(by_id)}"))
@@ -461,7 +522,8 @@ def _section(title: str, lines: Sequence[str]) -> list[str]:
 def _brief_text(it: _Build, *, role: str, block: Sequence[str],
                 changed: Sequence[str], slices: Sequence[str], k: int | None,
                 mine: Sequence[str], check: Sequence[str], earlier,
-                note: str | None, is_whole_fix: bool = False) -> str:
+                note: str | None, is_whole_fix: bool = False,
+                aside: Sequence[str] = (), goes: str | None = None) -> str:
     found, stage_id = it.found, it.build.stage
     lead = leads.of(found.state, found.project_lead)
     report = report_name(stage_id)
@@ -481,11 +543,15 @@ def _brief_text(it: _Build, *, role: str, block: Sequence[str],
             "the findings of your slice", "the findings below, in order", 1)
     lines += _section(f"Your role: {role}", [paragraph])
     if is_whole_fix:
-        said = [f"The open findings, from {earlier.file}:", "",
+        sent = "" if goes is None else " the checker sent to a fixer"
+        said = [f"The open findings{sent}, from {earlier.file}:", "",
                 *(f"{number}. {line}" for number, line in enumerate(mine, start=1))]
+        for line in aside:
+            said += ["", line]
         lines += _section("Findings", said)
-        lines += _section("The stop", [FIX_STOP_LINE, "",
-                                       f"{FOREGROUND_LINE} {COMMIT_LINE}"])
+        stop = FIX_STOP_LINE if goes is None else FIX_GOES_STOP_LINE
+        lines += _section("The stop", [stop,
+                                       "", f"{FOREGROUND_LINE} {COMMIT_LINE}"])
     elif role == BUILD:
         base = it.event["base"]
         said = [*(f"{number}. {line}" for number, line in enumerate(slices, start=1)),
@@ -509,6 +575,8 @@ def _brief_text(it: _Build, *, role: str, block: Sequence[str],
         if mine:
             said += ["", f"Your slice's findings, from {earlier.file}:", "",
                      *(f"- {line}" for line in mine)]
+        for line in aside:
+            said += ["", line]
         if k > 1:
             base = it.event["base"]
             said += ["", f"The slices before yours are committed on this branch since the "
@@ -546,15 +614,18 @@ def _base_text(it: _Build, block: Sequence[str], files: Sequence[Path],
 def write(target: str, stage_id: str, *, role: str, by: str,
           slices: Path | str | None = None, report: Path | str | None = None,
           base_reads: Sequence[str] = (), note: str | None = None,
-          out: Path | str | None = None, settings=None) -> Written:
+          out: Path | str | None = None, settings=None,
+          goes: str | None = None) -> Written:
     """Write the briefs of `role` for the open build of `stage_id` in the round
     `target`, size each worker's brief, and give what was written. A `build` is one
-    brief, and so is a `fix` with no slices file. See the module's text for what each
-    holds and what is refused."""
+    brief, and so is a `fix` with no slices file. A `fix` with `goes`, the one word
+    `fix`, holds only the findings the checker sent to a fixer. See the module's text
+    for what each holds and what is refused."""
     if role not in ROLES:
         raise BadArgument(f"{role!r} is not a role a brief is written for",
                           f"give --role as one of {', '.join(ROLES)}")
-    _refuse_options(role, slices=slices, report=report, base_reads=base_reads, out=out)
+    _refuse_options(role, slices=slices, report=report, base_reads=base_reads, out=out,
+                    goes=goes)
     settings = own.load() if settings is None else settings
     it = _open_build(target, stage_id, settings)
     if role != CHECK and it.stage.slices:
@@ -567,6 +638,7 @@ def write(target: str, stage_id: str, *, role: str, by: str,
     slice_lines: list[str] = []
     findings: list[list[str]] = []
     is_whole_fix = False
+    aside = [] if earlier is None else _aside(earlier, goes)
     if role == BUILD:
         slice_lines = _lines_of(slices, "slices file")
         if not slice_lines:
@@ -575,9 +647,9 @@ def write(target: str, stage_id: str, *, role: str, by: str,
                                  "write the slices one a line, in the order they run")])
     elif role == FIX and slices is None:
         is_whole_fix = True
-        findings = [[_finding_line(one) for one in _opened(earlier, it)]]
+        findings = [[_finding_line(one) for one in _chosen(earlier, it, goes)]]
     elif role == FIX:
-        grouped = _fix_slices(earlier, slices, it)
+        grouped = _fix_slices(earlier, slices, it, goes)
         slice_lines = [line for line, _ in grouped]
         findings = [[_finding_line(one) for one in named] for _, named in grouped]
     elif role == MERGE:
@@ -590,7 +662,7 @@ def write(target: str, stage_id: str, *, role: str, by: str,
                                     slice_lines=slice_lines, findings=findings,
                                     check=check, earlier=earlier, note=note, out=out,
                                     base_files=files_read, repo_paths=repo_paths,
-                                    is_whole_fix=is_whole_fix)
+                                    is_whole_fix=is_whole_fix, aside=aside, goes=goes)
     sized = tuple(sizing.size(it.found.name, stage_id, path, by=by, settings=settings)
                   for path in briefs)
     return Written(name=it.found.name, base=base, briefs=tuple(briefs), sized=sized)
@@ -598,7 +670,8 @@ def write(target: str, stage_id: str, *, role: str, by: str,
 
 def _write_files(it: _Build, *, role: str, block, changed, slice_lines, findings, check,
                  earlier, note, out, base_files, repo_paths,
-                 is_whole_fix: bool = False) -> tuple[Path | None, list[Path]]:
+                 is_whole_fix: bool = False, aside=(),
+                 goes: str | None = None) -> tuple[Path | None, list[Path]]:
     """Write the base brief, for a build, and the workers' briefs, under the next
     number free; give their paths. Every role is one file, `brief-<b>-<role>-<n>.md`, but
     a split fix, which is one file per group."""
@@ -615,7 +688,8 @@ def _write_files(it: _Build, *, role: str, block, changed, slice_lines, findings
             path = round_dir / f"brief-{low}-{role}-{number}-s{k}.md"
             _new_file(path, _brief_text(
                 it, role=role, block=block, changed=changed, slices=slice_lines, k=k,
-                mine=findings[k - 1], check=(), earlier=earlier, note=note))
+                mine=findings[k - 1], check=(), earlier=earlier, note=note,
+                aside=aside, goes=goes))
             briefs.append(path)
     else:
         path = (round_dir / f"brief-{low}-{role}-{number}.md" if out is None
@@ -623,14 +697,23 @@ def _write_files(it: _Build, *, role: str, block, changed, slice_lines, findings
         _new_file(path, _brief_text(
             it, role=role, block=block, changed=changed, slices=slice_lines,
             k=1 if role == MERGE else None, mine=findings[0] if is_whole_fix else (),
-            check=check, earlier=earlier, note=note, is_whole_fix=is_whole_fix))
+            check=check, earlier=earlier, note=note, is_whole_fix=is_whole_fix,
+            aside=aside, goes=goes))
         briefs.append(path)
     return base, briefs
 
 
-def _refuse_options(role: str, *, slices, report, base_reads, out) -> None:
+def _refuse_options(role: str, *, slices, report, base_reads, out,
+                    goes: str | None = None) -> None:
     """Refuse an option the role takes no part in, and one it can't go without."""
     said = []
+    if goes is not None and role != FIX:
+        said.append((f"--goes is given for a {role}, and only a fix takes it",
+                     "leave --goes off"))
+    elif goes is not None and goes not in GOES:
+        said.append((f"--goes is {goes!r}, and it takes the one word "
+                     f"{report_block.FIX}: the findings the checker sent to a fixer",
+                     f"give --goes {report_block.FIX}, or leave it off"))
     if slices is None and role == BUILD:
         said.append(("--slices FILE is missing, and a build's brief lists its slices",
                      "write the slices one a line, in order, and give --slices FILE"))
@@ -660,5 +743,5 @@ def _refuse_options(role: str, *, slices, report, base_reads, out) -> None:
 
 
 __all__ = ["ROLES", "BUILD", "FIX", "MERGE", "CHECK", "FIXED_LINE", "BUILD_STOP_LINE",
-           "FIX_STOP_LINE", "STOP_LINE", "FOREGROUND_LINE", "COMMIT_LINE",
+           "FIX_STOP_LINE", "FIX_GOES_STOP_LINE", "GOES", "STOP_LINE", "FOREGROUND_LINE", "COMMIT_LINE",
            "ROLE_PARAGRAPHS", "Written", "block_lines", "report_name", "write"]

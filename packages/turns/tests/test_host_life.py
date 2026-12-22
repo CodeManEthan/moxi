@@ -205,6 +205,7 @@ def test_the_codex_host_repeats_a_signal_lost_during_launch_or_wait(
         "cwd": str(tmp_path), "window": False
     })
     monkeypatch.setattr(codex_host, "_log_to", lambda **_kwargs: None)
+    _lift_codex_refusal(monkeypatch)
     endpoint = _Endpoint(SimpleNamespace(session_id="thread-1"))
 
     def lose():
@@ -305,7 +306,14 @@ class _EndingEndpoint(_Endpoint):
         self.stopped_whole = True
 
 
+def _lift_codex_refusal(monkeypatch):
+    """The launch is a stand-in, so nothing the system refuses starts: lift the Codex
+    host's refusal (Windows'), and its signal handling runs on every system."""
+    monkeypatch.setattr(codex_host, "codex_host_refusal", lambda env=None: None)
+
+
 def _codex_main(endpoint, monkeypatch, tmp_path):
+    _lift_codex_refusal(monkeypatch)
     monkeypatch.setattr(codex_host, "launch_args",
                         lambda _argv: {"cwd": str(tmp_path), "window": False})
     monkeypatch.setattr(codex, "_launch", lambda **_kwargs: (object(), endpoint))

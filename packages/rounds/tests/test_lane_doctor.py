@@ -91,7 +91,17 @@ class Far:
         env = {key: value for key, value in os.environ.items()
                if key not in paths.LOCATOR_ENVS}
         env[paths.HOME_ENV] = str(self.home)
+        self.env = env
         self.lock = checking.lock_file(env)
+
+    def holds_repo(self, git_repo) -> Path:
+        """Give the lane a bare repository of proj-a, as a check sent from a machine
+        `near-test` leaves it, with the test repo's `main`; that repository."""
+        bare = serving.repo_dir("near-test", "proj-a", env=self.env)
+        bare.parent.mkdir(parents=True, exist_ok=True)
+        git_repo.git("init", "--quiet", "--bare", str(bare))
+        git_repo.git("push", "--quiet", str(bare), "main:main")
+        return bare
 
     def ssh(self, mode: str = "plain") -> list[str]:
         return [PY, "-c", RELAY, str(self.home), mode, str(self.relay_log)]
@@ -269,9 +279,10 @@ def test_no_git_there_is_a_warn(far):
                                  "needs there; ")
 
 
-def test_a_failing_preflight_line_is_a_warn_naming_the_project_and_line(far):
+def test_a_failing_preflight_line_is_a_warn_naming_the_project_and_line(far, git_repo):
     failing = line("print('node is missing'); raise SystemExit(3)")
     far.configure(preflight=[line("print('fine')"), failing])
+    far.holds_repo(git_repo)
 
     row = lane_row()
 
@@ -280,6 +291,87 @@ def test_a_failing_preflight_line_is_a_warn_naming_the_project_and_line(far):
                                  f"{serving.host_name()}: the preflight line {failing!r} "
                                  "exited 3; its output ended: node is missing")
     assert row.fix.endswith("[projects.proj-a.lanes.far]'s preflight")
+
+
+#: A preflight line that passes only in a tree of the test repo: it reads a file `main`
+#: tracks.
+NEEDS_TREE = line("open('README').read()")
+
+
+def test_a_line_that_needs_the_tree_passes_in_a_tree_of_the_lanes_repository(far,
+                                                                             git_repo):
+    far.configure(preflight=[NEEDS_TREE])
+    far.holds_repo(git_repo)
+
+    row = lane_row()
+
+    assert row.state == "ok", row
+    assert row.detail.endswith("; the preflight of proj-a passes there, in a tree of its "
+                               "branch main")
+
+
+def test_a_line_that_needs_the_tree_is_not_tried_where_the_lane_holds_none(far):
+    far.configure(preflight=[line("print('fine')"), NEEDS_TREE])
+
+    row = lane_row()
+
+    assert row.state == "ok", row
+    assert row.detail.endswith(f"; the preflight line {NEEDS_TREE!r} of proj-a is not "
+                               "tried: it needs the repo's tree, and the lane holds none "
+                               "yet")
+
+
+def test_a_preflight_line_whose_program_is_missing_is_still_a_warn(far):
+    missing = "no-such-program-of-the-probe --version"
+    far.configure(preflight=[missing])
+
+    row = lane_row()
+
+    assert row.state == "warn"
+    assert row.detail.startswith(f"project proj-a's preflight fails on "
+                                 f"{serving.host_name()}: the preflight line {missing!r} "
+                                 "could not start: ")
+    assert "it ran in an empty folder there, as the lane holds none yet; " in row.detail
+
+
+def test_a_failing_line_in_the_lanes_tree_names_the_private_files_it_lacks(far, git_repo):
+    failing = line("raise SystemExit(open('.env').read())")
+    far.configure(preflight=[failing])
+    far.holds_repo(git_repo)
+
+    row = lane_row()
+
+    assert row.state == "warn"
+    assert ("; it ran in a tree of its branch main there, which holds none of the "
+            "private files a check brings; ") in row.detail
+
+
+@pytest.mark.parametrize("failed", [None, {"reason": "the preflight line 'x' exited 3",
+                                           "line": "x", "exit_code": 3, "tail": ""}],
+                         ids=["passes", "fails"])
+def test_an_answer_of_an_older_far_side_reads_as_before(far, monkeypatch, failed):
+    from moxi_rounds import sending
+
+    far.configure(preflight=["x"])
+    probe = sending.probe
+
+    def older(name, lane, preflight):
+        found = probe(name, lane, preflight)
+        del found["preflight_where"]
+        return {**found, "preflight": {"proj-a": failed}}
+
+    monkeypatch.setattr(sending, "probe", older)
+
+    row = lane_row()
+
+    if failed is None:
+        assert row.state == "ok"
+        assert row.detail.endswith("; the preflight of proj-a passes there")
+    else:
+        assert row.state == "warn"
+        assert row.detail.startswith(f"project proj-a's preflight fails on "
+                                     f"{serving.host_name()}: the preflight line 'x' "
+                                     f"exited 3; {serving.host_name()}: version ")
 
 
 # -- a lane whose machine can't be used ------------------------------------------------------

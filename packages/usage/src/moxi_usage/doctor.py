@@ -8,7 +8,9 @@ at what usage's answers rest on:
   names the directory.
 * `accounts`: `ok` naming each configured account usage counts, and each usage row's
   `harness`, `home`, `default` or `name` that is ignored because the core list has a row
-  of its harness, as removable; `warn` when the config can't be read.
+  of its harness, as removable; `warn` when the config can't be read, or when an
+  account's folder is signed in to another account, or to the same account as another
+  account's, with the ways out (`signin.fix`) as its fix.
 * `models.snapshot`: `warn` when the model table in effect (the snapshot `moxi usage
   prices update` wrote, else the shipped table) is older than `prices.max_age_days`, or
   when a snapshot is on disk but cannot be read, so the shipped table rules.
@@ -21,9 +23,9 @@ at what usage's answers rest on:
   `warn` when the last pass could not read it, so a rollout imported from elsewhere may
   be counted twice, or when rollouts carrying only the desktop app's `originator` mark
   were counted, naming how many.
-* `points`: bundle v1's fingerprint, how many configured accounts have complete plans,
-  and how much account-attributed token and window evidence is available for passive
-  calibration. Missing evidence is collecting, not a fault.
+* `points`: how many accounts have complete plans and a usage reader, and how much
+  account-attributed token and window evidence there is for each window's rate. Missing
+  evidence is collecting, not a fault.
 * `marks`: deletes the warn-at mark's fired-mark files and the stop's latches older than
   `marks.max_age_days` and the worker ceiling's agent markers older than `ceiling.max_age_days`, and says how
   many it deleted and kept; `warn` when one could not be deleted, or when the worker
@@ -134,18 +136,27 @@ def accounts_row(*, env: Mapping[str, str] | None = None) -> Row:
     detail = (f"configured: {listed}" if listed
               else "no configured accounts: each harness reads its own folder")
     by_id = {result.usage_account_id: result for result in statuses}
-    signins = [signin.words(by_id.get(account.id), name=f"{account.name} ({account.id})")
+    signins = [signin.words(by_id[account.id], name=f"{account.name} ({account.id})",
+                            with_fix=False, env=env)
                for account in found if account.id in by_id]
     if signins:
-        detail += ". " + "; ".join(signins)
+        detail += ". " + "; ".join(line.removesuffix(".") for line in signins)
+    changed = [account for account in found if account.id in by_id
+               and (by_id[account.id].changed_since is not None
+                    or by_id[account.id].same_as is not None)]
+    ways = " ".join((f"{account.name} ({account.id}): " if len(changed) > 1 else "")
+                    + signin.fix(by_id[account.id], env=env) for account in changed)
     if not unused:
+        if changed:
+            return Row(MODULE, "accounts", "warn", detail, ways)
         return Row(MODULE, "accounts", "ok", detail)
     rows = "; ".join(f"row {number} ({ident}): {', '.join(keys)}"
                      for number, ident, keys in unused)
-    return Row(MODULE, "accounts", "ok",
+    remove = f"remove those keys from [[usage_account]] in {_CONFIG}"
+    return Row(MODULE, "accounts", "warn" if changed else "ok",
                f"{detail}. Ignored, as the core accounts list gives them, and "
                f"removable: {rows}",
-               f"remove those keys from [[usage_account]] in {_CONFIG}")
+               f"{ways} Also {remove}" if changed else remove)
 
 
 # --- the model table --------------------------------------------------------------------
@@ -385,12 +396,12 @@ def imports_row(found: IndexOpen) -> Row:
 
 
 def points_row(found: IndexOpen, *, env: Mapping[str, str] | None = None) -> Row:
-    """Bundle provenance and the passive calibration evidence available now."""
+    """The accounts' plans and readers, and the evidence each window's rate has now."""
     import sqlite3
 
     import moxi.store
 
-    from . import accounts, points, readings, settings
+    from . import accounts, harnesses, points, readings, settings
 
     try:
         configured = accounts.all_accounts(settings.current(env), env=env)
@@ -399,6 +410,7 @@ def points_row(found: IndexOpen, *, env: Mapping[str, str] | None = None) -> Row
                    f"usage's accounts cannot be read: {exc}", _CONFIG)
     complete = sum(account.plan is not None and account.plan.complete
                    for account in configured)
+    no_reader = sum(account.harness not in harnesses.LIMITS for account in configured)
     requests = 0
     if found.conn is not None:
         try:
@@ -431,10 +443,11 @@ def points_row(found: IndexOpen, *, env: Mapping[str, str] | None = None) -> Row
                        f"the passive calibration evidence cannot be read: {exc}")
     return Row(
         MODULE, "points", "ok",
-        f"bundle v{points.BUNDLE_VERSION} {points.BUNDLE_FINGERPRINT[:12]}; "
-        f"{complete} of {len(configured)} accounts have complete plans; "
-        f"{requests} attributed requests and {windows} attributed window readings "
-        f"available (each rate collects until {points.MIN_INTERVALS} qualifying intervals)")
+        f"{complete} of {len(configured)} accounts have complete plans, {no_reader} "
+        f"{'has' if no_reader == 1 else 'have'} no usage reader; {requests} attributed "
+        f"requests and {windows} attributed window readings (a window's rate collects "
+        f"until {points.MIN_INTERVALS} complete intervals and {points.MIN_QUANTA:g} "
+        "percentage points of movement)")
 
 
 # --- marks ------------------------------------------------------------------------------
@@ -524,6 +537,7 @@ def ceiling_on_in_turns(env: Mapping[str, str] | None = None) -> str | None:
 TURNS_EVENTS = {
     "after-tool": "the warn-at mark, with its floor",
     "prompt": "the lines still waiting for the session",
+    "turn": "a turn's end, for the crossing's reminder",
     "gone": "forgetting a session's fired marks",
     "usage": "Claude limits",
     "codex_limits": "Codex limits from the app-server",
