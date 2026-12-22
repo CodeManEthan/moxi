@@ -2953,6 +2953,16 @@ rounds-written brief, and stamps nothing unless rounds confirms the folder. A
 stopped run is told and may still do is usage's
 (usage's README, "The stop").
 
+A build job's run (a build or fix brief with a `--hand-in-root` of its own, not added with
+`--keep-open`) that ends a turn past its notice mark with no state on its hand-off file's
+first line has that Stop held once, through turns' `stop` listeners: the launcher answers
+"Write your hand-off to <path> before you stop: its first line is `state: left` (or
+`state: done`), then done, left and where.", naming the run's own file. A later turn's
+Stop is held again while the file still names no state; the second try of the same Stop
+goes through. The mark counts as passed once the notice or the queue stop fired for the
+session, else when usage's record of the run holds a request at the notice mark. No other
+run's Stop is held, and a session started from inside the run gets nothing.
+
 The tick reads which marks fired through usage interface 9, under the launch row's own
 environment, counting a mark only when it fired between the row's start and the run's
 end. A finished run is `done` whether or not its notice fired, and spends nothing. Only
