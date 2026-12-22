@@ -106,6 +106,9 @@ be, with the right mode and size. These look at what rounds needs and keeps:
   entry that is missing at the project's root, is not a file, is tracked at the root's
   `HEAD`, or that git at the root does not read as ignored, each with its fix, as
   `commission` would refuse it; else `ok`. One `ok` row when no project lists any.
+- small fixes: `warn` for each project whose `small_fixes` is `grouped` and that has a
+  group due while `notices.timer` is off (`small_fixes.due_unmade`), since no pass makes
+  it then, with the command that does; no row where none is.
 - leftovers: the sweep's dry run (`sweeping.account`). `ok` when no folder of an ended
   build and no trash entry is left on this machine; else `warn` with each folder,
   whether it would go or the check that keeps it, and the command that removes what
@@ -167,6 +170,7 @@ def rows() -> Iterator[Row]:
     yield from _lanes()
     yield from _legacy()
     yield from _private_files()
+    yield from _small_fixes()
     yield from _leftovers()
 
 
@@ -859,6 +863,20 @@ def _private_files() -> Iterator[Row]:
                       "each a file the root ignores and does not track")
     if not listing:
         yield Row(MODULE, "private files", "ok", "no project lists a private file")
+
+
+# -- small fixes -----------------------------------------------------------------------------
+
+def _small_fixes() -> Iterator[Row]:
+    from . import small_fixes
+
+    try:
+        found = small_fixes.due_unmade()
+    except config.ConfigError:
+        # The settings' own row says what is wrong with them.
+        return
+    for one in found:
+        yield Row(MODULE, f"small fixes {one.project}", "warn", one.said, one.command)
 
 
 # -- leftovers -------------------------------------------------------------------------------

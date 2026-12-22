@@ -7,10 +7,12 @@ the newest sessions, and one session's turns.
                        [--json]
     moxi sessions read SESSION [--harness H] [--around TIME] [--turns N] [--all]
                        [--results] [--json]
+    moxi sessions cloud add|list|pull|remove ...
     moxi sessions upload PATH... [--format NAME] [--json]
     moxi sessions uploads list|remove ...
 
-`upload` and `uploads` are `moxi_sessions.uploadcli`'s.
+`cloud` keeps the list of cloud Claude Code sessions whose transcripts sessions pulls
+(`moxi_sessions.cloudcli`). `upload` and `uploads` are `moxi_sessions.uploadcli`'s.
 
 `find` prints where the session's records are (a Claude Code transcript, every rollout
 file of a Codex thread, the OpenCode database that holds the session, or a Pi session file
@@ -89,7 +91,7 @@ from datetime import UTC, datetime, timedelta
 from moxi import times
 from moxi.config import ConfigError
 
-from . import claude, cowork, uploadcli, view
+from . import claude, cloudcli, cowork, uploadcli, view
 from .archives import archive_dirs
 from .errors import Unreadable
 from .find import Found, find
@@ -181,9 +183,12 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi sessions") -> i
                              "module)")
     reader.add_argument("--json", action="store_true", help="print one JSON object")
 
+    cloudcli.add_parser(verbs)
     uploadcli.add_verbs(verbs)
 
     args = parser.parse_args(argv)
+    if args.verb == "cloud":
+        return cloudcli.run(args, prog)
     try:
         if args.verb in ("upload", "uploads"):
             return uploadcli.run(args, prog)
@@ -382,7 +387,7 @@ def _list(args, prog: str) -> int:
     for row in rows:
         label = row["name"] or row["folder"] or "-"
         held_in = row.get("held_in")
-        if held_in in ("cowork", "uploaded"):
+        if held_in in ("cowork", "cloud", "uploaded"):
             label = f"{label} · {held_in}"
         print("  ".join((_when(row["started"]), _when(row["changed"]), row["harness"],
                          label, row["session"])))
@@ -561,7 +566,14 @@ def _read_json(args, session: str, source, shown: view.Shown, redactor, *,
         harness=args.harness, session=session, path=str(source.path), header=header,
         redacted=redactor.redact is not None, mode=shown.mode, turns=shown.turns,
         around=shown.around, earlier=shown.earlier, later=shown.later, ended=shown.ended,
-        records=rows), indent=2))
+        lacks=_lacks(args.harness, session), records=rows), indent=2))
+
+
+def _lacks(harness: str, session: str) -> list[str]:
+    """What a stored cloud copy doesn't hold, in words; empty for any other session."""
+    from . import cloud
+
+    return cloud.lacks_of(session) if harness == "claude" else []
 
 
 def _read_text(args, session: str, source, shown: view.Shown, redactor) -> None:
@@ -598,3 +610,5 @@ def _header_lines(out, harness: str, session: str, source, header: dict) -> None
     if isinstance(header.get("parent"), str):
         out.write(f"parent session: {header['parent']}\n")
     out.write(f"read from: {source.path}\n")
+    for line in _lacks(harness, session):
+        out.write(line + "\n")

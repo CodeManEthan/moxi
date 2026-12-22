@@ -70,7 +70,12 @@ lower-case letters, digits and `-`.
 
 | Command | Does |
 |---|---|
-| `moxi rounds open ROUND --description TEXT [--flow NAME] [--record PTR] [--inherits S<n>[,...]] [--lead NAME] [--checklist LIST\|none]` | open a round: make its folder and record what it is for and its flow; `--record` points to where the operator gave the go, `--inherits` names the standing rulings it starts from, `--lead` the agent who leads it (see A round's lead), and `--checklist`, for a flow with no design step, the checklist items that apply (see A project's checklist) |
+| `moxi rounds open ROUND --description TEXT [--flow NAME] [--record PTR] [--inherits S<n>[,...]] [--lead NAME] [--checklist LIST\|none] [--broken use\|data\|landings --proof PTR]` | open a round: make its folder and record what it is for and its flow; `--record` points to where the operator gave the go, `--inherits` names the standing rulings it starts from, `--lead` the agent who leads it (see A round's lead), `--checklist`, for a flow with no design step, the checklist items that apply (see A project's checklist), and `--broken` with `--proof`, for a flow with no design step, that the fix is for something broken now, past a project's small fixes' list (see Small fixes) |
+| `moxi rounds fix add PROJECT NAME --package P [--package P] --file PATH... --text TEXT [--see PTR] [--after ROUND:B<n>]` | put a small fix on the project's list: its name, the package it is in (or two), each file it is expected to change and what is wrong (see Small fixes) |
+| `moxi rounds fix list PROJECT [--json]` | the project's small fixes: the waiting ones by package, oldest first, each with its age, files and what holds it, then those in a group, then how many are fixed and taken off |
+| `moxi rounds fix group PROJECT [--open]` | the groups the list would make, and each waiting fix left out with why; with `--open`, make them: one round each in the flow `fix`, its note of the fixes, and its one stage commissioned |
+| `moxi rounds fix back PROJECT NAME --reason TEXT` | send a fix of a group back to wait, before the group's build has finished |
+| `moxi rounds fix off PROJECT NAME --reason TEXT` | take a waiting fix off the list |
 | `moxi rounds next [ROUND] [--json]` | what is done next: the step the round is at, then the first step not done of each other stage and each other step of the round's own that is ready, each with who does it, what they read, the command that completes it and what it waits for; with no round, in a build's worktree, the round of the open build on the branch checked out there |
 | `moxi rounds queue [--repo KEY] [--resume \| --drop-undelivered] [--since WHEN] [--json]` | show each queue project's queue, its lander, a pause, the running batch, members and unresolved notice sources; start a lander where a member waits and none runs; with `--resume`, lift a pause; with `--drop-undelivered`, explicitly resolve every listed notice by appending dropped records without deleting the log; under each queue, how many of the repo's builds aren't completed, started or not, and in how many rounds, the started ones by step, and how many are new, landed and dropped since `--since` (6 hours back by default); `--json` prints those figures alone, as data (see Builds not completed) |
 | `moxi rounds line --first ROUND STAGE [--as NAME]` | raise a waiting check ticket's priority above its peers and record who set it; while a part of that build's pre-check holds a place, its run's next ticket takes the priority, and where none follows the raise is refused |
@@ -422,6 +427,96 @@ edited since it was frozen, or a trace row gone stale. `next` records nothing, a
 A builder runs `moxi rounds next` with no round from the build's worktree: the open
 build on the branch checked out there, in the project the folder is in, names the
 round.
+
+## Small fixes
+
+People and agents find small faults all day, and each one that gets a round of its own
+costs a build, a review, a test run and a landing. A project keeps them on a list
+instead, and group builds take them.
+
+- A **small fix** is a fault with a name, the package it is in, the files it is expected
+  to change and what is wrong, in a few lines. It has no round, stage or build of its own.
+- The **list** is a project's small fixes, kept in its own log (`project.jsonl` in its
+  rounds folder, beside its standing rulings) as events, never in a file you edit. Each
+  is *waiting*, *in a group* (its round named), *fixed* (its group's build landed) or
+  *taken off* (with the reason). A name used once is never used again.
+- A **group** is one round, in the flow `fix`, with one build that makes several small
+  fixes at once, with one review and one landing.
+- A **fix-only flow** is a flow with no design step, such as the built-in `fix`.
+
+`moxi rounds fix add PROJECT NAME --package P --file PATH --text TEXT` puts one on the
+list. `--package` is plain text, given a second time for a fix in two packages; `--file`
+is given once for each file, relative to the repo's root (a `\` reads as `/`; an
+absolute path, a drive and `..` are refused); `--see PTR` points to what bears on it, and
+`--after <project>/<slug>:B<n>` names a build that must finish first. `fix list` shows
+the list, `--json` every fix of all four states as one object. `fix off` takes a waiting
+fix off; one in a group is sent back first, with `fix back`, which is for a fix the
+group's builder left out, before the finish.
+
+`moxi rounds fix group PROJECT` prints the groups the list would make, and writes nothing;
+`--open` makes them. A group is cut by this rule, in this order:
+
+1. A waiting fix is left out, and named with why, while one of its packages has an open
+   group (from its claim until its build has finished or its round has ended), while its
+   `--after` build has not finished (for good, when that build can never finish: take it
+   off), while an open build of the project changes one of its files (read from that
+   build's branch against its merge base; a whole path, case kept), and when it alone
+   names more files than a group holds.
+2. The others are taken oldest first, ties by name. The first not placed starts a group
+   with its package, or its two. A group of one package takes as its second that of the
+   oldest fix naming it and another.
+3. Every such fix whose packages are all the group's goes in, oldest first, while the
+   group stays within `small_fixes_most` fixes (10) and `small_fixes_files` different
+   files (15); one that would go over is passed over and the next tried.
+4. The group is made when it holds `small_fixes_least` fixes (3), or when its oldest has
+   waited `small_fixes_days` days (7; 0 makes a group of what waits at once). One group
+   per package at a time.
+
+Making a group writes its claim, `fix.grouped`, under the project's lock, then opens the
+round `<project>/fixes-<package>-<n>` in the flow `fix` (with no checklist item marked,
+in a project with a checklist), writes `small-fixes.md` in its folder with each fix's
+whole text, and commissions its one stage on the branch `fixes-<package>-<n>` in the
+project's own repo, built by the project's lead (by hand, with none, whoever runs it). A
+run cut off part-way leaves a group that is not whole; the next run finishes it from the
+first step not done, with the fixes still in it, and a refusal at one of those steps is
+said and finished later. A group whose fixes were all sent back before its build was
+commissioned is not built, and holds its package no longer; where its round is open
+already, `fix group` gives the command that ends it.
+When the group's build lands, its fixes read *fixed*; when its round is dropped, all of
+them wait again, with the dates they were first added.
+
+**The refusal.** A project sets `small_fixes = "grouped"` (shipped as `"any"`, which
+changes nothing). Then opening a round of it in a fix-only flow is refused unless
+`fix group` makes it, and so is commissioning a build in it from a round in such a flow,
+whichever project's round that is: a commission goes by the project the build is in, so a
+round of a `"grouped"` project may still build in one that is not. The refusal gives the
+`fix add` command to use instead. An opening whose checklist marks step it up to a flow
+with a design is not refused, and rounds opened before the setting are untouched
+(`round.opened` lists, as `small_fixes`, the projects that had it). The one way past it
+is `moxi rounds open ... --flow fix --broken use|data|landings --proof PTR` (with
+`--checklist none` in a project with a checklist), for a fix to something that is broken
+in use, that loses messages or data, or that stops other builds from landing now. With a
+flow that has a design step `--broken` is refused, and the refusal gives the options
+that open the round. The reason and the proof are recorded, shown by `show`
+and `list` (`broken`, `{"broken", "proof"}` or null, in `show --json`'s head and the
+list's JSON row), and told to the project's lead at once. `--broken` never speaks for
+something that may break later; that goes on the list.
+
+Setting `small_fixes` back to `"any"` is for the person at the keyboard, and so is
+having it `"grouped"` with `small_fixes_least` 1 or `small_fixes_days` 0, which gives
+each fix a group of its own at once: run inside an agent's session, a `moxi
+config set` or `unset` that would do either, for one project or in `defaults`, is
+refused, whichever key it sets. Turning the rule on is not.
+
+**By itself.** Where `notices.timer` runs, its pass looks at each `"grouped"` project's
+list, makes each due group as `--open` does, and tells the project's lead which fixes
+are in it, once for each round. It makes none for a project on hold, one with no lead,
+or one whose log can't be read, and never a second group of a package while an earlier
+one is open. A message to the lead that failed is tried again at the next pass. So a fix
+goes on the list, and a group comes out of it. While `notices.timer` is off nothing makes
+a group by itself: `moxi rounds list` then ends with a line for each `"grouped"` project
+that has one due, and the doctor has a `small fixes` row for it, each with the command
+that makes it, `moxi rounds fix group PROJECT --open`.
 
 ## The design
 
@@ -3378,6 +3473,11 @@ fails before it writes: put a test in `packages/rounds/tests` and run pytest fro
 | `levels` | five levels | the urgency levels a build can stand at, `[levels.<name>]`; see "Urgency levels and kinds" below |
 | `kinds` | seven kinds | the kinds of build and the level each gives, `[kinds.<name>]`; see below |
 | `defaults.trace` | `false` | run the trace check when a design is frozen |
+| `defaults.small_fixes` | `"any"` | `"grouped"` keeps a project's small fixes on its list: a round in a flow with no design step is opened and commissioned only by a group, or with `--broken` and `--proof`, and the notice timer's pass makes the due groups; `moxi config set` run by an agent can't set it back to `"any"` (see Small fixes) |
+| `defaults.small_fixes_files` | `15` | the most different files the small fixes of one group name; at least 1 |
+| `defaults.small_fixes_most` | `10` | the most small fixes one group holds; at least 1 |
+| `defaults.small_fixes_least` | `3` | the least small fixes a group is made with, until its oldest has waited `small_fixes_days`; at least 1, and no more than `small_fixes_most` as each project reads the two |
+| `defaults.small_fixes_days` | `7` | the days the oldest waiting fix of a package waits before a group of fewer is made; 0 makes one of what waits at once |
 | `defaults.start_when_ready` | `false` | commission every stage by itself once what it waits for has finished, and tell the round's lead (see the self-start, under Stages) |
 | `defaults.idle_days` | `14` | days a build's head may go without a commit before the read API's `builds` gives the build as idle |
 | `defaults.batches_at_once` | `1` | how many merge-queue batches a project may run at once by stacking; a whole number of at least 1 |
@@ -5350,6 +5450,7 @@ refuse and show nothing. `tools.withheld` turns either off.
 | `lane <name>` | for each lane a project names: a `warn` with the reason and fix when its machine can't be used (not in the machines record, reached by no ssh, or the record unreadable); else a real round trip: ssh with machines' words for a session to the lane's machine, to `<moxi> rounds serve --probe` there, a payload of every byte value, then the input's end. Says the lane's machine, its version, CPUs, free memory, git, and its check lock's holders, each with the machine it came from, and its line. Warns, naming the first that fails: no ssh client here, the host not reached, `serve` missing there, of another version or failing to start (with the last lines it wrote), a session that changes the bytes or doesn't pass on the input's end, no git there, and a preflight line of a project that names the lane, run there in a tree of the project's newest branch when the lane holds one repository of it, else in an empty folder, where a line that exits other than 0 is said not to be tried, only one that can't start or runs past its limit warning (see The preflight). It never fails: a lane that is down costs only its own checks |
 | `lanes` | when machines isn't installed and a project names a lane: one `warn`, no lane is used, fix `moxi install machines` |
 | `bookkeeping <project>` | warns for each project that still sets the legacy `drift_ignore`, naming its globs, which are read as more globs of `bookkeeping.paths`; fix: move them there and remove `drift_ignore`. No row where none does |
+| `small fixes <project>` | only while `notices.timer` is off: warns for each project whose `small_fixes` is `"grouped"` and that has a group of small fixes due, which nothing makes by itself then, with the command that makes it |
 | `leftovers` | the sweep's dry run: warns with each folder an ended build left on this machine, whether it would go or the check that keeps it, and the command that removes what would go |
 
 The doctor only reads.

@@ -28,6 +28,7 @@ from playwright.sync_api import expect
 from tab_shells import DEAREST, SECOND, SESSIONS, SONNET, open_tab, run, seed_shell, session_id, view_of
 
 _browser = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed")
+fetch_read = _browser.fetch_read
 press = _browser.press
 settled = _browser.settled
 ZONE = pytest.importorskip("moxi_ui.testing.times", reason="ui is not installed").ZONE
@@ -154,7 +155,7 @@ def first_page_of(rows: int):
     def answer(route):
         url = route.request.url
         if "top=500" in url and "skip=" not in url:
-            route.fulfill(response=route.fetch(url=url.replace("top=500", f"top={rows}")))
+            route.fulfill(response=fetch_read(route, url=url.replace("top=500", f"top={rows}")))
         else:
             route.continue_()
     return answer
@@ -346,7 +347,7 @@ def test_an_open_range_menu_keeps_its_element_and_focus_when_the_day_turns_over(
     tomorrow = []
 
     def status(route):
-        answer = route.fetch()
+        answer = fetch_read(route)
         body = answer.json()
         if turning and isinstance(body.get("today"), str):
             body["today"] = (date.fromisoformat(body["today"]) + timedelta(days=1)).isoformat()

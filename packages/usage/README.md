@@ -755,9 +755,27 @@ lowest armed mark, which a run of skipped calls can't bring the mark under until
 nearly stopped growing; it is 0 (every call runs the listener) while the session is
 catching up on a long file, before its cycle's fourth call, and from a compaction or a
 clear until the next read after it. The mark reads Claude Code,
-Codex and OpenCode sessions alike, and a Codex or OpenCode subagent's own record; on
-OpenCode, turns hears tool calls but has no way to hand the model a line, so there the
-notice reaches only turns' log.
+Codex and OpenCode sessions alike, and a Codex or OpenCode subagent's own record. On
+OpenCode, turns' plugin adds the after-tool text to the tool's output on OpenCode 1 runs
+of turns' OpenCode host, so the model reads the line there; OpenCode 2 has the plugin
+register only its before-call hook, so there no after-tool text reaches the model.
+
+A session whose marks are estimated is told so early, in one line, at the first tool call
+the listener reads it at (a call that catches up on a long record leaves it to the next):
+`context marks for claude-opus-5-6 are estimated from claude-opus-5-5; for the real
+numbers run moxi usage prices update. They are capped at 90% of its 1,000,000-token
+window.` With no window known it says `of an assumed 200,000-token window, the stop mark
+aside`, and with a fetched price table of today or yesterday the `[[model]]` row to add,
+as the notice does. It comes once per session and model (by its base id, so a dated or
+`[1m]` id is the same model): a second model gets a line of its own, and a model whose
+marks are exact gets none. An agent's model is told to the main session, at its next
+tool call or prompt, and only where the launch stamped a notice mark, since an agent is
+read only then; the main session is told under any of the notice, crossing or stop
+stamps. The line waits with the other waiting lines, so it comes after a notice that
+fires on the same call, and the waiting lines' cap and deadline hold for it. An endpoint
+that starts again within the session says nothing again, since the session's marks file
+keeps the models told; a session resumed after its endpoint ended (which deletes that
+file) is told once more.
 
 A launcher that recycles at a limit stamps `MOXI_USAGE_CROSSING_AT`; each rise of the
 main session past that mark calls every handler registered on the entry-point group
@@ -1751,7 +1769,8 @@ write and readable only by you: the token index `STATE/usage/index.db` and the l
 `STATE/usage/index.lock`, the limits readings and passive job observations in
 `STATE/usage/readings.db` (raw limits kept 8 days and ended job observations 90 days), the model
 snapshot `DATA/usage/models-snapshot.json`, and the fired warn-at marks
-`STATE/usage/marks/`, the worker ceiling's markers `STATE/usage/ceiling/`, and notice
+`STATE/usage/marks/` (each session's file also keeps its waiting lines and the models it
+was told have estimated marks), the worker ceiling's markers `STATE/usage/ceiling/`, and notice
 firings `STATE/usage/notices.json` (kept 8 days).
 `moxi paths usage` lists them all. An older usage kept a measure of past sessions in
 `STATE/usage/restart-point.json`; nothing reads or writes it now, you may delete it, and
@@ -1763,7 +1782,14 @@ firings `STATE/usage/notices.json` (kept 8 days).
   observed the same one.
 - `models.snapshot`: the model table in effect is older than `prices.max_age_days` (120),
   or a snapshot on disk can't be read; the fix is `moxi usage prices update`.
-- `models.unpriced`: each model the index saw in the last 30 days with no price or no window.
+- `models.unpriced`: each model the index saw in the last 30 days with no price, no
+  cache-read price of its row's own or no window, looked up with its provider. A model
+  whose marks would be estimates says what they would go by (`marks estimated from
+  claude-opus-5-5`, or `from standing ratios`); the row says what each lack does to a
+  cost, and once how the real numbers get in, with `moxi usage prices update` as its fix,
+  or `moxi config usage` when the fetched table is of today or yesterday and the words
+  name the `[[model]]` row to add. A model with an input price of 0 is priced, and left
+  out.
 - `index`: the last pass and the counts; a warning for an offline archive lane, held rows
   (each lane's reasons) or a last pass more than 7 days old.
 - `codex.imports`: a warning when the last pass couldn't read Codex's imports file, or
@@ -1875,6 +1901,10 @@ api.room("claude", rule, usage_account=account.usage_account_id)
 # interface 13: modules.load("usage", interface=13)
 api.STOP_AT_COMMIT_ENV                         # "MOXI_USAGE_STOP_AT_COMMIT"
 
+# interface 18: modules.load("usage", interface=18)
+for told in api.session_estimates(session_id):   # harness="claude"
+    told.model, told.row, told.provider, told.at, told.words
+
 # interface 19: modules.load("usage", interface=19)
 api.usage_points(fresh=False, pull=False)      # used and left points, burn, fill
 api.job_usage_points(rows=[{"model": "example-model", "input": 12000,
@@ -1883,7 +1913,7 @@ api.job_usage_points(rows=[{"model": "example-model", "input": 12000,
 api.usage_point_jobs(work="check")             # work profiles by label and harness
 ```
 
-usage offers interfaces 1 to 15 and 19. Interface 2 is interface 1 plus those four: a limits
+usage offers interfaces 1 to 15, 18 and 19. Interface 2 is interface 1 plus those four: a limits
 row's `opened`, `report`'s `folder` filter, the `projects` report by folder, and `saving`
 on a `terms` total. Interface 3 adds the multiple marks (`<k>x`, read by `cost_multiple`)
 and the stop's stamp names. Interface 4 adds `session_restart_point`, a session's own
@@ -1911,7 +1941,10 @@ Interface 13 adds `STOP_AT_COMMIT_ENV`, the stamp of the commit switch (see The 
 Interface 14 adds usage points: `usage_points`, `job_usage_points`, `usage_point_jobs`
 and their result types.
 Interface 15 adds the sign-in reads: `signin_state`, `signin_states` and `SigninResult`.
-This version doesn't offer interfaces 16, 17 and 18.
+This version doesn't offer interfaces 16 and 17.
+Interface 18 adds `session_estimates`, the models a session was told have estimated
+marks, oldest first, from its marks file, each a `SessionEstimate` (see The warn-at mark);
+a model the table prices now is left out.
 Interface 19 gives usage points their present shape (see Usage points): a point is one
 percent of one account's window and a job's cost its priced requests times the window's
 rate. `job_usage_points` takes a job's request `rows` (token classes by the index's names,

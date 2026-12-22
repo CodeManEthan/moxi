@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- memory indexes the copies of cloud sessions that sessions pulls, read from sessions'
+  store as one more Claude Code folder, in every tier and redacted as the rest. The
+  session table records `is_cloud` for such a session (state schema 7), which gets no
+  project label, so no start list or export takes it. A hit from one carries `is_cloud`
+  true in `moxi memory search --json` and `search_memory`, and `cloud` beside the harness
+  in the text. A pull that stores lines starts a catch-up walk through
+  `moxi_memory.start:stored`, as an upload does. A line a cloud session
+  teleported by hand shares with its pulled copy stays one row, under the session read
+  first. A removed copy's rows stay until `moxi memory reindex`.
 - `moxi memory export` and `moxi memory import` run on Windows too; they no longer
   refuse there.
 - On Windows an archive folder that lists nothing is no longer taken as answering when

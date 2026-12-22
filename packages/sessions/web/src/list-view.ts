@@ -820,7 +820,7 @@ export class SessionsList extends LitElement {
       return html`<button type="button" class=${tone} data-action=${`copy-${what}`}
         @click=${() => void this.#copy(key, text)}>${this.#copied === key ? COPIED : words}</button>`;
     };
-    const { status, subagents, session, cache, resume, transcript, box } = view;
+    const { status, subagents, session, cache, resume, transcript, box, cloud } = view;
     const openBox = (event: MouseEvent): void => {
       if (box === null || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
       event.preventDefault();
@@ -854,6 +854,8 @@ export class SessionsList extends LitElement {
         }</span>${copy("resume", resume.command, resume.copy, "x")}</div>` : nothing}
       <div class="foot">
         ${box !== null ? html`<a href=${`/m/ui/${box.route}`} data-action="box" @click=${openBox}>${box.text}</a>` : nothing}
+        ${cloud !== null ? html`<a href=${cloud.href} target="_blank" rel="noopener noreferrer"
+          data-action="claude">${cloud.text}</a>` : nothing}
         ${transcript !== null ? html`<a href=${`/m/sessions/${transcript.route}${this.#search()}`} data-action="transcript"
           @click=${(event: MouseEvent) => {
             if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -924,8 +926,11 @@ export class SessionsList extends LitElement {
       class="n">${turnsTitle !== null ? this.#turnsLink(turnsTitle) : nothing}${turnsTitle !== null && uploads
       ? html`<span class="sep">·</span>` : nothing}${uploads ? this.#uploadButton() : nothing}</span></div>${panel}`
       : nothing;
-    if (status?.state === "gone") return html`${address}${alone}${this.#status(status)}`;
-    if (state === null) return html`${address}${alone}${status !== null ? this.#status(status) : nothing}`;
+    // Every state draws through one template, so the line above the list and its controls
+    // stay the same elements when the first answer lands and a press on one still counts.
+    const drawn = (head: unknown, rest: unknown) => html`${address}${head}${rest}`;
+    if (status?.state === "gone") return drawn(alone, this.#status(status));
+    if (state === null) return drawn(alone, status !== null ? this.#status(status) : nothing);
     const desk = !gateway();
     const clocks = this.#readsCache() ? this.#clocks : null;
     const now = clocks !== null ? serverNow(clocks, Date.now() / 1000) : null;
@@ -934,9 +939,8 @@ export class SessionsList extends LitElement {
                                    readsTurns: this.#readsTurns(), turnsRead: this.#turnsRead,
                                    cache: clocks !== null && now !== null ? { clocks, now } : null });
     const filters = filterLine(state, this.#filters(), { times, projects: this.#projects() });
-    return html`${address}
-      ${filters !== null ? html`${this.#find()}${this.#filt(filters, view.count, turnsTitle, uploads)}${panel}` : alone}
-      ${status !== null ? this.#status(status) : nothing}
+    return drawn(filters !== null ? html`${this.#find()}${this.#filt(filters, view.count, turnsTitle, uploads)}${panel}`
+      : alone, html`${status !== null ? this.#status(status) : nothing}
       ${reader?.moreStatus != null ? this.#status(reader.moreStatus) : nothing}
       ${view.empty !== null ? this.#empty(view.empty)
         : view.groups.length || view.running !== null ? html`<div class="grps" data-part="groups">
@@ -944,7 +948,7 @@ export class SessionsList extends LitElement {
             ${repeat(view.groups, (group) => group.key, (group) => this.#group(group))}</div>` : nothing}
       ${view.notices.map((notice) => html`<p class="note" data-line="unread" data-harness=${notice.harness}>${notice.line}${
         notice.reason !== null && !gateway() ? html`: <span data-line="reason">${notice.reason}</span>` : nothing}</p>`)}
-      ${view.unlisted !== null ? html`<p class="note" data-line="unlisted">${view.unlisted}</p>` : nothing}`;
+      ${view.unlisted !== null ? html`<p class="note" data-line="unlisted">${view.unlisted}</p>` : nothing}`);
   }
 
   #status(status: StatusLine) {
