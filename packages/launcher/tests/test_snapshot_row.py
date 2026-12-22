@@ -952,10 +952,11 @@ def test_a_resume_of_a_claude_seat_from_a_new_run_is_refused(snap, recorded, har
 
 # -- a Codex seat's settings --------------------------------------------------------------
 
-def test_a_codex_seat_takes_no_writable_roots_from_the_live_folders_config(
+def test_a_codex_seat_takes_no_writable_roots_from_the_live_project(
         snap, harness, monkeypatch, tmp_path):
     """Codex runs in the clone, so it never reads the live folder's `.codex/config.toml`."""
-    monkeypatch.setattr(compose, "host_script", lambda: "/env/bin/moxi-turns-codex-host")
+    monkeypatch.setattr(presets, "codex_host", lambda: "/env/bin/moxi-turns-codex-host")
+    monkeypatch.setattr(presets, "codex_host_refusal", lambda: None)
     home = tmp_path / "codex-home"
     home.mkdir()
     own, project = str(tmp_path / "own"), str(tmp_path / "project")
