@@ -635,7 +635,8 @@ def test_a_stage_that_declared_its_slices_prints_the_mark_that_sizes_a_brief(
     round_dir = tmp_path / "notes" / "rounds" / "a-fix"
     state = states.fold(log.read(log.round_log(round_dir)))
     worktree = builds.current(state, "B1")
-    tree = type(git_repo)(checking.commission_of(state, worktree)["worktree"])
+    place = checking.commission_of(state, worktree)["worktree"]
+    tree = type(git_repo)(Path(place).expanduser())
     tree.commit("work.txt", "the work")
     verdicts.record(ROUND, build_report(round_dir, tree.rev(), *SENT_BACK), by="critic")
 
