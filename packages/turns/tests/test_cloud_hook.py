@@ -371,6 +371,16 @@ def test_the_state_says_when_the_settings_switch_every_hook_off(here):
         assert ("disableAllHooks" in state.why) is not is_deciding
 
 
+def test_enable_says_that_the_settings_switch_every_hook_off_and_seals_nothing(here, capsys):
+    here.settings.parent.mkdir(parents=True, exist_ok=True)
+    here.settings.write_text('{"disableAllHooks": true}')
+    assert here.run("enable", "--expect", "-", text=here.carried.expectations) == 1
+    said = capsys.readouterr()
+    assert "disableAllHooks" in said.err and "the guards decide" not in said.out
+    assert not here.seal.exists()
+    assert json.loads(here.settings.read_text())["disableAllHooks"] is True
+
+
 def test_uninstall_takes_the_hook_and_the_seal_out(here, capsys):
     assert here.run("enable", "--expect", "-", text=here.carried.expectations) == 0
     assert harness_setup.teardown() == 0, capsys.readouterr()

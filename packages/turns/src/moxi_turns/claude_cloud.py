@@ -669,6 +669,15 @@ def _settings_doc(env: Mapping[str, str]):
         raise CloudHookError(str(exc)) from None
 
 
+def _hooks_off(data: Mapping) -> bool:
+    """Whether Claude Code's settings `data` switch every hook off."""
+    return data.get(HOOKS_OFF_KEY) not in (None, False)
+
+
+def _hooks_off_words(path) -> str:
+    return f"{path} sets {HOOKS_OFF_KEY}, so no hook runs"
+
+
 def _remove_seal(env: Mapping[str, str]) -> bool:
     """Remove the seal in `env`'s folders; whether there was one."""
     path = seal_path(env)
@@ -716,6 +725,8 @@ def enable(expectations: str, *, env: Mapping[str, str] | None = None) -> list[s
             raise CloudHookError(str(exc)) from None
         _write_settings(doc, placed)
         out = differences(runner, expected, env=placed)
+        if _hooks_off(doc.data):
+            out = [*out, _hooks_off_words(doc.path)]
         if out:
             return out
         path = seal_path(placed)
@@ -800,8 +811,8 @@ def cloud_hook(*, env: Mapping[str, str] | None = None) -> CloudHook:
         why = "; ".join(table_problems(runner))
         if not is_remote(given):
             why = "this isn't a Claude Code cloud session"
-        elif data.get(HOOKS_OFF_KEY) not in (None, False):
-            why = f"{settings_file(given)} sets {HOOKS_OFF_KEY}, so no hook runs"
+        elif _hooks_off(data):
+            why = _hooks_off_words(settings_file(given))
         elif not all(os.path.isfile(w) for w in (words[0], words[2])):
             why = "the program the hook names is gone"
         elif not why:
