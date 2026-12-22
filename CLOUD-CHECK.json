@@ -1,0 +1,17 @@
+{
+  "tip": "b3267010f99c1264fd4849a55aa04377614eb98c",
+  "base": "87d4d69cde5770602a1775846aa4f6ce2ec0c346",
+  "command": "uv run --locked moxi-dev check --base 87d4d69cde5770602a1775846aa4f6ce2ec0c346",
+  "exit": 0,
+  "packages": {
+    "rounds": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "rounds": 5
+  },
+  "duration_s": 1308,
+  "notes": "rounds: 8731 passed, 5 skipped; browser tests ran (Playwright chromium 1243 symlinked as 1248). git 2.43.0 (PPA blocked), older than 2.54; memory not capped (no systemd user manager)."
+}
