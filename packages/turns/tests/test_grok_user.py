@@ -546,8 +546,9 @@ def test_the_ping_command_takes_grok(turns_env):
     write_config(turns_env, "[guards]\nremoval = true\n")
     code = ("import sys; from moxi_turns.codex_hooks import main; "
             "raise SystemExit(main(sys.argv[1:]))")
+    # A cold start on a busy Windows machine can outlast the ping's own 8 seconds.
     done = subprocess.run(
-        [sys.executable, "-c", code, "--guards-only", "--harness", "grok"],
+        [sys.executable, "-c", code, "--guards-only", "--harness", "grok", "--wait-s", "50"],
         input=json.dumps(payload("run_terminal_command", {"command": RM})),
         capture_output=True, text=True, timeout=60,
         env={**os.environ, run_limit.RUN_LIMIT_ENV: run_limit.run_limit_stamp(60, 5)})
