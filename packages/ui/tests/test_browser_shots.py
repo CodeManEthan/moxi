@@ -15,6 +15,15 @@ import pytest
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(240, method="thread")]
 
 
+@pytest.fixture(autouse=True)
+def on_chromium(request) -> None:
+    """The runner starts chromium itself, whatever `--ui-browser` names, so a run on
+    another engine, which may have no chromium installed, leaves these tests to it."""
+    engine = request.config.getoption("--ui-browser")
+    if engine != "chromium":
+        pytest.skip(f"moxi ui shots runs in chromium, and this run uses {engine}")
+
+
 def git(root: Path, *args: str) -> str:
     return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
                            *args], cwd=root, check=True, capture_output=True,
