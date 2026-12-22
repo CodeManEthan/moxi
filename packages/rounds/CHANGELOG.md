@@ -30,6 +30,12 @@
   stalls and held jobs of a round that ended or is no longer listed end. An install
   that is behind still gets one notice per prefix, host and step owner, and its steps
   are not stalls. The pass that tells reads each repo's open builds once.
+- `moxi rounds queue` says under each queue how many of the repo's builds aren't
+  completed, started or not, and in how many rounds; the started ones by step (building,
+  being fixed, in checks, waiting to land, quiet); and how many are new, landed and
+  dropped since a time, with the sum that bridges the two and whose the builds started
+  since are. `--since` sets the time (6 hours back by default), and `--json` prints the
+  figures alone, as data.
 - A project with no shot runner of its own can set `render.command` to `moxi ui shots`
   (moxi-ui), whose index `moxi rounds render` takes as any command's. The README's "The
   render index" points to the line to copy.

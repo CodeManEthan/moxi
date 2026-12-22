@@ -72,7 +72,7 @@ lower-case letters, digits and `-`.
 |---|---|
 | `moxi rounds open ROUND --description TEXT [--flow NAME] [--record PTR] [--inherits S<n>[,...]] [--lead NAME] [--checklist LIST\|none]` | open a round: make its folder and record what it is for and its flow; `--record` points to where the operator gave the go, `--inherits` names the standing rulings it starts from, `--lead` the agent who leads it (see A round's lead), and `--checklist`, for a flow with no design step, the checklist items that apply (see A project's checklist) |
 | `moxi rounds next [ROUND] [--json]` | what is done next: the step the round is at, then the first step not done of each other stage and each other step of the round's own that is ready, each with who does it, what they read, the command that completes it and what it waits for; with no round, in a build's worktree, the round of the open build on the branch checked out there |
-| `moxi rounds queue [--repo KEY] [--resume \| --drop-undelivered]` | show each queue project's queue, its lander, a pause, the running batch, members and unresolved notice sources; start a lander where a member waits and none runs; with `--resume`, lift a pause; with `--drop-undelivered`, explicitly resolve every listed notice by appending dropped records without deleting the log |
+| `moxi rounds queue [--repo KEY] [--resume \| --drop-undelivered] [--since WHEN] [--json]` | show each queue project's queue, its lander, a pause, the running batch, members and unresolved notice sources; start a lander where a member waits and none runs; with `--resume`, lift a pause; with `--drop-undelivered`, explicitly resolve every listed notice by appending dropped records without deleting the log; under each queue, how many of the repo's builds aren't completed, started or not, and in how many rounds, the started ones by step, and how many are new, landed and dropped since `--since` (6 hours back by default); `--json` prints those figures alone, as data (see Builds not completed) |
 | `moxi rounds line --first ROUND STAGE [--as NAME]` | raise a waiting check ticket's priority above its peers and record who set it; while a part of that build's pre-check holds a place, its run's next ticket takes the priority, and where none follows the raise is refused |
 | `moxi rounds line --hold REPO --name NAME [--workers N] [--wait-s S] -- COMMAND...` | run a command of your own in one place of the machine's check line, in this folder, and exit as it did; with `--wait-s`, give up after that many seconds in line, with nothing run and exit code 3 (see The machine's check lock) |
 | `moxi rounds land --repo KEY` | run a queue project's lander; `finish`, `next` and `queue` start it, and it exits at once when another holds the repo's lock |
@@ -2665,6 +2665,90 @@ to false and the timer still closes install steps, retries lander notices, Lande
 lines and the stall notices comms already accepted, and starts ready stages, but it
 reads no round for stalls and records none. `moxi rounds list`, `moxi rounds next`
 and the Rounds page then show no stall, those found before included.
+
+### Builds not completed
+
+Under each queue, `moxi rounds queue` counts the repo's builds:
+
+```
+not completed: 176 builds in 47 rounds: 45 started, 131 not started
+started: 7 building, 2 being fixed, 21 in checks, 9 waiting to land, 6 quiet
+since Dec 21 6:08 PM: 35 new, 42 landed, 0 dropped (183 + 35 - 42 - 0 = 176)
+  started since: 46, by planner 31, architect 10, critic 5; 5 of them in rounds that only fix
+```
+
+A build is one commission of one stage, in the repo its commission names, whichever
+project's round holds it. A stage commissioned again after its build was dropped is a
+new build; a fix pass or a merge commissions nothing and is none. A build ends once:
+landed at the first of `finish.done` and `queue.landed`, or dropped at its
+`build.dropped`, at its round's close or drop while it is open, or at a new commission of
+its stage. What comes after the end counts for nothing, a landing recorded after the
+round's drop included.
+
+Not completed is every build that hasn't landed, in a round that is open. A started one
+is commissioned, and neither landed nor dropped. One not started is a stage of the
+round's newest frozen design in this repo with no open and no landed build, unless a
+ruling took it out of the plan. A stage that is a round of its own is counted in that
+round, and no list kept outside the rounds is counted. The rounds are the ones those
+builds belong to.
+
+Each started build is in one step, the first of these that fits:
+
+1. waiting to land: a member of the queue, as the members list shows it (one set aside
+   by a presence hold is not);
+2. quiet: nothing was recorded for the build in 12 hours or more, an event of its
+   round's log that names its stage, from its commission on (an event of the whole
+   round or of another stage is not);
+3. being fixed: its newest build verdict is `fold-first`;
+4. in checks: its newest build verdict is `publishable`;
+5. building: it has no build verdict yet.
+
+Quiet says only that nothing was recorded; the command doesn't guess why.
+
+The third line is worked out from the events' times alone: the builds not completed at
+the time, plus the new ones, less those landed and those dropped after it. A build is
+new when a design first plans it or, with no plan, when it is commissioned. It is
+dropped when it leaves the count without landing: its build is dropped and no design
+plans the stage, the stage leaves the plan before it starts, or its round ends. A
+planned stage whose build is dropped goes back to not started, and is neither dropped
+nor new when it is commissioned again. When the sum is not the number not completed,
+which an ending stamped before its beginning by a clock set back can make, the line says
+`these don't add up` in place of the sum, every other line is printed, and the command
+exits 1.
+
+The last line counts the builds commissioned after the time, landed or not, so one
+planned before it is in this figure and isn't new. Each is
+counted by its round's lead, else its round's project's lead, else the name its
+commission recorded. A round only fixes when its flow has no design step now.
+
+`--since WHEN` is an ISO time, UTC when it names no zone, or a length back from now: a
+whole number and `m`, `h` or `d`, as `90m`, `6h` or `2d`, counted in elapsed time.
+Left out, it is 6 hours back. A standing ruling's id, a time after now and anything else
+are refused (exit 2) before anything is changed or a lander started. The time is shown in
+the zone and clock Moxi's config sets.
+
+`--json` prints one object and nothing else, and starts no lander: `computed`, and
+`repos`, one object a repo with:
+
+- `repo`, `since`, `not_completed`, `rounds`, `rounds_started` (how many of those rounds
+  have a build started), `started`, `not_completed_at_since` and `adds_up`;
+- the builds by name: `steps` (`building`, `being_fixed`, `in_checks`,
+  `waiting_to_land`, `quiet`), `not_started`, `new`, `landed`, `dropped` and
+  `started_since`;
+- `started_by` (each name with its count of `started_since`), `started_in_fix_rounds`
+  and `unread`.
+
+A build there is `round`, `stage`, `flow` (its round's now), `commissioned_at` (null
+while not started), `ended_at` (null while not completed) and `added_by` (null where no
+lead and no commission names anyone), its times UTC. `steps` and `started_since` are in
+commission order, and the other lists in the order their builds were new. `--json` is
+refused with `--resume` or `--drop-undelivered`.
+
+The figures read every round's log of every project once, and ask git and GitHub
+nothing. A log that can't be read is named on a line of its own, `not counted: ROUND,
+its log can't be read: REASON` (three at most, then how many more; `unread` holds them
+all), and nothing of it is counted; a project whose rounds folder can't be worked out is
+named the same way. Neither changes the exit code.
 
 ### Throughput
 
