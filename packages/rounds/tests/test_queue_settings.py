@@ -84,6 +84,32 @@ def test_ci_server_error_minutes_is_a_whole_number_of_at_least_0(text, key):
     assert "whole number of at least 0" in error.problem
 
 
+def test_let_finish_minutes_is_10_unless_a_project_or_the_defaults_say_otherwise(
+        write_config):
+    write_config('[defaults]\nlet_finish_minutes = 240\n\n'
+                 + project('let_finish_minutes = 0') + project("", "proj-b"))
+    read = settings.load()
+    assert settings.build_setting(read, "proj-a", "let_finish_minutes") == 0
+    assert settings.build_setting(read, "proj-b", "let_finish_minutes") == 240
+    write_config("")
+    assert settings.build_setting(settings.load(), "proj-a", "let_finish_minutes") == 10
+
+
+@pytest.mark.parametrize(("value", "words"), [
+    ("-1", "whole number from 0 to 240"), ("241", "whole number from 0 to 240"),
+    ("true", "not an int"), ('"ten"', "not an int")])
+@pytest.mark.parametrize("place", ["defaults", "project"])
+def test_let_finish_minutes_is_a_whole_number_from_0_to_240(value, words, place):
+    if place == "defaults":
+        text, key = f"[defaults]\nlet_finish_minutes = {value}\n", "defaults.let_finish_minutes"
+    else:
+        text = project(f"let_finish_minutes = {value}")
+        key = "projects.proj-a.let_finish_minutes"
+    error = refusal(text)
+    assert error.key == key
+    assert words in error.problem
+
+
 def test_a_queue_project_whose_check_names_no_scoped_command_is_refused():
     error = refusal(project('land = "queue"\ncheck = { command = "make check" }'))
     assert error.key == "projects.proj-a.land"

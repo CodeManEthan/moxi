@@ -1,5 +1,7 @@
-"""What `moxi rounds queue` says of a repo's queue, as lines: whether a lander runs, a
-pause and its reason, a wait on something outside the queue, each running batch and its
+"""What `moxi rounds queue` says of a repo's queue, as lines: whether a lander runs, the
+critical hold while it is on, the member it is for and where that member is, and each
+batch it lets finish first, with its estimated CI left and when it is ended if still
+running (`hold_lines`), a pause and its reason, a wait on something outside the queue, each running batch and its
 CI reading, the batch below a stacked batch, the stack's count when members wait at its
 cap, what keeps members from a batch beside a hunt and whether urgent ones stack on the
 beside batch (`beside_line`), or the CI run it waits on to end,
@@ -23,7 +25,7 @@ from collections.abc import Callable
 
 from moxi import times
 
-from . import queue_file, queue_log, retesting, telling, write
+from . import critical_hold, queue_file, queue_log, retesting, telling, write
 
 #: How many of the messages that reached no name are listed, newest last.
 UNDELIVERED_SHOWN = 5
@@ -47,6 +49,7 @@ def lines(queue: queue_file.Queue, *, lander_runs: bool,
         said.append(f"lander: started ({started}), since a member waits and none ran")  # noqa: MX7 -- started is the service action's words
     else:
         said.append("lander: running" if lander_runs else "lander: none running")
+    said.extend(hold_lines(queue, now_s))
     if queue.paused is not None:
         said.append(f"paused: {queue.paused}")
         said.append(f"  fix: moxi rounds queue --repo {queue.repo} --resume, once that is "
@@ -137,6 +140,29 @@ def lines(queue: queue_file.Queue, *, lander_runs: bool,
             said.append(f"main's full run at {str(one.get('head'))[:12]} {what}, "
                         "and the ci setting names no ref to push it to")
     return said + told_lines(queue)
+
+
+def hold_lines(queue: queue_file.Queue, now_s: float) -> list[str]:
+    """While the critical hold is on (`queue_file.Queue.critical_hold`), the line that
+    names the member it is for and where it is, then one for each running batch the
+    open hold lets finish first: its CI left as recorded less the time since, in whole
+    minutes, and when it is ended if still running. None while the hold is off."""
+    found = queue.critical_hold()
+    if found is None:
+        return []
+    where = "waiting" if found.batch is None else f"in batch {found.batch.id}"
+    said = [f"critical hold: {found.member.name} {found.member.stage} ({where}); "
+            "other batches wait"]
+    hold = critical_hold.open_hold(queue)
+    for batch in queue.running_batches():
+        record = critical_hold.decision(batch, hold)
+        if record is None or record.get("decision") != critical_hold.FINISH:
+            continue
+        since = max(0.0, now_s - float(record.get("at_s") or now_s))
+        left = max(0.0, float(record.get("left_s") or 0) - since)
+        said.append(f"batch {batch.id} finishing first: about {round(left / 60)} min "
+                    f"left, ended at {times.clock(record.get('until'))} if still running")
+    return said
 
 
 def move_lines(queue: queue_file.Queue) -> list[str]:
@@ -417,5 +443,5 @@ def _fix(record: dict) -> str | None:
     return None
 
 
-__all__ = ["UNDELIVERED_SHOWN", "lines", "beside_line", "candidates_run", "landing_line",
-           "spell_line", "told_lines"]
+__all__ = ["UNDELIVERED_SHOWN", "lines", "beside_line", "candidates_run", "hold_lines",
+           "landing_line", "spell_line", "told_lines"]
