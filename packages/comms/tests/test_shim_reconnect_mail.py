@@ -428,8 +428,7 @@ def test_two_restarts_inside_one_turn_put_it_in_once(rig):
 def test_a_digest_of_several_one_of_them_held_is_acked_whole(rig):
     shim = _shim(rig)
     plain = _send(rig, shim, "PLAIN-ONE")
-    code, out = rig.send(Q, "HELD-ONE", "--held", sender=SENDER)
-    assert code == 0, out
+    _held_waiting(rig, "HELD-ONE")
     shim._send_turn()                      # the person's turn ends: held mail is released
     assert wait_until(lambda: len(shim.held_ids) == 2, PROC_WAIT_S)
     held = next(m for m in shim.held_ids if m != plain)
@@ -717,8 +716,7 @@ def test_a_copy_in_the_gap_and_a_launch_that_ends_leave_it_to_the_next_session(
 @pytest.mark.parametrize("released_by", ["turn-end", "compaction"])
 def test_a_held_row_handed_after_the_install_is_reopened_or_acked(rig, released_by):
     shim = _shim(rig)
-    code, out = rig.send(Q, MARK, "--held", sender=SENDER)
-    assert code == 0, out
+    _held_waiting(rig, MARK)
     shim._send_turn(answered=True)         # a release point hands the held row
     assert wait_until(lambda: shim.queue, PROC_WAIT_S)
     (mid,) = [str(p["message_id"]) for p in shim.queue]
@@ -752,6 +750,8 @@ def test_a_refused_reopening_is_tried_again_after_the_wait(rig, gate):
 
 
 def _held_waiting(rig, text="HELD-WAITING") -> str:
+    """A `--held` message, once the daemon has its row. The send returns before that, and
+    a turn end the daemon reads first releases nothing of it."""
     code, out = rig.send(Q, text, "--held", sender=SENDER)
     assert code == 0, out
     assert wait_until(lambda: _rows(rig), PROC_WAIT_S)
@@ -788,6 +788,39 @@ def test_a_turn_end_sent_again_keeps_its_marks(rig, gate, report):
         assert not wait_until(lambda: _handed_again(rig, waiting), timeout=1.0), \
             "the repeat releases nothing"
     assert not shim.boundary_owed and not shim.unreported_handled
+
+
+def test_a_turn_that_ends_while_a_refused_one_is_sent_again_names_only_its_own(
+        rig, gate, monkeypatch):
+    """The step sends a refused `turn_ended` again, and the next turn ends while that is
+    under way: its own `turn_ended` waits, and names only its own digest."""
+    shim, first = _in_turn(rig)
+    second = _send(rig, shim, "SECOND-ONE")
+    refused = gate.refuse("turn_ended", _naming(rig, first))
+    again = gate.hold("turn_ended", _naming(rig, first), before=True)
+    named: list = []
+    books_end = rig.daemon.books.turn_ended
+
+    def turn_ended(name, handled, unhandled):
+        named.append((list(handled), list(unhandled)))
+        return books_end(name, handled, unhandled)
+
+    monkeypatch.setattr(rig.daemon.books, "turn_ended", turn_ended)
+    one = shim.in_hand.digest[first]
+    assert "SECOND-ONE" in shim.on_turn_boundary(answered=True)
+    assert refused.calls
+    two = shim.in_hand.digest[second]
+    step = _thread(_tick_until, shim, again.at.is_set)
+    assert again.at.wait(PROC_WAIT_S)
+    end = _thread(shim._complete_turn, answered=True)
+    assert wait_until(lambda: second in shim.in_hand.answered, PROC_WAIT_S)
+    end.join(0.5)                          # sent beside the other, it is through by now
+    again.go.set()
+    for t in (step, end):
+        t.join(PROC_WAIT_S)
+        assert not t.is_alive() and not t.errors
+    assert named == [([one], []), ([two], [])]
+    assert _acked(rig, first) and _acked(rig, second) and not shim.boundary_owed
 
 
 def test_a_late_ack_releases_no_waiting_mail_and_reads_delivered(rig):

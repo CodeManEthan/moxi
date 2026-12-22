@@ -627,6 +627,42 @@ def test_an_owed_real_boundary_keeps_the_next_failed_hand_in_unmarked_and_releas
     assert a.shim.boundary_owed is False
 
 
+def test_a_turn_end_still_under_way_is_not_sent_again_by_the_tick(
+        rig, adapter, endpoints, frames, monkeypatch):
+    """The daemon takes its time over a `turn_ended`, and the idle loop's check comes
+    meanwhile: the report is under way, not refused, so it goes out once."""
+    ep = endpoints()
+    a = adapter()
+    assert found(a, ep)
+    send(rig, "acked once")
+    (mid,) = awaiting(a)
+    client = a._headless_daemon()
+    real_call, real_reopen = client.call, a.shim.reopen
+    under_way, checked = threading.Event(), threading.Event()
+    checks: list = []
+
+    def call(method, params=None, **kw):
+        if method == "turn_ended" and not under_way.is_set():
+            under_way.set()
+            assert checked.wait(PROC_WAIT_S)
+        return real_call(method, params, **kw)
+
+    def reopen():
+        during = under_way.is_set()
+        real_reopen()
+        if during:                         # the check waits next, for the adapter's lock
+            checks.append(1)
+            checked.set()
+
+    monkeypatch.setattr(client, "call", call)
+    monkeypatch.setattr(a.shim, "reopen", reopen)
+    ep.end_turn("answer")
+    assert wait_until(lambda: len(checks) >= 3), "checks during the report and after it"
+    assert wait_until(lambda: not store_rows())
+    assert turn_frames(frames, "handled_ids") == [mid]
+    assert len(frame_kinds(frames, "turn")) == 1, "one turn end, one release point"
+
+
 def test_a_waits_ended_frame_never_reports_a_failed_hand_in(
         rig, adapter, endpoints, frames, monkeypatch):
     ep = endpoints()

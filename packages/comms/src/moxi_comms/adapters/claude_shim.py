@@ -668,6 +668,12 @@ class ClaudeShim:
         self.boundary_owed = False
         #: Whether that owed turn end was answered: the report that carries it says so.
         self.answered_owed = False
+        #: The daemon refused or didn't answer the last `turn_ended` of this binding, so
+        #: `reopen` sends it again. One still under way is not owed yet.
+        self.turn_refused = False
+        #: One `turn_ended` at a time: the next names only what the last one left. Taken
+        #: before `_lock`, never under it.
+        self._turn_sending = threading.Lock()
         #: The digests handed apart from the boundary digest above (interrupt mail steered into
         #: a running turn), by the digest id they were handed as: their message ids and
         #: the hold they went in under. Each settles on its own, from its own outcome,
@@ -1263,6 +1269,7 @@ class ClaudeShim:
         self.unreported_handled, self.unreported_unhandled = [], []
         self.boundary_owed = False
         self.answered_owed = False
+        self.turn_refused = False
 
     def _complete_turn(self, *, failed: bool = False, answered: bool = False,
                        hand_in_failed: bool = False) -> None:
@@ -1331,7 +1338,20 @@ class ClaudeShim:
         owed to the daemon: the frame then carries that boundary, unmarked, and
         `answered` when it was answered. A refused or unanswered frame is owed to this
         binding, and `reopen` sends it again after `binding.REOPEN_RETRY_S`; a handled
-        digest it took settles its answered ids (`InHand.acked`)."""
+        digest it took settles its answered ids (`InHand.acked`). One frame goes at a
+        time: `reopen` runs on another thread than the turn ends."""
+        with self._turn_sending:
+            self._send_turn_now(answered=answered, hand_in_failed=hand_in_failed)
+
+    def _send_turn_again(self) -> None:
+        """The `turn_ended` the daemon refused or didn't answer, once more with its marks,
+        unless a turn's end carried it meanwhile."""
+        with self._turn_sending:
+            if self.turn_refused:
+                self._send_turn_now(answered=False, hand_in_failed=True)
+
+    def _send_turn_now(self, *, answered: bool, hand_in_failed: bool) -> None:
+        """One `turn_ended`, under `_turn_sending`."""
         with self._lock:
             if not hand_in_failed:
                 self.boundary_owed = True
@@ -1367,10 +1387,14 @@ class ClaudeShim:
         except DaemonError as exc:
             log.warning("turn end for %s not reported: %s; it is sent again", identity,
                         exc)
-            self.in_hand.wait(binding.REOPEN_RETRY_S)
+            with self._lock:
+                if binds == self.in_hand.binds:
+                    self.turn_refused = True
+                    self.in_hand.wait(binding.REOPEN_RETRY_S)
             return
         with self._lock:
             if binds == self.in_hand.binds:
+                self.turn_refused = False
                 self.unreported_handled = [d for d in self.unreported_handled
                                            if d not in handled]
                 self.unreported_unhandled = [d for d in self.unreported_unhandled
@@ -1466,11 +1490,10 @@ class ClaudeShim:
             if self.offline or self._stop.is_set() or not self.in_hand.may_try():
                 return
             client, binds, identity = self._client, self.in_hand.binds, self.identity
-            owed = bool(self.unreported_handled or self.unreported_unhandled
-                        or self.boundary_owed)
+            refused = self.turn_refused
             copies = self.in_hand.copy_ids()
-        if owed:
-            self._send_turn(hand_in_failed=True)
+        if refused:
+            self._send_turn_again()
         failed = False
         for mid in copies:
             with self._lock:

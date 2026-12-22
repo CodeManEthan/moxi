@@ -762,9 +762,7 @@ def test_a_digest_of_several_one_of_them_held_is_acked_whole_and_none_repeats(
     adapter.start()
     assert wait_until(lambda: turns.bound(rig), LIVE_S)
     plain = turns.send(rig, "PLAIN-ONE")
-    code, out = rig.send(turns.qualified, "HELD-ONE", "--held",
-                         sender=dict(name="main", scope="proj-a"))
-    assert code == 0, out
+    _held_waiting(rig, turns, "HELD-ONE")
     session.start_turn()                   # the person's turn: its end releases held mail
     assert wait_until(lambda: adapter.turn_open, LIVE_S)
     session.end_turn("answer")
@@ -1112,9 +1110,7 @@ def test_a_held_row_handed_after_the_install_is_reopened_or_acked(
     adapter, session = turns.adapter, turns.session
     adapter.start()
     assert wait_until(lambda: turns.bound(rig), LIVE_S)
-    code, out = rig.send(turns.qualified, MARK, "--held",
-                         sender=dict(name="main", scope="proj-a"))
-    assert code == 0, out
+    _held_waiting(rig, turns, MARK)
     session.start_turn()
     assert wait_until(lambda: adapter.turn_open, LIVE_S)
     session.end_turn("answer")             # a release point: the held row is handed
@@ -1168,7 +1164,9 @@ def test_a_refused_turn_end_is_sent_again_after_the_wait_and_acks(rig, turns, ga
 
 
 def _held_waiting(rig, turns, text="HELD-WAITING") -> str:
-    """A `--held` message to the bound name: it waits for a release point."""
+    """A `--held` message to the bound name, once the daemon has its row: it waits for a
+    release point. The send returns before that, and a turn end the daemon reads first
+    releases nothing of it."""
     code, out = rig.send(turns.qualified, text, "--held",
                          sender=dict(name="main", scope="proj-a"))
     assert code == 0, out
