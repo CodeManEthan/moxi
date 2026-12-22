@@ -4327,6 +4327,9 @@ def test_a_replacement_fix_jobs_first_run_inherits_the_old_jobs_hand_off(
 @pytest.mark.parametrize(("ended", "inherits"), [
     ((), True),
     (("rate-limited", "rate-limited"), True),
+    (("synthetic-error",), True),
+    (("rate-limited", "synthetic-error"), True),
+    (("synthetic-error", "done"), False),
     (("done", "rate-limited"), False),
     (("rate-limited", "done"), False),
 ])

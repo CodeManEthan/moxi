@@ -2648,8 +2648,8 @@ with reason `handed-off`, jobs waiting `--after JOB` wait after the replacement 
 and the replacement keeps JOB's chain and hand-off path. Its first run starts from that
 file when it remains; if the file has gone, the run starts without it and its launch
 event records `handoff_missing`. A later run starts from it the same way while every run
-before it ended rate-limited. `queue show --json` exposes the replacement's
-`handoff_of` setting. A failed add changes none of these jobs.
+before it ended rate-limited or with only a synthetic error. `queue show --json` exposes
+the replacement's `handoff_of` setting. A failed add changes none of these jobs.
 
 The guard reads only rounds' fixed line. A hand-written brief with no such line, a fix
 started outside the queue, and command jobs are outside it. It keys a build by round and
@@ -3356,6 +3356,15 @@ ends `failed`; its notice gives the turn's error in one line, and jobs waiting w
 `--after` stay waiting. Claude, Codex, Grok and Muse report each answer through the same
 queued-run adapter until the first turn error, which later answers do not replace. If an
 adapter cannot tell a rate limit from another turn error, the job fails without a retry.
+
+A queued Claude run whose session contains no model request and only synthetic API-error
+replies, such as a credit balance or usage-limit error, ends `synthetic-error`, never
+`done`. The queue writes a hand-off line naming the error and its reset, leaves jobs
+waiting with `--after` bound to it, and runs it once more after usage's stated reset or
+the lane's 60-to-900-second backoff. A second synthetic-only run in a row fails the job
+and tells its owner to queue it again with `--again`. A run with a real model request
+before or after the synthetic reply keeps its ordinary outcome, as does a transcript
+read that cannot prove the narrower result.
 
 A plain harness whose process exits 0, and a slot whose end is clean, succeeds regardless
 of free text in its run log. Only the harness's structured JSON output with `is_error`

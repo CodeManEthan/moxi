@@ -14,6 +14,10 @@
 - A `keep_warm` or `recycle_on_expiry` from `[defaults]` that a Codex or OpenCode launch
   would refuse is left out of that launch with a warning, so `[defaults] keep_warm = "on"`
   no longer stops a windowed OpenCode launch.
+- A queued run whose only reply is a synthetic API error, with no model turn (a credit
+  balance or a usage limit), ends `synthetic-error`, never done. It leaves a hand-off
+  line naming the error and its reset, and runs once more after its lane's backoff or the
+  stated reset; a second such run in a row fails the job.
 - On Codex, the expiry and keep-warm asks, the watch's unread keep-warm cache check,
   `moxi launcher show` and Home's Sessions row read a session's cache with a read-only drift
   store, so `gpt-5.6-sol` and other models on a measured row read warm or cold instead of
