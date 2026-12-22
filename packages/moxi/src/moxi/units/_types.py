@@ -68,6 +68,7 @@ class UnitChange:
     entry: Mapping = field(default=_EMPTY, repr=False, compare=False)
     enabled_before: bool | None = field(default=None, repr=False)
     digest: str | None = field(default=None, repr=False)
+    program: tuple[str, ...] = field(default=(), repr=False, compare=False)
 
     @property
     def unit(self) -> str:
@@ -93,6 +94,69 @@ class Applied:
     change: UnitChange
     ok: bool
     lines: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Written:
+    """The last unit text Moxi wrote for ``module/name``.
+
+    ``digest`` identifies the declaration that produced ``text``. ``program`` is the
+    program and arguments that declaration starts, without Moxi's run gate. ``at`` is
+    the stored UTC write time. ``person`` is true only when a person answered yes to the
+    install question for this exact digest.
+
+    ``files`` holds each written file and its complete text for the core's restore path.
+    Callers normally use the other fields.
+    """
+
+    module: str
+    name: str
+    kind: str
+    text: str
+    digest: str
+    program: tuple[str, ...]
+    at: str
+    person: bool = False
+    files: tuple[tuple[Path, str], ...] = field(default=(), repr=False, compare=False)
+
+
+@dataclass(frozen=True)
+class Program:
+    """The program and arguments a supervisor unit would start now."""
+
+    ref: str
+    backend: str | None
+    argv: tuple[str, ...] = ()
+    problem: str | None = None
+
+    @property
+    def ok(self) -> bool:
+        return self.problem is None
+
+
+@dataclass(frozen=True)
+class PutBack:
+    """Files copied and restored by ``moxi.units.put_back``.
+
+    ``copies`` are the backup paths made before any change. ``restored`` are the unit
+    files changed. ``left`` are files Moxi could not change or read and that may still
+    set the program, such as a systemd drop-in outside this account's unit folder or one
+    it can't read, and files a failed restore did not reach. ``problem`` names a failed
+    read, copy, restore or supervisor step; a copy failure leaves every unit file
+    unchanged. ``ok`` holds only when the recorded program is back with nothing left.
+    """
+
+    module: str
+    name: str
+    backend: str | None
+    copies: tuple[Path, ...] = ()
+    restored: tuple[Path, ...] = ()
+    left: tuple[Path, ...] = ()
+    problem: str | None = None
+
+    @property
+    def ok(self) -> bool:
+        return self.problem is None and not self.left
 
 
 @dataclass(frozen=True)
@@ -225,10 +289,15 @@ class UnitState:
     while the backend will run it at its next time, `inactive` when it won't, `failed` only
     when the schedule itself failed (a systemd `.timer` in `failed`), never because of a run.
     `unknown` means the supervisor read that covers the unit failed, on any backend, with
-    the failure in `detail`. `since` is a wall-clock time. `log` is the hint for reading
+    the failure in `detail`; a foreign daemon of Task Scheduler may still have `enabled` and
+    `held` then, from its task XML. `since` is a wall-clock time. `log` is the hint for reading
     the unit's output (`journalctl --user -u <unit>`, a log file's path), or None.
     `enabled` is whether it starts at login or on schedule, None when the backend cannot
-    say. `wrapped` is set only for a foreign timer that a module wrapped.
+    say. `held` is set only for a foreign daemon: whether a hold `moxi.units.hold` placed
+    keeps its next start from using a changed definition, or None when it cannot be read.
+    A daemon a person disabled is not held, and neither is one a person enabled since,
+    nor one whose hold was never placed.
+    `wrapped` is set only for a foreign timer that a module wrapped.
 
     A daemon with a `socket` has a second state, kind `socket`, under its name, right
     after its own, on every backend. On systemd it reads the daemon's socket units:
@@ -300,6 +369,7 @@ class UnitState:
     wrapped: Wrapped | None = None
     epoch: str | None = None
     triggers: str | None = None
+    held: bool | None = None
 
 
 @dataclass(frozen=True)

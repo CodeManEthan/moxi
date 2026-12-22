@@ -451,8 +451,10 @@ def _hooks_lock(repo: Repo) -> Iterator[None]:
     with _QUEUES_GUARD:
         queue = _QUEUES.setdefault(os.path.abspath(path), threading.RLock())
     deadline = time.monotonic() + LOCK_WAIT_S
-    if not queue.acquire(timeout=LOCK_WAIT_S):
-        raise _busy(repo, os.getpid())
+    # a timed acquire can return a little before its timeout on Windows
+    while not queue.acquire(timeout=max(0.0, deadline - time.monotonic())):
+        if time.monotonic() >= deadline:
+            raise _busy(repo, os.getpid())
     try:
         with contextlib.ExitStack() as held:
             try:

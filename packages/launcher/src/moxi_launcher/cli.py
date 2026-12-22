@@ -49,14 +49,17 @@ launched.
     moxi launcher show SESSION_ID|REQUEST_ID --machine NAME [--json]
     moxi launcher signins [--harness H]... [--machine NAME] [--json]
     moxi launcher serve
-    moxi launcher queue add [--brief-file FILE | --command -- ARGV...] [--id ID]
+    moxi launcher queue add [--brief-file FILE | --command [--watcher] -- ARGV...] [--id ID]
                       [--harness H[,H...]|any]
                       [--model M] [--effort E] [--cwd DIR] [--add-dir DIR ...] [--target T]
                       [--work W] [--after ID ...] [--one-per repo|folder] [--chain C]
                       [--notify NAME] [--notify-on failed] [--preset P]
-                      [--max-budget-usd N] [--keep-open]
+                      [--max-budget-usd N] [--hand-in-root DIR] [--stop-at-commit]
+                      [--keep-open]
                       [--wall-clock-s N] [--round R --step S [--stage B<n>]]
-                      [--again JOB] [--declaration ID] [--no-reuse] [--urgent] [--json]
+                      [--again JOB] [--handoff-of JOB] [--declaration ID]
+                      [--no-reuse | --base FILE]
+                      [--urgent] [--json]
     moxi launcher queue tick [--json]
     moxi launcher queue list [--json]
     moxi launcher queue first JOB [JOB...] [--clear] [--json]
@@ -70,7 +73,8 @@ nothing. With `--round R --step S [--stage B<n>]` either is for a round's step: 
 gives its folder (the build's worktree, or the round's folder for a round's own step)
 and its tier's model for the harness, under a typed `--model`; a typed place is refused
 (`moxi_launcher.round_step`). `declare` is the step an agent runs before it launches another agent: it tests
-the name the launch takes, checks who owns the work, records the answers and prints the
+the name the launch takes (against `declare.names`' patterns, when it holds any; a new
+lane needs `--approved`), checks who owns the work, records the answers and prints the
 mark `run --declaration ID` carries; under `declare.new_name = "approval"` a name no
 launch has used needs `--approved`, a pointer to where it was agreed. `log` lists
 launches, newest first, or with `--table` the runs, the exits, the holds, the
@@ -157,6 +161,7 @@ import sys
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
+import moxi
 from moxi import exit as codes
 from moxi import store as core_store
 from moxi import times
@@ -181,6 +186,9 @@ PRESET_WRITES = ("set", "remove")
 #: carries its own.
 _OTHER_ERRORS = {
     "StoreTooNew": ("store-too-new", "install a newer moxi-launcher"),
+    "StoreUpgradeRefused": ("store-upgrade-refused",
+                            "use or upgrade the installed Moxi, or set "
+                            f"{moxi.CHECKOUT_STORE_UPGRADE_ENV}=1 for this command"),
     "Busy": ("busy", "try again in a moment"),
     "TooLarge": ("too-large", "shorten it"),
     "SessionTaken": ("session-taken", "launch without a session id, and one is minted"),
@@ -295,8 +303,12 @@ def _round_step(args: argparse.Namespace, typed: dict, harness: str) -> dict | N
 
 
 def _run(args: argparse.Namespace, prog: str) -> int:
-    from . import api
+    from . import api, declare_guard, queue
 
+    declaration = getattr(args, "declaration", None)
+    declare_guard.refuse_undeclared(declaration)
+    if declaration is not None:
+        queue.refuse_queued_declaration(declaration)
     result = api.launch(_request(args), warn=_warn)
     out = sys.stdout if result.exit_code == codes.OK else sys.stderr
     print(result.line, file=out)
@@ -372,8 +384,13 @@ def _start_lines(plan, asked: Mapping[str, int]) -> list[str]:
 
 def _preview(args: argparse.Namespace, prog: str) -> int:
     from . import api
+    from . import key_helper
 
-    composition = api.preview(_request(args))
+    request = _request(args)
+    composition = api.preview(request)
+    key_refusal = key_helper.refusal(composition, api.child_env(request, composition))
+    if key_refusal is not None:
+        raise key_refusal
     if args.json:
         print(_dump(preview_json(composition)))
         return codes.OK
@@ -1316,10 +1333,14 @@ def _queue(args: argparse.Namespace, prog: str) -> int:
             one_per=args.one_per, chain=args.chain, notify=args.notify,
             notify_on=args.notify_on, preset=args.preset, run_limit_s=args.run_limit_s,
             run_limit_calls=args.run_limit_calls, max_budget_usd=args.max_budget_usd,
+            hand_in_root=args.hand_in_root,
+            stop_at_commit=True if args.stop_at_commit else None,
             keep_open=True if args.keep_open else None,
             wall_clock_s=args.wall_clock_s, again=args.again,
-            declaration=args.declaration, command=args.command, argv=command_argv,
-            reuse=False if args.no_reuse else None, caller_cwd=os.getcwd(),
+            handoff_of=args.handoff_of, declaration=args.declaration,
+            command=args.command, watcher=args.watcher, argv=command_argv,
+            reuse=False if args.no_reuse else None, base_brief_file=args.base,
+            caller_cwd=os.getcwd(),
             urgent=args.urgent, round=args.round, step=args.step, stage=args.stage)
         return _said(queue.add(asked), args)
     if args.action == "tick":
@@ -1453,11 +1474,33 @@ def _print_answer(out: Sequence[str], err: Sequence[str]) -> None:
         print(line)
 
 
+def _declaration_in(words: Sequence[str]) -> str | None:
+    """The `--declaration` the words of `run --machine` give, read as
+    `remote.run_words` reads it: before any `--`, the last one given; None for none."""
+    end = words.index("--") if "--" in words else len(words)
+    found = None
+    at = 0
+    while at < end:
+        flag, eq, inline = words[at].partition("=")
+        value = inline if eq else (words[at + 1] if at + 1 < end else None)
+        if flag == "--declaration" and value:
+            found = value
+            at += 1 if eq else 2
+            continue
+        at += 1
+    return found
+
+
 def _run_on(name: str, request_id: str | None, words: Sequence[str], prog: str) -> int:
-    """`run --machine NAME`: the launch handed to the launcher there."""
-    from . import api
+    """`run --machine NAME`: the launch handed to the launcher there, after the same
+    declaration checks `run` makes here."""
+    from . import api, declare_guard, queue
 
     try:
+        declaration = _declaration_in(words)
+        declare_guard.refuse_undeclared(declaration)
+        if declaration is not None:
+            queue.refuse_queued_declaration(declaration)
         done = api.launch_on(name, words, request_id=request_id)
     except _errors() as exc:
         return _refuse(prog, "run", exc)
@@ -1908,13 +1951,16 @@ def _act_parsers(verbs) -> None:
     listed.add_argument("--json", action="store_true", help="print one JSON object")
 
     watch = verbs.add_parser(
-        "watch", help="read whether the queue has stopped or a lead went cold, and tell "
-                      "each once", allow_abbrev=False,
+        "watch", help="read whether the queue has stopped, a lead went cold or a "
+                      "keep-warm cache can't be read, and tell each once",
+        allow_abbrev=False,
         description="Run one pass of the launcher's watch, as its timer does every 5 "
                     "minutes: tell the queue owner and watch.queue_stop_to when the queue "
                     "has stopped, and once more when it runs again; tell a round's lead "
-                    "whose launched session went cold with work out. It does nothing while "
-                    "watch.enabled is off.")
+                    "whose launched session went cold with work out. While watch.enabled is "
+                    "off it makes neither check. Either way it tells a launch's directors "
+                    "and the operator, once per spell, when keep-warm can't read its "
+                    "session's cache.")
     watch.add_argument("--dry-run", action="store_true",
                        help="read and print what would be told; write and send nothing")
     watch.add_argument("--json", action="store_true", help="print one JSON object")
@@ -2010,6 +2056,12 @@ def _queue_parsers(verbs) -> None:
                           "0 for no limit")
     add.add_argument("--max-budget-usd", metavar="N", type=float,
                      help="Claude's own dollar stop for a headless run")
+    add.add_argument("--hand-in-root", metavar="DIR",
+                     help="an existing folder a run past its queue stop may still write "
+                          "its .md notes in; only for a build or fix job's rounds brief")
+    add.add_argument("--stop-at-commit", action="store_true",
+                     help="hold a run to wrapping up from its first commit past its "
+                          "context notice; only for a build or fix job's rounds brief")
     add.add_argument("--keep-open", action="store_true",
                      help="a slot run stays open after its first turn, instead of its "
                           "waiter exiting it once the turn has ended")
@@ -2019,12 +2071,24 @@ def _queue_parsers(verbs) -> None:
     _round_flags(add)
     add.add_argument("--again", metavar="JOB", help="copy an ended job's brief and "
                      "settings, then lay the flags given over them")
+    add.add_argument("--handoff-of", metavar="JOB",
+                     help="replace this unended fix job from its state: left hand-off")
     add.add_argument("--declaration", metavar="ID",
                      help="accepted for compatibility but not used; the queue declares "
                           "each run for the lane that takes it")
     add.add_argument("--no-reuse", action="store_true",
                      help="launch every run fresh: never fork a fork base, hold for one or "
                           "count toward building one")
+    add.add_argument("--watcher", action="store_true",
+                     help="with --command: the command only waits and reads (a file, a "
+                          "round's state, a CI run) and then ends, with any further work "
+                          "in a job queued --after it; it counts against "
+                          "queue.watchers_max while that is above 0, and holds no folder "
+                          "place without --one-per")
+    add.add_argument("--base", metavar="FILE",
+                     help="fork the base built from this base brief, shared with every job "
+                          "of its work naming the same file; a run starts fresh while "
+                          "there is none to fork")
     add.add_argument("--urgent", action="store_true",
                      help="mark the job urgent: it is taken ahead of every waiting job "
                           "that is not urgent; an --again copy of it is urgent too")

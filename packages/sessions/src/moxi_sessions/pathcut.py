@@ -23,6 +23,9 @@ as its `between`, never before or after it: a cut can glue a word onto a secret 
 away the boundary the secret's rule needs, and only the redaction after it judges the
 text as sent.
 
+`find_loopback(text)` gives the first loopback origin the cut would make `local`, read
+by the same rule, or None, for a reader that must know whether text names one.
+
 `last_segment(path)` is a folder's own cut, which takes any path, not only one under a
 root. It splits a path on `/` and `\\` and drops the empty parts, so a trailing slash or a
 relative path cuts the same way, and gives the last part, cut to `SEGMENT_MAX_BYTES`
@@ -65,6 +68,13 @@ _LOOPBACK = re.compile(
     r"(?::\d++)?"
     r"(?:[/?#]" + RUN + r")?",
     re.IGNORECASE)
+
+
+def find_loopback(text: str) -> str | None:
+    """The first loopback origin in `text`, with its scheme, port and path as the cut
+    takes them, or None when it holds none."""
+    found = _LOOPBACK.search(text)
+    return None if found is None else found.group(0)
 
 
 def last_segment(path: str | None) -> str | None:
@@ -114,4 +124,4 @@ def cut_local(text: str, env: Mapping[str, str] | None = None) -> str:
 
 __all__ = ["DRIVE_ROOT", "LOOPBACK", "ROOT_SEGMENT", "RUN", "SEGMENT_MAX_BYTES",
            "SYSTEM_ROOTS",
-           "cut_local", "last_segment"]
+           "cut_local", "find_loopback", "last_segment"]

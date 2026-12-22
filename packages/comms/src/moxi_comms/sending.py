@@ -21,7 +21,7 @@ from moxi import exit as moxi_exit
 from moxi import modules
 
 from . import (attribution, cache, chat_address, claimfile, claimhold, config, constants, directory,
-               machine_line, policy, wire)
+               machine_line, policy, wire, words)
 from . import asks as asks_mod
 from .membership import sessions_of
 from .claimhold import AdapterMismatch, ClaimUnreachable
@@ -147,7 +147,8 @@ _ENDS = {_REFUSED: (OUTCOME_REFUSED, moxi_exit.REFUSED),
 #:   live       delivered now (a warm or fresh read, a person, or a free model);
 #:   unchecked  delivered now as `live` is, but comms has no clock to read the cache by
 #:              (`cache.NO_CLOCK_CODES`), so the delivery may wake a cold session;
-#:   held-cold  held for the recipient's next release point, its cache read cold;
+#:   held-cold  held for the recipient's next release point whose read passes, its cache
+#:              read cold or its session read `limit-blocked` (`cache.waits`);
 #:   held-flag  held because the send carried `[held]`;
 #:   waiting    the recipient is bound and its session has no endpoint, so its adapter
 #:              holds the mail until it finds one; or it is the Claude apps' chat, and no
@@ -955,9 +956,10 @@ def _send_resolved(args, ctx: Context, *, sender, operator_id, tags, reply_to,
     Every refusal is made by `_send_checks`, in its one order, before anything is
     posted; this function composes, posts and prints what the checks planned. Two
     refusals follow the checks here, because they need the composed bodies and the
-    credential: a message too long to send at all (`_bodies`) and a credential that will
-    not resolve. `--check` runs all of this and stops right before the post
-    (`_say_would_send`), so it refuses wherever send would, in send's words.
+    credential: a message `_bodies` refuses (too long to send at all, or ending in a
+    words line) and a credential that will not resolve. `--check` runs all of this and
+    stops right before the post (`_say_would_send`), so it refuses wherever send would,
+    in send's words.
 
     `author` is `moxi comms reply`'s: the referent's author, from which `_reply_targets` takes
     the recipients now that the sender is known, and says the "replying to" line. A reply
@@ -994,7 +996,7 @@ def _send_resolved(args, ctx: Context, *, sender, operator_id, tags, reply_to,
                      interrupt=plan.interrupt, expires_at=expires_at, tail=plan.tail,
                      **plan.marks)
     if bodies is None:
-        return _REFUSED             # over the cap; _bodies said why
+        return _REFUSED             # _bodies said why
     token = None
     if operator_id is not None:
         try:
@@ -1324,17 +1326,24 @@ def _say_notes(ctx: Context, plan) -> None:
 
 
 def _asleep(ctx, targets) -> dict:
-    """The Claude apps' chat among `targets` while ringing is on and no ring can wake it,
-    by the one state its address file keeps: `{name: CHAT_ASLEEP}`, else empty. Only the
-    connector's own binding of `[connector] identity` is that chat."""
+    """The Claude apps' chats among `targets` while ringing is on and no ring can wake
+    them, each by the one state its address file keeps: `{name: CHAT_ASLEEP}`, else
+    empty. Only the connector's own bindings of the names it acts for
+    (`ConnectorConfig.names`) are those chats."""
     bound = {t.label for t in targets if t.adapter == "connector"}
     if not bound:
         return {}
     connector = config.load(env=ctx.env).connector
-    if not connector.ring_chat or connector.identity not in bound:
+    if not connector.ring_chat:
         return {}
-    state = chat_address.wake_state(chat_address.read(ctx.env), connector.identity)
-    return {connector.identity: CHAT_ASLEEP} if state in chat_address.CANT_WAKE else {}
+    asleep = {}
+    for name in connector.names:
+        if name not in bound:
+            continue
+        doc = chat_address.read(name=name, names=connector.names, env=ctx.env)
+        if chat_address.wake_state(doc, name) in chat_address.CANT_WAKE:
+            asleep[name] = CHAT_ASLEEP
+    return asleep
 
 
 def _waiting_note(qualified: str, seconds, ctx) -> str:
@@ -1380,8 +1389,9 @@ class SendPlan:
     #: The recipients delivered with no clock to read their cache by, each with its read
     #: (`DELIVERY_UNCHECKED`).
     unchecked: dict = field(default_factory=dict)
-    #: Each cold recipient's lines, on a flagged send too: its `cache.hold_line`, then a
-    #: line for each `moxi.comms.hold_lines` entry that answered (`_cold_lines`).
+    #: The lines of each recipient that waits on its cache read (`cache.waits`), on a
+    #: flagged send too: its `cache.hold_line`, then a line for each
+    #: `moxi.comms.hold_lines` entry that answered (`_cold_lines`).
     cold: dict = field(default_factory=dict)
     #: Seconds from the post to the message's expiry (`--expires`, else the config's
     #: default); None: it never expires.
@@ -1417,9 +1427,9 @@ def _send_checks(args, ctx: Context, *, sender, operator_id, tags, reply_to, pro
       4. the reply checks: read the referent, then a reply to `[no reply]`, `--posture
          open` on a reply to a once ask, the open-thread
          check and the rest of the `--cap` refusals;
-      5. the cache reads: refused for a read comms cannot make, held for a cold one
-         (its lines asked of each `moxi.comms.hold_lines` entry), and the send's cold-at
-         for each recipient;
+      5. the cache reads: refused for a read comms cannot make, held for a cold one or
+         a session read `limit-blocked` (its lines asked of each
+         `moxi.comms.hold_lines` entry), and the send's cold-at for each recipient;
       6. the audience table, on the referent read in step 4;
       7. the questions (`_question_checks`): `--see` with no `--ask`, `--ask` and
          `--asks` with nothing that records them, a sentence that isn't one line, the
@@ -1659,13 +1669,14 @@ def _send_checks(args, ctx: Context, *, sender, operator_id, tags, reply_to, pro
     # ---- 5. the cache reads ---------------------------------------------------------
     # A read comms cannot make refuses the WHOLE post, exit 75, nothing posted:
     # an `unknown` verdict, a name that unbound while comms checked it, a failed query.
-    # The sender sends again in a moment. A `cold` read posts and the message waits in
-    # the queue (every adapter); a passing read delivers. `--held` reads like any
-    # send, and its recipients wait as flagged whatever the read.
+    # The sender sends again in a moment. A `cold` read, or an `unknown` one whose code is
+    # `limit-blocked`, posts and the message waits in the queue (every adapter); a passing
+    # read delivers. `--held` reads like any send, and its recipients wait as flagged
+    # whatever the read.
 
     states = [cache.kind_of(target) for target in targets]
     refused = [state for state in states
-               if state.kind not in cache.PASSING and state.kind != cache.COLD]
+               if state.kind not in cache.PASSING and not cache.waits(state)]
     absent = [state for state in states
               if state.kind == cache.NO_CACHE and state.code == cache.MODULE_ABSENT]
     if absent and config.load(env=ctx.env).cache.required:
@@ -1685,7 +1696,7 @@ def _send_checks(args, ctx: Context, *, sender, operator_id, tags, reply_to, pro
     if interrupt_typed and OPERATOR in resolved:
         notes.append(INTERRUPT_IGNORED_OPERATOR_TOOL if _tool(ctx)
                      else INTERRUPT_IGNORED_OPERATOR)
-    colds = [state for state in states if state.kind == cache.COLD]
+    colds = [state for state in states if cache.waits(state)]
     held = [] if flagged else colds
     cold = {state.target: _cold_lines(ctx, sender, state) for state in colds}
     # The send's cold-at, which the daemon reads when its own read is unknown: on every
@@ -1766,8 +1777,9 @@ def _refs(args) -> list:
 
 
 def _chat_names(ctx) -> set:
-    """The chat's names: comms' `[connector] identity`."""
-    return {config.load(env=ctx.env).connector.identity}
+    """The chat's names: every name comms' connector acts for, `[connector] identity`
+    and each of `[connector] identities`."""
+    return set(config.load(env=ctx.env).connector.names)
 
 
 def _is_chat(qualified, answer, chat) -> bool:
@@ -2803,7 +2815,8 @@ def _bodies(args, ctx: Context, resolved, reply_to, audience=None, *,
             thread_mark: str | None = None, interrupt: bool = False,
             expires_at: int | None = None, tail: str = "") -> list[str] | None:
     """The postable body for one `send`, as a one-item list, or None when it is over
-    the cap and refused; the refusal is printed here.
+    the cap, or its text or `tail` ends in a words line, and refused; the refusal is
+    printed here.
 
     The record seam declares `max_content_length`, the one cap on one message
     (`record.MAX_CONTENT_LENGTH`). Comms does not split: over the cap, nothing is sent.
@@ -2819,6 +2832,13 @@ def _bodies(args, ctx: Context, resolved, reply_to, audience=None, *,
                                     open_mark=open_mark, cap=cap, no_cap=no_cap,
                                     thread_mark=thread_mark, interrupt=interrupt,
                                     expires_at=expires_at)
+    if words.parse(args.text) or words.parse(f"{args.text}{tail}"):
+        _refuse(ctx, "words-line",
+                f"that message ends in a {words.SIGIL} line, the line that carries the "
+                "operator's exact words, and comms doesn't take one typed into a "
+                "message's text. Nothing was sent. Leave the line out, or put a line of "
+                "your own after it if you are only showing it.")
+        return None
     body = f"{line}\n{args.text}{tail}"
     limit = ctx.record.max_content_length
     if len(body) <= limit:
@@ -2981,8 +3001,8 @@ HOLD_LINES = "moxi.comms.hold_lines"
 
 
 def _cold_lines(ctx, sender, state) -> str:
-    """A cold recipient's lines: `cache.hold_line`, then each answer of a
-    `moxi.comms.hold_lines` entry, one line each, in the entries' name order. An entry
+    """The lines of a recipient that waits (`cache.waits`): `cache.hold_line`, then each
+    answer of a `moxi.comms.hold_lines` entry, one line each, in the entries' name order. An entry
     that raises or answers anything but text or None is logged and adds nothing, so a
     send never fails on one."""
     lines = [cache.hold_line(state)]
@@ -3014,8 +3034,9 @@ def _recipients(plan, ctx) -> tuple:
     `waiting` is a bound recipient whose session has no turns endpoint, as the daemon
     reports it for a binding whose adapter says so (a Claude session's), or the Claude
     apps' chat while no ring can wake it (`_asleep`); a held recipient
-    reads held, since its mail waits for a release point either way. A cold recipient's
-    reason is its lines (`SendPlan.cold`), after the `--held` NOTE on a flagged send."""
+    reads held, since its mail waits for a release point either way. A recipient that
+    waits on its cache read has its lines as its reason (`SendPlan.cold`), after the
+    `--held` NOTE on a flagged send."""
     unbound = {q for q, _tier in plan.deferred}
     held = {state.target: state for state in plan.held}
     cold_at = {}

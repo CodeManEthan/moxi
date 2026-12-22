@@ -33,7 +33,7 @@ MODULE = "memory"
 SCHEMA_RESOURCE = "settings.toml"
 
 #: The harnesses memory can index, by sessions' names for them.
-HARNESSES = ("claude", "codex", "opencode", "pi")
+HARNESSES = ("claude", "codex", "opencode", "pi", "grok", "muse", "antigravity")
 #: The least each of these counts may be.
 FLOORS = {
     "recall.max_points": 1,
@@ -43,7 +43,7 @@ FLOORS = {
     "snapshot.review_shown": 1,
 }
 #: The list keys whose every item is a path: absolute, or starting with `~`.
-PATH_LISTS = ("snapshot.marker_files", "snapshot.notes_dirs")
+PATH_LISTS = ("snapshot.marker_files", "snapshot.notes_dirs", "snapshot.repo_dirs")
 
 #: The inclusive range each bounded setting may take.
 RANGES = {"prompt_note.wait_ms": (100, 1500),

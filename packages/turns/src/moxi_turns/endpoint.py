@@ -89,13 +89,16 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from moxi import modules
 from moxi.paths import Layout
 
+from . import code as turns_code
 from . import config as turns_config
 from . import held_copy as turns_held_copy
 from . import invocations as turns_invocations
 from . import kept as turns_kept
 from . import listeners as turns_listeners
+from . import one_home as turns_one_home
 from . import report as turns_report
 from . import run_limit as turns_run_limit
 from . import tool_list as turns_tool_list
@@ -386,7 +389,11 @@ class _Holder:
 
 
 class Endpoint:
-    """The core of one endpoint."""
+    """The core of one endpoint.
+
+    Given no registry, it loads the installed listeners, and refuses to start
+    (`moxi_turns.one_home.OtherHome`) when the session's environment puts Moxi's places elsewhere than this
+    process's own."""
 
     def __init__(self, harness: Harness, *, env: Mapping[str, str] | None = None,
                  registry: turns_listeners.Registry | None = None,
@@ -394,7 +401,14 @@ class Endpoint:
         self.harness = harness
         #: The session's environment: the endpoint inherits it, and listeners get it.
         self.env: dict[str, str] = dict(os.environ if env is None else env)
+        #: Whether the files already held by this process still match its install.
+        self._code = turns_code.Held(harness.name, self.env)
         self.layout = Layout(turns_config.MODULE)
+        entries = None
+        if registry is None:
+            # The installed listeners run in this process and read its own environment.
+            entries = modules.extensions(turns_listeners.GROUP)
+            turns_one_home.refuse_other_home(entries, self.env)
         self._config = turns_config.reader(self.env)
         settings = self._config.start()          # a ConfigError here refuses the start
         #: How long a Stop waits for the stop handler's answer.
@@ -407,7 +421,7 @@ class Endpoint:
         #: The bound on an unsettled delivery or command (`PENDING_TTL_S`).
         self.pending_ttl_s = PENDING_TTL_S
         self.registry = registry if registry is not None \
-            else turns_listeners.load(env=self.env)
+            else turns_listeners.load(entries, env=self.env)
         #: The session's prompt bound: `listen.wait_ms`, or a longer bound a `prompt` row
         #: asks for this session (its `wait_ms` option). Decided once, from the
         #: session's environment, so the harness's hook waits it too.
@@ -743,6 +757,7 @@ class Endpoint:
         if closed:
             protocol.remove_lock(self.address)
         self._end_life()
+        self._code.close()
         self._closed.set()
         log.info("endpoint %s ended: %s", self.nonce, reason)
 
@@ -770,10 +785,11 @@ class Endpoint:
     def session(self) -> dict[str, Any]:
         """The `session` method's answer. `pid` is the harness process, the root of the
         session's tree; `endpoint_pid` is this process, which serves the endpoint.
-        `cache_source` and `agent_model` are the harness's report on its prompt cache
-        (the OpenCode host's), each only when the harness read it.
+        `cache_source` and `agent_model` are the host's report on its prompt cache (the
+        OpenCode host's both, the Codex host's the first), each only when it has one.
         `after_tool_dropped`, once there is one, counts per after-tool row the calls of a
         tool it names whose input and result would not fit a message."""
+        code = self.refresh_code()
         with self._lock:
             answer = {
                 "harness": self.harness.name,
@@ -786,6 +802,7 @@ class Endpoint:
                 "started": self.started_at,
                 "endpoint_version": self.version,
                 "mod_version": self.harness.mod_version,
+                "code": code,
             }
             transport = getattr(self.harness, "transport", None)
             if transport:
@@ -801,6 +818,16 @@ class Endpoint:
         if dropped:
             answer["after_tool_dropped"] = dropped
         return answer
+
+    def refresh_code(self) -> dict:
+        """Look at held code, at most once a second. Never raises."""
+        try:
+            reading = self._code.look()
+        except Exception as exc:  # noqa: BLE001 -- held-code trouble cannot stop turns
+            reading = {"state": "unknown", "packages": [], "since": None,
+                       "why": f"the held-code reading failed: {exc}"}
+        reading["asked"] = []
+        return reading
 
     def _write_hello(self) -> None:
         hello = {"address": self.address, "protocol": protocol.VERSION, **self.session()}
@@ -2373,10 +2400,18 @@ class Endpoint:
         return bool(release is not None and release(turn_id))
 
     def interaction_opened(self, record: dict[str, Any]) -> None:
-        """Record one opened interaction, tell watchers and listeners."""
+        """Record one opened interaction and tell watchers. The listeners are told by
+        `interaction_waits`, once policy has judged it."""
         with self._lock:
             self._interactions[str(record["interaction"])] = dict(record)
             self._emit(InteractionOpened(dict(record)))
+
+    def interaction_waits(self, interaction: str) -> None:
+        """Policy has judged this interaction: tell the listeners if it is still open."""
+        with self._lock:
+            record = self._interactions.get(interaction)
+            if record is None or record.get("closed_at") is not None:
+                return
             event = self._event("interaction", interaction=dict(record))
         self._ask(event)
 

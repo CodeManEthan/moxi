@@ -58,8 +58,9 @@ Moxi whose files change under a long run can't mix two versions in it. In order:
    the run as `frames.NOT_READY`, naming the line, its exit code and the end of its
    output.
 6. `frames.STARTED`; then the argv, `{root}` filled with the tree's path, runs under the
-   held place by `checking.run_held`, exactly as a run on the near side does. Its output
-   goes to a file beside the tree, which a thread streams as `frames.OUT` as it grows.
+   held place by `checking.run_held`, exactly as a run on the near side does, in a temp
+   folder of its own on this machine (`check_temp`). Its output goes to a file beside the
+   tree, which a thread streams as `frames.OUT` as it grows.
 7. **The result** (`frames.RESULT`): the exit code (None when ended at its limit), the
    duration, this machine's name and the place it held. The place frees, the tree is
    removed, and `serve` exits.

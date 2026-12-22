@@ -2,8 +2,77 @@
 
 ## Unreleased
 
+- Every long-lived turns process now reports whether it holds Moxi code or a placed
+  harness plugin from before an update. The socket `session` answer carries `code`, and
+  `moxi doctor turns` warns for old sessions with their changed packages and how to
+  restart them, while leaving an unknown reading healthy. Neither waits for installed
+  files to be compared, so a first read after an update can be unknown and a later one
+  settles it.
+- turns can open Codex's Unix-socket app-server on Windows through Winsock. The link's
+  handle is private to the process, its connect is bounded, and a failed connect closes
+  it. The doctor can ask Codex about its hook there, and the short Codex rate-limit pull
+  works there. The Codex host itself remains unavailable on Windows while its hook server
+  still needs Python's Unix-socket server.
+- An endpoint that loads the registered modules' listeners refuses to start when the
+  session's environment puts one of Moxi's places elsewhere than its own process's
+  environment does, before any listener is imported. The listeners, their threads and
+  their children read the process's environment, so they would have used another home
+  than the session's. An endpoint given a registry of its own isn't compared.
+- Grok Build's private ACP extensions now carry questions, mid-turn steering, session
+  notifications, subagents and background tasks. Client hooks registered on every session
+  give Grok pre- and after-tool points, including in always-approve mode and in subagents;
+  a covered call is denied if its guard cannot be judged. Grok's own tool names now cover
+  turns' removal, no-nested-agents, question-mode, tool-list and run-limit guards. The
+  posture check also reads every permission switch documented by Grok 1.0.116 from its
+  managed and requirements layers, including macOS MDM, and refuses unread files.
+- Grok Build can run under the shared ACP host. The host knows it by the extensions it
+  names, keeps its own update off, and ends a turn Grok began by itself on Grok's own notice.
+  Before each session it opens, a clear's included, the host reads the files Grok takes its
+  permission mode from. It refuses where one sets another mode, unless it was started with
+  `--off-posture`. The doctor has rows for the guards, the sandbox and xAI's
+  terms. A call Grok doesn't answer in time is named with Grok's name, and Grok says how to
+  sign in, that it ended before it answered, or that it didn't take its API key.
+- A permission option over ACP is named by its `optionId`, in what is read and in every
+  answer, and a guard with only `acp` entries matches a call by its ACP kind where the
+  harness's tool names are read.
+- turns runs GitHub Copilot CLI over ACP (`copilot --acp`, tested on 1.0.129). Its hooks go
+  in a plugin folder for the launch and judge every tool call, a subagent's included, on
+  Linux, macOS and Windows; a launch whose calls a guard covers is refused where they can't
+  run, and a session that loses them ends before its next prompt. Copilot's session events
+  end a turn while an attached shell still runs. The removal, no-nested-agents and question
+  mode guards cover Copilot. `moxi-turns-acp-host` takes `--mode`, `--keep-stricter`,
+  `--model` and `--agent-arg`, and reads back what it set. A covered launch is refused when
+  workflow scripts can bypass the hooks. Copilot's post-tool hook runs after-tool rows.
+- turns' new `session-facts` component tells Home which sessions are working: it draws
+  nothing and reports, in a `moxi-home-facts` event, a fact per session the Projects
+  page's `live` holds, keyed by the session's claim (`<harness>/<session id>`), with `mark`
+  and `words` `working` while a turn is open, else `idle`. It reads only turns'
+  `/api/sessions`, and nothing on the phone.
+- On Windows, turns says its Codex host doesn't run there yet. `codex_host_refusal()` gives
+  that reason, `codex_extra_installed()` says whether the `codex` extra is there, and
+  `codex_host_available()` answers False on Windows. `moxi-turns-codex-host` exits 1 with
+  the reason before it opens anything, and `moxi doctor turns` keeps the extra row `ok`
+  and adds a `Codex host` row, `off`, with the reason.
+- turns runs Codex over ACP (`codex-acp`, tested on 2.12.1), defaulting to the person's
+  installed Codex or the bundled CLI by setting. Its merged `CODEX_CONFIG` carries AIR,
+  block-form instructions, token-referenced MCP servers and process-wide trusted hooks.
+  A guarded launch turns terminal shells off only when that Codex confirms the switch,
+  and otherwise reports the uncovered input and offers interaction-point guards only.
 - A Codex, Claude, OpenCode or ACP host keeps a stop ask that lands during launch, in a
   weak-reference callback or in a Python finalizer, and repeated asks leave cleanup whole.
+- The Codex host offers `clear` on a session with no window: it opens a new thread on the
+  same app-server (`thread/start` with `sessionStartSource` `clear`), moves the session to
+  it once Codex has taken its first item, and follows it with one `Ready(clear)`. A clear
+  that fails before that leaves the session on its old thread. The new thread's first turn
+  gets the start text of a cleared session, its MCP servers are settled, and with
+  `stop_shells` the old thread's background terminals are stopped.
+- In a Codex window the host refuses a delivery with `refuse_draft`, and a `clear`, with
+  `draft`: what is typed there can't be read. A delivery with `refuse_draft` went in
+  before. Every other act in a Codex window works as it did, and `facts` still reads
+  `draft` false and `box` null there.
+- The Codex host's `session` answer carries `cache_source`, the `sessions` folder of its
+  Codex home.
+
 - turns runs Muse Code over ACP (`muse acp`, tested on 1.5.1). Its hooks go in a hook file
   of turns' own for the launch, beside yours, and judge every tool call; a launch whose
   calls a guard covers is refused where they can't be placed, and a turn ends when none
@@ -21,7 +90,18 @@
   of OpenCode's own tools and turns' OpenCode plugin won't load in it. The launch and
   `moxi doctor turns` give the same reason and the way out. A launch waits up to 180 seconds
   for OpenCode to install what its plugins need.
+- Interface 9 adds `shell_paths`, the paths a shell command's text names: as written, and as
+  its own assignments, literal `cd` and globs settle them, in sh, PowerShell and cmd.
+  `ShellPath.near` says where one meets a folder, by text alone, and `glob_links` finds,
+  within fixed limits, the globs a symbolic link carries elsewhere. A guard that protects a
+  folder reads commands with these in place of a reader of its own. `shell_paths` charges
+  each step by the length of the path it handles, keeps a working directory a `cd` joins
+  within a fixed length, and counts the realpath a guard takes of a settled path. Past that
+  bound it stops resolving, and the paths as written are still all there.
 - A time limit on an OpenCode command ends everything the command started, on Windows too.
+- The `interaction` listener event for an open permission prompt or question comes only
+  once policy has judged the request and left it open. A listener is no longer told that a
+  request a guard allows or denies is waiting; it still hears of it when it closes.
 
 ## 0.2.12 (2026-12-19)
 

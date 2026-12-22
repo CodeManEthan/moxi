@@ -15,6 +15,12 @@ one after another:
 A session that ends with ssh's own failure (exit 255) or gives no answer within
 `connect_timeout_s` plus `END_AFTER_S` means the machine doesn't answer, and the steps
 after it don't run. `check_many` asks several machines at once, at most `PARALLEL`.
+
+A far session stays open until the far sshd hears that ssh has ended. ssh says so in its
+last bytes, which a ProxyCommand jump (an ssh of its own) still has to carry when ssh
+exits, so `ssh_argv` gives the jump a bounded grace to finish those bytes. An ssh that
+must be stopped is signalled alone first, so the jump still gets that grace.
+
 Nothing here reads or sets the environment ssh runs in: the ssh agent and the user's ssh
 config are the user's own.
 """
@@ -40,6 +46,9 @@ from .record import CMD, LINUX, MACOS, POSIX, POWERSHELL, WINDOWS, Machine
 SSH_FAILED = 255
 #: How long past `connect_timeout_s` a session may run before it is ended, in seconds.
 END_AFTER_S = 15
+#: How long, in seconds, Moxi lets an ssh it must stop end by itself, with the jump it goes
+#: through, before anything stronger.
+SSH_END_GRACE_S = 3
 #: The most machines `check_many` asks at once.
 PARALLEL = 8
 #: The far command whose answer tells the three shells apart.
@@ -109,7 +118,15 @@ def ssh_argv(machine: Machine, command: str, *, options: Sequence[str] = ()) -> 
     as given, `-T`, `BatchMode=yes`, `ConnectTimeout` (`connect_timeout_s` rounded up, at
     least 1), `ControlMaster=no` and `ControlPath=none`, then each of `options` (a
     `Key=value` string) as one more `-o`, then its `host` and `command`. Raises
-    `ValueError` for a machine with `reach = "none"`."""
+    `ValueError` for a machine with `reach = "none"`.
+
+    On Linux and macOS those words come after a small Python supervisor. It starts ssh
+    with SIGHUP ignored in a process group of its own, which the ProxyCommand inherits.
+    Once ssh exits, the supervisor gives that group `SSH_END_GRACE_S` to carry ssh's
+    goodbye, then ends any survivor. An interrupt reaches ssh alone first, so the jump
+    can still carry the goodbye. A supervisor killed outright, alone or with its process
+    group, has ssh and its jump ended the same way, in the same time. A client that can't be run here gets no supervisor, so
+    starting it raises `OSError`, which `unreached` reads."""
     if not machine.by_ssh:
         raise _no_ssh(machine)
     connect_s = max(1, math.ceil(float(machine.connect_timeout_s)))
@@ -117,7 +134,11 @@ def ssh_argv(machine: Machine, command: str, *, options: Sequence[str] = ()) -> 
             "-o", "ControlMaster=no", "-o", "ControlPath=none"]
     for option in options:
         argv += ["-o", option]
-    return [*argv, machine.host, command]
+    argv += [machine.host, command]
+    if sys.platform == "win32" or shutil.which(machine.ssh[0]) is None:
+        return argv
+    return [sys.executable, "-m", "moxi_machines._ssh_session",
+            str(SSH_END_GRACE_S), *argv]
 
 
 def client_found(machine: Machine) -> bool:
@@ -183,11 +204,13 @@ def bound_s(machine: Machine) -> float:
 
 def _session(machine: Machine, command: str) -> tuple[subprocess.CompletedProcess, float]:
     """One session to `machine`, its result and how long it took. Raises `_Gone` when
-    it reached nothing."""
+    it reached nothing. One that outruns its bound has its ssh signalled alone first, so
+    the far session closes too."""
     bound = bound_s(machine)
     started = time.monotonic()
     try:
-        done = proc.run(ssh_argv(machine, command), timeout_s=bound)
+        done = proc.run(ssh_argv(machine, command), timeout_s=bound,
+                        leader_grace_s=SSH_END_GRACE_S)
     except OSError as exc:
         raise _Gone(unreached(machine, error=exc)) from None
     except subprocess.TimeoutExpired:
@@ -313,7 +336,7 @@ def line(machine: Machine, checked: Checked) -> str:
             f"{differs_fix(machine, checked)}")
 
 
-__all__ = ["SSH_FAILED", "END_AFTER_S", "PARALLEL", "SHELL_PROBE", "SYSTEM_PROBE",
-           "SHELL_NAMES", "SYSTEM_NAMES", "Unreached", "Checked", "ssh_argv",
+__all__ = ["SSH_FAILED", "END_AFTER_S", "SSH_END_GRACE_S", "PARALLEL", "SHELL_PROBE",
+           "SYSTEM_PROBE", "SHELL_NAMES", "SYSTEM_NAMES", "Unreached", "Checked", "ssh_argv",
            "client_found", "client_fix", "unreached", "bound_s", "read_shell",
            "read_system", "check", "check_many", "differs_fix", "line"]

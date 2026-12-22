@@ -1,4 +1,5 @@
-"""The launcher's doctor rows: harness help, the queue timer's PATH and cache keep-warm."""
+"""The launcher's doctor rows: harness help, the queue timer's PATH, cache keep-warm and
+the sessions cache's watcher doesn't cover."""
 
 from __future__ import annotations
 
@@ -8,7 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from moxi import config, paths, terminal, units
+from moxi import config, modules, paths, proc, terminal, units
 from moxi.doctor import Row
 
 # keep-sorted start
@@ -35,6 +36,7 @@ SERVICE_PROFILE_DIRS = doctor._service_profile_dirs
 def no_cache(monkeypatch):
     """cache absent unless a test hands the row an API of its own."""
     monkeypatch.setattr(joiner, "cache_api", lambda: None)
+    monkeypatch.setattr(doctor, "cache_api_2", lambda: None)
 
 
 @pytest.fixture(autouse=True)
@@ -64,16 +66,18 @@ def rows_for(read) -> dict[str, Row]:
 def test_one_row_per_harness_and_ok_when_the_help_matches():
     helps = every_matching()
     rows = rows_for(FakeHarness(helps, version="2.1.314"))
-    assert set(rows) == {"catalog.antigravity", "catalog.claude", "catalog.codex",
+    assert set(rows) == {"asking.claude", "asking.codex", "asking.grok", "asking.muse",
+                         "catalog.antigravity", "catalog.claude", "catalog.codex",
                          "catalog.copilot", "catalog.grok", "catalog.muse",
                          "catalog.opencode", "catalog.pi", "queue",
                          "queue.path", "relaunch.fallback", "usage.store"}
     assert all(row.module == "launcher" for row in rows.values())
     assert all(row.state == "ok" for name, row in rows.items()
-               if name not in ("queue", "queue.path", "usage.store"))
+               if name not in ("asking.muse", "queue", "queue.path", "usage.store"))
     assert rows["queue"].state == rows["queue.path"].state == "off"
-    assert rows["catalog.codex"].detail == ("the catalog matches codex --help and codex "
-                                            "exec --help (codex 2.1.314)")
+    assert rows["catalog.codex"].detail == (
+        "the catalog matches codex --help and codex exec --help and "
+        "moxi-turns-acp-host --help (codex 2.1.314)")
     assert rows["catalog.muse"].detail == ("the catalog matches muse --help and muse exec "
                                            "--help and muse acp --help (muse 2.1.314)")
 
@@ -494,18 +498,22 @@ def keep_warm(api) -> Row:
 
 def test_the_row_follows_the_harness_rows_when_cache_is_there(monkeypatch, log):
     monkeypatch.setattr(joiner, "cache_api", lambda: cache())
+    monkeypatch.setattr(doctor, "cache_api_2", lambda: covering([]))
     helps = every_matching()
     names = [row.name for row in doctor.rows(read=FakeHarness(helps))]
     assert names == ["catalog.antigravity", "catalog.claude", "catalog.codex",
                      "catalog.copilot", "catalog.grok", "catalog.muse",
-                     "catalog.opencode", "catalog.pi", "queue",
+                     "catalog.opencode", "catalog.pi", "asking.claude",
+                     "asking.codex", "asking.grok", "asking.muse", "queue",
                      "queue.path", "relaunch.fallback", "usage.store",
-                     "keep-warm.timer"]
+                     "keep-warm.timer", "session.clock"]
 
 
-def test_the_row_is_absent_without_cache():
+def test_the_row_is_absent_without_cache(monkeypatch):
+    monkeypatch.setattr(doctor, "cache_api_2", lambda: covering([]))
     helps = every_matching()
-    assert "keep-warm.timer" not in rows_for(FakeHarness(helps))
+    found = rows_for(FakeHarness(helps))
+    assert "keep-warm.timer" not in found and "session.clock" not in found
 
 
 def test_a_cache_without_asking_warns_to_upgrade_it_and_offers_no_restart(log):
@@ -559,6 +567,21 @@ def test_the_name_in_every_launched_record_is_ok(log):
     assert row.detail == "cache's timer asks about every launched session it times"
 
 
+def test_a_launched_codex_session_adds_the_subagent_limit(log):
+    codex = {**record(SID), "harness": "codex"}
+    row = keep_warm(cache(records=[codex]))
+    assert row.state == "ok"
+    assert row.detail == ("cache's timer asks about every launched session it times; "
+                          + doctor.CODEX_SUBAGENT_LIMIT)
+    assert "gpt-5.6-sol" in row.detail and "gpt-5.6-terra" in row.detail
+
+
+def test_an_unlaunched_codex_record_adds_no_limit(log):
+    codex = {**record(OTHER, asks=[]), "harness": "codex"}
+    row = keep_warm(cache(records=[record(SID), codex]))
+    assert row.detail == "cache's timer asks about every launched session it times"
+
+
 def test_no_record_at_all_is_ok_when_cache_takes_the_subscription(log):
     row = keep_warm(cache())
     assert row.state == "ok"
@@ -590,3 +613,200 @@ def test_every_warning_says_what_a_launch_with_keep_warm_loses_and_names_no_butt
         assert row.state == "warn"
         assert "launched with keep-warm" in row.detail
         assert "Keep warm" not in row.detail and "offered" not in row.detail
+
+
+# -- session.clock -----------------------------------------------------------------------
+
+
+def covering(entries, *, records=()):
+    """cache's interface 2 whose watcher reads and names `entries` as uncovered; None for
+    `entries` answers as a watcher that isn't reading."""
+    cache_api = modules.load("cache", interface=2).api
+    return SimpleNamespace(uncovered=lambda: None if entries is None else
+                           [dict(e) for e in entries],
+                           clock_records=lambda: [dict(r) for r in records],
+                           uncovered_fix=cache_api.uncovered_fix,
+                           claude_dir_words=cache_api.claude_dir_words)
+
+
+#: cache's fix for a session whose folder can be read, which the row gives as cache does.
+UNLISTED_FIX = "add the folder to the core's accounts list (moxi config moxi, accounts)"
+
+
+def entry(session, *, pid=4242, claude_dir="/home/you/.claude-other"):
+    return {"session": session, "pid": pid, "folder": claude_dir}
+
+
+@pytest.fixture
+def offered(monkeypatch):
+    """Every launcher row offered for every harness, so a setting a launch has can act."""
+    monkeypatch.setattr(catalog.Row, "offered",
+                        lambda self, available=None, harness=None: True)
+
+
+@pytest.fixture
+def home(monkeypatch):
+    monkeypatch.setattr(paths, "home", lambda env=None: Path("/home/you"))
+
+
+def own_process(conn, request_id="r1"):
+    """Make the launch `request_id`'s own process this test's."""
+    ident = proc.identity(os.getpid())
+    conn.execute("UPDATE launches SET pid = ?, pid_started = ? WHERE request_id = ?",
+                 (ident.pid, ident.started, request_id))
+    return ident
+
+
+def hold(conn, request_id, session_id):
+    """Make the launch `request_id` hold `session_id` too, as a resume of it does."""
+    conn.execute("INSERT INTO session_ids (session_id, request_id, source, seen_at) "
+                 "VALUES (?, ?, 'resume', '2026-01-01T00:00:00Z')", (session_id, request_id))
+
+
+def clock(api) -> Row | None:
+    return doctor.session_clock_row(api)
+
+
+def test_a_launch_with_keep_warm_in_an_uncovered_session_fails_with_its_dir(
+        log, offered, home):
+    row = clock(covering([entry(SID)]))
+    assert (row.module, row.name, row.state) == ("launcher", "session.clock", "fail")
+    assert "1 live launch has a setting that acts only on a session with a clock" in row.detail
+    assert f"{SID} (keep-warm; folder ~/.claude-other)" in row.detail
+    assert "no keep-warm nudge is sent" in row.detail
+    assert "no clear or compact happens by itself at expiry" in row.detail
+    assert "moxi launcher clear-expired still works" in row.detail
+    assert row.fix == UNLISTED_FIX
+
+
+def test_an_act_at_expiry_alone_is_named_and_an_identity_names_the_launch(
+        log, offered, home):
+    launched(log, request_id="r2", session_id=THIRD,
+             values={"keep_warm": "off", "recycle_on_expiry": "compact"})
+    log.execute("UPDATE launches SET identity = 'ann', scope = 'moxi' WHERE request_id = 'r2'")
+    row = clock(covering([entry(THIRD, claude_dir=None)]))
+    assert row.state == "fail"
+    assert "ann@moxi (compact at expiry; its folder can't be read)" in row.detail
+    assert row.fix == ("for a session whose folder can't be read, restart it with turns' "
+                       f"doctor clean, or read its record: moxi cache read {THIRD}")
+
+
+def test_both_settings_are_named_and_both_fixes_given(log, offered, home):
+    launched(log, request_id="r2", session_id=THIRD, values={"recycle_on_expiry": "clear"})
+    row = clock(covering([entry(SID), entry(THIRD, claude_dir=None)]))
+    assert "keep-warm and clear at expiry" in row.detail
+    assert "2 live launches have" in row.detail
+    assert row.fix.startswith(UNLISTED_FIX + "; for a session whose folder")
+
+
+def test_the_fix_and_claude_dir_words_are_what_cache_s_api_gives(log, offered):
+    """One owner for the words: the row says what cache's own row would."""
+    api = covering([entry(SID)])
+    api.uncovered_fix = lambda entries: f"cache's fix for {entries[0]['session']}"
+    api.claude_dir_words = lambda claude_dir: f"cache's words for {claude_dir}"
+    row = clock(api)
+    assert row.fix == f"cache's fix for {SID}"
+    assert f"{SID} (keep-warm; cache's words for /home/you/.claude-other)" in row.detail
+
+
+def test_a_watched_session_and_an_uncovered_one_of_no_launch_are_ok(log, offered):
+    row = clock(covering([entry(OTHER)]))
+    assert row.state == "ok" and row.fix is None
+    assert row.detail.startswith("cache's watcher covers the session of every live launch")
+
+
+def test_a_setting_not_offered_here_names_no_launch(log, monkeypatch):
+    monkeypatch.setattr(catalog.Row, "offered",
+                        lambda self, available=None, harness=None: False)
+    row = clock(covering([entry(SID)]))
+    assert row.state == "ok"
+    assert row.detail == ("no live launch has keep-warm on or a clear or compact at "
+                          "expiry set")
+
+
+def test_no_launch_with_either_setting_has_no_row_unless_cache_answers(log, offered):
+    log.execute("UPDATE launches SET values_json = ?", ('{"keep_warm": "off"}',))
+    assert clock(covering([entry(SID)])).state == "ok"
+    assert clock(covering(None)) is None
+    assert clock(None) is None
+    assert clock(SimpleNamespace(clock_records=list)) is None
+
+
+def test_a_cache_without_uncovered_warns_that_it_is_not_known(log, offered):
+    for api in (None, SimpleNamespace(clock_records=list)):
+        row = clock(api)
+        assert row.state == "warn" and row.fix is None
+        assert "too old to say which sessions its watcher doesn't cover" in row.detail
+        assert "upgrade moxi-cache" in row.detail
+
+
+def test_a_watcher_that_isn_t_reading_warns_and_points_at_cache_s_row(log, offered):
+    row = clock(covering(None))
+    assert row.state == "warn" and row.fix == "moxi cache doctor"
+    assert "1 live launch has keep-warm on" in row.detail
+    assert "cache's watcher isn't reading" in row.detail
+
+
+def test_a_launch_log_that_cannot_be_read_warns_whatever_cache_says(log, offered,
+                                                                    monkeypatch):
+    def busy(*args, **kwargs):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(store, "session_ids", busy)
+    for api in (None, covering(None), covering([entry(SID)])):
+        row = clock(api)
+        assert row.state == "warn" and "disk I/O error" in row.detail
+        assert "launch log could not be read" in row.detail
+
+
+def test_no_launch_log_is_ok_when_cache_answers(tmp_path, monkeypatch):
+    monkeypatch.setattr(store, "path", lambda env=None: tmp_path / "none.db")
+    assert clock(covering([entry(SID)])).state == "ok"
+
+
+def test_a_resumed_id_is_named_for_the_live_launch_and_not_the_newer_one_that_ended(
+        log, offered, home):
+    launched(log, request_id="r2", session_id=THIRD, claimed=False)
+    hold(log, "r2", SID)
+    log.execute("UPDATE launches SET identity = 'gone' WHERE request_id = 'r2'")
+    row = clock(covering([entry(SID)]))
+    assert row.state == "fail" and "1 live launch has" in row.detail
+    assert "gone" not in row.detail
+
+
+def test_two_live_launches_holding_one_id_are_both_named(log, offered, home):
+    launched(log, request_id="r2", session_id=THIRD)
+    hold(log, "r2", SID)
+    log.execute("UPDATE launches SET identity = 'second' WHERE request_id = 'r2'")
+    row = clock(covering([entry(SID)]))
+    assert "2 live launches have" in row.detail
+    assert "second (keep-warm" in row.detail and f"{SID} (keep-warm" in row.detail
+
+
+def test_a_clear_whose_new_id_the_log_has_not_learned_is_named_by_its_process(
+        log, offered, home):
+    ident = own_process(log)
+    new = "44444444-4444-4444-8444-444444444444"
+    row = clock(covering([entry(new, pid=ident.pid)]))
+    assert row.state == "fail" and f"{new} (keep-warm" in row.detail
+    recorded = {"session": new, "pid": ident.pid, "process_started": ident.started}
+    assert clock(covering([entry(new, pid=ident.pid)], records=[recorded])).state == "fail"
+
+
+def test_a_pid_whose_start_time_is_another_process_s_names_no_launch(log, offered):
+    ident = own_process(log)
+    new = "44444444-4444-4444-8444-444444444444"
+    older = {"session": new, "pid": ident.pid, "process_started": ident.started - 600}
+    assert clock(covering([entry(new, pid=ident.pid)], records=[older])).state == "ok"
+    assert clock(covering([entry(new, pid=ident.pid + 1)])).state == "ok"
+
+
+def test_at_most_five_launches_are_named_then_how_many_more(log, offered, home):
+    for n in range(2, 8):
+        sid = f"{n}{n}{n}{n}{n}{n}{n}{n}-0000-4000-8000-000000000000"
+        launched(log, request_id=f"r{n}", session_id=sid)
+    entries = [entry(sid) for (sid,) in log.execute("SELECT session_id FROM launches")]
+    row = clock(covering(entries))
+    assert "7 live launches have" in row.detail
+    assert row.detail.count("(keep-warm;") == 5
+    assert "and 2 more;" in row.detail

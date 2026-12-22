@@ -347,6 +347,10 @@ class Context:
     host: str | None = None
     #: turns' shared ACP host, for a launch on the `acp` target; None elsewhere.
     acp_host: str | None = None
+    #: Whether that host is told the launch allows a permission posture off the default.
+    acp_off_posture: bool = False
+    #: What the launch says of the guards that miss some of the harness's calls over ACP.
+    acp_warnings: tuple[str, ...] = ()
     comms_wrapper: bool = False
     comms_codex: bool = False
     comms_codex_resume: bool = False
@@ -870,8 +874,9 @@ def option_stamps(values: Mapping[str, object], *,
     it warns at a mark. A queued run's stop (`queue_stop_holds`, `queue_stop` its exact
     hand-off file) stamps its mark, the queue way out and that file under usage's
     variables; otherwise a stop (`stop_holds`) stamps its mark and the launch's handoff
-    folder. The lead_fleet row, on, stamps 1 under fleet's variable, which makes the
-    session the fleet lead."""
+    folder. `hand_in_root` and `stop_at_commit`, set, stamp the folder and 1 under usage's
+    variables, where usage offers them. The lead_fleet row, on, stamps 1 under fleet's
+    variable, which makes the session the fleet lead."""
     env: dict[str, str] = {}
     from .. import parent_refuse
 
@@ -897,6 +902,12 @@ def option_stamps(values: Mapping[str, object], *,
             handoffs.handoff_dir(str(values.get("cwd") or "."),
                                  notes_dir=str(values.get("notes_dir") or "") or None,
                                  create=False, create_own=False)))
+    if catalog.is_set(values.get(catalog.HAND_IN_ROOT)):
+        _stamp(env, "usage", catalog.STOP_ROOT_USAGE_INTERFACE, "STOP_ROOT_ENV",
+               str(values[catalog.HAND_IN_ROOT]))
+    if values.get(catalog.STOP_AT_COMMIT) is True:
+        _stamp(env, "usage", catalog.STOP_AT_COMMIT_USAGE_INTERFACE,
+               "STOP_AT_COMMIT_ENV", "1")
     if values.get("lead_fleet") is True:
         _stamp(env, "fleet", 1, "LEAD_ENV", "1")
     return env

@@ -34,7 +34,7 @@ from contextlib import contextmanager
 from dataclasses import replace as _replaced
 from pathlib import Path
 
-from . import _backend, _state
+from . import _backend, _state, _written
 from ._backend import ApplyIO
 from ._fence import Fence
 from ._types import Applied, UnitChange
@@ -42,7 +42,8 @@ from ._types import Applied, UnitChange
 
 @contextmanager
 def core_lock():
-    """The core lock, held for `apply`, `remove`, the acts, `resume`, `wrap` and `unwrap`.
+    """The core lock, held for `apply`, `remove`, the acts, `resume`, `hold`, `release`,
+    `wrap` and `unwrap`.
 
     Every unit call that writes or acts takes it here, and only here. It is taken with
     `nested=True`: under an install (its own process, or a settle child that adopted
@@ -145,6 +146,7 @@ def remove(module: str, *, runner=None, say: Callable[[str], object] = print
         impl = _backend.implementation()
         if impl is None:
             _state.forget(module)
+            _forget_written(module, say)
             return []
         changes = [UnitChange(module, ref.name, ref.kind, "remove", None, ref.paths, None,
                               "uninstalled", enabled_before=ref.enabled)
@@ -159,7 +161,15 @@ def remove(module: str, *, runner=None, say: Callable[[str], object] = print
                                 "unwrapped")
             out.append(Applied(change, acted.ok, acted.lines))
         _state.forget(module)
+        _forget_written(module, say)
         return out
+
+
+def _forget_written(module: str, say: Callable[[str], object]) -> None:
+    try:
+        _written.forget(module)
+    except _written.WriteRecordError as exc:
+        say(f"{module}: its unit write records are not forgotten: {exc}")
 
 
 def fence(impl, runner=None) -> Fence:
@@ -170,8 +180,22 @@ def fence(impl, runner=None) -> Fence:
 
 def _io(impl, runner, say, *, replace: bool) -> ApplyIO:
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())  # noqa: MX7 -- a backup file name
+
+    def recorded(write: Callable[[UnitChange], None]) -> Callable[[UnitChange], None]:
+        # The unit's files are already changed; a record Moxi can't read is left alone
+        # and the change is not ok, its line naming the file.
+        def run(change: UnitChange) -> None:
+            try:
+                write(change)
+            except _written.WriteRecordError as exc:
+                io.failed.add(id(change))
+                io.say(change, f"{change.unit}: its write is not recorded: {exc}")
+        return run
+
     io = ApplyIO(fence(impl, runner), say=say, replace=replace,
-                 on_displaced=lambda path: _displaced(stamp, path))
+                 on_displaced=lambda path: _displaced(stamp, path),
+                 on_written=recorded(_written.record),
+                 on_deleted=recorded(_written.unrecord))
     io.encoding = impl.encoding
     return io
 
