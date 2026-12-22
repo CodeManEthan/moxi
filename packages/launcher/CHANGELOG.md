@@ -56,6 +56,10 @@
   the target's links. `moxi launcher catalog <harness> --json` gives each row `targets`,
   set when only some targets take it. No shipped catalog names such links, so every
   launch composes as before.
+- A launch's scrub of a session's `CLAUDE*` stamps uses the core's keep-list and scrub
+  (`moxi.modules.CLAUDE_KEEP`, `scrub_claude`); what it removes is unchanged.
+  `SCRUB_NAMES` and `SCRUB_PREFIXES` left `moxi_launcher.compose`'s `__all__`; they live in
+  `moxi.modules`.
 - `moxi launcher queue replace JOB --brief-file FILE` (or `--command -- ARGV`) gives a
   waiting, held or continuing job a new brief or argv and new settings in its own row: it
   keeps its place, chain, urgency, rank, runs and state, and the jobs waiting `--after` it

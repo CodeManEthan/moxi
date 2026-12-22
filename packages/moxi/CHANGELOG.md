@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- New in `moxi.modules`: `CLAUDE_KEEP`, the `CLAUDE*` names that are the user's own
+  Claude Code configuration and sign-in; `SCRUB_PREFIXES` and `SCRUB_NAMES`; and
+  `scrub_claude(env, *, is_windows=...)`, a copy of an environment without a Claude Code
+  session's stamps: every `CLAUDE*` name but those in `CLAUDE_KEEP`, and `AI_AGENT`, names
+  compared without case on Windows. The launcher's scrub and sessions' cloud pulls use it.
 - New `moxi.files.windows_retry(step)`: calls `step`, and on Windows tries it again while
   it raises `PermissionError`, for as long as `replace` does, so a read of a file another
   process replaces waits out the replace there. Elsewhere it calls `step` once.

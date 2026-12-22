@@ -894,8 +894,9 @@ def _roots_of(harness: str, env: Mapping[str, str] | None = None, *,
     """The harness's own roots, in shadowing order. Archive folders are included unless
     `include_archives` is false. With `with_cut`, each folder of the configured cut list
     (`configured_cut`) that is none of them follows as kind `cut`, so a guard covers
-    both. A cut list that can't be read adds no folder here."""
-    from . import archives, cowork
+    both. A cut list that can't be read adds no folder here. With `existing_only` false,
+    each Cowork root and each of sessions' own stores is given whether or not it exists."""
+    from . import archives, cloud, cowork
 
     if harness not in HARNESSES:
         raise ValueError(f"{harness!r} is not a harness sessions reads")
@@ -930,6 +931,9 @@ def _roots_of(harness: str, env: Mapping[str, str] | None = None, *,
                         else cowork.cowork_candidate_dirs(env))
         for cowork_root in cowork_roots:
             add(cowork_root, COWORK)
+        store_root = cloud.store_root(env)
+        if not existing_only or store_root.is_dir():
+            add(store_root, CLOUD)
     if harness in UPLOAD_PARTS:
         store = upload_root(harness, env)
         if not existing_only or os.path.exists(store):
@@ -969,7 +973,8 @@ def roots(harness: str, env: Mapping[str, str] | None = None) -> tuple[HarnessRo
 
     * every harness: the reading process's live root, then each configured account in the
       core `accounts` list, deduplicated by the core account path rule;
-    * `claude`: each existing Cowork root when `cowork.enabled` is true;
+    * `claude`: each existing Cowork root when `cowork.enabled` is true, then the store of
+      pulled cloud sessions (`cloud.store_root()`) when it exists;
     * `claude`, `codex` and `opencode` (`UPLOAD_PARTS`): the upload store's root for the
       harness, once an upload made it;
     * every harness: each archive folder.
