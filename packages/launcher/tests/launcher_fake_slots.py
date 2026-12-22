@@ -227,6 +227,7 @@ class Screen:
     answerable: bool = True
     card: bool = False
     foot: bool = False
+    other_phrases: tuple[tuple[str, ...], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -267,7 +268,8 @@ CLAUDE_EXIT_DIALOG = Screen(
 CLAUDE_TRUST_DIR = Screen(
     name="CLAUDE_TRUST_DIR",
     phrases=("Accessing workspace:", "Enter to confirm"),
-    option="Yes, I trust this folder", move=True, then="gone")
+    option="Yes, I trust this folder", move=True, then="gone",
+    other_phrases=(("Trust this folder?", "enter to confirm"),))
 CLAUDE_DEV_CHANNELS = Screen(
     name="CLAUDE_DEV_CHANNELS",
     phrases=("Loading development channels", "Enter to confirm"),

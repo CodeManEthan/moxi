@@ -16,6 +16,7 @@ out; a rewritten task text keeps its length and where it wraps.
 from __future__ import annotations
 
 import re
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -76,6 +77,19 @@ EXPECTED = {
     "claude-2.1.314-trust-on-option-120x40.plain.txt":
         (CLAUDE_TRUST_DIR, True, "Yes, I trust this folder", ""),
     "claude-2.1.314-trust-on-option-120x40.ansi.txt":
+        (CLAUDE_TRUST_DIR, True, "Yes, I trust this folder", ""),
+    # The folder trust screen in its 2.1.353 wording, headed "Trust this folder?".
+    "claude-2.1.354-trust-120x40.plain.txt": (CLAUDE_TRUST_DIR, True, "No, exit", ""),
+    "claude-2.1.354-trust-120x40.ansi.txt": (CLAUDE_TRUST_DIR, True, "No, exit", ""),
+    "claude-2.1.354-trust-200x50.plain.txt": (CLAUDE_TRUST_DIR, True, "No, exit", ""),
+    "claude-2.1.354-trust-200x50.ansi.txt": (CLAUDE_TRUST_DIR, True, "No, exit", ""),
+    "claude-2.1.354-trust-on-option-120x40.plain.txt":
+        (CLAUDE_TRUST_DIR, True, "Yes, I trust this folder", ""),
+    "claude-2.1.354-trust-on-option-120x40.ansi.txt":
+        (CLAUDE_TRUST_DIR, True, "Yes, I trust this folder", ""),
+    "claude-2.1.354-trust-on-option-200x50.plain.txt":
+        (CLAUDE_TRUST_DIR, True, "Yes, I trust this folder", ""),
+    "claude-2.1.354-trust-on-option-200x50.ansi.txt":
         (CLAUDE_TRUST_DIR, True, "Yes, I trust this folder", ""),
     "claude-2.1.314-dev-channels-120x40.plain.txt":
         (CLAUDE_DEV_CHANNELS, True, "I am using this for local development", ""),
@@ -481,8 +495,10 @@ def test_agy_trust_does_not_match_when_a_phrase_wraps_over_two_rows():
     assert not match(AGY_TRUST_DIR, text, 80).present
 
 
-def test_claude_and_agy_trust_screens_do_not_match_each_other():
-    claude = fixture("claude-2.1.325-trust-200.plain.txt")
+@pytest.mark.parametrize("name", ["claude-2.1.325-trust-200.plain.txt",
+                                  "claude-2.1.354-trust-200x50.plain.txt"])
+def test_claude_and_agy_trust_screens_do_not_match_each_other(name):
+    claude = fixture(name)
     agy = agy_capture("trust-200-root")
     assert not match(AGY_TRUST_DIR, claude, 200).present
     assert not match(CLAUDE_TRUST_DIR, agy, 200).present
@@ -491,6 +507,7 @@ def test_claude_and_agy_trust_screens_do_not_match_each_other():
 @pytest.mark.parametrize(("screen", "name", "width"), [
     (CLAUDE_EXIT_DIALOG, "claude-2.1.314-exit-shell-120x40.plain.txt", 120),
     (CLAUDE_TRUST_DIR, "claude-2.1.325-trust-200.plain.txt", 200),
+    (CLAUDE_TRUST_DIR, "claude-2.1.354-trust-200x50.plain.txt", 200),
     (CLAUDE_DEV_CHANNELS, "claude-2.1.314-dev-channels-120x40.plain.txt", 120),
 ])
 def test_a_claude_dialog_wins_when_agy_trust_text_is_above_it(screen, name, width):
@@ -631,6 +648,83 @@ def test_an_osc_link_is_removed():
     assert plain("\x1b]8;;https://example.com\x07Security guide\x1b]8;;\x07") == \
         "Security guide"
     assert plain("\x1b]8;;https://example.com\x1b\\guide\x1b]8;;\x1b\\") == "guide"
+
+
+# -- the folder trust screen in its 2.1.353 wording -----------------------------------------
+
+
+NEW_TRUST = [f"claude-2.1.354-trust-{stem}.plain.txt" for stem in
+             ("120x40", "200x50", "on-option-120x40", "on-option-200x50")]
+OLD_TRUST = "claude-2.1.314-trust-120x40.plain.txt"
+LEARN_MORE = ("Files here can run code without asking. Learn more: "
+              "https://code.claude.com/docs/en/permissions")
+
+
+def new_trust_rows(width: int, *, on_option: bool = False) -> list[str]:
+    """The 2.1.354 trust screen's rows as a pane `width` columns wide draws them, its
+    "Learn more" line wrapped to fit."""
+    no, yes = ("   ", " ❯ ") if on_option else (" ❯ ", "   ")
+    return [" Trust this folder?", "", " /work/proj", "",
+            *(" " + row for row in textwrap.wrap(LEARN_MORE, width - 1)), "",
+            no + "No, exit", yes + "Yes, I trust this folder", "",
+            " enter to confirm · esc to cancel"]
+
+
+@pytest.mark.parametrize("name", NEW_TRUST)
+def test_each_new_trust_capture_takes_one_down_or_none(name):
+    held = match(CLAUDE_TRUST_DIR, fixture(name), width_of(name))
+    assert held.full, held.why
+    assert held.option - held.marked == (0 if "on-option" in name else 1)
+
+
+@pytest.mark.parametrize("name", NEW_TRUST)
+def test_the_new_plain_and_colour_captures_give_one_region(name):
+    ansi = name.replace(".plain.", ".ansi.")
+    assert region(fixture(name), width_of(name)) == region(fixture(ansi), width_of(name))
+
+
+@pytest.mark.parametrize("width", [120, 80, 60, 40])
+@pytest.mark.parametrize("on_option", [False, True])
+def test_a_narrow_pane_that_wraps_the_learn_more_line_still_matches(width, on_option):
+    rows = new_trust_rows(width, on_option=on_option)
+    assert (len(rows) > 10) is (width < len(LEARN_MORE) + 1)
+    held = find(SCREENS, dialog(*rows, width=width), width)
+    assert held.screen is CLAUDE_TRUST_DIR and held.full, held.why
+    assert held.option - held.marked == (0 if on_option else 1)
+
+
+def test_the_two_wordings_do_not_mix():
+    new = new_trust_rows(120)
+    old_head = [r.replace("Trust this folder?", "Accessing workspace:") for r in new]
+    old_foot = [r.replace("enter to confirm", "Enter to confirm") for r in new]
+    for rows in (old_head, old_foot):
+        held = match(CLAUDE_TRUST_DIR, dialog(*rows, width=120), 120)
+        assert not held.present
+        assert held.why.endswith(", of another wording"), held.why
+
+
+@pytest.mark.parametrize("name", [OLD_TRUST, *NEW_TRUST])
+def test_a_conversation_that_quotes_the_trust_screen_does_not_match(name):
+    quoted = region(fixture(name), width_of(name))
+    box = ["─" * 120, "❯ ", "─" * 120, "  ? for shortcuts"]
+    in_reply = ["⏺ The screen read:", *quoted, "", *box]
+    in_prompt = ["⏺ Done.", "─" * 120, "❯ It said:", *quoted, "─" * 120,
+                 "  ? for shortcuts"]
+    for rows in (in_reply, in_prompt):
+        assert find(SCREENS, "\n".join([*rows, ""]), 120) is None
+
+
+def test_the_trust_screen_keeps_its_older_phrases_first_in_its_json():
+    found = CLAUDE_TRUST_DIR.to_json()
+    assert found["phrases"] == ["Accessing workspace:", "Enter to confirm"]
+    assert found["other_phrases"] == [["Trust this folder?", "enter to confirm"]]
+    assert CLAUDE_DEV_CHANNELS.to_json()["other_phrases"] == []
+
+
+def test_a_screen_with_another_wording_needs_each_set_whole():
+    with pytest.raises(ValueError, match="phrases"):
+        Screen(name="X", phrases=("a",), option="b", move=True, then=screens.GONE,
+               other_phrases=((),))
 
 
 EXIT_ROWS = ("  Background work is running", "", "  The following will stop when you exit:",

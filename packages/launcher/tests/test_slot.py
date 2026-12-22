@@ -1470,6 +1470,7 @@ def test_the_fakes_screens_are_slots_own(real_slots):
             theirs.phrases, theirs.option, theirs.move, theirs.then, theirs.marker)
         assert (mine.ruled, mine.answerable, mine.card, mine.foot) == \
             (theirs.ruled, theirs.answerable, theirs.card, theirs.foot)
+        assert mine.other_phrases == theirs.other_phrases
         assert (mine.items is None) == (theirs.items is None)
         if mine.items is not None:
             assert (mine.items.after, mine.items.kinds) == (theirs.items.after,
