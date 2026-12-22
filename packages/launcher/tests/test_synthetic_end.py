@@ -180,6 +180,101 @@ def test_a_real_model_request_keeps_the_existing_outcome(
         "claude", "session-1", row, sessions=sessions) is None
 
 
+def _fork_row(tmp_path, *, launched: float | None):
+    """A fork launch's row whose harness started at `launched` (None: not recorded)."""
+    conn = store.connect(tmp_path / "launcher.db")
+    try:
+        store.insert(
+            conn, request_id="r1", by="test", harness="claude", target="slot",
+            cwd=str(tmp_path), values={}, argv=["claude"], env={}, posture="go",
+            session_id="session-1", fork_of="parent-session",
+            base_env={"CLAUDE_CONFIG_DIR": str(tmp_path / "cfg"),
+                      "HOME": str(tmp_path)})
+        if launched is not None:
+            store.set_facts(conn, "r1", pid=4321, pid_started=launched)
+        return store.get(conn, "r1")
+    finally:
+        conn.close()
+
+
+def _forked_transcript(sessions, tmp_path, launched: float):
+    """A fork's transcript: the forked session's prompt and three real replies, dated
+    before `launched`, then the run's own prompt, an hour later."""
+    made = sessions.testing.ClaudeTranscript(
+        tmp_path / "cfg" / "projects", session_id="session-1", start=launched - 600)
+    for words in ("First", "Second", "Third"):
+        made.user(f"{words} step")
+        made.assistant(f"{words} done")
+    made.clock = launched + 3600
+    made.user("Do the work")
+    return made
+
+
+def _undated(made) -> None:
+    """Take the date off the transcript's newest line."""
+    line = json.loads(made.lines[-1])
+    del line["timestamp"]
+    made.lines[-1] = json.dumps(line)
+
+
+def test_a_fork_with_only_api_errors_after_its_launch_is_told_as_synthetic(
+        sessions, tmp_path):
+    launched = 1793354400.0
+    row = _fork_row(tmp_path, launched=launched)
+    made = _forked_transcript(sessions, tmp_path, launched)
+    made.synthetic().text(ERROR, **FLAGS)
+    made.write()
+
+    assert brief_result.synthetic_only(
+        "claude", "session-1", row, sessions=sessions) == brief_result.Synthetic(ERROR, 1)
+
+
+@pytest.mark.parametrize("undated", [False, True])
+def test_a_fork_with_a_real_reply_after_its_launch_keeps_the_existing_outcome(
+        sessions, tmp_path, undated):
+    launched = 1793354400.0
+    row = _fork_row(tmp_path, launched=launched)
+    made = _forked_transcript(sessions, tmp_path, launched)
+    made.synthetic().text(ERROR, **FLAGS)
+    made.assistant("Recovered")
+    if undated:
+        _undated(made)
+    made.write()
+
+    assert brief_result.synthetic_only(
+        "claude", "session-1", row, sessions=sessions) is None
+
+
+def test_an_undated_real_record_of_a_fork_keeps_the_existing_outcome(sessions, tmp_path):
+    launched = 1793354400.0
+    row = _fork_row(tmp_path, launched=launched)
+    made = sessions.testing.ClaudeTranscript(
+        tmp_path / "cfg" / "projects", session_id="session-1", start=launched - 600)
+    made.user("First step")
+    made.assistant("First done")
+    _undated(made)
+    made.clock = launched + 3600
+    made.user("Do the work")
+    made.synthetic().text(ERROR, **FLAGS)
+    made.write()
+
+    assert brief_result.synthetic_only(
+        "claude", "session-1", row, sessions=sessions) is None
+
+
+def test_a_fork_whose_row_holds_no_start_time_keeps_the_existing_outcome(
+        sessions, tmp_path):
+    launched = 1793354400.0
+    row = _fork_row(tmp_path, launched=None)
+    made = _forked_transcript(sessions, tmp_path, launched)
+    made.synthetic().text(ERROR, **FLAGS)
+    made.write()
+
+    assert row.pid_started is None
+    assert brief_result.synthetic_only(
+        "claude", "session-1", row, sessions=sessions) is None
+
+
 def test_an_unproved_synthetic_error_keeps_the_existing_outcome(sessions, tmp_path):
     conn = store.connect(tmp_path / "launcher.db")
     try:

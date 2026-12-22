@@ -19,7 +19,10 @@ OPTIONAL = {
     "comms": "The alert pass tells the queue owner when a doctor row or a timer's run "
              "starts failing, reminds daily and says when it clears, under services' "
              "reserved name; without comms it keeps its record and prints what it "
-             "would tell.",
+             "would tell. A message read through comms' interface 8 can approve a timer "
+             "or daemon to turn on (`enable --approved comms:<id>`), and a refusal names "
+             "the connector's chat when comms reads it as linked; without comms the "
+             "operator approves at their own terminal.",
     "projects": "Project keys on services, and projects' remove check: a project is not "
                 "removed while a service still names it.",
     "slots": "What a stop or restart of slots' server would end: the services page "

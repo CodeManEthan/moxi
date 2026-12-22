@@ -2,9 +2,64 @@
 
 ## Unreleased
 
+- A window's rate still turns `changed` when one of its climbs had no use on this machine:
+  such a climb among the newest three counts as above any rate. A job whose requests
+  reported no token count at all has no recorded tokens, so its cost is unknown, not 0.
+- `moxi usage points` counts in points: a point is 1% of one usage account's window. A
+  job's, a burn's and a profile's figure is its cost at the model table's prices, turned
+  into points by the window's rate, the percent the provider moved per cost. The rate
+  collects until 5 complete intervals and 3 percentage points of movement, reads
+  typical, conservative (highest) and optimistic (lowest), and says `changed` when the
+  latest intervals fall outside its bounds. A model with no price makes the figure
+  unknown and is named with its fix; the cost itself is never shown. Text gives one
+  decimal and a table per window length, 5h, then 7d, then any other; JSON keeps full
+  precision. `points jobs` profiles 30 days by label and harness, leaves out runs that
+  failed to launch or ended in a synthetic error unless a model's tokens were recorded,
+  and counts runs with no end beside the profile. An account whose harness has no usage
+  reader (OpenCode, Pi) and an Antigravity group read with no rate and say why. Python
+  interface 19 exports the new shapes, and interfaces 14 and 15 load with them; the
+  fixed token bundle, its fingerprint, its class rates and `NormalizedTokenVector` are
+  gone, so a script reading `bundle`, `capacity` or class rates from the old JSON finds
+  them missing. A plan window's allowance is refused when usage loads its accounts,
+  naming the row, the window and the fix: remove `allowance` and `unit`, with its
+  `period` and `reset_anchor`. The plan's fingerprint changes with it, so a new plan
+  epoch starts and the window's rate collects again. Doctor's `points` row counts
+  accounts with no usage reader and the evidence the rates collect from.
+- The model table knows Gemini 4 Neon's Standard prices, under every thinking level
+  Antigravity records it with (`gemini-4-neon-low` to `-xhigh`): $3 input, $0.15 cached
+  input and $15 output per million tokens. Before, a cost report counted Antigravity's
+  Neon tokens as unpriced.
+- `moxi usage limits` says what a window's fill time rests on: `full by 7:40 PM on a
+  straight line over the last 60 minutes`, the minutes being `limits.projection_minutes`.
+- With no accounts list, usage reads the sign-in of the folder the harness's own variable
+  names (`CLAUDE_CONFIG_DIR` for Claude), the one its transcripts and limits readings come
+  from. Before, it read the default folder's.
+- Usage notes who each account's folder is signed in to, as a digest of the name the
+  sign-in read gives, and when a folder is signed in to another account it files the
+  readings and session files of that time under no account, takes no tier from that
+  sign-in, and says so, with what to type, in `moxi usage accounts`, `moxi usage limits`
+  and `moxi doctor usage`. `SigninResult` gains `changed_since` and `same_as`. The readings
+  store takes a step: an older usage refuses the store once this one has opened it.
+- While a session's crossing stands, each end of one of the main session's subagents asks
+  the crossing handlers again, with a `Crossing` whose new keyword-only `is_reminder` is
+  true and whose other fields are the crossing's own, unless a line already went out and
+  nothing since shows a new request of the main session. usage gives no line of its own,
+  and a handler that knows nothing of reminders sees a crossing it already answered. A
+  prompt that tells a subagent's end reads the record first, so a crossing the turn's
+  last request passed gives its first line there. usage's after-tool row now names the
+  tools `Agent` and `Task`, so turns sends it their input and result, up to 4 MiB, in
+  every Claude Code session, and a new `turn` row notes each main-loop turn's end; no
+  mark or stop changes.
 - The model table knows Claude Opus 5.6 and Claude Sonnet 5.6: their prices, Opus 5.6's
   fast tier and their 1M-token windows. Before, a session on either had no context
   window and no restart point, so its context warning never came.
+- A session on a model the price table doesn't know is now warned and stopped at an
+  estimated mark, from the prices of the model's previous version in the table (else
+  standing ratios), instead of running until its window is full. The notice, the stop's
+  text and refusals, a scope's warning and refusals and `moxi usage marks` say the mark is
+  an estimate, what it rests on, and that `moxi usage prices update` (or a `[[model]]` row,
+  once the fetched table is fresh) brings the real numbers. `moxi usage restart-point`
+  is unchanged.
 - Home's Usage row sends a meter per plan window, for every harness with a main window
   read, and an item per window that fills before it resets, in the shape ui's
   `docs/home.md` sets out; a window of any harness filling early now leads the line and

@@ -773,12 +773,14 @@ comms	packages/comms/tests/test_adapter_seam.py	assert wait_until(lambda: fake.d
 comms	packages/comms/tests/test_adapter_seam.py	assert wait_until(lambda: len(fake.delivered) >= 2)	keep	delivered	delivered
 comms	packages/comms/tests/test_api.py	"audience", "held", "cap", "no_cap", "deadline",	use	"deadline"	"timeout_s"
 comms	packages/comms/tests/test_api.py	"identity_state": ["name", "scope", "deadline"],	use	"deadline"	"timeout_s"
+comms	packages/comms/tests/test_api.py	"refused", "words-shape", None), got.lines()	keep	refused	refused
 comms	packages/comms/tests/test_api.py	"roster": ["deadline"], "owner": ["session_id", "deadline"],	use	"deadline"	"timeout_s"
 comms	packages/comms/tests/test_api.py	"roster_rows": ["deadline"],	use	"deadline"	"timeout_s"
 comms	packages/comms/tests/test_api.py	"session": ["identity", "deadline"],	use	"deadline"	"timeout_s"
 comms	packages/comms/tests/test_api.py	_sender	name	environ	env
 comms	packages/comms/tests/test_api.py	assert (got.outcome, got.refusal.code) == ("refused", "config"), got.lines()	keep	refused	refused
 comms	packages/comms/tests/test_api.py	assert (got.outcome, got.refusal.code) == ("refused", "no-identity")	keep	refused	refused
+comms	packages/comms/tests/test_api.py	assert (got.outcome, got.refusal.code) == ("refused", "words-line"), got.lines()	keep	refused	refused
 comms	packages/comms/tests/test_api.py	assert (missing.outcome, missing.refusal.code) == ("refused", "no-such-message")	keep	refused	refused
 comms	packages/comms/tests/test_api.py	assert (refused.outcome, refused.refusal.code) == ("refused", "never-bound")	keep	refused	refused
 comms	packages/comms/tests/test_api.py	assert api.EXIT_CODES == {"sent": 0, "would-send": 0, "refused": 3, "blocked": 3,	keep	refused	refused
@@ -1344,6 +1346,8 @@ connector	packages/connector/tests/test_seam.py	token = CALL.set(scope_[CALL_KEY
 connector	packages/connector/tests/test_signin.py	assert grant["replacement_used"] is False and grant["used"] is not None	keep	used	used
 connector	packages/connector/tests/test_signin.py	assert len(writes) == 3 and d.oauth.store.grant(gid)["used"] == clock()	keep	used	used
 connector	packages/connector/tests/test_signin.py	await d.oauth.stopping(True)	use	stopping(True)	stopping(switch_on=True)
+launcher	packages/launcher/src/moxi_launcher/allow.py	{"outcome": "changed", "steps": left})	keep	changed	changed
+launcher	packages/launcher/src/moxi_launcher/allow.py	return Said(tuple(lines), {"outcome": "changed", "request": row.declaration_id,	keep	changed	changed
 launcher	packages/launcher/src/moxi_launcher/api.py	_known	name	environ	env
 launcher	packages/launcher/src/moxi_launcher/api.py	_live_names	name	environ	env
 launcher	packages/launcher/src/moxi_launcher/api.py	_make_files	name	environ	env
@@ -1378,6 +1382,8 @@ launcher	packages/launcher/src/moxi_launcher/cli.py	shown = {"key": key, "folder
 launcher	packages/launcher/src/moxi_launcher/cli.py	signins.add_argument("--machine", metavar="NAME",	keep	NAME	NAME
 launcher	packages/launcher/src/moxi_launcher/cli.py	state.add_argument("--machine", metavar="NAME",	keep	NAME	NAME
 launcher	packages/launcher/src/moxi_launcher/cli.py	"folder": str(taken.handoff_dir), "request_id": taken.request_id}))	keep	folder	folder
+launcher	packages/launcher/src/moxi_launcher/cli.py	allow.add_argument("--add", action="append", metavar="NAME",	keep	NAME	NAME
+launcher	packages/launcher/src/moxi_launcher/cli.py	allow.add_argument("--remove", action="append", metavar="NAME",	keep	NAME	NAME
 launcher	packages/launcher/src/moxi_launcher/compose/__init__.py	`environ` is the caller's environment; `child_environ` the one the child's is built	keep	environ	environ
 launcher	packages/launcher/src/moxi_launcher/compose/__init__.py	`request` gives `request_id`, `session_id` and `actor`, each read as None when it is	keep	actor	actor
 launcher	packages/launcher/src/moxi_launcher/compose/__init__.py	build	name	child_environ	child_env
@@ -1524,6 +1530,7 @@ launcher	packages/launcher/src/moxi_launcher/notices.py	NOTE_OUTCOMES = ("expire
 launcher	packages/launcher/src/moxi_launcher/notices.py	NOTE_OUTCOMES = ("expired", "held", "not-held", "stopped", "refused", "changed")	keep	refused	refused
 launcher	packages/launcher/src/moxi_launcher/notices.py	#: on it, also told by a note; `error` only when the run wrote no `exit` event.	keep	error	error
 launcher	packages/launcher/src/moxi_launcher/notices.py	"changed": ("Relaunch note from launcher: run {run} did not run ({detail}). Nothing was "	keep	changed	changed
+launcher	packages/launcher/src/moxi_launcher/notices.py	`changed`, word `LATER_TURN`. Its note is `LATER_TURN_NOTE`."""	keep	changed	changed
 launcher	packages/launcher/src/moxi_launcher/page.py	"NAME",	keep	NAME	NAME
 launcher	packages/launcher/src/moxi_launcher/page.py	"REQUEST",	keep	REQUEST	REQUEST
 launcher	packages/launcher/src/moxi_launcher/page.py	#: Where a running launch runs: its target, its slot, its project's key, and `folder`, the	keep	folder	folder
@@ -1621,6 +1628,7 @@ launcher	packages/launcher/src/moxi_launcher/resume.py	resume	name	environ	calle
 launcher	packages/launcher/src/moxi_launcher/resume.py	resume	name	met	exc
 launcher	packages/launcher/src/moxi_launcher/seed.py	return done(REFUSED.format(why="changed"))	keep	changed	changed
 launcher	packages/launcher/src/moxi_launcher/seed.py	return {"folder": self.root_dir, "file": self.file, "outcome": self.outcome}	keep	folder	folder
+launcher	packages/launcher/src/moxi_launcher/seed.py	return {"folder": self.root_dir, "file": self.file, "verdict": self.verdict,	keep	folder	folder
 launcher	packages/launcher/src/moxi_launcher/slots.py	-	name	SEAM	SLOTS_ENV
 launcher	packages/launcher/src/moxi_launcher/startup.py	"claude": (("startup.trust_dialog", "CLAUDE_TRUST_FOLDER"),	use	CLAUDE_TRUST_FOLDER	CLAUDE_TRUST_DIR
 launcher	packages/launcher/src/moxi_launcher/startup.py	answer = api.answer_screen(slot, screen, wait=wait)	use	wait=	wait_s=
@@ -1849,6 +1857,8 @@ launcher	packages/launcher/tests/test_names.py	-	name	test_a_launch_is_shown_by_
 launcher	packages/launcher/tests/test_names.py	store.insert(conn, request_id="running", actor="alice", harness="claude",	use	actor=	by=
 launcher	packages/launcher/tests/test_names.py	store.insert(conn, request_id=request_id, actor="alice", harness="claude",	use	actor=	by=
 launcher	packages/launcher/tests/test_notices.py	assert notices.note_text(run("changed", notices.LATER_TURN, "turn 5 came after the turn "	keep	changed	changed
+launcher	packages/launcher/tests/test_notices.py	("changed", notices.LATER_TURN, "self", True, True),	keep	changed	changed
+launcher	packages/launcher/tests/test_notices.py	("changed", "cleared", "self", False, False),	keep	changed	changed
 launcher	packages/launcher/tests/test_page.py	-	name	test_no_answer_declares_an_environment_a_brief_or_a_process	test_no_answer_declares_an_env_a_brief_or_a_process
 launcher	packages/launcher/tests/test_page.py	-	name	test_places_name_the_home_folder_the_page_server_sees	test_places_name_the_home_dir_the_page_server_sees
 launcher	packages/launcher/tests/test_page.py	NEVER_SENT = {"env", "env_json", "base_env", "base_env_json", "environ", "brief",	keep	environ	environ
@@ -1976,6 +1986,10 @@ launcher	packages/launcher/tests/test_seed.py	assert seed.settings_file(env) == 
 launcher	packages/launcher/tests/test_seed.py	got = seed.seed(env["HOME"], env)	keep	HOME	HOME
 launcher	packages/launcher/tests/test_seed.py	path = write_config(Path(env["HOME"]) / ".claude.json")	keep	HOME	HOME
 launcher	packages/launcher/tests/test_seed.py	return {"HOME": str(home), "USERPROFILE": str(home),	keep	HOME	HOME
+launcher	packages/launcher/tests/test_seed.py	home = git_repo(Path(env["HOME"]))	keep	HOME	HOME
+launcher	packages/launcher/tests/test_seed.py	found = read_unwritten(env["HOME"], env)	keep	HOME	HOME
+launcher	packages/launcher/tests/test_seed.py	write_config(Path(env["HOME"]) / ".claude.json", trusting(repo))	keep	HOME	HOME
+launcher	packages/launcher/tests/test_seed.py	str(Path(env["HOME"]) / ".claude.json"))	keep	HOME	HOME
 launcher	packages/launcher/tests/test_skill.py	-	name	test_the_skill_ships_in_the_skills_folder_with_its_name_and_description	test_the_skill_ships_in_the_skills_dir_with_its_name_and_description
 launcher	packages/launcher/tests/test_skill.py	-	name	test_the_skill_states_the_folder_and_the_file_name_rule	test_the_skill_states_the_dir_and_the_file_name_rule
 launcher	packages/launcher/tests/test_skill.py	skill_text	name	folder	skill_dir
@@ -4009,6 +4023,7 @@ rounds	packages/rounds/src/moxi_rounds/checking.py	seen_of	name	error	exc
 rounds	packages/rounds/src/moxi_rounds/checking.py	write.Where(home.project, home.folder, slug), actor=by,	use	actor=	by=
 rounds	packages/rounds/src/moxi_rounds/checking.py	write.Where(home.project, home.folder, slug), actor=by,	use	home.folder	home.rounds_dir
 rounds	packages/rounds/src/moxi_rounds/checking.py	fields = {**check_line.me(), "round": held.name,	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/cloud_send.py	fields = {**check_line.me(), "round": self.name, "stage": self.stage,	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/ci.py	_json	name	error	exc
 rounds	packages/rounds/src/moxi_rounds/cli.py	("--closed", args.closed),	keep	closed	closed
 rounds	packages/rounds/src/moxi_rounds/cli.py	_cleanup_lines	name	folder	removed_dir
@@ -4114,6 +4129,9 @@ rounds	packages/rounds/src/moxi_rounds/doctor.py	found = [index.read(home.projec
 rounds	packages/rounds/src/moxi_rounds/doctor.py	git_version	name	error	exc
 rounds	packages/rounds/src/moxi_rounds/doctor.py	rows	name	error	exc
 rounds	packages/rounds/src/moxi_rounds/doctor.py	yield from _folders(len(homes), unresolved)	use	_folders	_round_dirs
+rounds	packages/rounds/src/moxi_rounds/done_when.py	if stage.round is not None or not is_tests(stage.done_when):	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/done_when.py	if stage.round is None and stage.id not in recorded]	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/done_when.py	if have is None or stage.id in left or have.round or stage.round:	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/dropping.py	-	name	_remove_folders	_remove_dirs
 rounds	packages/rounds/src/moxi_rounds/dropping.py	-	name	his_acts	operator_acts
 rounds	packages/rounds/src/moxi_rounds/dropping.py	`drop("<project>/<slug>", by=..., record=..., actor=...)` withdraws a round. From then	use	actor=	run_by=
@@ -4331,6 +4349,11 @@ rounds	packages/rounds/src/moxi_rounds/next_step.py	said = {"round": found.name,
 rounds	packages/rounds/src/moxi_rounds/next_step.py	lines += [line for one in group.get("changed", ())	keep	changed	changed
 rounds	packages/rounds/src/moxi_rounds/next_step.py	shots_dir = places.expand_home(str(move.run.get("folder")))	keep	folder	folder
 rounds	packages/rounds/src/moxi_rounds/next_step.py	shots_dir = places.expand_home(str(run.get("folder")))	keep	folder	folder
+rounds	packages/rounds/src/moxi_rounds/notice_timer.py	if event.get("round") not in (None, piece.name):	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/notice_timer.py	if one.round == name})	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/notice_timer.py	if stage.round is not None:	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/notice_timer.py	recorded_round = _field(job, "round")	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/notice_timer.py	return event.get("round") == piece.name and not event.get("stage")	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/open_builds.py	"""One open build: `round`, the name of the round that holds it, the `build` as its	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/open_builds.py	"own_commits", "hand_merge")	use	"own_commits"	"has_own_commits"
 rounds	packages/rounds/src/moxi_rounds/open_builds.py	"unreadable": list(self.unreadable), "no_folder": list(self.unplaced)}	keep	no_folder	no_folder
@@ -5699,6 +5722,7 @@ rounds	packages/rounds/tests/test_stages.py	test_the_step_up_a_refusal_names_let
 rounds	packages/rounds/tests/test_stages.py	test_the_work_of_a_stage_that_left_is_planned_again_under_a_new_id	name	folder	round_dir
 rounds	packages/rounds/tests/test_stages.py	test_what_a_stages_build_is_follows_the_log	name	folder	round_dir
 rounds	packages/rounds/tests/test_stages.py	test_why_a_stage_stays_says_what_its_build_is	name	folder	round_dir
+rounds	packages/rounds/tests/test_stall_scan.py	return {"job_id": "job-1", "state": state, "round": name, "stage": stage,	keep	round	round
 rounds	packages/rounds/tests/test_state.py	assert [(one.id, one.repo, one.branch, one.round, one.after, one.why, one.version,	keep	round	round
 rounds	packages/rounds/tests/test_state.py	assert after.ended == state.Ended(how="closed", by=None, record=None,	keep	closed	closed
 rounds	packages/rounds/tests/test_state.py	{"id": "B2", "round": "proj-a/a-child", "after": ["B1"]}],	keep	round	round
@@ -6756,6 +6780,7 @@ turns	packages/turns/src/moxi_turns/codex_hooks.py	command	name	wait_seconds	wai
 turns	packages/turns/src/moxi_turns/codex_hooks.py	compacted = getattr(self.harness, "compacted", None)	use	"compacted"	"on_compacted"
 turns	packages/turns/src/moxi_turns/codex_hooks.py	compacted()	keep	compacted	compacted
 turns	packages/turns/src/moxi_turns/codex_hooks.py	hooks_socket	name	directory	endpoint_dir
+turns	packages/turns/src/moxi_turns/codex_hooks.py	if not conn.closed:	keep	closed	closed
 turns	packages/turns/src/moxi_turns/codex_hooks.py	where.add_argument("--hooks", metavar="NAME")	keep	NAME	NAME
 turns	packages/turns/src/moxi_turns/codex_hooks.py	parser.add_argument("--wait-seconds", type=float, default=PING_TIMEOUT,	use	"--wait-seconds"	"--wait-s"
 turns	packages/turns/src/moxi_turns/codex_hooks.py	reply = self.conn.recv(self.wait_seconds)	use	self.wait_seconds	self.wait_s
@@ -6892,6 +6917,7 @@ turns	packages/turns/src/moxi_turns/rpc.py	name, if_turn_number=if_turn_number, 
 turns	packages/turns/src/moxi_turns/rpc.py	params)`, and `rpc.closed(conn)` once a connection has closed."""	use	rpc.closed(	rpc.on_closed(
 turns	packages/turns/src/moxi_turns/rpc.py	self._needs("environ")	keep	environ	environ
 turns	packages/turns/src/moxi_turns/rpc.py	removes kept ends in the state folder on a thread of its own. `environ`	keep	environ	environ
+turns	packages/turns/src/moxi_turns/terminal/host.py	can = frozenset({"environ", "put-in"})	keep	environ	environ
 turns	packages/turns/tests/claude_runner.py	FakeRunner.turn_complete	kwonly	is_aborted	is_aborted
 turns	packages/turns/tests/fake_codex.py	"""Write an executable `codex` into `folder` that runs this stub."""	keep	folder	folder
 turns	packages/turns/tests/fake_codex.py	AppServer.handle	name	f	fh
@@ -6959,6 +6985,7 @@ turns	packages/turns/tests/test_codex_commands.py	assert s.command("compact", st
 turns	packages/turns/tests/test_codex_commands.py	result = s.command("compact", stop_shells=True, timeout=10)	use	timeout=	timeout_s=
 turns	packages/turns/tests/test_codex_commands.py	result = s.command("compact", stop_shells=True, timeout=15)	use	timeout=	timeout_s=
 turns	packages/turns/tests/test_codex_commands.py	t = threading.Thread(target=lambda: out.append(s.command("compact", timeout=5)),	use	timeout=	timeout_s=
+turns	packages/turns/tests/test_codex_hooks.py	calls=("Boom",), who="any", match=None, match_flags="", on_error="deny")])	keep	any	any
 turns	packages/turns/tests/test_codex_host.py	-	name	test_the_codex_sockets_sit_in_the_endpoint_directory_when_their_paths_are_short	test_the_codex_sockets_sit_in_the_endpoint_dir_when_their_paths_are_short
 turns	packages/turns/tests/test_codex_host.py	test_stopping_the_endpoint_reaps_the_owned_children_and_runtime_dir	name	directory	endpoint_dir
 turns	packages/turns/tests/test_codex_host_entry.py	-	name	test_missing_files_and_folders_are_usage_errors	test_missing_files_and_dirs_are_usage_errors
@@ -7108,6 +7135,8 @@ turns	packages/turns/tests/test_steer_hosts.py	assert isinstance(lost, results.L
 turns	packages/turns/tests/test_steer_hosts.py	facts, took = timed(lambda: R.from_wire(client.call("facts", {}, timeout=5)))	use	timeout=	timeout_s=
 turns	packages/turns/tests/test_steer_hosts.py	timeout=5))	use	timeout=	timeout_s=
 turns	packages/turns/tests/test_steer_hosts.py	watch.call("watch", {}, timeout=5)	use	timeout=	timeout_s=
+turns	packages/turns/tests/test_terminal_grok.py	assert found.capabilities == frozenset({"put-in", "environ"})	keep	environ	environ
+turns	packages/turns/tests/test_terminal_grok.py	assert host.TerminalHost.can == frozenset({"environ", "put-in"})	keep	environ	environ
 turns	packages/turns/tests/test_wire.py	"timeout_ms": 5000}, timeout=10)	use	timeout=	timeout_s=
 turns	packages/turns/tests/test_wire.py	"with files.lock(sys.argv[1], timeout=5):\n"	use	timeout=	timeout_s=
 turns	packages/turns/tests/test_wire.py	-	name	R	results
@@ -8347,6 +8376,7 @@ comms	packages/comms/tests/test_reply_enforcement.py	late = rig.shim(**REVIEWER,
 launcher	packages/launcher/src/moxi_launcher/pagehandlers.py	made = any(e.kind == targets.SLOT_MADE for e in events)	keep	any	any
 launcher	packages/launcher/tests/test_page.py	"refused": None, "why": None,	keep	refused	refused
 launcher	packages/launcher/tests/test_slot.py	rig.plan(start="refused", refused={"reason": "no-free-slot", "words": words})	keep	refused	refused
+launcher	packages/launcher/tests/test_slot.py	assert check.detail == {"folder": str(work), "file": str(path), "verdict": "untrusted",	keep	folder	folder
 publishing	packages/publishing/src/moxi_publishing/push.py	return not records or any(value != fingerprint for value in records)	keep	any	any
 slots	packages/slots/tests/test_doctor.py	@pytest.mark.parametrize(("written", "used"), [(0, 1), (-4, 1), (1200, 999)])	keep	used	used
 slots	packages/slots/tests/test_wezterm.py	loop.call_soon_threadsafe(ev.set)	keep	set	set
@@ -8867,6 +8897,10 @@ launcher	packages/launcher/src/moxi_launcher/queue.py	if r.changed and r.positio
 launcher	packages/launcher/src/moxi_launcher/queue.py	if r.changed else	keep	changed	changed
 launcher	packages/launcher/tests/test_queue_first.py	assert all({"first_rank", "position", "walked", "changed"} <= item.keys()	keep	changed	changed
 launcher	packages/launcher/tests/test_queue_store.py	assert [(one.job.job_id, one.changed) for one in ranked] == [("a", True), ("b", False)]	keep	changed	changed
+launcher	packages/launcher/src/moxi_launcher/cli.py	"metavar": "NAME", "help": "the comms name told of its end and a cut-off; "	keep	NAME	NAME
+launcher	packages/launcher/src/moxi_launcher/queue.py	"waiting_after": waiters, "changed": event.detail["settings_changed"],	keep	changed	changed
+launcher	packages/launcher/tests/test_queue_replace.py	assert set(data) == {"outcome", "job", "position", "waiting_after", "changed",	keep	changed	changed
+launcher	packages/launcher/tests/test_queue_replace.py	return data["changed"]	keep	changed	changed
 launcher	packages/launcher/tests/test_browser_home_sheet.py	"rows": [], "changed": False, "preset": None,	keep	changed	changed
 launcher	packages/launcher/tests/test_browser_home_sheet.py	"rows": ["model"], "changed": False, "preset": None, "problems": [],	keep	changed	changed
 launcher	packages/launcher/src/moxi_launcher/pagehandlers.py	return {**data, "stale": row.stale(stale_after, now), "name": names.shown(row),	keep	stale	stale
@@ -9050,6 +9084,7 @@ comms	packages/comms/tests/test_cold_every_sender.py	monkeypatch.setenv("HOME", 
 comms	packages/comms/tests/test_harness_homes.py	home_env = {"USERPROFILE" if core_paths._WINDOWS else "HOME": str(home)}	keep	HOME	HOME
 launcher	packages/launcher/tests/test_codex_trust.py	home_env = {"USERPROFILE" if core_paths._WINDOWS else "HOME": str(tree)}	keep	HOME	HOME
 launcher	packages/launcher/tests/test_harness_homes.py	home_name = "USERPROFILE" if core_paths._WINDOWS else "HOME"	keep	HOME	HOME
+launcher	packages/launcher/tests/test_harness_homes.py	return {"HOME": str(home), "USERPROFILE": str(home), **names}	keep	HOME	HOME
 launcher	packages/launcher/tests/test_recycle.py	home_name = "USERPROFILE" if paths._WINDOWS else "HOME"	keep	HOME	HOME
 loadout	packages/loadout/tests/test_entries.py	home = Path(os.environ["HOME"])	keep	HOME	HOME
 loadout	packages/loadout/tests/test_entries.py	given = {"HOME": "/given/home", "CLAUDE_CONFIG_DIR": "~/cc"}	keep	HOME	HOME
@@ -9271,3 +9306,22 @@ launcher	packages/launcher/src/moxi_launcher/pagehandlers.py	"chosen": True, "fo
 launcher	packages/launcher/tests/test_browser_home_options.py	home_dir = str(ui_shell.env["HOME"])	keep	HOME	HOME
 launcher	packages/launcher/tests/test_browser_home_options.py	backup = str(ui_shell.env["HOME"]) + "/backup-account"	keep	HOME	HOME
 launcher	packages/launcher/tests/test_page.py	return [(a["id"], a["name"], a["marks"], a["chosen"], a["folder"])	keep	folder	folder
+comms	packages/comms/src/moxi_comms/cli.py	return moxi_exit.REFUSED if exc.refused else moxi_exit.ERROR	keep	refused	refused
+comms	packages/comms/src/moxi_comms/cli.py	un.add_argument("--as", dest="as_name", metavar="NAME",	keep	NAME	NAME
+comms	packages/comms/src/moxi_comms/daemon.py	ours = mid in b.delivered	keep	delivered	delivered
+comms	packages/comms/src/moxi_comms/daemon.py	if b is None or message_id in b.delivered:	keep	delivered	delivered
+comms	packages/comms/src/moxi_comms/daemon.py	b.delivered.discard(message_id)	keep	delivered	delivered
+comms	packages/comms/src/moxi_comms/daemon.py	"handed": len(b.delivered - b.handled), "asks": b.asks}	keep	delivered	delivered
+comms	packages/comms/src/moxi_comms/store/books.py	REFUSED = "refused"	keep	refused	refused
+comms	packages/comms/src/moxi_comms/store/schema.py	HAND_ENDS = ("seen", "refused", "never-had-it", "sent-again", "let-go")	keep	refused	refused
+comms	packages/comms/src/moxi_comms/unseen.py	"refused": hand.refused, "withdrawn_at": hand.withdrawn_at}	keep	refused	refused
+comms	packages/comms/src/moxi_comms/unseen.py	pushed = message_id in b.delivered	keep	delivered	delivered
+comms	packages/comms/tests/test_explain.py	"ended_by": None, "refused": None, "withdrawn_at": None,	keep	refused	refused
+comms	packages/comms/tests/test_store.py	"sent_at", "told_at", "told_to", "ended_at", "ended", "ended_by", "refused",	keep	refused	refused
+comms	packages/comms/tests/test_unseen.py	assert mid not in b.delivered and mid not in b.window	keep	delivered	delivered
+comms	packages/comms/tests/test_unseen.py	assert mid in rig.daemon.bindings[RECIPIENT].delivered	keep	delivered	delivered
+comms	packages/comms/tests/test_unseen.py	assert (answer["state"], answer["refused"]) == ("refused", "the prompt is busy")	keep	refused	refused
+comms	packages/comms/tests/test_unseen.py	code, out = rig.send(RECIPIENT, "take it back", sender=dict(name="planner"))	keep	fail	fail
+comms	packages/comms/tests/test_unseen.py	@pytest.mark.parametrize("outcome", ["refused", "offline"])	keep	refused	refused
+usage	packages/usage/tests/test_signin.py	assert core_cli.main(["config", "set", "moxi", "accounts", "--add", row[1]]) == 0	keep	set	set
+rounds	packages/rounds/tests/test_fix_step.py	assert cli.main(["projects", "set", "proj-a", "--notes-root",	keep	set	set

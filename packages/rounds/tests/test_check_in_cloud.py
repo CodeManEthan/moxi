@@ -9,15 +9,18 @@ import json
 import shlex
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from moxi.config import ConfigError
+from quiet_kit import comes_with_the_place, update  # noqa: F401 -- a fixture
 from test_check_by_ci import made, marker_command  # noqa: F401 -- fixture
 from test_ci import bare_remote  # noqa: F401 -- used by the made fixture
+from test_gitreads import ODD_NAME, with_files
 from test_queue_join import no_lander_process, repo  # noqa: F401 -- fixtures
 
 from moxi_rounds import (checking, cloud_check, commission_block, log, prechecking,
-                         settings, showing, steps)
+                         queue_count, quiet, settings, showing, steps)
 from moxi_rounds import state as states
 from moxi_rounds.errors import BadArgument
 
@@ -93,7 +96,8 @@ def test_check_by_cloud_reads_with_the_cloud_check_defaults(write_config):
     assert checking.by_cloud(read, "proj-a") and not checking.by_ci(read, "proj-a")
     assert settings.cloud_check(read, "proj-a") == {
         "branch": "claude/cloud-check-{slug}-{stage}-{tip8}", "wait_s": 4500,
-        "remote": "origin", "packages_max": 0, "not_packages": ()}
+        "remote": "origin", "packages_max": 0, "not_packages": (), "start": "",
+        "at_once": 2, "push_env": {}}
 
 
 @pytest.mark.parametrize("table, key, said", [
@@ -116,6 +120,16 @@ def test_check_by_cloud_reads_with_the_cloud_check_defaults(write_config):
     *((f'land = "queue"\ncheck_by = "cloud"\n{CHECK}cloud_check = {{ not_packages = '
        f'{bad} }}\n', "cloud_check.not_packages", "list of packages")
       for bad in ('"core"', "[1]", '[""]')),
+    *((f'land = "queue"\ncheck_by = "cloud"\n{CHECK}cloud_check = {{ {key} = {bad} }}\n',
+       f"cloud_check.{key}", said)
+      for key, bad, said in (
+          ("start", "1", "task's name"), ("start", "true", "task's name"),
+          ("at_once", "0", "1 or more"), ("at_once", "true", "1 or more"),
+          ("at_once", "2.0", "1 or more"), ("at_once", '"2"', "1 or more"),
+          ("push_env", '"A=b"', "environment variables"),
+          ("push_env", "{ A = 1 }", "environment variables"),
+          ("push_env", '{ "A=B" = "c" }', "environment variables"),
+          ("push_env", '{ "" = "c" }', "environment variables"))),
 ])
 def test_the_config_check_refuses_a_check_in_the_cloud_it_can_t_read(table, key, said):
     with pytest.raises(ConfigError) as caught:
@@ -549,6 +563,24 @@ def test_a_byte_of_the_result_file_that_is_not_utf_8_is_replaced(
     assert ask().state == cloud_check.RED
     [ran] = events(path, checking.RAN)
     assert ran["failed_ids"] == ["t::\ufffd"]
+
+
+def test_a_result_commit_adding_a_file_whose_name_is_not_utf_8_is_unusable_and_names_it(
+        made, configure, repo):  # noqa: F811 -- fixtures
+    _path, tree, _bare = made()
+    branch = ask().branch
+    code = lane_push(tree, branch)
+    head = with_files(tree, code, {
+        cloud_check.RESULT_FILE.encode(): json.dumps(result(tree, repo)).encode(),
+        ODD_NAME: b"odd\n"}, message="cloud check result [skip ci]")
+    tree.git("push", "-q", "origin", f"{head}:refs/heads/{branch}")
+
+    found = cloud_check.read_result(tree.root, remote="origin", branch=branch,
+                                    tip=tree.rev(), base=repo.rev("main"))
+
+    assert found.state == cloud_check.UNUSABLE
+    assert found.why == (f"the result commit changes {cloud_check.RESULT_FILE}, "
+                         f"caf\\xe9.txt, not {cloud_check.RESULT_FILE} alone",)
 
 
 def test_a_result_on_other_code_is_unusable(made, configure, repo, tmp_path):  # noqa: F811
@@ -1034,3 +1066,118 @@ def test_a_build_checked_in_the_cloud_owes_no_pre_check(made, configure):  # noq
                                                  "its check runs in a cloud session")
     assert not commission_block._gated(settings.load(), "proj-a", "main")
     assert ask().state == cloud_check.ASKED
+
+
+# -- an update of the install ----------------------------------------------------------------
+
+def goes_first(update, **options) -> None:  # noqa: F811 -- the fixture's value
+    """Run the check of B1, which waits for `update` with nothing held and starts again."""
+    with pytest.raises(quiet.Restarted) as raised:
+        checking.check(ROUND, "B1", by="coder", **options)
+    assert raised.value.code == update.code and update.was_met()
+
+
+@pytest.mark.parametrize("comes", ["before", "with the ticket"])
+def test_nothing_is_asked_while_an_update_is_pending(
+        made, configure, update, monkeypatch, comes):  # noqa: F811 -- fixtures
+    path, _tree, _bare = made()
+    if comes == "before":
+        update.start()
+    else:
+        comes_with_the_place(monkeypatch, update)
+    goes_first(update)
+    assert events(path, cloud_check.REQUESTED) == []
+
+
+@pytest.mark.parametrize("unread", [False, True], ids=["pending", "a failed read"])
+def test_an_update_during_the_wait_for_a_result_goes_first(
+        made, configure, update, clocked, monkeypatch, unread):  # noqa: F811 -- fixtures
+    path, tree, _bare = made()
+    lane_push(tree, ask().branch)
+    if unread:
+        failing_reads(monkeypatch, None)
+    clocked(lambda n: update.start() if n == 2 else None)
+    goes_first(update, wait_for_result=True)
+    assert len(events(path, cloud_check.REQUESTED)) == 1
+    assert events(path, checking.RAN) == []
+
+
+@pytest.fixture
+def restarted_as(monkeypatch) -> list[list[str]]:
+    """The words of each fresh start of a check begun as `moxi rounds check ... --again
+    --wait`, its `--again` cut short."""
+    found: list[list[str]] = []
+    monkeypatch.setattr(sys, "orig_argv", ["python", "-m", "moxi", "rounds", "check", ROUND,
+                                           "B1", "--aga", "--wait", "--as", "coder"])
+    monkeypatch.setattr(quiet, "_WINDOWS", True)
+    monkeypatch.setattr(quiet, "_run_child", lambda words, _env: found.append(words) or 0)
+    return found
+
+
+@pytest.mark.parametrize("sleep, asked, again", [(None, 1, True), (2, 2, False)],
+                         ids=["before it asks", "as it waits"])
+def test_a_check_with_again_that_starts_again_asks_no_second_session(
+        made, configure, update, clocked, restarted_as, sleep,  # noqa: F811 -- fixtures
+        asked, again):
+    path, tree, _bare = made()
+    lane_push(tree, ask().branch)
+    clocked(lambda n: update.start() if n == sleep else None)
+    if sleep is None:
+        update.start()
+
+    with pytest.raises(quiet.Restarted):
+        checking.check(ROUND, "B1", by="coder", ask_again=True, wait_for_result=True)
+
+    [words] = restarted_as
+    assert words[1:] == ["-m", "moxi", "rounds", "check", ROUND, "B1",
+                         *(["--aga"] if again else []), "--wait", "--as", "coder"]
+    assert len(events(path, cloud_check.REQUESTED)) == asked
+
+
+def test_a_waiting_check_holds_a_ticket_for_each_read_and_its_record_alone(
+        made, configure, repo, tmp_path, clocked, monkeypatch):  # noqa: F811 -- fixtures
+    path, tree, bare = made()
+    branch = ask().branch
+    lane_push(tree, branch)
+    seen: list[tuple[str, int]] = []
+    read_result, remove = cloud_check.read_result, quiet.remove
+
+    def read(*args, **options):
+        seen.append(("read", len(quiet.live_tickets())))
+        return read_result(*args, **options)
+
+    def removed(ticket_path):
+        seen.append(("let go", len(events(path, checking.RAN))))
+        return remove(ticket_path)
+
+    def on_sleep(_n):
+        seen.append(("sleep", len(quiet.live_tickets())))
+        session_push(repo, tmp_path, bare, branch, result(tree, repo))
+
+    monkeypatch.setattr(cloud_check, "read_result", read)
+    monkeypatch.setattr(quiet, "remove", removed)
+    clocked(on_sleep)
+    done = checking.check(ROUND, "B1", by="coder", wait_for_result=True)
+    assert done.state == cloud_check.GREEN and quiet.live_tickets() == []
+    assert seen == [("read", 1), ("let go", 0), ("sleep", 0), ("read", 1), ("let go", 1)]
+
+
+def test_a_waiting_check_leaves_the_queue_s_count_once_and_never_comes_back(
+        made, configure, update, clocked, monkeypatch):  # noqa: F811 -- fixtures
+    made()
+    calls: list[tuple] = []
+    count = SimpleNamespace(leave=lambda waits_on: calls.append(("leave", waits_on)),
+                            end=lambda: calls.append(("end",)))
+    monkeypatch.setattr(queue_count, "found",
+                        lambda *_args, wait=True, **_options: count if wait else None)
+
+    def on_sleep(n):
+        calls.append(("sleep",))
+        if n == 2:
+            update.start()
+
+    clocked(on_sleep)
+    ask()
+    assert calls == []
+    goes_first(update, wait_for_result=True)
+    assert calls == [("leave", "a cloud session"), ("sleep",), ("sleep",), ("end",)]

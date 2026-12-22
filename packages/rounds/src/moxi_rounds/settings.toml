@@ -324,6 +324,14 @@ read = "use"
 label = "Minutes a lander waits out a CI server error"
 line = "At least 0. At 0, a server error counts as any other failed read."
 
+[defaults.let_finish_minutes]
+type = "int"
+default = 10
+doc = "How many minutes of CI left, as the lander estimates it, a running batch built of others may have to finish when the critical hold starts: while a member at a level that runs alone is in the queue, no other batch runs CI, and a running batch whose candidate's run is pending, or whose one red rerun runs, is let finish only while its estimate of CI left is under this. A batch let finish that is still running this many minutes after the hold started is ended, and so is every other running batch, its members waiting again in their places. The estimate is the median run time of the repo's newest 5 batches that read green with no rerun. A whole number of minutes from 0 to 240. At 0, every running batch is ended at once."
+read = "use"
+label = "Minutes a running batch may finish in under a critical hold"
+line = "0 to 240. At 0, every running batch is ended when the hold starts."
+
 [defaults.brief]
 type = "list"
 items = "str"
@@ -377,7 +385,7 @@ line = "Retries queue notices and tells the queue owner about stalled rounds."
 [notices.tell_stalls]
 type = "bool"
 default = true
-doc = "Look for stalled round obligations in each notice pass, tell them, and show them. When false the pass still closes install steps, retries notices and starts ready stages, but reads no round for stalls, and next, the list and the page show none."
+doc = "Look for work that started and then sat free, tell it once it has been untouched for stall_notice_minutes, and show it. When false the pass still closes install steps, retries notices and starts ready stages, but reads no round for stalls and records none, and next, the list and the page show none."
 read = "use"
 label = "Tell stalled rounds"
 line = "Off, the notice timer does its other jobs and no stall is found or shown."
@@ -393,7 +401,7 @@ line = "At least 1. Above 1, a second check starts only when memory_mib and the 
 [check_lock.need_mib]
 type = "int"
 default = 0
-doc = "The free memory, in MiB, a run needs to start beside running ones, read as psutil's available memory. 0 means the sum of the memory_mib of the run and of every run holding the check lock. At least 0. Read only when check_lock.at_once is above 1 or check_lock.by_memory is on. With check_lock.reserve_growth or check_lock.by_memory, the room kept for running checks to grow comes off the available memory first. With check_lock.by_package, a run with an estimate needs that estimate plus check_lock.reserve_mib and check_lock.growth_mib in its place."
+doc = "The free memory, in MiB, a run needs to start beside running ones, read as psutil's available memory. 0 means the sum of the memory_mib of the run and of every run holding the check lock. At least 0. Read only when check_lock.at_once is above 1 or check_lock.by_memory is on. With check_lock.reserve_growth or check_lock.by_memory, the room kept for running checks to grow comes off the available memory first. With check_lock.by_package, a run with an estimate needs that estimate plus check_lock.reserve_mib and check_lock.growth_mib in its place, and one with none but its declared memory_mib needs that figure plus both; only a run that declares no memory_mib needs this."
 read = "use"
 label = "Free memory a second check needs"
 line = "0 sums each run's memory_mib."
@@ -411,7 +419,7 @@ unit = "minutes"
 [check_lock.reserve_growth]
 type = "bool"
 default = false
-doc = "Whether a run starting beside running ones also leaves room for each of them to grow to the highest memory its last runs reached (its repo and step's last check_lock.peak_runs, kept beside the check lock in check.peaks.pss.json where the system gives each process's PSS, as Linux does, else in check.peaks.json as RSS; with check_lock.by_package, its own estimate); a running check with no such figure (fewer than check_lock.peak_min_runs recorded runs) is expected to reach check_lock.need_mib. Read only when check_lock.at_once is above 1 and check_lock.need_mib is above 0. With check_lock.by_memory the room is always kept, whatever this says."
+doc = "Whether a run starting beside running ones also leaves room for each of them to grow to the highest memory its last runs reached (its repo and step's last check_lock.peak_runs, kept beside the check lock in check.peaks.pss.json where the system gives each process's PSS, as Linux does, else in check.peaks.json as RSS; with check_lock.by_package, its own estimate); a running check with no such figure (fewer than check_lock.peak_min_runs recorded runs) is expected to reach its declared memory_mib, else check_lock.need_mib. Read only when check_lock.at_once is above 1 and check_lock.need_mib is above 0. With check_lock.by_memory the room is always kept, whatever this says."
 read = "use"
 label = "Leave room for running checks to grow"
 line = "Read only with at_once above 1 and need_mib above 0; always kept with by_memory."
@@ -419,7 +427,7 @@ line = "Read only with at_once above 1 and need_mib above 0; always kept with by
 [check_lock.by_package]
 type = "bool"
 default = false
-doc = "Whether a run's need to start beside running ones is its own estimate plus check_lock.reserve_mib and check_lock.growth_mib, in place of check_lock.need_mib. Its estimate is the highest memory the packages its check picked and its own part reached in their last runs (each part's last check_lock.peak_runs, kept beside the check lock in check.package-peaks.pss.json where the system gives PSS, else in check.package-peaks.json as RSS); a part with fewer than check_lock.peak_min_runs recorded runs reads as its repo's figure, and a run with no pick is expected to reach its repo's. A run with no figure at all needs check_lock.need_mib. Its estimate is also what the room kept for it to grow reads. Read only when check_lock.need_mib is above 0."
+doc = "Whether a run's need to start beside running ones is its own estimate plus check_lock.reserve_mib and check_lock.growth_mib, in place of check_lock.need_mib. Its estimate is the highest memory the packages its check picked and its own part reached in their last runs (each part's last check_lock.peak_runs, kept beside the check lock in check.package-peaks.pss.json where the system gives PSS, else in check.package-peaks.json as RSS); a part with fewer than check_lock.peak_min_runs recorded runs reads as its repo's figure, and a run with no pick is expected to reach its repo's. A run with no estimate needs its declared memory_mib plus both; only one that declares no memory_mib needs check_lock.need_mib. That estimate, or that declared figure, is also what the room kept for it to grow reads. Read only when check_lock.need_mib is above 0."
 read = "use"
 label = "Need each check's own estimate"
 line = "Read only with need_mib above 0."
@@ -453,7 +461,7 @@ line = "At least 1."
 [check_lock.peak_min_runs]
 type = "int"
 default = 5
-doc = "How many peaks a repo and step, or a part of a run, need before their figure is read; with fewer, a running check is expected to reach check_lock.need_mib and a part reads as its repo's figure. At least 1, at most check_lock.peak_runs."
+doc = "How many peaks a repo and step, or a part of a run, need before their figure is read; with fewer, a running check is expected to reach its declared memory_mib, else check_lock.need_mib, and a part reads as its repo's figure. At least 1, at most check_lock.peak_runs."
 read = "use"
 label = "Peaks needed before they are read"
 line = "At least 1, at most peak_runs."
@@ -461,7 +469,7 @@ line = "At least 1, at most peak_runs."
 [check_lock.by_memory]
 type = "bool"
 default = false
-doc = "Whether the number of runs holding the check lock follows memory rather than check_lock.at_once, which is then not read. A run that would be alone still takes the first place reading nothing. A run beside others takes the lowest free place of any number when every running check's expected peak, its own need included, fits the memory there is: psutil's available memory less the room each running check may still grow into (always kept, as check_lock.reserve_growth keeps it) covers its need (check_lock.need_mib, or with check_lock.by_package its estimate plus check_lock.reserve_mib and check_lock.growth_mib). With the core memory gate's pressure figure above 0 (memory_gate.psi_some_avg60_max in the core's config; rounds has no key of its own for it), a run beside others also waits while the gate's memory pressure reading is above it; where the gate reads none (off Linux) that limit passes. Turn this on only once that figure is set: pressure is the one reading that sees the whole machine under strain. Nothing acts on a run once it holds a place. Turned off while more runs hold places than check_lock.at_once, nothing starts beside them until fewer do. Read only when check_lock.need_mib is above 0."
+doc = "Whether the number of runs holding the check lock follows memory rather than check_lock.at_once, which is then not read. A run that would be alone still takes the first place reading nothing. A run beside others takes the lowest free place of any number when every running check's expected peak, its own need included, fits the memory there is: psutil's available memory less the room each running check may still grow into (always kept, as check_lock.reserve_growth keeps it) covers its need (check_lock.need_mib, or with check_lock.by_package its estimate, else its declared memory_mib, plus check_lock.reserve_mib and check_lock.growth_mib). With the core memory gate's pressure figure above 0 (memory_gate.psi_some_avg60_max in the core's config; rounds has no key of its own for it), a run beside others also waits while the gate's memory pressure reading is above it; where the gate reads none (off Linux) that limit passes. Turn this on only once that figure is set: pressure is the one reading that sees the whole machine under strain. Nothing acts on a run once it holds a place. Turned off while more runs hold places than check_lock.at_once, nothing starts beside them until fewer do. Read only when check_lock.need_mib is above 0."
 read = "use"
 label = "Let memory decide how many checks run"
 line = "Read only with need_mib above 0; at_once is then not read."
@@ -526,6 +534,23 @@ doc = "Seconds after a whole check ends in which the runs in the machine's check
 read = "use"
 label = "Time for other runs between two whole checks"
 line = "0 is none. Opens only when another whole check is waiting."
+unit = "seconds"
+
+[check_lock.pass]
+type = "bool"
+default = true
+doc = "Whether a whole check waiting in the machine's check line (a moxi rounds check run; not a pre-check's part, a plain moxi rounds precheck, a moxi rounds line --hold run or a lander's) may start ahead of the runs waiting before it while each of them waits only on a limit of its own figures: memory, test workers, free disk or memory pressure. A pre-check's part, a plain moxi rounds precheck or a moxi rounds line --hold run behind such a run, waiting only for its turn, is passed too. Before it starts, each run it would pass that waits on its own figures is asked first, by those figures and the same readings, and if any of them could start now the passer waits and leaves the place to it. A run that waits for anything else (every place held, a run that must run alone, a run with no memory_mib, the start gate, the window after a whole check) is not passed, and a lander never is. The passed run keeps its place. Read whenever more than one run may hold the lock, with check_lock.at_once above 1 or with check_lock.by_memory; false keeps the line in order."
+read = "use"
+label = "Let a check that fits pass one waiting on its own figures"
+line = "Read with at_once above 1 or with by_memory. False keeps the line in order."
+
+[check_lock.pass_max_s]
+type = "int"
+default = 0
+doc = "Seconds a run may wait in the machine's check line, counted from when its ticket was taken, before no whole check passes it under check_lock.pass: past that, the runs behind it wait until it starts. 0 is no bound. From 0 to 86400. Read only with check_lock.pass on, whenever more than one run may hold the lock."
+read = "use"
+label = "Wait before nothing passes a check"
+line = "0 is no bound. 0 to 86400."
 unit = "seconds"
 
 [lanes]

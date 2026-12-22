@@ -9,7 +9,6 @@ from that home's runtime directory, never from the test's (`own_roots`) or the u
 from __future__ import annotations
 
 import json
-import os
 import time
 import weakref
 from collections.abc import Callable, Iterable
@@ -17,6 +16,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
+
+from moxi.files import replace
 
 CLOCKS = "/m/cache/api/clocks"
 #: The shell's push channel carrying cache's topic.
@@ -46,7 +47,7 @@ def put(shell: Any, record: dict, text: str | None = None) -> None:
     path = records_dir / f"{record['session']}.json"
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(record) if text is None else text)
-    os.replace(tmp, path)
+    replace(tmp, path)
 
 
 def clear(shell: Any) -> None:
@@ -71,7 +72,7 @@ def put_reading(shell: Any, *, now: float | None = None, tick: float = 1,
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(".watch.json.tmp")
     tmp.write_text(json.dumps({"v": 1, "pid": 4242, **doc}) if text is None else text)
-    os.replace(tmp, path)
+    replace(tmp, path)
     return {**doc, "unread": []}
 
 

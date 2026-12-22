@@ -787,12 +787,13 @@ def test_the_fold_refuses_a_stage_whose_systems_cant_be_read(
                        flow="small")
     round_dir = tmp_path / "notes" / "rounds" / "a-round"
     text = ("# A design\n\n```toml rounds\n[[stage]]\nid = \"B1\"\nrepo = \"proj-a\"\n"
-            "branch = \"work\"\nafter = []\nsystems = [\"macos\"]\n```\n")
+            "branch = \"work\"\ndone_when = \"the fix runs on a mac\"\nafter = []\n"
+            "systems = [\"macos\"]\n```\n")
     (round_dir / "design.md").write_text(text, encoding="utf-8")
 
     with pytest.raises(BadBlock) as caught:
         freezing.freeze(ROUND, by="scout")
 
     [problem] = [one for one in caught.value.problems if said in one.what]
-    assert fix in problem.fix and problem.line == 9
+    assert fix in problem.fix and problem.line == 10
     assert not states.fold(log.read_round(log.round_log(round_dir))).versions

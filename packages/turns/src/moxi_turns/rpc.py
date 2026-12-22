@@ -21,6 +21,8 @@ reads the endpoint's own copy of the session's environment and answers at once.
 `usage.codex_limits` and `mcp.reload` (a Codex host's) run on a thread of their own: the
 first waits on one app-server request, the second on the host's MCP settle, which its
 deadline bounds. `usage.codex_limits` with `cached` answers from the host's record at once.
+A terminal host's `put_in` and `shown` run on a thread of their own too: each asks the
+tool, or waits for its first word, within a bound short of the library's read.
 `shells` reads the Codex host's memory at once. `report`, `report.accepted`, `report.ended`,
 `launched` and `invocation.renew_life` read and write the endpoint's record of its
 invocations and answer at once,
@@ -104,11 +106,13 @@ class Rpc:
             "mcp.reload": self._mcp_reload,
             "options": self._options,
             "options.set": self._options_set,
+            "put_in": self._put_in,
             "report": self._report,
             "report.accepted": self._report_accepted,
             "report.ended": self._report_ended,
             "session": self._session,
             "shells": self._shells,
+            "shown": self._shown,
             "steer": self._steer,
             "stops.answer": self._stops_answer,
             "stops.handle": self._stops_handle,
@@ -520,6 +524,34 @@ class Rpc:
         env = self.ep.env
         return {"values": {name: env.get(name) for name in names}}
 
+    async def _put_in(self, conn, params: dict) -> dict:
+        """A terminal host's `put_in`: a text with its ref goes in by the tool's own way,
+        or, with neither, the host says whether one could. On a thread of its own: the
+        host asks the tool and waits a short while for its first word."""
+        text = params.get("text")
+        if text is not None:
+            text = _text(params)
+        ref = _ref(params)
+        if (text is None) != (ref is None):
+            raise invalid("put_in takes a text with its ref, or neither")
+        sender = _by(params, "sender")
+        self._needs("put-in")
+        put = getattr(self.ep.harness, "put_in", None)
+        if put is None:
+            raise lacks("put-in")
+        return (await self._in_thread(put, text, ref, sender)).to_wire()
+
+    async def _shown(self, conn, params: dict) -> dict:
+        """A terminal host's `shown`: whether the text put in under `ref` showed."""
+        ref = _ref(params)
+        if ref is None:
+            raise invalid("ref is the put-in text's ref, a string")
+        self._needs("put-in")
+        read = getattr(self.ep.harness, "shown", None)
+        if read is None:
+            raise lacks("put-in")
+        return (await self._in_thread(read, ref)).to_wire()
+
     async def _codex_limits(self, conn, params: dict) -> dict:
         """A Codex host's rate-limits reading: read now on its app-server, or with
         `cached` the last one it saw."""
@@ -591,11 +623,11 @@ def _ref(params: dict) -> str | None:
         raise invalid(str(exc)) from None
 
 
-def _by(params: dict) -> str | None:
-    """`by`: the module that asked, a non-empty string, or absent."""
-    value = params.get("by")
+def _by(params: dict, key: str = "by") -> str | None:
+    """`by` (or `key`): the module that asked, a non-empty string, or absent."""
+    value = params.get(key)
     if value is not None and (not isinstance(value, str) or not value):
-        raise invalid("by is a non-empty string or null")
+        raise invalid(f"{key} is a non-empty string or null")
     return value
 
 

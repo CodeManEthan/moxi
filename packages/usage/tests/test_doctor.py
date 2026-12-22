@@ -75,6 +75,19 @@ def test_the_rows_come_in_order_and_each_is_usages():
     assert {r.module for r in found} == {"usage"}
 
 
+def test_the_points_row_says_what_evidence_there_is_without_a_bundle():
+    write_config('[[usage_account]]\nid = "work"\nname = "Work"\nharness = "codex"\n'
+                 'home = "default"\nplan = { tier = "Team", windows = ['
+                 '{ id = "codex", name = "5h", minutes = 300 }] }\n')
+    found = row("points")
+    assert found.state == "ok"
+    assert found.detail.startswith("1 of 7 accounts have complete plans, 2 have no usage "
+                                   "reader; 0 attributed requests and 0 attributed window "
+                                   "readings")
+    assert "5 complete intervals and 3 percentage points of movement" in found.detail
+    assert "bundle" not in found.detail
+
+
 def test_the_rows_write_nothing():
     list(doctor.rows(now=NOW))
     assert not store.index_path().exists()
@@ -470,7 +483,8 @@ def test_with_turns_the_row_is_ok_and_names_what_usage_registers(monkeypatch):
     assert found.state == "ok" and found.needs is None
     assert found.detail == (
         "turns is installed; usage registers after-tool (the warn-at mark, with its "
-        "floor), prompt (the lines still waiting for the session), gone (forgetting a "
+        "floor), prompt (the lines still waiting for the session), turn (a turn's end, "
+        "for the crossing's reminder), gone (forgetting a "
         "session's fired marks), usage (Claude limits), "
         "codex_limits (Codex limits from the app-server), and the guards usage.ceiling "
         "(the worker ceiling, off until turned on) and usage.stop (the stop, on in a "

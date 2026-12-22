@@ -10,7 +10,7 @@ environment every `CLAUDE*` name but the user's own Claude configuration and sig
 session carries none of that session's stamps. Then the launch's own
 stamps go in: `MOXI_LAUNCHER_REQUEST` always, `MOXI_TURNS_COMMANDS=exit` when turns is
 installed, the launch additions' environment, usage's warning mark and notes' directory
-when those rows are set. The stamps alone are what a launch records and `preview` shows;
+when those rows are set, and a memory snapshot seat's variables (`memory_seat`). The stamps alone are what a launch records and `preview` shows;
 the whole environment goes to the child only.
 
 **A value is never cut to fit.** A command line past the system's limit (on Windows the
@@ -354,6 +354,9 @@ class Context:
     acp_host: str | None = None
     #: Whether that host is told the launch allows a permission posture off the default.
     acp_off_posture: bool = False
+    #: Whether that host is told the launch needs guards at the pre-tool point: one the
+    #: prompts-off grant let run in a mode where nothing asks, or a replay of one.
+    acp_needs_guards: bool = False
     #: What the launch says of the guards that miss some of the harness's calls over ACP.
     acp_warnings: tuple[str, ...] = ()
     comms_wrapper: bool = False
@@ -374,6 +377,9 @@ class Context:
     queue_stop: str | None = None
     #: A headless queued run's job id, stamped under `QUEUE_JOB_ENV` whatever its rows.
     queue_job: str | None = None
+    #: A launch on a memory snapshot's seat (`memory_seat.Seat`), whose stamps the option
+    #: rows' carry; None for a launch on none.
+    seat: Any = None
 
     def posture_of(self, values: Mapping[str, object]) -> str:
         """The start posture the launch shows: the replay's, else the values' own."""
@@ -383,10 +389,12 @@ class Context:
 
     def options(self, values: Mapping[str, object]) -> dict[str, str]:
         """The stamps beyond the request's own: the option rows', then the replay's, then
-        a queued run's job id."""
+        a memory snapshot seat's (`memory_seat.Seat.stamps`), then a queued run's job
+        id."""
         job = {QUEUE_JOB_ENV: self.queue_job} if self.queue_job else {}
+        seat = dict(self.seat.stamps) if self.seat is not None else {}
         return {**option_stamps(values, queue_stop=self.queue_stop), **self.extra_stamps,
-                **job}
+                **seat, **job}
 
 
 @dataclass(frozen=True)
@@ -456,6 +464,8 @@ class Composition:
     skills_hash: str | None = None
     start_plan: Any = None
     start_kept: Mapping[str, int] = field(default_factory=dict)
+    #: The memory snapshot seat the launch runs in (`memory_seat.Seat`), None for none.
+    seat: Any = None
 
 
 # -- values -----------------------------------------------------------------------------
@@ -929,7 +939,9 @@ def option_stamps(values: Mapping[str, object], *,
     variables; otherwise a stop (`stop_holds`) stamps its mark and the launch's handoff
     folder. `hand_in_root` and `stop_at_commit`, set, stamp the folder and 1 under usage's
     variables, where usage offers them. The lead_fleet row, on, stamps 1 under fleet's
-    variable, which makes the session the fleet lead."""
+    variable, which makes the session the fleet lead. The usage_cli row's level, `off`
+    included, is stamped under usage's `CLI_ENV` on every launch where the installed usage
+    offers it."""
     env: dict[str, str] = {}
     from .. import parent_refuse
 
@@ -963,6 +975,8 @@ def option_stamps(values: Mapping[str, object], *,
                "STOP_AT_COMMIT_ENV", "1")
     if values.get("lead_fleet") is True:
         _stamp(env, "fleet", 1, "LEAD_ENV", "1")
+    _stamp(env, "usage", catalog.CLI_USAGE_INTERFACE, "CLI_ENV",
+           str(values.get(catalog.USAGE_CLI) or "off"))
     return env
 
 

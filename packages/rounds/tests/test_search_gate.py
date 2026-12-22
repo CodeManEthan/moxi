@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 
+import design_kit
 import pytest
 
 from moxi_rounds import design_block, freezing, log, opening, ruling, state, tracing, versions
@@ -73,7 +74,7 @@ def row(id_, *, stages=None, how="carried") -> str:
 
 def stage(id_) -> str:
     return "\n".join(["[[stage]]", f'id = "{id_}"', 'repo = "proj-a"',
-                      f'branch = "branch-{id_.lower()}"', "after = []"])
+                      f'branch = "branch-{id_.lower()}"', 'done_when = "tests"', "after = []"])
 
 
 PLAN = (stage("B1"), stage("B2"))
@@ -83,7 +84,7 @@ _folds = iter(range(1, 1000))
 def design(round_dir, *entries) -> str:
     text = (f"# A design\n\nDraft {next(_folds)}.\n\n```toml rounds\n"
             + "\n\n".join([*PLAN, *entries]) + "\n```\n")
-    (round_dir / "design.md").write_text(text, encoding="utf-8")
+    (round_dir / "design.md").write_text(design_kit.with_round_line(text), encoding="utf-8")
     return text
 
 

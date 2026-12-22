@@ -75,6 +75,7 @@ DEFAULTS = {
                             ".mypy_cache", "node_modules", "*.egg-info"],
     "defaults.batches_at_once": 1,
     "defaults.ci_server_error_minutes": 15,
+    "defaults.let_finish_minutes": 10,
     "defaults.brief": [],
     "defaults.role_brief": {},
     "sweep.armed": False,
@@ -99,6 +100,8 @@ DEFAULTS = {
     "check_lock.start_free_mib": 0,
     "check_lock.hold_spacing_max_s": 0,
     "check_lock.between_checks_s": 0,
+    "check_lock.pass": True,
+    "check_lock.pass_max_s": 0,
     "lanes": {},
     "watched_paths_guard.enabled": False,
     "projects": {},
@@ -122,6 +125,7 @@ TYPES = {
     "defaults.start_when_ready": "bool",
     "defaults.disposable": "list",
     "defaults.batches_at_once": "int", "defaults.ci_server_error_minutes": "int",
+    "defaults.let_finish_minutes": "int",
     "defaults.brief": "list",
     "defaults.role_brief": "table",
     "sweep.armed": "bool",
@@ -139,6 +143,8 @@ TYPES = {
     "check_lock.start_free_mib": "int",
     "check_lock.hold_spacing_max_s": "int",
     "check_lock.between_checks_s": "int",
+    "check_lock.pass": "bool",
+    "check_lock.pass_max_s": "int",
     "lanes": "table", "watched_paths_guard.enabled": "bool", "projects": "table",
 }
 
@@ -264,7 +270,8 @@ def test_moxi_config_shows_each_key_with_a_label_and_the_words_of_each_enum_valu
         "check_lock.workers_max": "test workers", "check_lock.disk_need_mib": "MiB",
         "check_lock.load_wait_max_s": "seconds", "check_lock.start_free_mib": "MiB",
         "check_lock.hold_spacing_max_s": "seconds",
-        "check_lock.between_checks_s": "seconds"}
+        "check_lock.between_checks_s": "seconds",
+        "check_lock.pass_max_s": "seconds"}
     assert [(choice["value"], choice["words"]) for choice in
             rows["defaults.ratify"]["choices"]] == [
         ("majors", "the major ones"), ("majors+minors", "major and minor"), ("off", "none")]

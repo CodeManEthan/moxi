@@ -312,7 +312,7 @@ def test_the_launcher_offers_interface_1_with_the_kind_read(conn):
     try:
         found = modules.load("launcher", interface=1)
         assert found.state == modules.PRESENT, found.reason
-        assert found.interfaces == frozenset({1, 2, 3, 4, 5, 6, 7, 8})
+        assert found.interfaces == frozenset({1, 2, 3, 4, 5, 6, 7, 8, 9, 10})
         assert found.api.launch_kind(CLAUDE_ID) == "scratch"
         assert found.api.launch_kinds([CLAUDE_ID]) == {CLAUDE_ID: "scratch"}
         forks = modules.load("launcher", interface=6)
@@ -324,6 +324,9 @@ def test_the_launcher_offers_interface_1_with_the_kind_read(conn):
         waits = modules.load("launcher", interface=8)
         assert waits.state == modules.PRESENT, waits.reason
         assert callable(waits.api.leave_count)
-        assert modules.load("launcher", interface=9).state == modules.BROKEN
+        own = modules.load("launcher", interface=9)
+        assert own.state == modules.PRESENT, own.reason
+        assert callable(own.api.own_sessions)
+        assert modules.load("launcher", interface=11).state == modules.BROKEN
     finally:
         modules.reset()

@@ -22,7 +22,7 @@ from moxi_repo.run import quote_arg
 from tests.conftest import (GIT_FOUND, NEEDS_CONFIG_GIT, POSIX_ONLY, change, commit, doctor,
                             git, problems)
 from tests.test_commit_records import doctor_records, failed_push, push_key
-from tests.test_committer import AUTHOR, deny, spec, write
+from tests.test_committer import AUTHOR, deny, linked, spec, write
 
 pytestmark = POSIX_ONLY
 
@@ -270,6 +270,31 @@ def test_paths_left_out_over_an_hour_are_shown_and_gone_once_committed(demo, clo
     clock[0] += 10
     assert moxi_repo.commit_saved(repo, "demo/snap").status == "clean"
     assert problems(f"spec {repo} demo/snap left out") == []
+
+
+def test_paths_behind_a_link_are_shown_at_once_until_it_is_a_dir_again(demo, clock):
+    names = [f"n{i:02d}.md" for i in range(12)]
+    repo, _ = linked(demo, names=names)
+    moxi_repo.save_spec(spec(repo))
+    assert moxi_repo.commit_saved(repo, "demo/snap").status == "committed"
+    clock[0] += 10
+    assert moxi_repo.commit_saved(repo, "demo/snap").status == "clean"
+    demo.mp.setattr(checks, "_now", lambda: clock[0] + 1)
+    [row] = problems(f"spec {repo} demo/snap behind a link")
+    shown = ", ".join(f"notes/dir/{x}" for x in names[:committer.NAMED])
+    assert row.state == "warn"
+    assert row.detail == (f"notes/dir is now a link: 12 tracked paths under it left the "
+                          f"index and were committed as removed ({shown} and 7 more), "
+                          f"since {times.moment(clock[0] - 10)}")
+    assert row.fix == ("make notes/dir a folder again to commit them back, or remove the "
+                       "link if they were meant to go")
+    assert problems(f"spec {repo} demo/snap left out") == []
+    (repo / "notes/dir").unlink()
+    for name in names:
+        write(repo, f"notes/dir/{name}", f"tracked {name}\n")
+    clock[0] += 10
+    assert moxi_repo.commit_saved(repo, "demo/snap").status == "committed"
+    assert problems(f"spec {repo} demo/snap behind a link") == []
 
 
 def test_changed_paths_waiting_past_the_interval(demo, clock):

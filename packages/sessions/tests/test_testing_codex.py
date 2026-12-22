@@ -3,6 +3,7 @@ them, and reads no environment."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 
@@ -120,3 +121,69 @@ def test_a_childs_spawn_is_one_deeper(sessions):
     spawn = json.loads(grand.lines[0])["payload"]["source"]["subagent"]["thread_spawn"]
     assert (spawn["parent_thread_id"], spawn["depth"], spawn["agent_path"]) == (
         CHILD, 2, "/root/explore/look")
+
+
+def test_a_spawned_thread_names_the_root_thread_at_session_id_at_any_depth(sessions):
+    r = CodexRollout(sessions)
+    r.turn()
+    r.request()
+    child = r.spawn(CHILD, "explore")
+    grand = child.spawn(GRANDCHILD, "look")
+    for rollout, parent in ((child, r.thread_id), (grand, CHILD)):
+        rollout.turn()
+        rollout.request()
+        meta = json.loads(rollout.lines[0])["payload"]
+        assert meta["session_id"] == r.thread_id and meta["id"] == rollout.thread_id
+        assert meta["parent_thread_id"] == parent
+        [record] = [json.loads(text)["payload"] for text in rollout.lines
+                    if json.loads(text)["type"] == "token_usage_record"]
+        assert record["session_id"] == r.thread_id
+        assert record["thread_id"] == rollout.thread_id
+    [own] = [json.loads(text)["payload"] for text in r.lines
+             if json.loads(text)["type"] == "token_usage_record"]
+    assert own["session_id"] == own["thread_id"] == r.thread_id
+
+
+def test_a_rollout_in_0_172_0s_shape(sessions):
+    r = CodexRollout(sessions, cli_version="0.172.0")
+    r.turn()
+    r.additional_tools()
+    r.user("go")
+    meta = json.loads(r.lines[0])["payload"]
+    assert list(meta)[:6] == ["account_scoped", "session_id", "id", "timestamp", "cwd",
+                              "runtime_workspace_roots"]
+    assert meta["account_scoped"] is True and meta["runtime_workspace_roots"] == [
+        "/work/project"]
+    assert set(meta) <= set(codex.META_KEYS)
+    lines = [json.loads(text) for text in r.lines]
+    tools, message = lines[-2], lines[-1]
+    assert list(tools) == ["timestamp", "ordinal", "type", "payload", "metadata"]
+    assert tools["payload"]["type"] == "additional_tools"
+    assert tools["payload"]["role"] == "developer" and tools["payload"]["tools"]
+    assert (tools["metadata"]["history_sequence"], message["metadata"]["history_sequence"]) == (
+        1, 2)
+    assert all("metadata" not in line for line in lines if line["type"] != "response_item")
+
+
+#: The sha256 of the text of the user's thread `default_thread` writes, in Codex 0.153.0's
+#: shape.
+DEFAULT_THREAD_SHA256 = "911d83f62fb2586cf2a3a915710c7b98411c35d7bf8db678868a56ad70afa039"
+
+
+def default_thread(sessions) -> CodexRollout:
+    r = CodexRollout(sessions)
+    r.turn()
+    r.world_state()
+    r.user("read the notes")
+    call = r.tool_call("exec", "cat notes.md")
+    r.tool_output(call, "the notes")
+    r.request()
+    r.reasoning()
+    r.assistant("done")
+    r.turn_end()
+    return r
+
+
+def test_the_default_shape_writes_a_users_thread_byte_for_byte_as_before(sessions):
+    data = default_thread(sessions).text().encode("utf-8")
+    assert hashlib.sha256(data).hexdigest() == DEFAULT_THREAD_SHA256

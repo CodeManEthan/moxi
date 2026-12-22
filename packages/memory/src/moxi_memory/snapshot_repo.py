@@ -292,7 +292,7 @@ def _protected_places(env: Mapping[str, str] | None,
                       notes_dirs: Sequence[Path]) -> list[tuple[str, str]]:
     """The folders a repo must not be, hold, or lie under: the notes folders this snapshot
     freezes, and the module, transcript and history places the guard protects."""
-    from .snapshot_seat import _history_files, _module_dirs, _transcript_roots
+    from .snapshot_seat import _harness_places, _module_dirs
 
     env = os.environ if env is None else env
     out: list[tuple[str, str]] = []
@@ -310,9 +310,10 @@ def _protected_places(env: Mapping[str, str] | None,
         out.append((str(notes_dir), "notes folder"))
     for path in _module_dirs(env):
         out.append((path, "Moxi module folder"))
-    for path in _transcript_roots(env):
+    roots, history = _harness_places(env)
+    for path in roots:
         out.append((path, "transcript folder"))
-    for path in _history_files(env):
+    for path in history:
         out.append((path, "harness history file"))
     return out
 

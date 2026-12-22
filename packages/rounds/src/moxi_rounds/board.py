@@ -84,6 +84,7 @@ from . import (answering, builds, checking, ci, closing, corrections, decisions,
                findings, finish_actions, flows, holds, leads, needs, next_step, pointers,
                questions, report_block, showing, skips, stages, step_workers, steps, switches,
                timing, versions, waits, workers)
+from . import on_hold as held_marks
 from . import settings as own
 from . import state as states
 
@@ -830,13 +831,15 @@ def opened_at(state: states.State) -> str | None:
 
 def round_value(part_: Part, columns_: Sequence[Mapping], items: Items, *,
                 step: Mapping | None, counts: Mapping, stalls: Sequence[Mapping] = (),
+                on_hold: Sequence[Mapping] = (),
                 known: workers.Workers | None = None,
                 reader: needs.Reader | None = None) -> dict:
     """The round as the board shows it: what its show says of it, its lead, `step` and
-    `counts` as the rounds listing gives them, its group, phrase, lines and folds,
-    where its newest build was started (`started_in`), when it opened (`opened_at`)
-    and its frozen versions, each `{n, at}`, oldest first. `known` is as `staffed`
-    takes it, and `reader` as `stage_facts` does."""
+    `counts` as the rounds listing gives them, and its stages `on_hold`, each with the
+    words the list says it in (`said`), its group, phrase, lines and folds, where its
+    newest build was started (`started_in`), when it opened (`opened_at`) and its frozen
+    versions, each `{n, at}`, oldest first. `known` is as `staffed` takes it, and
+    `reader` as `stage_facts` does."""
     state = part_.state
     found = cells(part_, items)
     made_lines, folds = lines(part_, columns_, items, found, known, reader)
@@ -847,6 +850,7 @@ def round_value(part_: Part, columns_: Sequence[Mapping], items: Items, *,
              "version": None if version is None else version.n,
              "step": None if step is None else dict(step), "counts": dict(counts),
              "stalls": [dict(one) for one in stalls],
+             "on_hold": [{**one, "said": held_marks.said(one)} for one in on_hold],
              "lead": part_.lead, "group": group(part_, found, items),
              "phrase": phrase(part_, found, items), "mine": items.count,
              "last_at": last_at(part_), "lines": made_lines, "folds": folds,
@@ -916,9 +920,12 @@ ACT_WORDS: dict[str, str] = {
     "ruling.recorded": "ruling recorded", "ruling.shown": "rulings shown",
     "ruling.tagged": "ruling tagged",
     "build.commissioned": "commissioned", "build.claimed": "claimed",
+    "build.level": "level set",
     "step.claimed": "step claimed", "step.worker": "step worker set",
     "act.agent": "worker's agent settled", "check.ran": "check ran",
     "check.requested": "check asked of a cloud session", "ci.read": "CI read",
+    "check.sending": "check being sent to a cloud session",
+    "check.sent": "send to a cloud session ended",
     "check.unfinished": "check in a cloud session not finished",
     "precheck.ran": "pre-check part recorded",
     "precheck.started": "pre-check part started",
@@ -1049,9 +1056,12 @@ EVENT_STEPS: dict[str, str | None] = {
     "hold.marked": steps.COMMISSION,
     "build.commissioned": steps.COMMISSION, "build.dropped": steps.COMMISSION,
     "build.claimed": None, "step.claimed": None, "step.worker": None,
+    "build.level": steps.COMMISSION,
     "act.agent": None,
     "ci.read": steps.CHECK, "finding.marked": steps.VERIFY_BUILD,
     "check.requested": steps.CHECK,
+    "check.sending": steps.CHECK,
+    "check.sent": steps.CHECK,
     "check.unfinished": steps.CHECK,
     "precheck.ran": steps.CHECK,
     "precheck.started": steps.CHECK,
@@ -1215,7 +1225,9 @@ def _findings(part_: Part, column: str, stage: str | None) -> dict | None:
     build = None if stage is None else builds.current(part_.state, stage)
     if column != steps.VERIFY_BUILD or build is None:
         return None
-    listed = [one.data() for one in findings.of_build(part_.state, build)]
+    # The page is given a finding without where it goes.
+    listed = [{key: value for key, value in one.data().items() if key != "goes"}
+              for one in findings.of_build(part_.state, build)]
     open_ = sorted((one for one in listed if one["state"] == report_block.OPEN),
                    key=lambda one: report_block.SEVERITIES.index(one["severity"])
                    if one["severity"] in report_block.SEVERITIES else 9)

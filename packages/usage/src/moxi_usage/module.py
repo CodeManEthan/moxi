@@ -19,11 +19,15 @@
 #: passive job-observation protocol and launcher account contract: `begin_job`,
 #: `finish_job`, `JobStart`, `JobResult`, `account_home`, `state_home`, `AccountHome`,
 #: `ACCOUNT_ENV`, and `usage_account` on `limits` and `room`. Interface 13 is 12 plus
-#: `STOP_AT_COMMIT_ENV`, the commit switch's stamp. Interface 14 is 13 plus the fixed
-#: bundle converter and account planner: `usage_points`, `job_usage_points`,
-#: `usage_point_jobs`, their result types, and the bundle constants. Interface 15 is 14
-#: plus the read-only stored sign-in reads: `signin_state`, `signin_states` and
-#: `SigninResult`. A caller that needs a name
+#: `STOP_AT_COMMIT_ENV`, the commit switch's stamp. Interface 14 is 13 plus the usage
+#: points: `usage_points`, `job_usage_points`, `usage_point_jobs` and their result types.
+#: Interface 15 is 14 plus the read-only stored sign-in reads: `signin_state`,
+#: `signin_states` and `SigninResult`.
+#: This version doesn't offer interfaces 16, 17 and 18.
+#: Interface 19 is 15 with the usage points in their present shape, a point being one
+#: percent of one account's window and a job's cost its priced requests times the
+#: window's rate; what 14 added has that shape under 14 and 15 too.
+#: A caller that needs a name
 #: asks for the interface that adds it or a later one; one written against 1 still loads.
 INTERFACES = frozenset({
     1,
@@ -41,6 +45,7 @@ INTERFACES = frozenset({
     13,
     14,
     15,
+    19,
 })
 API = "moxi_usage.api"
 CLI = "moxi_usage.cli:main"
@@ -117,7 +122,7 @@ SETUP = None
 SEGMENT = "moxi_usage.segment"
 #: usage's page server, which the browser UI shell starts. Nothing here imports it.
 PAGE = "moxi_usage.page:PAGE"
-#: What usage offers the browser UI shell: its panel, two blocks for the modules view, and
+#: What usage offers the browser UI shell: its panel, two blocks for the Modules page, and
 #: its row on Home, which reads `/api/summary`.
 COMPONENTS = {
     "page": {"script": "page.js", "title": "Usage", "contract": 1, "place": "page",
