@@ -320,7 +320,8 @@ class TerminalHost(Harness):
         self._turn: tuple[str, str | None] | None = None
         self._identified = False
         self._restart_s = RESTART_FIRST_S
-        self._restart_timer: threading.Timer | None = None
+        #: Called with a wait in seconds once a client is gone: the launch starts the
+        #: next after it, on its one client thread.
         self.on_restart = None
 
     # -- the live facts -------------------------------------------------------------------
@@ -478,11 +479,9 @@ class TerminalHost(Harness):
             self._restart_s = min(RESTART_MOST_S, self._restart_s * 2)
             self.client_down = (f"{self.name}'s client for Moxi stopped ({reason}); Moxi "
                                 f"starts another in {wait:g} s")
-            timer = threading.Timer(wait, self.on_restart)
-            timer.daemon = True
-            self._restart_timer = timer
+            restart = self.on_restart
         log.info("%s", self.client_down)
-        timer.start()
+        restart(wait)
 
     def client_started(self) -> None:
         with self._lock:
@@ -496,9 +495,6 @@ class TerminalHost(Harness):
         with self._lock:
             if self.ending is None:
                 self.ending = "the endpoint stopped"
-            timer = self._restart_timer
-        if timer is not None:
-            timer.cancel()
         if self.way is not None:
             self.way.close()
 
@@ -563,6 +559,9 @@ class Launch:
         self._ended = threading.Event()
         self._client_lock = threading.Lock()
         self._client_born = 0.0
+        #: When the next client is due, by `time.monotonic()`; None while none is.
+        self._client_due: float | None = None
+        self._client_wake = threading.Condition()
 
     def refusal(self):
         """Why the tool doesn't start: the tool's own checks, before any process but its
@@ -599,14 +598,14 @@ class Launch:
             host.way = self.tool.Way(host, program=self.words[0], socket=self.socket,
                                      env=self.env, cwd=self.cwd,
                                      session_id=self.session_id)
-            host.on_restart = self._start_client
+            host.on_restart = self._restart_after
             self.window = self._spawn(argv)
             host.window_pid = self.window.pid
             endpoint.open()
         except BaseException:
             self.end("the launch failed")
             raise
-        threading.Thread(target=self._first_client, daemon=True,
+        threading.Thread(target=self._clients, daemon=True,
                          name="turns-terminal-client").start()
 
     def _spawn(self, argv: list[str]) -> subprocess.Popen:
@@ -629,12 +628,31 @@ class Launch:
         log.info("window pid %s opened on session %s", window.pid, self.session_id)
         return window
 
-    def _first_client(self) -> None:
+    def _clients(self) -> None:
+        """Start every client of the launch, the first and each one after a client went,
+        on this one thread, which lives until the launch ends: Grok ends its client when
+        the thread that started it ends, not only when the process does."""
         deadline = time.monotonic() + LEADER_WAIT_S
         while time.monotonic() < deadline and not self._ended.is_set() \
                 and not self.tool.leader_up(self.socket) and not self.window_exited():
             time.sleep(POLL_S)
         self._start_client()
+        while True:
+            with self._client_wake:
+                while not self._ended.is_set() and (
+                        self._client_due is None or time.monotonic() < self._client_due):
+                    self._client_wake.wait(None if self._client_due is None
+                                           else self._client_due - time.monotonic())
+                if self._ended.is_set():
+                    return
+                self._client_due = None
+            self._start_client()
+
+    def _restart_after(self, wait_s: float) -> None:
+        """Have the client thread start the next client after `wait_s` seconds."""
+        with self._client_wake:
+            self._client_due = time.monotonic() + wait_s
+            self._client_wake.notify_all()
 
     def _start_client(self) -> None:
         host = self.host
@@ -736,9 +754,8 @@ class Launch:
         if host is not None:
             with host._lock:  # noqa: SLF001 -- the launch owns its host
                 host.ending = reason
-                timer = host._restart_timer  # noqa: SLF001
-            if timer is not None:
-                timer.cancel()
+            with self._client_wake:
+                self._client_wake.notify_all()
             with self._client_lock:
                 if host.way is not None:
                     host.way.close()

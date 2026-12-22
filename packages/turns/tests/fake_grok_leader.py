@@ -20,7 +20,8 @@ The leader speaks Grok's wire as its client sees it: `_x.ai/sessions/list` neste
 `session/prompt`. A test drives the person's side through `Control`: a turn typed in the
 window, `/clear`, `/resume`, an approval opened and answered, a request Grok sends.
 
-Where there are no Unix sockets it listens on a loopback port and writes the port in a
+On Linux the client ends with SIGTERM when the thread that started it ends, as Grok's
+does. Where there are no Unix sockets it listens on a loopback port and writes the port in a
 file of the socket's name.
 """
 
@@ -645,7 +646,21 @@ def window_main(words):
         # The leader went: start another, as Grok's window does.
 
 
+def end_with_starting_thread():
+    """End this process with SIGTERM once the thread that started it ends, as Grok's
+    client does on Linux (the parent-death signal follows the starting thread, not its
+    process). Elsewhere there is no such signal, and the client lives on."""
+    if not sys.platform.startswith("linux"):
+        return
+    import ctypes
+    import signal
+
+    pr_set_pdeathsig = 1
+    ctypes.CDLL(None, use_errno=True).prctl(pr_set_pdeathsig, int(signal.SIGTERM), 0, 0, 0)
+
+
 def client_main(words):
+    end_with_starting_thread()
     sock = flag(words, "--leader-socket")
     pid = os.getpid()
     raw = open(os.path.join(state_dir(), f"client-{pid}.in"), "ab")

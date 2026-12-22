@@ -257,6 +257,25 @@ def test_an_error_after_a_sign_that_the_text_was_taken_is_not_yet(start, fake):
 
 # -- the client dies, and the same words again ---------------------------------------------
 
+def test_each_client_lives_as_long_as_the_host_however_it_started(start, fake):
+    """The fake's client ends when the thread that started it ends, as Grok's does: the
+    first client and each one started after a client went stay up, and a text goes in
+    through each."""
+    running = start()
+    sid = shown_session(running)
+    assert put(running, "through the first client", "r1") == PutIn("taken")
+    assert wait_shown(running, "r1") == Shown("shown")
+    for n in (2, 3):
+        kill_client(running)
+        assert put(running, f"through client {n}", f"r{n}") == PutIn("taken")
+        assert wait_shown(running, f"r{n}") == Shown("shown")
+    drained(running)
+    assert running.host.way._generations == 3
+    assert len(fake.control.envs("client")) == 3
+    assert fake.control.conversation(sid) == [
+        "through the first client", "through client 2", "through client 3"]
+
+
 @pytest.mark.parametrize("when", ["before", "during", "after"])
 def test_a_client_that_dies_around_the_text_leaves_one_copy_at_most(start, fake, when):
     running = start()
