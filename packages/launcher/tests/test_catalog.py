@@ -38,7 +38,8 @@ CODEX_ROWS = {"model", "sandbox", "approval", "access_mode", "profile", "search"
 PI_ROWS = {"model", "thinking", "tools", "exclude_tools", "context_files", "skill_discovery",
            "prompt_templates", "mcp", "session_dir", "session_id", "trust_cwd"}
 LAUNCHER_ROWS = {"harness", "cwd", "project", "scratch", "inbox", "account", "profile_dir",
-                 "usage_state_home", "memory_snapshot", "identity", "scope",
+                 "usage_state_home", "memory_snapshot", "memory_snapshot_session",
+                 "identity", "scope",
                  "director", "takes_policy_directors",
                  "instructions", "instructions_file", "brief", "brief_file", "handoff",
                  "handoff_to",
@@ -74,7 +75,7 @@ FORK_DROPPED = {"identity", "scope", "director", "takes_policy_directors", "post
                 "keep_warm", "recycle_on_expiry", "recycle_at_limit", "limit_at", "warn_at",
                 "headless_exit", "name", "native_name", "remote_control", "notes_dir",
                 "subconscious", "stop_at", "subconscious_route", "lead_fleet", "title",
-                "hand_in_root", "stop_at_commit"}
+                "hand_in_root", "stop_at_commit", "memory_snapshot_session"}
 FORK_OWN = {("launcher", "target"), ("launcher", "slot"), ("claude", "session_id"),
             ("claude", "resume"), ("claude", "plugin_dir"),
             ("claude", "append_system_prompt_file"), ("pi", "session_id")}
@@ -181,7 +182,8 @@ def test_the_appended_prompt_file_is_hidden():
                                                 ("notes_dir", "notes"),
                                                 ("warn_at", "usage"),
                                                 ("usage_state_home", "usage"),
-                                                ("memory_snapshot", "memory")])
+                                                ("memory_snapshot", "memory"),
+                                                ("memory_snapshot_session", "memory")])
 def test_the_launcher_rows_that_need_a_module(name, requires):
     assert catalog.launcher()[name].requires == requires
 
@@ -288,6 +290,35 @@ def test_the_memory_snapshot_row_is_offered_by_a_memory_with_the_seat(monkeypatc
     assert catalog.forked("claude", {"harness": "claude", "cwd": "/work",
                                      "memory_snapshot": "p5"})["memory_snapshot"] == "p5"
     assert not row.offered(everything, "grok")
+
+
+def test_the_memory_snapshot_session_row_is_an_empty_string_dropped_by_a_fork():
+    row = catalog.launcher()["memory_snapshot_session"]
+    assert (row.type, row.default, row.fork) == ("string", "", "drop")
+    assert (row.group, row.sub, row.label) == ("config", "Roots", "Memory snapshot session")
+    assert (row.requires, row.condition, row.offered_with) == (
+        "memory", "memory-snapshot", "memory_snapshot")
+    assert row.option == "--memory-snapshot-session"
+    assert catalog.forked("claude", {"harness": "claude", "cwd": "/work",
+                                     "memory_snapshot": "p5",
+                                     "memory_snapshot_session": "s1"}
+                          )["memory_snapshot_session"] == ""
+
+
+def test_the_memory_snapshot_session_row_needs_memory_snapshot(monkeypatch):
+    from types import SimpleNamespace
+
+    _memory(monkeypatch, SimpleNamespace(snapshot_plan=lambda *a, **k: None,
+                                         SNAPSHOT_ENV="MOXI_MEMORY_SNAPSHOT"))
+    with pytest.raises(NeedsModule) as caught:
+        catalog.refuse_values("claude", {"memory_snapshot": "",
+                                         "memory_snapshot_session": "s1"},
+                              chosen=["memory_snapshot_session"], available=everything)
+    assert caught.value.problem == "memory_snapshot_session needs memory_snapshot"
+    assert "set memory_snapshot too" in caught.value.hint
+    catalog.refuse_values("claude", {"memory_snapshot": "p5", "memory_snapshot_session": "s1"},
+                          chosen=["memory_snapshot", "memory_snapshot_session"],
+                          available=everything)
 
 
 # -- spellings per mode ---------------------------------------------------------------

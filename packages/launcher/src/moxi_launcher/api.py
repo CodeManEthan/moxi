@@ -52,7 +52,8 @@ row's).
 `launch` runs one launch in this order: resolve its values (`presets.resolve`), for a slot
 launch run crash discovery (`parks.discover_before_launch`, which may reserve crashed
 slots and settle others, or refuse `park or restore is running`), check the
-live state (`check`), compose it (`compose.build`, the call `preview` makes), find the
+live state (`check`), compose it (`compose.build`, the call `preview` makes, which on a
+launch makes a seat's copy of a cut session, `memory_snapshot_session`), find the
 command its target runs, write its row to the launch log (state `spawning`), make a memory
 snapshot seat's run (`memory_seat.start_run`) for a launch on one, then start it in its
 target (`targets`), which records the process and moves the row on. The session's
@@ -868,6 +869,7 @@ def launch(request, *, env: Mapping[str, str] | None = None,
     resume = bool(getattr(request, "resume_of", None))
     session_id = (ids.session_id if composition.harness in store.MINTED or resume
                   else None)
+    session_id = getattr(composition.seat, "copy_id", None) or session_id
 
     handoff_key = handoffs.key_of_row(SimpleNamespace(
         identity=resolved.identity, preset_kind=resolved.preset_kind,

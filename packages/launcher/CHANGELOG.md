@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `--memory-snapshot-session ID`, the `memory_snapshot_session` row (needs
+  `memory_snapshot`; dropped by a fork): the seat's main session resumes a copy of session
+  ID as the memory snapshot's cut list holds it, which sessions' `copy_cut_session`
+  (interface 19) writes into the live harness home under a new id for the seat's folder in
+  the run's clone. The row records the copy's id. The launch is refused, with nothing
+  written, when the cut list holds no entry for ID, a file of it changed since the
+  snapshot, the launcher can't resume a session in the seat's harness, or sessions doesn't
+  publish the copy. With the row empty the launch is as before.
 - A launch an agent makes itself that types a seat's comms name without `--seat` is
   refused (`seat-name`, exit 3), naming the seat's command; a person's launch, a launch
   asked on Home and one the launcher makes are not. Interface 10 adds `seat_name`, whether

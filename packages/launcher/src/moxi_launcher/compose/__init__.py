@@ -127,7 +127,8 @@ def context(values: Mapping[str, object], *, request_id: str,
             child_env: Mapping[str, str] | None = None,
             modules: frozenset[str] | None = None, create: bool = False,
             replay: Mapping[str, object] | None = None,
-            given: catalog.Settings | None = None) -> Context:
+            given: catalog.Settings | None = None,
+            seat: memory_seat.Seat | None = None) -> Context:
     """Gather the context of one launch. `mode` is the resolver's, None to let the
     composer work it out. `create` lets notes make its handoff folder when it is missing
     (a launch); `preview` leaves it alone. The launcher's own handoff folder is never made
@@ -139,7 +140,10 @@ def context(values: Mapping[str, object], *, request_id: str,
     `fork_of`, `relaunched`, `extra_stamps`). `given` is the launch's settings as its
     resolver read them, which are read here only when it did not. A harness whose catalog names its `links`
     sees only those of the installed modules: the links of the launch's target
-    (`catalog.linked`), `terminal` when `values` name none."""
+    (`catalog.linked`), `terminal` when `values` name none. `seat` is the launch's memory
+    snapshot seat as already planned, None to plan it here; a seat whose main session is
+    a copy of a cut session (`copy_of`) makes the launch a resume of the copy, or, before
+    the copy is made, of the session it copies."""
     env = dict(os.environ if env is None else env)
     child = env if child_env is None else dict(child_env)
     launch_env = common.launch_env(values, child)
@@ -149,10 +153,14 @@ def context(values: Mapping[str, object], *, request_id: str,
     if own is not None:
         links = links & frozenset(own)
     who = by if by is not None else first.actor(launch_env)
-    seat = memory_seat.plan(values, request_id=request_id, env=env, links=links,
-                            harness=str(harness),
-                            resume=bool((replay or {}).get("resume")),
-                            fork=bool((replay or {}).get("fork_of")))
+    if seat is None:
+        seat = memory_seat.plan(values, request_id=request_id, env=env, links=links,
+                                harness=str(harness),
+                                resume=bool((replay or {}).get("resume")),
+                                fork=bool((replay or {}).get("fork_of")))
+    if seat is not None and seat.copy_of:
+        session_id = seat.copy_id or seat.copy_of
+        replay = {**(replay or {}), "resume": True}
 
     brief = values.get("brief") or _read("brief_file", values.get("brief_file"))
     handoff_text = _read("handoff", values.get("handoff"))
@@ -352,6 +360,10 @@ def build(request, resolved, *, env: Mapping[str, str] | None = None,
     and, with `run`, the `RELAUNCH_ENV` stamp. A fork (`fork_of` set) names the session
     it forks to its composer, and carries its `stamps` with the launch's own; a child
     fork carries its mark's stamps too (`api.ChildMark`).
+
+    A seat launch whose main session is a copy of a cut session (`memory_snapshot_session`)
+    composes as the resume of that session, refused when its composer can't resume one; with
+    `create` (a launch) sessions then makes the copy, and the launch resumes the copy.
     """
     values = dict(resolved.values)
     children = tuple(getattr(resolved, "children", ()) or ())
@@ -378,32 +390,59 @@ def build(request, resolved, *, env: Mapping[str, str] | None = None,
         values["off_posture"] = bool(resolved.off_posture)
     if getattr(resolved, "needs_guards", False):
         values["needs_guards"] = True
-    ctx = context(values, request_id=request_id, session_id=session_id,
-                  mode=getattr(resolved, "mode", None),
-                  by=getattr(request, "actor", None),
-                  chosen=getattr(resolved, "chosen", ()),
-                  project_key=getattr(resolved, "project_key", None),
-                  preset_kind=getattr(resolved, "preset_kind", None),
-                  preset_name=getattr(resolved, "preset_name", None),
-                  env=env, child_env=child_env, modules=modules,
-                  create=create, replay=_with_fork_name(
-                      replay if replay is not None else _stamped(request), fork_of_name),
-                  given=getattr(resolved, "settings", None))
+    asked = dict(request_id=request_id, mode=getattr(resolved, "mode", None),
+                 by=getattr(request, "actor", None),
+                 chosen=getattr(resolved, "chosen", ()),
+                 project_key=getattr(resolved, "project_key", None),
+                 preset_kind=getattr(resolved, "preset_kind", None),
+                 preset_name=getattr(resolved, "preset_name", None),
+                 env=env, child_env=child_env, modules=modules,
+                 create=create, replay=_with_fork_name(
+                     replay if replay is not None else _stamped(request), fork_of_name),
+                 given=getattr(resolved, "settings", None))
+    ctx = context(values, session_id=session_id, **asked)
     if ctx.seat is None:
         return compose(values, ctx)
-    return _on_seat(values, ctx)
+    if not ctx.seat.copy_of:
+        return _on_seat(values, ctx)
+    composition = _resuming(values, ctx, session_id)
+    if not create:
+        return composition
+    seat = memory_seat.copy_session(ctx.seat)
+    return _on_seat(values, context(values, session_id=seat.copy_id, seat=seat, **asked))
+
+
+def _resuming(values: dict[str, object], ctx: Context,
+              session_id: str | None) -> Composition:
+    """A seat launch composed as the resume of the session its main session copies, or
+    the refusal of a harness whose composer can't resume a session here: the composer's
+    own refusal when the launch can't be composed without the resume either."""
+    try:
+        return _on_seat(dict(values), ctx)
+    except (catalog.Refused, ValueError) as exc:
+        words = getattr(exc, "problem", None) or str(exc)
+        _on_seat(dict(values), dataclasses.replace(ctx, resume=False, session_id=session_id))
+        harness = values.get("harness") or "claude"
+        raise memory_seat.SeatRefused(
+            memory_seat.SESSION_ROW,
+            f"the launcher can't resume a {harness} session here ({words}), so the main "
+            "session can't start as a copy of a cut session",
+            f"leave {memory_seat.SESSION_ROW} out") from None
 
 
 def _on_seat(values: dict[str, object], ctx: Context) -> Composition:
     """Compose a launch on a memory snapshot: told of the seat's folder, where it starts,
     its values keeping the live folder and the snapshot's name (taken from the caller's
     seat when the launch names none), so a relaunch, a replay or a fork makes a new run
-    from them. The guard's line, when it has one, goes with the composer's warnings."""
+    from them. The guard's line, when it has one, goes with the composer's warnings, and
+    so does the line of a main session started as a copy of a cut session."""
     seat = ctx.seat
     live = values["cwd"]
     values[memory_seat.ROW] = seat.name
     composition = compose({**values, "cwd": seat.seat_dir}, ctx)
     warnings = composition.warnings + ((seat.warning,) if seat.warning else ())
+    if seat.copy_of:
+        warnings += (memory_seat.copy_line(seat),)
     return dataclasses.replace(composition, seat=seat, warnings=warnings,
                                values={**composition.values, "cwd": live})
 
