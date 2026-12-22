@@ -306,7 +306,7 @@ class Way:
         self.ambiguous: str | None = None
         self._resident: set[str] | None = None
         self._activity: dict[str, str] = {}
-        #: Sessions a `sessions/changed` named busy since the last list.
+        #: Sessions a `_x.ai/sessions/changed` named busy since the last list.
         self._busy_seen: set[str] = set()
         self._cwds: dict[str, str] = {}
         self._open_sessions: set[str] = set()
@@ -552,7 +552,7 @@ class Way:
                 follow.append((self.own, "startup"))
             if not follow:
                 # A turn that began in another resident session: the list says it
-                # works now and didn't before, or a `sessions/changed` said so, since a
+                # works now and didn't before, or a `_x.ai/sessions/changed` said so, since a
                 # short turn may be over by the time the list answers.
                 started = [sid for sid in sorted(resident)
                            if sid != self.current and not self._ours_in(sid)
@@ -676,10 +676,15 @@ class Way:
 
     def _note(self, method: str, params: Mapping) -> None:
         sid = params.get("sessionId")
-        if method == "sessions/changed":
-            if isinstance(sid, str) and params.get("activity") in BUSY_ACTIVITY:
-                with self._lock:
-                    self._busy_seen.add(sid)
+        if method == "_x.ai/sessions/changed":
+            # `{upserted: [row, ...], removed: [...]}`, each row as the list gives it.
+            upserted = params.get("upserted")
+            busy = {row.get("sessionId") for row in upserted
+                    if isinstance(row, Mapping) and isinstance(row.get("sessionId"), str)
+                    and row.get("activity") in BUSY_ACTIVITY} \
+                if isinstance(upserted, list) else set()
+            with self._lock:
+                self._busy_seen |= busy
             self._list(deadline=time.monotonic() + 5.0)
         elif method == "_x.ai/queue/changed" and isinstance(sid, str):
             self._queue_changed(sid, params)

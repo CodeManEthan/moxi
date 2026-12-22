@@ -15,7 +15,8 @@ and load the leader took (`events.jsonl`), and each leader it started (`leaders.
 
 The leader speaks Grok's wire as its client sees it: `_x.ai/sessions/list` nested in a
 `result` of its own, `session/load` replaying the conversation first, and for each text
-`sessions/changed`, `_x.ai/queue/changed` (listed, then running), the
+`_x.ai/sessions/changed` (`upserted` rows as the list gives them, and `removed`),
+`_x.ai/queue/changed` (listed, then running), the
 `user_message_chunk` with its `promptIndex`, the turn's end and only then the answer to
 `session/prompt`. A test drives the person's side through `Control`: a turn typed in the
 window, `/clear`, `/resume`, an approval opened and answered, a request Grok sends.
@@ -390,9 +391,16 @@ class Leader:
     def changed(self, sid):
         with self.lock:
             session = self.sessions.get(sid)
-            activity = session.activity if session else "idle"
-        self.notify(sid, "sessions/changed", {"sessionId": sid, "activity": activity},
-                    everyone=True)
+            rows = [] if session is None else [self.row(session)]
+        self.notify(sid, "_x.ai/sessions/changed",
+                    {"upserted": rows, "removed": [] if rows else [sid]}, everyone=True)
+
+    def row(self, session):
+        return {"sessionId": session.sid, "title": "", "cwd": session.cwd,
+                "isWorktree": False, "modelId": "grok-fake", "yolo": False,
+                "activity": session.activity, "resident": session.resident,
+                "lastChangeUnixMs": int(session.changed * 1000),
+                "origin": {"kind": "local"}}
 
     def client_frame(self, peer, frame):
         method = frame.get("method")
@@ -423,11 +431,7 @@ class Leader:
         rows = []
         with self.lock:
             for session in self.sessions.values():
-                rows.append({"sessionId": session.sid, "title": "", "cwd": session.cwd,
-                             "isWorktree": False, "modelId": "grok-fake", "yolo": False,
-                             "activity": session.activity, "resident": session.resident,
-                             "lastChangeUnixMs": int(session.changed * 1000),
-                             "origin": {"kind": "local"}})
+                rows.append(self.row(session))
         for sid in case()["foreign"]:
             rows.append({"sessionId": sid, "title": "", "cwd": "/elsewhere",
                          "isWorktree": False, "modelId": "grok-fake", "yolo": False,
