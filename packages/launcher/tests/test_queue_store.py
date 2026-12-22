@@ -376,7 +376,7 @@ def test_a_replace_refused_inside_its_write_leaves_the_row_and_its_events(conn):
         queue_store.replace(conn, job, brief="x" * (store.CAP + 1), settings={},
                             columns={}, event=queue_store.NewEvent("replaced"))
     assert _row_and_events(conn, job.seq) == before
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 13 == len(store.STEPS)
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 14 == len(store.STEPS)
 
 
 def test_a_replace_writes_nothing_once_the_row_is_not_the_one_checked(conn):
