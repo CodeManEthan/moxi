@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The README and `docs/security.md` say that where comms lists several names, the Moxi
+  identifier also picks the comms name a chat reads and sends as, and that this is a
+  selector, not an authorization boundary.
 - Provider interface 11 hands a chat's session id to a provider that declares `identity`
   by the calling grant. A grant that names an identity goes to
   `on_chat_session_as(session, identity)` when the provider declares one, and otherwise to
