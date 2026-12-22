@@ -228,10 +228,10 @@ def transcripts(env: Mapping[str, str]) -> Transcripts:
     unnamed: dict[Path, int] = {}
     is_complete = True
 
-    def listed(folder: str | os.PathLike) -> list[os.DirEntry]:
+    def listed(parent_dir: str | os.PathLike) -> list[os.DirEntry]:
         nonlocal is_complete
         try:
-            with os.scandir(folder) as items:
+            with os.scandir(parent_dir) as items:
                 return list(items)
         except (FileNotFoundError, NotADirectoryError):
             return []

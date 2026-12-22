@@ -252,7 +252,7 @@ def test_a_pull_from_a_git_hook_never_touches_the_hooks_repository(fake, monkeyp
 
 # --- the account ------------------------------------------------------------------------
 
-def test_a_claude_account_row_gives_the_folder_whatever_the_record_says(fake, tmp_path):
+def test_a_claude_account_row_names_the_home_whatever_the_record_says(fake, tmp_path):
     named_dir = tmp_path / "named-claude"
     named_dir.mkdir()
     core_config.set_value("moxi", "accounts", [

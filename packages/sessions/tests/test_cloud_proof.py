@@ -105,7 +105,7 @@ def test_a_moxi_killed_in_the_middle_of_a_pull_stops_every_pull(fake, enabled):
     assert cloudstop.NEVER_CAME_BACK in cloudstop.words(stop)
 
 
-def test_a_projects_folder_that_cant_be_listed_proves_no_refusal(fake, enabled, monkeypatch):
+def test_projects_that_cant_be_listed_prove_no_refusal(fake, enabled, monkeypatch):
     fake.refuse("Session not found\n")
     monkeypatch.setattr(cloudpull, "transcripts",
                         lambda env: cloudpull.Transcripts({}, {}, is_complete=False))
