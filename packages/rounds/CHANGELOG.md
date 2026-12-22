@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Read API interface 12: `check_due` answers `check-waits-verdict`, read last, where the
+  project's check table sets `wait_for_verdict` and the stage's verification does not
+  count at the tip, and every answer carries `early`, true with that reason where
+  `precheck_before_verdict` names any part. With `wait_for_verdict` off or left out,
+  every answer reads as before with `early` false. Interface 4 is still offered.
 - `moxi rounds check --if-due` runs every part a build's pre-check still owes, then the
   check, so one job takes a build through both. With `wait_for_verdict` in a project's
   check table it runs only the parts `precheck_before_verdict` names until the build's
