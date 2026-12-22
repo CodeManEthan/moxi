@@ -30,7 +30,9 @@ path, the round's lock held only to read and to append:
    `again`, it records `check.requested` with `T`, `B` and the branch (`branch_of`): the
    project's `cloud_check.branch` template filled in for the request, with `-r<n>`
    added for the `n`th request at `T` from the second on. It reads nothing and is
-   pending.
+   pending. Without `again` it looks for a request at `T` and `B` once more under the
+   lock it records with: one asked by another check meanwhile is joined, and nothing is
+   recorded.
 3. **Read.** Else it reads the newest request at `T` and `B`, with the round's lock
    released: the branch's head on `cloud_check.remote` (`git ls-remote`, then `git
    fetch` of that branch alone into the worktree's `FETCH_HEAD`), and the result there
@@ -39,7 +41,7 @@ path, the round's lock held only to read and to append:
    parent's tree is the tip's tree, the commit changes `CLOUD-CHECK.json` and nothing
    else, its message holds `[skip ci]`, and the file is a JSON object whose `tip` and
    `base` are `T` and `B`; any other head is unusable, said with why, and nothing is
-   recorded.
+   recorded. A character of the file that can't be stored is replaced (`_storable`).
 4. **Judge and record.** The result is the build's check: nothing after it runs what it
    skipped. So it is green (`not_green` gives no reason) when its `exit` is 0 or 1,
    `failed_ids` is empty, `packages` names at least one package, and every environment
@@ -330,17 +332,37 @@ class ReadFailed(Exception):
 
 
 def _git(argv: list[str], cwd: Path, *, ok: tuple[int, ...] = (0,)) -> tuple[int, str]:
+    # Read as bytes: a result file holds what a session wrote, UTF-8 or not.
     try:
         done = proc.run(argv, timeout_s=FETCH_TIMEOUT_S, env=gitreads.git_env(), cwd=cwd,
-                        stdin_data="")
+                        stdin_data=b"")
     except subprocess.TimeoutExpired:
         raise ReadFailed(argv, f"gave no answer in {FETCH_TIMEOUT_S:g} s") from None
     except OSError as exc:
         raise ReadFailed(argv, f"could not run: {exc}") from None
     if done.returncode not in ok:
-        said = " ".join((done.stderr or "").split())[:300]
+        said = " ".join((done.stderr or b"").decode(errors="replace").split())[:300]
         raise ReadFailed(argv, said or f"exited {done.returncode}")
-    return done.returncode, done.stdout or ""
+    return done.returncode, (done.stdout or b"").decode(errors="replace")
+
+
+def _storable(value):
+    """`value`, read from JSON, with each character UTF-8 can't encode (a lone surrogate,
+    which JSON can escape) replaced by U+FFFD in every text and key, so that it can be
+    recorded and printed. Keys that would then be the same stay apart."""
+    if isinstance(value, str):
+        return re.sub("[\ud800-\udfff]", "\ufffd", value)
+    if isinstance(value, list):
+        return [_storable(one) for one in value]
+    if not isinstance(value, dict):
+        return value
+    kept: dict = {}
+    for key, one in value.items():
+        key = _storable(key)
+        while key in kept:
+            key += "\ufffd"
+        kept[key] = _storable(one)
+    return kept
 
 
 def read_result(cwd: Path, *, remote: str, branch: str, tip: str, base: str) -> Read:
@@ -384,8 +406,8 @@ def read_result(cwd: Path, *, remote: str, branch: str, tip: str, base: str) -> 
     except GitError as exc:
         raise ReadFailed(list(exc.argv), exc.reason) from None
     try:
-        data = json.loads(text)
-    except ValueError:
+        data = _storable(json.loads(text))
+    except (ValueError, RecursionError):
         data = None
     if not isinstance(data, dict):
         why.append(f"{RESULT_FILE} is not a JSON object")
@@ -687,6 +709,12 @@ def _once(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
         if moved:
             raise Refused(moved)
         fields = {"stage": stage, "commit": look.tip, "merge_base": look.merge_base}
+        if found.request is None and not again:
+            # Another check may have asked while the pick ran: this one joins its request.
+            found.request = asked_at(view.state, stage, tip=look.tip, base=look.merge_base)
+            if found.request is not None:
+                found.recorded = result_of(view.state, stage, found.request)
+                return None
         if found.request is None:
             table = own.cloud_check(settings, look.build.repo)
             n = 1 + len([one for one in requests(view.state, stage)
@@ -734,10 +762,13 @@ def _once(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
     read: Read | None = written.result
     if found.recorded is not None:
         return _from_ran(base, branch, request, found.recorded, already=True, read=read)
-    if read is None or read.state != RESULT:
-        return CloudChecked(**base, branch=branch, state=PENDING if read is None
-                            else read.state, request=request, read=read,
-                            why=() if read is None else read.why)
+    if read is None:
+        return CloudChecked(**base, branch=branch, state=PENDING, request=request,
+                            why=(f"{branch} was asked for by another check meanwhile and "
+                                 "is not read yet",))
+    if read.state != RESULT:
+        return CloudChecked(**base, branch=branch, state=read.state, request=request,
+                            read=read, why=read.why)
     ran = next(one for one in written.events
                if one["type"] in (checking.RAN, UNFINISHED_EVENT))
     return _from_ran(base, branch, request, ran, read=read)

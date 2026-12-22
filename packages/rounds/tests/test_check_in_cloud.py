@@ -483,6 +483,85 @@ def test_a_result_of_the_wrong_shape_is_unusable_and_recorded_not(
     assert events(path, checking.RAN) == []
 
 
+LONE = "\ud800"
+
+
+@pytest.mark.parametrize("fields, kind, kept", [
+    ({"exit": 124, "notes": f"cut {LONE}"}, cloud_check.UNFINISHED_EVENT,
+     lambda one: one["why"].endswith("notes: cut \ufffd")),
+    ({"exit": f"x{LONE}"}, cloud_check.UNFINISHED_EVENT,
+     lambda one: one["result_exit"] == "x\ufffd" and "x\ufffd" in one["why"]),
+    ({"exit": f"x{LONE}", "failed_ids": ["t::x"]}, checking.RAN,
+     lambda one: one["result_exit"] == "x\ufffd"),
+    ({"exit": 1, "failed_ids": [f"t::{LONE}"]}, checking.RAN,
+     lambda one: one["failed_ids"] == ["t::\ufffd"]),
+    ({"exit": 1, "flaky": [f"t::{LONE}"]}, checking.RAN,
+     lambda one: one["flaky"] == ["t::\ufffd"] and one["exit_code"] == 0),
+    ({"packages": {f"p{LONE}": "failed", "p\udfff": "passed", "q": f"n{LONE}"}},
+     checking.RAN, lambda one: one["exit_code"] == 1 and one["packages"] == {
+         "p\ufffd": "failed", "p\ufffd\ufffd": "passed", "q": "n\ufffd"}),
+    *(({"exit": 1, "environment_failures": [
+        {"id": "t::bus", "kind": "k", "why": "w", "rerun": "failed", key: f"v{LONE}"}]},
+       checking.RAN, lambda one, key=key: one["environment_failures"][0][key] == "v\ufffd")
+      for key in ("id", "kind", "why", "rerun")),
+    ({"exit": 1, "environment_failures": [f"t::{LONE}"]}, checking.RAN,
+     lambda one: one["environment_failures"] == ["t::\ufffd"]),
+])
+def test_a_character_that_can_t_be_stored_is_replaced_in_every_field_kept(
+        made, configure, repo, tmp_path, capsys, fields, kind, kept):  # noqa: F811
+    from moxi_rounds.cli import main
+
+    path, tree, bare = made()
+    branch = ask().branch
+    lane_push(tree, branch)
+    session_push(repo, tmp_path, bare, branch, result(tree, repo, **fields))
+
+    main(["check", ROUND, "B1"])
+
+    [one] = events(path, kind)
+    assert kept(one), one
+    capsys.readouterr().out.encode()
+    assert ask().already
+
+
+def test_a_tip_that_can_t_be_stored_and_a_file_nested_too_deep_are_unusable(
+        made, configure, repo, tmp_path, monkeypatch):  # noqa: F811 -- fixtures
+    path, tree, bare = made()
+    branch = ask().branch
+    lane_push(tree, branch)
+    session_push(repo, tmp_path, bare, branch, result(tree, repo, tip=f"x{LONE}"))
+
+    done = ask()
+
+    assert done.state == cloud_check.UNUSABLE
+    "".join(done.why).encode()
+
+    fresh = checking.check(ROUND, "B1", by="coder", ask_again=True).branch
+    lane_push(tree, fresh)
+    monkeypatch.setattr(json, "dumps", lambda _data: "[" * 200_000)
+    session_push(repo, tmp_path, bare, fresh, {})
+    monkeypatch.undo()
+
+    assert ask().state == cloud_check.UNUSABLE
+    assert events(path, checking.RAN) == []
+
+
+def test_a_byte_of_the_result_file_that_is_not_utf_8_is_replaced(
+        made, configure, repo, tmp_path, monkeypatch):  # noqa: F811 -- fixtures
+    path, tree, bare = made()
+    branch = ask().branch
+    lane_push(tree, branch)
+    monkeypatch.setattr(Path, "write_text", lambda file, text: file.write_bytes(
+        text.replace("BYTE", "\xff").encode("latin-1")))
+    session_push(repo, tmp_path, bare, branch, result(
+        tree, repo, exit=1, failed_ids=["t::BYTE"]))
+    monkeypatch.undo()
+
+    assert ask().state == cloud_check.RED
+    [ran] = events(path, checking.RAN)
+    assert ran["failed_ids"] == ["t::\ufffd"]
+
+
 def test_a_result_on_other_code_is_unusable(made, configure, repo, tmp_path):  # noqa: F811
     path, tree, bare = made()
     branch = ask().branch
@@ -789,6 +868,31 @@ def test_the_pick_is_read_after_the_gates_and_keeps_a_build_asked_before(
     (tree.root / "loose.txt").unlink()
     assert isinstance(ask(), checking.Ran)
     assert len(events(path, cloud_check.REQUESTED)) == 1
+
+
+@pytest.mark.parametrize("ask_again, count", [(False, 1), (True, 2)])
+def test_a_check_joins_the_request_another_made_while_its_pick_ran(
+        made, configure, picking, monkeypatch, ask_again, count):  # noqa: F811
+    path, _tree, _bare = made()
+    picking(["a"])
+    run_pick, others = checking.run_pick, []
+
+    def overlapped(look, **more):
+        if not others:
+            others.append(None)
+            others[0] = ask()
+        return run_pick(look, **more)
+
+    monkeypatch.setattr(checking, "run_pick", overlapped)
+
+    done = checking.check(ROUND, "B1", by="coder", ask_again=ask_again)
+
+    asked = events(path, cloud_check.REQUESTED)
+    assert others[0].state == cloud_check.ASKED and len(asked) == count
+    assert done.branch == asked[-1]["branch"]
+    if not ask_again:
+        assert (done.state, done.request["n"]) == (cloud_check.PENDING, asked[0]["n"])
+        assert "asked for by another check" in done.why[0]
 
 
 # -- a check that yields to a run on record ---------------------------------------------------
