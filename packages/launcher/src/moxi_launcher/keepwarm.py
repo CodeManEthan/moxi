@@ -25,7 +25,15 @@ order, and stops at the first that answers:
 1. The launch: launched, on (`on`), no open run (a stale one, whose job is gone, is ended
    at the insert), and the session claimed and live.
 2. Cache's read of the session: its age must lie in `[lifetime - 900, lifetime - 360)`.
-   A lifetime of 360 s or less leaves no window, and keep-warm never nudges.
+   A lifetime of 360 s or less leaves no window, and keep-warm never nudges. A Codex
+   session is read with a read-only drift store (`recycle.drift_store`), once per ask for
+   this read and the final one, so a model on a measured row has a lifetime.
+
+   **On Codex, the subagent case can stop for good.** Once a Codex session has started a
+   subagent through a kind of item turns can't list (as `gpt-5.6-sol` and `gpt-5.6-terra`
+   do), turns reports its agent list incomplete for the rest of that thread: keep-warm
+   no longer nudges it for its own subagent, and recycle on expiry no longer clears or
+   compacts it (`busy-agents`, `unreadable`). Open holds and directed agents still nudge.
 3. turns' facts: a turn is open, nothing (`busy`).
 4. The signals. The subagent case: the session's own subagents at work
    (`waits.live_subagents`: `subagent` or `teammate` entries not final, pending, running
@@ -217,8 +225,9 @@ def _ask(conn: sqlite3.Connection, session_id: str, turns: Any, slots_api: Any, 
         session = found.session
         sid = found.session_id or session_id
         current_settings = settings if settings is not None else _settings()
+        drift = recycle.drift_store(cache, row)
         try:
-            clock = cache_read(cache, row, sid, env, strict=True)
+            clock = cache_read(cache, row, sid, env, strict=True, store=drift)
         except recycle.CacheUnloadable as unloadable_exc:
             reason = str(unloadable_exc)
             unread(conn, row, sid, "cache-unloadable", "cache-unloadable", reason,
@@ -278,7 +287,8 @@ def _ask(conn: sqlite3.Connection, session_id: str, turns: Any, slots_api: Any, 
             return recycle.end(conn, run, _capped(signal, counts, caps))
         text = nudge_text(pick, counts[pick.case], current_settings)
         return _nudge(conn, run, session, number, pick, text,
-                      final_read=lambda: cache_read(cache, row, sid, env, strict=True))
+                      final_read=lambda: cache_read(cache, row, sid, env, strict=True,
+                                                    store=drift))
     finally:
         found.close()
 

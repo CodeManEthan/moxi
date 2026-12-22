@@ -62,6 +62,59 @@ def _monotonic() -> float:
     return time.monotonic()
 
 
+_LINUX = sys.platform.startswith("linux")
+_PROC_STAT = "/proc/self/stat"
+_PROC_UPTIME = "/proc/uptime"
+
+
+def _own_start() -> float | None:
+    """When this process started, in seconds since the epoch, or None when unread.
+
+    On Linux psutil's start is the boot time in whole seconds plus ticks, so it can read up
+    to a second early, and an install written just before the start would count as made
+    during this process.  There the start is read from /proc instead, never later than the
+    true start.  Elsewhere, or when /proc can't be read, psutil's start stands.
+    """
+    if _LINUX:
+        try:
+            return _proc_start()
+        except (OSError, ValueError, IndexError):
+            pass
+    from . import proc
+
+    process = proc.identity(os.getpid())
+    return None if process is None else process.started
+
+
+def _proc_start() -> float:
+    # The wall clock is read before the uptime, so the boot time it gives is never late
+    # by the gap between the two reads.  A wall-clock step (NTP, a hand change) between
+    # the two reads moves the result by that step either way; the reads are microseconds
+    # apart, so that is left as a risk.
+    now = _wall_time()
+    with open(_PROC_UPTIME, encoding="ascii") as fh:
+        uptime = fh.read()
+    with open(_PROC_STAT, encoding="utf-8", errors="replace") as fh:
+        stat = fh.read()
+    return _linux_start(stat, uptime, now, os.sysconf("SC_CLK_TCK"))
+
+
+def _linux_start(stat: str, uptime: str, now: float, ticks_per_s: int) -> float:
+    """The start a /proc/<pid>/stat line gives, floored so it is never after the true one.
+
+    Field 22 is the start in clock ticks since boot, cut down to the tick.  The boot time is
+    `now` less /proc/uptime, which is cut down to its last printed digit, so it can be late
+    by up to one step of that digit; one step is taken off.  The command name in field 2
+    may hold spaces or parentheses, so fields are counted after its last ")".
+    """
+    if ticks_per_s <= 0:
+        raise ValueError(f"clock ticks per second: {ticks_per_s}")
+    ticks = int(stat[stat.rindex(")") + 1:].split()[19])
+    up_text = uptime.split()[0]
+    decimals = len(up_text.partition(".")[2])
+    return now - float(up_text) + ticks / ticks_per_s - 10.0 ** -decimals
+
+
 def _normalized(name: str) -> str:
     return _RUNS.sub("-", name).lower()
 
@@ -255,12 +308,9 @@ class Held:
         self._finder = _Finder(self)
 
         try:
-            from . import proc
-
-            process = proc.identity(os.getpid())
-            if process is None:
+            self._started = _own_start()
+            if self._started is None:
                 raise OSError("this process's start time could not be read")
-            self._started = process.started
         except Exception as exc:  # noqa: BLE001 -- startup must continue
             self._failed("this process's start time could not be read", exc,
                          unrecoverable=True)

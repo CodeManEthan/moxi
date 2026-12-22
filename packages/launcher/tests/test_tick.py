@@ -153,6 +153,10 @@ def _flags(argv) -> dict:
             flag = "job_id"
         if flag == "after":
             out.setdefault("after", []).append(value)
+        elif flag == "add_dir":
+            out.setdefault("add_dir", []).append(value)
+        elif flag == "max_budget_usd":
+            out[flag] = float(value)
         elif flag in ("wall_clock_s", "run_limit_s", "run_limit_calls"):
             out[flag] = int(value)
         else:
@@ -470,6 +474,53 @@ def test_a_two_harness_job_goes_to_its_second_harness_when_the_first_has_no_room
     request = launcher.requests[0]
     assert (request.request_id, request.typed["posture"], request.typed["brief"]) == (
         job.request_id, "go", "Do the work.\n")
+
+
+def test_a_job_skips_a_harness_that_cannot_take_its_setting(
+        usage, brief, tmp_path):
+    write_rotation(("g1", "grok", 1), ("c1", "claude", 1))
+    add(brief, tmp_path, "--id", "j", "--harness", "grok,claude", "--add-dir",
+        str(tmp_path))
+    launcher = Launcher()
+    run_tick(usage, launcher)
+    job = find("j")
+    found = presets.read()
+    grok = next(item for item in rotation.entries(found) if item.name == "g1")
+    assert (job.state, job.entry, launcher.harnesses()) == ("running", "c1", ["claude"])
+    assert tick.row_refused(job, grok, found) == "add_dir"
+
+
+def test_a_job_skips_a_mode_that_cannot_compose_its_setting(
+        usage, brief, tmp_path):
+    file = presets.path()
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(
+        '[rotation.slot]\n'
+        'harness = "claude"\n'
+        'target = "slot"\n'
+        '[rotation.headless]\n'
+        'harness = "claude"\n'
+        'target = "headless"\n'
+    )
+    add(brief, tmp_path, "--id", "j", "--harness", "claude", "--max-budget-usd", "5")
+    launcher = Launcher()
+    run_tick(usage, launcher)
+    job = find("j")
+    found = presets.read()
+    slot = next(item for item in rotation.entries(found) if item.name == "slot")
+    assert (job.state, job.entry, launcher.harnesses()) == (
+        "running", "headless", ["claude"])
+    assert tick.row_refused(job, slot, found) == "max_budget_usd"
+
+
+def test_a_job_falls_through_from_codex_to_claude_for_effort(
+        usage, brief, tmp_path):
+    write_rotation(("c1", "codex", 1), ("a1", "claude", 1))
+    add(brief, tmp_path, "--id", "j", "--harness", "codex,claude", "--effort", "high")
+    launcher = Launcher()
+    run_tick(usage, launcher)
+    job = find("j")
+    assert (job.state, job.entry, launcher.harnesses()) == ("running", "a1", ["claude"])
 
 
 def test_a_two_harness_job_goes_on_when_its_first_harness_is_full(usage, brief, tmp_path):
@@ -4338,6 +4389,9 @@ def test_a_replacement_fix_jobs_first_run_inherits_the_old_jobs_hand_off(
 @pytest.mark.parametrize(("ended", "inherits"), [
     ((), True),
     (("rate-limited", "rate-limited"), True),
+    (("synthetic-error",), True),
+    (("rate-limited", "synthetic-error"), True),
+    (("synthetic-error", "done"), False),
     (("done", "rate-limited"), False),
     (("rate-limited", "done"), False),
 ])
@@ -4719,6 +4773,91 @@ def test_a_ticks_event_and_job_reads_do_not_grow_with_the_ended_jobs_it_keeps(
     # Events: none more. Jobs: one read of the table at most (the round pull's, which
     # keeps ended jobs' steps), never one per walked job or entry.
     assert many[0] == few[0] and many[1] - few[1] <= 40
+
+
+# -- a Muse lane whose runs bill the person's own key -------------------------------------
+
+
+def muse_lane(monkeypatch, *, is_on: bool, key: str | None, plan: str | None = None) -> None:
+    write_rotation(("m1", "muse", 1))
+    if plan is not None:
+        text = presets.path().read_text()
+        presets.path().write_text(text.replace("[rotation.m1.limit]\n",
+                                               f'[rotation.m1.limit]\nplan = "{plan}"\n'))
+    config.set_value("launcher", "muse.use_api_key", value=is_on, by="test")
+    if key is None:
+        monkeypatch.delenv("META_API_KEY", raising=False)
+    else:
+        monkeypatch.setenv("META_API_KEY", key)
+
+
+def record_own_key(request_id: str) -> None:
+    """Record the launch as one that billed the person's key."""
+    conn = store.connect()
+    try:
+        conn.execute("UPDATE launches SET values_json = ? WHERE request_id = ?",
+                     (json.dumps({"own_key": {"name": "META_API_KEY", "line": "x"}}),
+                      request_id))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("is_on, key, plan, starts", [
+    (True, "k", None, True),
+    (True, None, None, False),
+    (False, "k", None, False),
+    (True, "k", "codex", False),
+], ids=["on", "no-key", "off", "another-plan"])
+def test_the_plans_limits_hold_a_muse_lane_unless_its_runs_bill_the_key(
+        usage, brief, tmp_path, monkeypatch, is_on, key, plan, starts):
+    muse_lane(monkeypatch, is_on=is_on, key=key, plan=plan)
+    usage.full = {"muse", "codex"}
+    add(brief, tmp_path, "--id", "j", "--harness", "muse")
+    run_tick(usage)
+    job = find("j")
+    assert (job.state == "running") is starts, (job.state, job.reason)
+    if not starts:
+        assert job.reason.startswith("no-room m1")
+
+
+@pytest.mark.parametrize("is_billed", [True, False])
+def test_only_a_run_on_the_account_is_cut_off_by_muses_limit(
+        usage, brief, tmp_path, monkeypatch, is_billed):
+    muse_lane(monkeypatch, is_on=False, key=None)
+    add(brief, tmp_path, "--id", "j", "--harness", "muse")
+    run_tick(usage)
+    job = find("j")
+    assert job.state == "running", (job.state, job.reason)
+    if is_billed:
+        record_own_key(job.request_id)
+    usage.at_limit = {"muse"}
+    usage.full = {"muse"}
+    end_row(job.request_id, 1)
+    run_tick(usage)
+    outcome = find("j").runs[0]["end"]["outcome"]
+    assert (outcome == "cut-off") is not is_billed, outcome
+
+
+@pytest.mark.parametrize("is_billed", [True, False])
+def test_only_a_run_on_the_account_is_asked_about_muses_wrap_mark(
+        usage, brief, tmp_path, monkeypatch, is_billed):
+    muse_lane(monkeypatch, is_on=False, key=None)
+    with presets.path().open("a") as fh:
+        fh.write('wrap_marks = [{ window = "5h", percent = 95 }]\n')
+    add(brief, tmp_path, "--id", "j", "--harness", "muse")
+    run_tick(usage)
+    job = find("j")
+    assert job.state == "running", (job.state, job.reason)
+    if is_billed:
+        record_own_key(job.request_id)
+    usage.asked.clear()
+    run_tick(usage)
+    assert find("j").state == "running"
+    assert ("muse" in usage.asked) is not is_billed
+
+
+# -- a sign-out and an entry with no limit marks ----------------------------------------
 
 
 def test_signed_out_holds_a_queue_entry_with_no_limit_marks_through_tick(
