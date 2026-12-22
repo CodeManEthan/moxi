@@ -32,13 +32,16 @@ snapshot: `snapshot_plan`, `make_snapshot_run`, `SnapshotPlan`, `SnapshotRun`,
   unreadable index or state store raises as `search` does. `note(weighing)` is the
   short text a session reads, or None when there was nothing to weigh.
 * `snapshot_plan(name, *, launch_id, work_dir, env=None) -> SnapshotPlan`: what a seat
-  on the memory snapshot `name` runs with (the variables, the run folder, the working
-  folder), read without making anything; `name` may instead be the caller's run folder,
+  on the memory snapshot `name` runs with (the variables, the run folder, the seat's
+  working folder in the run's clone of the repo `work_dir` lies in), read without making
+  anything; `name` may instead be the caller's run folder,
   for a launch made from inside a seat (`moxi_memory.snapshot_seat`).
 * `make_snapshot_run(name, *, launch_id, work_dir, notes_dir=None, env=None) ->
-  SnapshotRun`: make the run folder, with its state, its protected paths and its lock,
-  which the returned run holds until `release`. Both raise `SnapshotRefused`, with
-  `what` and `fix`, for a snapshot a seat can't run on.
+  SnapshotRun`: make the run folder, with its state, its protected paths, its lock,
+  which the returned run holds until `release`, and that run's own clone under `work/` of
+  the repo `work_dir` lies in. Both raise `SnapshotRefused`, with `what` and `fix`, for a
+  snapshot a seat can't run on, and for a `work_dir` in no git repository or in a work
+  tree the snapshot holds no clone of.
 * `SNAPSHOT_ENV`: the variable that names a seat's run folder.
 
 Reading a session is sessions' (`moxi sessions read`), not memory's: a hit names its

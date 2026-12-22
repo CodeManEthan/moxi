@@ -52,6 +52,10 @@ line of doc and, for a few, the one variable that overrides it for one process:
     claude         = ""                     # the claude command; empty: claude on PATH
     ring_alert_to  = []                     # also told when the chat can't be woken
 
+    [words]
+    from = ["assistant"]                    # names, besides the connector's, whose
+                                            # messages carry the operator's words
+
     [codex.agents."planner@proj-a"]         # the Codex roster (adapters/codex_roster)
     [opencode.agents."planner@proj-a"]      # the OpenCode roster
 
@@ -269,6 +273,15 @@ class ConnectorConfig:
 
 
 @dataclass
+class WordsConfig:
+    """`[words]`: the names, besides the connector's names, whose messages may carry
+    the operator's words (`from`), qualified as `--director` is. A name counts only for a
+    message it sent while bound as a standing identity (`api.operator_words`)."""
+
+    senders: tuple = tuple(_default("words.from"))
+
+
+@dataclass
 class ReplayConfig:
     """`[replay]`: comms 0.2's catch-up bound, read only by the move of its files."""
 
@@ -300,6 +313,7 @@ class CommsConfig:
     archive: ArchiveConfig = field(default_factory=ArchiveConfig)
     mcp: McpConfig = field(default_factory=McpConfig)
     connector: ConnectorConfig = field(default_factory=ConnectorConfig)
+    words: WordsConfig = field(default_factory=WordsConfig)
     block: bool = _default("block")
     #: The rosters' tables, raw: `{"defaults": {...}, "agents": {...}}`.
     codex: dict = field(default_factory=dict)
@@ -537,6 +551,7 @@ def _typed(settings, path: Path | None) -> CommsConfig:
                               identities=str(v["archive.identities"] or "")),
         mcp=McpConfig(enabled=v["mcp.enabled"], port=v["mcp.port"]),
         connector=connector,
+        words=WordsConfig(senders=_declared(bad, "words.from", v["words.from"])),
         block=v["block"],
         codex=_roster(bad, "codex", v),
         opencode=_roster(bad, "opencode", v),

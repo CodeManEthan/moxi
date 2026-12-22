@@ -54,6 +54,7 @@ from moxi import times
 from moxi.config import ConfigError
 
 from . import adapters, client, config, held_copy, hooktimes, kept, listeners, protocol
+from . import code as turns_code
 
 MODULE = "turns"
 
@@ -406,6 +407,7 @@ def _additions_rows() -> list[moxi_doctor.Row]:
 def _endpoint_rows(settings=None) -> Iterator[moxi_doctor.Row]:
     agent_records = _acp_agent_records()
     live = client.sessions()
+    newest_record = turns_code.newest_record_mtime()
     yield Row("endpoints", ok=True, detail=f"{len(live)} live under {client.runtime_dir()}")
     for s in live:
         info = s.info
@@ -414,10 +416,16 @@ def _endpoint_rows(settings=None) -> Iterator[moxi_doctor.Row]:
         detail = (f"session {s.session_id or '(not yet known)'}; offers "
                   f"{', '.join(sorted(s.capabilities)) or 'nothing'}; endpoint "
                   f"{info.get('endpoint_version')}{mod}")
+        code_state = info.get("code")
+        code_warning = _code_warning(code_state, info, newest_record)
+        code_detail = code_warning or _code_detail(code_state)
+        if code_detail:
+            detail += f"; {code_detail}"
         if trouble:
             detail += f"; {trouble}"
         yield moxi_doctor.Row(MODULE, f"endpoint {s.harness} pid {s.pid}",
-                              "warn" if trouble else "ok", detail)
+                              "warn" if trouble or code_warning else "ok", detail,
+                              _restart_words(s.harness) if code_warning else None)
         dropped = info.get("after_tool_dropped")
         if isinstance(dropped, dict) and dropped:
             counts = ", ".join(f"{row_id} {n}" for row_id, n in sorted(dropped.items()))
@@ -437,6 +445,46 @@ def _endpoint_rows(settings=None) -> Iterator[moxi_doctor.Row]:
             "removes",
             "reload that session's plugins or restart it; once no turns 0.1 session "
             "runs, remove the directory")
+
+
+def _code_warning(value, info: dict, newest_record: float | None) -> str | None:
+    """The held-code part of one live endpoint's row, or None when it is current."""
+    if isinstance(value, dict):
+        state = value.get("state")
+        if state == "current":
+            return None
+        if state == "old":
+            since = value.get("since")
+            when = times.moment(since) if isinstance(since, (int, float)) else "an unknown time"
+            packages = value.get("packages")
+            names = [name for name in packages if isinstance(name, str)] \
+                if isinstance(packages, list) else []
+            changed = f" ({' and '.join(names)} changed)" if names else ""
+            return f"runs Moxi from before the update at {when}{changed}"
+        return None
+    started = info.get("started")
+    if (isinstance(started, (int, float)) and newest_record is not None
+            and started < newest_record):
+        return (f"started before the last update at {times.moment(newest_record)}; "
+                "which parts changed is not known")
+    return None
+
+
+def _code_detail(value) -> str | None:
+    """A healthy endpoint row's explanation for code that cannot be judged."""
+    if not isinstance(value, dict) or value.get("state") != "unknown":
+        return None
+    why = value.get("why")
+    reason = why if isinstance(why, str) and why else "the endpoint gave no reason"
+    return f"whether its held Moxi code is current is not known: {reason}"
+
+
+def _restart_words(harness: str) -> str:
+    if harness == "claude":
+        return "exit the session, then resume it in Claude Code"
+    if harness in ("codex", "opencode", "pi"):
+        return "exit the session, then start or resume it"
+    return "end the session, then start it again from where it was started"
 
 
 def _acp_agent_records() -> list[tuple[object, dict, dict]]:

@@ -102,6 +102,23 @@ def from_record(db, msg) -> Author:
     return unknown()
 
 
+def tier_at(conn, qualified: str, at: str) -> str | None:
+    """The tier `qualified` was bound at when `at` (the record's timestamp spelling) was
+    stamped, from the binding history; None when no session's binding covers `at`.
+
+    The stamps are whole seconds and an interval holds both its ends, so a release and a
+    bind in one second can both cover `at`. The answer is then `standing` only when every
+    one of them is, else the tier of the newest that isn't. Raises `sqlite3.Error` when
+    the history can't be read."""
+    tiers = [row[0] for row in conn.execute(
+        "SELECT tier FROM bindings WHERE qualified = ? AND kind = 'session' "
+        "AND bound_at <= ? AND (released_at IS NULL OR released_at >= ?) "
+        "ORDER BY id DESC", (qualified, at, at))]
+    if not tiers:
+        return None
+    return next((tier for tier in tiers if tier != TIER_STANDING), TIER_STANDING)
+
+
 def _reserved_at(db, qualified: str, at) -> bool:
     """Was `qualified` reserved for a module at `at` (the record's timestamp spelling)?
     Its `reserved` binding interval says. A module's post now carries `author_kind`

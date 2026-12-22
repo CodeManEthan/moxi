@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 import moxi
+import moxi.files
 from moxi import _store_claim, store
 
 
@@ -647,3 +648,266 @@ def test_no_entry_hands_the_answer_to_a_child(tmp_path, entry):
                           capture_output=True)
     assert done.returncode == 0, done.stderr
     assert done.stdout.splitlines()[-1] == "absent"
+
+
+# -- the doctor's note of a refusal --------------------------------------------------------
+
+def notes() -> list[dict]:
+    import json
+
+    notes_dir = Path(_store_claim._notes_dir())
+    if not notes_dir.is_dir():
+        return []
+    return [json.loads(path.read_bytes()) for path in sorted(notes_dir.glob("*.json"))]
+
+
+def refused_here(path: Path, checkout: Path, monkeypatch, *, version: int = 1,
+                 claimed: _store_claim.Source | None = None) -> store.StoreUpgradeRefused:
+    """Refuse the checkout `checkout` one pending step of the store at `path`."""
+    monkeypatch.setattr(_store_claim, "source", lambda: source("checkout", checkout))
+    conn = seeded(path, version, claimed) if not path.exists() else store.connect(path)
+    try:
+        with pytest.raises(store.StoreUpgradeRefused) as caught:
+            store.migrate(conn, ["SELECT 1"] * (version + 1))
+        assert not conn.in_transaction
+    finally:
+        conn.close()
+    return caught.value
+
+
+def test_a_refusal_leaves_one_note_with_what_the_doctor_needs(tmp_path, monkeypatch):
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    installed = source("installed", tmp_path / "venv")
+    path = tmp_path / "store.db"
+
+    refused = refused_here(path, checkout, monkeypatch, claimed=installed)
+
+    [note] = notes()
+    assert note["path"] == refused.path
+    assert (note["version"], note["known"]) == (1, 2)
+    assert (note["owner"], note["owner_root"]) == ("installed", installed.root)
+    assert (note["source"], note["code"]) == ("checkout", str(checkout.resolve()))
+    assert note["text"] == str(refused)
+    assert note["command"] == list(sys.orig_argv) and note["cwd"] == os.getcwd()
+    assert note["module"] == "moxi"
+    assert [entry["path"] for entry in _store_claim.kept_notes()] == [refused.path]
+    if os.name == "posix":
+        assert Path(_store_claim._notes_dir()).stat().st_mode & 0o077 == 0
+        assert all(p.stat().st_mode & 0o077 == 0
+                   for p in Path(_store_claim._notes_dir()).iterdir())
+
+
+def test_a_note_names_the_module_whose_code_asked(tmp_path, monkeypatch):
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    path = tmp_path / "store.db"
+    seeded(path, 1).close()
+    monkeypatch.setattr(_store_claim, "source", lambda: source("checkout", checkout))
+    namespace = {"__name__": "moxi_demo.store", "store": store, "path": str(path)}
+    exec(textwrap.dedent("""
+        def open_store():
+            conn = store.connect(path)
+            try:
+                store.migrate(conn, ["SELECT 1", "SELECT 2"])
+            finally:
+                conn.close()
+    """), namespace)
+
+    with pytest.raises(store.StoreUpgradeRefused):
+        namespace["open_store"]()
+
+    assert [note["module"] for note in notes()] == ["demo"]
+
+
+def test_a_repair_refused_by_may_change_leaves_a_note(tmp_path, monkeypatch):
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    conn = seeded(tmp_path / "store.db", 2)
+    monkeypatch.setattr(_store_claim, "source", lambda: source("checkout", checkout))
+    with pytest.raises(store.StoreUpgradeRefused):
+        with store.may_change(conn, known=2):
+            pytest.fail("the repair ran")
+    assert not conn.in_transaction
+    conn.close()
+    assert [(note["version"], note["known"]) for note in notes()] == [(2, 2)]
+    # The store is already at the version the repair's code knows: the note stays for the
+    # doctor until the store moves past it.
+    assert [entry["path"] for entry in _store_claim.kept_notes()] == [str(tmp_path / "store.db")]
+    conn = store.connect(tmp_path / "store.db")
+    conn.execute("PRAGMA user_version = 3")
+    conn.close()
+    assert _store_claim.kept_notes() == []
+
+
+def note_file(refused: store.StoreUpgradeRefused) -> Path:
+    return Path(_store_claim._notes_dir()) / _store_claim._note_name(refused.path)
+
+
+def age_note(refused: store.StoreUpgradeRefused, days: float) -> None:
+    import json
+
+    path = note_file(refused)
+    held = json.loads(path.read_bytes())
+    held["at"] -= days * 86400
+    path.write_text(json.dumps(held))
+
+
+def test_the_next_refusal_replaces_the_note_and_a_timer_keeps_it(tmp_path, monkeypatch):
+    import json
+    import time
+
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    path = tmp_path / "store.db"
+    refused = refused_here(path, checkout, monkeypatch)
+    age_note(refused, 6)
+
+    refused_here(path, checkout, monkeypatch)  # a timer, refused again six days on
+
+    assert os.listdir(_store_claim._notes_dir()) == [note_file(refused).name]
+    at = json.loads(note_file(refused).read_bytes())["at"]
+    assert time.time() - at < 600
+    assert len(_store_claim.kept_notes(now=at + 2 * 86400)) == 1
+
+
+@pytest.mark.parametrize("reason", ["store gone", "version reached", "claimed by it",
+                                    "code gone", "old", "unreadable"])
+def test_a_note_is_removed_once_it_is_no_longer_needed(tmp_path, monkeypatch, reason):
+    checkout = tmp_path / "checkout"
+    other_checkout = tmp_path / "other-checkout"
+    checkout.mkdir()
+    other_checkout.mkdir()
+    path = tmp_path / "store.db"
+    refused = refused_here(path, checkout, monkeypatch)
+    kept = refused_here(tmp_path / "other.db", other_checkout, monkeypatch)
+    if reason == "store gone":
+        path.unlink()
+    elif reason == "version reached":
+        conn = store.connect(path)
+        conn.execute("PRAGMA user_version = 2")
+        conn.close()
+    elif reason == "claimed by it":
+        conn = store.connect(path)
+        _store_claim._set_owner(conn, source("checkout", checkout))
+        conn.close()
+    elif reason == "code gone":
+        shutil.rmtree(checkout)
+    elif reason == "old":
+        age_note(refused, _store_claim.REFUSAL_DAYS + 0.01)
+    else:
+        note_file(refused).write_text("{not json")
+
+    assert [entry["path"] for entry in _store_claim.kept_notes()] == [kept.path]
+    assert not note_file(refused).exists()
+    assert note_file(kept).exists()
+
+
+def test_a_note_stays_while_another_checkout_claims_the_store(tmp_path, monkeypatch):
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    path = tmp_path / "store.db"
+    refused = refused_here(path, checkout, monkeypatch,
+                           claimed=source("checkout", tmp_path))
+    assert [entry["path"] for entry in _store_claim.kept_notes()] == [refused.path]
+
+
+def test_a_note_is_kept_while_its_store_cannot_be_opened(tmp_path, monkeypatch):
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    path = tmp_path / "store.db"
+    refused_here(path, checkout, monkeypatch)
+
+    def refuse(*_args, **_kwargs):
+        raise store.StoreError("locked away")
+
+    monkeypatch.setattr(store, "connect_read_only", refuse)
+    assert len(_store_claim.kept_notes()) == 1
+
+
+@pytest.mark.parametrize("stores", [1, 2])
+def test_two_processes_refused_at_once_leave_whole_notes(tmp_path, stores):
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    paths = [tmp_path / f"store{n}.db" for n in range(stores)]
+    for path in paths:
+        seeded(path, 1).close()
+    code = textwrap.dedent(f"""
+        import sys
+        from moxi import _store_claim, store
+        _store_claim.source = lambda: _store_claim.Source("checkout", {str(checkout)!r})
+        _store_claim._test_owns = lambda path: False
+        conn = store.connect(sys.argv[1])
+        print("ready", flush=True)
+        sys.stdin.readline()
+        try:
+            store.migrate(conn, ["SELECT 1", "SELECT 2"])
+        except store.StoreUpgradeRefused as exc:
+            print(exc.exit_code, flush=True)
+    """)
+    both = [subprocess.Popen([sys.executable, "-c", code, str(paths[n % stores])],
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+            for n in range(2)]
+    try:
+        assert [p.stdout.readline().strip() for p in both] == ["ready", "ready"]
+        for process in both:
+            process.stdin.write("go\n")
+            process.stdin.flush()
+        assert [p.communicate(timeout=60)[0].strip() for p in both] == ["3", "3"]
+    finally:
+        for process in both:
+            if process.poll() is None:
+                process.kill()
+            process.wait()
+            process.stdin.close()
+            process.stdout.close()
+    found = notes()
+    assert sorted(Path(note["path"]).name for note in found) == sorted(
+        path.name for path in paths)
+    assert all(note["known"] == 2 and note["code"] == str(checkout) for note in found)
+    assert not [name for name in os.listdir(_store_claim._notes_dir())
+                if name.endswith(".tmp")]
+
+
+@pytest.mark.parametrize("fault", ["read-only home", "held file"])
+def test_a_note_that_cannot_be_written_changes_neither_the_refusal_nor_its_time(
+        tmp_path, monkeypatch, fault):
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    path = tmp_path / "store.db"
+    seeded(path, 1).close()
+    replaced: list[str] = []
+    if fault == "read-only home":
+        def refuse_dirs(*_args, **_kwargs):
+            raise PermissionError("read-only home")
+
+        monkeypatch.setattr(moxi.files, "_make_dirs", refuse_dirs)
+    else:
+        def held(src, dst):
+            replaced.append(str(dst))
+            raise PermissionError("another process holds it")
+
+        monkeypatch.setattr(os, "replace", held)
+
+    refused = refused_here(path, checkout, monkeypatch)
+
+    assert refused.exit_code == 3
+    assert notes() == []
+    assert len(replaced) == (1 if fault == "held file" else 0)  # tried once, never again
+    notes_dir = Path(_store_claim._notes_dir())
+    assert not notes_dir.exists() or not list(notes_dir.iterdir())
+
+
+@pytest.mark.skipif(os.name != "posix", reason="a folder's mode bits are POSIX")
+def test_a_note_in_a_read_only_state_dir_is_dropped(tmp_path, monkeypatch):
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    state_dir = Path(_store_claim._notes_dir()).parent
+    state_dir.mkdir(parents=True, exist_ok=True)
+    state_dir.chmod(0o500)
+    try:
+        refused = refused_here(tmp_path / "store.db", checkout, monkeypatch)
+    finally:
+        state_dir.chmod(0o700)
+    assert refused.exit_code == 3
+    assert notes() == []

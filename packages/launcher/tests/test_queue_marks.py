@@ -641,6 +641,71 @@ def test_a_round_dir_is_not_stamped_without_every_condition(
     assert "MOXI_USAGE_STOP_ROOT" not in request.stamps
 
 
+def build_job(tmp_path, role: str = "build", **asked) -> queue_store.Job:
+    """A job whose rounds brief names `role`, carrying the build rows in `asked`."""
+    work = tmp_path / "work" / "j"
+    work.mkdir(parents=True, exist_ok=True)
+    said = queue.add(queue.Asked(brief_file=str(fix_brief(tmp_path, role)), job_id="j",
+                                 cwd=str(work), caller_cwd=str(tmp_path), **asked))
+    return find(said.data["job"]["job_id"])
+
+
+@pytest.mark.parametrize("role", ["build", "fix"])
+def test_a_build_or_fix_job_carries_its_build_rows_to_the_launch(role, tmp_path):
+    write_rotation(("a1", HARNESS_A, 1))
+    root = tmp_path / "hand-in"
+    root.mkdir()
+    job = build_job(tmp_path, role, hand_in_root="hand-in", stop_at_commit=True)
+    assert (job.settings["hand_in_root"], job.settings["stop_at_commit"]) == (str(root), True)
+    typed = tick.launch_request(job, entry(HARNESS_A), "r", first=True).typed
+    assert (typed["hand_in_root"], typed["stop_at_commit"]) == (str(root), True)
+
+
+@pytest.mark.parametrize("asked", [{"hand_in_root": "."}, {"stop_at_commit": True}])
+@pytest.mark.parametrize("role", ["check", "merge", None])
+def test_a_build_row_on_another_job_is_refused_naming_the_role_read(
+        role, asked, brief, tmp_path):
+    write_rotation(("a1", HARNESS_A, 1))
+    path = brief if role is None else fix_brief(tmp_path, role)
+    with pytest.raises(queue.QueueRefused) as refused:
+        queue.add(queue.Asked(brief_file=str(path), caller_cwd=str(tmp_path), **asked))
+    assert (refused.value.code, refused.value.row) == ("not-a-build-job", next(iter(asked)))
+    assert ("no rounds line" if role is None else f"names role {role}") in str(refused.value)
+
+
+def test_a_hand_in_root_that_does_not_exist_is_refused_at_add(tmp_path):
+    write_rotation(("a1", HARNESS_A, 1))
+    with pytest.raises(catalog.HandInRoot):
+        build_job(tmp_path, hand_in_root="gone")
+
+
+def test_a_harness_that_offers_no_build_row_runs_the_job_without_them(usage, tmp_path):
+    write_rotation(("a1", "muse", 1))
+    build_job(tmp_path, harness="muse", hand_in_root=".", stop_at_commit=True)
+    launcher = Launcher()
+    run_tick(usage, launcher)
+    assert find("j").state == "running"
+    [request] = launcher.requests
+    assert not set(queue.BUILD_ROWS) & set(request.typed)
+
+
+def test_a_jobs_own_hand_in_root_decides_over_its_rounds_confirmed_dir(
+        tmp_path, monkeypatch):
+    write_rotation(("a1", HARNESS_A, 1))
+    (tmp_path / "round").mkdir()
+    monkeypatch.setattr(round_step, "rounds_api", lambda: SimpleNamespace(
+        round_data=lambda name: {tick._ROUND_DIR_FIELD: str(tmp_path / "round")}))
+    job = build_job(tmp_path)
+    request = tick.launch_request(job, entry(HARNESS_A), "r", first=True)
+    assert request.stamps["MOXI_USAGE_STOP_ROOT"] == str(tmp_path / "round")
+    own = tmp_path / "own"
+    own.mkdir()
+    job = dataclasses.replace(job, settings={**job.settings, "hand_in_root": str(own)})
+    request = tick.launch_request(job, entry(HARNESS_A), "r", first=True)
+    assert "MOXI_USAGE_STOP_ROOT" not in request.stamps
+    assert request.typed["hand_in_root"] == str(own)
+
+
 def test_the_slice_words_ask_for_the_whole_slice_or_nothing():
     words = tick.CONTEXT_HANDOFF
     assert "the current unit is the whole slice" in words

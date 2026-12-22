@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A directory kind can name archive folders, read after its root in order. New items still
+  go to the root. Moxi does not move items, and it does not back up or size-cap an
+  archive. `moxi directories find KIND ITEM` reports where one item is. Interface 2 adds
+  `find_item`. A kind whose settings clash is held: list prints it, and show, backup and
+  find refuse it.
 - Contributes to projects through the `moxi.projects` entry-point group (interface 4):
   `prepare` fills each enabled directory kind's computed relative path for a new
   project's root so moving the code keeps its folder and moving the kind's root takes

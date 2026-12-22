@@ -1192,6 +1192,10 @@ comms	packages/comms/tests/test_wire.py	digest (`open_digest`, then `injected` n
 comms	packages/comms/tests/test_wire.py	line.notify("injected", {"identity": MAIN, "digest": digest, "text": "digest",	keep	injected	injected
 comms	packages/comms/tests/test_wire.py	line.notify("injected", {"identity": PLANNER, "digest": opened, "text": "the digest",	keep	injected	injected
 comms	packages/comms/tests/test_wire.py	line.send({"id": 99, "method": "max_id", "params": ["not", "an", "object"]})	keep	fail	fail
+comms	packages/comms/tests/test_words.py	assert (got.outcome, got.refusal.code, got.message_id) == ("refused", "words-line", None)	keep	refused	refused
+comms	packages/comms/tests/test_words.py	code, out = rig.send(R, TYPED, *flags, sender=PLANNER)	keep	fail	fail
+comms	packages/comms/tests/test_words.py	code, out = rig.send(R, TYPED, *flags, sender=PLANNER)	keep	interrupt	interrupt
+comms	packages/comms/tests/test_words.py	code, out = rig.send(R, f"{TYPED}\nThat is the line.", sender=PLANNER)	keep	fail	fail
 comms	packages/comms/tests/turns_endpoint.py	"""Settle a recorded delivery by hand (a `refused` or `lost` value)."""	keep	refused	refused
 comms	packages/comms/tests/turns_endpoint.py	refs.append({"id": delivery, "ref": d["ref"], "how": "opened"})	keep	opened	opened
 comms	packages/comms/tests/turns_endpoint.py	refuse(reason)        the answer carries `refused` (the endpoint's own record decided)	keep	refused	refused
@@ -1415,6 +1419,10 @@ launcher	packages/launcher/src/moxi_launcher/defaults.py	changed, and the launch
 launcher	packages/launcher/src/moxi_launcher/defaults.py	if op == "set":	keep	set	set
 launcher	packages/launcher/src/moxi_launcher/defaults.py	if op != "set":	keep	set	set
 launcher	packages/launcher/src/moxi_launcher/doctor.py	keep_warm_row	name	error	exc
+launcher	packages/launcher/src/moxi_launcher/doctor.py	if any(entry["folder"] is not None for entry in entries):	keep	folder	folder
+launcher	packages/launcher/src/moxi_launcher/doctor.py	unplaced = [entry["session"] for entry in entries if entry["folder"] is None]	keep	folder	folder
+launcher	packages/launcher/src/moxi_launcher/doctor.py	claude_dir = entry["folder"]	keep	folder	folder
+launcher	packages/launcher/src/moxi_launcher/doctor.py	+ cache.claude_dir_words(own[0]["folder"]) + ")"	keep	folder	folder
 launcher	packages/launcher/src/moxi_launcher/exits.py	-	name	_refused	_on_refused
 launcher	packages/launcher/src/moxi_launcher/exits.py	ExitRun.act	name	error	exc
 launcher	packages/launcher/src/moxi_launcher/exits.py	_exit	kwonly	dry_run	dry_run
@@ -1756,6 +1764,7 @@ launcher	packages/launcher/tests/test_compose_env.py	-	name	test_the_scrub_leave
 launcher	packages/launcher/tests/test_doctor.py	-	name	test_a_system_that_cannot_read_an_environment_is_off	test_a_system_that_cannot_read_an_env_is_off
 launcher	packages/launcher/tests/test_doctor.py	cache.ask	name	environ	env
 launcher	packages/launcher/tests/test_doctor.py	monkeypatch.setenv("HOME", str(tmp_path))	keep	HOME	HOME
+launcher	packages/launcher/tests/test_doctor.py	return {"session": session, "pid": pid, "folder": claude_dir}	keep	folder	folder
 launcher	packages/launcher/tests/test_exits.py	conn	name	connection	conn
 launcher	packages/launcher/tests/test_exits.py	facts	kwonly	draft	draft
 launcher	packages/launcher/tests/test_exits.py	facts	kwonly	stale	stale
@@ -8225,6 +8234,7 @@ rounds	packages/rounds/tests/test_check_run_ends.py	with check_line.slot(checkin
 rounds	packages/rounds/tests/test_check_slots.py	"pid": held.own_pid, "created": ident.started, "round": name, "stage": "B1",	keep	round	round
 rounds	packages/rounds/tests/test_check_slots.py	"round": "proj-a/gone", "stage": "B1",	keep	round	round
 rounds	packages/rounds/tests/test_check_slots.py	assert check_line.orphan(path)["round"] == "proj-a/gone"	keep	round	round
+rounds	packages/rounds/tests/test_check_slots.py	if not run.stdin.closed:	keep	closed	closed
 rounds	packages/rounds/tests/test_check_slots.py	return check_line.Held(k, {"round": f"r{k}", "stage": "B1",	keep	round	round
 rounds	packages/rounds/tests/test_check_slots.py	return {**check_line.me(), "round": name, "stage": "B1", "step": "check",	keep	round	round
 rounds	packages/rounds/tests/test_doctor.py	"pid": dead.pid, "created": time.time() - 50, "round": "proj-a/gone",	keep	round	round
@@ -9147,6 +9157,7 @@ directories	packages/directories/tests/dirs_kit.py	Every test runs inside the te
 directories	packages/directories/tests/dirs_kit.py	return moxi.config.change_table("directories", f"kinds.{row}", "set", value,	keep	set	set
 directories	packages/directories/tests/dirs_kit.py	file.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
 directories	packages/directories/tests/dirs_kit.py	path.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
+directories	packages/directories/tests/test_archives.py	code, out, err = moxi_cmd("config", "set", "directories", "archives.start_wait_ms", "-1")	keep	set	set
 directories	packages/directories/tests/test_backup.py	target.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
 directories	packages/directories/tests/test_backup.py	proc.wait(timeout=20)	keep	timeout	timeout
 directories	packages/directories/tests/test_backup.py	assert outcome.state == "refused"	keep	refused	refused
@@ -9229,6 +9240,14 @@ turns	packages/turns/tests/test_acp_chat.py	assert item["state"] == "closed" and
 turns	packages/turns/tests/test_acp_chat.py	self.closed = 0	keep	closed	closed
 turns	packages/turns/tests/test_acp_chat.py	self.closed += 1	keep	closed	closed
 turns	packages/turns/tests/test_acp_chat.py	until(lambda: found.closed == 1)	keep	closed	closed
+turns	packages/turns/tests/test_unix_link.py	self.closed = []	keep	closed	closed
+turns	packages/turns/tests/test_unix_link.py	self.closed.append(handle)	keep	closed	closed
+turns	packages/turns/tests/test_unix_link.py	self.closed = False	keep	closed	closed
+turns	packages/turns/tests/test_unix_link.py	self.closed = True	keep	closed	closed
+turns	packages/turns/tests/test_unix_link.py	assert sock.closed	keep	closed	closed
+turns	packages/turns/tests/test_unix_link.py	assert api.closed == []	keep	closed	closed
+turns	packages/turns/tests/test_unix_link.py	assert api.closed == [41]	keep	closed	closed
+turns	packages/turns/tests/test_unix_link.py	assert not sock.closed	keep	closed	closed
 turns	packages/turns/tests/test_acp_interactions.py	go_on.set()	keep	set	set
 turns	packages/turns/tests/test_acp_interactions.py	judging.set()	keep	set	set
 turns	packages/turns/tests/test_shipped_guards.py	"any", ("prompts",), "deny", "guards.question_mode")	keep	any	any
@@ -9236,3 +9255,10 @@ turns	packages/turns/src/moxi_turns/acp/grok.py	TABLE_RULE_KINDS = {"any": ASKED
 turns	packages/turns/src/moxi_turns/acp/grok.py	tool = rule.get("tool", "any")	keep	any	any
 turns	packages/turns/tests/test_shipped_guards.py	{"claude": ("AskUserQuestion",), "copilot": ("AskUserQuestion",)}, "any",	keep	any	any
 turns	packages/turns/tests/test_shipped_guards.py	"grok": ("ask_user_question",)}, "any",	keep	any	any
+launcher	packages/launcher/src/moxi_launcher/page.py	#: folder a preset pins is offered under an empty id and name, its folder in `folder`; an	keep	folder	folder
+launcher	packages/launcher/src/moxi_launcher/pagehandlers.py	"folder": None})	keep	folder	folder
+launcher	packages/launcher/src/moxi_launcher/pagehandlers.py	"chosen": True, "folder": profile_dir})	keep	folder	folder
+launcher	packages/launcher/src/moxi_launcher/pagehandlers.py	"chosen": True, "folder": None})	keep	folder	folder
+launcher	packages/launcher/tests/test_browser_home_options.py	home_dir = str(ui_shell.env["HOME"])	keep	HOME	HOME
+launcher	packages/launcher/tests/test_browser_home_options.py	backup = str(ui_shell.env["HOME"]) + "/backup-account"	keep	HOME	HOME
+launcher	packages/launcher/tests/test_page.py	return [(a["id"], a["name"], a["marks"], a["chosen"], a["folder"])	keep	folder	folder
