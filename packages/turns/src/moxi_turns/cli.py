@@ -28,7 +28,7 @@ Exit 1 when no session's endpoint can be reached, 2 for usage.
 `cloud-hook enable` is a step of a cloud setup script, never typed. It reads on stdin what
 the script expects to find (`moxi_turns.cloud_guards`), places the guards' hook in Claude
 Code's user settings, and lets the guards decide there only when everything matches; else
-it says what differs, one line each, and exits 1, and the hook can only refuse.
+it says what differs, one line each, and exits 1, and the hook allows nothing.
 `cloud-hook disable` takes the hook out. Both exit 1 when a file can't be changed.
 """
 
@@ -193,8 +193,8 @@ def _cloud_hook(args, out) -> int:
     if differs:
         for line in differs:
             print(f"{where}: {line}", file=sys.stderr)
-        print(f"{where}: the guards refuse here, and Claude Code asks as usual about the "
-              "rest", file=sys.stderr)
+        print(f"{where}: the guards allow nothing here, so Claude Code decides as it "
+              "does without them", file=sys.stderr)
         return codes.ERROR
     print("the guards decide in this cloud session", file=out)
     return codes.OK

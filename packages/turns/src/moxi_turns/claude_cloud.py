@@ -694,7 +694,7 @@ def _remove_seal(env: Mapping[str, str]) -> bool:
 def enable(expectations: str, *, env: Mapping[str, str] | None = None) -> list[str]:
     """Place the hook in the user settings of `env` (`os.environ` without one), and seal
     `expectations` when the guards, settings and files here match them. Returns what
-    differs, one line each; then there is no seal, and the hook can only refuse. Raises
+    differs, one line each; then there is no seal, and the hook allows nothing. Raises
     `CloudHookError`, with no seal left, when the expectations don't read or name no guard
     that judges a call before it runs, or a file can't be written."""
     from moxi.files import atomic_write
