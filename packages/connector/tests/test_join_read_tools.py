@@ -14,9 +14,8 @@ no-break space, a subagent id holding `token` before its title), and read_sessio
 nested subagent by the pair a search_memory hit gives. Outside a workspace with memory, sessions, notes and secrets'
 chat redaction installed beside the host, the module skips.
 
-On Windows memory's index takes no lock (no fcntl), so memory doesn't run there: the world
-is built without it, and sessions' and notes' tools, the canary and the call log are read
-the same way (read_session opens the nested pair by the ids the test made).
+Every read tool, memory's included, is built and read the same way on Windows, macOS and
+Linux.
 """
 
 from __future__ import annotations
@@ -43,12 +42,9 @@ from moxi_connector.oauth import OAuth
 from moxi_connector.provider import refused_field
 from moxi_connector.providers import Registry
 
-#: Whether memory's read tool joins: memory doesn't run on Windows (its index takes no
-#: lock without fcntl), so there the world is built without it.
-MEMORY = os.name != "nt"
 #: The read tools' modules, and each one's tools in the order the door lists them.
 TOOLS = {
-    **({"memory": ["search_memory"]} if MEMORY else {}),
+    "memory": ["search_memory"],
     "sessions": ["list_sessions", "read_session"],
     "notes": ["list_notes", "read_note", "search_notes"],
 }
@@ -73,9 +69,8 @@ pytestmark = pytest.mark.usefixtures("reminded_values")
 # so the test reaches them by name, once the skip above has found them installed:
 # sessions through its API, memory's walk through its own modules.
 sessions_api = modules.load("sessions").api
-if MEMORY:
-    ingest = importlib.import_module("moxi_memory.ingest")
-    links = importlib.import_module("moxi_memory.links")
+ingest = importlib.import_module("moxi_memory.ingest")
+links = importlib.import_module("moxi_memory.links")
 
 #: A made-up token of a credentials rule's shape: the canary.
 CANARY = "ghp_" + "Zq7Lm2Xc9Vb4Nn1Pk8Rt3Ws6Yd5Hf0Jg2UaX"
@@ -109,10 +104,9 @@ def _memory_config() -> dict:
 
 
 def _index(config: dict) -> None:
-    """Memory's own ingest over the test's home, where memory runs."""
-    if MEMORY:
-        assert ingest.run("walk", config=config, launcher=links.Link(links.NONE),
-                          then=lambda args: None) is not None
+    """Memory's own ingest over the test's home."""
+    assert ingest.run("walk", config=config, launcher=links.Link(links.NONE),
+                      then=lambda args: None) is not None
 
 
 @pytest.fixture
@@ -227,7 +221,7 @@ def _calls(registry, asks):
 
 
 ASKS = [
-    *([("search_memory", {"words": "widget deploy"})] if MEMORY else []),
+    ("search_memory", {"words": "widget deploy"}),
     ("list_sessions", {}),
     ("read_session", {"session": SESSION, "turns": 10}),
     ("list_notes", {"folder": "plans"}),
@@ -265,17 +259,16 @@ def test_each_read_tool_answers_through_the_door_redacted_and_unchanged_by_the_s
     # answer as the app gets it, invisible characters planted in both sources included.
     assert scrubbed == []
 
-    if MEMORY:
-        memory_value = got["search_memory"]["structuredContent"]
-        hits = memory_value["hits"]
-        assert hits and {h["session"] for h in hits} == {SESSION}
-        assert {h["writer"] for h in hits} <= {"person", "model"}
-        assert {h["at"] for h in hits} == {PLANTED_ISO}
-        # the planted path and loopback address come back cut, as read_session cuts them
-        found = json.dumps(memory_value, ensure_ascii=False)
-        assert "Logged to deploy-log.md, live at local" in found, found
-        assert "Read(widget.py)" in found
-        assert world not in found and "/docs/" not in found and "localhost" not in found
+    memory_value = got["search_memory"]["structuredContent"]
+    hits = memory_value["hits"]
+    assert hits and {h["session"] for h in hits} == {SESSION}
+    assert {h["writer"] for h in hits} <= {"person", "model"}
+    assert {h["at"] for h in hits} == {PLANTED_ISO}
+    # the planted path and loopback address come back cut, as read_session cuts them
+    found = json.dumps(memory_value, ensure_ascii=False)
+    assert "Logged to deploy-log.md, live at local" in found, found
+    assert "Read(widget.py)" in found
+    assert world not in found and "/docs/" not in found and "localhost" not in found
 
     sessions = got["list_sessions"]["structuredContent"]["sessions"]
     [mine] = [s for s in sessions if s["session"] == SESSION]
@@ -325,8 +318,7 @@ def test_each_call_log_row_carries_its_tools_fields_and_nothing_the_log_refuses(
         assert row["refusal"] is None, (name, row)
         assert row["provider"] in TOOLS and name in TOOLS[row["provider"]]
     assert calls["read_note"]["note"] == "plans/rollout.md"
-    if MEMORY:
-        assert calls["search_memory"]["words"] == 2 and calls["search_memory"]["hits"] >= 1
+    assert calls["search_memory"]["words"] == 2 and calls["search_memory"]["hits"] >= 1
     assert calls["read_session"]["harness"] == "claude"
     for row in rows:
         assert refused_field(row) is None, row
@@ -378,13 +370,12 @@ def test_shapes_a_squeeze_or_a_join_would_make_come_back_redacted(world, scrubbe
     t.write()
     _index(_memory_config())
 
-    if MEMORY:
-        _, got, _ = _calls(_registry(), [("search_memory", {"words": "turbine"})])
-        found = got["search_memory"]
-        assert not found["isError"], found
-        [hit] = found["structuredContent"]["hits"]
-        assert hit["session"] == SESSION_KEYED and "turbine" in hit["snippet"]
-        assert KEYED not in _shown(found) and "[REDACTED:" in hit["snippet"]
+    _, got, _ = _calls(_registry(), [("search_memory", {"words": "turbine"})])
+    found = got["search_memory"]
+    assert not found["isError"], found
+    [hit] = found["structuredContent"]["hits"]
+    assert hit["session"] == SESSION_KEYED and "turbine" in hit["snippet"]
+    assert KEYED not in _shown(found) and "[REDACTED:" in hit["snippet"]
 
     _, got, _ = _calls(_registry(), [
         ("read_session", {"session": SESSION_KEYED, "turns": 10})])
@@ -404,8 +395,7 @@ def test_shapes_a_squeeze_or_a_join_would_make_come_back_redacted(world, scrubbe
 
 def test_a_nested_subagent_s_hit_opens_through_read_session(world):
     """An OpenCode subagent's subagent: search_memory names its hit by the main session
-    and the grandchild's id, and read_session opens that pair (on Windows, the pair the
-    test made)."""
+    and the grandchild's id, and read_session opens that pair."""
     store = os.path.split(sessions_api.root("opencode"))    # the database file itself
     db = sessions_api.testing.OpenCodeDb(store[0], name=store[1])
     main = db.session(work_dir=f"{world}/work/proj-c")
@@ -418,13 +408,12 @@ def test_a_nested_subagent_s_hit_opens_through_read_session(world):
     db.write()
     _index({**_memory_config(), "harnesses": ["opencode"], "index.include_subagents": True})
 
-    if MEMORY:
-        _, got, _ = _calls(_registry(), [
-            ("search_memory", {"words": "lighthouse beacon", "subagents": True})])
-        hits = got["search_memory"]["structuredContent"]["hits"]
-        assert hits, got["search_memory"]
-        pairs = {(h["session"], h["agent"]) for h in hits}
-        assert pairs == {(main.id, grandchild.id)}
+    _, got, _ = _calls(_registry(), [
+        ("search_memory", {"words": "lighthouse beacon", "subagents": True})])
+    hits = got["search_memory"]["structuredContent"]["hits"]
+    assert hits, got["search_memory"]
+    pairs = {(h["session"], h["agent"]) for h in hits}
+    assert pairs == {(main.id, grandchild.id)}
 
     _, got, _ = _calls(_registry(), [
         ("read_session", {"session": main.id, "agent": grandchild.id,

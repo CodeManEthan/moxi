@@ -129,7 +129,7 @@ def test_the_link_with_a_current_loadout(tmp_path, loadout):
     memory = by_piece(found, "memory export")
     if os.name == "nt":
         assert [line.text for line in memory] == [
-            "memory export: skipped (memory runs on Linux and macOS only)"]
+            "memory export: skipped (moxi cloud start leaves this step out on Windows)"]
     else:
         assert memory and memory[-1].state in ("done", "warning")
     notes = by_piece(found, "notes")
@@ -205,7 +205,8 @@ def test_memory_is_skipped_on_windows(tmp_path, monkeypatch):
     found = start_mod.Found(repo="acme/api", root=str(tmp_path), cloud=None,
                             row=types.SimpleNamespace(memory_repo="acme/api-memory"))
     [line] = start_mod.export_memory(found)
-    assert line.text == ("memory export: skipped (memory runs on Linux and macOS only)")
+    assert line.text == ("memory export: skipped (moxi cloud start leaves this step out on "
+                         "Windows)")
 
 
 def test_a_failed_export_goes_on(tmp_path, monkeypatch):
