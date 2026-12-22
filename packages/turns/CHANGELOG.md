@@ -13,6 +13,16 @@
   and Pi's extension name their own file to the endpoint (`moxi-turns-endpoint
   --plugin-file`), so a session's plugin copy reads as old only when a restart would load
   a newer one. With no file named, the placed copy counts as before.
+- An ACP profile now says whether tests showed its guards see every call with its prompts
+  off (`prompts_off_proved`) and which launcher modes ask nobody (`no_ask_modes`), and
+  `acp_call_guards` names the call-step guards an ACP host would load for a harness. The
+  launcher reads them, through interface 9, to let an unattended launch run with prompts
+  off. No profile is proved yet, so every harness keeps its prompts; the doctor's guard
+  coverage row says so.
+- On OpenCode 2, a subagent's work is shown as its own: the subagent is listed with its
+  title, its text, calls and permission requests carry its `agent_id` and stay out of the
+  main agent's answer, and its requests are judged as a subagent's calls. While OpenCode
+  retries a failed model request, the chat shows a `retry` line until the retry is over.
 - Every long-lived turns process now reports whether it holds Moxi code or a placed
   harness plugin from before an update. The socket `session` answer carries `code`, and
   `moxi doctor turns` warns for old sessions with their changed packages and how to

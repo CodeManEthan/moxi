@@ -12,6 +12,24 @@
   install up and starts itself again after one. It needs the new `cloud` extra and the cloud
   release that offers interface 3. The README gives the task's contract and a prompt to fill
   in. With `start` empty, its default, a check does what it did.
+- The rounds notice pass tells work that started and then sat free, once it has been
+  untouched for `defaults.stall_notice_minutes`. A stage nobody has taken up is not a
+  stall. The queue owner gets every stall of a pass in one message, and each round's
+  lead gets its own, once; a lead who is the owner is told once. Where comms offers
+  the heads-up, the subject is `<round> <stage> stuck at <step>`, or `N stages stuck`
+  for several. The record is `stalls.jsonl`. `notices.jsonl` is no longer read or
+  written and may be deleted; it stays declared so uninstalling rounds still removes
+  it. `moxi rounds list` marks a stage whose only jobs have been held for over 3 days
+  (`job held since DATE`) and sends nothing for it. With the launcher installed, the
+  pass reads its jobs through interface 7; an older launcher tells no stall and ends
+  none. Every message of a pass is written before the first is sent, and a stall
+  counts as told for each recipient apart, so a pass that stops part way tells each
+  recipient once. The pass row confirms the stalls still free, so `stalls.jsonl` gains
+  a stall's row only when its step changes, and a pass folds the record once. A job or
+  session folder spelled in another case holds the work on macOS and Windows. The
+  stalls and held jobs of a round that ended or is no longer listed end. An install
+  that is behind still gets one notice per prefix, host and step owner, and its steps
+  are not stalls. The pass that tells reads each repo's open builds once.
 - A project with no shot runner of its own can set `render.command` to `moxi ui shots`
   (moxi-ui), whose index `moxi rounds render` takes as any command's. The README's "The
   render index" points to the line to copy.
@@ -48,6 +66,15 @@
   count at the tip, and every answer carries `early`, true with that reason where
   `precheck_before_verdict` names any part. With `wait_for_verdict` off or left out,
   every answer reads as before with `early` false. Interface 4 is still offered.
+- The machine's check line reads each check's own figure: with `check_lock.by_package`,
+  a run with no recorded estimate needs its declared `memory_mib` plus the two headroom
+  figures, and a held run with no `expect_mib` is expected to reach its `memory_mib`
+  (interface 3's `check_runs` reads the same), `need_mib` only standing in for a run that
+  declares none. With more than one place, a whole check that fits starts ahead of runs
+  that wait only on their own memory, workers, disk or pressure, and of pre-check parts,
+  plain pre-checks and held commands waiting their turn behind them (`check_lock.pass`, on
+  as shipped, and `check_lock.pass_max_s`); each waiting ticket writes why
+  (`waiting_on`, `waiting_since`).
 - `moxi rounds check --if-due` runs every part a build's pre-check still owes, then the
   check, so one job takes a build through both. With `wait_for_verdict` in a project's
   check table it runs only the parts `precheck_before_verdict` names until the build's
@@ -119,9 +146,9 @@
 - `moxi rounds mark ROUND B<n> --hold|--release --record PTR` records that one
   stage waits on purpose, and the project form covers every stage in the project,
   including ones added later. A stage's own mark wins over the project's, and a
-  commission releases the stage. `next`, the list and `show` show `on hold`, the
-  ruling pointer and whose mark it is, and `show` lists each mark in the round's
-  history.
+  commission releases the stage. `next`, the list, `show` and the page show `on
+  hold`, the ruling pointer and whose mark it is, and `show` lists each mark in the
+  round's history.
   The new `hold.marked` log event is ignored by older rounds versions, which keep
   reading the rest of the log and show no hold.
 - Open install steps belong to the project's director, or the round lead when no

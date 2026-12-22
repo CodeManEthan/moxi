@@ -68,9 +68,12 @@ secrets = ["moxi-secrets[personal-data]>=0.1.1,<0.2"]
 # reaches a chat; without it the startup section is off.
 sessions = ["moxi-sessions>=0.2.12,<0.3"]
 # launcher: with it, claims read the launcher's request-id stamp constant from launcher
-# interface 1 so a claim records which launch started the session, and a check in a
+# interface 1 so a claim records which launch started the session, a check in a
 # queued command job tells the launcher's run queue through interface 8 when it waits
-# for the check lock and when it runs; without it a waiting check stays in the count.
+# for the check lock and when it runs, and the notice pass reads `stage_jobs`
+# (interface 7) and `running` (interface 2). An older launcher is treated as
+# unreadable: the pass tells no stall and ends none. Without the launcher a waiting
+# check stays in the count, and the pass has no jobs to read.
 launcher = ["moxi-launcher>=0.1.5,<0.2"]
 
 [project.urls]

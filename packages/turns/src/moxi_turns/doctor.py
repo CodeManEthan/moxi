@@ -305,14 +305,18 @@ def _guards(settings) -> Iterator[moxi_doctor.Row]:
 
 
 def _guard_coverage_row() -> moxi_doctor.Row:
-    """Which guard point each ACP harness reads: `guards` or `interaction-guards`."""
+    """Which guard point each ACP harness reads, `guards` or `interaction-guards`, and
+    whether an unattended launch of it may run with prompts off (`prompts_off_proved`)."""
     from .acp import profiles
 
     parts = []
     for name in profiles.names():
         profile = profiles.get(name)
         cover = "guards" if profile.pre_tool_complete else "interaction-guards"
-        parts.append(f"{name}: {cover}")
+        prompts = ("prompts off when unattended"
+                   if profile.pre_tool_complete and profile.prompts_off_proved
+                   else "keeps its prompts")
+        parts.append(f"{name}: {cover}, {prompts}")
     detail = "; ".join(parts) if parts else "no ACP profile is registered"
     return moxi_doctor.Row(MODULE, "guard coverage", "ok", detail)
 

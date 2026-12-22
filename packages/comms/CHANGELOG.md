@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The `send` block reads the address's queue again after a send when the read is refused,
+  gets no answer, can't be read, or comes before comms has queued the message: a second
+  apart and three times more at most, as the Comms page reads a 503 again. A held
+  message's receipt then says how many now wait. The message is still sent once.
 - Comms API interface 8 adds `api.chat_link(identity=None)`, a read of whether the
   connector holds the identity, an address is recorded and a ring to that chat has
   worked. Its result contains no session id, rings nothing and writes nothing.
@@ -88,6 +92,10 @@
   own message. No command, tool or page writes the line in this version.
 - A send whose text ends in a `::words` line is refused (`words-line`), and nothing is
   sent.
+- Comms API interface 9 adds `replies_to(identity, reply_to, author)`: the replies one
+  name sent to another in answer to one message, each with its attribution, text and id,
+  read through the daemon's existing `replies_to` query, so nothing new is read. A
+  daemon older than the query raises `DaemonError`, with the restart that cures it.
 
 ## 0.3.3 (2026-12-19)
 
