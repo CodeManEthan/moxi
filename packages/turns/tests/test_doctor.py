@@ -88,7 +88,7 @@ def test_the_announcement_declares_the_doctor_budget_and_store():
     modules.reset()
     found = modules.load("turns", interface=2)
     assert found.state == modules.PRESENT, found.reason
-    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10})
+    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11})
     fork_found = modules.load("turns", interface=3)
     assert fork_found.state == modules.PRESENT, fork_found.reason
     shell_found = modules.load("turns", interface=4)
@@ -425,7 +425,6 @@ def test_the_store_lives_in_turns_state(state_home):
     assert path.name == hooktimes.FILE and path.is_relative_to(state_home)
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows: Python has no AF_UNIX there, and the Codex host's sockets are Unix sockets")
 def test_the_codex_host_times_a_ping_from_its_stamp(monkeypatch, tmp_path):
     from moxi_turns.results import StopFacts
 
@@ -447,14 +446,18 @@ def test_the_codex_host_times_a_ping_from_its_stamp(monkeypatch, tmp_path):
             pass
 
     rec = hooktimes.Recorder("codex", path=tmp_path / "h.jsonl")
-    server = codex_hooks.HookServer(Harness(), tmp_path / "hooks.sock", times=rec).start()
+    if codex_hooks.answers_over_ipc():
+        server = codex_hooks.IpcHookServer(
+            Harness(), codex_hooks.hooks_name("codex-0123456789ab"), times=rec).start()
+    else:
+        server = codex_hooks.HookServer(Harness(), tmp_path / "hooks.sock", times=rec).start()
     try:
         monkeypatch.setattr(codex_hooks, "_STARTED", time.time() - 0.25)
         for event, data in (("UserPromptSubmit", {"session_id": "thread-1"}),
                             ("UserPromptSubmit", {"session_id": "another"})):
             monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(data)))
             monkeypatch.setattr(sys, "stdout", io.StringIO())
-            assert codex_hooks.main(["--socket", str(server.socket_path), event]) == 0
+            assert codex_hooks.main(["--socket", server.address, event]) == 0
     finally:
         server.stop()
     got = hooktimes.read(tmp_path / "h.jsonl")

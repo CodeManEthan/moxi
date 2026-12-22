@@ -397,7 +397,7 @@ def test_the_stores_and_the_interface_are_announced():
 
     assert module.STORES[claude_cloud.STORE]["path"] == claude_cloud.FILE
     assert module.STORES[claude_cloud.BACKUPS_STORE]["private"] is True
-    assert modules.load("turns", interface=10).state == modules.PRESENT
+    assert modules.load("turns", interface=11).state == modules.PRESENT
     assert turns.cloud_hook is claude_cloud.cloud_hook
     assert turns.cloud_guards is claude_cloud.cloud_guards
 

@@ -9,7 +9,7 @@
   `moxi_turns.cloud_hook()` says whether the guards decide in this session, and why not.
 - The README says what a guard's judge owes: one that can't check a call raises, and None
   means it looked and lets the call run.
-- `moxi_turns.cloud_guards()` (interface 10) reads which guards are on for Claude Code and
+- `moxi_turns.cloud_guards()` (interface 11) reads which guards are on for Claude Code and
   gives a cloud setup script what they need in the session: the modules, each setting the
   guards name, the user's own guard files, and the expectations, a digest of each. It
   refuses, with every reason, a guard that hasn't said which settings it depends on, a
@@ -26,6 +26,16 @@
 - `moxi_turns.guards.SETTING_KEYS` names, beside `GUARDS`, the settings each shipped guard
   depends on. Another module's file of guards may hold the same name; a turns that
   doesn't know it never reads it.
+- Interface 10 adds `OLD_CODE_LINE_ENV` (`MOXI_TURNS_OLD_CODE_LINE`), a per-launch stamp
+  with the line a launcher wants an old session's main agent to read. Once the process's
+  held code reads old, turns gives it with the next prompt answer or main-agent tool
+  result, never to a subagent, opening no turn and waking nobody, and names the floor row
+  `turns.old-code` at 0 while it is owed. It counts as given only once its answer went
+  out: a lost prompt answer puts it back. A session still old two hours later is given it
+  once more, never a third time; one started inside another agent's session drops it.
+  The `session` answer's `code` gains `asks`, and `asked` lists the times it was given;
+  `moxi doctor turns` says whether an old session holding a line will be asked, was
+  asked, or was asked twice.
 - `touched_files` reads a Copilot `Write` and `Edit` from `path` and `file_text` or
   `new_str`, and a Muse `write_file` and `edit_file` from `path` and `content` or
   `replace`.
@@ -47,6 +57,10 @@
   title, its text, calls and permission requests carry its `agent_id` and stay out of the
   main agent's answer, and its requests are judged as a subagent's calls. While OpenCode
   retries a failed model request, the chat shows a `retry` line until the retry is over.
+- On Windows the Codex host's hooks can be answered over a named pipe, by the
+  `moxi.ipc` hook server the other hosts use, with the same answers, refusals and
+  first-start handling as its Unix socket on Linux and macOS. The Codex host itself is
+  still refused on Windows.
 - Every long-lived turns process now reports whether it holds Moxi code or a placed
   harness plugin from before an update. The socket `session` answer carries `code`, and
   `moxi doctor turns` warns for old sessions with their changed packages and how to
@@ -56,8 +70,7 @@
 - turns can open Codex's Unix-socket app-server on Windows through Winsock. The link's
   handle is private to the process, its connect is bounded, and a failed connect closes
   it. The doctor can ask Codex about its hook there, and the short Codex rate-limit pull
-  works there. The Codex host itself remains unavailable on Windows while its hook server
-  still needs Python's Unix-socket server.
+  works there. The Codex host itself remains unavailable on Windows.
 - The doctor's warning about a set `META_API_KEY` moved from turns' Muse rows to the
   launcher's `muse.api-key` row: the launcher takes the key out and has the setting that
   keeps it.

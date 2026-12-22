@@ -65,6 +65,13 @@
   plain pre-checks and held commands waiting their turn behind them (`check_lock.pass`, on
   as shipped, and `check_lock.pass_max_s`); each waiting ticket writes why
   (`waiting_on`, `waiting_since`).
+- A round's log takes a `build.level` event (a build's kind, level and rank, what the
+  level declared when it was set, why and who set it), a `kind` on `stage.start_set`
+  and a `level`, `as_set` and `rank` on `queue.join`. No command writes them yet. Once a
+  `build.level` of a stage stands after its build's commission, the build's urgent mark
+  counts for nothing, set before the level or after it: `show`, `next` and `queue` no
+  longer say it stays urgent, and its next finish joins urgent only with `--urgent`. A
+  build that already waits in the queue as urgent keeps its place and its `urgent` word.
 - `moxi rounds check --if-due` runs every part a build's pre-check still owes, then the
   check, so one job takes a build through both. With `wait_for_verdict` in a project's
   check table it runs only the parts `precheck_before_verdict` names until the build's

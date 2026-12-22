@@ -1952,7 +1952,12 @@ the round's log, with who passed it) and joins it ahead of every member that is 
 urgent; urgent members are batched only with each other, and even while the queue is
 paused. The mark belongs to the build, not to one join: every later finish of it joins
 urgent, with `--urgent` or without, through an ejection, a move of its branch, a split, a
-pause and every check again, until it lands or is dropped. `finish --urgent` on a build
+pause and every check again, until it lands or is dropped. The mark counts only while
+the build has no level on record (see Urgency levels and kinds): once a `build.level` of
+its stage stands after its commission, whether written before the mark or after it, the
+round's log no longer reads the build as urgent, so its next finish joins urgent only
+with `--urgent`, and `show`, `next` and `queue` no longer say it stays urgent.
+`finish --urgent` on a build
 already waiting at its tip and not urgent makes that member urgent where it stands, so it
 is taken ahead of every member that is not. While the mark holds, `show` gives the
 build's queue line with who marked it, `next` and `queue` say it stays urgent when it is
@@ -4299,6 +4304,19 @@ every group that the pass could take (none that runs alone while a batch runs, a
 while paused only one the paused take gives) only when it holds a member at that
 member's level or a higher one, an old urgent member counting at the plain level. With
 no member at a level, every order and take is what it was before levels.
+
+A build's level is on record as a `build.level` line in its round's log, the newest of
+its stage after its commission. It holds the build's `kind`, the `level`'s name, `as_set`
+(what that level declared when it was set: `runs`, `lands_while_paused` and `side`,
+where it stands against the plain level, and `keeps_urgent_place` for a build marked
+urgent before levels raised to a level that asks, which keeps its place in the queue
+while the operator's answer is out), its `rank` within the level, what it unblocks
+(`unblocks`), why (`reason`), the pointer to where that was said (`record`), the ruling
+that agreed to a level that asks (`agreed`) and who set it (`by`). A `queue.join` of a
+build with a level on record may name the `level` it joined at, with its `as_set` and
+`rank`, and a `stage.start_set` the `kind` given ahead for a stage's self-start. No
+command writes any of these yet; the log accepts them, and the reads take a level as
+it stands on record.
 
 The shipped levels, in order: `critical` (runs alone through CI, first; lands while the
 queue is paused; asks the operator first), `priority`, `normal` (the plain level),

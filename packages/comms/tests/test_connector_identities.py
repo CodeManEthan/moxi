@@ -136,7 +136,7 @@ def test_with_one_name_every_valid_identifier_or_none_acts_for_identity(rig):
             await provider.stop()
 
     assert asyncio.run(go()) == [(False, ME)] * 4
-    assert provider.on_chat_session == comms.take_session
+    assert provider.on_identified_session == comms.take_identified
 
 
 # --------------------------------------------------------------------------- two names
@@ -188,7 +188,7 @@ def test_both_names_are_standing_and_bound_as_connector_on_interface_6(rig):
 
     rows = asyncio.run(go())
     assert rows["identity"] == "ok" and rows[f"identity: {CALL}"] == "ok"
-    assert rows["new chat addresses"] == "warn"
+    assert "new chat addresses" not in rows
     db = directory.connect(comms_db(), read_only=True)
     try:
         assert directory.standing_row(db, CALL, "global") is not None
@@ -221,6 +221,26 @@ def test_a_held_name_refuses_its_own_calls_and_leaves_the_other_working(rig):
     assert not fine.is_error, fine.text
 
 
+def test_a_start_after_a_stop_acts_only_for_the_names_listed_then(rig):
+    write_config(None, LISTED)
+    comms, provider, _tools = built()
+
+    async def go():
+        await provider.start(dict(os.environ))
+        await provider.stop()
+        assert list(comms.links) == list(comms.named) == [ME, CALL]
+        write_config(None, ONE_NAME)
+        await provider.start(dict(os.environ))
+        try:
+            assert list(comms.links) == list(comms.named) == [ME]
+            assert wait_until(lambda: comms.link.bound)
+            assert rig.daemon.bindings.get(CALL) is None
+        finally:
+            await provider.stop()
+
+    asyncio.run(go())
+
+
 def test_every_bound_name_gets_its_own_ringer_while_ringing_is_on(rig):
     write_config(None, LISTED)
     comms, provider, _tools = built()
@@ -238,11 +258,102 @@ def test_every_bound_name_gets_its_own_ringer_while_ringing_is_on(rig):
 
 # --------------------------------------------------------------------------- startup's parts
 
-def test_with_names_listed_the_mail_line_names_no_name_and_no_session_is_taken(rig):
+def test_on_interface_6_the_mail_section_is_keyed_and_reads_the_picked_names_line(rig):
     write_config(None, QUIET)
     comms, provider, _tools = built()
+    assert provider.section.keyed is True
+    assert api.section_problem(provider.section) is None
+
+    async def go():
+        await provider.start(dict(os.environ))
+        try:
+            assert wait_until(lambda: all(link.bound for link in comms.links.values()))
+            post(rig, CALL, "for the call")
+            assert wait_until(lambda: comms.links[CALL].pending())
+            return {i: comms.read_mail_for(i) for i in (CALL, ME, "grok", "BAD!")}
+        finally:
+            await provider.stop()
+
+    got = asyncio.run(go())
+    if got[ME].state == "off":
+        pytest.skip("secrets can't redact here")
+    assert got[CALL].lines[0].startswith(f"You are {CALL} in comms. 1 message waits")
+    assert got[CALL].counts == {"waiting": 1}
+    assert got[ME].lines == (f"You are {ME} in comms. No mail waits.",)
+    assert got["grok"].lines == got[ME].lines
+    assert got["BAD!"].lines == (mail.NO_NAME,) and got["BAD!"].counts == {}
+
+
+def test_with_one_name_every_identifier_reads_identitys_line(rig):
+    write_config(None, ONE_NAME)
+    comms, provider, _tools = built()
+    assert provider.section.keyed is True
+
+    async def go():
+        await provider.start(dict(os.environ))
+        try:
+            assert wait_until(lambda: comms.link.bound)
+            return [provider.section.read(i) for i in (ME, CALL, "grok")]
+        finally:
+            await provider.stop()
+
+    got = asyncio.run(go())
+    assert all(r == got[0] for r in got)
+    assert got[0].state == "off" or got[0].lines[0].startswith(f"You are {ME} in comms.")
+
+
+def test_the_identified_hand_off_records_the_picked_names_address(rig):
+    write_config(None, LISTED)
+    comms, provider, _tools = built()
+    assert provider.on_identified_session == comms.take_identified
+    other = "session_" + "b2" * 12
+
+    async def go():
+        await provider.start(dict(os.environ))
+        try:
+            assert wait_until(lambda: all(link.bound for link in comms.links.values()))
+            refused = await asyncio.to_thread(comms.take_identified, "BAD!", SESSION)
+            nothing = [address.read(name=n, names=(ME, CALL)) for n in (ME, CALL)]
+            words = [await asyncio.to_thread(comms.take_identified, CALL, SESSION),
+                     await asyncio.to_thread(comms.take_identified, "grok", other)]
+            return refused, nothing, words
+        finally:
+            await provider.stop()
+
+    refused, nothing, words = asyncio.run(go())
+    assert refused is False and nothing == [None, None]
+    assert words == ["not-tested", "not-tested"]
+    assert address.read(name=CALL, names=(ME, CALL))["session"] == SESSION
+    assert address.read(name=ME, names=(ME, CALL))["session"] == other
+
+
+def test_the_identified_hand_off_answers_true_while_ringing_is_off(rig):
+    write_config(None, QUIET)
+    comms, provider, _tools = built()
+
+    async def go():
+        await provider.start(dict(os.environ))
+        try:
+            return await asyncio.to_thread(comms.take_identified, CALL, SESSION)
+        finally:
+            await provider.stop()
+
+    assert asyncio.run(go()) is True
+    assert address.read(name=CALL, names=(ME, CALL))["session"] == SESSION
+
+
+def test_the_identified_hand_off_raises_before_start():
+    comms, _provider, _tools = built()
+    with pytest.raises(RuntimeError):
+        comms.take_identified(ME, SESSION)
+
+
+def test_on_an_older_host_names_listed_get_the_nameless_line_and_no_session_is_taken(rig):
+    write_config(None, QUIET)
+    comms, provider, _tools = built(interface_3(api))
     assert provider.on_chat_session is None
     assert provider.note is None
+    assert provider.section.keyed is False
 
     async def go():
         await provider.start(dict(os.environ))
@@ -260,16 +371,16 @@ def test_with_names_listed_the_mail_line_names_no_name_and_no_session_is_taken(r
     assert address.read(name=ME, names=(ME, CALL)) is None
 
 
-def test_the_nameless_line_is_redacted_and_off_when_secrets_cant_redact():
+def test_the_fixed_lines_are_redacted_and_off_when_secrets_cant_redact():
     def plain():
         return (lambda text: text.replace("names", "[x]")), None
 
-    got = mail.read_nameless(api.Reading, redact=plain)
+    got = mail.read_fixed(mail.NAMELESS, api.Reading, redact=plain)
     assert got.lines == (mail.NAMELESS.replace("names", "[x]"),) and got.counts == {}
-    got = mail.read_nameless(api.Reading, redact=lambda: (None, "no secrets"))
+    got = mail.read_fixed(mail.NO_NAME, api.Reading, redact=lambda: (None, "no secrets"))
     assert (got.state, got.why) == ("off", mail.OFF_WHY)
-    got = mail.read_nameless(api.Reading,
-                             redact=lambda: ((lambda text: mail.UNSCANNED), None))
+    got = mail.read_fixed(mail.NAMELESS, api.Reading,
+                          redact=lambda: ((lambda text: mail.UNSCANNED), None))
     assert got.lines == () and got.unscanned == 1
 
 
