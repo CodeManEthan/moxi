@@ -15,13 +15,13 @@ from __future__ import annotations
 
 import pytest
 from test_queue_batch import (  # noqa: F401 -- fixtures
-    IN_LINUX, IN_SCOPED, OTHER, ROUND, STEP_S, beside_ids, configure, fake, halve_four,
-    join_round, queue, read_through_queue_ci, ready, repo, running_in)
+    IN_LINUX, IN_SCOPED, OTHER, ROUND, STEP_S, attempt, beside_ids, configure, fake,
+    halve_four, join_round, queue, read_through_queue_ci, ready, repo, running_in)
 from test_queue_telling import (  # noqa: F401 -- fixtures
     comms, config_text, lander_pass, no_lander_process, told)
 
 from moxi_rounds import (batching, ci, lander, leads, notice_timer, queue_ci,
-                         queue_file, queue_view, telling)
+                         queue_file, queue_view, settings, telling)
 from moxi_rounds.cli import main
 
 ONE_FAILS = {"job": "linux", "test": "tests/test_a.py::test_one"}
@@ -508,6 +508,63 @@ def test_a_red_run_is_rerun_once_and_green_after_the_rerun_is_green(
     lander_pass(120.0)
     assert queue().main_at(head)["event"] == queue_file.GREEN
     assert queue_view.spell_line(queue()) is None
+
+
+def untried_head(repo, fake) -> tuple[batching._Pass, str]:
+    """A lander that reads the target's full run at its head: its first attempt had
+    `linux` failed and `macos` cancelled, its one rerun was read going, and it reads
+    red again with `linux` green and `macos` failed. The lander and the head."""
+    head = repo.rev("main")
+    fake.full_word = ci.RED
+    fake.failed = [ONE_FAILS]
+    fake.jobs = [attempt("linux", "failure", 1, run="303"),
+                 attempt("macos", "cancelled", 2, run="303")]
+    lander = batching._Pass(
+        "proj-a", settings=settings.load(), candidate_ci=fake, env=None, comms=None,
+        say=lambda _line: None, clock=lambda: 1.0, lock_wait_s=0)
+    assert lander.head_state(head) == (None, True)
+    assert fake.reruns == [(("303",), True)]
+    fake.full_word = ci.PENDING
+    fake.jobs = [attempt("linux", "", 3, run="303"), attempt("macos", "", 4, run="303")]
+    assert lander.head_state(head) == (None, True)
+    fake.full_word = ci.RED
+    fake.jobs = [attempt("linux", "success", 3, run="303"),
+                 attempt("macos", "failure", 4, run="303")]
+    return lander, head
+
+
+def head_reds(head: str) -> list[dict]:
+    return [one for one in queue().mains
+            if one["event"] == queue_file.RED and one.get("head") == head]
+
+
+def test_the_targets_untried_job_is_rerun_alone_and_its_green_read_stands(repo, fake):
+    lander, head = untried_head(repo, fake)
+    assert lander.head_state(head) == (None, True)
+    assert fake.job_reruns == [("303", "4")] and fake.reruns == [(("303",), True)]
+    untried = [one for one in queue().head_runs
+               if one.get("why") == batching.UNTRIED_WHY]
+    assert [(one["state"], one["head"], one["name"]) for one in untried] == [
+        ("asked", head, "macos")]
+    assert lander.head_state(head) == (None, True)
+    assert fake.job_reruns == [("303", "4")] and queue().main_at(head) is None
+
+    fake.full_word = ci.GREEN
+    fake.jobs[1] = attempt("macos", "success", 5, run="303")
+    known, going = lander.head_state(head)
+    assert going is False and known["event"] == queue_file.GREEN
+    assert head_reds(head) == [] and fake.job_reruns == [("303", "4")]
+
+
+def test_the_targets_untried_job_red_again_is_read_red_once(repo, fake):
+    lander, head = untried_head(repo, fake)
+    assert lander.head_state(head) == (None, True)
+    fake.jobs[1] = attempt("macos", "failure", 5, run="303")
+    known, going = lander.head_state(head)
+    assert going is False and known["event"] == queue_file.RED
+    assert lander.head_state(head) == (known, False)
+    assert len(head_reds(head)) == 1
+    assert fake.job_reruns == [("303", "4")] and fake.reruns == [(("303",), True)]
 
 
 def test_a_red_run_starts_a_spell_its_earliest_landings_lead_owns(
