@@ -759,8 +759,11 @@ them has not completed; `skipped` once the run has completed with none of them r
 one was cancelled; `green` when every one that ran passed; else `red`. A skipped job
 beside jobs of the same system that ran is the pick leaving out what the change doesn't
 reach, and is passed over. For a red system, only that system's failed jobs are read:
-the tests their `gh run view <run> --log-failed` log names as `FAILED`, or the job alone
-where it names none. The target's reference run is the newest completed run of the same
+the tests each one's own log names as `FAILED`, or the job alone where it names none.
+Each log is read by the job's id (`gh api repos/<repo>/actions/jobs/<job>/logs`), within
+`ci.status_timeout_s` for the run's logs together; a run whose failed jobs don't all have
+an id is read by `gh run view <run> --log-failed`. The target's reference run is the
+newest completed run of the same
 workflow that `gh run list --branch <ci.systems_reference>` lists, read by its branch,
 never by commit; its failures on the same system's jobs excuse the build's: a test the
 reference failed there is excused, and a job that failed naming no test is excused only

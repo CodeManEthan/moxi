@@ -1791,8 +1791,7 @@ def test_a_rerun_a_failure_log_and_a_removal_take_the_bound_they_are_given(
     monkeypatch.setattr(queue_ci, "_said", said)
     monkeypatch.setattr(queue_ci.ci, "run_jobs", lambda *_args, **_kwargs: (
         (), [{"name": "linux", "conclusion": "failure"}]))
-    monkeypatch.setattr(queue_ci.failing, "failed_jobs",
-                        lambda jobs, _names: [one["name"] for one in jobs])
+    monkeypatch.setattr(queue_ci.failing, "failed_of", lambda jobs, _names: list(jobs))
     read = queue_ci.Read(ci.RED, ("7",))
 
     candidate_ci.rerun(tmp_path, ["7"], failed=True)
