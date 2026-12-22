@@ -14,8 +14,9 @@ process of an ended check holds (`carry held`), a running batch that has been ca
 messages the lander could not send.
 After the target's last full run it names each test on the rolling flake list.
 `count_lines` gives the lines `moxi rounds queue` prints after those: the builds of the
-repo started and not landed, by step, and those added, landed and dropped since a time,
-with who added them (`build_count`).
+repo not completed, started or not, with their rounds; the started ones by step; and
+those new, landed and dropped since a time, with whose the builds started since are
+(`build_count`).
 
 Everything said is read from the queue file (`queue_file.read`); nothing is written.
 """
@@ -428,28 +429,29 @@ def _fix(record: dict) -> str | None:
 
 
 def count_lines(found: build_count.Count) -> list[str]:
-    """The lines of `found`, one repo's figures: the builds left, by step; those added,
-    landed and dropped since its time, with the sum that bridges the two, or `these
-    don't add up`; who added them; and each log that can't be read, at most
+    """The lines of `found`, one repo's figures: the builds not completed, in how many
+    rounds, started and not; the started ones by step; those new, landed and dropped
+    since its time, with the sum that bridges the two, or `these don't add up`; whose
+    the builds started since are; and each log that can't be read, at most
     `UNREAD_SHOWN` of them and then how many more."""
     # Imported here: what the count reads imports `next_step`, which imports this module.
     from . import build_count
 
-    left = found.left
-    head = f"left: {left} {'build' if left == 1 else 'builds'} started and not landed"
-    if left:
-        head += ": " + ", ".join(f"{len(found.steps[step])} {step}"
-                                 for step in build_count.STEPS)
-    added, landed, dropped = len(found.added), len(found.landed), len(found.dropped)
-    bridge = (f"{found.left_at_since} + {added} - {landed} - {dropped} = {left}"  # noqa: MX7 -- a sum of counts, not a time
+    total, rounds = found.not_completed, found.rounds
+    new, landed, dropped = len(found.new), len(found.landed), len(found.dropped)
+    bridge = (f"{found.not_completed_at_since} + {new} - {landed} - {dropped} = {total}"  # noqa: MX7 -- a sum of counts, not a time
               if found.adds_up else "these don't add up")
     shown = times.near(found.since.timestamp(), now=found.now.timestamp(), say_today=True)
-    said = [head,
-            f"since {shown}: {added} added, {landed} landed, {dropped} dropped ({bridge})"]
-    if found.added:
-        by = ", ".join(f"{name} {many}" for name, many in found.added_by())
-        fixing = found.added_in_fix_rounds
-        said.append(f"  added by: {by}" + (
+    said = [f"not completed: {total} {'build' if total == 1 else 'builds'} in {rounds} "
+            f"{'round' if rounds == 1 else 'rounds'}: {found.started} started, "
+            f"{len(found.not_started)} not started",
+            "started: " + ", ".join(f"{len(found.steps[step])} {step}"
+                                    for step in build_count.STEPS),
+            f"since {shown}: {new} new, {landed} landed, {dropped} dropped ({bridge})"]
+    if found.started_since:
+        by = ", ".join(f"{name} {many}" for name, many in found.started_by())
+        fixing = found.started_in_fix_rounds
+        said.append(f"  started since: {len(found.started_since)}, by {by}" + (
             f"; {fixing} of them in rounds that only fix" if fixing else ""))
     said += [one.line() for one in found.unread[:UNREAD_SHOWN]]
     rest = len(found.unread) - UNREAD_SHOWN

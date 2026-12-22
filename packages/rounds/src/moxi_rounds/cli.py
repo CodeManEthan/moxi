@@ -3181,11 +3181,12 @@ def _declare_queue(verbs) -> None:
             "reason, its running batches, stack cap and CI readings, the members in the "
             "queue in the order they are taken, and the target's last full run. Where a "
             "member waits and no lander runs, start one and say so. With --resume, lift "
-            "a pause. Under each queue, how many of the repo's builds are started and "
-            "not landed, by step (building, being fixed, in checks, waiting to land, "
-            "quiet), and how many were added, landed and dropped since a time, with who "
-            "added them; it exits 1 when those don't add up. They are read from every "
-            "round's log, never from git or GitHub.")
+            "a pause. Under each queue, how many of the repo's builds aren't completed, "
+            "started or not, and in how many rounds; the started ones by step (building, "
+            "being fixed, in checks, waiting to land, quiet); and how many are new, "
+            "landed and dropped since a time, with whose the builds started since are. "
+            "It exits 1 when those don't add up. They are read from every round's log, "
+            "never from git or GitHub.")
     parser = verbs.add_parser("queue", help=said, description=said)
     parser.add_argument("--repo", metavar="KEY",
                         help="the queue project; left out, every project whose land is "
@@ -3196,7 +3197,7 @@ def _declare_queue(verbs) -> None:
                         help="resolve every listed undelivered notice as dropped, without "
                              "deleting the queue log")
     parser.add_argument("--since", metavar="WHEN",
-                        help="count the builds added, landed and dropped after WHEN: an "
+                        help="count the builds new, landed and dropped after WHEN: an "
                              "ISO time, UTC when it names no zone, or a length back from "
                              "now, as 90m, 6h or 2d (default 6h)")
     parser.add_argument("--json", dest="as_json", action="store_true",
@@ -3223,7 +3224,7 @@ def _queue(args, out) -> int:
     now = build_count.utc_now()
     since = build_count.since_of(args.since, now)
     if args.as_json:
-        logs = build_count.read(settings) if repos else build_count.Logs((), ())
+        logs = build_count.read(settings) if repos else build_count.Logs((), (), ())
         found = [build_count.count(logs, repo, members=[
             one.key for one in queue_file.read(repo).queued()], since=since, now=now)
             for repo in repos]

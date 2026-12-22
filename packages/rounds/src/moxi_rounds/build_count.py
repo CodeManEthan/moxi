@@ -1,5 +1,6 @@
-"""How many builds of a repo are started and not landed, and how many were added since
-a time and by whom: what `moxi rounds queue` prints under each queue project's queue.
+"""How many builds of a repo aren't completed, in how many rounds, and how many are new,
+landed and dropped since a time: what `moxi rounds queue` prints under each queue
+project's queue.
 
 **A build** is one commission of one stage (`build.commissioned`), in the repo its
 commission names (`repo`), whichever project's round holds it. A stage commissioned
@@ -12,8 +13,23 @@ while it is open (dropped, at that event's time); a new commission of its stage 
 is open (dropped, at the new commission's time). What comes after the end changes
 nothing: a second landing, or a landing recorded after the round's drop.
 
-**Left** is every build with no end, in a round that is open, by the order of the logs.
-Each is in one step, the first that fits:
+**Not completed** is every stage, in a round that is open, that is one of:
+
+- **started**: it has an open build;
+- **not started**: the round's newest frozen design declares it in this repo, no build of
+  it is open or landed, and no ruling took it out of the plan (`unstage:`). A stage that
+  is a round of its own (`round`) has no repo and is counted by that round's own stages.
+  A stage a commission declared, with no design that carries it, counts by its builds
+  alone.
+
+A `Span` is one stretch of a stage's time as not completed. It begins at the event that
+first made the stage one of the two, and ends when it lands, or when it is neither any
+longer (dropped): its build is dropped and no design plans it, a newer design leaves it
+out or a ruling takes it out before it starts, or its round ends. A planned stage whose
+build is dropped is not started again, in the same span: nothing left the count. The
+number not completed is the spans with no end, by the order of the logs.
+
+**The steps.** Each started build is in one step, the first that fits:
 
 1. `waiting to land`: a member of the repo's queue (`Queue.queued`);
 2. `quiet`: nothing was recorded for it in the last `QUIET_HOURS` hours or more;
@@ -27,13 +43,14 @@ stage is not. Quiet says only that nothing was recorded. A build set aside by a
 presence hold is not a member, so it goes by its verdict, or is quiet.
 
 **Since a time.** At or before it is before; after it is since, with no upper bound.
-The bridge is worked out from the events' times (`at`) alone: the builds commissioned
-at or before the time and not ended by it, plus those commissioned since, less those
-landed since and those dropped since. It equals the number left unless a build's end is
-stamped before its commission with the time between them; `Count.adds_up` says whether
-it does, and neither figure is corrected from the other.
+The bridge is worked out from the events' times (`at`) alone: the spans begun at or
+before the time and not ended by it, plus the new ones (begun since), less those landed
+since and those dropped since. It equals the number not completed unless a span's end is
+stamped before its beginning with the time between them; `Count.adds_up` says whether
+it does, and neither figure is corrected from the other. A build commissioned since is
+`started_since`, landed or not; it is new only when its stage was not planned before.
 
-**By whom** a build was added: its round's lead now (the last `lead.changed`, else the
+**By whom** a build was started: its round's lead now (the last `lead.changed`, else the
 one it was opened with), else its round's project's lead, else the commission's
 `actor`. A round only fixes when its flow now has no design step (`flows.has`).
 
@@ -52,7 +69,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
-from . import ci_times, flows, folders, leads, throughput, write
+from . import ci_times, flows, folders, leads, questions, throughput, write
 from .errors import BadArgument, RoundsError, Unreadable
 
 #: How long nothing is recorded for a build before it is quiet.
@@ -60,11 +77,11 @@ QUIET_HOURS = 12
 #: How far back the figures look when `--since` is left out.
 SINCE_HOURS = 6
 
-#: How a build ended.
+#: How a build, or a span, ended.
 LANDED = "landed"
 DROPPED = "dropped"
 
-#: The steps of a build that is left, in the order they are printed.
+#: The steps of a started build, in the order they are printed.
 BUILDING = "building"
 BEING_FIXED = "being fixed"
 IN_CHECKS = "in checks"
@@ -88,9 +105,10 @@ _ROUND_ENDS = ("round.closed", "round.dropped")
 class Build:
     """One build: its round's name (`round_name`), its `stage`, the `repo` its
     commission names, its commission's line (`n`) and time, who added it (`added_by`),
-    whether its round only fixes (`in_fix_round`), how and when it ended (`ended`, `ended_at`, both None for an
-    open one), the time of the newest event recorded for it (`last_at`) and its newest
-    build verdict (`verdict`, None with none)."""
+    its round's flow now (`flow`) and whether that only fixes (`in_fix_round`), how and
+    when it ended (`ended`, `ended_at`, both None for an open one), the time of the
+    newest event recorded for it (`last_at`) and its newest build verdict (`verdict`,
+    None with none)."""
 
     round_name: str
     stage: str
@@ -98,6 +116,7 @@ class Build:
     n: int
     commissioned_at: datetime
     added_by: str | None
+    flow: str | None
     in_fix_round: bool
     ended: str | None
     ended_at: datetime | None
@@ -108,6 +127,36 @@ class Build:
     def order(self) -> tuple:
         """The key builds are listed in: commission time, then round, then stage."""
         return (self.commissioned_at, self.round_name, self.stage)
+
+
+@dataclass(frozen=True)
+class Span:
+    """One stretch of a stage's time as not completed: its round's name, the stage, its
+    repo, its round's flow now, who added it (`added_by`, None for a stage never
+    commissioned in a round and a project with no lead), when it began (`began_at`), the
+    commission time of its open build, or of its last one once it has ended
+    (`commissioned_at`, None with none), and how and when it ended (`ended`, `ended_at`,
+    both None while the stage is not completed)."""
+
+    round_name: str
+    stage: str
+    repo: str | None
+    flow: str | None
+    added_by: str | None
+    began_at: datetime
+    commissioned_at: datetime | None
+    ended: str | None
+    ended_at: datetime | None
+
+    @property
+    def order(self) -> tuple:
+        """The key spans are listed in: when they began, then round, then stage."""
+        return (self.began_at, self.round_name, self.stage)
+
+    @property
+    def is_started(self) -> bool:
+        """Whether a build of a span with no end is open."""
+        return self.commissioned_at is not None
 
 
 @dataclass(frozen=True)
@@ -127,52 +176,73 @@ class Unread:
 
 @dataclass(frozen=True)
 class Logs:
-    """Every build of every round read, and what could not be read."""
+    """Every build and every span of every round read, and what could not be read."""
 
     builds: tuple[Build, ...]
+    spans: tuple[Span, ...]
     unread: tuple[Unread, ...]
 
 
 @dataclass(frozen=True)
 class Count:
-    """The figures of one repo at `now`, since `since`: the builds left in each step
-    (`steps`, by `STEPS`), the number left at `since` by the events' times
-    (`left_at_since`), the builds added, landed and dropped since, and what could not
-    be read (`unread`). Each list is in `Build.order`."""
+    """The figures of one repo at `now`, since `since`: the started builds in each step
+    (`steps`, by `STEPS`), the stages not started, the number not completed at `since`
+    by the events' times (`not_completed_at_since`), the spans new, landed and dropped
+    since, the builds commissioned since (`started_since`), and what could not be read
+    (`unread`). Builds are in `Build.order`, spans in `Span.order`."""
 
     repo: str
     since: datetime
     now: datetime
     steps: Mapping[str, tuple[Build, ...]]
-    left_at_since: int
-    added: tuple[Build, ...]
-    landed: tuple[Build, ...]
-    dropped: tuple[Build, ...]
+    not_started: tuple[Span, ...]
+    not_completed_at_since: int
+    new: tuple[Span, ...]
+    landed: tuple[Span, ...]
+    dropped: tuple[Span, ...]
+    started_since: tuple[Build, ...]
     unread: tuple[Unread, ...]
 
     @property
-    def left(self) -> int:
+    def started(self) -> int:
         return sum(len(found) for found in self.steps.values())
 
     @property
-    def adds_up(self) -> bool:
-        """Whether the number left at `since`, plus added, less landed and dropped, is
-        the number left."""
-        return (self.left_at_since + len(self.added) - len(self.landed)
-                - len(self.dropped)) == self.left
+    def not_completed(self) -> int:
+        return self.started + len(self.not_started)
 
-    def added_by(self) -> list[tuple[str, int]]:
-        """Who added the builds added since, with how many: by count, highest first,
+    @property
+    def rounds_started(self) -> int:
+        """How many rounds have a build started."""
+        return len(self._started_rounds())
+
+    @property
+    def rounds(self) -> int:
+        """How many rounds the builds not completed belong to."""
+        return len(self._started_rounds() | {one.round_name for one in self.not_started})
+
+    def _started_rounds(self) -> set[str]:
+        return {one.round_name for found in self.steps.values() for one in found}
+
+    @property
+    def adds_up(self) -> bool:
+        """Whether the number not completed at `since`, plus the new ones, less landed
+        and dropped, is the number not completed."""
+        return (self.not_completed_at_since + len(self.new) - len(self.landed)
+                - len(self.dropped)) == self.not_completed
+
+    def started_by(self) -> list[tuple[str, int]]:
+        """Whose the builds started since are, with how many: by count, highest first,
         then by name."""
         found: dict[str, int] = {}
-        for one in self.added:
+        for one in self.started_since:
             name = one.added_by or "nobody"
             found[name] = found.get(name, 0) + 1
         return sorted(found.items(), key=lambda pair: (-pair[1], pair[0]))
 
     @property
-    def added_in_fix_rounds(self) -> int:
-        return sum(1 for one in self.added if one.in_fix_round)
+    def started_in_fix_rounds(self) -> int:
+        return sum(1 for one in self.started_since if one.in_fix_round)
 
 
 def utc_now() -> datetime:
@@ -211,11 +281,12 @@ def since_of(text: str | None, now: datetime) -> datetime:
 
 
 def read(settings=None) -> Logs:
-    """Every build of every round of every project, each log read once, and what could
+    """Every build and span of every round of every project, each log read once, and what could
     not be read. Raises `RoundsError` when the projects list can't be read."""
     homes, failed = folders.homes(settings)
     unread = [Unread(exc.project, exc.problem, is_project=True) for exc in failed]
-    found: list[Build] = []
+    builds: list[Build] = []
+    spans: list[Span] = []
     for home in homes:
         for slug in folders.slugs(home.rounds_dir):
             name = f"{home.project}/{slug}"
@@ -225,10 +296,13 @@ def read(settings=None) -> Logs:
                 unread.append(Unread(name, _reason(errors[0])))
                 continue
             try:
-                found.extend(builds_of(name, events, project_lead=home.lead))
+                made, stood = builds_of(name, events, project_lead=home.lead)
             except _BadTime as exc:
                 unread.append(Unread(name, str(exc)))
-    return Logs(tuple(found), tuple(unread))
+                continue
+            builds.extend(made)
+            spans.extend(stood)
+    return Logs(tuple(builds), tuple(spans), tuple(unread))
 
 
 def _reason(exc: RoundsError) -> str:
@@ -250,24 +324,51 @@ def _when(event: Mapping) -> datetime:
 
 
 def builds_of(name: str, events: Sequence[Mapping], *,
-              project_lead: str | None = None) -> list[Build]:
-    """Every build of the round `name` whose log holds `events`, oldest first, in one
-    pass over them. `project_lead` is the lead of the round's own project."""
+              project_lead: str | None = None) -> tuple[list[Build], list[Span]]:
+    """Every build and every span of the round `name` whose log holds `events`, each
+    oldest first, in one pass over them. `project_lead` is the lead of the round's own
+    project."""
     lead: str | None = None
+    flow: str | None = None
     steps: object = None
     is_open = True
     made: list[dict] = []
     open_by_stage: dict[str, dict] = {}
+    # The newest design's stages with their repos, the stages ruled out of the plan and
+    # those with a landed build; then every span, and the one with no end of each stage.
+    planned: dict[str, str] = {}
+    ruled_out: set[str] = set()
+    landed: set[str] = set()
+    spans: list[dict] = []
+    standing: dict[str, dict] = {}
 
     def end(one: dict, how: str, at: datetime) -> None:
         one["ended"], one["ended_at"] = how, at
         del open_by_stage[one["stage"]]
 
+    def settle(at: datetime, *, landed_stage: str | None = None) -> None:
+        """Begin and end the spans that the event at `at` begins and ends."""
+        due = {stage: repo for stage, repo in planned.items()
+               if is_open and stage not in ruled_out and stage not in landed}
+        due.update((stage, one["repo"]) for stage, one in open_by_stage.items())
+        for stage in [stage for stage in standing if stage not in due]:
+            gone = standing.pop(stage)
+            gone["ended"] = LANDED if stage == landed_stage else DROPPED
+            gone["ended_at"] = at
+        for stage, repo in due.items():
+            if stage not in standing:
+                standing[stage] = {"stage": stage, "began_at": at, "build": None,
+                                   "ended": None, "ended_at": None}
+                spans.append(standing[stage])
+            standing[stage]["repo"] = repo
+            if stage in open_by_stage:
+                standing[stage]["build"] = open_by_stage[stage]
+
     for event in events:
         kind = event.get("type")
         if kind == "round.opened":
             lead = event["lead"] if isinstance(event.get("lead"), str) else None
-            steps = event.get("steps")
+            flow, steps = _text(event.get("flow")), event.get("steps")
             continue
         # As the round's state reads them: a change that names nobody, or that holds
         # no flow or no steps, changes nothing.
@@ -277,7 +378,7 @@ def builds_of(name: str, events: Sequence[Mapping], *,
             continue
         if kind == "flow.changed":
             if isinstance(event.get("flow"), str) and isinstance(event.get("steps"), list):
-                steps = event["steps"]
+                flow, steps = event["flow"], event["steps"]
             continue
         if not is_open:
             continue
@@ -286,6 +387,19 @@ def builds_of(name: str, events: Sequence[Mapping], *,
             for one in list(open_by_stage.values()):
                 end(one, DROPPED, at)
             is_open = False
+            settle(at)
+            continue
+        if kind == "design.frozen":
+            stages = _declared(event)
+            if stages is not None:
+                planned = stages
+                settle(_when(event))
+            continue
+        if kind == "ruling.recorded":
+            rules = event.get("rules")
+            if isinstance(rules, str) and rules.startswith(questions.UNSTAGE):
+                ruled_out.add(rules[len(questions.UNSTAGE):])
+                settle(_when(event))
             continue
         stage = event.get("stage")
         if not isinstance(stage, str):
@@ -300,6 +414,7 @@ def builds_of(name: str, events: Sequence[Mapping], *,
                    "ended": None, "ended_at": None, "last_at": at, "verdict": None}
             made.append(one)
             open_by_stage[stage] = one
+            settle(at)
             continue
         one = open_by_stage.get(stage)
         if one is None:
@@ -311,16 +426,48 @@ def builds_of(name: str, events: Sequence[Mapping], *,
             one["verdict"] = event["verdict"]
         elif kind in _LANDINGS:
             end(one, LANDED, at)
+            landed.add(stage)
+            settle(at, landed_stage=stage)
         elif kind == "build.dropped":
             end(one, DROPPED, at)
+            settle(at)
     chosen = leads.chosen(lead, project_lead)
     in_fix_round = _only_fixes(steps)
-    return [Build(round_name=name, stage=one["stage"], repo=one["repo"], n=one["n"],
-                  commissioned_at=one["at"],
-                  added_by=chosen["name"] if chosen else _text(one["actor"]),
-                  in_fix_round=in_fix_round, ended=one["ended"],
-                  ended_at=one["ended_at"], last_at=one["last_at"],
-                  verdict=one["verdict"]) for one in made]
+
+    def by(one: dict | None) -> str | None:
+        if chosen:
+            return chosen["name"]
+        return None if one is None else _text(one["actor"])
+
+    def shown(span: dict) -> datetime | None:
+        """The commission time a span shows: none while its last build is dropped."""
+        one = span["build"]
+        if one is None or (span["ended"] is None and one["ended"] is not None):
+            return None
+        return one["at"]
+
+    return ([Build(round_name=name, stage=one["stage"], repo=one["repo"], n=one["n"],
+                   commissioned_at=one["at"], added_by=by(one), flow=flow,
+                   in_fix_round=in_fix_round, ended=one["ended"],
+                   ended_at=one["ended_at"], last_at=one["last_at"],
+                   verdict=one["verdict"]) for one in made],
+            [Span(round_name=name, stage=one["stage"], repo=one["repo"], flow=flow,
+                  added_by=by(one["build"]), began_at=one["began_at"],
+                  commissioned_at=shown(one), ended=one["ended"],
+                  ended_at=one["ended_at"]) for one in spans])
+
+
+def _declared(event: Mapping) -> dict[str, str] | None:
+    """The stages the version of the design that `event` froze declares in a repo, each
+    with the repo; None for an event that numbers no version, which froze none."""
+    version = event.get("version")
+    if not isinstance(version, int) or isinstance(version, bool):
+        return None
+    declared = event.get("declared")
+    stages = declared.get("stage") if isinstance(declared, dict) else None
+    return {one["id"]: one["repo"] for one in stages or ()
+            if isinstance(one, dict) and isinstance(one.get("id"), str)
+            and isinstance(one.get("repo"), str) and not one.get(write.ROUND)}
 
 
 def _text(value: object) -> str | None:
@@ -337,7 +484,7 @@ def _only_fixes(steps: object) -> bool:
 
 def count(logs: Logs, repo: str, *, members: Iterable[tuple[str, str]],
           since: datetime, now: datetime) -> Count:
-    """The figures of `repo` at `now` since `since`, from every build `logs` holds;
+    """The figures of `repo` at `now` since `since`, from every build and span `logs` holds;
     `members` are the `(round, stage)` of each member of the repo's queue."""
     queued = set(members)
     quiet_after = timedelta(hours=QUIET_HOURS)
@@ -347,16 +494,21 @@ def count(logs: Logs, repo: str, *, members: Iterable[tuple[str, str]],
     for one in mine:
         if one.ended is None:
             steps[_step(one, queued, now, quiet_after)].append(one)
+    spans = sorted((one for one in logs.spans if one.repo == repo),
+                   key=lambda one: one.order)
     return Count(
         repo=repo, since=since, now=now,
         steps={step: tuple(found) for step, found in steps.items()},
-        left_at_since=sum(1 for one in mine if one.commissioned_at <= since
-                          and (one.ended_at is None or one.ended_at > since)),
-        added=tuple(one for one in mine if one.commissioned_at > since),
-        landed=tuple(one for one in mine
+        not_started=tuple(one for one in spans
+                          if one.ended is None and not one.is_started),
+        not_completed_at_since=sum(1 for one in spans if one.began_at <= since
+                                   and (one.ended_at is None or one.ended_at > since)),
+        new=tuple(one for one in spans if one.began_at > since),
+        landed=tuple(one for one in spans
                      if one.ended == LANDED and one.ended_at > since),
-        dropped=tuple(one for one in mine
+        dropped=tuple(one for one in spans
                       if one.ended == DROPPED and one.ended_at > since),
+        started_since=tuple(one for one in mine if one.commissioned_at > since),
         unread=logs.unread)
 
 
@@ -373,9 +525,11 @@ def _step(one: Build, queued: set[tuple[str, str]], now: datetime,
     return BUILDING
 
 
-def build_json(one: Build) -> dict:
-    return {write.ROUND: one.round_name, "stage": one.stage,
-            "commissioned_at": ci_times.iso(one.commissioned_at),
+def build_json(one: Build | Span) -> dict:
+    """A build, or a span, as data; a stage not started has no `commissioned_at`."""
+    return {write.ROUND: one.round_name, "stage": one.stage, "flow": one.flow,
+            "commissioned_at": (None if one.commissioned_at is None
+                                else ci_times.iso(one.commissioned_at)),
             "ended_at": None if one.ended_at is None else ci_times.iso(one.ended_at),
             "added_by": one.added_by}
 
@@ -383,15 +537,19 @@ def build_json(one: Build) -> dict:
 def as_json(found: Sequence[Count], now: datetime) -> dict:
     """The figures as data: `computed` (now) and one object per repo, every time UTC."""
     return {"computed": ci_times.iso(now), "repos": [{
-        "repo": one.repo, "since": ci_times.iso(one.since), "left": one.left,
-        "left_at_since": one.left_at_since, "adds_up": one.adds_up,
+        "repo": one.repo, "since": ci_times.iso(one.since),
+        "not_completed": one.not_completed, "rounds": one.rounds,
+        "rounds_started": one.rounds_started, "started": one.started,
+        "not_completed_at_since": one.not_completed_at_since, "adds_up": one.adds_up,
         "steps": {step.replace(" ", "_"): [build_json(each) for each in one.steps[step]]
                   for step in STEPS},
-        "added": [build_json(each) for each in one.added],
-        "added_by": dict(one.added_by()),
-        "added_in_fix_rounds": one.added_in_fix_rounds,
+        "not_started": [build_json(each) for each in one.not_started],
+        "new": [build_json(each) for each in one.new],
         "landed": [build_json(each) for each in one.landed],
         "dropped": [build_json(each) for each in one.dropped],
+        "started_since": [build_json(each) for each in one.started_since],
+        "started_by": dict(one.started_by()),
+        "started_in_fix_rounds": one.started_in_fix_rounds,
         "unread": [{"name": each.name, "reason": each.reason} for each in one.unread],
     } for one in found]}
 
@@ -413,6 +571,7 @@ __all__ = [
     "QUIET_HOURS",
     "SINCE_HOURS",
     "STEPS",
+    "Span",
     "Unread",
     "WAITING",
     "as_json",
