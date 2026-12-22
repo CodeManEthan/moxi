@@ -1,0 +1,19 @@
+{
+  "tip": "aa195c3c84554088765fc916c3edb37bf52effef",
+  "base": "87d4d69cde5770602a1775846aa4f6ce2ec0c346",
+  "command": "uv run --locked moxi-dev check --base 87d4d69cde5770602a1775846aa4f6ce2ec0c346",
+  "exit": 0,
+  "packages": {
+    "ui": "passed",
+    "memory": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "ui": 24,
+    "memory": 1
+  },
+  "duration_s": 858,
+  "notes": "All static steps and suites passed (ui 2440 passed, memory 1145 passed). git 2.43.0 (PPA blocked), older than 2.54; Playwright chromium 1248 symlinked to preinstalled 1243."
+}
