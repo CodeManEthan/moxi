@@ -12,7 +12,9 @@ outside:
   * `Watch`, the daemon's timer: one notice, through comms' teller under
     `comms-notices`, for a hand open `NOTICE_AFTER_S` and for mail a session that asks
     hasn't taken in that time, to the message's sender and the operator's connector
-    (`[connector] identity`), or the queue owner when there is no connector;
+    (`[connector] identity`), or the queue owner when there is no connector; about one
+    of these notices itself, to the connector alone, so that no two sessions that can't
+    take a text go on telling each other;
   * the texts of those notices, and who gets them;
   * `listed`, every open hand read from the store, which works with the daemon down;
   * `doctor_rows`, a row for each open hand whose notice reached nobody.
@@ -172,12 +174,14 @@ def unsent_text(*, message_id: str, sender: str | None, recipient: str, tool: st
 class Source:
     """What a notice needs of its message: its sender's qualified name (None when it has
     no one to tell: a module's name, the operator's, an `agent-N` that ended, or the
-    notices' own name), the name to show, and whether its line zero held it at the
-    send (`[held]`, or a cache cold then)."""
+    notices' own name), the name to show, whether its line zero held it at the
+    send (`[held]`, or a cache cold then), and whether it is a notice from
+    `comms-notices` itself."""
 
     sender: str | None
     shown_as: str | None
     held_at_send: bool
+    is_notice: bool = False
 
 
 def source_of(daemon, message_id: str, recipient: str) -> Source:
@@ -217,7 +221,7 @@ def source_of(daemon, message_id: str, recipient: str) -> Source:
                 and position < len(ml.cold_at) and sent is not None):
             value = ml.cold_at[position]
             held = value != COLD_AT_LIVE and isinstance(value, int) and value <= sent
-    return Source(sender, shown, held_at_send=held)
+    return Source(sender, shown, held_at_send=held, is_notice=shown == SENDER)
 
 
 def _names(daemon, tag: str, recipient: str) -> bool:
@@ -258,15 +262,19 @@ def queue_owner_of(daemon) -> str | None:
         return None
 
 
-def told_to(daemon, recipient: str, sender: str | None, *,
+def told_to(daemon, recipient: str, source: Source, *,
             sender_only: bool = False) -> list[str]:
     """Whom a notice about mail to `recipient` goes to: the sender, and the connector,
     or the queue owner when there is no connector (or the connector is `recipient`);
-    with `sender_only`, the sender alone. Each once, and never `recipient` itself."""
-    names = [sender] if sender else []
+    with `sender_only`, the sender alone. Mail that is itself such a notice never goes on
+    to the queue owner: with no connector, or to the connector, it reaches nobody. Each
+    once, and never `recipient` itself."""
+    names = [source.sender]
     if not sender_only:
-        names.append(next((name for name in (connector_of(daemon), queue_owner_of(daemon))
-                           if name and name != recipient), None))
+        told = [connector_of(daemon)]
+        if not source.is_notice:
+            told.append(queue_owner_of(daemon))
+        names.append(next((name for name in told if name and name != recipient), None))
     out = []
     for name in names:
         if name and name != recipient and name not in out:
@@ -487,7 +495,7 @@ class Watch:
 
         d = self.daemon
         source = source_of(d, hand.message_id, hand.name)
-        to = told_to(d, hand.name, source.sender)
+        to = told_to(d, hand.name, source)
         if b is not None:
             session = "bound"
             try:
@@ -554,7 +562,7 @@ class Watch:
         behind = hand is not None
         if behind and hand.told_at is None:
             return None             # its sender is told after the hand's notice has gone
-        to = told_to(d, q, source.sender, sender_only=behind)
+        to = told_to(d, q, source, sender_only=behind)
         reason = self.reason_for(q, mid) or self._held_by_daemon(b, mid) or NOT_ASKED
         text = unsent_text(message_id=mid, sender=source.shown_as, recipient=q,
                            tool=tool_name(b.adapter, d.kinds), queued_at=row.queued_at,

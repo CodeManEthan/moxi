@@ -353,16 +353,19 @@ until someone chooses.
 A hand open 5 minutes is told once, through the teller under `comms-notices`, to the
 message's sender and the operator's connector (`[connector] identity`, when it is bound
 or a standing name), or the queue owner when there is no connector; nobody is told about
-mail to itself, and a hand nobody could be told of is a `moxi doctor` row. A notice whose
-send didn't go is tried again, once a minute at most, until it goes or the teller ends it
-for good (refused, not taken within its hour, or sent with no answer to say whether it
-arrived); ended, it is a `moxi doctor` row too. Nothing is told in the first minute after
-the daemon's start or the name's bind, and a notice due while its launch is bound waits
-up to a minute for the session's next look. Mail a session that asks hasn't taken in 5
-minutes, from its first `queued_at`, is told the same way, once, with the reason the
-session or the daemon gives; not while a turn runs, not for a send that said it would be
-held, and only to its own sender while it waits behind a hand that was told. A session
-bound without `asks` is never told of by this.
+mail to itself, and a hand nobody could be told of is a `moxi doctor` row. A message
+that is itself from `comms-notices` is told to the connector alone; one to the
+connector, or with no connector, is a `moxi doctor` row, so notices never go round
+between two sessions that can't take a text. A notice whose send didn't go is tried
+again, once a minute at most, until it goes or the teller ends it for good (refused, not
+taken within its hour, or sent with no answer to say whether it arrived); ended, it is a
+`moxi doctor` row too. Nothing is told in the first minute after the daemon's start or
+the name's bind, and a notice due while its launch is bound waits up to a minute for the
+session's next look. Mail a session that asks hasn't taken in 5 minutes, from its first
+`queued_at`, is told the same way, once, with the reason the session or the daemon
+gives; not while a turn runs, not for a send that said it would be held, and only to its
+own sender while it waits behind a hand that was told. A session bound without `asks` is
+never told of by this.
 
 `moxi comms unseen` lists the open hands, with the daemon down too. `--send-again
 MESSAGE RECIPIENT --as NAME` puts the message back, and its next payload carries

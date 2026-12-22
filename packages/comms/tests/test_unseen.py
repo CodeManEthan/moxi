@@ -733,11 +733,18 @@ def test_each_notice_reaches_who_it_should(rig, terminal, told, who):
     assert [n.to for n in told] == [expected[who]]
 
 
-def test_with_nobody_to_tell_moxi_doctor_has_a_row(rig, terminal, told):
-    write_config(None, '[connector]\nidentity = "nobody-bound"\n[policy]\nqueue_owner = ""\n')
+@pytest.mark.parametrize("author, ident, owner", [
+    ("ticker", "nobody-bound", ""),
+    (unseen.SENDER, RECIPIENT, "boss"),
+    (unseen.SENDER, "nobody-bound", "boss")],
+    ids=["module", "notice-to-the-connector", "notice-with-no-connector"])
+def test_with_nobody_to_tell_moxi_doctor_has_a_row(rig, terminal, told, author, ident,
+                                                   owner):
+    write_config(None, f'[connector]\nidentity = "{ident}"\n'
+                       f'[policy]\nqueue_owner = "{owner}"\n')
     t = terminal()
     line = machine_line.compose([RECIPIENT], "one")
-    mid = rig.record.post_as_reserved("ticker", rig.names_channel, line).id
+    mid = rig.record.post_as_reserved(author, rig.names_channel, line).id
     hand = t.go(mid)["hand"]
     tell_hand_due(rig, t, hand)
     assert told == []
@@ -1003,6 +1010,42 @@ def test_a_binding_without_asks_is_never_told_and_nothing_of_it_changes(
         check(rig)
     assert told == [] and tables() == before
     assert mid not in plain.pushed()
+
+
+@pytest.mark.parametrize("first, notices", [("boss", 1), (CONNECTOR, 2)])
+def test_two_sessions_that_can_take_no_text_stop_telling_each_other(
+        rig, terminal, monkeypatch, first, notices):
+    """The connector and the queue owner both ask, and neither tool can take a text. Each
+    notice is mail to one of them, and its own notice stops at the connector. The first
+    message's sender has no session, so what it is told is left out."""
+    write_config(None, f'[connector]\nidentity = "{CONNECTOR}"\n'
+                       '[policy]\nqueue_owner = "boss"\n')
+    both = [terminal(CONNECTOR, launch="launch-connector"),
+            terminal("boss", launch="launch-owner")]
+    made: dict = {}
+
+    def tell(module, name, key, to, text, **kwargs):
+        already = tuple(key) in made
+        if not already:
+            made[tuple(key)] = [n for n in to if n != SENDER]
+            for recipient in made[tuple(key)]:
+                rig.record.post_as_reserved(name, rig.names_channel,
+                                            machine_line.compose([recipient], text))
+        return SimpleNamespace(already_told=already, state="sent", sends=())
+
+    monkeypatch.setattr(teller, "tell", tell)
+    post(rig, "one", to=first)
+    for _ in range(notices + 3):
+        posted = sum(len(to) for to in made.values()) + 1
+        assert wait_until(lambda posted=posted: posted == sum(
+            len(store_rows(name)) for name in (CONNECTOR, "boss")))
+        rig.clock.advance(FIVE_MINUTES_S + 1)
+        check(rig)
+        for t in both:
+            t.ask(can=False, reason="a sign-in screen")
+        check(rig)
+    assert list(made.values()) == [["boss"], [CONNECTOR]][-notices:]
+    assert f"to {CONNECTOR}" in told_nobody(unseen.KEY_UNSENT)
 
 
 # --------------------------------------------------------------------------- the readers

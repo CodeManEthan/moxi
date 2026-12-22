@@ -353,8 +353,9 @@ Some sessions' harnesses take a message into their own terminal, through a tool 
 take a text and never show it, or show it much later. For such a session, a message that
 was sent into its terminal and hasn't shown there is unseen. comms never sends it again by
 itself: after 5 minutes it tells the message's sender and the operator's connector (or
-the queue owner) once, under `comms-notices`, and someone chooses. `moxi comms unseen`
-lists the unseen messages. `--send-again <message-id> <recipient> --as <name>` sends it
+the queue owner) once, under `comms-notices`, and someone chooses. A notice that is itself
+unseen is told to the connector alone, and `moxi doctor` lists what nobody could be told
+of. `moxi comms unseen` lists the unseen messages. `--send-again <message-id> <recipient> --as <name>` sends it
 again (if it was only late, it then shows twice), and `--let-go` ends it there, so the
 messages behind it move. The first choice counts, and a message that showed before
 anyone chose stays shown. Mail such a session hasn't taken in 5 minutes is told the same
