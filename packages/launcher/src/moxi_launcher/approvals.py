@@ -1,0 +1,444 @@
+"""A module's request for one act of the user's: any Moxi module asks the user through the
+launcher, and an agent does that act once after the user's yes (interface 11).
+
+    ask_approval(module, words, digest, command) -> Approval
+    read_approval(module, request) -> Approval
+    use_approval(module, request, digest) -> Approval
+    free_approval(module, request) -> Approval
+
+The launcher owns the request, its door, the reading of its answer and the one use; the
+module owns the act: the words the user is asked, its digest of the act and of the state
+the act depends on, and doing it.
+
+**The row** is a `declarations` row of kind `request` (`store.REQUEST_KIND`), named
+`<module>`, that no launch takes: `allow_module` the module that asks, `allow_digest` its
+digest, `allow_question` its words and `allow_command` the act's command. The words are
+the module's, written from what it will do; no verb of the launcher writes them, so an
+agent's text reaches them only through a module that passes it on.
+
+**Asking** (`ask_approval`) records the row `asked` and sends it by the allow list's first
+door that can tell the user (`allow.ask`), as the calling session's comms name; the
+launcher adds who asks, the folder, the host, the id, when it stops waiting and the door's
+answer line. With no door it answers `no-door` with the reason and the id, nothing waits,
+and the row stays `untold`: a yes the user gives in the session can still be quoted. The
+same asker asking again for the same module and digest, while its request waits at a door
+or its yes is unused and in time, gets that request back (`again`): the user is not asked
+twice.
+
+**The answer** is the allow list's: a verified reply from the door, `moxi launcher answer
+ID yes|no` at the user's own terminal, or a yes the user gave an agent in its session,
+quoted with `moxi launcher answer ID yes --said WORDS` (`answer_said`). The door is read
+first, so a no there wins. The queue's tick reads every request always and tells the asker
+once (`told_words`). `allow.enabled` is not read here; `allow.door` and `allow.wait_hours`
+are, as set or as shipped.
+
+**Two times**, both `allow.wait_hours`: unanswered, a request expires that long after it
+was asked; a yes not used expires that long after it was given. The second is worked out
+when read (`expired`), never written over the yes.
+
+**Using it** (`use_approval`) marks the row used in one guarded write (`store.use_request`),
+only for this module's row, this digest, a yes, unused and in time; of two callers at once,
+one gets it. Any other is refused with the state that stopped it. **Freeing it**
+(`free_approval`) makes a used row unused again, for a module refused before it changed
+anything; the yes keeps its time, so freeing makes it last no longer.
+
+An id of another module, of a launch or of a change of the list reads `unknown`.
+
+These checks guide agents that follow their rules; they are not a security boundary.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import asdict, dataclass
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from moxi import store as core_store
+
+from . import allow, catalog, store
+from .listeners import REQUEST_ENV
+
+__all__ = [
+    # keep-sorted start
+    "AGAIN",
+    "ASKED",
+    "Approval",
+    "FREED",
+    "NO_DOOR",
+    "OTHER_DIGEST",
+    "READ",
+    "REFUSED",
+    "SaidNotRequest",
+    "UNKNOWN",
+    "UNUSED",
+    "USED",
+    "answer_said",
+    "ask_approval",
+    "command_of",
+    "free_approval",
+    "read_approval",
+    "told_words",
+    "use_approval",
+    # keep-sorted end
+]
+
+#: The outcomes of a call: a request sent, the asker's own request given back, no door,
+#: a read, a use taken, a use given back, and a use or a free refused.
+ASKED, AGAIN, NO_DOOR, READ, FREED, REFUSED = (
+    "asked", "again", "no-door", "read", "freed", "refused")
+#: The states that are no `allow` state: a used row, an id that reads as none of this
+#: module's, and what stopped a use or a free besides a row's state.
+USED, UNKNOWN, OTHER_DIGEST, UNUSED = "used", "unknown", "other-digest", "unused"
+
+#: A module's name, its digest and the words it asks, as these calls take them.
+_MODULE = re.compile(r"[a-z][a-z0-9_-]{0,39}")
+_DIGEST = re.compile(r"[A-Za-z0-9._:+/=-]{1,256}")
+WORDS_CAP = 2000
+COMMAND_CAP = 64
+
+
+@dataclass(frozen=True)
+class Approval:
+    """What one call found of a request: its id (None where the id was not given back),
+    the module, the state (`asked`, `untold`, `allowed`, `refused`, `expired`, `used` or
+    `unknown`), the call's outcome, and for a refused use or free what `stopped` it. Then
+    the row's digest and the module's words (`question`); the answer's words, its message
+    id or pointer (`reply`), who answered and when; for a quoted yes who quoted it and
+    `found` or `unchecked` with the reason; until when it holds (`until`: an asked
+    request's end, or an unused yes's); the command the asker runs, `--request ID` added
+    and quoted for this system; why no request reached the user; and what the reader
+    said."""
+
+    id: str | None
+    module: str
+    state: str
+    outcome: str
+    stopped: str | None = None
+    digest: str | None = None
+    question: str | None = None
+    words: str | None = None
+    reply: str | None = None
+    by: str | None = None
+    at: str | None = None
+    quoted_by: str | None = None
+    quote_check: str | None = None
+    until: str | None = None
+    command: str | None = None
+    why: str | None = None
+    lines: tuple[str, ...] = ()
+
+    def as_json(self) -> dict[str, Any]:
+        data = asdict(self)
+        data["lines"] = list(self.lines)
+        return data
+
+
+class SaidNotRequest(catalog.Refused):
+    """`answer ID yes --said` for a launch's or a change's request, which their own
+    commands quote."""
+
+    code = "said-not-request"
+
+    def __init__(self, row: store.Declaration):
+        rid = row.declaration_id
+        change = row.kind == store.CHANGE_KIND
+        command = (f"moxi launcher allow --request {rid}" if change
+                   else f"moxi launcher run --declaration {rid} [what the launch takes]")
+        what = "a change of the allow list" if change else "a launch"
+        super().__init__("said", f"answer --said is for a module's request, and {rid} is "
+                                 f"{what}'s",
+                         f'quote the yes on the command that uses it: {command} --said '
+                         '"THEIR WORDS"')
+
+
+# -- checks --------------------------------------------------------------------------------
+
+
+def _check_module(module: object) -> str:
+    if not isinstance(module, str) or not _MODULE.fullmatch(module):
+        raise catalog.BadValue("module", f"{module!r} is no module name",
+                               "name the module as Moxi does: lowercase letters, digits, "
+                               "- and _, starting with a letter")
+    return module
+
+
+def _check_digest(digest: object) -> str:
+    if not isinstance(digest, str) or not _DIGEST.fullmatch(digest):
+        raise catalog.BadValue("digest", "the digest is no digest",
+                               "give the module's own digest of the act: 1 to 256 "
+                               "letters, digits and ._:+/=-")
+    return digest
+
+
+def _check_words(words: object) -> str:
+    text = words.strip() if isinstance(words, str) else ""
+    if not text or len(text) > WORDS_CAP or "\x00" in text:
+        raise catalog.BadValue("words", "the words asked are empty, hold a NUL or are "
+                                        f"longer than {WORDS_CAP} characters",
+                               "say in a few plain words what the act will do")
+    return text
+
+
+def _check_command(command: object) -> list[str]:
+    argv = list(command) if isinstance(command, (list, tuple)) else []
+    if (not argv or len(argv) > COMMAND_CAP
+            or not all(isinstance(word, str) and word and "\x00" not in word
+                       for word in argv)):
+        raise catalog.BadValue("command", "the command is no list of arguments",
+                               "give the act's command as a list of non-empty strings, "
+                               "its program first")
+    return argv
+
+
+def _id(request: object) -> str:
+    return request if isinstance(request, str) else ""
+
+
+# -- the row -------------------------------------------------------------------------------
+
+
+def _get(request: str) -> store.Declaration | None:
+    try:
+        conn = store.connect(create=False)
+    except core_store.StoreError as exc:
+        if isinstance(exc, core_store.StoreTooNew):
+            raise
+        return None
+    try:
+        return store.get_declaration(conn, request)
+    finally:
+        conn.close()
+
+
+def _row(module: str, request: str) -> store.Declaration | None:
+    """`module`'s request `request`, or None for any other id."""
+    row = _get(request) if request else None
+    if row is None or row.kind != store.REQUEST_KIND or row.allow_module != module:
+        return None
+    return row
+
+
+def _given(row: store.Declaration) -> datetime:
+    return store.parse_time(row.allow_at or row.created_at)
+
+
+def _state(row: store.Declaration, found: Mapping[str, Any], at: datetime) -> str:
+    if row.request_id is not None:
+        return USED
+    if (row.allow == allow.ALLOWED
+            and at - _given(row) > timedelta(hours=allow.wait_hours(found))):
+        return allow.EXPIRED
+    return str(row.allow)
+
+
+def _until(row: store.Declaration, state: str, found: Mapping[str, Any]) -> str | None:
+    if state in (allow.ASKED, allow.UNTOLD):
+        return store.stamp(allow.until_of(row, found))
+    if state == allow.ALLOWED:
+        return store.stamp(_given(row) + timedelta(hours=allow.wait_hours(found)))
+    return None
+
+
+def command_of(row: store.Declaration, *, windows: bool | None = None) -> str:
+    """The command the asker of request `row` runs after a yes: the module's, with
+    `--request ID` added, quoted for this system's shell (PowerShell on Windows)."""
+    from .api import _shell_command
+
+    try:
+        argv = [str(word) for word in json.loads(row.allow_command or "[]")]
+    except ValueError:
+        argv = []
+    return _shell_command([*argv, "--request", row.declaration_id], windows=windows)
+
+
+def _approval(row: store.Declaration, found: Mapping[str, Any], at: datetime, *,
+              outcome: str, stopped: str | None = None,
+              lines: Sequence[str] = ()) -> Approval:
+    state = _state(row, found, at)
+    return Approval(
+        id=row.declaration_id, module=str(row.allow_module), state=state, outcome=outcome,
+        stopped=stopped, digest=row.allow_digest, question=row.allow_question,
+        words=row.allow_words, reply=row.allow_reply, by=row.allow_by, at=row.allow_at,
+        quoted_by=row.allow_quoted_by, quote_check=row.allow_quote_check,
+        until=_until(row, state, found), command=command_of(row), why=row.allow_why,
+        lines=tuple(lines))
+
+
+def _unknown(module: str, request: str, *, outcome: str) -> Approval:
+    return Approval(id=request or None, module=module, state=UNKNOWN, outcome=outcome,
+                    stopped=UNKNOWN if outcome == REFUSED else None,
+                    lines=(f"{module} has no request {request}",))
+
+
+def _settings(found: Mapping[str, Any] | None, at: datetime | None
+              ) -> tuple[Mapping[str, Any], datetime]:
+    return (allow.current() if found is None else found,
+            at or datetime.now(timezone.utc))
+
+
+# -- the four calls ------------------------------------------------------------------------
+
+
+def ask_approval(module: str, words: str, digest: str, command: Sequence[str], *,
+                 found: Mapping[str, Any] | None = None, api: Any = ...,
+                 env: Mapping[str, str] | None = None, work_dir: str | None = None,
+                 at: datetime | None = None) -> Approval:
+    """Ask the user, for `module`, the words `words` about the act `digest` names, which
+    `command` does after a yes (module doc). Its outcome is `asked`, `again` (the asker's
+    own request for the same act, given back) or `no-door` (the row kept `untold`, with
+    `why`). Raises `catalog.BadValue` for a module name, words, digest or command of the
+    wrong shape."""
+    from . import first
+
+    _check_module(module)
+    question = _check_words(words)
+    _check_digest(digest)
+    argv = _check_command(command)
+    found, at = _settings(found, at)
+    environ = os.environ if env is None else env
+    by = first.actor(environ)
+    conn = store.connect()
+    try:
+        waiting = store.requests_open(conn, actor=by, module=module, digest=digest)
+    finally:
+        conn.close()
+    for row in waiting:
+        if row.allow == allow.UNTOLD:
+            continue
+        answer = allow.answer_of(row, found=found, api=api, at=at)
+        if _state(answer.row, found, at) in (allow.ASKED, allow.ALLOWED):
+            return _approval(answer.row, found, at, outcome=AGAIN, lines=answer.lines)
+    conn = store.connect()
+    try:
+        row = store.add_declaration(
+            conn, name=f"<{module}>", by=by, owner="none", kind=store.REQUEST_KIND,
+            seat=False, new=False, actor_request_id=environ.get(REQUEST_ENV) or None,
+            allow={"allow": allow.ASKED, "allow_module": module, "allow_digest": digest,
+                   "allow_question": question, "allow_command": json.dumps(argv)})
+    finally:
+        conn.close()
+    try:
+        asked = allow.ask(row, found=found, api=api, work_dir=work_dir)
+    except allow.NoDoor as exc:
+        now = _get(row.declaration_id) or row
+        return _approval(now, found, at, outcome=NO_DOOR,
+                         lines=(f"no-door: {exc.problem}", exc.hint))
+    lines = [f"request {row.declaration_id}: {allow.where_words(asked.row)}"]
+    if asked.ring:
+        lines.append(asked.ring)
+    return _approval(asked.row, found, at, outcome=ASKED, lines=lines)
+
+
+def read_approval(module: str, request: str, *, found: Mapping[str, Any] | None = None,
+                  api: Any = ..., at: datetime | None = None) -> Approval:
+    """Read the answer to `module`'s request `request` first, then give its state and
+    record (module doc); outcome `read`. Any other id reads `unknown`."""
+    _check_module(module)
+    request = _id(request)
+    row = _row(module, request)
+    if row is None:
+        return _unknown(module, request, outcome=READ)
+    found, at = _settings(found, at)
+    answer = allow.answer_of(row, found=found, api=api, at=at)
+    return _approval(answer.row, found, at, outcome=READ, lines=answer.lines)
+
+
+def use_approval(module: str, request: str, digest: str, *,
+                 found: Mapping[str, Any] | None = None, api: Any = ...,
+                 at: datetime | None = None) -> Approval:
+    """Mark `module`'s request `request` used, once, after reading its answer: outcome
+    `used` when this call took it, else `refused` with what `stopped` it (`unknown`,
+    `used`, `asked`, `untold`, `refused`, `expired` or `other-digest`)."""
+    _check_module(module)
+    _check_digest(digest)
+    request = _id(request)
+    row = _row(module, request)
+    if row is None:
+        return _unknown(module, request, outcome=REFUSED)
+    found, at = _settings(found, at)
+    answer = allow.answer_of(row, found=found, api=api, at=at)
+    since = store.stamp(at - timedelta(hours=allow.wait_hours(found)))
+    conn = store.connect()
+    try:
+        took = store.use_request(conn, request, module=module, digest=digest, since=since,
+                                 at=store.stamp(at))
+        now = store.get_declaration(conn, request) or answer.row
+    finally:
+        conn.close()
+    if took:
+        return _approval(now, found, at, outcome=USED, lines=answer.lines)
+    state = _state(now, found, at)
+    stopped = state if state != allow.ALLOWED or now.allow_digest == digest else OTHER_DIGEST
+    return _approval(now, found, at, outcome=REFUSED, stopped=stopped,
+                     lines=(*answer.lines, f"request {request} was not used: {stopped}"))
+
+
+def free_approval(module: str, request: str, *, found: Mapping[str, Any] | None = None,
+                  at: datetime | None = None) -> Approval:
+    """Make `module`'s used request `request` unused again, keeping its yes's time:
+    outcome `freed`, else `refused` with what `stopped` it (`unknown`, or `unused`)."""
+    _check_module(module)
+    request = _id(request)
+    row = _row(module, request)
+    if row is None:
+        return _unknown(module, request, outcome=REFUSED)
+    found, at = _settings(found, at)
+    conn = store.connect()
+    try:
+        freed = store.release_declaration(conn, request, request)
+        now = store.get_declaration(conn, request) or row
+    finally:
+        conn.close()
+    if freed:
+        return _approval(now, found, at, outcome=FREED)
+    return _approval(now, found, at, outcome=REFUSED, stopped=UNUSED,
+                     lines=(f"request {request} was not used",))
+
+
+# -- the asker's answer and the agent's quote ----------------------------------------------
+
+
+def told_words(row: store.Declaration) -> str | None:
+    """What the asker of request `row` is told of its answer, or None while it waits."""
+    rid = row.declaration_id
+    if row.allow == allow.ALLOWED:
+        return f"approved: run {command_of(row)}"
+    if row.allow == allow.REFUSED:
+        return f"refused: {row.allow_module}'s request {rid}, {allow.words_known(row)}"
+    if row.allow == allow.EXPIRED:
+        return (f"expired: {row.allow_module}'s request {rid} was not answered in time; "
+                "ask again")
+    return None
+
+
+def answer_said(request: str, word: str, said: str, *,
+                found: Mapping[str, Any] | None = None, api: Any = ...,
+                env: Mapping[str, str] | None = None,
+                at: datetime | None = None) -> allow.Said:
+    """`moxi launcher answer ID yes --said WORDS`: record the yes the user gave this agent
+    in its session for a module's request, as `allow.quote` records one, after reading
+    the door; a no already there wins."""
+    if word != "yes":
+        raise catalog.BadValue("said", "--said quotes the user's yes, and this answer is no",
+                               "a no is the user's to give: they answer at their own "
+                               "terminal, or the request expires")
+    row = _get(request)
+    if row is None or row.allow in (None, allow.LISTED):
+        raise allow.RequestUnknown(request)
+    if row.kind != store.REQUEST_KIND:
+        raise SaidNotRequest(row)
+    row, lines = allow.quote(row, said, found=found, api=api, env=env, at=at)
+    if row.allow != allow.ALLOWED or not row.allow_quoted_by or row.allow_words != said:
+        raise allow.AlreadyAnswered(row)
+    command = command_of(row)
+    lines = [*lines, f"request {row.declaration_id}: {allow.state_words(row)}",
+             f"now run: {command}"]
+    return allow.Said(tuple(lines), {
+        "outcome": "answered", "request": row.declaration_id, "allow": row.allow,
+        "words": row.allow_words, "pointer": row.allow_reply,
+        "quoted_by": row.allow_quoted_by, "quote_check": row.allow_quote_check,
+        "command": command})

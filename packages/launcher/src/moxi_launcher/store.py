@@ -86,6 +86,13 @@ told the user; `allow_reply`, `allow_words`, `allow_by` and `allow_at`, the answ
 `allow_quoted_by`, that a chat relayed the user's words; `allow_why`, why no request
 reached the user; and `allow_change`, a change's steps.
 
+Schema version 15 rebuilds `declarations` again so its `kind` may also be `request`, a
+module's request for one act of the user's (`approvals`), keeping every row, its order and
+its `request_id` link, and adds four columns, null on every row made before version 15:
+`allow_module`, the module that asks; `allow_digest`, its digest of the act;
+`allow_question`, the module's words the user is asked; and `allow_command`, the act's
+command as a JSON list of arguments.
+
 Each later version adds through `migrate`; no row of an earlier one is lost.
 
 **A later step never moves a row's state back.** The states go forward in one order,
@@ -708,10 +715,56 @@ ALTER TABLE declarations_new RENAME TO declarations;
 CREATE INDEX declarations_created_at ON declarations(created_at);
 """
 
+SCHEMA_15 = """
+CREATE TABLE declarations_new (
+  declaration_id TEXT PRIMARY KEY,
+  created_at TEXT NOT NULL,
+  actor TEXT NOT NULL,
+  actor_request_id TEXT,
+  name TEXT NOT NULL,
+  comms TEXT,
+  seat INTEGER NOT NULL,
+  new INTEGER NOT NULL,
+  owner TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('lead','one-off','change','request')),
+  approved TEXT,
+  request_id TEXT UNIQUE,
+  used_at TEXT,
+  allow TEXT CHECK (allow IN ('listed','asked','untold','allowed','refused','expired')),
+  allow_door TEXT,
+  allow_ask TEXT,
+  allow_to TEXT,
+  allow_told TEXT,
+  allow_reply TEXT,
+  allow_words TEXT,
+  allow_by TEXT,
+  allow_at TEXT,
+  allow_quoted_by TEXT,
+  allow_quote_check TEXT,
+  allow_why TEXT,
+  allow_change TEXT,
+  allow_module TEXT,
+  allow_digest TEXT,
+  allow_question TEXT,
+  allow_command TEXT
+);
+INSERT INTO declarations_new (rowid, declaration_id, created_at, actor, actor_request_id,
+  name, comms, seat, new, owner, kind, approved, request_id, used_at, allow, allow_door,
+  allow_ask, allow_to, allow_told, allow_reply, allow_words, allow_by, allow_at,
+  allow_quoted_by, allow_quote_check, allow_why, allow_change)
+  SELECT rowid, declaration_id, created_at, actor, actor_request_id, name, comms, seat, new,
+  owner, kind, approved, request_id, used_at, allow, allow_door, allow_ask, allow_to,
+  allow_told, allow_reply, allow_words, allow_by, allow_at, allow_quoted_by,
+  allow_quote_check, allow_why, allow_change FROM declarations ORDER BY rowid;
+DROP TABLE declarations;
+ALTER TABLE declarations_new RENAME TO declarations;
+CREATE INDEX declarations_created_at ON declarations(created_at);
+"""
+
 #: The schema's steps, one per version; `PRAGMA user_version` counts those run.
 STEPS: tuple[str, ...] = (SCHEMA_1, SCHEMA_2, SCHEMA_3, SCHEMA_4, SCHEMA_5, SCHEMA_6,
                           SCHEMA_7, SCHEMA_8, SCHEMA_9, SCHEMA_10, SCHEMA_11, SCHEMA_12,
-                          SCHEMA_13, SCHEMA_14)
+                          SCHEMA_13, SCHEMA_14, SCHEMA_15)
 
 
 def _migrate(conn: sqlite3.Connection) -> None:
@@ -2451,6 +2504,9 @@ DECLARE_KINDS = ("lead", "one-off")
 #: The kind of a `declarations` row that asks to change the launcher's allow list
 #: (`allow`): no launch takes it.
 CHANGE_KIND = "change"
+#: The kind of a `declarations` row a module made to ask the user for one act
+#: (`approvals`): no launch takes it.
+REQUEST_KIND = "request"
 #: The states of a request the allow list makes (`Declaration.allow`).
 ALLOW_STATES = ("listed", "asked", "untold", "allowed", "refused", "expired")
 
@@ -2472,8 +2528,10 @@ class Declaration:
     id and the name it was sent as; the id of the notice that told the user; the answer's
     message id (or pointer), words, author and time; who quoted a yes and what the check
     of the quote found; why no request reached the user; and, on a row of kind `change`
-    (`CHANGE_KIND`), the change's steps as JSON. A change row's `request_id` is its own id
-    once the change is made."""
+    (`CHANGE_KIND`), the change's steps as JSON. On a row of kind `request`
+    (`REQUEST_KIND`), the module that asks, its digest of the act, the words the user is
+    asked and the act's command as JSON. A change or request row's `request_id` is its own
+    id once the change is made or the request used."""
 
     declaration_id: str
     created_at: str
@@ -2501,6 +2559,10 @@ class Declaration:
     allow_quote_check: str | None = None
     allow_why: str | None = None
     allow_change: str | None = None
+    allow_module: str | None = None
+    allow_digest: str | None = None
+    allow_question: str | None = None
+    allow_command: str | None = None
 
     def as_json(self) -> dict[str, Any]:
         return dataclasses.asdict(self)
@@ -2530,8 +2592,9 @@ def add_declaration(conn: sqlite3.Connection, *, name: str, by: str, owner: str,
                     allow: Mapping[str, Any] | None = None) -> Declaration:
     """Record one declaration, unused, and return it. `allow` sets its `allow` fields
     (`allow` itself named `allow`). Raises `ValueError` for a kind not in
-    `DECLARE_KINDS` or `CHANGE_KIND`, and for a field that is no `allow` field."""
-    if kind not in DECLARE_KINDS and kind != CHANGE_KIND:
+    `DECLARE_KINDS`, `CHANGE_KIND` or `REQUEST_KIND`, and for a field that is no `allow`
+    field."""
+    if kind not in DECLARE_KINDS and kind not in (CHANGE_KIND, REQUEST_KIND):
         raise ValueError(f"unknown declaration kind {kind!r}")
     extra = dict(allow or {})
     for field_name in extra:
@@ -2585,6 +2648,17 @@ def declarations_asked(conn: sqlite3.Connection) -> list[Declaration]:
         "ORDER BY created_at, rowid")]
 
 
+def requests_open(conn: sqlite3.Connection, *, actor: str, module: str,
+                  digest: str) -> list[Declaration]:
+    """The unused request rows (`REQUEST_KIND`) of `actor` for `module` and `digest` that
+    wait for an answer or hold a yes (`asked`, `untold` or `allowed`), newest first."""
+    return [_declaration(values) for values in conn.execute(
+        f"{_SELECT_DECLARATION} WHERE kind = ? AND actor = ? AND allow_module = ? "
+        "AND allow_digest = ? AND request_id IS NULL "
+        "AND allow IN ('asked', 'untold', 'allowed') ORDER BY created_at DESC, rowid DESC",
+        (REQUEST_KIND, actor, module, digest))]
+
+
 def note_once(conn: sqlite3.Connection, kind: str, key: str) -> bool:
     """Add an `events` row of `kind` whose detail is `{"key": key}` unless one is there
     already, in one transaction; say whether this added it. Of two writers that race,
@@ -2613,6 +2687,22 @@ def use_declaration(conn: sqlite3.Connection, declaration_id: str, request_id: s
         return conn.execute("UPDATE declarations SET request_id = ?, used_at = ? "
                             "WHERE declaration_id = ? AND request_id IS NULL",
                             (request_id, at or now(), declaration_id)).rowcount == 1
+
+
+def use_request(conn: sqlite3.Connection, declaration_id: str, *, module: str,
+                digest: str, since: str, at: str | None = None) -> bool:
+    """Mark the request row `declaration_id` used, in one guarded write, only while it is
+    `module`'s, its digest is `digest`, its answer is yes, it is unused and the yes (its
+    `allow_at`, else when it was asked) is no older than `since`; say whether this marked
+    it. Of two callers at once, one marks it."""
+    with _writing(conn):
+        return conn.execute(
+            "UPDATE declarations SET request_id = declaration_id, used_at = ? "
+            "WHERE declaration_id = ? AND kind = ? AND allow_module = ? "
+            "AND allow_digest = ? AND allow = 'allowed' AND request_id IS NULL "
+            "AND COALESCE(allow_at, created_at) >= ?",
+            (at or now(), declaration_id, REQUEST_KIND, module, digest, since)
+        ).rowcount == 1
 
 
 def release_declaration(conn: sqlite3.Connection, declaration_id: str,
@@ -2839,7 +2929,7 @@ def table_lines(name: str, *, limit: int | None = None, before: str | datetime |
 
 __all__ = ["CAP", "add_values", "COLUMNS", "DECLARATION_COLUMNS", "DECLARE_KINDS", "DETAIL_CAP",
            "ALLOW_FIELDS", "ALLOW_STATES", "CHANGE_KIND", "declarations_asked", "drop_note",
-           "note_once", "set_allow",
+           "note_once", "REQUEST_KIND", "requests_open", "set_allow", "use_request",
            "Declaration", "DeclarationUsed", "add_declaration", "declarations_log", "get_declaration",
            "launched", "new_declaration_id", "ENTRY_COLUMNS", "ENTRY_KINDS", "ENTRY_OUTCOMES",
            "ENTRY_STATES", "EXIT_COLUMNS", "EntryOpen", "HOLDER_PREFIX", "ParkEntry",

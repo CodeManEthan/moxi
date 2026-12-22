@@ -55,6 +55,11 @@ request, never that the yes was about this request.
 approved: a `declarations` row of kind `change`, whose yes `moxi launcher allow
 --request ID` makes once, in one `moxi.config.set_many`.
 
+**A module's request** (`approvals`) is a `declarations` row of kind `request`: it goes
+out by the same doors, its answer is read by the same reader, at the tick whether the
+list is on or off, and the user answers it at a terminal, or an agent quotes the user's
+yes with `moxi launcher answer ID yes --said WORDS`. No launch takes it.
+
 These checks guide agents that follow their rules; they are not a security boundary.
 """
 
@@ -142,6 +147,7 @@ RELAYED = "relayed by {relay} as the user's words"
 #: The ring's line, with no data in it.
 RING_LAUNCH = "a request to launch an agent waits for your answer"
 RING_CHANGE = "a request to change the launcher's allow list waits for your answer"
+RING_REQUEST = "a Moxi module's request waits for your answer"
 #: The harnesses whose session records say who wrote a message, so a quoted yes is looked
 #: for there. Claude Code writes on each user message where it came from (`origin`), so
 #: sessions' `writer` tells a person's message from one Moxi delivered. Codex, OpenCode,
@@ -530,6 +536,8 @@ def request_words(row: store.Declaration, until: datetime, work_dir: str) -> str
     if row.kind == store.CHANGE_KIND:
         steps = "\n".join(step_words(step) for step in steps_of(row))
         return f"Change the launcher's allow list?\n{steps}\nAsked {asked}"
+    if row.kind == store.REQUEST_KIND:
+        return f"{row.allow_module} asks: {row.allow_question}\nAsked {asked}"
     return f"Launch {row.name}? Kind {row.kind}, owner {row.owner}, asked {asked}"
 
 
@@ -606,7 +614,8 @@ def ask(row: store.Declaration, *, found: Mapping[str, Any], api: Any = ...,
         _untold(row, why or "comms is not installed")
     until = until_of(row, found)
     words = request_words(row, until, work_dir)
-    ring_what = RING_CHANGE if row.kind == store.CHANGE_KIND else RING_LAUNCH
+    ring_what = {store.CHANGE_KIND: RING_CHANGE,
+                 store.REQUEST_KIND: RING_REQUEST}.get(row.kind, RING_LAUNCH)
     door = str(_value(found, DOOR) or CONNECTOR)
     connector, no_connector = _connector(api)
     if door in (CONNECTOR, TERMINAL):
@@ -729,6 +738,13 @@ def _untold(row: store.Declaration, why: str) -> None:
                      f"if the user is in this session, ask them here, and on a yes run "
                      f'moxi launcher allow --request {rid} --said "THEIR WORDS"; or the '
                      "user makes the change at their own terminal; or ask again once "
+                     "comms answers")
+    if row.kind == store.REQUEST_KIND:
+        raise NoDoor("request", f"no request could reach the user: {why}; {row.allow_module}'s "
+                                f"request waits as {rid}, untold",
+                     f"if the user is in this session, ask them here, and on a yes run moxi "
+                     f'launcher answer {rid} yes --said "THEIR WORDS"; or the user runs moxi '
+                     f"launcher answer {rid} yes at their own terminal; or ask again once "
                      "comms answers")
     raise NoDoor("name", f"{row.name} is not on the allow list and no request could "
                          f"reach the user: {why}",
@@ -1106,6 +1122,10 @@ def declarer_words(row: store.Declaration) -> str | None:
         if row.allow == EXPIRED:
             return f"expired: change {rid} ({steps}) was not answered in time"
         return None
+    if row.kind == store.REQUEST_KIND:
+        from . import approvals
+
+        return approvals.told_words(row)
     if row.allow == ALLOWED:
         return f"allowed: launch {row.name} with moxi launcher run --declaration {rid}"
     if row.allow == REFUSED:
@@ -1119,14 +1139,14 @@ def declarer_words(row: store.Declaration) -> str | None:
 def read_at_tick(conn: Any, *, found: Mapping[str, Any], teller: Any,
                  at: datetime | None = None, api: Any = ...) -> list[str]:
     """The tick's read of every asked request: a launch's only while the list is on, a
-    change's always. The declarer of each answer it records is told once through
+    change's and a module's request's always. The declarer of each answer it records is told once through
     `teller`. The first comms failure ends the step; nothing here stops the tick."""
     lines: list[str] = []
     try:
         rows = store.declarations_asked(conn)
         on = None
         for row in rows:
-            if row.kind != store.CHANGE_KIND:
+            if row.kind not in (store.CHANGE_KIND, store.REQUEST_KIND):
                 on = is_on(found) if on is None else on
                 if not on:
                     continue
@@ -1380,7 +1400,7 @@ def before_run(declaration: str | None, *, said: str | None = None, api: Any = .
         row = store.get_declaration(conn, declaration)
     finally:
         conn.close()
-    if (row is None or row.kind == store.CHANGE_KIND or row.request_id is not None
+    if (row is None or row.kind not in store.DECLARE_KINDS or row.request_id is not None
             or row.allow not in (ASKED, UNTOLD)):
         return []
     if said is not None:
@@ -1417,8 +1437,8 @@ class Said:
 def answer_at_terminal(request: str, word: str, *, words: str | None = None,
                        found: Mapping[str, Any] | None = None, api: Any = ...) -> Said:
     """`moxi launcher answer ID yes|no`: record the user's own answer to request
-    `request`, a launch's or a change's, asked or untold, whatever its door. The door is
-    read first: an answer there decides."""
+    `request`, a launch's, a change's or a module's, asked or untold, whatever its door.
+    The door is read first: an answer there decides."""
     if whose().agent:
         raise NotAtTerminal()
     if word not in ("yes", "no"):
@@ -1453,6 +1473,10 @@ def answer_at_terminal(request: str, word: str, *, words: str | None = None,
     lines = [*answer.lines, f"request {now.declaration_id}: {state_words(now)}"]
     if state == ALLOWED and now.kind == store.CHANGE_KIND:
         lines.append(f"make it with moxi launcher allow --request {now.declaration_id}")
+    if state == ALLOWED and now.kind == store.REQUEST_KIND:
+        from . import approvals
+
+        lines.append(f"the asker runs: {approvals.command_of(now)}")
     return Said(tuple(lines), {"outcome": "answered", "request": now.declaration_id,
                                "allow": now.allow, "words": now.allow_words,
                                "pointer": now.allow_reply})
@@ -1527,7 +1551,10 @@ def state_words(row: store.Declaration) -> str:
 
 def row_words(row: store.Declaration) -> str:
     """What `log --table declarations` adds for a row the allow list made: the state and
-    the answer, or, for a change, the change and its state."""
+    the answer, or, for a change, the change and its state, or, for a module's request,
+    the module, its words and the state."""
+    if row.kind == store.REQUEST_KIND:
+        return f"request of {row.allow_module}: {row.allow_question}  {state_words(row)}"
     if row.kind == store.CHANGE_KIND:
         steps = "; ".join(step_words(step) for step in steps_of(row))
         return f"change: {steps}  {state_words(row)}"

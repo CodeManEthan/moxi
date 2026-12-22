@@ -30,6 +30,8 @@
     end_count_wait(request_id, ...) -> CountAnswer  # interface 8: its wait ended
     own_sessions(env) -> frozenset          # interface 9: the caller's launch's session ids
     seat_name(name, scope, request_id) -> SeatName | None  # interface 10: a seat's name
+    ask_approval, read_approval, use_approval, free_approval  # interface 11: a module's
+                                            # request for one act of the user's (`approvals`)
     stuck(session_id) -> bool               # whether the session's stuck mark still holds
     launch_on(machine, words) -> LaunchedOn # a launch on another machine (`remote`)
     machine_launches() -> list[dict]        # every recorded machine's launches, here too
@@ -68,8 +70,8 @@ this launch takes (`DeclarationOtherName`): the launch's identity as `identity.s
 writes it, else its seat's name. A launch with neither matches no declaration, except
 one that sets `LaunchRequest.declaration_nameless_ok`, which uses it. A replay
 (a relaunch, a resume, a fork) makes an existing launch again and takes none. A
-declaration of kind `change` (a request to change the allow list) is no launch's: it
-reads `DeclarationUnknown`. While the allow list is on (`allow.enabled`), an agent's launch
+declaration of kind `change` (a request to change the allow list) or `request` (a
+module's request, `approvals`) is no launch's: it reads `DeclarationUnknown`. While the allow list is on (`allow.enabled`), an agent's launch
 whose declaration's request is not answered yes is refused too, in the same two places
 and on another machine's launch before the hand-on (`allow.held_state`): still waiting
 (`DeclarationHeld`, exit 75), refused by the user (`DeclarationRefused`), not answered in
@@ -288,6 +290,11 @@ from . import store
 from . import targets
 from . import usage_client
 from . import waiter
+from .approvals import Approval
+from .approvals import ask_approval
+from .approvals import free_approval
+from .approvals import read_approval
+from .approvals import use_approval
 from .compose import Composition
 from .compose import common
 from .compose.common import KEEP_WARM_ENV
@@ -2075,7 +2082,7 @@ def _declaration_check(declaration: str, name: str | None, *, nameless_ok: bool 
     is there, a launch's, unused and for `name` (or `name` is None and `nameless_ok`) and
     the allow list holds it not (`_allow_refusal`), else the refusal."""
     def check_one(found: store.Declaration | None) -> Refusal | None:
-        if found is None or found.kind == store.CHANGE_KIND:
+        if found is None or found.kind not in store.DECLARE_KINDS:
             return DeclarationUnknown(declaration)
         if found.request_id is not None:
             return DeclarationUsed(declaration, found.request_id)
@@ -2634,6 +2641,7 @@ def _account_note(values: Mapping[str, object], harness: str) -> str:
 
 __all__ = [
     # keep-sorted start
+    "Approval",
     "Busy",
     "ChildMark",
     "CommsOffline",
@@ -2679,6 +2687,7 @@ __all__ = [
     "TAKEN",
     "TURNS_ENV",
     "alive",
+    "ask_approval",
     "check",
     "child_comms_name",
     "child_env",
@@ -2687,6 +2696,7 @@ __all__ = [
     "exit_session",
     "fork",
     "fork_points",
+    "free_approval",
     "launch",
     "launch_child",
     "launch_env",
@@ -2698,6 +2708,7 @@ __all__ = [
     "own_sessions",
     "prepare",
     "preview",
+    "read_approval",
     "rejoin_count",
     "release_hold",
     "reports_to_it",
@@ -2711,6 +2722,7 @@ __all__ = [
     "stuck",
     "turn_result_path",
     "usage_state_home",
+    "use_approval",
     "wait_report",
     # keep-sorted end
 ]
@@ -2822,7 +2834,7 @@ def _use_declaration(declaration: str, request_id: str) -> bool:
         raise DeclarationUnknown(declaration) from exc
     try:
         found = store.get_declaration(conn, declaration)
-        if found is None or found.kind == store.CHANGE_KIND:
+        if found is None or found.kind not in store.DECLARE_KINDS:
             raise DeclarationUnknown(declaration)
         if found.request_id == request_id:
             return False
