@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `moxi_dev.keep_sorted.check` skips the test that calls it, by raising
+  `unittest.SkipTest`, where the package is in no git repository: neither its directory
+  nor any above it holds a `.git`. It used to fail there with git's exit 128. Where there
+  is a `.git` and git fails, it still fails.
 - `moxi-dev shots` screenshots the pages the commits since `--since` change, through each
   package's render tests (`pytest -m render --ui-shots DIR`), with an empty-shell shot of
   a changed module that has none and a capped sample when ui's shared kit changes, and

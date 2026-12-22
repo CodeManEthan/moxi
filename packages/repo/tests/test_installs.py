@@ -18,6 +18,7 @@ from __future__ import annotations
 import importlib
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -29,6 +30,7 @@ from moxi_repo import install as repo_install
 from tests.conftest import (GIT_FOUND, NEEDS_CONFIG_GIT, POSIX_ONLY, change, commit, git,
                             problems)
 from tests.test_committer import deny, make_remote, spec, write
+from tests.test_plan_sync import HOLD
 from tests.test_records import OPEN, doctor_records, key, left
 
 pytestmark = POSIX_ONLY
@@ -373,6 +375,75 @@ def test_a_piece_whose_module_went_is_reported_and_on_uninstall_removes_it(demo,
     assert commit(repo).returncode != 0
     uninstalled("ears")
     assert api.status(repo)[0]["problems"] == []
+    assert commit(repo).returncode == 0
+
+
+def test_a_piece_on_uninstall_cant_reach_says_when_its_module_was_uninstalled(
+        demo, ears, monkeypatch, capsys):
+    """Another process holds the repo's lock, so `on_uninstall` leaves the piece; its
+    `no-module` problem carries when the module was uninstalled, and installing the module
+    again forgets the time."""
+    from moxi_repo import _uninstalls
+
+    repo = demo.repo()
+    api.add(repo, ["ears/gate", "demo/lint"])
+    ears.entries({})
+    monkeypatch.setattr(api, "LOCK_WAIT_S", 0.2)
+    monkeypatch.setattr(_uninstalls.time, "time", lambda: 1_700_000_000.0)
+    lock = gitconf.resolve(repo).own_dir / api.HOOKS_LOCK
+    holder = subprocess.Popen([sys.executable, "-c", HOLD, str(lock)], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, text=True)
+    try:
+        assert holder.stdout.readline().strip() == "held"
+        uninstalled("ears")
+    finally:
+        holder.stdin.close()
+        holder.wait(timeout=30)
+    assert "ears's pieces and specs there are left as they are" in capsys.readouterr().err
+    assert _uninstalls.read() == {"ears": 1_700_000_000.0}
+    [problem] = api.status(repo)[0]["problems"]
+    assert (problem.code, problem.piece, problem.uninstalled_at) == (
+        "no-module", "ears/gate", 1_700_000_000.0)
+    ears.entries({"gate": "ears_v1:GATE", "watch": "ears_v1:WATCH", "old": "ears_v1:OLD"})
+    installed("ears")
+    assert _uninstalls.read() == {}
+    assert [p for p in api.status(repo)[0]["problems"] if p.code == "no-module"] == []
+
+
+def test_a_piece_whose_module_went_without_the_listener_names_no_time(demo, ears):
+    repo = demo.repo()
+    api.add(repo, ["ears/gate"])
+    ears.entries({})
+    [problem] = api.status(repo)[0]["problems"]
+    assert problem.code == "no-module" and problem.uninstalled_at is None
+
+
+def test_repos_own_uninstall_notes_no_time(demo):
+    from moxi_repo import _uninstalls
+
+    uninstalled("repo")
+    assert _uninstalls.read() == {}
+    assert not _uninstalls.store_path().exists()
+
+
+def test_a_time_that_cant_be_written_still_lets_on_uninstall_remove_the_pieces(
+        demo, ears, monkeypatch, capsys):
+    """The time is an extra: repo's state can't be written, so a line says so, and the
+    module's piece is still taken out, so it never refuses a commit."""
+    from moxi_repo import _uninstalls
+
+    def unwritable(*_args, **_kwargs):
+        raise PermissionError("read-only state")
+
+    repo = demo.repo()
+    api.add(repo, ["ears/gate", "demo/lint"])
+    ears.entries({})
+    monkeypatch.setattr(_uninstalls, "_change", unwritable)
+    uninstalled("ears")
+    assert "repo: couldn't note when ears was uninstalled (read-only state)" in (
+        capsys.readouterr().err)
+    assert api.status(repo)[0]["problems"] == []
+    change(repo)
     assert commit(repo).returncode == 0
 
 

@@ -118,13 +118,14 @@ history: 1 event
                            "flow",
                            "steps", "checklist", "step", "close", "done_when",
                            "skips",
-                           "stages", "step_workers", "step_claims", "versions",
+                           "stages", "on_hold", "step_workers", "step_claims",
+                           "versions",
                            "standing", "trace", "threads",
                            "register_unreadable", "builds", "waits", "switches",
                            "decisions",
                            "questions",
                            "rulings", "verdicts", "repairs", "history"]
-    assert {key: found[key] for key in list(found)[:26]} == {
+    assert {key: found[key] for key in list(found)[:27]} == {
         "name": B, "project": "proj-a", "slug": "b-round",
         "folder": str(rounds / "b-round"), "notice": None, "status": "open",
         "ended": None, "description": "a placeholder round", "lead": None,
@@ -134,7 +135,7 @@ history: 1 event
         "step": {"step": "commission", "stage": None, "state": "ready",
                  "waits": [], "questions": []},
         "close": {"waits": [*OPENED_WAITS]}, "done_when": None,
-        "skips": [], "stages": [], "step_workers": [], "step_claims": [],
+        "skips": [], "stages": [], "on_hold": [], "step_workers": [], "step_claims": [],
         "versions": [],
         "standing": "none", "trace": None, "threads": [],
         "register_unreadable": None}

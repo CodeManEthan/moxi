@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `moxi ui shots` shoots a project's pages for `moxi rounds render` with no code of the
+  project's: the tracked pages of a static site under `--site`, or the routes of the
+  project's own server, started from the words after `--`. It serves them on the
+  loopback, shoots them in Playwright's headless browser at the asked widths, and writes
+  `index.json`. It needs the `testing` extra and `python -m playwright install chromium`.
+  The README's "A generic shot runner" has the config line to copy.
 - For module authors: the test kit's one sign-in opens no page, so on WebKit it no
   longer starts a module's page server while its sign-in context closes.
 - A browser session opened from the operator's own terminal, and a phone paired from one,
