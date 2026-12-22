@@ -1,0 +1,19 @@
+{
+  "tip": "0caf2e3dcd4ef105ae0bef7f35bb550d66a8acd7",
+  "base": "d4ac8ded3eec0e16f3b4d9433fe3f4fa2d21852d",
+  "command": "uv run --locked moxi-dev check --base d4ac8ded3eec0e16f3b4d9433fe3f4fa2d21852d",
+  "exit": 1,
+  "packages": {
+    "turns": "not run",
+    "moxi-dev": "not run",
+    "launcher": "not run"
+  },
+  "failed_ids": [
+    "static: renames packages/turns/src/moxi_turns/guards_ping.py:734 unresolved make call still passes parameter 'auto' by position"
+  ],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {},
+  "duration_s": 547,
+  "notes": "Static step renames failed (line added by this build: make = GrokPing if harness == 'grok' else Ping), so no suites ran (turns, moxi-dev, launcher not run). git 2.43.0 (PPA blocked by proxy)."
+}
