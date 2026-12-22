@@ -12,6 +12,11 @@ import {
   CLOUD_NOTES_NOTE, NOTES_DEFAULT, NOTES_NONE, notesFace, notesKept, notesMenu, notesMoved, notesQuery, notesSent,
   notesToggled, OWN_NOTES_WORDS, parseNotesChoices,
 } from "../src/prompt-model.ts";
+import { ACP, acpOffered, runWords, SESSIONS_PAGE, SESSIONS_SAYS } from "../src/prompt-model.ts";
+import { pastLine } from "../src/address-model.ts";
+import { runningWhere } from "../src/facts-model.ts";
+import { runningWords } from "../src/preset-model.ts";
+import { whereWords } from "../src/preview.ts";
 import { timesFor } from "../../../ui/web/src/times.ts";
 const TIMES = timesFor({ zone: "UTC", clock: "24-hour" });
 import { setHarnessNames } from "../src/harness-names.ts";
@@ -1301,3 +1306,67 @@ test("a place change picks the own row again and keeps only the picks the new an
 test("the dim line names the notes picked while they can be", () => {
   assert.match(CLOUD_NOTES_NOTE, /the notes picked here/);
 });
+
+// --- a launch on turns' ACP host: the Sessions page ----------------------------------------
+
+const SESSIONS = { target: "acp" };
+const MODES = (acp) => [{ target: "acp", mode: acp, fixed: [] }, { target: "terminal", mode: "interactive", fixed: [] }];
+
+test("the menu has a Sessions page row while the form names an acp mode, or while it is picked", () => {
+  assert.equal(acpOffered(MODES("acp")), true);
+  assert.equal(acpOffered(MODES(null)), false);
+  assert.equal(acpOffered([]), false);
+  assert.deepEqual(runMenu(parseTargets(WITH_CLOUD), SLOT_2, clock, null, true).others.map((row) => row.lead),
+                   ["Your terminal", "Headless", SESSIONS_PAGE, "Cloud"]);
+  const row = runMenu(parseTargets(TARGETS), SLOT_2, clock, null, true).others[2];
+  assert.deepEqual(row, { lead: "Sessions page", words: SESSIONS_SAYS, run: SESSIONS, current: false });
+  assert.equal(runMenu(parseTargets(TARGETS), SESSIONS, clock, null, true).others[2].current, true);
+  // Not offered, it is gone, unless it is the choice now.
+  assert.equal(runMenu(parseTargets(TARGETS), SLOT_2, clock).others.some((one) => one.lead === SESSIONS_PAGE), false);
+  const held = runMenu(parseTargets(TARGETS), SESSIONS, clock).others.find((one) => one.lead === SESSIONS_PAGE);
+  assert.deepEqual([held.run, held.current], [SESSIONS, true]);
+});
+
+test("a Sessions page pick holds whatever the slots say, and the launch says acp", () => {
+  for (const listing of [TARGETS, NONE_FREE, NO_SLOTS]) assert.deepEqual(runOf(parseTargets(listing), SESSIONS), SESSIONS);
+  assert.deepEqual(runOf(parseTargets(TARGETS), SESSIONS, CLOUD_NO_SCRATCH), SESSIONS);
+  const sent = launchRequest(FORM_FIELDS, null, SET, SESSIONS);
+  assert.equal(sent.values.target, ACP);
+  assert.equal("slot" in sent.values, false);
+  assert.equal(buttonWords(SESSIONS), "Launch on the Sessions page");
+  assert.equal(buttonWords(SESSIONS, "kestrel-3"), "Launch kestrel-3");
+  assert.equal(runWords(SESSIONS), "on the Sessions page");
+});
+
+test("an acp launch is said to run on the Sessions page wherever the page says where", () => {
+  // The preview.
+  assert.equal(whereWords("acp"), ", on the Sessions page");
+  assert.equal(whereWords("slot"), ", in a slot");
+  assert.equal(whereWords("terminal"), ", in a terminal");
+  // A running launch: in `agents`, on a seat's line, and its started line.
+  assert.equal(runningWhere({ target: "acp", slot: null, project_key: null, folder: "" }), "on the Sessions page");
+  const entry = { where: { target: "acp", slot: null, project_key: null, folder: "" } };
+  assert.equal(runningWords(entry), "running on the Sessions page");
+  assert.equal(startedWords(launch("started", { target: "acp", slot: null }), clock), "Started on the Sessions page · 19:06");
+  // The session a resume address names.
+  const past = { harness: "grok", target: "acp", slot: null, identity: null, project_key: "shop", cwd: "/work/shop",
+                 created_at: "" };
+  assert.equal(pastLine("s1", past, { projects: true, home: "/home/you", times: TIMES, now: 0 }), "grok · Sessions page · shop");
+});
+
+test("a row only the acp target takes is sent on it and not from a terminal", () => {
+  const catalog = parseCatalog({ state: "up", detail: null, harnesses: [{ name: "toy", fields: [
+    field("harness", { type: "enum", values: ["toy"] }), field("brief"), field("cwd", { type: "path" }),
+    field("target", { type: "enum", values: ["acp", "headless", "slot", "terminal"], default: "terminal" }),
+    field("identity", { needs_absent: true, shown: false, note: "toy launches take no comms name",
+                        targets: { acp: { needs_absent: false, shown: true, note: null } } }),
+  ] }] });
+  const form = parseForm({ state: "up", detail: null, harness: "toy", refused: null, modes: MODES("acp"), accounts: [],
+                           rows: [{ name: "identity", value: "", items: null, source: "shipped", withheld: false }] });
+  const set = { brief: "go", identity: "kestrel" };
+  const on = (target) => filledFields(fieldsFor(catalog, "toy", target), form, NO_PRESET);
+  assert.equal(launchRequest(on("acp"), form, set, SESSIONS).values.identity, "kestrel");
+  const terminal = launchRequest(on("terminal"), form, set, { target: "terminal" });
+  assert.equal("identity" in terminal.values || terminal.leave_out.includes("identity"), false);
+});
+

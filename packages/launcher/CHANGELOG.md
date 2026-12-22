@@ -7,6 +7,16 @@
   named. The catalog's new `trust_env` key gives Grok `GROK_FOLDER_TRUST=0` in a slot
   launch alone, so it doesn't ask whether to trust the folder; the launch record and the
   preview's `folder trust:` line say so.
+- The run queue shares each lane's places between projects. A job counts as its round's
+  project, else as the registered project of its folder (projects' `for_paths`), else as
+  `(none)`; the pick takes the projects by turns, the fewest running first, a tie to the
+  one that has waited longest, and a job passes a free place over (`share <entry>`,
+  `share commands`) while another project with fewer jobs running there has a job
+  waiting for it. Only a level that runs alone goes ahead of every project; the urgent
+  mark, `queue first` and the other levels order the jobs inside their project. `queue
+  list` shows the merged order and each waiting job's project (`project` in `--json`),
+  and `queue show`, `queue first`, `replace` and `queue add`'s count of the jobs ahead
+  follow it.
 - Every launch and queued job now gets a scratch folder of its own under `<launcher cache
   dir>/scratch`, made last before its harness or command starts and named in
   `MOXI_LAUNCHER_SCRATCH`; Claude Code, Codex and Antigravity also get it as an added
@@ -23,6 +33,13 @@
   `declarations` row of kind `request` (schema step 15), read at the tick and answered at
   the terminal whether the allow list is on or off; an agent quotes a yes given in its
   session with `moxi launcher answer ID yes --said WORDS`.
+- The button's menu on Home offers `Sessions page`, a launch on turns' ACP host (the
+  `acp` target), while the form names a command for the harness there; the button, the
+  preview and the lines on a running launch, a preset's seat and a resume address name it
+  so. The box and `Options` draw the rows the catalog gives for the harness and the
+  button's launch target, built again when it changes. `/api/catalog`'s fields carry
+  `targets`, each launch target's `needs_absent`, `shown` and `note` where they differ,
+  and `/api/form` lays the rows some target of the harness takes.
 - A launch an agent makes itself that types a seat's comms name without `--seat` is
   refused (`seat-name`, exit 3), naming the seat's command; a person's launch, a launch
   asked on Home and one the launcher makes are not. Interface 10 adds `seat_name`, whether

@@ -784,9 +784,9 @@ def test_an_uninstall_that_cant_remove_the_hook_names_the_file(tmp_path, monkeyp
     from moxi_turns import codex_user, opencode_plugin, pi_setup
 
     monkeypatch.setenv(grok_user.GROK_HOME_ENV, str(tmp_path / ".grok"))
-    for module, name in ((codex_user, "remove"), (codex_user, "take_switches"),
-                         (opencode_plugin, "remove"), (pi_setup, "remove")):
-        monkeypatch.setattr(module, name, lambda env=None: [])
+    for module in (codex_user, opencode_plugin, pi_setup):
+        monkeypatch.setattr(module, "remove", lambda env=None: [])
+    monkeypatch.setattr(codex_user, "take_switches", lambda env=None: ([], []))
 
     def fail(env=None):
         raise OSError("read-only")

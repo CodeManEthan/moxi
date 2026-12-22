@@ -1610,3 +1610,46 @@ def test_a_broken_check_lets_the_call_run_with_one_line_and_names_no_fix(
         assert key == "guard:" + plain_shell.GUARD_ID and fix is None
     finally:
         runner.close()
+
+
+# -- one tool with two names -------------------------------------------------------------
+
+def _on(calls) -> On:
+    return On(Found("t.g", Guard("g", calls, deny="no"), "py", path="/g/t.py"), ("list",))
+
+
+@pytest.mark.parametrize(("named", "both"), [
+    ("bash", ("bash", "shell")), ("shell", ("bash", "shell")),
+    ("task", ("task", "subagent")), ("subagent", ("task", "subagent")),
+    ("apply_patch", ("apply_patch", "patch")), ("patch", ("apply_patch", "patch"))])
+def test_a_guard_on_one_name_of_an_opencode_tool_covers_it_under_both(named, both):
+    entry = entry_for(_on({"opencode": (named,)}), "opencode", 3000)
+    assert entry.calls == (named, *(n for n in both if n != named))
+    assert entry.to_leg()["calls"] == list(entry.calls)
+    for tool in both:
+        assert decide([entry], tool, None, {}).deny == "no"
+    assert decide([entry], "read", None, {}).verdict == "next"
+
+
+@pytest.mark.parametrize(("patterns", "calls"), [
+    (("sh*",), ("sh*", "bash")), (("*",), ("*",)), (("ba*", "shell"), ("ba*", "shell")),
+    (("comms_send",), ("comms_send",))])
+def test_a_pattern_adds_only_the_other_names_it_does_not_match(patterns, calls):
+    assert entry_for(_on({"opencode": patterns}), "opencode", 3000).calls == calls
+
+
+@pytest.mark.parametrize(("harness", "named"), [
+    ("claude", "Bash"), ("codex", "Bash"), ("pi", "bash"), ("muse", "bash")])
+def test_another_harness_keeps_the_names_a_guard_gives(harness, named):
+    entry = entry_for(_on({harness: (named,), "opencode": ("read",)}), harness, 3000)
+    assert entry.calls == (named,)
+    assert decide([entry], "shell", None, {}).verdict == "next"
+
+
+def test_the_shipped_guards_rows_on_opencode_are_their_own_patterns():
+    from moxi_turns.guards import GUARDS
+
+    for g in GUARDS:
+        if g.patterns("opencode"):
+            on = On(Found(f"turns.{g.name}", g, "module"), ("switch",))
+            assert entry_for(on, "opencode", 3000).calls == g.patterns("opencode")

@@ -74,3 +74,18 @@ def test_interface_18_exports_the_models_a_session_was_told_of():
     assert {"SessionEstimate", "session_estimates"} <= set(found.api.__all__)
     for missing in (16, 17):
         assert not modules.load("usage", interface=missing).ok
+
+
+def test_interface_20_exports_the_test_of_a_warning_mark():
+    from moxi import modules
+    from moxi_usage import module, thresholds
+
+    assert 20 in module.INTERFACES
+    found = modules.load("usage", interface=20)
+    assert found.ok, found.state
+    assert found.api.is_mark is thresholds.is_mark
+    assert "is_mark" in set(found.api.__all__)
+    assert found.api.is_mark("30%") and not found.api.is_mark("95%")
+    assert found.api.MARKS == ("1x", "1.5x", "2x")
+    for missing in (16, 17):
+        assert not modules.load("usage", interface=missing).ok

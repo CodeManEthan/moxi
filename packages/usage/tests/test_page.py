@@ -374,16 +374,17 @@ def test_the_announcement_offers_the_page_its_blocks_its_row_and_the_ui_extra():
     assert set(found.components) == {"page", "limits", "cost", "row", "project-facts"}
 
 
-def test_usage_offers_interfaces_1_to_15_18_and_19_and_no_other():
+def test_usage_offers_interfaces_1_to_15_and_18_to_20_and_no_other():
     from moxi_usage import api, module
 
-    assert module.INTERFACES == {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 18, 19}
-    for interface in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 18, 19):
+    assert module.INTERFACES == {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 18, 19,
+                                 20}
+    for interface in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 18, 19, 20):
         found = modules.load("usage", interface=interface)
         assert found.ok, found.reason
         assert found.api is api
     # a number this version leaves out is refused, and the reason names it
-    for missing in (16, 17, 20):
+    for missing in (16, 17, 21):
         refused = modules.load("usage", interface=missing)
         assert not refused.ok and refused.api is None
         assert refused.reason.endswith(f"the caller speaks {missing}")
