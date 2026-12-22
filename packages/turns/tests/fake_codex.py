@@ -27,6 +27,8 @@ Driven by the environment it inherits from the host:
                           leaves its row out, `on` reads true whatever is set, `hang`
                           never answers; else the row is the last `-c` given for it, then
                           `CODEX_HOME`'s config.toml, then true
+    FAKE_CODEX_CHILD      set: the window and the app-server each start one long-lived
+                          child and record its pid in their event, as `child`
 
 `codex features list [-c KEY=VALUE]...` prints a feature list, and exits 1 with a reason
 when the config.toml doesn't parse.
@@ -37,7 +39,10 @@ when the config.toml doesn't parse.
 matcher (`user_hooks`).
 
 Each event records the process's pid, parent, process group and session, and whether
-its stdin is a terminal.
+its stdin is a terminal. The window's event also says whether its stdin and stdout are a
+console (on Windows by the console's mode, which the NUL device lacks; elsewhere by
+`isatty`). On Windows the window turns line input, echo and processed input off in the
+console's input mode, as Codex does, and puts nothing back, so a test sees who does.
 """
 
 from __future__ import annotations
@@ -45,6 +50,7 @@ from __future__ import annotations
 import json
 import os
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -53,6 +59,11 @@ import uuid
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+#: The console input mode bits the window turns off on Windows: processed input, line
+#: input and echo.
+RAW_INPUT_OFF = 0x0001 | 0x0002 | 0x0004
+# The children `FAKE_CODEX_CHILD` starts, held so they are never collected.
+_children: list = []
 #: What `account/rateLimits/read` answers by default: the shape Codex 0.153 gave.
 LIMITS = {"rateLimits": {"limitId": "codex", "primary": {"usedPercent": 12,
                                                          "windowDurationMins": 300}},
@@ -91,6 +102,44 @@ def event(kind: str, **fields) -> None:
             "t": time.time(), **fields}
     with open(records_dir / "events.jsonl", "a") as fh:
         fh.write(json.dumps(line) + "\n")
+
+
+def child() -> int | None:
+    """With `FAKE_CODEX_CHILD` set, start one long-lived child and return its pid."""
+    if not os.environ.get("FAKE_CODEX_CHILD"):
+        return None
+    python = getattr(sys, "_base_executable", None) or sys.executable
+    started = subprocess.Popen([python, "-c", "import time; time.sleep(3600)"],
+                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL)
+    _children.append(started)
+    return started.pid
+
+
+def console_mode(fd: int) -> int | None:
+    """The console mode of `fd` on Windows, or None when it is not a console."""
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    mode = wintypes.DWORD()
+    try:
+        handle = msvcrt.get_osfhandle(fd)
+    except OSError:
+        return None
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    if not kernel.GetConsoleMode(wintypes.HANDLE(handle), ctypes.byref(mode)):
+        return None
+    return mode.value
+
+
+def is_console(fd: int) -> bool | None:
+    if os.name == "nt":
+        return console_mode(fd) is not None
+    try:
+        return os.isatty(fd)
+    except OSError:
+        return None
 
 
 def events(records_dir: Path, kind: str | None = None) -> list[dict]:
@@ -184,7 +233,7 @@ class AppServer:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         echo = os.environ.get("FAKE_CODEX_ECHO")
         event("app-server", echo=os.environ.get(echo) if echo else None,
-              argv=self.argv)
+              argv=self.argv, child=child())
         while not stop.wait(0.05):
             pass
         server.shutdown()
@@ -416,9 +465,21 @@ def _hook_keys(argv: list[str]) -> list[str]:
 def window(thread_id: str) -> int:
     try:
         foreground = os.tcgetpgrp(0) == os.getpgrp()
-    except OSError:
+    except (OSError, AttributeError):    # Windows has no terminal process groups
         foreground = None
-    event("window", thread=thread_id, foreground=foreground)
+    console = None
+    if os.name == "nt":
+        import ctypes
+        import msvcrt
+        from ctypes import wintypes
+
+        console = console_mode(0)
+        if console is not None:
+            kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel.SetConsoleMode(wintypes.HANDLE(msvcrt.get_osfhandle(0)),
+                                  wintypes.DWORD(console & ~RAW_INPUT_OFF))
+    event("window", thread=thread_id, foreground=foreground, console=console,
+          stdin_console=is_console(0), stdout_console=is_console(1), child=child())
     quit_file = records() / "quit" if records() is not None else None
 
     def ended(*_):
