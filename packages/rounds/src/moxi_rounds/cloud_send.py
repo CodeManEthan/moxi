@@ -60,6 +60,14 @@ request's state and acts on it, again and again until it ends:
 
 At its first wait a check that is a job of the launcher's queue asks to leave the queue's
 command count (`queue_count`), and never asks to come back.
+
+**An update of the install** (`quiet`). A check holds a ticket of the quiet gate only
+while it works: for each try, for the record of a request and for the record of a result
+(`at_work`). While it waits, in the line for the turn too, it holds none, so no update
+waits for it, and it looks at the gate after each sleep. Once an update is pending or was
+made it gives back all it holds (the turn, the request's lock, the queue's count), waits
+until the update is through, and starts again fresh with the same words. It then finds the
+newest request as the log and the branch have it, so nothing is asked or sent twice.
 """
 
 from __future__ import annotations
@@ -78,7 +86,7 @@ from moxi import files, modules, proc
 from moxi.config import ConfigError
 
 from . import (builds, check_line, checking, cloud_check, folders, gitreads, paths,
-               queue_count, write)
+               queue_count, quiet, write)
 from . import settings as own
 from . import state as states
 from .errors import Locked, Refused, RoundsError, Unmet
@@ -406,6 +414,22 @@ class NoResult(RoundsError):
     exit_code = exits.TEMPFAIL
 
 
+@contextmanager
+def at_work(name: str, stage: str, stamp: quiet.RecordStamp | None,
+            env=None) -> Iterator[None]:
+    """Hold a ticket of the quiet gate for the check of `stage` in the round `name`, passed
+    to the commands it runs, and give it back at the end. `stamp` is the install's record
+    as the process started. Raises `quiet.Blocked`, before anything is done, where an
+    update is pending or was made since; inside another's live ticket it takes none."""
+    ticket = quiet.enter("check", stamp, round_name=name, stage=stage, env=env)
+    try:
+        with quiet.passing(ticket):
+            yield
+    finally:
+        if ticket is not None:
+            quiet.remove(ticket.path)
+
+
 class _Moved(Exception):
     """The request a waiting check was about to send is not there to send any more: a newer
     one is, or it is sent, answered or done."""
@@ -417,15 +441,17 @@ class _Full(Exception):
 
 class Checked:
     """A check of one build of the project `repo` in the cloud that sends it: the build's
-    round `name` and `stage`, and what its steps share. The tip and merge-base it first reads are the ones
-    it checks to its end."""
+    round `name` and `stage`, and what its steps share. The tip and merge-base it first
+    reads are the ones it checks to its end, and `stamp` is the install's record as its
+    process started."""
 
     def __init__(self, name: str, stage: str, *, repo: str, by: str, settings,
-                 home: folders.Home, slug: str, wait_s: float = write.WAIT_S, at: str | None = None, env=None,
+                 home: folders.Home, slug: str, stamp: quiet.RecordStamp | None,
+                 wait_s: float = write.WAIT_S, at: str | None = None, env=None,
                  say: Callable[[str], None] | None = None,
                  count: queue_count.Count | None = None) -> None:
         self.name, self.stage, self.repo, self.by = name, stage, repo, by
-        self.count = count
+        self.count, self.stamp = count, stamp
         self.settings, self.env, self.at = settings, env, at
         self.lock_wait_s = wait_s
         self.where = write.Where(home.project, home.rounds_dir, slug)
@@ -441,6 +467,15 @@ class Checked:
         self._joined: Standing | None = None
         self._said: set[object] = set()
         self._waiting_words: str | None = None
+
+    # -- the install ---------------------------------------------------------------------
+
+    def _at_work(self):
+        return at_work(self.name, self.stage, self.stamp, self.env)
+
+    def _look_at_gate(self) -> None:
+        """Raise `quiet.Blocked` where an update of the install is pending or was made."""
+        quiet.look(self.stamp, env=self.env)
 
     # -- what is read ------------------------------------------------------------------
 
@@ -510,6 +545,8 @@ class Checked:
         found = modules.load("cloud", interface=CLOUD_INTERFACE)
         if found.ok:
             return found.api
+        # An update half done can leave a module that doesn't load.
+        self._look_at_gate()
         raise Refused([Unmet(
             f"cloud_check.start has rounds start the check's session through the cloud "
             f"module, which it can't use here ({found.reason or found.state}), so nothing "
@@ -601,9 +638,10 @@ class Checked:
 
     def send_once(self, request: Mapping) -> Answer:
         """Make one try to send `request`, as the module's docstring says, and return what
-        became of it. Raises `_Moved` where it is not there to send, and `_Full` where the
-        project has as many sessions going as it may."""
-        with self._request_held():
+        became of it. Raises `_Moved` where it is not there to send, `_Full` where the
+        project has as many sessions going as it may, and `quiet.Blocked`, with nothing
+        done, for an update of the install."""
+        with self._at_work(), self._request_held():
             found, state = self.see()
             if found.state != UNSENT or found.request["n"] != request["n"]:
                 raise _Moved
@@ -681,8 +719,9 @@ class Checked:
                 "stage": self.stage, "commit": self.look.tip,
                 "merge_base": self.look.merge_base, "branch": branch})
 
-        written = write.record(self.where, by=self.by, gates=[gate], event=event,
-                               wait_s=self.lock_wait_s, at=self.at, env=self.env)
+        with self._at_work():
+            written = write.record(self.where, by=self.by, gates=[gate], event=event,
+                                   wait_s=self.lock_wait_s, at=self.at, env=self.env)
         return written.events[0] if written.events else None
 
     def _used_up(self, state: states.State, asked: list[dict]) -> Unmet:
@@ -701,9 +740,11 @@ class Checked:
     # -- the turn ----------------------------------------------------------------------
 
     def _pause(self, wait_s: float) -> None:
-        """Wait `wait_s` seconds, out of the launcher's command count."""
+        """Wait `wait_s` seconds, out of the launcher's command count, then look at the
+        quiet gate before anything is read."""
         self._leave_count()
         _sleep(wait_s)
+        self._look_at_gate()
 
     def _leave_count(self) -> None:
         if self.count is not None:
@@ -730,12 +771,14 @@ class Checked:
             self._waiting_words = words
 
     def _in_line(self, request: Mapping, lock_path: Path) -> Callable[[Path], None]:
-        """What a check in the line for the turn does at each poll of it: every `POLL_S` it
-        says how it stands and reads whether its request is still there to send."""
+        """What a check in the line for the turn does at each poll of it: it looks at the
+        quiet gate, and every `POLL_S` it says how it stands and reads whether its request
+        is still there to send."""
         last_s: float | None = None
 
         def poll(ticket_path: Path) -> None:
             nonlocal last_s
+            self._look_at_gate()
             now_s = _monotonic()
             if last_s is not None and now_s - last_s < POLL_S:
                 return
@@ -897,11 +940,12 @@ class Checked:
     def _record(self) -> cloud_check.CloudChecked | None:
         """Read the result again and record it; None where there was none to record."""
         at = (self.look.tip, self.look.merge_base)
-        done = cloud_check._once(
-            self.name, self.stage, by=self.by, settings=self.settings,
-            home=folders.Home(self.where.project, self.where.rounds_dir),
-            slug=self.where.slug, again=False, wait_s=self.lock_wait_s, at=self.at,
-            env=self.env, say=self.say, picked={at}, if_due=False, reads_at=at)
+        with self._at_work():
+            done = cloud_check._once(
+                self.name, self.stage, by=self.by, settings=self.settings,
+                home=folders.Home(self.where.project, self.where.rounds_dir),
+                slug=self.where.slug, again=False, wait_s=self.lock_wait_s, at=self.at,
+                env=self.env, say=self.say, picked={at}, if_due=False, pinned=at)
         return done if done.ran is not None else None
 
 
@@ -934,20 +978,38 @@ def past_lock[T](read: Callable[[], T], *, settings, say: Callable[[str], None])
 
 
 def check(name: str, stage: str, *, repo: str, by: str, settings, home: folders.Home, slug: str,
+          stamp: quiet.RecordStamp | None, wait: bool, again: bool = False,
           if_due: bool = False, wait_s: float = write.WAIT_S, at: str | None = None,
           env=None, say: Callable[[str], None] | None = None) -> cloud_check.CloudChecked:
     """Check the build of `stage` in the round `name`, of the project `repo`, in a cloud
-    session and wait for the result, as the module's docstring says; `if_due` yields at the start to a run on record
-    at the tip. `wait_s` is how long each write waits for the round's lock.
+    session. With `wait`, send it and wait for the result, as the module's docstring says;
+    `if_due` yields at the start to a run on record at the tip. Without `wait` it asks for
+    the check or reads it once, asking afresh with `again` (`cloud_check.check`), and sends
+    nothing. `stamp` is the install's record as the process started (`quiet.record_stamp`),
+    and `wait_s` is how long each write waits for the round's lock.
+
+    Where an update of the install is pending or was made, it gives back what it holds,
+    waits until the update is through and starts this process again (`quiet.restart`),
+    raising `quiet.Restarted` where a child ran in its place.
 
     Raises `checking._AlreadyChecked` where `if_due` finds a run, `cloud_check.KeptHere`
     for a build its pick keeps on this machine, `Refused` for a gate, a send a person must
     fix or requests used up, and `NoResult` for an end worth running again."""
-    count = queue_count.found(env, wait=True, say=say)
+    count = queue_count.found(env, wait=wait, say=say)
+    options = {"by": by, "settings": settings, "home": home, "slug": slug,
+               "wait_s": wait_s, "at": at, "env": env, "say": say}
     try:
-        return Checked(name, stage, repo=repo, by=by, settings=settings, home=home, slug=slug,
-                       wait_s=wait_s, at=at, env=env, say=say,
-                       count=count).wait(if_due=if_due)
+        if wait:
+            return Checked(name, stage, repo=repo, stamp=stamp, count=count,
+                           **options).wait(if_due=if_due)
+        with at_work(name, stage, stamp, env):
+            return cloud_check.check(name, stage, again=again, **options)
+    except quiet.Blocked:
+        # All it held was given back on the way here, but for its mark in the count.
+        if count is not None:
+            count.end()
+        quiet.wait_clear(env=env)
+        raise quiet.Restarted(quiet.restart()) from None
     finally:
         if count is not None:
             count.end()
@@ -955,6 +1017,6 @@ def check(name: str, stage: str, *, repo: str, by: str, settings, home: folders.
 
 __all__ = ["ANSWERED", "Answer", "Checked", "CLOUD_INTERFACE", "Clock", "DEAD", "DONE",
            "NONE", "NoResult", "POLL_S", "REFUSED", "REQUESTS_MAX", "RUNNING", "SENDING",
-           "SENT", "STARTED", "Sessions", "Standing", "UNCLEAR", "UNSENT", "check", "judge",
+           "SENT", "STARTED", "Sessions", "Standing", "UNCLEAR", "UNSENT", "at_work", "check", "judge",
            "past_lock", "push", "refused_since", "remote_head", "request_lock", "sends",
            "sessions_file", "standing", "starts", "turn_lock"]

@@ -15,8 +15,9 @@ from test_check_by_ci import made  # noqa: F401 -- fixture
 from test_check_in_cloud import ROUND, ask, configure, events, lane_push, result, session_push  # noqa: F401 -- configure is a fixture
 from test_queue_join import no_lander_process, repo  # noqa: F401 -- fixtures
 
-from moxi import proc
-from moxi_rounds import checking, cloud_check, cloud_send, folders, log, settings, write
+from moxi import files, proc
+from moxi_rounds import (check_line, checking, cloud_check, cloud_send, folders, log, quiet,
+                         settings, write)
 from moxi_rounds import state as states
 from moxi_rounds.cli import main
 from moxi_rounds.errors import Locked, Refused
@@ -223,7 +224,8 @@ def one_try(made, start_set, cloud):  # noqa: F811 -- made is a fixture
     def send(request=None):
         read = settings.load()
         check = cloud_send.Checked(ROUND, "B1", repo="proj-a", by="coder", settings=read,
-                                   home=folders.home("proj-a", read), slug="a-round")
+                                   home=folders.home("proj-a", read), slug="a-round",
+                                   stamp=quiet.record_stamp())
         check.see()
         return check.send_once(events(path, cloud_check.REQUESTED)[-1]
                                if request is None else request)
@@ -927,13 +929,281 @@ def test_a_waiting_check_leaves_the_queue_s_count_once_and_never_comes_back(
     assert calls == [("leave", "a cloud session"), ("sleep",), ("sleep",), ("end",)]
 
 
+# -- an update of the install ------------------------------------------------------------------
+
+@pytest.fixture
+def install(monkeypatch, waits):
+    """`install.begin()` has an update of the install pending. A check that waits for it
+    finds it done and starts again with exit 99, `restarts` of them so far; `held` is what
+    was still held as each began to wait, and `kinds` what was on record then."""
+    one = SimpleNamespace(restarts=0, held=[], kinds=[],
+                          begin=lambda: quiet.write_pending(["update"]))
+    turn = cloud_send.turn_lock("proj-a")
+
+    def wait_clear(*, env=None, prefix=None, poll_s=0):
+        requests = cloud_send.request_lock("proj-a", "a-round", "B1")
+        with files.lock(requests, timeout_s=0):
+            one.held.append((quiet.live_tickets(), check_line.holder(turn),
+                             check_line.tickets(turn), quiet.ticket_name()))
+        one.kinds.append(waits.kinds())
+        quiet.remove(quiet.pending_file())
+
+    def restart(argv=None, *, env=None):
+        one.restarts += 1
+        return 99
+
+    monkeypatch.setattr(quiet, "wait_clear", wait_clear)
+    monkeypatch.setattr(quiet, "restart", restart)
+
+    def through(**options):
+        with pytest.raises(quiet.Restarted) as raised:
+            waits.run(**options)
+        assert raised.value.code == 99
+        assert one.held[-1] == (([], None, [], None))
+
+    one.through = through
+    return one
+
+
+def finish_after(waits, sleeps: int = 1) -> None:
+    waits.on_sleep = at_sleep(len(waits.sleeps) + sleeps, waits.answer)
+
+
+@pytest.mark.parametrize("options", [{}, {"wait_for_result": False},
+                                     {"wait_for_result": False, "if_due": True},
+                                     {"wait_for_result": False, "ask_again": True}])
+def test_nothing_is_asked_while_an_install_is_pending(waits, install, options):
+    install.begin()
+
+    install.through(**options)
+
+    assert install.kinds == [[]] and waits.cloud.fires == []
+    finish_after(waits)
+    waits.run(**options)
+    assert waits.kinds().count("check.requested") == 1
+    assert install.restarts == 1
+
+
+def test_an_install_pending_before_the_send_goes_first(waits, install):
+    ask()
+    install.begin()
+
+    install.through()
+
+    assert install.kinds == [["check.requested"]] and waits.cloud.fires == []
+    assert not cloud_send.sessions_file("proj-a").exists()
+    finish_after(waits)
+    assert waits.run().state == "green" and len(waits.cloud.fires) == 1
+
+
+def test_an_install_during_the_wait_goes_first_and_the_session_is_joined(waits, install):
+    waits.on_sleep = at_sleep(2, install.begin)
+
+    install.through()
+
+    sent = ["check.requested", "check.sending", "check.sent"]
+    assert install.kinds == [sent] and len(waits.sleeps) == 2
+    assert cloud_send.Sessions("proj-a").others("") == 1  # its session still goes on
+    finish_after(waits)
+    assert waits.run().state == "green"
+    assert waits.kinds() == [*sent, "check.ran"] and len(waits.cloud.fires) == 1
+
+
+@pytest.mark.parametrize("read_first", [False, True])
+def test_an_install_as_a_result_arrives_goes_first_and_the_result_is_recorded_after(
+        waits, install, monkeypatch, read_first):
+    if read_first:
+        real = cloud_send.Checked._record
+
+        def recording(self):
+            monkeypatch.setattr(cloud_send.Checked, "_record", real)
+            install.begin()
+            return real(self)
+
+        monkeypatch.setattr(cloud_send.Checked, "_record", recording)
+        finish_after(waits)
+    else:
+        waits.on_sleep = at_sleep(1, lambda: (waits.answer(), install.begin()))
+
+    install.through()
+
+    assert "check.ran" not in install.kinds[0]
+    assert waits.run().state == "green"
+    assert waits.kinds().count("check.ran") == len(waits.cloud.fires) == 1
+
+
+def test_an_install_in_the_wait_after_a_429_goes_first(waits, install):
+    waits.cloud.answers = [answer(status=429, retry_after_s=300, refused="busy")]
+    waits.on_sleep = at_sleep(1, install.begin)
+
+    install.through()
+
+    assert waits.kinds() == ["check.requested", "check.sending", "check.sent"]
+    assert (len(waits.cloud.fires), len(waits.sleeps)) == (1, 1)
+    finish_after(waits)
+    assert waits.run().state == "green"
+    assert [one["outcome"] for one in events(waits.path, cloud_send.SENT)] == [
+        "refused", "started"]
+
+
+def test_an_install_while_a_check_waits_for_a_free_session_goes_first(waits, install):
+    counted = cloud_send.Sessions("proj-a")
+    counted.add("one", wait_s=5000, at_once=2)
+    counted.add("two", wait_s=5000, at_once=2)
+    waits.on_sleep = at_sleep(1, install.begin)
+
+    install.through()
+
+    assert waits.kinds() == ["check.requested"] and counted.others("") == 2
+
+
+HOLDER = """
+import sys
+from pathlib import Path
+from moxi_rounds import check_line
+with check_line.slot(Path(sys.argv[1]), {**check_line.me(), "step": "send"}):
+    print("held", flush=True)
+    sys.stdin.read()
+"""
+
+
+def test_an_install_while_a_check_is_in_the_line_goes_first(waits, install, monkeypatch):
+    turn = cloud_send.turn_lock("proj-a")
+    monkeypatch.setattr(check_line, "_sleep", lambda _s: install.begin())
+    monkeypatch.setattr(quiet, "wait_clear", lambda **_o: quiet.remove(quiet.pending_file()))
+
+    with subprocess.Popen([sys.executable, "-c", HOLDER, str(turn)], text=True,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as other:
+        try:
+            assert other.stdout.readline().strip() == "held"
+            with pytest.raises(quiet.Restarted):
+                waits.run()
+            assert check_line.tickets(turn) == [] and quiet.live_tickets() == []
+        finally:
+            other.stdin.close()
+
+    assert waits.kinds() == ["check.requested"] and waits.cloud.fires == []
+
+
+def test_an_install_made_while_a_check_slept_starts_it_again(waits, install, monkeypatch):
+    stamp = [quiet.RecordStamp("done", "first", ("a" * 40,))]
+    monkeypatch.setattr(quiet, "record_stamp", lambda **_o: stamp[0])
+    waits.on_sleep = at_sleep(1, lambda: stamp.__setitem__(
+        0, quiet.RecordStamp("done", "second", ("b" * 40,))))
+
+    install.through()
+
+    finish_after(waits)
+    assert waits.run().state == "green" and len(waits.cloud.fires) == 1
+
+
+def test_a_module_an_install_left_half_done_refuses_nothing(waits, install, monkeypatch):
+    load = cloud_send.modules.load
+    ask()
+
+    def broken(name, *, interface=None):
+        if name != "cloud":
+            return load(name, interface=interface)
+        install.begin()
+        return SimpleNamespace(ok=False, api=None, state="broken", reason="half there")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(cloud_send.modules, "load", broken)
+        install.through()
+
+    assert waits.kinds() == ["check.requested"]
+
+
+def test_a_check_inside_another_s_live_ticket_waits_for_no_install(
+        waits, install, monkeypatch):
+    outer = quiet.write_ticket("finish", round_name=ROUND, stage="B1")
+    monkeypatch.setenv(quiet.TICKET_ENV, str(outer.path))
+    install.begin()
+    waits.on_sleep = at_sleep(1, waits.answer)
+
+    assert waits.run().state == "green"
+    assert install.restarts == 0 and outer.path.is_file()
+
+
+def test_a_check_holds_a_ticket_while_it_works_and_none_while_it_waits(waits, monkeypatch):
+    working, waiting = [], []
+    seen = pushes(monkeypatch, lambda n, run: run())
+
+    def fired():
+        working.extend(quiet.live_tickets())
+        return started()
+
+    def slept(n):
+        waiting.append((quiet.live_tickets(), quiet.ticket_name()))
+        if n == 2:
+            waits.answer()
+
+    waits.cloud.answers, waits.on_sleep = [fired], slept
+
+    waits.run()
+
+    [ticket] = working
+    assert (ticket.verb, ticket.round_name, ticket.stage) == ("check", ROUND, "B1")
+    assert [one["env"][quiet.TICKET_ENV] for one in seen if one["verb"] == "push"][0] == str(
+        ticket.path)
+    assert waiting == [([], None)] * 2 and quiet.live_tickets() == []
+
+
+def test_a_check_gives_back_its_count_mark_before_it_waits_for_an_install(
+        waits, install, monkeypatch):
+    calls = []
+    count = SimpleNamespace(leave=lambda _on: calls.append("leave"),
+                            end=lambda: calls.append("end"))
+    monkeypatch.setattr(cloud_send.queue_count, "found", lambda *a, **o: count)
+    monkeypatch.setattr(quiet, "wait_clear", lambda **_o: calls.append("wait"))
+    waits.on_sleep = at_sleep(1, install.begin)
+
+    with pytest.raises(quiet.Restarted):
+        waits.run()
+
+    assert calls[:3] == ["leave", "end", "wait"]
+
+
+@pytest.mark.parametrize("cut", ["asked", *CUTS, "the result on record"])
+def test_a_check_ended_after_any_step_then_restarted_by_an_install_starts_one_session(
+        waits, install, monkeypatch, start_set, cut):
+    start_set(at_once=1)
+    where, name, before, _again = {
+        "asked": (cloud_send.Checked, "ask", False, True),
+        "the result on record": (cloud_send.Checked, "_record", False, False),
+        **CUTS}[cut]
+    if cut == "the result on record":
+        finish_after(waits)
+    with monkeypatch.context() as patched:
+        patched.setattr(cloud_send.Sessions, "remove", lambda self, branch: None)
+        kill(patched, where, name, before=before)
+        with pytest.raises(Killed):
+            waits.run()
+
+    if cut != "the result on record":
+        # An install in the next run's wait, and one more in the wait of the run after.
+        waits.on_sleep = at_sleep(len(waits.sleeps) + 1, install.begin)
+        install.through()
+        fired = len(waits.cloud.fires)
+        waits.on_sleep = at_sleep(len(waits.sleeps) + 1, install.begin)
+        install.through()
+        assert len(waits.cloud.fires) == fired
+        waits.on_sleep = at_sleep(len(waits.sleeps) + 1, lambda: waits.answer(
+            events(waits.path, cloud_check.REQUESTED)[-1]["branch"]))
+
+    assert waits.run().state == "green"
+    # A push with no start on record may have started one, so none is started after it.
+    assert len(waits.cloud.fires) == (0 if cut == "the code pushed, nothing started" else 1)
+    assert len(events(waits.path, cloud_check.REQUESTED)) == 1
+
+
 # -- two processes at once ---------------------------------------------------------------------
 
 CHILD = """
 import json, sys, time
 from pathlib import Path
 from types import SimpleNamespace
-from moxi_rounds import checking, cloud_check, cloud_send, cli
+from moxi_rounds import checking, cloud_check, cloud_send, cli, quiet
 
 shared, me = Path(sys.argv[1]), sys.argv[2]
 load = cloud_send.modules.load
@@ -958,6 +1228,8 @@ cloud_send.modules.load = lambda name, *, interface=None: (
     SimpleNamespace(ok=True, api=SimpleNamespace(fire=fire), state="ok", reason="")
     if name == "cloud" else load(name, interface=interface))
 cloud_send.POLL_S = 0.2
+quiet._sleep = lambda _s: time.sleep(0.1)
+(shared / f"began-{me}-{time.time_ns()}").write_text("")
 pick = checking.run_pick
 
 def slow_pick(look, *, settings):
@@ -1052,3 +1324,24 @@ def test_a_second_check_goes_on_when_the_first_one_s_start_is_refused(two):
     assert len(events(two.path, cloud_check.REQUESTED)) == 1
     assert [one["outcome"] for one in events(two.path, cloud_send.SENT)] == [
         "refused", "started"]
+
+
+def test_a_real_process_that_waits_holds_no_install_up_and_starts_itself_again(two):
+    first = two.start("a")
+    two.until(lambda: "waiting for the result" in two.said("a"))
+    pending = quiet.write_pending(["update"])
+    try:
+        time.sleep(1)  # several of its reads
+        assert first.poll() is None and quiet.live_tickets() == []
+        assert check_line.holder(cloud_send.turn_lock("proj-a")) is None
+        assert len(list(two.shared.glob("began-a-*"))) == 1
+        two.answer()
+        time.sleep(0.5)
+        assert events(two.path, checking.RAN) == []
+    finally:
+        quiet.remove(pending.path)
+
+    assert first.wait(60) == 0
+    assert len(list(two.shared.glob("began-a-*"))) == 2
+    assert len(two.fired()) == len(events(two.path, cloud_check.REQUESTED)) == 1
+    assert len(events(two.path, checking.RAN)) == 1

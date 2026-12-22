@@ -96,7 +96,8 @@ process's start), and passes its ticket to the commands it runs (`quiet.passing`
 On a live pending or a changed record it gives the place back, waits until the
 update clears (`quiet.wait_clear`) and starts again fresh (`quiet.restart`: `exec`
 on POSIX, a child on Windows). Started nested under a live ticket
-(`quiet.TICKET_ENV`) it writes no ticket and does not wait.
+(`quiet.TICKET_ENV`) it writes no ticket and does not wait. A check that rounds sends to
+a cloud session holds its ticket only while it works, never while it waits (`cloud_send`).
 
 **The pre-check's gate.** Where the repo's check table names `precheck` (with
 `precheck_run` and `settings`, the pre-check's commands `prechecking` runs), a run of
@@ -1409,13 +1410,14 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
         # An asked-for fresh run looks for no run on record and waits only when told to.
         yields = if_due and not ask_again
         waits = wait_for_result or yields
-        run = (cloud_send.check if waits and not ask_again
-               and cloud_send.starts(settings, cloud_repo) else cloud_check.check)
-        options = ({"repo": cloud_repo} if run is cloud_send.check
-                   else {"again": ask_again, "wait": waits})
+        # Asking afresh and waiting too is a check rounds doesn't send.
+        sends = cloud_send.starts(settings, cloud_repo) and not (ask_again and waits)
+        run = cloud_send.check if sends else cloud_check.check
+        options = {"repo": cloud_repo, "stamp": gate["stamp"]} if sends else {}
         try:
             done = run(name, stage, by=by, settings=settings, home=home, slug=slug,
-                       if_due=yields, wait_s=wait_s, at=at, env=env, say=say, **options)
+                       again=ask_again, wait=waits, if_due=yields, wait_s=wait_s, at=at,
+                       env=env, say=say, **options)
             if done.ran is not None:
                 # A result on record ends its session, whoever recorded it.
                 cloud_send.Sessions(cloud_repo, env).remove(done.branch)
