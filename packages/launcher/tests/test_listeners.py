@@ -1409,6 +1409,26 @@ def test_a_run_without_the_queues_way_out_or_its_file_is_not_held(
     assert usage_stand_in.calls == []
 
 
+def test_a_stamped_file_that_is_not_the_runs_own_is_not_held(
+        conn, endpoint, usage_stand_in, tmp_path):
+    job = queued(conn, tmp_path)
+    launched_run(conn, job)
+    env = run_env(job, MOXI_USAGE_STOP_HANDOFF=str(tick.handoff_path(job, {"n": 2})))
+    assert listen_handoff.hold(Event("stop", "claude", CLAUDE_ID, env)) is None
+    assert usage_stand_in.calls == []
+
+
+def test_the_runs_own_file_in_another_spelling_is_held(
+        conn, endpoint, usage_stand_in, tmp_path):
+    job = queued(conn, tmp_path)
+    launched_run(conn, job)
+    own = tick.handoff_path(job, {"n": 1})
+    stamped = os.path.join(own.parent, "x", os.pardir, own.name)
+    env = run_env(job, MOXI_USAGE_STOP_HANDOFF=stamped)
+    assert listen_handoff.hold(Event("stop", "claude", CLAUDE_ID, env)) \
+        == listen_handoff.HOLD_TEXT.format(path=stamped)
+
+
 def test_a_launch_that_is_no_queue_jobs_is_not_held(conn, endpoint, usage_stand_in,
                                                      tmp_path):
     job = queued(conn, tmp_path, request_id="other")
