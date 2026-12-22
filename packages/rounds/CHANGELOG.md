@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The failures of a red run, for the lander and `moxi rounds check --systems`, are read
+  from each failed job's own log by its id, one after another within the read's one
+  bound; a run whose failed jobs don't all have an id is read by
+  `gh run view <run> --log-failed`. A job concluded `startup_failure` whose log
+  the host doesn't have counts as failed with no test named.
 - The lander holds a critical hold while a member at a level that runs alone is in the
   queue: no other batch is built, each running batch is let finish when its CI left is
   under the new `let_finish_minutes` (10 by default; 0 to 240) or else ended with its
