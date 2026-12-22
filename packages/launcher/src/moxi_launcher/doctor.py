@@ -48,6 +48,11 @@ has waited more than a day, when any `owner gone` folder or unfinished trash ent
 present, or when folders cannot be checked because the store is unreadable; `off` when
 `scratch.enabled` is off with nothing waiting, owner gone or unfinished; and `ok` otherwise.
 
+`scratch.codex-policy` is there only while the user's Codex `config.toml` sets an
+include-only `shell_environment_policy` (a non-empty `include_only`, or an include in
+`filters`), which keeps `MOXI_LAUNCHER_SCRATCH` out of every Codex tool shell (`warn`). A
+file that is missing or doesn't parse gives no row.
+
 `muse.api-key` is there only while `muse.use_api_key` is on (`ok`: which runs bill the
 person's Meta API key) or `META_API_KEY` is set with the setting off (`warn`: Muse launches
 don't get it).
@@ -156,6 +161,7 @@ QUEUE = "queue"
 QUEUE_PATH = "queue.path"
 RELAUNCH_FALLBACK = "relaunch.fallback"
 SCRATCH = "scratch"
+SCRATCH_CODEX_POLICY = "scratch.codex-policy"
 #: The restart of cache's watcher: by services where it runs the watcher, else by hand.
 RESTART = ("moxi services restart cache/watch, or without services stop moxi cache watch "
            "and start it again")
@@ -393,6 +399,8 @@ def rows(read: catalog.Reader | None = None) -> Iterator[Row]:
     yield queue_path_row()
     yield relaunch_fallback_row()
     yield scratch_row()
+    if (policy_row := scratch_policy_row()) is not None:
+        yield policy_row
     yield usage_store_row()
     yield from account_conflict_rows()
     if (service_row := account_service_row()) is not None:
@@ -649,6 +657,23 @@ def account_service_row() -> Row | None:
     return Row(MODULE, "account.service-env", "warn", detail,
                "remove CLAUDE_CONFIG_DIR from the launcher or queue service environment, "
                "then reinstall or restart that service")
+
+
+def scratch_policy_row(env: Mapping[str, str] | None = None) -> Row | None:
+    """Warn while the user's Codex `config.toml` sets an include-only shell environment
+    policy, which drops `MOXI_LAUNCHER_SCRATCH` from every Codex tool shell; None when it
+    sets none, or is missing or doesn't parse."""
+    from .compose import codex as codex_compose
+
+    found = codex_compose.user_config(os.environ if env is None else env)
+    if found.include_only is None:
+        return None
+    return Row(MODULE, SCRATCH_CODEX_POLICY, "warn",
+               f"{found.path} sets {found.include_only} in Codex's "
+               f"{codex_compose.SHELL_POLICY}, so a Codex session's tool shells don't get "
+               f"{scratch.SCRATCH_ENV}, its scratch folder; the launcher leaves the policy "
+               "as it is",
+               f"to let them have it, include {scratch.SCRATCH_ENV} in that policy")
 
 
 def own_key_row(env: Mapping[str, str] | None = None) -> Row | None:

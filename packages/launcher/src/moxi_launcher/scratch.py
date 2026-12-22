@@ -3,8 +3,17 @@ trash log retry, the `scratch` timer, and the `scratch list` / `scratch remove` 
 
 Each launch or queue job gets one folder directly under `<launcher cache dir>/scratch/`,
 marked with `.moxi-scratch` JSON naming its owner, its own folder name, this machine's
-host and when it was made. This module reads those folders and removes one only when
-every check holds, read in order, the first that fails keeping the folder:
+host and when it was made. `make` makes it, the last step before a launch's harness or
+a command job's command starts, after every check that can refuse the launch: a queue
+job's is `job-<seq>-<created_at digits>`, shared by every run of the job, and any other
+launch's `launch-<request id>`. The session finds its path in `SCRATCH_ENV`
+(`MOXI_LAUNCHER_SCRATCH`). A folder that can't be made ends the launch `failed` with
+`no-scratch`; something at the place that is not this job's own folder ends it
+`scratch-taken`, and is left as it is. Making a folder never removes anything but the
+folder it just made, when its marker could not be written.
+
+This module reads those folders and removes one only when every check holds, read in
+order, the first that fails keeping the folder:
 
 - D0. Every record was read: the launcher's store opens read-only without creating it,
   and both the launches and queue tables are readable. While it is missing or unreadable,
@@ -44,6 +53,7 @@ have passed since the run began.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import socket
@@ -72,6 +82,12 @@ SCRATCH_DIR = "scratch"
 TRASH_DIR = "trash"
 #: Marker file written inside every owned scratch folder.
 MARKER_NAME = ".moxi-scratch"
+#: The variable a launched session finds its scratch folder's absolute path in.
+SCRATCH_ENV = "MOXI_LAUNCHER_SCRATCH"
+#: The reasons a launch ends `failed` with when its scratch folder can't be made, or
+#: something else is at its place.
+NO_SCRATCH = "no-scratch"
+SCRATCH_TAKEN = "scratch-taken"
 #: Lock and sweep log files in the launcher's state directory.
 LOCK_FILE = "scratch.lock"
 LOG_FILE = "scratch-sweep.jsonl"
@@ -422,6 +438,120 @@ def read_marker(place: Path, *, expected_host: str | None = None) -> Marker | Ke
                     f"launch name {expected_name!r}")
     return Marker(kind=KIND_LAUNCH, name=name, host=marker_host, made_at=made_at,
                   made_at_s=made_at_s, request_id=request_id)
+
+
+# -- making a folder ---------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class JobOwner:
+    """The queue job a launch runs for, as its scratch folder and marker name it."""
+
+    seq: int
+    job_id: str
+    created_at: str
+
+
+class NotMade(Exception):
+    """A launch's scratch folder could not be made (`NO_SCRATCH`), or something is
+    already at its place that is not this job's own folder (`SCRATCH_TAKEN`)."""
+
+    def __init__(self, code: str, place: Path, problem: str):
+        self.code = code
+        self.place = place
+        self.problem = problem
+        super().__init__(problem)
+
+
+def place_of(request_id: str, job: JobOwner | None = None,
+             env: Mapping[str, str] | None = None) -> Path:
+    """Where the scratch folder of launch `request_id` goes: its queue job's
+    `job-<seq>-<digits>` when it runs for one (`job`), else `launch-<request id>`,
+    directly under `scratch_root(env)`. `env` is the launcher's own environment."""
+    name = (job_dir_name(job.seq, job.created_at) if job is not None
+            else launch_dir_name(request_id))
+    return scratch_root(env) / name
+
+
+def _marker_text(place: Path, request_id: str, job: JobOwner | None) -> str:
+    owner: dict[str, object] = (
+        {"kind": KIND_JOB, "seq": job.seq, "job_id": job.job_id,
+         "created_at": job.created_at} if job is not None
+        else {"kind": KIND_LAUNCH, "request_id": request_id})
+    data = {**owner, "name": place.name, "host": host(), "made_at": _iso(_now())}
+    return json.dumps(data, sort_keys=True) + "\n"
+
+
+def _job_scratch_dir(place: Path, job: JobOwner) -> str | None:
+    """Why what is at `place` is not job `job`'s own folder on this host, or None when
+    it is: a real directory whose marker names this job's seq, id and creation time."""
+    try:
+        found = os.lstat(place)
+    except OSError as exc:
+        return f"it can't be read: {exc.strerror or exc}"
+    if stat.S_ISLNK(found.st_mode) or owned.is_reparse_point(found):
+        return "it is a link or reparse point"
+    if not stat.S_ISDIR(found.st_mode):
+        return "it is not a directory"
+    marker = read_marker(place)
+    if isinstance(marker, Kept):
+        return marker.why
+    if (marker.kind != KIND_JOB or marker.seq != job.seq or marker.job_id != job.job_id
+            or marker.created_at != job.created_at):
+        return f"its {MARKER_NAME} names {marker.owner_label()}, not job {job.job_id}"
+    return None
+
+
+def make(request_id: str, job: JobOwner | None = None, *,
+         env: Mapping[str, str] | None = None) -> Path:
+    """Make launch `request_id`'s scratch folder (`place_of`) and its marker, and return
+    its path. The root is made private (`files.private_dir`); the folder is made with an
+    exclusive create, private to the user, and its marker written whole
+    (`files.atomic_write`).
+
+    A queue job's folder is shared by every run of the job: one already at the place is
+    reused when it is a real directory whose marker names this job on this host. Anything
+    else there, and anything at all at a launch's place, raises `NotMade` with
+    `SCRATCH_TAKEN`, and is left as it is. A folder that can't be made raises `NotMade`
+    with `NO_SCRATCH`; when only its marker can't be written, the marker (if there) and
+    the empty folder just made are taken back, by name. Nothing else is ever removed."""
+    place = place_of(request_id, job, env)
+    root = place.parent
+    try:
+        files.private_dir(root)
+        found = os.lstat(root)
+        if stat.S_ISLNK(found.st_mode) or owned.is_reparse_point(found):
+            raise PermissionError(f"{root} is a link or reparse point")
+    except OSError as exc:
+        raise NotMade(NO_SCRATCH, place, f"the scratch root {root} can't be made: "
+                                         f"{exc}") from exc
+    try:
+        os.mkdir(place, 0o700)
+    except FileExistsError:
+        if job is None:
+            raise NotMade(SCRATCH_TAKEN, place,
+                          f"{place} is already there, and a launch's folder is "
+                          "always new") from None
+        why = _job_scratch_dir(place, job)
+        if why is not None:
+            raise NotMade(SCRATCH_TAKEN, place,
+                          f"{place} is already there and is not this job's "
+                          f"folder: {why}") from None
+        return place
+    except OSError as exc:
+        raise NotMade(NO_SCRATCH, place, f"{place} can't be made: {exc}") from exc
+    marker_path = place / MARKER_NAME
+    try:
+        files.private_dir(place)
+        files.atomic_write(marker_path, _marker_text(place, request_id, job), mode=0o600)
+    except OSError as exc:
+        with contextlib.suppress(OSError):
+            os.unlink(marker_path)
+        with contextlib.suppress(OSError):
+            os.rmdir(place)
+        raise NotMade(NO_SCRATCH, place, f"the marker {marker_path} can't be "
+                                         f"written: {exc}") from exc
+    return place
 
 
 # -- D0: read-only store open ------------------------------------------------------------
@@ -1182,6 +1312,7 @@ __all__ = [
     "DONE_KEEP_DAYS_DEFAULT",
     "EVERY",
     "Entry",
+    "JobOwner",
     "KEEP_DAYS",
     "KEEP_DAYS_DEFAULT",
     "KEPT",
@@ -1196,6 +1327,8 @@ __all__ = [
     "MARKER_NAME",
     "MODULE",
     "Marker",
+    "NO_SCRATCH",
+    "NotMade",
     "OVERDUE_S",
     "QUIET_HOURS",
     "QUIET_HOURS_DEFAULT",
@@ -1203,6 +1336,8 @@ __all__ = [
     "REMOVAL",
     "REMOVED",
     "SCRATCH_DIR",
+    "SCRATCH_ENV",
+    "SCRATCH_TAKEN",
     "STATE_ENDED",
     "STATE_NOT_OURS",
     "STATE_OWNER_GONE",
@@ -1223,6 +1358,8 @@ __all__ = [
     "lock_path",
     "log_file",
     "main",
+    "make",
+    "place_of",
     "read_marker",
     "read_settings",
     "scratch_root",
