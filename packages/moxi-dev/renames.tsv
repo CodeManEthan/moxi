@@ -4424,6 +4424,7 @@ rounds	packages/rounds/src/moxi_rounds/queue_file.py	for line, event in enumerat
 rounds	packages/rounds/src/moxi_rounds/queue_file.py	key = (event.get("round"), event.get("stage"))	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/queue_file.py	members=tuple((str(one["round"]), str(one["stage"]), str(one["tip"]))	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/queue_file.py	name=str(event.get("round")), stage=str(event.get("stage")),	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/queue_read.py	recorded_round = field(job, "round")	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/queue_view.py	return (f"last landing: {landed.get('round')} {landed.get('stage')} at "	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/readback.py	if time is not None), default=None)	keep	default	default
 rounds	packages/rounds/src/moxi_rounds/readback.py	"record": ruling.record, "said": ruling.said,	keep	record	record
@@ -5486,6 +5487,7 @@ rounds	packages/rounds/tests/test_queue_main.py	{"event": queue_file.LANDED, "ro
 rounds	packages/rounds/tests/test_queue_main.py	return {"event": queue_file.LANDED, "round": name, "stage": "B1",	keep	round	round
 rounds	packages/rounds/tests/test_queue_main.py	assert [one["round"] for one in green["covers"]] == [OTHER]	keep	round	round
 rounds	packages/rounds/tests/test_queue_main.py	assert [one["round"] for one in queue().main_at(third)["covers"]] == [THIRD]	keep	round	round
+rounds	packages/rounds/tests/test_queue_read.py	return {"job_id": job_id, "state": state, "work_dir": work_dir, "round": name,	keep	round	round
 rounds	packages/rounds/tests/test_ratify_step.py	"after": []}, actor="planner")	use	actor=	by=
 rounds	packages/rounds/tests/test_ratify_step.py	"build": "0123456789abcdef"}, actor="planner")	use	actor=	by=
 rounds	packages/rounds/tests/test_ratify_step.py	-	name	folder	round_dir
@@ -5714,6 +5716,7 @@ rounds	packages/rounds/tests/test_step_launch.py	"round": ROUND, "stage": "B1", 
 rounds	packages/rounds/tests/test_step_launch.py	"round": ROUND, "stage": None, "step": "design",	keep	round	round
 rounds	packages/rounds/tests/test_step_launch.py	"round": ROUND, "stage": None, "step": "design", "role": "lead",	keep	round	round
 rounds	packages/rounds/tests/test_step_launch.py	"round": ROUND, "stage": None, "step": "verify-design", "role": "checker",	keep	round	round
+rounds	packages/rounds/tests/test_step_launch.py	assert [row["round"] for row in api.queue_work()] == [	keep	round	round
 rounds	packages/rounds/tests/test_step_reports.py	actor="planner")	use	actor=	by=
 rounds	packages/rounds/tests/test_step_reports.py	built	name	folder	round_dir
 rounds	packages/rounds/tests/test_step_reports.py	folded	name	folder	round_dir

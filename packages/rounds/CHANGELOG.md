@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `moxi rounds next` reads the launcher's queue once for a round with an open build:
+  each group of such a stage lists the open queue jobs of its step and those that
+  failed since the build's commission (`jobs`; `queue: job X running`), an open `fix`
+  job makes `verify-build` wait, and a stage whose check waits while its re-check is
+  ready gets a group for each, which `queue_work` now gives. Without the launcher, or
+  where it can't be read, `next` says `queue: not read (...)` once and nothing else
+  changes. Interface 13 adds `next_line(name, stage=None)`, one line of what is next
+  and who must act. The notice pass reads the queue through the same reader.
 - The rounds notice pass tells work that started and then sat free, once it has been
   untouched for `defaults.stall_notice_minutes`. A stage nobody has taken up is not a
   stall. The queue owner gets every stall of a pass in one message, and each round's
