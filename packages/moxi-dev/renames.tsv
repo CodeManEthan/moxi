@@ -9235,6 +9235,7 @@ launcher	packages/launcher/src/moxi_launcher/doctor.py	word = "folder" if len(ov
 launcher	packages/launcher/src/moxi_launcher/doctor.py	word = "folder" if len(gone) == 1 else "folders"	keep	folder	folder
 launcher	packages/launcher/src/moxi_launcher/doctor.py	word = "folder" if len(unfinished) == 1 else "folders"	keep	folder	folder
 launcher	packages/launcher/tests/test_scratch.py	@pytest.mark.parametrize(("changed", "check"), [	keep	changed	changed
+launcher	packages/launcher/tests/test_snapshot_row.py	stop.set()	keep	set	set
 launcher	packages/launcher/tests/test_first_text_live.py	home_dir = Path(os.environ["HOME"])	keep	HOME	HOME
 launcher	packages/launcher/tests/test_first_text_live.py	home_file = Path(os.environ["HOME"]) / "homefile.txt"	keep	HOME	HOME
 rounds	packages/rounds/src/moxi_rounds/step_launch.py	said = {"round": found.name, "stage": stage, "due": False, "reason": None,	keep	round	round
