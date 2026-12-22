@@ -6,7 +6,7 @@
   hold Claude Code hooks, which Copilot runs in a folder it trusts with no per-run switch to
   stop them, and the events they hook.
 - `moxi doctor turns` no longer warns about the own settings of a harness that isn't installed here;
-  its ACP rows read `off` there.
+  a row that would warn reads `off` there and says so.
 - `touched_files` reads a Copilot `Write` and `Edit` from `path` and `file_text` or
   `new_str`, and a Muse `write_file` and `edit_file` from `path` and `content` or
   `replace`.
