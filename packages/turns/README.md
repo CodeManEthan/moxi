@@ -293,12 +293,28 @@ session: the host then lists the subagent in `agents` with its title, puts its c
 requests under its `agent_id`, keeps its text out of the turn's answer, and judges its
 request as a subagent's call by the tool's own name, so the forced ask's "allow once" is
 never given for it and it reaches the guards, then you. A question goes under the subagent
-whose open call it names. A subagent reads `running` while a prompt runs; once the prompt's
+whose open call it names. A subagent reads `running` while a prompt runs, except one working
+on in a later prompt, which reads `unknown`; once the prompt's
 response comes it reads `unknown`, since OpenCode says nothing of a subagent's end and it may
 still run, and `unknown` doesn't keep the session busy. The other mark says OpenCode is
 retrying a failed model request: the chat shows one line that changes while it retries, and
 says how it ended. OpenCode can change either mark without warning; the session then reads as
 it does without it.
+
+Where `initialize` reports a 2.x version, OpenCode can begin work by itself after a prompt
+has ended, when a background subagent ends, and no frame marks that work's end. The main
+agent's work that comes more than 500 ms after a turn closed opens a turn; what comes sooner
+belongs to the turn that closed, and work that began sooner opens its turn with its first
+piece past that. A longer wait would hide the start of such a turn, and a shorter one would
+let a late piece open a turn you then release. The turn stays open until you press Release:
+while it is open, Cancel is sent to OpenCode, which may not stop that work, and a message
+sent only if the session is idle doesn't go in. A release while OpenCode still works lets its
+next piece open another turn. A subagent's update opens no turn, nor does its permission
+request or question, which opens an interaction. On 2.x the host also lists a subagent from
+the main agent's `subagent` call; a subagent's call still open at a prompt's response or a
+release reads `unknown`; and a question that names no call goes under the one listed subagent
+whose title comes before a `: ` of its message, and is judged as the main agent's. Any other
+version, one that can't be read included, works as 1.19.5 does.
 
 Muse Code runs as `muse acp` (tested on 1.5.1). For each launch the host writes a
 hook file of its own and names it with `-c managed_hooks_path`, beside your hooks and the

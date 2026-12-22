@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- On an OpenCode that reports a 2.x version, work OpenCode begins by itself after a prompt
+  has ended opens a turn the Sessions page can release, once 500 ms have passed since the
+  last turn closed; Cancel is sent to it, and a message sent only if the session is idle
+  is refused until the turn is released. A subagent is listed from the call that starts
+  it, a subagent's call still open when its prompt ends or the turn is released reads
+  `unknown`, and a question that names no call goes under the one subagent whose title
+  starts it. Any other version works as before.
 - `touched_files` reads a Copilot `Write` and `Edit` from `path` and `file_text` or
   `new_str`, and a Muse `write_file` and `edit_file` from `path` and `content` or
   `replace`.

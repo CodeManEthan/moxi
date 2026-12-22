@@ -604,6 +604,7 @@ class AcpHost(Harness):
         self.protocol_version = selected
         self.agent_info = initialized.get("agentInfo") \
             if isinstance(initialized.get("agentInfo"), dict) else {}
+        self._take_agent_fields()
         self.agent_capabilities = initialized.get("agentCapabilities") \
             if isinstance(initialized.get("agentCapabilities"), dict) else {}
         auth = initialized.get("authMethods")
@@ -1276,6 +1277,7 @@ class AcpHost(Harness):
             self._turn_id = None
             self._turn_self_started = False
             self._last_closed_at = time.monotonic()
+        self._settle_marks()
         self.endpoint.turn_ended(turn_id, "answer")
         self._chat.add("moxi", text="ended by you", event="release",
                        session_id=self.session_id, turn_id=turn_id)
@@ -1932,14 +1934,16 @@ class AcpHost(Harness):
         if params.get("mode", "form") != "form":
             raise AcpError(-32601, "only form elicitation is offered")
         schema = params.get("requestedSchema")
+        placed = self._question_by_title(params)
         record = self._open_interaction(
             "question", str(params.get("message") or "question"), {},
             None, schema if isinstance(schema, dict) else {},
-            params.get("sessionId"), self._question_child(params))
+            params.get("sessionId"), self._question_child(params) or placed)
         reply = Reply()
         with self._lock:
             self._replies[str(record["interaction"])] = reply
-        self._judge_question(record)
+        # Its place is only where it is shown: it is judged as the main agent's.
+        self._judge_question(record if placed is None else {**record, "agent_id": None})
         return reply
 
     def _judge_question(self, record: dict) -> None:
@@ -2032,6 +2036,7 @@ class AcpHost(Harness):
         if kind == "tool_call" and self.profile.starts_background is not None \
                 and not self._replaying and self.profile.starts_background(update):
             self._background = True
+        self._note_started_child(update)
         if kind in ("tool_call", "tool_call_update"):
             self._remember_call(update)
         queued, turn_id = self._route_update(update, session_id=session_id)
@@ -2206,6 +2211,55 @@ class AcpHost(Harness):
             child = self._child_calls.get(call_id) if isinstance(call_id, str) else None
             return child if child in self._children else None
 
+    def _note_started_child(self, update: Mapping[str, object]) -> None:
+        """List the subagent a main agent's call starts, where the profile reads one from
+        the call: `running` while a turn is open, else `unknown`, as from a child mark. One
+        already listed keeps its title and parent. Read before a call that ends is
+        forgotten (`_remember_call`), since its last update names neither the tool nor the
+        title."""
+        reader = self.profile.child_started
+        call_id = update.get("toolCallId")
+        if reader is None or not isinstance(call_id, str) \
+                or update.get("sessionUpdate") not in ("tool_call", "tool_call_update") \
+                or self._agent_of(update) is not None:
+            return
+        with self._lock:
+            if self._replaying:
+                return
+            call = {**self._calls.get(call_id, {}),
+                    **{k: v for k, v in update.items() if v is not None}}
+        found = reader(call)
+        if found is None:
+            return
+        child, title = found
+        with self._lock:
+            if child == self.session_id or child in self._own_session_ids:
+                return
+            old = self._children.get(child)
+            running = self._turn_id is not None
+            self._marked_children.add(child)
+            self._children[child] = Agent(
+                child, "subagent", "running" if running else "unknown",
+                final=False if running else None,
+                description=(old.description if old else None) or title,
+                parent_id=old.parent_id if old else None)
+
+    def _question_by_title(self, params: Mapping[str, object]) -> str | None:
+        """The subagent a question that names no call is shown under, where the profile
+        says subagents are told of only during their prompt: the one listed subagent whose
+        whole title is the text before a `: ` of its message. None where no listed subagent,
+        or more than one, fits."""
+        message = params.get("message")
+        if not self.profile.children_told_in_prompt \
+                or params.get("toolCallId") is not None or not isinstance(message, str) \
+                or params.get("sessionId") not in (None, self.session_id):
+            return None
+        before = {message[:at] for at in range(len(message)) if message.startswith(": ", at)}
+        with self._lock:
+            fits = [child.id for child in self._children.values()
+                    if child.kind == "subagent" and child.description in before]
+        return fits[0] if len(fits) == 1 else None
+
     def _retry_text(self, state: str, attempt: int, message: str) -> str:
         first = next((line.strip() for line in message.splitlines() if line.strip()), "")
         what = {"retrying": "is retrying a failed request (attempt {n})",
@@ -2269,6 +2323,28 @@ class AcpHost(Harness):
             if line["state"] == "retrying":
                 self._chat.change(item_id, state="ended", text=self._retry_text(
                     "ended", line["attempt"], line["message"]))
+        self._settle_child_calls()
+
+    def _settle_child_calls(self) -> None:
+        """Where the profile says a subagent is told of only during its prompt, each call
+        of a subagent still open is settled with it: its chat item reads `unknown`, which
+        says neither that it finished nor that it runs. A later update for the call changes
+        the item again. A call of the main agent's own is left as it is."""
+        if not self.profile.children_told_in_prompt:
+            return
+        with self._lock:
+            calls, self._child_calls = self._child_calls, {}
+            sid = self.session_id
+        for call_id in calls:
+            self._chat.change(f"tool:{sid}:{call_id}", status="unknown")
+
+    def _take_agent_fields(self) -> None:
+        """Set, once, the profile's fields that differ for the agent `initialize` reported
+        (`Profile.agent_fields`), before the host offers its capabilities."""
+        rule = self.profile.agent_fields
+        changed = {} if rule is None else rule(self.agent_info)
+        if changed:
+            self.profile = replace(self.profile, **changed)
 
     # -- chat and options -------------------------------------------------------
 
