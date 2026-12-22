@@ -117,6 +117,16 @@ def trust(**kw) -> FakeDialog:
                       ["", " Enter to confirm · Esc to cancel"], **kw)
 
 
+def trust_new(**kw) -> FakeDialog:
+    """The folder trust screen in its 2.1.353 wording, its "Learn more" line wrapped to the
+    fake pane's width."""
+    return FakeDialog([" Trust this folder?", "", " /work/proj", "",
+                       " Files here can run code without asking. Learn more:",
+                       " https://code.claude.com/docs/en/permissions", ""],
+                      ["No, exit", "Yes, I trust this folder"],
+                      ["", " enter to confirm · esc to cancel"], **kw)
+
+
 def dev(**kw) -> FakeDialog:
     return FakeDialog(["  WARNING: Loading development channels", ""],
                       ["1. I am using this for local development", "2. Exit"],
@@ -148,6 +158,30 @@ def test_the_trust_screen_gets_one_down_then_enter_on_the_settled_read():
     # Enter went after the redraw, on the option, with the new row held 0.3 s.
     assert marked_at_enter == 1
     assert enter_at >= down_at + pane.delay + answer.SETTLE_GAP
+
+
+def test_the_new_trust_screen_gets_one_down_then_enter():
+    pane = trust_new()
+    done = drive(pane, CLAUDE_TRUST_DIR, 5)
+    assert (done.outcome, done.why) == ("gone", "")
+    assert pane.sent() == ["Down", "Enter"]
+    (down_at, _, _), (enter_at, _, marked_at_enter) = pane.keys
+    assert marked_at_enter == 1
+    assert enter_at >= down_at + pane.delay + answer.SETTLE_GAP
+
+
+def test_the_new_trust_screen_with_the_marker_on_the_option_is_enter_alone():
+    pane = trust_new(marked=1)
+    done = drive(pane, CLAUDE_TRUST_DIR, 5)
+    assert (done.outcome, done.why) == ("gone", "")
+    assert pane.sent() == ["Enter"] and pane.keys[0][2] == 1
+
+
+def test_the_trust_screen_with_the_marker_on_the_option_is_enter_alone():
+    pane = trust(marked=1)
+    done = drive(pane, CLAUDE_TRUST_DIR, 5)
+    assert (done.outcome, done.why) == ("gone", "")
+    assert pane.sent() == ["Enter"]
 
 
 def test_the_bypass_warning_gets_one_down_then_enter():
@@ -341,7 +375,8 @@ def test_a_gone_screen_whose_pane_dies_after_enter_is_a_mismatch():
 
 
 def test_one_call_presses_enter_at_most_once():
-    for make, screen, wait in ((trust, CLAUDE_TRUST_DIR, 5), (dev, CLAUDE_DEV_CHANNELS, 5),
+    for make, screen, wait in ((trust, CLAUDE_TRUST_DIR, 5), (trust_new, CLAUDE_TRUST_DIR, 5),
+                               (dev, CLAUDE_DEV_CHANNELS, 5),
                                (exit_dialog, CLAUDE_EXIT_DIALOG, 0)):
         pane = make(on_enter="ignore")
         drive(pane, screen, wait)

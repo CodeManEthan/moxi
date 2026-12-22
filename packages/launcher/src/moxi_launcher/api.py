@@ -523,6 +523,10 @@ class LaunchRequest:
     #: not: its session is stamped with it (`queue_foreground.QUEUE_JOB_ENV`). None for
     #: every other launch.
     queue_job: str | None = None
+    #: Whether the run queue made this launch, set only by the queue, on every agent run it
+    #: launches: the slot target then refuses or ends it at a startup screen instead of
+    #: leaving its session there for a person.
+    queued: bool = False
     #: A fresh child launch's mark (`ChildMark`): its row records it, its stamps go on
     #: the launch, and its kind reads `child`. None for a launch no child firing made.
     child: ChildMark | None = None
@@ -831,7 +835,8 @@ def launch(request, *, env: Mapping[str, str] | None = None,
             respawn=bool(getattr(request, "respawn", False)),
             chain=_chain(conn, request, rid),
             desktop=reading is not None
-            and reading.state == signin_mod.SIGNED_IN_KEYCHAIN))
+            and reading.state == signin_mod.SIGNED_IN_KEYCHAIN,
+            queued=bool(getattr(request, "queued", False))))
         result = _result(composition, rid, session_id, started, warnings, base)
         if reading is not None:
             result = dataclasses.replace(result, signin=reading.as_dict())
@@ -2022,8 +2027,8 @@ def _with_ids(request, harness: str, target: str = ""):
                                    session_id=session_id)
     names = ("seat", "project_preset", "typed", "extra", "off_posture", "from_page",
              "left_out", "filled", "cwd", "actor", "stamps", "children", "reuse", "append_flags",
-             "stable_prefix", "context_handoff", "queue_stop", "queue_job", "child",
-             "queue_dirs", "queue_dirs_line")
+             "stable_prefix", "context_handoff", "queue_stop", "queue_job", "queued",
+             "child", "queue_dirs", "queue_dirs_line")
     given = {name: getattr(request, name, None) for name in names}
     request_id = getattr(request, "request_id", None) or str(uuid.uuid4())
     session_id = getattr(request, "session_id", None)

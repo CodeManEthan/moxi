@@ -141,6 +141,7 @@ from __future__ import annotations
 import logging
 import os
 import sqlite3
+import sys
 import time
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -841,21 +842,35 @@ def host_report(session_id: str, *, turns: Any = LOOK) -> dict[str, Any]:
     return {key: info[key] for key in HOST_REPORT_KEYS if info.get(key) is not None}
 
 
+#: The variables that place the home folder on this system, as `moxi.paths.home` reads
+#: them.
+_HOME_NAMES = ("USERPROFILE", "HOMEPATH") if sys.platform == "win32" else ("HOME",)
+
+
 def claude_projects(cache: Any, row: store.LaunchRow) -> str | None:
     """The projects root a Claude launch writes its transcripts under, by cache's
     `projects_root` over the launch's own `CLAUDE_CONFIG_DIR` (and `HOME`) as its row
-    records them; None when the row records no `CLAUDE_CONFIG_DIR`, so cache reads the
-    root it is configured with."""
-    recorded = {name: value for name, value in (row.base_env or {}).items()
-                if value is not None}
+    records them. A Claude launch whose row recorded its environment without
+    `CLAUDE_CONFIG_DIR` (or with it empty) wrote under `~/.claude` of the home that
+    environment names, whatever this process's own `CLAUDE_CONFIG_DIR` is.
+
+    None, so cache reads the root it is configured with, when the row recorded no
+    environment (a row made before the record, or an empty record), recorded the
+    variable as set with its value not kept (None), or names no home; and for another
+    harness's row that records no `CLAUDE_CONFIG_DIR`."""
+    base = row.base_env or {}
+    recorded = {name: value for name, value in base.items() if value is not None}
     variable = harness_table.built_in()["claude"].own_dir_env
     config = recorded.get(variable) or row.env.get(variable)
-    rule = getattr(cache, "projects_root", None)
-    if not config or rule is None:
+    if getattr(cache, "projects_root", None) is None:
         return None
     launch_env = dict(row.env)
     launch_env.update(recorded)
-    launch_env[variable] = config
+    if config:
+        launch_env[variable] = config
+    elif not (base and base.get(variable, "") is not None and row.harness == "claude"
+              and any(launch_env.get(name) for name in _HOME_NAMES)):
+        return None
     home = harness_table.own_dir("claude", launch_env)
     assert home is not None
     return str(home / "projects")

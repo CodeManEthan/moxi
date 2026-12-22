@@ -104,10 +104,12 @@ for line in sys.stdin:
                 Path(mark["path"]).write_text(
                     mark["value"] if how == "right" else "wrong", encoding="utf-8")
         bad = os.environ.get("FAKE_ACP_BAD")
+        # The version it reports, as JSON: null leaves the version out.
+        version = json.loads(os.environ.get("FAKE_ACP_AGENT_VERSION", '"1.0"'))
         result(request_id, {
             "protocolVersion": 2 if bad == "version" else 1,
             "agentInfo": {"name": "other-agent" if bad == "name" else "moxi-test-acp",
-                          "version": "1.0"},
+                          **({} if version is None else {"version": version})},
             "agentCapabilities": {
                 "loadSession": True,
                 "sessionCapabilities": {"close": {}, "resume": {}}

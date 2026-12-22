@@ -41,7 +41,7 @@ path, the round's lock held only to read and to append:
    parent's tree is the tip's tree, the commit changes `CLOUD-CHECK.json` and nothing
    else, its message holds `[skip ci]`, and the file is a JSON object whose `tip` and
    `base` are `T` and `B`; any other head is unusable, said with why, and nothing is
-   recorded. A character of the file that can't be stored is replaced (`_storable`).
+   recorded. A character of the file that can't be stored is replaced (`storable`).
 4. **Judge and record.** The result is the build's check: nothing after it runs what it
    skipped. So it is green (`not_green` gives no reason) when its `exit` is 0 or 1,
    `failed_ids` is empty, `packages` names at least one package, and every environment
@@ -346,22 +346,22 @@ def _git(argv: list[str], cwd: Path, *, ok: tuple[int, ...] = (0,)) -> tuple[int
     return done.returncode, (done.stdout or b"").decode(errors="replace")
 
 
-def _storable(value):
+def storable(value):
     """`value`, read from JSON, with each character UTF-8 can't encode (a lone surrogate,
     which JSON can escape) replaced by U+FFFD in every text and key, so that it can be
     recorded and printed. Keys that would then be the same stay apart."""
     if isinstance(value, str):
         return re.sub("[\ud800-\udfff]", "\ufffd", value)
     if isinstance(value, list):
-        return [_storable(one) for one in value]
+        return [storable(one) for one in value]
     if not isinstance(value, dict):
         return value
     kept: dict = {}
     for key, one in value.items():
-        key = _storable(key)
+        key = storable(key)
         while key in kept:
             key += "\ufffd"
-        kept[key] = _storable(one)
+        kept[key] = storable(one)
     return kept
 
 
@@ -406,7 +406,7 @@ def read_result(cwd: Path, *, remote: str, branch: str, tip: str, base: str) -> 
     except GitError as exc:
         raise ReadFailed(list(exc.argv), exc.reason) from None
     try:
-        data = _storable(json.loads(text))
+        data = storable(json.loads(text))
     except (ValueError, RecursionError):
         data = None
     if not isinstance(data, dict):
@@ -514,7 +514,8 @@ class CloudChecked:
     or `unfinished`. `request` is the request read or made, `ran` the `check.ran` by the
     cloud or the `check.unfinished` for it (recorded now, or before when `already`),
     `read` what the branch held, `why` what keeps it from green or makes it pending, `waited_s` how long a `wait` read for,
-    and `failed` the after-append callbacks that raised."""
+    `failed` the after-append callbacks that raised, and `sends` whether rounds itself
+    sends the project's checks (`cloud_check.start`), so `--wait` sends a request."""
 
     name: str
     stage: str
@@ -529,6 +530,7 @@ class CloudChecked:
     already: bool = False
     waited_s: float = 0.0
     failed: tuple = ()
+    sends: bool = False
 
     @property
     def passed(self) -> bool:
@@ -653,10 +655,13 @@ def check(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
 
 def _once(name: str, stage: str, *, by: str, settings, home: folders.Home, slug: str,
           again: bool, wait_s: float, at: str | None, env, say,
-          picked: set[tuple[str, str]], if_due: bool) -> CloudChecked:
+          picked: set[tuple[str, str]], if_due: bool,
+          pinned: tuple[str, str] | None = None) -> CloudChecked:
     """One pass of `check`: ask, or read once. `picked` holds each tip and merge-base
     whose pick was read and sends the build to the cloud; this pass adds its own. With
-    `if_due` it raises `checking._AlreadyChecked` for a run on record at the tip."""
+    `if_due` it raises `checking._AlreadyChecked` for a run on record at the tip. With
+    `pinned`, a tip and its merge-base, it asks for nothing: it reads the newest request
+    there, and refuses a build that is no longer there or has none."""
     where = write.Where(home.project, home.rounds_dir, slug)
     command = f"moxi rounds check {name} {stage}"
     found = _Found()
@@ -674,6 +679,10 @@ def _once(name: str, stage: str, *, by: str, settings, home: folders.Home, slug:
             return look.unmet
         if not again:
             found.request = asked_at(view.state, stage, tip=look.tip, base=look.merge_base)
+        if pinned is not None and (found.request is None or
+                                   pinned != (look.tip, look.merge_base)):
+            return Unmet(f"the build is no longer at {pinned[0][:12]} with a check asked "
+                         "there, so nothing is recorded", command)
         if found.request is not None:
             found.recorded = result_of(view.state, stage, found.request)
         return None
@@ -803,4 +812,4 @@ __all__ = ["REQUESTED", "UNFINISHED_EVENT", "NOTES_CHARS", "RESULT_FILE", "SKIP_
            "open_request", "open_requests", "every_open_request", "why_not", "Read",
            "ReadFailed", "read_result", "not_green", "is_unfinished", "why_unfinished",
            "not_run_there", "KeptHere", "why_here", "CloudChecked",
-           "check", "refuse_elsewhere"]
+           "check", "refuse_elsewhere", "storable"]

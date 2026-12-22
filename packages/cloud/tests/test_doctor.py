@@ -170,7 +170,15 @@ def test_memory_export_without_memory(monkeypatch):
     assert row.state == "off" and row.needs == "memory"
 
 
-@pytest.mark.skipif(os.name == "nt", reason="memory runs on Linux and macOS only")
+def test_memory_export_is_off_on_windows(monkeypatch):
+    monkeypatch.setattr(modules, "available", lambda name: True)
+    monkeypatch.setattr(doctor.os, "name", "nt")
+    row = doctor.memory_export_row()
+    assert (row.state, row.detail) == ("off", "moxi cloud start leaves the memory export "
+                                              "out on Windows, so this row is off")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the doctor's memory export row is off on Windows")
 def test_memory_export_dirs(tmp_path):
     config.change_table("cloud", "repos.acme/api", "set",
                         '{ memory_repo = "acme/api-memory" }', by="test")

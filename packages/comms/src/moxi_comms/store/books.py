@@ -11,6 +11,12 @@ The daemon is the only writer. Each method below is one `BEGIN IMMEDIATE` transa
 so a failure inside one lands none of it. The connection is one per daemon, used from
 any of its threads under this object's lock.
 
+A message sent into the terminal of a session that takes texts itself has no row: its
+`hands` row holds it (`take_hand`) until it shows there (`end_seen`), the message goes
+back to its row (`put_back`), or a person lets it go (`choose`). Each of those moves is
+one transaction, so the message is always in exactly one of the two tables. `add` and
+`hand` make no row for a name that has a `hands` row of the message and no row.
+
 The cursor is the daemon's: at each turn end it moves to the lower of the highest id the
 name has ever acked and one below the lowest id that still has a row for the name, and
 it never goes back. The highest acked id is kept across acks, so acking H while a lower
@@ -76,6 +82,9 @@ BEHIND = "cursor-behind-it"
 #: Not the cursor's own: the message has a row for the name. `explain` checks it before
 #: the cursor, so a message with a row never reads `cursor-behind-it`.
 WAITING = "waiting"
+#: Nor this: the message was sent into the name's terminal and hasn't shown there (an
+#: open `hands` row). `explain` checks it before the rows and the cursor.
+UNSEEN = "sent-not-shown"
 
 #: One sentence per reason, in the terms of the person reading it at a terminal because
 #: an agent went quiet. `moxi comms explain` prints these verbatim.
@@ -92,6 +101,10 @@ REASONS = {
     WAITING: (
         "This message waits in the name's rows for its next release point: its next "
         "session start, /clear, compaction, or a turn of its own on a warm cache."),
+    UNSEEN: (
+        "This message was sent into the name's terminal and hasn't shown there. It isn't "
+        "sent again by itself: it stays sent until it shows, or someone sends it again "
+        "or lets it go (moxi comms unseen), wherever the cursor stands."),
 }
 
 
@@ -135,13 +148,68 @@ class Opened:
 @dataclass(frozen=True)
 class Withdrawn:
     """`withdraw`'s answer: the names the message was withdrawn from, the names that
-    had it in a digest, the names whose row expired first, and whether anything was
-    written."""
+    had it in a digest, the names whose row expired first, whether anything was
+    written, and the names whose open hand of it keeps the withdrawal (`handed`)."""
 
     withdrawn: list
     delivered: list
     expired: list
     written: bool
+    handed: list = ()
+
+
+#: An open hand's state, beside the ways a hand ends (`schema.HAND_ENDS`).
+OPEN = "open"
+SEEN = "seen"
+REFUSED = "refused"
+NEVER_HAD_IT = "never-had-it"
+SENT_AGAIN = "sent-again"
+LET_GO = "let-go"
+#: The ends that put a message back in its name's queue.
+PUT_BACK = (REFUSED, NEVER_HAD_IT, SENT_AGAIN)
+
+_HAND_COLUMNS = ("id, message_id, name, launch, adapter, binding_id, queued_at, sent_at, "
+                 "told_at, told_to, ended_at, ended, ended_by, refused, withdrawn_at")
+
+
+@dataclass(frozen=True)
+class Hand:
+    """One `hands` row: one time a message was sent into a session's terminal."""
+
+    id: int
+    message_id: str
+    name: str
+    launch: str
+    adapter: str
+    binding_id: int | None
+    queued_at: str
+    sent_at: str
+    told_at: str | None
+    told_to: str | None
+    ended_at: str | None
+    ended: str | None
+    ended_by: str | None
+    refused: str | None
+    withdrawn_at: str | None
+
+    @property
+    def state(self) -> str:
+        return OPEN if self.ended is None else self.ended
+
+    @property
+    def is_open(self) -> bool:
+        return self.ended_at is None
+
+
+@dataclass(frozen=True)
+class Moved:
+    """What a move of a hand came to: the hand as it stands after it, whether this move
+    ended it (False: it had ended before, and nothing changed), and the reason it went
+    to `dropped` instead of back to its row (`withdrawn` or `expired`), or None."""
+
+    hand: Hand
+    moved: bool
+    dropped: str | None = None
 
 
 @dataclass(frozen=True)
@@ -312,21 +380,27 @@ class Books:
                          (META_ROUTED_THROUGH, str(mid)))
 
     def held_ids(self) -> set:
-        """Every message id with a row for any name: what retention keeps."""
+        """Every message id with a row for any name, or an open hand: what retention
+        keeps."""
         with self._lock:
-            got = self._conn.execute("SELECT DISTINCT message_id FROM queue").fetchall()
+            got = self._conn.execute(
+                "SELECT message_id FROM queue UNION "
+                "SELECT message_id FROM hands WHERE ended_at IS NULL").fetchall()
         return {str(r[0]) for r in got}
 
     # ------------------------------------------------------------------ routing
     def add(self, name: str, message_id, *, held: bool = False, binding_id=None) -> bool:
         """One row: `waiting`, or `handed` to `binding_id`. A row the name already has
         becomes `waiting` again when `binding_id` is None (a push that failed), and is
-        otherwise left as it is. True when the row is new or changed."""
+        otherwise left as it is. No row is made for a name with a `hands` row of the
+        message. True when the row is new or changed."""
         mid = int(message_id)
         state = WAITING if binding_id is None else HANDED
         with self._lock, self._write() as conn:
             row = conn.execute("SELECT state FROM queue WHERE name = ? AND message_id = ?",
                                (name, mid)).fetchone()
+            if row is None and _has_hand(conn, name, mid):
+                return False
             if row is None:
                 conn.execute(
                     "INSERT INTO queue(name, message_id, queued_at, held, state, "
@@ -341,7 +415,8 @@ class Books:
         return False
 
     def hand(self, name: str, message_id, binding_id) -> None:
-        """A row handed to a binding: `handed` to it, made if the name had none."""
+        """A row handed to a binding: `handed` to it, made if the name had none and has
+        no `hands` row of the message."""
         mid = int(message_id)
         with self._lock, self._write() as conn:
             cur = conn.execute("UPDATE queue SET state = 'handed', binding_id = ?, "
@@ -350,8 +425,9 @@ class Books:
             if cur.rowcount == 0:
                 conn.execute(
                     "INSERT OR IGNORE INTO queue(name, message_id, queued_at, state, "
-                    "binding_id) VALUES (?, ?, ?, 'handed', ?)",
-                    (name, mid, self._now(), binding_id))
+                    "binding_id) SELECT ?, ?, ?, 'handed', ? WHERE NOT EXISTS (SELECT 1 "
+                    "FROM hands WHERE name = ? AND message_id = ?)",
+                    (name, mid, self._now(), binding_id, name, mid))
 
     def drop(self, name: str, ids) -> int:
         """Delete rows nobody can take (an `agent-N`'s, a send-only name's)."""
@@ -456,10 +532,12 @@ class Books:
         """The author's delete, in one transaction ordered against `open_digest` by
         `BEGIN IMMEDIATE`: every row of the message that was never in a digest is
         deleted with a `withdrawn` row in `dropped`, each name in `unrouted` (routing
-        hasn't reached it yet) gets its `withdrawn` row, and the message is marked
-        withdrawn. Names whose row has been in a digest had it delivered. When nothing
-        can be withdrawn (no undelivered row and no unrouted name, and the message was
-        not withdrawn before), nothing is written."""
+        hasn't reached it yet) that never had a hand of the message gets its `withdrawn`
+        row, and the message is marked withdrawn. Names whose row has been in a digest
+        had it delivered. A name with an open hand of the message keeps the withdrawal on
+        its hand (`handed`), and nothing else of it changes: it counts if the message is
+        put back, and not if it is seen. When nothing can be withdrawn (no undelivered row and no unrouted name,
+        and the message was not withdrawn before), nothing else is written."""
         mid = int(message_id)
         at = at or self._now()
         with self._lock, self._write() as conn:
@@ -467,15 +545,21 @@ class Books:
                                 "message_id = ? ORDER BY name", (mid,)).fetchall()
             before = {r[0]: r[1] for r in conn.execute(
                 "SELECT name, reason FROM dropped WHERE message_id = ?", (mid,))}
+            handed = [r[0] for r in conn.execute(
+                "SELECT name FROM hands WHERE message_id = ? AND ended_at IS NULL "
+                "ORDER BY name", (mid,))]
+            conn.execute("UPDATE hands SET withdrawn_at = ? WHERE message_id = ? AND "
+                         "ended_at IS NULL AND withdrawn_at IS NULL", (at, mid))
             withdrawn = [n for n, once in rows if not once]
             delivered = [n for n, once in rows if once]
             fresh = [n for n in unrouted if n not in before and n not in withdrawn
-                     and n not in delivered]
+                     and n not in delivered and not _has_hand(conn, n, mid)]
             again = sorted(n for n, why in before.items() if why == WITHDRAWN)
             if not withdrawn and not fresh and not again:
                 return Withdrawn(withdrawn=[], delivered=delivered,
                                  expired=sorted(n for n, why in before.items()
-                                                if why == EXPIRED), written=False)
+                                                if why == EXPIRED), written=False,
+                                 handed=handed)
             for n in withdrawn + fresh:
                 conn.execute("INSERT OR REPLACE INTO dropped(message_id, name, reason, at) "
                              "VALUES (?, ?, ?, ?)", (mid, n, WITHDRAWN, at))
@@ -486,7 +570,7 @@ class Books:
         return Withdrawn(withdrawn=sorted(set(withdrawn + fresh + again)),
                          delivered=delivered,
                          expired=sorted(n for n, why in before.items() if why == EXPIRED),
-                         written=True)
+                         written=True, handed=handed)
 
     def archive_skipped(self) -> tuple[int, int] | None:
         """The message ids comms.db's counter skipped for an older comms' record
@@ -638,6 +722,173 @@ class Books:
         return Ended(handled=[str(m) for m in sorted(acked)],
                      unhandled=[str(m) for m in sorted(back)], cursor=cursor)
 
+    # ------------------------------------------------------------------ hands
+    def hand_blocks(self, name: str, message_id) -> bool:
+        """Whether `name` has a `hands` row of `message_id` and no row: the message was
+        sent into its terminal, so nothing may queue or hand it for the name again."""
+        with self._lock:
+            return _has_hand(self._conn, name, int(message_id)) and self._conn.execute(
+                "SELECT 1 FROM queue WHERE name = ? AND message_id = ?",
+                (name, int(message_id))).fetchone() is None
+
+    def has_hand(self, name: str, message_id) -> bool:
+        """Whether `name` has any `hands` row of `message_id`, open or ended: routing
+        leaves such a message alone for the name."""
+        with self._lock:
+            return _has_hand(self._conn, name, int(message_id))
+
+    def has_row(self, name: str, message_id) -> str | None:
+        """The state of `name`'s row of `message_id`, or None when it has none."""
+        with self._lock:
+            row = self._conn.execute("SELECT state FROM queue WHERE name = ? AND "
+                                     "message_id = ?", (name, int(message_id))).fetchone()
+        return None if row is None else row[0]
+
+    def hand_of(self, hand_id) -> Hand | None:
+        with self._lock:
+            return _hand(self._conn, "id = ?", (int(hand_id),))
+
+    def open_hand(self, name: str, *, launch: str | None = None,
+                  message_id=None) -> Hand | None:
+        """`name`'s open hand of the launch `launch`, or of the message `message_id`."""
+        where, args = ["name = ?", "ended_at IS NULL"], [name]
+        if launch is not None:
+            where.append("launch = ?")
+            args.append(launch)
+        if message_id is not None:
+            where.append("message_id = ?")
+            args.append(int(message_id))
+        with self._lock:
+            return _hand(self._conn, " AND ".join(where), args)
+
+    def open_hands(self) -> list[Hand]:
+        """Every open hand, by number."""
+        with self._lock:
+            return _hands(self._conn, "ended_at IS NULL", ())
+
+    def last_hand(self, name: str, message_id) -> Hand | None:
+        """`name`'s newest hand of `message_id`, open or ended."""
+        with self._lock:
+            return _hand(self._conn, "name = ? AND message_id = ?",
+                         (name, int(message_id)))
+
+    def refused_reason(self, name: str, message_id) -> tuple[str, str] | None:
+        """(the reason, when it was given) of the newest refusal of `message_id` in
+        `name`'s terminal, while no hand of it was seen; None otherwise."""
+        with self._lock:
+            return _refused(self._conn, name, int(message_id))
+
+    def put_back_ids(self, name: str) -> set:
+        """The ids whose row for `name` waits again because a hand of them was put back:
+        their newest hand ended one of `PUT_BACK`'s ways. Each goes to
+        the name's live session at once, past every hold it had passed."""
+        marks = ", ".join("?" * len(PUT_BACK))
+        with self._lock:
+            got = self._conn.execute(
+                "SELECT q.message_id FROM queue q JOIN hands h ON h.name = q.name AND "
+                "h.message_id = q.message_id WHERE q.name = ? AND h.id = (SELECT "
+                "MAX(id) FROM hands x WHERE x.name = q.name AND x.message_id = "
+                f"q.message_id) AND h.ended IN ({marks})", (name, *PUT_BACK)).fetchall()
+        return {str(r[0]) for r in got}
+
+    def take_hand(self, name: str, message_id, *, launch: str, adapter: str,
+                  binding_id=None) -> Hand | None:
+        """The message goes into `name`'s terminal: its row is deleted and an open hand
+        made, keeping the row's first `queued_at`, in one transaction. None, and nothing
+        written, when the name has no row of it or its row is in a digest."""
+        mid = int(message_id)
+        at = self._now()
+        with self._lock, self._write() as conn:
+            row = conn.execute("SELECT queued_at, state FROM queue WHERE name = ? AND "
+                               "message_id = ?", (name, mid)).fetchone()
+            if row is None or row[1] == IN_DIGEST:
+                return None
+            conn.execute("DELETE FROM queue WHERE name = ? AND message_id = ?", (name, mid))
+            cur = conn.execute(
+                "INSERT INTO hands(message_id, name, launch, adapter, binding_id, "
+                "queued_at, sent_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (mid, name, launch, adapter, binding_id, row[0], at))
+            return _hand(conn, "id = ?", (cur.lastrowid,))
+
+    def end_seen(self, hand_id, *, text: str = "", by: str | None = None) -> Moved:
+        """The message showed in the terminal: its hand ends `seen`, and in the same
+        transaction its finished digest is written (that one id, its text, ended
+        `answer`) and the name's cursor takes the ack. A hand that has ended changes
+        nothing."""
+        at = self._now()
+        with self._lock, self._write() as conn:
+            hand = _hand(conn, "id = ?", (int(hand_id),))
+            if hand is None or not hand.is_open:
+                return Moved(hand=hand, moved=False)
+            conn.execute("UPDATE hands SET ended_at = ?, ended = ?, ended_by = ? "
+                         "WHERE id = ?", (at, SEEN, by, hand.id))
+            conn.execute(
+                "INSERT INTO digests(name, binding_id, opened_at, ids, text, started_at, "
+                "ended_at, outcome) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (hand.name, hand.binding_id, hand.sent_at,
+                 json.dumps([hand.message_id]), text or "", hand.sent_at, at, ANSWER))
+            _advance(conn, hand.name, [int(hand.message_id)], at)
+            return Moved(hand=_hand(conn, "id = ?", (hand.id,)), moved=True)
+
+    def put_back(self, hand_id, how: str, *, by: str | None = None,
+                 reason: str | None = None, expires=None) -> Moved:
+        """The hand ends `how` (one of `PUT_BACK`) and its message
+        waits in its name's row again, with its first `queued_at`, in one transaction.
+        A message withdrawn (in the store, or on the hand) or past its expiry (the
+        store's, or `expires`, a Unix second) goes to `dropped` instead, with its expiry
+        obligation. A hand that has ended changes nothing."""
+        if how not in PUT_BACK:
+            raise ValueError(f"not a way to put a hand back: {how}")
+        now = self.clock()
+        at = stamp(now)
+        with self._lock, self._write() as conn:
+            hand = _hand(conn, "id = ?", (int(hand_id),))
+            if hand is None or not hand.is_open:
+                return Moved(hand=hand, moved=False)
+            return self._put_back(conn, hand, how, by, reason, expires, now, at)
+
+    @staticmethod
+    def _put_back(conn, hand: Hand, how, by, reason, expires, now, at) -> Moved:
+        mid = int(hand.message_id)
+        conn.execute("UPDATE hands SET ended_at = ?, ended = ?, ended_by = ?, refused = ? "
+                     "WHERE id = ?", (at, how, by, reason, hand.id))
+        why = WITHDRAWN if hand.withdrawn_at else _why_dropped(conn, mid, now, expires)
+        if why is not None:
+            conn.execute("DELETE FROM queue WHERE name = ? AND message_id = ?",
+                         (hand.name, mid))
+            _record_drop(conn, mid, hand.name, why, at, replace=True)
+        else:
+            conn.execute("INSERT OR IGNORE INTO queue(name, message_id, queued_at, state) "
+                         "VALUES (?, ?, ?, 'waiting')", (hand.name, mid, hand.queued_at))
+        return Moved(hand=_hand(conn, "id = ?", (hand.id,)), moved=True, dropped=why)
+
+    def choose(self, name: str, message_id, how: str, *, by: str, expires=None) -> Moved | None:
+        """A person's or an agent's choice for `name`'s open hand of `message_id`:
+        `sent-again` puts it back, `let-go` ends it there. None when the name never had
+        a hand of it; with no open hand, its newest hand, unchanged (`moved` False): the
+        first choice, or a sighting before it, wins."""
+        if how not in (SENT_AGAIN, LET_GO):
+            raise ValueError(f"not a choice: {how}")
+        now = self.clock()
+        at = stamp(now)
+        with self._lock, self._write() as conn:
+            hand = _hand(conn, "name = ? AND message_id = ?", (name, int(message_id)))
+            if hand is None or not hand.is_open:
+                return None if hand is None else Moved(hand=hand, moved=False)
+            if how == SENT_AGAIN:
+                return self._put_back(conn, hand, how, by, None, expires, now, at)
+            conn.execute("UPDATE hands SET ended_at = ?, ended = ?, ended_by = ? "
+                         "WHERE id = ?", (at, LET_GO, by, hand.id))
+            return Moved(hand=_hand(conn, "id = ?", (hand.id,)), moved=True)
+
+    def note_told(self, hand_id, told_to) -> bool:
+        """The hand's notice that it hasn't shown is done with: whom it went to
+        (`told_to`, a list of names, empty when it reached nobody) and when."""
+        with self._lock, self._write() as conn:
+            return conn.execute(
+                "UPDATE hands SET told_at = ?, told_to = ? WHERE id = ? AND told_at IS NULL",
+                (self._now(), " ".join(told_to), int(hand_id))).rowcount > 0
+
     # ------------------------------------------------------------------ release, fence
     def release(self, name: str, *, ephemeral: bool = False) -> list[str]:
         """A binding of `name` ended: its `handed` and `in_digest` rows wait again (an
@@ -679,6 +930,37 @@ def _digest(row) -> dict:
     return {"id": row[0], "name": row[1], "binding_id": row[2], "opened_at": row[3],
             "ids": ids, "text": row[5], "started_at": row[6], "ended_at": row[7],
             "outcome": row[8]}
+
+
+def _has_hand(conn, name: str, mid: int) -> bool:
+    return conn.execute("SELECT 1 FROM hands WHERE name = ? AND message_id = ? LIMIT 1",
+                        (name, mid)).fetchone() is not None
+
+
+def _hand_row(row) -> Hand:
+    return Hand(row[0], str(row[1]), *row[2:])
+
+
+def _hand(conn, where: str, args) -> Hand | None:
+    """The newest `hands` row `where` keeps, or None."""
+    row = conn.execute(f"SELECT {_HAND_COLUMNS} FROM hands WHERE {where} "
+                       "ORDER BY id DESC LIMIT 1", tuple(args)).fetchone()
+    return None if row is None else _hand_row(row)
+
+
+def _hands(conn, where: str, args) -> list[Hand]:
+    return [_hand_row(r) for r in conn.execute(
+        f"SELECT {_HAND_COLUMNS} FROM hands WHERE {where} ORDER BY id", tuple(args))]
+
+
+def _refused(conn, name: str, mid: int) -> tuple[str, str] | None:
+    if conn.execute("SELECT 1 FROM hands WHERE name = ? AND message_id = ? AND ended = ?",
+                    (name, mid, SEEN)).fetchone() is not None:
+        return None
+    row = conn.execute("SELECT refused, ended_at FROM hands WHERE name = ? AND "
+                       "message_id = ? AND refused IS NOT NULL ORDER BY id DESC LIMIT 1",
+                       (name, mid)).fetchone()
+    return None if row is None else (row[0], row[1])
 
 
 def _record_drop(conn, mid: int, name: str, reason: str, at: str, *,
@@ -809,6 +1091,46 @@ def dropped_by_message(conn, ids) -> dict[str, dict[str, str]]:
             "ORDER BY message_id, name", mids):
         out.setdefault(str(mid), {})[name] = reason
     return out
+
+
+def read_hands(*, path=None, env=None, open_only: bool = True, name: str | None = None,
+               message_id=None) -> list[Hand]:
+    """The `hands` rows from a read-only open, for a process that isn't the daemon: the
+    open ones (every one with `open_only` False), of `name` and `message_id` when given,
+    by number. None of them when the store isn't there."""
+    where, args = ["1 = 1"], []
+    if open_only:
+        where.append("ended_at IS NULL")
+    if name is not None:
+        where.append("name = ?")
+        args.append(name)
+    if message_id is not None:
+        where.append("message_id = ?")
+        args.append(int(message_id))
+    try:
+        conn = open_read(Path(path) if path else None, env=env)
+    except sqlite3.Error:
+        return []
+    try:
+        return _hands(conn, " AND ".join(where), args)
+    except sqlite3.Error:
+        return []
+    finally:
+        conn.close()
+
+
+def read_refused(name: str, message_id, *, path=None, env=None) -> tuple[str, str] | None:
+    """`Books.refused_reason` from a read-only open; None when the store isn't there."""
+    try:
+        conn = open_read(Path(path) if path else None, env=env)
+    except sqlite3.Error:
+        return None
+    try:
+        return _refused(conn, name, int(message_id))
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
 
 
 def read_cursor(name: str, *, path=None, env=None) -> dict | None:

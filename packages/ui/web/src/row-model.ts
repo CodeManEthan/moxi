@@ -6,7 +6,7 @@ export const TEXT_ATTRIBUTES = [
   "name", "where", "fact", "lead", "lead-more", "time", "said-by", "rest", "tail", "note",
 ] as const;
 /** The attributes that are on when present, whatever their value. */
-export const FLAG_ATTRIBUTES = ["fact-heavy", "lead-heavy", "rest-strong", "toggles", "open"] as const;
+export const FLAG_ATTRIBUTES = ["fact-heavy", "fact-strong", "lead-heavy", "rest-strong", "toggles", "open"] as const;
 /** Every attribute the row reads. */
 export const ROW_ATTRIBUTES: readonly string[] = [...TEXT_ATTRIBUTES, ...FLAG_ATTRIBUTES];
 
@@ -30,6 +30,9 @@ export interface Piece {
   text: string;
   /** Set in the text colour (`rest`), at weight 600 too (`fact`, `lead`). */
   strong?: true;
+  /** Set in the text colour at normal weight (`fact` with `fact-strong` and no
+   * `fact-heavy`). */
+  lit?: true;
 }
 
 /**
@@ -76,7 +79,10 @@ export function rowPlan(get: (name: string) => string | null): RowPlan {
   const fact = text("fact");
   if (name !== null) one.push(piece("name", name));
   if (where !== null) one.push(piece("where", where));
-  if (fact !== null) one.push(piece("fact", fact, flag("fact-heavy")));
+  if (fact !== null) {
+    const heavy = flag("fact-heavy");
+    one.push(!heavy && flag("fact-strong") ? { kind: "fact", text: fact, lit: true } : piece("fact", fact, heavy));
+  }
 
   const phrases: Piece[][] = [];
   const lead = text("lead");

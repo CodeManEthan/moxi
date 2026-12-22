@@ -102,6 +102,10 @@ runs each suite whole. Pre-check test parts set `MOXI_TEST_SHARD=k/n` themselves
 the same tiers, changed paths, browser plan, worker count, timed-test hold and suite
 bound the check uses.
 
+CI's Linux browser jobs run a package's browser tests in parts, one job each, with
+`MOXI_TEST_PART=k/n`: every nth test of what the run's `-m` and `-k` select, in
+collected order, from the kth on, for any n. The check clears it with the others.
+
 ## Skipping what a line check already passed
 
 A caller that records the checks it runs (Moxi's rounds module) can hand a check the

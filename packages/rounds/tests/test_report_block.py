@@ -578,6 +578,8 @@ FILL = {
     ("[[finding]]", "state"): '"open"', ("[[finding]]", "text"): '"it loses a note"',
     ("[[finding]]", "page"): '"rounds"', ("[[finding]]", "before"): "true",
     ("[[wait]]", "id"): '"W1"', ("[[wait]]", "text"): '"look at the page"',
+    ("[done_when]", "answer"): '"wait"', ("[done_when]", "ran"): '"the page, opened"',
+    ("[done_when]", "saw"): '"it loads"', ("[done_when]", "until"): '"a phone is at hand"',
     ("[[decision]]", "id"): '"M1"', ("[[decision]]", "stage"): '"B1"',
     ("[[decision]]", "weight"): '"major"', ("[[decision]]", "forecloses"): "true",
     ("[[decision]]", "text"): '"it searches twice"', ("", "switches"): '"listed"',
@@ -612,9 +614,11 @@ def test_the_empty_block_of_each_kind_has_one_comment_for_every_key(kind):
     top = [row.split(" = ")[0] for row in rows[:len(schema.keys)]]
     assert top == [key.name for key in schema.keys]
     headers = [row.split("#")[0].strip() for row in rows if row.startswith("[")]
-    assert headers == [f"[[{table.name}]]" for table in schema.tables]
-    for table in schema.tables:
-        at = rows.index(next(row for row in rows if row.startswith(f"[[{table.name}]]")))
+    named = [f"[[{table.name}]]" if table.many else f"[{table.name}]"
+             for table in schema.tables]
+    assert headers == named
+    for table, header in zip(schema.tables, named, strict=True):
+        at = rows.index(next(row for row in rows if row.startswith(header)))
         under = [row.split(" = ")[0] for row in rows[at + 1:at + 1 + len(table.keys)]]
         assert under == [key.name for key in table.keys]
 
@@ -631,12 +635,18 @@ def test_the_empty_block_of_each_kind_is_read_once_filled(tmp_path, kind):
     assert len(read.waits) == (1 if kind in ("build", "step") else 0)
     assert len(read.decisions) == (1 if kind in ("build", "majors") else 0)
     assert len(read.switch_rows) == (1 if kind == "build" else 0)
+    answered = read.done_when and (read.done_when.answer, read.done_when.until)
+    assert answered == (("wait", "a phone is at hand") if kind in ("build", "retro")
+                        else None)
 
 
-def test_the_empty_block_of_a_retro_report_needs_only_who_wrote_it(tmp_path):
+def test_the_empty_block_of_a_retro_report_needs_who_wrote_it_and_its_answer(tmp_path):
     path = tmp_path / "report.md"
     path.write_text(report_block.empty("retro"), encoding="utf-8")
-    assert [one.what for one in problems(path)] == ["`by` says nothing", "`model` says nothing"]
+    assert [one.what for one in problems(path)] == [
+        "`by` says nothing", "`model` says nothing",
+        '`answer` is "", which is none of yes | no | wait', "`ran` says nothing",
+        "`saw` says nothing"]
 
 
 @pytest.mark.parametrize("kind", ["answer", "audit", ""])

@@ -62,7 +62,7 @@ the ids of guards that are on and got no entry.
 At each load the runner also works out the record's three facts (`guards.seen.facts`, from
 what is configured on, the last record standing in where that can't be told) and the facts
 whose stand-ins apply (`stand_in`), and `record_facts` writes the record when turns'
-config read. On Codex and OpenCode the table ends with the stand-ins' entries
+config read. On Codex and OpenCode the stand-ins' entries follow the guards' own
 (`guards.seen.stand_ins`), so a guard that is on refuses what it covers even when it, or
 turns' config, didn't load; Claude's runner applies its own copies of those rules instead.
 A session stamped with a tool list whose table lacks the tool-list guard gets its
@@ -70,7 +70,10 @@ stand-in the same way: an entry refusing every call, or on Claude `tool_list` in
 `stand_in`, which the runner applies (`moxi_turns.tool_list`). A session stamped with a
 run limit whose table lacks `turns.run-limit` gets its stand-in the same way
 (`moxi_turns.run_limit`), keeping a reporting child's listed safe `moxi turns report`
-command available.
+command available. On Codex, in a session the launcher stamped (`guards.plain_shell`),
+the table ends with the plain-shell check's entry, after the stand-ins, unless every
+guard was read and none that is on covers shell commands: it refuses a call that opens a
+plain shell, and a break of it lets the call run with its line.
 
 Threads here are daemon threads, so a hung judge never holds the endpoint's exit.
 """
@@ -194,7 +197,8 @@ class Entry:
     on_error: str
     #: The judge's bound, clamped to `guards.max_wait_ms`.
     deadline_ms: int
-    #: What turned it on: any of `list`, `switch` and `sessions`.
+    #: What turned it on: any of `list`, `switch` and `sessions`; `launcher` for the
+    #: plain-shell check, which no list or switch names.
     by: tuple[str, ...] = ()
     found: Found | None = field(default=None, repr=False, compare=False)
     _names: tuple[re.Pattern, ...] = field(default=(), repr=False, compare=False)
@@ -520,6 +524,7 @@ class GuardRunner:
         entries: list[Entry] = []
         left_out: list[Entry] = []
         unloaded: list[str] = []
+        uncompiled = False
         for o in loaded.on:
             leave_out = (not self.watched and o.id == QUESTION_MODE_ID) \
                 or (not self.in_endpoint and o.id in ENDPOINT_BOUND)
@@ -532,6 +537,7 @@ class GuardRunner:
                     continue
                 self._note(o.id, f"its match does not compile: {exc}",
                            refused=o.id in seen.FACT_IDS.values())
+                uncompiled = True
                 continue
             if e is not None and leave_out:
                 left_out.append(e)
@@ -552,6 +558,9 @@ class GuardRunner:
         entries.extend(self._tool_list_stand_in(entries))
         if self.in_endpoint:
             entries.extend(self._run_limit_stand_in(entries))
+        all_read = self.config_ok and known is not None and not uncompiled \
+            and not any(_unread(p) for p in loaded.problems)
+        entries.extend(self._plain_shell_check(entries, max_wait, all_read=all_read))
         from .. import run_limit
 
         run_limit_missing = (
@@ -626,6 +635,31 @@ class GuardRunner:
         return [Entry.of(seen_prefix() + run_limit.STAND_IN, {
             "calls": ["*"], "judge": False, "deny": run_limit.NO_GUARD,
             "on_error": "deny", "deadline_ms": 1, "step": "call"})]
+
+    def _plain_shell_check(self, entries: list[Entry], max_wait_ms: int, *,
+                           all_read: bool) -> list[Entry]:
+        """The plain-shell check's entry (`guards.plain_shell`), on Codex in a session
+        the launcher stamped, unless every guard was read (`all_read`) and none of
+        `entries` covers shell commands: a call-step entry naming `Bash`, or `execute`
+        over ACP."""
+        from . import Guard, plain_shell
+
+        if self.harness != "codex":
+            return []
+        if not plain_shell.stamped(self.env if self.env is not None else os.environ):
+            return []
+        if all_read and not any(e.step == "call" and e.names("Bash", "execute")
+                                for e in entries):
+            return []
+        guard = Guard(name=plain_shell.NAME, calls={self.harness: ("Bash",)},
+                      match={"command": plain_shell.MATCH}, match_flags="i",
+                      judge=plain_shell.JUDGE, on_error="allow",
+                      deadline_ms=plain_shell.DEADLINE_MS)
+        found = Found(plain_shell.GUARD_ID, guard, "module", module="turns")
+        return [Entry.of(found.id, {
+            "calls": ["Bash"], "who": guard.who, "match": guard.match, "match_flags": "i",
+            "judge": True, "on_error": "allow", "deadline_ms": guard.deadline(max_wait_ms),
+            "step": "call"}, found=found, by=(plain_shell.BY,))]
 
     def take_notes(self) -> list[str]:
         """The start-context lines not said yet: a guard on the list that did not load,
@@ -975,6 +1009,14 @@ class GuardRunner:
             log.warning("guards: sessions function %s reads off for this session: %s",
                         target, got[1])
         return kept
+
+
+def _unread(p) -> bool:
+    """Whether problem `p` leaves a guard that may be on unread: a module's guards or a
+    custom file that didn't load, a guard that is on that didn't, or a switch or a
+    `sessions` function that reads it as off though it may be on."""
+    return p.kind in ("load", "missing", "switch", "sessions") \
+        or (p.kind == "shape" and p.on)
 
 
 def seen_prefix() -> str:

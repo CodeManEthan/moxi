@@ -103,7 +103,7 @@ from typing import Any
 import moxi.paths
 from moxi import modules, times
 
-from . import acts, jobs, rows, state, store, verdict
+from . import acts, approvals, jobs, rows, state, store, verdict
 from .cli import split_command
 from .errors import Busy, ServicesError, TooNew, Unreadable, UpgradeRefused
 from .page import STATUS_ROUTE, TOPIC, lb
@@ -143,7 +143,7 @@ STATUS_SECONDS = 10.0
 #: Seconds a gather, or one row's read, waits for the core lock while an act holds it.
 ROWS_WAIT_S = 5.0
 #: Who a change from the page is recorded as made by.
-BY = "services page"
+BY = approvals.BY_PAGE
 #: What a status read says of a job this server holds no record of.
 UNKNOWN = "no record of this act; the row's state shows the outcome"
 #: What a key used for another act or row is told, as loopback says it.
@@ -756,13 +756,14 @@ def run(call: Any) -> Any:
 def enable(call: Any) -> Any:
     """`POST /api/enable`, confirmed: `moxi services enable ID`; a Moxi row's is
     refused, its on and off being in Settings."""
-    return _confirmed(call, "enable", lambda i: acts.enable(i, by=BY))
+    return _confirmed(call, "enable", lambda i: acts.enable(i, by=BY, caller=approvals.PAGE))
 
 
 def disable(call: Any) -> Any:
     """`POST /api/disable`, confirmed: `moxi services disable ID`; a Moxi row's is
     refused, as enable's."""
-    return _confirmed(call, "disable", lambda i: acts.disable(i, by=BY))
+    return _confirmed(call, "disable",
+                      lambda i: acts.disable(i, by=BY, caller=approvals.PAGE))
 
 
 def _run_act(i: str, *, restart: bool) -> acts.Outcome:
@@ -776,8 +777,8 @@ _ACTS: dict[str, tuple[Callable[[str, Mapping[str, Any]], acts.Outcome], bool | 
     "stop": (lambda i, body: acts.stop(i, by=BY), None),
     "restart": (lambda i, body: acts.restart(i, by=BY), False),
     "run": (lambda i, body: _run_act(i, restart=bool(body.get("restart"))), True),
-    "enable": (lambda i, body: acts.enable(i, by=BY), None),
-    "disable": (lambda i, body: acts.disable(i, by=BY), None),
+    "enable": (lambda i, body: acts.enable(i, by=BY, caller=approvals.PAGE), None),
+    "disable": (lambda i, body: acts.disable(i, by=BY, caller=approvals.PAGE), None),
     "remove": (lambda i, body: acts.remove(i, by=BY), None),
 }
 
@@ -866,17 +867,19 @@ def add(call: Any) -> Any:
             return acts.add_written(name, argv, is_timer=timer, every=fields["every"],
                                     at=fields["at"], days=fields["days"],
                                     cwd=fields["cwd"], enable=bool(body.get("enable")),
-                                    resolve_argv=False, by=BY, **common)
+                                    resolve_argv=False, by=BY, caller=approvals.PAGE,
+                                    **common)
     else:
         fields.update(form="adopted", unit=unit)
 
         def work() -> acts.Outcome:
             if triggered:
                 return acts.add_adopted(name, unit, enable=None, triggered=True, by=BY,
-                                        **common)
+                                        caller=approvals.PAGE, **common)
             return acts.add_adopted(name, unit, enable=body.get("enable"), is_timer=timer,
                                     every=fields["every"], at=fields["at"],
-                                    days=fields["days"], by=BY, **common)
+                                    days=fields["days"], by=BY, caller=approvals.PAGE,
+                                    **common)
     try:
         rows.check_fields(fields)
     except ServicesError as exc:

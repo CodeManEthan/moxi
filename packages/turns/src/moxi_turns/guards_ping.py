@@ -6,9 +6,10 @@ It reads one hook payload on stdin, loads the guards that are on for `--harness`
 no-nested-agents and ask-step entries refuse when their judge doesn't answer
 (`on_error = "deny"`) and question mode is left out. It matches the call against that
 table (`guards.run.decide`), runs the judges it names, and prints the answer in the
-harness's hook form. The table ends with the stand-ins of the guards that are on but
-didn't load (`guards.seen.stand_ins`); with a turns config that doesn't read, only those,
-by the record of the last table.
+harness's hook form. The table holds the stand-ins of the guards that are on but didn't
+load (`guards.seen.stand_ins`), and on Codex, in a session the launcher stamped, ends with
+the plain-shell check (`guards.plain_shell`); with a turns config that doesn't read, only
+those, the stand-ins by the record of the last table.
 
 The payload, on Codex and OpenCode, has Codex's `PreToolUse` field names: `tool_name`,
 `tool_input` (an object), `agent_id` (a subagent's id; absent or empty on the main loop),

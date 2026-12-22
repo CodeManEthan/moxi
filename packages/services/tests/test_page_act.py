@@ -13,7 +13,7 @@ import time
 
 import pytest
 
-from moxi_services import acts, jobs, page, pagehandlers, store
+from moxi_services import acts, approvals, jobs, page, pagehandlers, store
 
 from fake_units import Unit
 from page_kit import LB, send, served
@@ -73,11 +73,12 @@ def ended(job: str, within: float = 10.0) -> dict:
 
 
 def a_daemon(name: str = "web", **extra) -> None:
-    assert acts.add_written(name, [PY, "-m", "http.server"], **extra).ok
+    assert acts.add_written(name, [PY, "-m", "http.server"], caller=approvals.PAGE, **extra).ok
 
 
 def a_timer(name: str = "nightly", **extra) -> None:
-    assert acts.add_written(name, [PY], is_timer=True, every="1h", **extra).ok
+    assert acts.add_written(name, [PY], is_timer=True, every="1h", caller=approvals.PAGE,
+                            **extra).ok
 
 
 @pytest.fixture

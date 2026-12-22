@@ -17,8 +17,11 @@ last line that isn't exactly this shape. There is no partial parse. Lines end at
 with one ``\\r`` before it dropped, so a body written on Windows reads the same.
 
 The line stays in the body, where the reader sees it; line zero (`machine_line.py`) is
-stripped. Anybody can type one. What it is worth depends on who sent the message, which
-`moxi_comms.api.operator_words` decides.
+stripped. Only structured inputs write one: the `words` and `asked` of `api.send`,
+`api.check`, the connector's `send` tool and a session's `send` and `reply` tools, and
+the page's send box (`quotes`); a line typed into a message's text is refused. What it
+is worth depends on who sent the message, which `moxi_comms.api.operator_words`
+decides.
 """
 
 from __future__ import annotations
@@ -69,6 +72,27 @@ def validate(said, asked=None) -> Words:
         raise WordsRefused(f"the words and the question are {size} characters, over the "
                            f"{WORDS_MAX_CHARS} one message carries")
     return Words(tuple(said), asked)
+
+
+def quotes(text: str) -> Words | None:
+    """A text the operator typed (the page's send box) as quotes: each line with
+    something in it besides spaces (`envelope.lines`, so as `validate` judges them), kept
+    exactly as typed. None when the text has no such line or doesn't fit on one words
+    line (`too_long`, or a line UTF-8 can't write): it goes as ordinary prose."""
+    said = [line for line in envelope.lines(text) if line.strip()]
+    if not said:
+        return None
+    try:
+        return validate(said)
+    except WordsRefused:
+        return None
+
+
+def too_long(text: str) -> bool:
+    """Is `text` more than one words line carries as quotes, line by line (`quotes`):
+    over `SAID_MAX` lines with something in them, or over `WORDS_MAX_CHARS` characters?"""
+    said = [line for line in envelope.lines(text) if line.strip()]
+    return len(said) > SAID_MAX or sum(map(len, said)) > WORDS_MAX_CHARS
 
 
 def _check(text, what: str) -> None:
