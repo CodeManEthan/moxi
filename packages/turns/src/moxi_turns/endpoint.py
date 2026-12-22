@@ -181,6 +181,11 @@ _QUEUED, _INFLIGHT, _STEERING, _FORKING = "queued", "in-flight", "steering", "fo
 _STARTED, _DONE = "started", "done"
 
 
+def new_nonce() -> str:
+    """A new launch's nonce, the key in its endpoint's name (`protocol.endpoint_name`)."""
+    return secrets.token_hex(6)
+
+
 def package_version() -> str:
     try:
         from importlib.metadata import version
@@ -454,7 +459,7 @@ class Endpoint:
         #: The tools some after-tool row names (its `tools` option), sorted: the harness
         #: forwards the input and result of these calls alone.
         self.after_tool_io = self._after_tool.io_tools
-        self.nonce = secrets.token_hex(6)
+        self.nonce = new_nonce()
         self.version = package_version()
         self.started_at = time.time()
         #: The endpoint's name, its directory under version 2's root, and its address.

@@ -349,32 +349,56 @@ def test_wrap_marks_no_steer_can_reach_are_warned_of(monkeypatch):
     assert "wrap-unreachable" in codes_of("codex", {"turns"})
     assert "wrap-unreachable" in codes_of("grok", {"turns"})
     monkeypatch.setattr(presets, "_host_installed", lambda: True)
-    # Where Python has no Unix sockets (Windows) the host can't run a headless launch.
-    assert ("wrap-unreachable" in codes_of("codex", {"turns"})) is not presets.unix_sockets()
+    # Beside a turns that gives no reason, whatever Python's Unix sockets.
+    monkeypatch.setattr(presets, "unix_sockets", lambda: False)
+    assert "wrap-unreachable" not in codes_of("codex", {"turns"})
     assert "wrap-unreachable" in codes_of("codex", set())
+    # Beside an older turns where Python has none, the headless host can't run.
+    monkeypatch.setattr(presets, "headless_without_sockets", lambda: True)
+    assert "wrap-unreachable" in codes_of("codex", {"turns"})
+
+
+TOO_OLD = "it needs Codex 0.172.0 or later on Windows, and this one is 0.150.0"
 
 
 def test_a_codex_run_turns_host_cant_start_here_is_unreachable_with_the_reason(
         monkeypatch):
     monkeypatch.setattr(presets, "_host_installed", lambda: True)
-    monkeypatch.setattr(presets, "codex_host_refusal",
-                        lambda: "it doesn't run on Windows yet")
+    monkeypatch.setattr(presets, "codex_host_refusal", lambda: TOO_OLD)
     assert rotation.steer_unreachable("codex", "headless", available=lambda m: True) == (
-        "turns' Codex host can't start here (it doesn't run on Windows yet), so a "
-        "headless Codex run is codex exec")
+        f"turns' Codex host can't start here ({TOO_OLD}), so a headless Codex run is "
+        "codex exec")
     assert "not under turns" in rotation.steer_unreachable("codex", "slot",
                                                            available=lambda m: True)
     assert rotation.steer_unreachable("claude", "headless", available=lambda m: True) \
         is None
 
 
-def test_a_headless_codex_run_where_python_has_no_unix_sockets_is_unreachable(monkeypatch):
-    """On Windows Python has no Unix sockets, so turns' Codex host can't run a headless
-    launch and the run is codex exec, which no steer reaches."""
-    import socket
+def test_a_headless_codex_run_beside_an_older_turns_without_unix_sockets_is_unreachable(
+        monkeypatch):
+    """A turns with no `codex_host_refusal` can't run a headless host where Python has no
+    Unix sockets, so the run is codex exec, which no steer reaches."""
+    monkeypatch.setattr(presets, "_host_installed", lambda: True)
+    monkeypatch.setattr(presets, "headless_without_sockets", lambda: True)
+    assert rotation.steer_unreachable("codex", "headless", available=lambda m: True) == (
+        "turns' Codex host can't run a headless launch here (this system has no Unix "
+        "sockets for it), so a headless Codex run is codex exec")
+    assert rotation.steer_unreachable("codex", "slot", available=lambda m: True) is None
+
+
+def test_a_codex_run_is_reached_beside_a_turns_with_no_reason_without_unix_sockets(
+        monkeypatch):
+    """Python with no Unix sockets, as on Windows: a steer reaches a queued headless or
+    slot run, and the queue's note says nothing against its `wrap_marks`."""
+    from types import SimpleNamespace
+
+    from moxi_launcher import tick
 
     monkeypatch.setattr(presets, "_host_installed", lambda: True)
-    monkeypatch.delattr(socket, "AF_UNIX", raising=False)
-    said = rotation.steer_unreachable("codex", "headless", available=lambda m: True)
-    assert said is not None and "Unix sockets" in said
-    assert rotation.steer_unreachable("codex", "slot", available=lambda m: True) is None
+    monkeypatch.setattr(presets, "unix_sockets", lambda: False)
+    for target in ("headless", "slot"):
+        assert rotation.steer_unreachable("codex", target, available=lambda m: True) is None
+    entry = SimpleNamespace(harness="codex", target="headless", preset=None,
+                            limit={"wrap_marks": [{"window": "5h", "percent": 92}]})
+    assert tick.wrap_marks_note(entry, links=frozenset({"turns"}),
+                                host="/env/bin/moxi-turns-codex-host") is None

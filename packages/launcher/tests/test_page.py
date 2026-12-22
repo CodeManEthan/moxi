@@ -690,13 +690,18 @@ def test_the_form_names_the_command_a_launch_composes_in_each_target():
 
 
 def test_the_forms_modes_follow_turns_host_for_codex(monkeypatch):
+    """Beside a turns that gives no reason the host is offered for each target, whether or
+    not Python has Unix sockets; beside an older turns where it has none, a headless
+    launch is exec."""
     installed(monkeypatch, "turns")
     monkeypatch.setattr(presets, "_host_installed", lambda: True)
-    # Where Python has no Unix sockets (Windows) a headless Codex launch is exec.
-    headless = "host" if presets.unix_sockets() else "exec"
-    assert form_modes("harness=codex") == {"terminal": "host", "headless": headless,
+    monkeypatch.setattr(presets, "unix_sockets", lambda: False)
+    assert form_modes("harness=codex") == {"terminal": "host", "headless": "host",
                                            "slot": "host"}
     assert form_modes("harness=claude")["terminal"] == "interactive"
+    monkeypatch.setattr(presets, "headless_without_sockets", lambda: True)
+    assert form_modes("harness=codex") == {"terminal": "host", "headless": "exec",
+                                           "slot": "host"}
 
 
 def test_the_forms_modes_are_null_where_a_launch_under_the_identity_is_refused(monkeypatch):

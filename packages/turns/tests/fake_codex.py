@@ -29,6 +29,9 @@ Driven by the environment it inherits from the host:
                           `CODEX_HOME`'s config.toml, then true
     FAKE_CODEX_CHILD      set: the window and the app-server each start one long-lived
                           child and record its pid in their event, as `child`
+    FAKE_CODEX_VERSION    what `codex --version` prints, in place of `VERSION_LINE`;
+                          `hang` records a `version` event (with its `child`, as
+                          above) and never answers
 
 `codex features list [-c KEY=VALUE]...` prints a feature list, and exits 1 with a reason
 when the config.toml doesn't parse.
@@ -65,6 +68,8 @@ HERE = Path(__file__).resolve().parent
 RAW_INPUT_OFF = 0x0001 | 0x0002 | 0x0004
 # The children `FAKE_CODEX_CHILD` starts, held so they are never collected.
 _children: list = []
+#: What `codex --version` prints by default: a version the host takes on Windows.
+VERSION_LINE = "codex-cli 0.172.0 (stub)"
 #: What `account/rateLimits/read` answers by default: the shape Codex 0.153 gave.
 LIMITS = {"rateLimits": {"limitId": "codex", "primary": {"usedPercent": 12,
                                                          "windowDurationMins": 300}},
@@ -186,10 +191,19 @@ def calls(records_dir: Path) -> list[dict]:
     return [json.loads(line) for line in path.read_text().splitlines() if line]
 
 
+def version() -> int:
+    said = os.environ.get("FAKE_CODEX_VERSION") or VERSION_LINE
+    if said == "hang":
+        event("version", child=child())
+        while True:
+            time.sleep(0.05)
+    print(said)
+    return 0
+
+
 def main(argv: list[str]) -> int:
     if argv[:1] == ["--version"]:
-        print("codex-cli 0.160.0 (stub)")
-        return 0
+        return version()
     if argv[:2] == ["features", "list"]:
         return features(argv[2:])
     if argv[:1] == ["app-server"]:

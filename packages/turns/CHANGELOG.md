@@ -181,11 +181,15 @@
   page's `live` holds, keyed by the session's claim (`<harness>/<session id>`), with `mark`
   and `words` `working` while a turn is open, else `idle`. It reads only turns'
   `/api/sessions`, and nothing on the phone.
-- On Windows, turns says its Codex host doesn't run there yet. `codex_host_refusal()` gives
-  that reason, `codex_extra_installed()` says whether the `codex` extra is there, and
-  `codex_host_available()` answers False on Windows. `moxi-turns-codex-host` exits 1 with
-  the reason before it opens anything, and `moxi doctor turns` keeps the extra row `ok`
-  and adds a `Codex host` row, `off`, with the reason.
+- turns' Codex host runs on Windows, with Codex 0.172.0 or later. `codex_host_refusal(env)`
+  says why it can't start on a system, or None: on Linux and macOS always None; on Windows
+  a reason when Windows has no Unix sockets, when the app-server's socket path would pass
+  Codex's limit (with the path, its length and the settings that shorten it), or when the
+  Codex it would run is older than 0.172.0 (by its `--version`, read once for each program
+  file in a process). `codex_extra_installed()` says whether the `codex` extra is there,
+  and `codex_host_available()` is the extra with no reason. Where there is a reason,
+  `moxi-turns-codex-host` exits 1 with it before it opens anything, and `moxi doctor turns`
+  keeps the extra row `ok` and adds a `Codex host` row, `off`, with the reason.
 - turns runs Codex over ACP (`codex-acp`, tested on 2.12.1), defaulting to the person's
   installed Codex or the bundled CLI by setting. Its merged `CODEX_CONFIG` carries AIR,
   block-form instructions, token-referenced MCP servers and process-wide trusted hooks.

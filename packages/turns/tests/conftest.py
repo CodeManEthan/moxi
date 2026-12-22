@@ -68,6 +68,20 @@ def codex_not_asked(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def codex_version_not_read(monkeypatch):
+    """Where a test stands Windows in, the Codex host's refusal reads no version: no test
+    starts the `codex` the machine has, and none starts with a read or Winsock's answer
+    kept from another. A test that wants a read sets `codex_host._version_output`."""
+    from moxi_turns import codex_host
+
+    monkeypatch.setattr(codex_host, "_version_output", lambda argv, env: None)
+    monkeypatch.setattr(codex_host, "_VERSIONS", {})
+    codex_host._has_unix_sockets.cache_clear()
+    yield
+    codex_host._has_unix_sockets.cache_clear()
+
+
+@pytest.fixture(autouse=True)
 def no_launcher_stamp(monkeypatch):
     """No test runs as a session the launcher stamped, though the suite may itself be run
     by one, so a Codex table has its plain-shell check only where a test sets the

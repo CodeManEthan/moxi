@@ -23,6 +23,7 @@ _WSA_FLAG_OVERLAPPED = 0x01
 _WSA_FLAG_NO_HANDLE_INHERIT = 0x80
 _WSAEWOULDBLOCK = 10035
 _WSAECONNREFUSED = 10061
+_WSAEAFNOSUPPORT = 10047
 _SUN_PATH_BYTES = 108
 
 
@@ -39,7 +40,7 @@ def refusal(path: str | os.PathLike) -> str | None:
     if byte_len < _SUN_PATH_BYTES:
         return None
     return (
-        f"the Codex app-server socket path {text!r} is {byte_len} UTF-8 bytes, "
+        f"the Codex app-server socket path '{text}' is {byte_len} UTF-8 bytes, "
         f"which reaches or exceeds the {_SUN_PATH_BYTES}-byte limit; set a shorter "
         "MOXI_HOME or MOXI_TURNS_RUNTIME_DIR"
     )
@@ -209,6 +210,22 @@ def connect(path: str | os.PathLike, timeout_s: float) -> socket.socket:
         raise
 
 
+def has_unix_sockets() -> bool:
+    """Whether Winsock here opens a Unix socket: one is opened and closed at once.
+
+    Only "address family not supported" (10047) answers no, as on a Windows 10 before
+    version 1803; any other error says nothing about the family and answers yes. Asked on
+    Windows alone: elsewhere there is no Winsock to ask, and this raises.
+    """
+    api = _windows_api()
+    try:
+        handle = api.open()
+    except OSError as exc:
+        return _WSAEAFNOSUPPORT not in (getattr(exc, "winerror", None), exc.errno)
+    api.close(handle)
+    return True
+
+
 def no_server(exc: OSError) -> bool:
     """Whether `exc`, a failed connect, reads as no server at the socket path.
 
@@ -220,4 +237,4 @@ def no_server(exc: OSError) -> bool:
     return _WSAECONNREFUSED in (getattr(exc, "winerror", None), exc.errno)
 
 
-__all__ = ["connect", "no_server", "refusal"]
+__all__ = ["connect", "has_unix_sockets", "no_server", "refusal"]

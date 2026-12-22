@@ -19,6 +19,7 @@ from moxi import proc as moxi_proc
 from moxi_dev.testing import PROC_WAIT_S
 from moxi_turns import client as turns_client
 from moxi_turns import codex as codex_module
+from moxi_turns import codex_appserver
 from moxi_turns import codex_host
 from moxi_turns import codex_tty
 from moxi_turns.additions import LaunchAdditions
@@ -34,7 +35,7 @@ from test_codex_host import FakeAppServer, FakeClient
 LINUX = pytest.mark.skipif(not sys.platform.startswith("linux"),
                            reason="the host's process tests read /proc and use a pty")
 HOST = Path(sys.executable).parent / "moxi-turns-codex-host"
-#: The host below its Windows refusal, which the process tests run there.
+#: The host with its own pid recorded first, which the process tests run on Windows.
 RUN_HOST = Path(__file__).resolve().with_name("run_codex_host.py")
 WINDOWS = sys.platform == "win32"
 #: How long a host gets to come up, or to end once asked.
@@ -396,56 +397,406 @@ def test_the_host_is_available_when_the_extra_can_be_found(monkeypatch, found):
         assert name in moxi_turns.__all__
 
 
-def test_the_host_is_refused_on_windows_even_where_python_has_unix_sockets(monkeypatch):
-    """The refusal rests on Windows itself: a Python there that has Unix sockets lifts
-    nothing, and Linux or macOS without them gives no reason."""
+# -- the refusal on Windows --------------------------------------------------------------
+
+#: turns' reason for the Codex below the least one it runs on Windows.
+TOO_OLD = "it needs Codex 0.172.0 or later on Windows, and this one is 0.150.0"
+NO_UNIX = ("this Windows has no Unix sockets; Windows 10 version 1803 is the first with "
+           "them")
+#: The version read and the program lookup, before conftest and the tests stand in.
+REAL_VERSION_OUTPUT_FN = codex_host._version_output
+REAL_PROGRAM = codex_appserver.program
+
+
+class FakeWinsock:
+    """Winsock as `unix_link` asks it: `open` gives a handle, or raises Winsock's
+    `error`."""
+
+    def __init__(self, error=None):
+        self.error = error
+        self.opened: list[int] = []
+        self.shut: list[int] = []
+
+    def open(self) -> int:
+        if self.error is not None:
+            raise OSError(self.error, f"Winsock error {self.error}")
+        self.opened.append(7)
+        return 7
+
+    def close(self, handle: int) -> None:
+        self.shut.append(handle)
+
+
+class StandIn:
+    """Windows stood in for, on any system: the system, Winsock, a Codex program file
+    whose `--version` prints `said` (None: nothing can be read), and each read's argv."""
+
+    def __init__(self, monkeypatch, tmp_path, name="codex.exe"):
+        from moxi_turns import unix_link
+
+        self.winsock = FakeWinsock()
+        self.program = tmp_path / "bin" / name
+        self.program.parent.mkdir(parents=True, exist_ok=True)
+        self.program.write_text("codex")
+        self.said: str | None = "codex-cli 0.172.0"
+        self.runs: list[list[str]] = []
+        monkeypatch.setattr(sys, "platform", "win32")
+        monkeypatch.setattr(unix_link, "_WINDOWS", True)
+        monkeypatch.setattr(unix_link, "_windows_api", lambda: self.winsock)
+        monkeypatch.setattr(codex_appserver, "program", lambda env=None: str(self.program))
+        monkeypatch.setattr(codex_host, "_version_output", self._read)
+
+    def _read(self, argv, env):
+        self.runs.append(list(argv))
+        return self.said
+
+    def replace(self, text: str, said: str) -> None:
+        """The program file replaced by one of another size, printing `said`."""
+        self.program.write_text(text)
+        self.said = said
+
+
+@pytest.fixture
+def windows(monkeypatch, tmp_path, turns_env):
+    return StandIn(monkeypatch, tmp_path)
+
+
+def test_windows_with_unix_sockets_and_a_good_codex_gives_no_reason(windows):
+    assert codex_host.codex_host_refusal() is None
+    assert windows.winsock.opened == windows.winsock.shut == [7]
+    assert windows.runs == [[str(windows.program), "--version"]]
+
+
+def test_no_unix_sockets_is_the_first_reason(windows, monkeypatch):
+    """Winsock's "address family not supported" refuses, before the path or the version
+    is asked, and Winsock is asked once in a process."""
+    windows.winsock.error = 10047
+    windows.said = "codex-cli 0.150.0"
+    monkeypatch.setenv("MOXI_TURNS_RUNTIME_DIR", "/r" * 60)
+    assert codex_host.codex_host_refusal() == NO_UNIX == codex_host.NO_UNIX_SOCKETS
+    windows.winsock.error = None
+    assert codex_host.codex_host_refusal() == NO_UNIX
+    assert windows.winsock.opened == [] and windows.runs == []
+
+
+@pytest.mark.parametrize("error", [10093, 10055, 10013])
+def test_any_other_winsock_error_refuses_nothing(windows, error):
+    windows.winsock.error = error
+    assert codex_host.codex_host_refusal() is None
+    assert len(windows.runs) == 1
+
+
+def test_a_socket_path_too_long_is_the_second_reason(windows, monkeypatch):
+    """The path's refusal comes before the version, which is then not read."""
+    windows.said = "codex-cli 0.150.0"
+    monkeypatch.setenv("MOXI_TURNS_RUNTIME_DIR", "/r" * 60)
+    path = Path("/r" * 60, "turns", "v2", "codex-xxxxxxxxxxxx", "codex-app.sock")
+    assert codex_host.codex_host_refusal() == (
+        f"the Codex app-server socket path '{path}' is {len(os.fsencode(str(path)))} "
+        "UTF-8 bytes, which reaches or exceeds the 108-byte limit; set a shorter "
+        "MOXI_HOME or MOXI_TURNS_RUNTIME_DIR")
+    assert len(os.fsencode(str(path))) == 163
+    assert windows.runs == []
+
+
+def _app_socket(env) -> str:
+    """The path an endpoint of Codex's under `env` gives its app-server's socket: the
+    one `CodexHarness.attach` takes."""
+    from moxi_turns import listeners, protocol
+
+    from fake_harness import FakeHarness
+
+    class Named(FakeHarness):
+        name = CodexHarness.name
+
+    endpoint = Endpoint(Named(), registry=listeners.Registry(), env=env)
+    return protocol.endpoint_socket(endpoint.dir, protocol.CODEX_APP_SOCK)
+
+
+def test_the_path_limit_is_the_one_a_real_endpoint_meets(windows, turns_env):
+    """The last length that fits, 107 bytes, and the first that doesn't, against the path
+    an endpoint really makes, which the refusal names with a made-up nonce of its length."""
+    env = dict(os.environ)
+    tail = len(os.fsencode(_app_socket(env))) - len(os.fsencode(str(turns_env)))
+    for length, refused in ((107, False), (108, True)):
+        root = turns_env / ("p" * (length - tail - len(os.fsencode(str(turns_env))) - 1))
+        env["MOXI_TURNS_RUNTIME_DIR"] = str(root)
+        real = _app_socket(env)
+        assert len(os.fsencode(real)) == length
+        reason = codex_host.codex_host_refusal(env)
+        if not refused:
+            assert reason is None
+            continue
+        example = real[:-len("xxxxxxxxxxxx/codex-app.sock")] + "xxxxxxxxxxxx" \
+            + real[-len("/codex-app.sock"):]
+        assert reason == (f"the Codex app-server socket path '{example}' is 108 UTF-8 "
+                          "bytes, which reaches or exceeds the 108-byte limit; set a "
+                          "shorter MOXI_HOME or MOXI_TURNS_RUNTIME_DIR")
+
+
+@pytest.mark.parametrize("said, reason", [
+    ("codex-cli 0.150.0", TOO_OLD),
+    ("codex-cli 0.171.9", "it needs Codex 0.172.0 or later on Windows, and this one is "
+                          "0.171.9"),
+    ("codex-cli 0.171.0-beta.1", "it needs Codex 0.172.0 or later on Windows, and this "
+                                 "one is 0.171.0"),
+    ("codex-cli 0.172.0", None),
+    ("codex-cli 0.172.0-alpha.3", None),
+    ("codex-cli 0.172.1", None),
+    ("codex-cli 0.173.0", None),
+    ("codex-cli 1.0.0", None),
+    ("0.150.0 (built 2.0.0)", TOO_OLD),
+])
+def test_the_version_is_the_third_reason(windows, said, reason):
+    windows.said = said
+    assert codex_host.codex_host_refusal() == reason
+    assert codex_host.WINDOWS_LEAST_CODEX == "0.172.0"
+
+
+@pytest.mark.parametrize("said", [None, "", "codex-cli", "codex-cli 0.150", "v-next"])
+def test_a_version_that_cant_be_read_refuses_nothing(windows, said):
+    windows.said = said
+    assert codex_host.codex_host_refusal() is None
+    # A read that gave nothing is kept too, so it costs its time once.
+    assert codex_host.codex_host_refusal() is None
+    assert len(windows.runs) == 1
+
+
+def test_a_missing_program_refuses_nothing(windows, monkeypatch):
+    monkeypatch.setattr(codex_appserver, "program", lambda env=None: None)
+    assert codex_host.codex_host_refusal() is None
+
+    def missing(env=None):
+        raise codex_appserver.ProgramMissing("codex.program names nothing here")
+
+    monkeypatch.setattr(codex_appserver, "program", missing)
+    assert codex_host.codex_host_refusal() is None
+    gone = f"{windows.program}.gone"
+    monkeypatch.setattr(codex_appserver, "program", lambda env=None: gone)
+    assert codex_host.codex_host_refusal() is None
+    assert windows.runs == []
+
+
+def test_a_config_that_cant_be_read_refuses_nothing(windows, monkeypatch, turns_env):
+    monkeypatch.setattr(codex_appserver, "program", REAL_PROGRAM)
+    write_config(turns_env, "codex = [not toml\n")
+    with pytest.raises(Exception):  # noqa: B017, PT011 - whichever the config raises
+        REAL_PROGRAM()
+    assert codex_host.codex_host_refusal() is None
+    assert windows.runs == []
+
+
+def test_any_other_error_in_a_question_refuses_nothing(windows, monkeypatch):
+    def broken(env):
+        raise RuntimeError("no")
+
+    monkeypatch.setattr(codex_host, "_socket_path_refusal", broken)
+    windows.said = "codex-cli 0.150.0"
+    assert codex_host.codex_host_refusal() == TOO_OLD
+    monkeypatch.setattr(codex_host, "_version_refusal", broken)
+    assert codex_host.codex_host_refusal() is None
+
+
+def test_a_custom_cmd_is_read_by_the_one_command_line(monkeypatch, tmp_path, turns_env):
+    """A `.cmd` that is not npm's shim runs as named, through the line
+    `windows_command_line` builds, in a job with no console window and its input
+    closed; the job is closed once the read ends, at the time limit too."""
+    windows = StandIn(monkeypatch, tmp_path, name="my codex.cmd")
+    windows.program.write_text("@echo off\r\nC:\\tools\\codex.exe %*\r\n")
+    monkeypatch.setattr(codex_host, "_version_output", REAL_VERSION_OUTPUT_FN)
+    monkeypatch.setattr(codex_host, "_IN_JOB", True)
+    started = []
+
+    class Job:
+        ends = 0
+
+        def close(self):
+            Job.ends += 1
+
+    class Child:
+        returncode = 0
+
+        def __init__(self, hang):
+            self.hang = hang
+            self.lifeline = Job()
+
+        def communicate(self, timeout=None):
+            if self.hang:
+                self.hang = False
+                raise subprocess.TimeoutExpired("codex", timeout)
+            return b"codex-cli 0.150.0\r\n", None
+
+    hang = [False]
+
+    def tie(args, **options):
+        started.append((args, options))
+        return Child(hang[0])
+
+    monkeypatch.setattr(moxi_proc, "tie", tie)
+    assert codex_host.codex_host_refusal() == TOO_OLD
+    argv = codex_appserver.launch_argv(str(windows.program), ["--version"], windows=True)
+    line = codex_appserver.windows_command_line(argv)
+    assert line is not None and line.startswith('cmd.exe /d /s /c "')
+    (args, options), = started
+    assert args == line
+    assert options["stdin"] == subprocess.DEVNULL
+    assert options["creationflags"] == codex_host._CREATE_NO_WINDOW == 0x08000000
+    assert Job.ends == 1
+    # At the time limit nothing is read, and the job is closed all the same.
+    windows.program.write_text("@echo off\r\nC:\\tools\\codex.exe %* \r\n")
+    hang[0] = True
+    assert codex_host.codex_host_refusal() is None
+    assert len(started) == 2 and Job.ends == 2
+
+
+def test_an_old_codex_replaced_by_a_new_one_is_taken_without_a_restart(windows):
+    windows.said = "codex-cli 0.150.0"
+    assert codex_host.codex_host_refusal() == TOO_OLD
+    windows.replace("codex, upgraded", "codex-cli 0.172.0")
+    assert codex_host.codex_host_refusal() is None
+    assert len(windows.runs) == 2
+
+
+def test_a_new_codex_replaced_by_an_old_one_is_refused(windows):
+    assert codex_host.codex_host_refusal() is None
+    windows.replace("codex, downgraded", "codex-cli 0.150.0")
+    assert codex_host.codex_host_refusal() == TOO_OLD
+    assert len(windows.runs) == 2
+
+
+def test_a_second_question_about_the_same_file_starts_no_process(windows):
+    assert codex_host.codex_host_refusal() is None
+    assert codex_host.codex_host_refusal({**os.environ}) is None
+    assert codex_host.codex_host_available() is codex_host.codex_extra_installed()
+    assert len(windows.runs) == 1
+
+
+@pytest.mark.parametrize("system", ["linux", "darwin"])
+def test_linux_and_macos_give_no_reason_and_start_nothing(windows, monkeypatch, system):
+    """Whatever Codex and Winsock would say, and whether or not Python has Unix sockets."""
     import socket
 
+    windows.winsock.error = 10047
+    windows.said = "codex-cli 0.150.0"
+    monkeypatch.setattr(sys, "platform", system)
+    assert codex_host.codex_host_refusal() is None
+    monkeypatch.delattr(socket, "AF_UNIX", raising=False)
+    assert codex_host.codex_host_refusal({"PATH": ""}) is None
+    assert windows.runs == [] and windows.winsock.opened == []
+
+
+def test_windows_is_keyed_on_itself_not_on_unix_sockets_in_python(windows, monkeypatch):
+    import socket
+
+    windows.said = "codex-cli 0.150.0"
+    monkeypatch.setattr(socket, "AF_UNIX", 1, raising=False)
+    assert codex_host.codex_host_refusal() == TOO_OLD
     import moxi_turns
 
     assert moxi_turns.codex_host_refusal is codex_host.codex_host_refusal
-    monkeypatch.setattr(socket, "AF_UNIX", 1, raising=False)
-    monkeypatch.setattr(sys, "platform", "win32")
-    assert codex_host.codex_host_refusal() == "it doesn't run on Windows yet"
-    assert codex_host.codex_host_refusal({"PATH": ""}) == codex_host.WINDOWS_REFUSAL
-    monkeypatch.delattr(socket, "AF_UNIX")
-    for system in ("linux", "darwin"):
-        monkeypatch.setattr(sys, "platform", system)
-        assert codex_host.codex_host_refusal() is None
 
 
-def test_a_refusal_makes_the_host_unavailable_with_the_extra_installed(monkeypatch):
-    """With the extra there, a reason still says the host can't start; the doctor keeps
-    the extra row `ok`, so it never asks for an extra that is installed, and adds the
-    host's row, `off`, with turns' own sentence."""
+# -- the version read as a process ---------------------------------------------------------
+
+def _fake_program(monkeypatch, tmp_path, **variables):
+    """Windows stood in for by the refusal alone, so `moxi.proc` runs as on this system,
+    and the stub `codex` as the program the host would run: its records, and the
+    environment it is read in."""
+    from moxi_turns import unix_link
+
+    monkeypatch.setattr(codex_host, "_on_windows", lambda: True)
+    monkeypatch.setattr(unix_link, "_windows_api", FakeWinsock)
+    records = tmp_path / "records"
+    records.mkdir()
+    binary = install(tmp_path / "bin")
+    monkeypatch.setattr(codex_appserver, "program", lambda env=None: str(binary))
+    monkeypatch.setattr(codex_host, "_version_output", REAL_VERSION_OUTPUT_FN)
+    env = dict(os.environ)
+    env.pop(moxi_proc.LIFELINE_ENV, None)
+    env.update(FAKE_CODEX_DIR=str(records), **variables)
+    return records, env
+
+
+def _running(records: Path) -> list[int]:
+    """The pids the events name (each event's process and its `child`) that still run."""
+    left = []
+    for item in events(records):
+        for pid in (item["pid"], item.get("child")):
+            found = moxi_proc.identity(pid) if pid else None
+            if found is not None and found.started <= item["t"] + 1 \
+                    and moxi_proc.alive(found):
+                left.append(pid)
+    return left
+
+
+@pytest.mark.parametrize("said, reason", [
+    (None, None),
+    ("codex-cli 0.150.0 (stub)", TOO_OLD),
+])
+def test_the_stub_codex_is_read_as_a_process(monkeypatch, tmp_path, turns_env, said,
+                                             reason):
+    records, env = _fake_program(monkeypatch, tmp_path,
+                                 **({"FAKE_CODEX_VERSION": said} if said else {}))
+    assert codex_host.codex_host_refusal(env) == reason
+
+
+def test_a_codex_that_hangs_is_ended_at_the_time_limit(monkeypatch, tmp_path, turns_env):
+    """Nothing it started is left running once the read gives up, and it is kept: the
+    second question starts nothing."""
+    records, env = _fake_program(monkeypatch, tmp_path, FAKE_CODEX_VERSION="hang",
+                                 FAKE_CODEX_CHILD="1")
+    monkeypatch.setattr(codex_host, "VERSION_READ_S", 2.0)
+    try:
+        began = time.monotonic()
+        assert codex_host.codex_host_refusal(env) is None
+        took = time.monotonic() - began
+        hung = events(records, "version")
+        assert len(hung) == 1 and hung[0]["child"]
+        assert _running(records) == []
+        assert took < 2.0 + PROC_WAIT_S
+        assert codex_host.codex_host_refusal(env) is None
+        assert len(events(records, "version")) == 1
+    finally:
+        end_recorded(records)
+
+
+def test_a_refusal_makes_the_host_unavailable_with_the_extra_installed(monkeypatch,
+                                                                      windows):
+    """With the extra there, a Codex too old on Windows still says the host can't start;
+    the doctor keeps the extra row `ok`, so it never asks for an extra that is installed,
+    and adds the host's row, `off`, with turns' own sentence. A good Codex adds no row,
+    and the host is available."""
     import importlib.util
 
     monkeypatch.setattr(importlib.util, "find_spec", lambda name, package=None: object())
-    monkeypatch.setattr(codex_host, "codex_host_refusal",
-                        lambda env=None: codex_host.WINDOWS_REFUSAL)
+    windows.said = "codex-cli 0.150.0"
     assert codex_host.codex_extra_installed() is True
     assert codex_host.codex_host_available() is False
     rows = {row.name: row for row in codex_module.rows()}
     assert rows["Codex extra"].state == "ok" and rows["Codex extra"].needs is None
     assert rows["Codex host"].state == "off"
-    assert rows["Codex host"].detail == \
-        "the Codex host can't start here: it doesn't run on Windows yet"
+    assert rows["Codex host"].detail == f"the Codex host can't start here: {TOO_OLD}"
+    windows.replace("codex, upgraded", "codex-cli 0.172.0")
+    assert codex_host.codex_host_available() is True
+    assert not any(row.name == "Codex host" for row in codex_module.rows())
 
 
 def test_the_entry_exits_1_with_the_reason_before_any_endpoint_opens(tmp_path, capsys,
-                                                                    monkeypatch):
+                                                                    monkeypatch,
+                                                                    turns_env):
     """`moxi-turns-codex-host` asks for the refusal once its flags are read: a bad flag
     still exits 2, and good ones exit 1 with the reason and launch nothing."""
     launched = []
     monkeypatch.setattr(codex_module, "_launch", lambda **kw: launched.append(kw))
-    monkeypatch.setattr(codex_host, "codex_host_refusal",
-                        lambda env=None: codex_host.WINDOWS_REFUSAL)
+    windows = StandIn(monkeypatch, tmp_path / "w")
+    windows.said = "codex-cli 0.150.0"
     assert main(["--cwd", str(tmp_path), "--surprise"]) == 2
     capsys.readouterr()
+    assert windows.runs == []
     assert main(["--cwd", str(tmp_path), "--no-window"]) == 1
     assert capsys.readouterr().err == ("moxi-turns-codex-host: turns' Codex host can't "
-                                       "start here: it doesn't run on Windows yet\n")
-    assert launched == []
+                                       f"start here: {TOO_OLD}\n")
+    assert launched == [] and len(windows.runs) == 1
 
 
 NO_CONSOLE = ("a Codex window needs a console, and standard input is not one: run the "
@@ -514,15 +865,11 @@ def test_a_bad_flag_still_exits_2_before_the_console_is_asked(tmp_path, capsys,
 def test_the_systems_refusal_is_said_first_and_the_console_is_not_asked(
         tmp_path, capsys, monkeypatch):
     asked, launched = _no_console(monkeypatch)
-    monkeypatch.setattr(codex_host, "codex_host_refusal",
-                        lambda env=None: codex_host.WINDOWS_REFUSAL)
+    monkeypatch.setattr(codex_host, "codex_host_refusal", lambda env=None: TOO_OLD)
     assert main(["--cwd", str(tmp_path)]) == 1
     assert capsys.readouterr().err == ("moxi-turns-codex-host: turns' Codex host can't "
-                                       "start here: it doesn't run on Windows yet\n")
+                                       f"start here: {TOO_OLD}\n")
     assert asked == [] and launched == []
-    monkeypatch.undo()
-    monkeypatch.setattr(sys, "platform", "win32")
-    assert codex_host.codex_host_refusal() == codex_host.WINDOWS_REFUSAL
 
 # -- the host as a process ---------------------------------------------------------------
 
