@@ -10,6 +10,11 @@ A project's `watched_paths` say what it matches once it runs, never whether it r
 adds a line and never refuses; a break lets the call run, as the judge itself does on
 any error.
 
+`SETTING_KEYS` beside `GUARDS` names, per guard, rounds' settings that can move its
+verdict: the switch. The judge also reads `projects`, for each project's `watched_paths`,
+and every key rounds' own check of its config reads, but a guard that never refuses has no
+verdict for them to move.
+
 turns is reached through `moxi.modules.load`, since rounds installs it only as an extra;
 turns' loader is the only importer of this module, so turns is there when it runs.
 """
@@ -32,4 +37,14 @@ GUARDS = (
             "the entry's note and the skills to load; it never refuses."),
 )
 
-__all__ = ["GUARDS"]
+#: rounds' settings that can move each guard's verdict, by the guard's name.
+SETTING_KEYS = {
+    NAME: (SWITCH,),
+}
+
+__all__ = [
+    # keep-sorted start
+    "GUARDS",
+    "SETTING_KEYS",
+    # keep-sorted end
+]
