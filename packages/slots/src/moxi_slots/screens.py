@@ -24,8 +24,8 @@ region the last run of non-blank rows above the pane's second-to-last full-width
 with blank rows directly above that rule skipped; a pane with fewer than two full-width
 rules has no such region.
 
-The rule: a screen fully matches when every phrase is in its region in order, its
-option row is there, exactly one row in the region is marked, its item rows are only of
+The rule: a screen fully matches when every phrase of one of its wordings (`phrases`,
+or a set of `other_phrases`) is in its region in order, its option row is there, exactly one row in the region is marked, its item rows are only of
 the kinds allowed, and the pane is not in copy mode. A card screen instead needs a
 question, at least two numbered options, at most one option marked, and its phrases as
 the last rows. Where the marker sits is not part of the match; it decides the key. A
@@ -88,7 +88,9 @@ class Items:
 class Screen:
     """A screen slots may answer.
 
-    `phrases` must all be in the region, in order; `option` is the row to choose, or
+    `phrases` must all be in the region, in order; `other_phrases` holds other wordings
+    of the same screen, each a set that may stand for `phrases` whole (sets never mix);
+    `option` is the row to choose, or
     None for a read-only screen recognized by its phrases alone;
     `marker` marks the chosen row; `items`, when set, limits the item rows to its kinds;
     `move` says whether Up and Down may move the marker toward the option (when it is
@@ -112,6 +114,7 @@ class Screen:
     answerable: bool = True
     card: bool = False
     foot: bool = False
+    other_phrases: tuple[tuple[str, ...], ...] = ()
 
     def __post_init__(self):
         if self.then not in (ENDED, GONE):
@@ -119,6 +122,8 @@ class Screen:
         if not self.phrases or not self.marker or (self.answerable and not self.option):
             raise ValueError("a screen needs phrases and a marker, and an answerable "
                              "screen needs an option")
+        if not all(self.other_phrases):
+            raise ValueError("each set of other_phrases needs phrases")
         if self.card and self.answerable:
             raise ValueError("a card screen is read, never answered")
         if self.foot and self.answerable:
@@ -130,7 +135,13 @@ class Screen:
                 "items": None if self.items is None else
                 {"after": self.items.after, "kinds": list(self.items.kinds)},
                 "ruled": self.ruled, "answerable": self.answerable, "card": self.card,
-                "foot": self.foot}
+                "foot": self.foot,
+                "other_phrases": [list(wording) for wording in self.other_phrases]}
+
+    @property
+    def wordings(self) -> tuple[tuple[str, ...], ...]:
+        """`phrases`, then each set of `other_phrases`."""
+        return (self.phrases, *self.other_phrases)
 
 
 #: Claude Code's exit dialog with background work running. Its one key is Enter, on
@@ -142,12 +153,15 @@ CLAUDE_EXIT_DIALOG = Screen(
     items=Items(after="will stop when you exit",
                 kinds=("shell", "monitor", "scheduled task")))
 
-#: The folder trust warning. It draws the marker on "No, exit" above the option, so
-#: answering it takes one Down, then Enter.
+#: The folder trust warning, in either wording: headed "Accessing workspace:" with an
+#: "Enter to confirm" foot, or, from Claude Code 2.1.353, headed "Trust this folder?"
+#: with an "enter to confirm" foot. Both draw the marker on "No, exit" above the option,
+#: so answering takes one Down, then Enter.
 CLAUDE_TRUST_DIR = Screen(
     name="CLAUDE_TRUST_DIR",
     phrases=("Accessing workspace:", "Enter to confirm"),
-    option="Yes, I trust this folder", move=True, then=GONE)
+    option="Yes, I trust this folder", move=True, then=GONE,
+    other_phrases=(("Trust this folder?", "enter to confirm"),))
 
 #: The development channels warning, drawn with the marker on the option.
 CLAUDE_DEV_CHANNELS = Screen(
@@ -471,11 +485,13 @@ def match(screen: Screen, text: str, width: int, *, in_mode: bool = False) -> Ma
     if found is None:
         return Match(screen, present=False, full=False,
                      why="no full-width rule on screen", rows=())
-    missing = _in_order(screen.phrases, "\n".join(found))
-    if missing is not None:
+    body = "\n".join(found)
+    missing = [_in_order(wording, body) for wording in screen.wordings]
+    if None not in missing:
+        others = "".join(f"; nor is {phrase!r}, of another wording" for phrase in missing[1:])
         return Match(screen, present=False, full=False,
-                     why=f"{missing!r} is not below the last full-width rule, after the "
-                         "phrases before it", rows=found)
+                     why=f"{missing[0]!r} is not below the last full-width rule, after the "
+                         f"phrases before it{others}", rows=found)
     if screen.card:
         card_why, _, mark, option = _card_shape(screen, found)
         marks = [] if mark is None else [mark]
