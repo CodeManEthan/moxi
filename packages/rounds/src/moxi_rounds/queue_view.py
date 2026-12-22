@@ -13,6 +13,10 @@ process of an ended check holds (`carry held`), a running batch that has been ca
 (`carrying onto` that head), a full run still running at the newest head read, and the
 messages the lander could not send.
 After the target's last full run it names each test on the rolling flake list.
+`count_lines` gives the lines `moxi rounds queue` prints after those: the builds of the
+repo not completed, started or not, with their rounds; the started ones by step; and
+those new, landed and dropped since a time, with whose the builds started since are
+(`build_count`).
 
 Everything said is read from the queue file (`queue_file.read`); nothing is written.
 """
@@ -20,13 +24,20 @@ Everything said is read from the queue file (`queue_file.read`); nothing is writ
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import TYPE_CHECKING
 
 from moxi import times
 
 from . import queue_file, queue_log, retesting, telling, write
 
+if TYPE_CHECKING:
+    from . import build_count
+
 #: How many of the messages that reached no name are listed, newest last.
 UNDELIVERED_SHOWN = 5
+#: How many logs that can't be read `count_lines` names, one a line, before it counts
+#: the rest.
+UNREAD_SHOWN = 3
 
 
 def lines(queue: queue_file.Queue, *, lander_runs: bool,
@@ -417,5 +428,39 @@ def _fix(record: dict) -> str | None:
     return None
 
 
-__all__ = ["UNDELIVERED_SHOWN", "lines", "beside_line", "candidates_run", "landing_line",
-           "spell_line", "told_lines"]
+def count_lines(found: build_count.Count) -> list[str]:
+    """The lines of `found`, one repo's figures: the builds not completed, in how many
+    rounds, started and not; the started ones by step; those new, landed and dropped
+    since its time, with the sum that bridges the two, or `these don't add up`; whose
+    the builds started since are; and each log that can't be read, at most
+    `UNREAD_SHOWN` of them and then how many more."""
+    # Imported here: what the count reads imports `next_step`, which imports this module.
+    from . import build_count
+
+    total, rounds = found.not_completed, found.rounds
+    new, landed, dropped = len(found.new), len(found.landed), len(found.dropped)
+    bridge = (f"{found.not_completed_at_since} + {new} - {landed} - {dropped} = {total}"  # noqa: MX7 -- a sum of counts, not a time
+              if found.adds_up else "these don't add up")
+    shown = times.near(found.since.timestamp(), now=found.now.timestamp(), say_today=True)
+    begun = found.started
+    said = [f"not completed: {total} build{'' if total == 1 else 's'} in {rounds} "
+            f"round{'' if rounds == 1 else 's'}: {begun} started, "
+            f"{len(found.not_started)} not started",
+            "started: " + ", ".join(f"{len(found.steps[step])} {step}"
+                                    for step in build_count.STEPS),
+            f"since {shown}: {new} new, {landed} landed, {dropped} dropped ({bridge})"]
+    if found.started_since:
+        by = ", ".join(f"{name} {many}" for name, many in found.started_by())
+        fixing = found.started_in_fix_rounds
+        said.append(f"  started since: {len(found.started_since)}, by {by}" + (
+            f"; {fixing} of them in rounds that only fix" if fixing else ""))
+    said += [one.line() for one in found.unread[:UNREAD_SHOWN]]
+    rest = len(found.unread) - UNREAD_SHOWN
+    if rest > 0:
+        said.append(f"not counted: {rest} more {'log' if rest == 1 else 'logs'} that "
+                    "can't be read")
+    return said
+
+
+__all__ = ["UNDELIVERED_SHOWN", "lines", "beside_line", "candidates_run", "count_lines",
+           "landing_line", "spell_line", "told_lines"]

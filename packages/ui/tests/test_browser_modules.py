@@ -1,17 +1,52 @@
-"""The modules view in a browser: a late page servers list moves nothing already drawn.
+"""The Modules page in a browser.
+
+Health says what is broken, worst first, with each fix to copy and the module's name opening
+its row; Installed lists each module with its version and verdict. A small install shows the
+core and ui and no row about a part that isn't installed.
+
+What a late fact or a late block may move: ui's opened row draws its lines in one step once
+`ui.servers`' first value is in, so nothing drawn above it moves when the servers come. A
+`Show`'s blocks (the fixture's two: its banner, drawn taller than a screen once the read
+the test holds answers, and its count) are placed out of sight in an area held at least a
+screen tall and shown together once they are in, or at the 3 s cap, so nothing a person
+could press moves under a late block.
+
+An opened row says what serves it, what it requires and what uses it, and links its page
+and its Settings section; Could add offers what isn't installed, each with the command to
+copy, and nothing that installs.
 
 The test shell serves `ui` and the `fixture` module (tests/conftest.py)."""
 
 from __future__ import annotations
 
 import re
+from datetime import UTC
 
 import pytest
+from moxi import modules
+from moxi_dev.testing import wait_for
+from moxi_ui.testing import WAIT_S
+from moxi_ui.testing.browser import copied, ready_copying, settled
+from moxi_ui.testing.days import Days
 from playwright.sync_api import expect
 
-from moxi_ui.testing.browser import READING_MARK
+import fixture_kit
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(60, method="thread")]
+
+#: The page's element, under the shell's panel.
+PAGE = "#moxi-panel moxi-ui-modules"
+#: The read the fixture's banner block draws from, which a test holds to make it late.
+BANNER_DATA = re.compile(r"/m/fixture/api/summary(\?.*)?$")
+#: How long after the press a test lets the held block's script go.
+RELEASE_MS = 500
+#: The hold's cap: the area lets go by then whatever is still out.
+CAP_MS = 3000
+#: The widths each test runs at: the desk's, and a phone's.
+WIDTHS = pytest.mark.parametrize("width", [1280, 400], ids=["desk", "phone"])
+#: A kept run in which every check of ui and the fixture passes.
+KEPT = {"rows": [{"module": "ui", "name": "shell", "state": "ok", "detail": "The shell answers"},
+                 {"module": "fixture", "name": "count", "state": "ok", "detail": "The count reads"}]}
 
 # Holds back every `ui.servers` event the push stream brings, keeping the last one, until
 # `releaseServers()` passes it on; counts the reads still out (`reads`, every fetch but the
@@ -74,113 +109,652 @@ _HOLD_SERVERS = """(() => {
   };
 })()"""
 
-# The page box of every block, card, heading, line, link and button on the modules view,
-# through each placed block's shadow root, leaving out the page servers block; and whether
-# every block has its answer and those boxes have held still for half a second. A block
-# still waiting on a read has it out (`heldServers.reads`), or shows a card's `Reading…`
-# line (`data-line=reading`), a part marked `data-state=loading`, or a line of its own
-# that reads `Reading…` or `Reading the …`: one that later swaps in its answer would move
-# boxes the servers list never touched. A block still being placed leaves its card's host
-# empty, and the cards after it aren't drawn yet: the view places them one at a time, each
-# once the one before is placed. The card's `Reading…` line doesn't show it, as a card in a
-# row of taller ones has height and drops the line, and a script import isn't a fetch; the
-# page root's `data-reading` mark counts every placing and every read the blocks send.
-# `modulesDrawn` says, too, that no card is still on its `Reading…` line and the page
-# root has no read out.
+# `pressables()`: the page box of every link and button on the screen, through shadow
+# roots, keyed by the module row it is in, its tag and its name (a count after a name met
+# twice). `still()`: whether those boxes have held still for half a second. `watchHold()`:
+# notes `pressedAt` at a press of `Show` and `letGoAt` when the held area lets go.
 _BOXES = """(() => {
-  const walk = (visit) => {
-    const go = (root) => {
+  const page = () => document.querySelector("#moxi-panel > moxi-ui-page")?.shadowRoot
+    ?.querySelector("moxi-ui-modules") ?? null;
+  const rowOf = (el) => {
+    for (let at = el; at; at = at.parentElement ?? at.getRootNode().host) {
+      if (at.dataset?.module) return at.dataset.module;
+    }
+    return "";
+  };
+  const boxes = window.pressables = () => {
+    const out = {};
+    const walk = (root) => {
       for (const el of root.querySelectorAll("*")) {
-        if (el.closest("[data-block='ui.servers']")) continue;
-        visit(el);
-        if (el.shadowRoot) go(el.shadowRoot);
+        if (el.matches("a, button")) {
+          const box = el.getBoundingClientRect();
+          const shown = box.width > 0 && box.height > 0 && box.bottom > 0 && box.top < innerHeight
+            && getComputedStyle(el).visibility !== "hidden";
+          if (shown) {
+            const name = el.getAttribute("aria-label") ?? el.textContent.trim().slice(0, 40);
+            let key = `${rowOf(el)}|${el.tagName.toLowerCase()}|${name}`;
+            for (let n = 2; key in out; n += 1) key = `${key.replace(/#\\d+$/, "")}#${n}`;
+            out[key] = [box.x + scrollX, box.y + scrollY, box.width, box.height];
+          }
+        }
+        if (el.shadowRoot) walk(el.shadowRoot);
       }
     };
-    const view = document.querySelector("#moxi-panel > moxi-ui-page");
-    if (view?.shadowRoot) go(view.shadowRoot);
-  };
-  const boxes = window.modulesBoxes = () => {
-    const out = [];
-    walk((el) => {
-      if (el.matches("section, .card, h1, h2, h3, p, a, button, li")) {
-        const box = el.getBoundingClientRect();
-        out.push([`${el.tagName.toLowerCase()} ${el.textContent.trim().slice(0, 40)}`,
-                  box.x + scrollX, box.y + scrollY, box.width, box.height]);
-      }
-    });
+    if (page()?.shadowRoot) walk(page().shadowRoot);
     return out;
-  };
-  const loading = window.modulesLoading = () => {
-    const out = [];
-    const reads = window.heldServers?.reads ?? 0;
-    if (reads) out.push(`${reads} read(s) out`);
-    const root = document.getElementById("moxi-panel") ?? document.documentElement;
-    const marked = root.getAttribute("data-reading");
-    if (marked) out.push(`page root reading ${marked}`);
-    walk((el) => {
-      const own = el.children.length === 0 ? el.textContent.trim() : "";
-      if (el.matches("section.card[data-block] > div:empty")) {
-        out.push(`${el.parentElement.dataset.block} not placed`);
-      } else if (el.matches("[data-line='reading'], [data-state='loading'], [aria-busy='true']")
-          || /^Reading\\b.*…$/.test(own)) {
-        out.push(`${el.tagName.toLowerCase()} ${el.textContent.trim().slice(0, 40)}`);
-      }
-    });
-    return out;
-  };
-  window.modulesDrawn = () => {
-    const view = document.querySelector("#moxi-panel > moxi-ui-page");
-    return view?.shadowRoot?.querySelector("[data-line='reading']") === null
-      && !document.getElementById("moxi-panel").hasAttribute("%s");
   };
   let last = "", since = 0;
-  window.modulesStill = () => {
-    const now = JSON.stringify(boxes().map((box) => box.slice(1)));
-    if (now !== last || loading().length) [last, since] = [now, performance.now()];
+  window.still = () => {
+    const now = JSON.stringify(boxes());
+    if (now !== last) [last, since] = [now, performance.now()];
     return performance.now() - since > 500;
   };
-})()""" % READING_MARK
+  window.watchHold = () => {
+    const root = page().shadowRoot;
+    window.pressedAt = null;
+    window.letGoAt = null;
+    root.addEventListener("click", (event) => {
+      if (event.composedPath()[0]?.dataset?.action === "show-components") window.pressedAt = performance.now();
+    }, true);
+    new MutationObserver(() => {
+      const area = root.querySelector(".blocks");
+      if (window.pressedAt !== null && window.letGoAt === null && area !== null && !area.hasAttribute("data-held")) {
+        window.letGoAt = performance.now();
+      }
+    }).observe(root, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-held"] });
+  };
+})()"""
+
+_FRAMES = "() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))"
 
 
-def _moved(before, after):
-    """The boxes in `after` not where `before` had them, to half a pixel."""
-    labels = lambda boxes: [box[0] for box in boxes]  # noqa: E731
-    gone = [one for one in labels(before) if one not in labels(after)]
-    added = [one for one in labels(after) if one not in labels(before)]
-    assert len(after) == len(before), {"gone": gone, "added": added}
-    return [(old, new) for old, new in zip(before, after)
-            if max(abs(a - b) for a, b in zip(old[1:], new[1:])) > 0.5]
+def _box(locator) -> list[float]:
+    """`locator`'s box on the page, as `pressables()` gives boxes: scrolling moves none."""
+    box = locator.bounding_box()
+    assert box is not None, locator
+    x, y = locator.page.evaluate("() => [scrollX, scrollY]")
+    return [box["x"] + x, box["y"] + y, box["width"], box["height"]]
 
 
-@pytest.mark.parametrize("width", [1280, 360], ids=["desk", "phone"])
-def test_a_late_servers_list_moves_nothing_already_drawn_on_the_modules_view(ui_page, width):
-    ui_page.set_viewport_size({"width": width, "height": 800})
+def _moved(before: dict, after: dict) -> list:
+    """Each key of `before` that `after` lacks or holds more than half a pixel away."""
+    return [(key, box, after.get(key)) for key, box in before.items()
+            if key not in after or max(abs(a - b) for a, b in zip(box, after[key])) > 0.5]
+
+
+def _still(page) -> None:
+    page.wait_for_function("() => window.still()", polling="raf")
+
+
+def _open(page, width: int, path: str) -> None:
+    page.set_viewport_size({"width": width, "height": 800})
+    page.add_init_script(_BOXES)
+    page.goto(path)
+
+
+@WIDTHS
+def test_uis_opened_row_draws_in_one_step_when_the_servers_come_and_moves_nothing_above(
+        ui_shell, ui_page, width):
+    # A read starts the fixture's page server, so the servers have a row to list.
+    assert ui_shell.session().get("/m/fixture/api/summary")[0] == 200
     ui_page.add_init_script(_HOLD_SERVERS)
-    ui_page.add_init_script(_BOXES)
-    ui_page.goto("/m/ui/modules")
-    view = ui_page.locator("#moxi-panel > moxi-ui-page")
-    servers = view.locator("[data-block='ui.servers'] moxi-ui-servers")
-    expect(servers).to_have_text("Waiting for the shell…")
-    expect(view.locator("moxi-fixture-block").get_by_test_id("count")).to_have_text(
-        re.compile(r"^Count: \d+$"))
-    expect(view.locator(".list .card[data-module='fixture']")).to_be_visible()
-    # The fixture block's read starts its page server, so the held value comes to list it.
-    ui_page.wait_for_function(
-        """() => (window.heldServers.frame ?? "").includes('"fixture"')""")
-    # Every other block draws its own data as it comes; the servers list is the one late.
-    # Holding still alone is no sign a block is done: under load a block's script, read or a
-    # topic's first value can take longer than any stillness, so wait for all of them. The
-    # page counts a topic's first value as a read for at most 5 s, so the held servers list
-    # makes this wait about that long. Once all have it, news that would redraw a block on
-    # its own (usage's index pass ending, a late limits value, say) is held back, and the
-    # boxes are read once whatever was already on its way has drawn.
-    ui_page.wait_for_function("() => [window.modulesDrawn(), window.modulesStill()].every(Boolean)",
-                              polling="raf")
-    ui_page.evaluate("() => window.holdOthers()")
-    ui_page.wait_for_function("() => window.modulesStill()", polling="raf")
-    assert ui_page.evaluate("() => window.modulesLoading()") == []
-    before = ui_page.evaluate("() => window.modulesBoxes()")
+    _open(ui_page, width, "/m/ui/modules/ui")
+    row = ui_page.locator(f"{PAGE} .item[data-module=ui]")
+    opened = row.locator("[data-part=opened]")
+    expect(opened).to_have_attribute("data-waiting", "")
+    ui_page.wait_for_function("""() => (window.heldServers.frame ?? "").includes('"fixture"')""")
+    # ui's row may sit below the screen: bring it up, as a person would scroll to it.
+    row.locator("moxi-ui-row").scroll_into_view_if_needed()
+    _still(ui_page)
+    # While the servers are held, none of the opened row's lines is drawn.
+    for line in ("Servers", "Requires", "Used by"):
+        expect(row.locator(f"[data-line='{line}']")).to_have_count(0)
+    expect(row.locator("[data-part=foot]")).to_have_count(0)
+    top = _box(opened)[1]
+    before = {key: box for key, box in ui_page.evaluate("() => window.pressables()").items()
+              if box[1] + box[3] <= top}
+    assert any(key.startswith("ui|") for key in before), before
     assert ui_page.evaluate("() => window.releaseServers()")
-    expect(servers.locator("li[data-module='fixture']")).to_be_visible()
-    ui_page.evaluate("() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))")
-    assert _moved(before, ui_page.evaluate("() => window.modulesBoxes()")) == []
+    # Then all of them at once.
+    expect(row.locator("[data-line=Servers]")).to_be_visible()
+    expect(opened).not_to_have_attribute("data-waiting", "")
+    expect(row.locator("[data-line='Used by']")).to_be_visible()
+    expect(row.locator("[data-part=foot]")).to_be_visible()
+    _still(ui_page)
+    assert _moved(before, ui_page.evaluate("() => window.pressables()")) == []
+
+
+def _hold_banner(page) -> list:
+    """Hold every read of the summary the fixture's banner block draws from; the held
+    routes are in the list returned, oldest first."""
+    held: list = []
+    page.route(BANNER_DATA, lambda route: held.append(route))
+    return held
+
+
+def _let_go(page, held: list) -> None:
+    """Pass the held reads on, then stop holding."""
+    for route in held:
+        route.continue_()
+    page.unroute(BANNER_DATA)
+
+
+def _release(page, held: list) -> float:
+    """Let the held reads go `RELEASE_MS` after `pressedAt`; the time they went."""
+    wait_for(lambda: page.wait_for_timeout(20) or held, WAIT_S, what="the banner's read to be asked for")
+    page.wait_for_function(f"() => performance.now() - window.pressedAt >= {RELEASE_MS}")
+    released = page.evaluate("() => performance.now()")
+    _let_go(page, held)
+    return released
+
+
+def _both_shown(area) -> None:
+    banner = area.locator("section[data-block='fixture.banner']")
+    block = area.locator("section[data-block='fixture.block']")
+    expect(banner.locator("moxi-fixture-banner").get_by_test_id("banner")).to_have_text(re.compile(r"^Banner: \d+$"))
+    expect(block.locator("moxi-fixture-block").get_by_test_id("count")).to_have_text(re.compile(r"^Count: \d+$"))
+    expect(banner).to_be_visible()
+    expect(block).to_be_visible()
+
+
+def _next_row_sits_under_the_blocks(row) -> None:
+    """The held space is gone: the row after `row` sits under its last block at the
+    row spacing."""
+    expect(row.locator(".blocks")).not_to_have_attribute("data-held", "")
+    last = _box(row.locator(".blocks section[data-block]").last)
+    under = _box(row.locator("xpath=following-sibling::*[1]"))
+    assert 0 <= under[1] - (last[1] + last[3]) < 40, (last, under)
+
+
+def _hold_and_let_go(page, row, before: dict, line_box: list, after_press: dict, held: list) -> None:
+    """Release the held read, then check the let-go and that nothing pressable moved."""
+    released = _release(page, held)
+    # The let-go comes once both blocks are in, well before the cap.
+    page.wait_for_function("() => window.letGoAt !== null")
+    pressed, let_go = page.evaluate("() => [window.pressedAt, window.letGoAt]")
+    assert released <= let_go < pressed + CAP_MS, (pressed, released, let_go)
+    area = row.locator(".blocks")
+    _both_shown(area)
+    settled(page)
+    _still(page)
+    now = page.evaluate("() => window.pressables()")
+    assert _moved(after_press, now) == []
+    assert _moved(before, now) == []
+    assert _box(row.locator("[data-line=Components]")) == line_box
+    _next_row_sits_under_the_blocks(row)
+
+
+@WIDTHS
+def test_late_blocks_move_nothing_pressable_and_the_hold_lets_go_when_both_are_in(ui_page, width):
+    _open(ui_page, width, "/m/ui/modules/fixture")
+    row = ui_page.locator(f"{PAGE} .item[data-module=fixture]")
+    line = row.locator("[data-line=Components]")
+    expect(line).to_be_visible()
+    settled(ui_page)
+    _still(ui_page)
+    ui_page.evaluate("() => window.watchHold()")
+    top = _box(line)[1]
+    before = {key: box for key, box in ui_page.evaluate("() => window.pressables()").items()
+              if box[1] + box[3] <= top}
+    line_box = _box(line)
+    held = _hold_banner(ui_page)
+    row.locator("[data-action=show-components]").click()
+    ui_page.evaluate(_FRAMES)
+    expect(row.locator(".blocks")).to_have_attribute("data-held", "")
+    after_press = ui_page.evaluate("() => window.pressables()")
+    _hold_and_let_go(ui_page, row, before, line_box, after_press, held)
+
+
+@WIDTHS
+def test_on_first_load_at_components_late_blocks_move_nothing_pressable(ui_page, width):
+    held = _hold_banner(ui_page)
+    _open(ui_page, width, "/m/ui/modules/fixture/components")
+    row = ui_page.locator(f"{PAGE} .item[data-module=fixture]")
+    line = row.locator("[data-line=Components]")
+    expect(line).to_be_visible()
+    expect(row.locator(".blocks")).to_have_attribute("data-held", "")
+    # The opened row is drawn with its blocks held: the first note is taken now, and the
+    # hold's time counts from it.
+    ui_page.evaluate("() => { window.watchHold(); window.pressedAt = performance.now(); }")
+    first = ui_page.evaluate("() => window.pressables()")
+    line_box = _box(line)
+    _hold_and_let_go(ui_page, row, first, line_box, first, held)
+    expect(ui_page).to_have_url(re.compile(r"/m/ui/modules/fixture/components$"))
+
+
+def test_at_the_cap_the_hold_lets_go_with_a_block_still_reading_shown_as_it_stands(ui_page):
+    _open(ui_page, 1280, "/m/ui/modules/fixture")
+    row = ui_page.locator(f"{PAGE} .item[data-module=fixture]")
+    expect(row.locator("[data-line=Components]")).to_be_visible()
+    settled(ui_page)
+    ui_page.evaluate("() => window.watchHold()")
+    held = _hold_banner(ui_page)
+    row.locator("[data-action=show-components]").click()
+    ui_page.wait_for_function("() => window.letGoAt !== null", timeout=CAP_MS + 5000)
+    pressed, let_go = ui_page.evaluate("() => [window.pressedAt, window.letGoAt]")
+    assert pressed + CAP_MS <= let_go < pressed + CAP_MS + 1000, (pressed, let_go)
+    area = row.locator(".blocks")
+    banner = area.locator("section[data-block='fixture.banner']")
+    expect(banner.locator("moxi-fixture-banner").get_by_test_id("banner")).to_have_text("Banner: …")
+    expect(banner).to_be_visible()
+    expect(area.locator("section[data-block='fixture.block'] moxi-fixture-block").get_by_test_id("count")).to_be_visible()
+    expect(area.locator("[data-line=reading]")).to_have_count(0)
+    # The read let go after the cap draws the block as its data says; past the cap the
+    # page holds nothing still.
+    _let_go(ui_page, held)
+    expect(banner.locator("moxi-fixture-banner").get_by_test_id("banner")).to_have_text(re.compile(r"^Banner: \d+$"))
+
+
+# --- an opened row's lines, and Could add ---------------------------------------------------
+
+def _others() -> list[str]:
+    """Every installed module but ui, so a shell that leaves them out holds ui and the
+    fixture whatever else this environment holds."""
+    return [found.name for found in modules.scan() if found.name != "ui"]
+
+
+@pytest.fixture(scope="module")
+def few(ui_shells, fixture_site):
+    """A shell over ui and the fixture alone, ui's gateway and tunnel extras out, with
+    `KEPT` kept and no doctor run of its own."""
+    return ui_shells(site=[fixture_site], leave_out=[*_others(), "ui[gateway]", "ui[tunnel]"], kept=KEPT)
+
+
+def _read(shell, path: str) -> dict:
+    """`path`'s answer once it lists modules."""
+    answer = {}
+
+    def listed() -> bool:
+        nonlocal answer
+        status, answer = shell.session().get(path)
+        return status == 200 and bool(answer.get("modules"))
+
+    wait_for(listed, WAIT_S, what=f"{path} to list modules")
+    return answer
+
+
+def test_uis_opened_row_lists_its_servers_and_who_uses_it_and_links_its_settings(few, ui_contexts):
+    # A read starts the fixture's page server, so the servers have a row to list.
+    assert few.session().get("/m/fixture/api/summary")[0] == 200
+    page = ui_contexts(few).pages[0]
+    page.goto("/m/ui/modules/ui")
+    row = page.locator(f"{PAGE} .item[data-module=ui]")
+    servers = row.locator("[data-line=Servers]")
+    expect(servers).to_contain_text("1 page server running")
+    expect(row.locator("[data-line=Requires]")).to_have_text(re.compile(r"^\s*Requires\s*the core only\s*$"))
+    expect(row.locator("[data-line='Used by']")).to_have_text(
+        re.compile(r"^\s*Used by\s*fixture shows its page in it\s*$"))
+    # ui has no foot line of its own page: the page is this one.
+    foot = row.locator("[data-part=foot] [data-line=foot]")
+    expect(foot).to_have_text(["Settings › ui"])
+    expect(row.locator("[data-server]")).to_have_count(0)
+    servers.locator("[data-action=show-servers]").click()
+    expect(row.locator("[data-server=running]")).to_have_text(re.compile(r"^\s*running\s*fixture\s*$"))
+    expect(page).to_have_url(re.compile(r"/m/ui/modules/ui/servers$"))
+    foot.click()
+    expect(page).to_have_url(re.compile(r"/m/ui/settings/ui$"))
+
+
+def test_the_fixtures_row_and_the_cores_link_their_pages_and_settings(few, ui_contexts):
+    page = ui_contexts(few).pages[0]
+    page.goto("/m/ui/modules/fixture")
+    row = page.locator(f"{PAGE} .item[data-module=fixture]")
+    expect(row.locator("[data-line=Requires]")).to_have_text(re.compile(r"^\s*Requires\s*the core only\s*$"))
+    foot = row.locator("[data-part=foot] [data-line=foot]")
+    expect(foot).to_have_text(["Fixture page", "Settings › fixture"])
+    # No installed module needs the fixture or uses it.
+    expect(row.locator("[data-line='Used by']")).to_have_count(0)
+    # The core's row: neither Requires nor Used by, and its Settings section.
+    core = page.locator(f"{PAGE} .item[data-module=moxi]")
+    core.locator("[data-action=open]").click()
+    expect(core.locator("[data-part=foot] [data-line=foot]")).to_have_text(["Settings › moxi"])
+    expect(core.locator("[data-line=Requires], [data-line='Used by']")).to_have_count(0)
+    # One row is open at a time.
+    expect(row.locator("[data-part=opened]")).to_have_count(0)
+    row.locator("[data-action=open]").click()
+    expect(core.locator("[data-part=opened]")).to_have_count(0)
+    row.locator("[data-part=foot] a", has_text="Fixture page").click()
+    expect(page).to_have_url(re.compile(r"/m/fixture/?$"))
+    expect(page.locator("#moxi-panel > moxi-fixture-page")).to_be_attached()
+
+
+def test_could_add_offers_each_absent_module_and_extra_with_its_command_to_copy(few, ui_contexts):
+    absent = sorted(row["name"] for row in _read(few, "/m/ui/api/catalogue")["modules"]
+                    if row["state"] == "absent")
+    assert "tunnel" in absent, absent
+    ui = next(mod for mod in _read(few, "/m/ui/api/modules")["modules"] if mod["name"] == "ui")
+    tunnel_sentence = next(extra["sentence"] for extra in ui["optional"] if extra["extra"] == "tunnel")
+    context = ui_contexts(few)
+    ready_copying(context)
+    page = context.pages[0]
+    page.goto("/m/ui/modules")
+    add = page.locator(f"{PAGE} [data-group=add]")
+    many = "module" if len(absent) == 1 else "modules"
+    expect(add.locator("[data-line=add]")).to_contain_text(f"{len(absent)} more {many}, and 1 extra for ui")
+    expect(add.locator("[data-add]")).to_have_count(0)
+    add.locator("[data-action=show-add]").click()
+    expect(page).to_have_url(re.compile(r"/m/ui/modules/add$"))
+    # Modules by name, then the extras; ui's tunnel extra is on tunnel's own row, once.
+    expect(add.locator("[data-add]")).to_have_count(len(absent) + 1)
+    assert [row.get_attribute("data-add") for row in add.locator("[data-add]").all()] == [*absent, "ui[gateway]"]
+    tunnel = add.locator("[data-add=tunnel]")
+    expect(tunnel).to_contain_text(f"With ui: {tunnel_sentence}")
+    expect(tunnel.locator("code")).to_have_text("moxi install tunnel")
+    gateway = add.locator("[data-add='ui[gateway]']")
+    expect(gateway).to_contain_text("gateway, an extra for ui")
+    expect(gateway.locator("code")).to_have_text("moxi install ui --with gateway")
+    gateway.locator("[data-action=copy]").click()
+    expect(gateway.locator("[data-action=copy]")).to_have_text("Copied")
+    assert copied(page) == "moxi install ui --with gateway"
+    # Nothing here installs: its buttons fold it and copy.
+    assert set(add.locator("button").all_text_contents()) <= {"Hide", "Copy", "Copied"}
+
+
+# --- what is broken, what is installed, and the small install -------------------------------
+
+#: A kept run with something wrong in each module: the fixture fails, ui and the core warn.
+BROKEN = {"rows": [
+    {"module": "fixture", "name": "count", "state": "fail", "detail": "The count can't be read",
+     "fix": "moxi fixture count --reset"},
+    {"module": "ui", "name": "shell", "state": "warn", "detail": "The shell answered late"},
+    {"module": "ui", "name": "push", "state": "ok", "detail": "The push stream answers"},
+    {"module": "moxi", "name": "terminal record", "state": "warn", "detail": "No terminal record is kept"},
+]}
+
+
+@pytest.fixture(scope="module")
+def broken(ui_shells, fixture_site):
+    """A shell over ui and the fixture alone with `BROKEN` kept."""
+    return ui_shells(site=[fixture_site], leave_out=_others(), kept=BROKEN)
+
+
+def test_health_says_what_is_broken_worst_first_with_each_fix_and_its_module(broken, ui_contexts):
+    context = ui_contexts(broken)
+    ready_copying(context)
+    page = context.pages[0]
+    page.goto("/m/ui/modules")
+    health = page.locator(f"{PAGE} [data-group=health]")
+    expect(health.locator("[data-line=health] > span").first).to_have_text("1 check failing, 2 warnings")
+    expect(health.locator("[data-line=checked]")).to_have_text(re.compile(r"^checked "))
+    checks = health.locator("[data-check]")
+    expect(checks).to_have_count(3)
+    assert checks.first.get_attribute("data-check") == "fixture.count"
+    assert {one.get_attribute("data-check") for one in checks.all()[1:]} == {"ui.shell", "moxi.terminal record"}
+    failing = checks.first
+    expect(failing).to_contain_text("The count can't be read")
+    expect(failing.locator("code")).to_have_text("moxi fixture count --reset")
+    failing.locator("[data-action=copy]").click()
+    assert copied(page) == "moxi fixture count --reset"
+    # A warning with no fix has nothing to copy; the core's is the core's.
+    expect(health.locator("[data-check='ui.shell'] [data-action=copy]")).to_have_count(0)
+    expect(health.locator("[data-check='moxi.terminal record']")).to_contain_text("the core")
+    # Every other check passes, and the module's name opens its row in place.
+    failing.locator("a[data-line=module]").click()
+    expect(page).to_have_url(re.compile(r"/m/ui/modules/fixture$"))
+    row = page.locator(f"{PAGE} .item[data-module=fixture]")
+    expect(row.locator("[data-part=opened]")).to_be_visible()
+    expect(row.locator("[data-line=Checks]")).to_contain_text("The count can't be read")
+
+
+def test_installed_lists_each_module_with_its_version_and_verdict(broken, ui_contexts):
+    listing = _read(broken, "/m/ui/api/modules")
+    versions = {mod["name"]: mod["version"] for mod in listing["modules"]}
+    versions["moxi"] = listing["core"]["version"]
+    page = ui_contexts(broken).pages[0]
+    page.goto("/m/ui/modules")
+    installed = page.locator(f"{PAGE} [data-group=installed]")
+    items = installed.locator(".item[data-module]")
+    expect(items).to_have_count(3)
+    # The failing one first, then by verdict and name.
+    assert [item.get_attribute("data-module") for item in items.all()] == ["fixture", "moxi", "ui"]
+    for name, version in versions.items():
+        expect(installed.locator(f".item[data-module={name}] [data-line=version]")).to_have_text(version)
+    fixture, core, ui = (installed.locator(f".item[data-module={name}] > moxi-ui-row") for name in ("fixture", "moxi", "ui"))
+    expect(fixture).to_have_attribute("fact", "1 check failing")
+    expect(fixture).to_have_attribute("fact-heavy", "")
+    expect(ui).to_have_attribute("fact", "1 warning")
+    expect(ui).to_have_attribute("fact-strong", "")
+    expect(core).to_have_attribute("fact", "1 warning")
+
+
+#: The small install's kept run: ui's rows of parts that aren't installed carry `needs`
+#: (its links to tunnel and its three gateway rows); one `off` row carries none.
+SMALL = {"rows": [
+    {"module": "ui", "name": "shell", "state": "ok", "detail": "The shell answers"},
+    {"module": "ui", "name": "daemon shell", "state": "off", "detail": "no supervisor runs the shell"},
+    {"module": "ui", "name": "extension moxi.tunnel.providers gateway", "state": "off",
+     "detail": "an optional link to tunnel, which is not installed", "fix": "moxi install ui --with tunnel",
+     "needs": "tunnel"},
+    {"module": "ui", "name": "gateway", "state": "off",
+     "detail": "gateway.enabled is off and there is no ui/gateway tunnel entry", "needs": "ui[gateway]"},
+    {"module": "ui", "name": "gateway login", "state": "off", "detail": "the gateway is off", "needs": "ui[gateway]"},
+    {"module": "ui", "name": "gateway audit", "state": "off", "detail": "the gateway is off and has no audit log",
+     "needs": "ui[gateway]"},
+    {"module": "moxi", "name": "config", "state": "ok", "detail": "The config reads"},
+]}
+
+
+def test_the_small_install_is_the_core_and_ui_with_no_row_of_a_part_not_installed(ui_shells, ui_contexts):
+    shell = ui_shells(leave_out=[*_others(), "ui[gateway]"], kept=SMALL)
+    page = ui_contexts(shell).pages[0]
+    page.goto("/m/ui/modules/ui/checks")
+    view = page.locator(PAGE)
+    expect(view.locator(".item[data-module]")).to_have_count(2)
+    assert [item.get_attribute("data-module") for item in view.locator(".item[data-module]").all()] == ["moxi", "ui"]
+    expect(view.locator("[data-group=health] [data-line=health] > span").first).to_have_text("All checks pass")
+    ui = view.locator(".item[data-module=ui]")
+    # The unmarked `off` row is in Not in use; no marked row is anywhere on the page.
+    expect(ui.locator("[data-line='Not in use']")).to_contain_text("daemon shell")
+    expect(ui.locator("> moxi-ui-row")).to_have_attribute("fact", "1 check passes")
+    expect(ui.locator("[data-line=Servers]")).to_have_count(0)
+    expect(ui.locator("[data-line='Used by']")).to_have_text(
+        re.compile(r"^\s*Used by\s*no installed module shows a page in it yet\s*$"))
+    expect(view.locator("[data-group=add]")).to_be_visible()
+    text = view.inner_text()
+    for row in SMALL["rows"]:
+        if row.get("needs"):
+            assert row["name"] not in text.replace("gateway, an extra for ui", ""), row["name"]
+            assert row["detail"] not in text, row["detail"]
+
+
+# --- the doctor at a press, servers, a module with no page, addresses -------------------------
+
+#: How long a test waits for a real doctor run.
+DOCTOR_MS = 60_000
+
+
+def test_check_again_runs_the_doctor_and_health_shows_what_it_found(ui_shells, ui_contexts, fixture_site):
+    shell = ui_shells(site=[fixture_site], leave_out=_others(), checks=True,
+                      kept={"rows": [{"module": "fixture", "name": "check", "state": "ok", "detail": "passes"}]})
+    fixture_kit.fail_check(shell)
+    page = ui_contexts(shell).pages[0]
+    page.goto("/m/ui/modules")
+    health = page.locator(f"{PAGE} [data-group=health]")
+    expect(health.locator("[data-line=health] > span").first).to_have_text("All checks pass")
+    health.locator("[data-action=check-again]").click()
+    expect(health.locator("[data-check='fixture.check']")).to_contain_text(fixture_kit.CHECK_DETAIL,
+                                                                           timeout=DOCTOR_MS)
+    expect(health.locator("[data-line=health] .heavy")).to_have_text(re.compile(r"^\d+ checks? failing$"))
+    expect(page.locator(f"{PAGE} .item[data-module=fixture] > moxi-ui-row")).to_have_attribute(
+        "fact", re.compile(r"failing"))
+
+
+def test_check_fixture_shows_its_own_run_in_its_row_alone_and_keeps_the_verdict(ui_shells, ui_contexts, fixture_site):
+    shell = ui_shells(site=[fixture_site], leave_out=_others(),
+                      kept={"rows": [{"module": "fixture", "name": "check", "state": "ok", "detail": "passes"}]})
+    fixture_kit.fail_check(shell)
+    page = ui_contexts(shell).pages[0]
+    page.goto("/m/ui/modules/fixture")
+    row = page.locator(f"{PAGE} .item[data-module=fixture]")
+    checks = row.locator("[data-line=Checks]")
+    expect(checks).to_contain_text("passes")
+    expect(page.locator(f"{PAGE} .item[data-module=moxi] [data-action=check-one]")).to_have_count(0)
+    checks.locator("[data-action=check-one]").click()
+    expect(checks.locator("[data-line=own]")).to_have_text("Checked on its own", timeout=DOCTOR_MS)
+    expect(checks).to_contain_text(fixture_kit.CHECK_DETAIL)
+    # The verdict and Health read the kept run still.
+    expect(row.locator("> moxi-ui-row")).to_have_attribute("fact", "1 check passes")
+    expect(page.locator(f"{PAGE} [data-group=health] [data-line=health] > span").first).to_have_text(
+        "All checks pass")
+    # Closed and opened again, the row reads the kept run.
+    row.locator("[data-action=open]").click()
+    row.locator("[data-action=open]").click()
+    expect(checks.locator("[data-line=own]")).to_have_count(0)
+    expect(checks).not_to_contain_text(fixture_kit.CHECK_DETAIL)
+
+
+def test_a_page_server_that_wont_start_is_a_problem_and_ui_lists_the_servers(ui_shells, ui_contexts, fixture_site):
+    why = "the last 3 starts failed: the page server exited 1 at start"
+    shell = ui_shells(site=[fixture_site], leave_out=_others(), kept={"rows": [
+        {"module": "ui", "name": "page:fixture", "state": "fail", "detail": why},
+        {"module": "ui", "name": "shell", "state": "ok", "detail": "The shell answers"}]})
+    assert shell.session().get("/m/fixture/api/summary")[0] == 200
+    page = ui_contexts(shell).pages[0]
+    page.goto("/m/ui/modules")
+    problem = page.locator(f"{PAGE} [data-group=health] [data-check='ui.page:fixture']")
+    expect(problem).to_contain_text(why)
+    problem.locator("a[data-line=module]").click()
+    ui = page.locator(f"{PAGE} .item[data-module=ui]")
+    expect(ui.locator("> moxi-ui-row")).to_have_attribute("fact", "1 check failing")
+    expect(ui.locator("[data-line=Servers]")).to_contain_text("1 page server running")
+    # With a failing check, Requires is left to the check that says what is missing.
+    expect(ui.locator("[data-line=Requires]")).to_have_count(0)
+
+
+def test_a_module_with_no_page_says_so_and_links_its_settings(ui_shell, ui_page):
+    listing = _read(ui_shell, "/m/ui/api/modules")
+    without = [mod for mod in listing["modules"] if not mod["page"] and mod["state"] == "present"]
+    if not without:
+        pytest.skip("every module installed here has a page")
+    mod = without[0]
+    ui_page.goto(f"/m/ui/modules/{mod['name']}")
+    row = ui_page.locator(f"{PAGE} .item[data-module='{mod['name']}']")
+    expect(row.locator("> moxi-ui-row")).to_have_attribute("where", mod["summary"])
+    foot = ["No page of its own."] + ([f"Settings › {mod['name']}"] if mod["has_settings"] else [])
+    expect(row.locator("[data-part=foot] [data-line=foot]")).to_have_text(foot)
+
+
+def test_each_address_opens_what_it_names(few, ui_contexts):
+    page = ui_contexts(few).pages[0]
+    view = page.locator(PAGE)
+    page.goto("/m/ui/modules/nothing-here")
+    expect(view.locator("[data-line=tail]")).to_have_text(["nothing-here isn't installed here."])
+    expect(view.locator("[data-part=opened]")).to_have_count(0)
+    page.goto("/m/ui/modules/add")
+    expect(view.locator("[data-group=add] [data-add]").first).to_be_visible()
+    page.goto("/m/ui/modules/fixture/checks")
+    expect(view.locator(".item[data-module=fixture] [data-line=Checks]")).to_be_visible()
+    page.goto("/m/ui/modules/fixture/components")
+    expect(view.locator(".item[data-module=fixture] .blocks section[data-block]")).to_have_count(2)
+    # Closing the row writes the page's own address back.
+    view.locator(".item[data-module=fixture] [data-action=open]").click()
+    expect(page).to_have_url(re.compile(r"/m/ui/modules$"))
+
+
+# --- widths, themes, and times --------------------------------------------------------------
+
+# Every colour the page's own elements are drawn in (not the blocks it places, which are
+# their modules'), and the plain colours (text, background, border), as the browser
+# computes them. Any heading the page holds is counted too.
+_COLOURS = """() => {
+  const root = document.querySelector("#moxi-panel > moxi-ui-page").shadowRoot.querySelector("moxi-ui-modules");
+  const probe = document.createElement("span");
+  root.shadowRoot.append(probe);
+  const token = (name) => { probe.style.color = `var(--moxi-${name})`; return getComputedStyle(probe).color; };
+  const plain = ["text", "text-dim", "text-faint", "bg", "bg-sunken", "bg-raised", "border", "border-strong"]
+    .map(token).concat(["rgba(0, 0, 0, 0)"]);
+  probe.remove();
+  const used = new Set();
+  let headings = 0;
+  const walk = (at) => {
+    for (const el of at.querySelectorAll("*")) {
+      if (el.closest(".placed")) continue;
+      if (/^H[1-6]$/.test(el.tagName) || el.getAttribute("role") === "heading") headings += 1;
+      const style = getComputedStyle(el);
+      for (const key of ["color", "backgroundColor", "borderTopColor", "borderBottomColor"]) used.add(style[key]);
+      if (el.shadowRoot) walk(el.shadowRoot);
+    }
+  };
+  walk(root.shadowRoot);
+  return { plain, used: [...used], headings };
+}"""
+
+
+@pytest.mark.parametrize("scheme", ["light", "dark"])
+@WIDTHS
+def test_the_page_fits_each_width_with_no_heading_accent_or_colour_for_bad_news(
+        broken, ui_contexts, ui_width_check, width, scheme):
+    page = ui_contexts(broken, color_scheme=scheme).pages[0]
+    page.set_viewport_size({"width": width, "height": 800})
+    page.goto("/m/ui/modules/fixture")
+    expect(page.locator(f"{PAGE} .item[data-module=fixture] [data-line=Checks]")).to_be_visible()
+    settled(page)
+    ui_width_check(page, width=width)
+    found = page.evaluate(_COLOURS)
+    assert found["headings"] == 0
+    # Near-monochrome: no accent, and no colour for bad news.
+    assert set(found["used"]) <= set(found["plain"]), found
+
+
+# Each label of the opened row's lines, with the lines each of its words is drawn on and
+# whether the label ends before its line's value begins.
+_LABELS = """() => {
+  const root = document.querySelector("#moxi-panel > moxi-ui-page").shadowRoot.querySelector("moxi-ui-modules");
+  return [...root.shadowRoot.querySelectorAll(".det .r > .k")].map((label) => {
+    const text = label.firstChild;
+    const words = [];
+    for (const word of text.data.matchAll(/\\S+/g)) {
+      const range = document.createRange();
+      range.setStart(text, word.index);
+      range.setEnd(text, word.index + word[0].length);
+      words.push([word[0], range.getClientRects().length]);
+    }
+    const value = label.nextElementSibling.getBoundingClientRect();
+    return { label: text.data, words, fits: label.getBoundingClientRect().right <= value.left };
+  });
+}"""
+
+
+@pytest.mark.parametrize("scheme", ["light", "dark"])
+@WIDTHS
+def test_each_label_of_an_opened_row_keeps_its_words_whole_beside_its_line(
+        broken, ui_contexts, width, scheme):
+    page = ui_contexts(broken, color_scheme=scheme).pages[0]
+    page.set_viewport_size({"width": width, "height": 800})
+    page.goto("/m/ui/modules/fixture")
+    expect(page.locator(f"{PAGE} .item[data-module=fixture] [data-line=Components]")).to_be_visible()
+    settled(page)
+    labels = page.evaluate(_LABELS)
+    assert "Components" in [found["label"] for found in labels], labels
+    for found in labels:
+        assert all(lines == 1 for _, lines in found["words"]), found
+        assert found["fits"], found
+
+
+def test_checked_today_reads_its_exact_time_in_the_settings_zone_and_clock(
+        ui_browser, ui_shells, ui_times, fixture_site):
+    days = Days(zone=ui_times.zone)
+    at = days.now.replace(second=0, microsecond=0)
+    shell = ui_shells(site=[fixture_site], leave_out=_others(), kept={
+        "at": at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "rows": [{"module": "fixture", "name": "check", "state": "ok", "detail": "passes"}]})
+    page = ui_times.context(shell).pages[0]
+    page.goto("/m/ui/modules")
+    view = page.locator(PAGE)
+    clock = (f"{at.hour % 12 or 12}:{at.minute:02d} {'AM' if at.hour < 12 else 'PM'}"
+             if ui_times.clock == "12-hour" else f"{at.hour:02d}:{at.minute:02d}")
+    expect(view.locator("[data-line=checked]")).to_have_text(f"checked {clock}")
+    ui_times.check(view)
+
+
+def test_a_run_kept_on_another_day_reads_as_the_formatter_gives_it(
+        ui_browser, ui_shells, ui_times, ui_days, fixture_site):
+    at = ui_days.noon(3).astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    shell = ui_shells(site=[fixture_site], leave_out=_others(), kept={
+        "at": at, "rows": [{"module": "fixture", "name": "check", "state": "ok", "detail": "passes"}]})
+    page = ui_times.context(shell).pages[0]
+    page.goto("/m/ui/modules")
+    view = page.locator(PAGE)
+    near = page.evaluate("(at) => import('/m/ui/client.js').then((client) => client.times.near(at))", at)
+    expect(view.locator("[data-line=checked]")).to_have_text(f"checked {near}")
+    ui_times.check(view)

@@ -74,8 +74,8 @@ from pathlib import Path
 
 from moxi import store, times
 
-from . import (answering, builds, checking, checklist, ci, closing, decisions, drift,
-               findings, finish_actions, folders,
+from . import (answering, builds, checking, checklist, ci, closing, decisions,
+               done_when, drift, findings, finish_actions, folders,
                index, leads, log, numbers, on_hold,
                open_builds, places, queue_log, questions, sizing, skips, small_fixes,
                step_workers,
@@ -746,9 +746,9 @@ def ci_line(read: dict) -> str:
 
 
 def command_steps(state: states.State) -> list[str]:
-    """The command steps of the user's own the round's flow lists, in its order."""
-    return [str(entry.get("step")) for entry in state.steps
-            if checking.step_entry(state, str(entry.get("step"))) is not None]
+    """The command steps of the user's own the round's flow lists, in its order, and
+    `done-when` where a stage names `done_run` (`checking.command_steps`)."""
+    return list(checking.command_steps(state))
 
 
 def check_run(state: states.State, build: builds.Build,
@@ -1178,6 +1178,7 @@ def _head(found: Shown) -> dict:
                       else {"waits": list(closing.waits(
                           state, on_closed=found.on_closed,
                           ratify=closing.ratify_of(settings, found.name), seen=seen))}),
+            "done_when": done_when.round_shown(state),
             "skips": _skips(state), "stages": _stages(state),
             "on_hold": _on_hold(found),
             "step_workers": [one.data() for one in step_workers.of_round(state)],
@@ -1489,6 +1490,8 @@ def as_text(found: Shown) -> str:
     lines += step_lines(shown_as["step"])
     if shown_as["close"] is not None:
         lines.append(closing.said(shown_as["close"]["waits"]))
+    if shown_as["done_when"] is not None:
+        lines.append(done_when.shown_line(shown_as["done_when"]))
     lines += [f"skipped: {skip_line(one)}" for one in shown_as["skips"]]
     lines += version_lines(shown_as["versions"], shown_as["standing"],
                            shown_as["threads"], shown_as["trace"], format_times=True)

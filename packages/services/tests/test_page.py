@@ -28,7 +28,7 @@ import pytest
 from moxi_dev.testing import time_settings
 
 import moxi.times
-from moxi_services import acts, jobs, page, pagehandlers, store
+from moxi_services import acts, approvals, jobs, page, pagehandlers, store
 
 from page_kit import LB, send, served
 
@@ -111,7 +111,7 @@ def ended(job: str, within: float = 10.0) -> dict:
 
 
 def a_daemon(name: str = "web", **extra) -> None:
-    out = acts.add_written(name, [PY, "-m", "http.server"], **extra)
+    out = acts.add_written(name, [PY, "-m", "http.server"], caller=approvals.PAGE, **extra)
     assert out.ok, out
 
 
@@ -126,7 +126,8 @@ def _refuse_loose(monkeypatch) -> None:
 
 
 def a_timer(name: str = "nightly", **extra) -> None:
-    out = acts.add_written(name, [PY], is_timer=True, every="1h", **extra)
+    out = acts.add_written(name, [PY], is_timer=True, every="1h", caller=approvals.PAGE,
+                            **extra)
     assert out.ok, out
 
 
@@ -263,7 +264,8 @@ def test_timing_is_a_written_or_module_timers_schedule_as_declared(site, fake):
     out = acts.add_written("weekly", [PY], is_timer=True, at=["09:00"], days=["mon"])
     assert out.ok, out
     fake.foreign["backup.timer"] = Unit("timer", enabled=True)
-    assert acts.add_adopted("backup", "backup.timer", enable=True, is_timer=True).ok
+    assert acts.add_adopted("backup", "backup.timer", enable=True, is_timer=True,
+                            caller=approvals.PAGE).ok
     rows_now = by_id()
     assert rows_now["services/hourly"]["timing"] == {"every": "1h", "at": None, "days": None}
     assert rows_now["services/weekly"]["timing"] == {"every": None, "at": ["09:00"],
@@ -970,7 +972,8 @@ def test_an_adopted_rows_unit_is_its_own(fake):
     from fake_units import Unit
 
     fake.foreign["backup.service"] = Unit("daemon", enabled=True, active=True)
-    assert acts.add_adopted("backup", "backup.service", enable=True).ok
+    assert acts.add_adopted("backup", "backup.service", enable=True,
+                            caller=approvals.PAGE).ok
     found = read("/api/row", "id=backup")
     assert (found["unit"], found["units"]) == ("backup.service", ["backup.service"])
 

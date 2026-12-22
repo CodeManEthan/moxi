@@ -10,8 +10,9 @@ from types import SimpleNamespace
 import pytest
 from test_queue_join import ROUND, configure, repo, round_log  # noqa: F401 -- fixtures
 
-from moxi_rounds import batching, ci_times, lander, queue_file, throughput, write
+from moxi_rounds import batching, ci_times, folders, lander, queue_file, throughput, write
 from moxi_rounds.cli import main
+from moxi_rounds.errors import NoLog, Unreadable
 from moxi_rounds.throughput import Measure, Records, verdict
 
 REPO = "proj-a"
@@ -89,6 +90,46 @@ def no_github(monkeypatch):
 def pinned_now(monkeypatch):
     """The verb reads `NOW` as now."""
     monkeypatch.setattr(throughput, "utc_now", lambda: NOW)
+
+
+# -- a round's events --------------------------------------------------------------------
+
+def test_round_events_reads_a_log_and_gives_nothing_for_one_that_cant_be_read(
+        round_log):  # noqa: F811
+    assert [one["type"] for one in throughput.round_events(ROUND)] == ["round.opened"]
+    assert throughput.round_events("proj-a/no-such-round") == []
+    assert throughput.round_events("not-a-round-name") == []
+    with round_log.open("ab") as fh:
+        fh.write(b"not an event\n")
+    assert throughput.round_events(ROUND) == []
+    round_log.write_bytes(b"")
+    assert throughput.round_events(ROUND) == []
+
+
+def test_round_events_takes_the_home_given_and_hands_over_why_a_log_cant_be_read(
+        round_log, monkeypatch):  # noqa: F811
+    home = folders.home("proj-a")
+
+    def again(project, settings=None):
+        raise AssertionError("the project's folder was worked out again")
+
+    monkeypatch.setattr(folders, "home", again)
+    unread: list = []
+    found = throughput.round_events(ROUND, home=home, unread=unread)
+    assert [one["type"] for one in found] == ["round.opened"] and unread == []
+    with round_log.open("ab") as fh:
+        fh.write(b"not an event\n")
+    assert throughput.round_events(ROUND, home=home, unread=unread) == []
+    (exc,) = unread
+    assert isinstance(exc, Unreadable) and (exc.line, exc.problem) == (
+        2, "does not parse as JSON")
+    round_log.write_bytes(b"")
+    unread.clear()
+    assert throughput.round_events(ROUND, home=home, unread=unread) == []
+    assert isinstance(unread[0], Unreadable) and "the file is empty" in unread[0].problem
+    unread.clear()
+    assert throughput.round_events("proj-a/no-such-round", home=home, unread=unread) == []
+    assert isinstance(unread[0], NoLog)
 
 
 # -- the figures -------------------------------------------------------------------------

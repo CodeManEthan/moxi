@@ -21,14 +21,19 @@ that stopped short is made by the next write, whatever that write is.
   `ratify` setting is `off`;
 - every other minor decision of a finished build is settled by the lead
   (`decisions.to_settle`), read in every flow; a reject the lead settled owes its fix
-  as a waiting item, which the second part reads.
+  as a waiting item, which the second part reads;
+- the round's done-when line, where it has one, is answered `yes`, or `wait` with its
+  `until`, by its newest retro report (`done_when.round_waits`); a `wait` meets it, and
+  its `until` stays shown with the round. A round whose flow has no retro step, or
+  skips it, has nobody to answer, and its close does not wait on the line.
 
 The `ratify` step is read in the third part and not as a step. Its row and that part
 read the same decisions (`decisions.to_rule`); the part also waits for each finished
 build's report that declares its decisions. The project's setting it reads
 is passed in (`ratify`), since nothing here reads the config. A round with a `retro`
 step waits for that step like any other; the step is due once the close waits for
-nothing else (`waits_before_retro`), and done once a retro report is recorded.
+nothing else (`waits_before_retro`, which does not read the round's done-when line, the
+retro report being what answers it), and done once a retro report is recorded.
 
 Whether the round closes reads its own log alone: a question parked until another
 round closes keeps this one open whether or not that round has closed. How such a
@@ -49,7 +54,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator, Mapping, Sequence
 
 from . import builds as built
-from . import decisions, findings, flows, folders, holds, questions, report_block
+from . import decisions, done_when, findings, flows, folders, holds, questions, report_block
 from . import stages, steps, switches, write
 from . import numbers as counted
 from . import settings as own
@@ -147,6 +152,12 @@ def _settled(state: states.State, on_closed: Closed, ratify: str) -> Iterator[st
         yield f"decision {decision.key}, minor, not yet settled by the lead"
 
 
+def _answered(state: states.State, on_closed: Closed, ratify: str) -> Iterator[str]:
+    """The round's done-when line is answered by its retrospective, where it has one
+    and a retro step to answer it."""
+    yield from done_when.round_waits(state)
+
+
 def _declared(state: states.State, build: built.Build) -> bool:
     """Whether a report recorded while `build` was its stage's declares its decisions:
     a build report of it, or a majors report whose stages name it."""
@@ -167,7 +178,7 @@ def _declared(state: states.State, build: built.Build) -> bool:
 #: `ratify` setting, and gives a line for each thing it waits for. That answer may
 #: change how a line reads, never whether the part gives one.
 CONDITIONS: tuple[Callable[[states.State, Closed, str], Iterator[str]], ...] = (
-    _plan_done, _nothing_open, _ratified, _settled)
+    _plan_done, _nothing_open, _ratified, _settled, _answered)
 
 
 def builds(state: states.State) -> bool:
@@ -211,7 +222,8 @@ def waits_before_retro(state: states.State, *, ratify: str | None = None
     setting = RATIFY_DEFAULT if ratify is None else ratify
     lines = list(_plan_done(state, _never, setting, but=(steps.RETRO,)))
     for condition in CONDITIONS[1:]:
-        lines += condition(state, _never, setting)
+        if condition is not _answered:
+            lines += condition(state, _never, setting)
     return tuple(lines)
 
 

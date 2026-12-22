@@ -338,6 +338,14 @@ class Stage:
     #: The builds of other rounds that must be finished before it starts, each
     #: `<project>/<slug>:B<n>`.
     needs: tuple[str, ...] = ()
+    #: What can be run or seen once it does what it is for, its done-when line; None
+    #: for a stage declared without one.
+    done_when: str | None = None
+    #: What outside the package it touches, each `fleet`, `harness` or `outside`.
+    touches: tuple[str, ...] = ()
+    #: The command that answers its done-when line, its placeholders as written; None
+    #: where it names none.
+    done_run: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -457,6 +465,8 @@ class Verdict:
     #: Who recorded it and when.
     actor: str
     at: str
+    #: Its answer to a done-when line, as its event holds it; None where it gives none.
+    done_when: dict | None = None
 
 
 #: The two states a `hold.marked` event gives: waiting on purpose, and so no longer.
@@ -976,7 +986,37 @@ def _stage_declared(state: State, event: dict, *, version: int | None = None) ->
         why=event.get("why") or None, version=version,
         actor=event["actor"], at=event["at"],
         render_pages=_ids(event.get("render_pages")), systems=_ids(event.get("systems")),
-        needs=_ids(event.get("needs"))))
+        needs=_ids(event.get("needs")), **_done_when_of(event)))
+
+
+def _done_when_of(event: dict) -> dict:
+    """The done-when line, `touches` and `done_run` of a stage as the event declares
+    it; an event without them declares none."""
+    line = event.get("done_when")
+    run = event.get("done_run")
+    return {"done_when": line if isinstance(line, str) else None,
+            "touches": _ids(event.get("touches")),
+            "done_run": _ids(run) if isinstance(run, list) and run else None}
+
+
+def _line_gained(state: State, entry) -> None:
+    """A stage recorded with no done-when line gains the one a later version declares
+    for it; a stage that has one keeps it."""
+    if not isinstance(entry, dict):
+        return
+    for place, stage in enumerate(state.stages):
+        if stage.id == entry.get("id") and stage.done_when is None:
+            state.stages[place] = replace(stage, **_done_when_of(entry))
+
+
+def _line_changed(state: State, entry) -> None:
+    """A stage with no build takes the done-when line, `touches` and `done_run` a
+    later version changes them to."""
+    if not isinstance(entry, dict):
+        return
+    for place, stage in enumerate(state.stages):
+        if stage.id == entry.get("id"):
+            state.stages[place] = replace(stage, **_done_when_of(entry))
 
 
 def _waits(state: State, stage_id, *, more: tuple[str, ...] = (),
@@ -1045,6 +1085,11 @@ def _design_frozen(state: State, event: dict) -> None:
     for stage_id in _ids(added.get("stages")):
         if stage_id in said[STAGE]:
             _stage_declared(state, {**said[STAGE][stage_id], **who}, version=version)
+    for stage_id in _ids(added.get("done_when")):
+        _line_gained(state, said[STAGE].get(stage_id))
+    changed = added.get("done_when_changed")
+    for stage_id in changed if isinstance(changed, dict) else ():
+        _line_changed(state, said[STAGE].get(stage_id))
     for question_id in _ids(added.get("questions")):
         one = said[QUESTION].get(question_id)
         if one is None or any(had.id == question_id for had in state.questions):
@@ -1103,6 +1148,8 @@ def _verdict_recorded(state: State, event: dict) -> None:
         not_applied=tuple(zip(_taken_away(left),
                               (str(one.get("why") or "") for one in left
                                if isinstance(one.get("id"), str)))),
+        done_when=(copy.deepcopy(event["done_when"])
+                   if isinstance(event.get("done_when"), dict) else None),
         **who))
     for one in applied:
         if one.what == QUESTION:
@@ -1223,11 +1270,14 @@ _HANDLERS: dict[str, Callable[[State, dict], None]] = {
     "ruling.tagged": _ruling_tagged,
     "build.commissioned": _build_commissioned,
     "build.claimed": _kept,
+    "build.level": _kept,
     "step.claimed": _kept,
     "step.worker": _kept,
     "act.agent": _kept,
     "check.ran": _kept,
     "check.requested": _kept,
+    "check.sending": _kept,
+    "check.sent": _kept,
     "check.unfinished": _kept,
     "ci.read": _kept,
     "precheck.ran": _kept,

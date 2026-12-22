@@ -15,7 +15,9 @@ read-only.
 #: interface 8 adds `restart_limit` on `Session.steer`, `Delivery.limit_restarted` and
 #: `Session.renew_life`; interface 9 adds the shell-path reader, `shell_paths` and
 #: `glob_links`, `acp_call_guards`, the call-step guards an ACP host would load for a
-#: harness, and the profile's `prompts_off_proved` and `no_ask_modes`.
+#: harness, and the profile's `prompts_off_proved` and `no_ask_modes`; interface 10 adds
+#: `OLD_CODE_LINE_ENV`, the per-launch line turns gives a session's main agent once its
+#: process holds old Moxi code.
 INTERFACES = frozenset({
     2,
     3,
@@ -25,6 +27,7 @@ INTERFACES = frozenset({
     7,
     8,
     9,
+    10,
 })
 API = "moxi_turns"
 CLI = "moxi_turns.cli:main"
@@ -46,13 +49,17 @@ INTERNAL_ENV = {
     "MOXI_TURNS_GUARDS_SEEN": "the path of the record of the last guard table a Claude "
                               "or Pi launch names for turns' runner plugin or Pi "
                               "extension to read",
+    "MOXI_TURNS_OLD_CODE_LINE": "a launcher's line for one launch, which turns gives the "
+                                "session's main agent once its process holds old Moxi "
+                                "code",
     "MOXI_TURNS_TOOLS": "a launcher's tool list for one launch, which turns' tool-list "
                         "guard enforces in that session",
     "MOXI_TURNS_RUN_LIMIT": "a launcher's seconds and tool-call limits for each turn, "
                             "which turns' run-limit guard enforces in that session",
     "MOXI_TURNS_REPORT": "a launcher's report duty for one child launch, which the "
                          "child's endpoint checks at its Stop",
-    "MOXI_TURNS_CODEX_HOST": "the hook socket a Codex host sets on its app-server, where "
+    "MOXI_TURNS_CODEX_HOST": "the hook address (a socket, or a pipe on Windows) a Codex "
+                             "host sets on its app-server, where "
                              "turns' user-level Codex guards hook asks whether the host "
                              "judges a call",
     "MOXI_TURNS_CODEX_ACP_HOST": "the hook server's name the ACP host sets for a Codex "
@@ -82,6 +89,8 @@ SESSION_ENV = {
                           "launch",
     "MOXI_TURNS_GUARDS_SEEN": "the record of the last guard table one Claude or Pi "
                               "launch names, stamped per launch",
+    "MOXI_TURNS_OLD_CODE_LINE": "the line one launch asks turns to give its main agent "
+                                "once the session holds old Moxi code, stamped per launch",
     "MOXI_TURNS_PI_MCP": "the MCP servers one Pi launch adds, stamped per launch",
     "MOXI_TURNS_REFUSE": "the calls one launch reserves for its children, stamped per "
                          "launch",
