@@ -225,8 +225,9 @@ from the internet through the connector, behind its sign-in.
   agent that deliberately starts a process outside its own session's tree (`setsid`,
   `systemd-run --user`), or any other process of your user outside every session, still
   passes it: the same boundary as your own lane and the reserved names above.
-- While the connector is down, any process of your user can bind that name, as with any
-  name; the connector's status names whoever holds it.
+- While the connector module is installed, only the connector binds its names: a session
+  that asks for one is refused, and mail for it waits in comms until the connector binds
+  it. The connector's status still names whoever holds a name.
 - The connector's `startup` tool, which a new chat calls first, carries one line from
   comms: that name, how many messages wait for it, how old the oldest is and who sent
   them. It holds no message text and no id, marks nothing read, and passes through

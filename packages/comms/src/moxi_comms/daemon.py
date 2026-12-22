@@ -102,6 +102,7 @@ from .machine_line import COLD_AT_LIVE, POSTURE_ONCE, parse as parse_machine_lin
 from .record import AUTHOR_IDENTITY, AUTHOR_OPERATOR, Message
 from . import kinds as kinds_mod
 from . import grants as grants_mod
+from . import name_holders as name_holders_mod
 from . import reserved as reserved_mod
 from . import scoped as scoped_mod
 from .paths import comms_db, daemon_socket
@@ -1422,6 +1423,19 @@ class Daemon:
         return None
 
     # ------------------------------------------------------------------ register
+    def _held_names(self) -> frozenset:
+        """The qualified names held for the connector now (`name_holders`), read from
+        comms' config file at this bind. A config that can't be read, or any other
+        failure here, holds nothing for this bind and logs one line."""
+        try:
+            if not name_holders_mod.connector_installed():
+                return frozenset()
+            return name_holders_mod.held_names(config.load(), installed=True)
+        except Exception as exc:  # noqa: BLE001 - a failure here never refuses a bind
+            log.warning("no name is held for the connector at this bind: comms' config or the "
+                        "connector module's state can't be read (%s)", exc)
+            return frozenset()
+
     def _register(self, conn, frame: dict) -> dict:
         adapter = frame.get("adapter") or "claude-shim"
         if adapter not in self.kinds:
@@ -1441,6 +1455,12 @@ class Daemon:
         # a name that is already bound is refused with the daemon's own words even
         # when the record is also broken, exactly as when the call sat below those checks.
         hwm, hwm_error = self._high_water_mark()
+        # The names held for the connector, read before the lock as the boundary is:
+        # comms' config and the module's state. A bind of kind `connector`, and an
+        # auto-named one, asks nothing.
+        asked = frame.get("name")
+        connector_names = (frozenset() if adapter == kinds_mod.CONNECTOR_KIND
+                           or not asked or asked == "auto" else self._held_names())
         with self._lock, self._db() as db:
             if self._stopping:
                 # Checked under the lock the freeze took, so a register is either
@@ -1483,6 +1503,11 @@ class Daemon:
             if grant is not None:
                 # An unrevoked grant holds the name for one launch. No session binds it.
                 raise Refusal(grants_mod.bind_refusal(grant), code=wire.NAME_RESERVED,
+                              name=q)
+            if name_holders_mod.is_held(q, connector_names):
+                # While the connector module is installed, only the connector binds its
+                # names. A binding that holds one already keeps it until it ends.
+                raise Refusal(name_holders_mod.bind_refusal(q), code=wire.NAME_RESERVED,
                               name=q)
             if q in self.bindings:
                 held = self.bindings[q]

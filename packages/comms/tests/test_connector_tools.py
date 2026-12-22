@@ -15,7 +15,7 @@ import pytest
 from moxi import modules
 
 from moxi_comms import chat_address as address
-from moxi_comms import directory, kinds, sending
+from moxi_comms import directory, kinds, name_holders, sending
 from moxi_comms.config import CONNECTOR_WAIT_CEILING, ConnectorConfig
 from moxi_comms.client import DaemonClient, DaemonError, DaemonOffline
 from moxi_comms.connector import tools as tools_mod
@@ -136,9 +136,12 @@ def test_the_identity_is_provisioned_at_start_and_bound_as_connector(rig, link):
     assert rig.daemon.kinds.get("connector").cache == kinds.CACHE_PERSON
 
 
-def test_a_held_name_makes_the_tools_refuse_and_the_status_name_the_holder(rig):
+def test_a_held_name_makes_the_tools_refuse_and_the_status_name_the_holder(rig, monkeypatch):
     other = DaemonClient(daemon_socket()).connect()
-    other.bind(name=ME, global_=True, adapter="claude-shim")
+    with monkeypatch.context() as absent:
+        # The other session binds as the daemon does without the connector module.
+        absent.setattr(name_holders, "connector_installed", lambda: False)
+        other.bind(name=ME, global_=True, adapter="claude-shim")
     link = Link(ME, backoff=fast, held_retry=0.1)
     link.start()
     try:
