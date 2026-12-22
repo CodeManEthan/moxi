@@ -2968,8 +2968,13 @@ For Antigravity, the destination's folder is also passed once as `--add-dir`, so
 write the file without asking about a path outside its worktree.
 `blocked` fails and is told before any exit-status outcome; `left` continues after a
 completed turn, while an ordinary nonzero exit fails. Three unasked hand-offs in a row
-from runs that made no commit fail `hand-off-loop`, and the notice names the three
-hand-off files, so a lead reads them first. A run's commits are those on the
+from runs that made no progress fail `hand-off-loop`, and the notice names the three
+hand-off files, so a lead reads them first. A build job's run (a build or fix brief with a
+`--hand-in-root` of its own, as below) made progress when the tree of its folder's HEAD at
+its end is a tree none of the job's runs started on or left: an empty commit, an amend
+that keeps the tree, a revert, a reset to an earlier tree and uncommitted work are no
+progress, and a run that commits real work or merges something new in made progress.
+Every other job's run made progress when it made a commit. A run's commits are those on the
 first-parent line from the HEAD it started on to the HEAD it ended on in the job's
 folder, read when it ends. A run that made one or more breaks the row, as a hand-off the
 queue asked for does, so a sliced build that commits a slice per run never loops; a run
@@ -3043,15 +3048,27 @@ other outcomes in between don't reset; the one that reaches it fails the job
 its brief, spends one only for a run with no known commit. A run that committed records
 `spent: false` on that `context_handoff` and the count leaves it out; the job is told
 that it was not spent. A record with no `spent` key counts, and every other job spends
-on each such continuation. A fix job also runs at most 10 sessions in total: a run that
+on each such continuation. A build job's run reads progress by its tree instead: it
+spends one only when the tree it left is one the job's runs started on or left, or can't
+be read (outside git, no starting HEAD, a read that fails or takes over 2 seconds), and
+records `start_tree`, `end_tree` and `progress` on the run, which `queue show` prints; a
+run recorded without `progress` is read by its commits, and the first run's starting
+HEAD still gives the job's first tree. A fix job also runs at most 10 sessions in total: a run that
 would continue it after its 10th, whatever that run ended with, fails the job
 `session-cap`, told with the run's reason and its hand-off file when it wrote one, and
 jobs bound `--after` it are held as after any failure. A 10th run that ends the job ends
-it as any run does. A build job has no session cap. A `state: done` hand-off is `done`
+it as any run does. A build job's runs are bounded by `queue.marked_runs` (default 0,
+no bound; at most 100): a run that would continue the job, or leave it waiting, once it
+has had that many runs fails it `marked-run-bound`, told with the count, how the last run
+ended and its hand-off file when it wrote one, and jobs bound `--after` it are held. Every
+run counts, whatever it did: a cut-off, a rate-limited or a lost run too. A run that ends
+the job ends it as any run does, and a lower bound comes before a fix job's 10. With the
+bound at 0, a build job whose every run leaves a new tree goes on with no bound on its
+runs, each run bounded only by its own wall clock. A `state: done` hand-off is `done`
 whatever fired. Off-branch, removal, a turn's failure or rate limit, a lost run, the
 wall-clock bound and `blocked` settle as before the marks are read. An unverified
-`state: left` keeps the three-in-a-row `hand-off-loop` behavior, where a run that
-committed breaks the row. The next run is a fresh session, or a fresh fork of its clean
+`state: left` keeps the three-in-a-row `hand-off-loop` behavior, where a run that made
+progress breaks the row. The next run is a fresh session, or a fresh fork of its clean
 fork base, with the last hand-off when one was written, and gets its own marks from its
 own restart point; a stopped session is never resumed. A fork base whose run would
 continue fails `base-not-done`, as before.
@@ -3080,8 +3097,9 @@ whose first line names no state, the waiter writes it one before the `ended` eve
 whether its tree was clean; text the file held follows under a line that says the run
 wrote it. Such an end settles by the hand-off like any other, with no completed turn
 needed: `blocked` fails the job, `done` ends it done, `left` continues it `left`,
-spending `queue.context_handoffs` when a mark fired and counting toward the
-`hand-off-loop` when none did; the notify name is told how many minutes after its last
+as a context end, a mark fired or not: it spends `queue.context_handoffs` when it left no
+new tree, records `stop_idle` on its `context_handoff`, and never counts toward the
+`hand-off-loop`; the notify name is told how many minutes after its last
 hand-in step the queue ended it. At the wall clock the waiter of a latched build run
 reads the hand-in once more, and the `ended` event and the run carry `in_hand_in`: true
 when a step was open or the idle time was under the grace. It is a wall-clock cut-off as

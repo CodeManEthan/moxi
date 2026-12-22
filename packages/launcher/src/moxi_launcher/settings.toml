@@ -448,9 +448,17 @@ group = "Queue"
 [queue.context_handoffs]
 type = "int"
 default = 3
-doc = "How many usage-verified context hand-offs across one queued job end it: 1 to 20, a value outside is read as the nearer end. A fix or build job, read from the rounds fixed line in its brief, spends one only for a run with no known commit. A fix job also runs at most 10 sessions in total, which this setting does not change; a build job has no such cap."
+doc = "How many context ends across one queued job end it: usage-verified context hand-offs, and a build job's run its waiter ended past its stop. 1 to 20, a value outside is read as the nearer end. A build job (a brief whose rounds fixed line names the role build or fix, with a hand_in_root of its own) spends one only for a run that left no tree the job didn't have before: an empty commit, an amend that keeps the tree, a revert, uncommitted work or a tree git can't read spend one. Another fix or build job, read from the same line, spends one only for a run with no known commit. A fix job also runs at most 10 sessions in total, which this setting does not change; queue.marked_runs bounds a build job's runs."
 read = "use"
 label = "End a job after verified context hand-offs"
+group = "Queue"
+
+[queue.marked_runs]
+type = "int"
+default = 0
+doc = "How many runs a build job (a queued job whose brief's rounds fixed line names the role build or fix, with a hand_in_root of its own) has in total: a run that would continue it, or leave it waiting, once it has had this many fails it marked-run-bound, told. Every run counts, whatever it did; a run that ends the job ends it as any run does. 0 is no bound; a value below 0 is read as 0 and one above 100 as 100. Other jobs have no such bound."
+read = "use"
+label = "End a build job after runs"
 group = "Queue"
 
 [queue.stop_grace_minutes]
