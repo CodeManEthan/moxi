@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- A merge queue batch's local check (`ci.local`) runs in the background, in a thread of
+  the lander and a worktree of its own (`.queue-local`), so a check that waits for its
+  place in the machine's check line, or runs, no longer holds the lander's pass: the
+  other batches are read, built, pushed and landed meanwhile, and only that batch waits
+  for its result, which the next pass records. A batch with no result, or one red
+  result, owes its check and lands nothing; a red one is started again at once. Each
+  start is recorded (`local check`), and each end that gives no result too (`local check
+  ended`, with `why`). The lander keeps one of its runs in the check line at a time: a
+  newer batch's check gives way to an older batch's local check, check at the base,
+  carry's check or focused retest, and starts again later. An install update ends a
+  waiting check and lets its ticket go before the lander's lock; the next lander ends a
+  check an ended lander left. `moxi rounds queue` names a check that waits or runs.
 - The rounds notice pass tells work that started and then sat free, once it has been
   untouched for `defaults.stall_notice_minutes`. A stage nobody has taken up is not a
   stall. The queue owner gets every stall of a pass in one message, and each round's
