@@ -7,8 +7,8 @@ the file and the environment its caller names, and returns a `Policy`; nothing h
 works out where that file is.
 
 The profile checks refuse a profile with no site, an unknown engine, a store folder
-inside another profile's or shared with one, and an `extra_args` switch on the
-automation list (`refused_switch`). Every refusal is a `moxi.config.ConfigError` naming
+inside another profile's or shared with one, and an `extra_args` entry browsers never
+passes (`extra_arg_problem`). Every refusal is a `moxi.config.ConfigError` naming
 the key, the problem and the fix.
 """
 
@@ -29,12 +29,21 @@ ENGINES = ("chrome", "chromium")
 #: The values a Linux profile's `password_store` may take; empty leaves it to the browser.
 PASSWORD_STORES = ("basic", "gnome-libsecret", "kwallet5", "kwallet6")
 #: The switches `extra_args` may never hold, by name: each would announce automation, run
-#: the browser headless, open a debugging pipe, stand in for the system's keychain, or
-#: give a second store beside the one the profile names.
-AUTOMATION_SWITCHES = frozenset({
+#: the browser headless, set how it is debugged, stand in for the system's keychain, give
+#: a second store or profile folder beside the one the profile names, send its traffic
+#: past the check of its network, or open a page of its own.
+REFUSED_SWITCHES = frozenset({
+    "app",
     "enable-automation",
     "headless",
+    "host-resolver-rules",
+    "profile-directory",
+    "proxy-auto-detect",
+    "proxy-pac-url",
+    "proxy-server",
+    "remote-debugging-address",
     "remote-debugging-pipe",
+    "remote-debugging-port",
     "use-mock-keychain",
     "user-data-dir",
 })
@@ -153,14 +162,17 @@ def read(*, path: str | os.PathLike, env: Mapping[str, str]) -> Policy:
     return _policy(settings, settings.file)
 
 
-def refused_switch(arg: str) -> str | None:
-    """The automation-list switch browser argument `arg` gives, or None when it gives
-    none. A switch counts in every spelling the browser reads: after `--`, `-` or `/`
-    (Windows reads that one), with or without `=value`, in any case."""
-    for prefix in _SWITCH_PREFIXES:
-        if arg.startswith(prefix):
-            name = arg[len(prefix):].split("=", 1)[0].lower()
-            return f"--{name}" if name in AUTOMATION_SWITCHES else None
+def extra_arg_problem(arg: str) -> str | None:
+    """Why browsers never passes `arg` to the browser, or None when it may. A switch of
+    `REFUSED_SWITCHES` counts in every spelling the browser reads: after `--`, `-` or `/`
+    (Windows reads that one), with or without `=value`, in any case. Any entry that isn't
+    a switch is refused, as the browser opens it as a page the open wasn't granted."""
+    prefix = next((p for p in _SWITCH_PREFIXES if arg.startswith(p)), "")
+    name = arg[len(prefix):].split("=", 1)[0].strip().lower()
+    if prefix and name in REFUSED_SWITCHES:
+        return f"--{name} is a switch browsers never passes"
+    if prefix not in ("--", "-") or not name:
+        return "it is not a switch, so the browser would open it as a page"
     return None
 
 
@@ -280,11 +292,9 @@ def _profile(name, table, refuse) -> Profile:
                      f"give one of {', '.join(PASSWORD_STORES)}, or leave it out")
     extra_args = strings("extra_args")
     for arg in extra_args:
-        switch = refused_switch(arg)
-        if switch:
-            raise refuse(f"{key}.extra_args",
-                         f"holds {arg!r}: {switch} is a switch browsers never passes",
-                         "remove it")
+        problem = extra_arg_problem(arg)
+        if problem:
+            raise refuse(f"{key}.extra_args", f"holds {arg!r}: {problem}", "remove it")
     machines = []
     for entry in value("machines", list, []):
         if not isinstance(entry, Mapping) or set(entry) != MACHINE_KEYS or not all(
@@ -376,7 +386,6 @@ def _dir_problem(path: str) -> str:
 
 
 __all__ = [
-    "AUTOMATION_SWITCHES",
     "ENGINES",
     "ENGINE_KEYS",
     "MACHINE_KEYS",
@@ -387,9 +396,10 @@ __all__ = [
     "PROFILE_KEYS",
     "Policy",
     "Profile",
+    "REFUSED_SWITCHES",
     "SCHEMA_FILE",
     "check_text",
+    "extra_arg_problem",
     "read",
-    "refused_switch",
     "schema",
 ]

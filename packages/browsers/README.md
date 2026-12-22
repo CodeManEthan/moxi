@@ -27,9 +27,19 @@ Set them with `moxi config set browsers KEY VALUE`, or edit browsers' config fil
   `note`, `min_gap_s`, `navigations_max` and `retired`.
 
 The check refuses a profile with no site, an unknown engine, a store folder shared with
-another profile or inside another's, and an `extra_args` switch that announces automation
-or changes the store: `--enable-automation`, `--headless`, `--remote-debugging-pipe`,
-`--use-mock-keychain` and `--user-data-dir`, in any spelling the browser reads.
+another profile or inside another's, and an `extra_args` entry browsers never passes:
+
+- a switch that announces automation or hides the window: `--enable-automation`,
+  `--headless`
+- one that sets how the browser is debugged: `--remote-debugging-address`,
+  `--remote-debugging-pipe`, `--remote-debugging-port`
+- one that changes the store or its keychain: `--user-data-dir`, `--profile-directory`,
+  `--use-mock-keychain`
+- one that changes where its traffic goes: `--proxy-server`, `--proxy-pac-url`,
+  `--proxy-auto-detect`, `--host-resolver-rules`
+- one that opens a page: `--app`, and any entry that isn't a switch, such as an address
+
+A switch is refused in any spelling the browser reads.
 
 ## Records
 

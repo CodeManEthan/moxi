@@ -77,7 +77,7 @@ line = "[engines.<engine>] tables: path."
 [profiles]
 type = "table"
 default = {}
-doc = "The registered browser profiles, [profiles.<name>] tables (a name of lower-case letters, digits, - and _): engine (chrome or chromium; required), dir (the store, an absolute path; required), brand (one brand per profile), sites (the hosts it may open, subdomains included; at least one), agents (comms names that may open it; empty, any agent), machines (tables of name and id: the computers it opens on), networks (router records: the networks agents may open it on; empty, none), password_store (Linux: basic, gnome-libsecret, kwallet5 or kwallet6), extra_args (more browser switches, never an automation one), note (the plan printed at every open), min_gap_s and navigations_max (0 takes the pace settings) and retired."
+doc = "The registered browser profiles, [profiles.<name>] tables (a name of lower-case letters, digits, - and _): engine (chrome or chromium; required), dir (the store, an absolute path; required), brand (one brand per profile), sites (the hosts it may open, subdomains included; at least one), agents (comms names that may open it; empty, any agent), machines (tables of name and id: the computers it opens on), networks (router records: the networks agents may open it on; empty, none), password_store (Linux: basic, gnome-libsecret, kwallet5 or kwallet6), extra_args (more browser switches; the check refuses some, and anything that is no switch), note (the plan printed at every open), min_gap_s and navigations_max (0 takes the pace settings) and retired."
 read = "use"
 label = "Browser profiles"
 line = "[profiles.<name>] tables: engine, dir, brand, sites, agents, machines, networks, and more."

@@ -34,6 +34,7 @@ ACTS = frozenset({
     "navigate",
     "open",
     "record-network",
+    "recover",
     "register",
     "repair",
     "retire",

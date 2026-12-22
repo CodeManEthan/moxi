@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from moxi.config import ConfigError
 
@@ -10,7 +12,7 @@ from moxi_browsers import settings
 
 def profile_text(store_dir, name="work", **keys):
     keys = {"sites": '["example.com"]', **keys}
-    lines = [f"[profiles.{name}]", 'engine = "chrome"', f"dir = {str(store_dir)!r}"]
+    lines = [f"[profiles.{name}]", 'engine = "chrome"', f"dir = {json.dumps(str(store_dir))}"]
     lines += [f"{key} = {value}" for key, value in keys.items()]
     return "\n".join(lines) + "\n"
 
@@ -100,16 +102,28 @@ def test_stores_side_by_side_pass(store_root):
 @pytest.mark.parametrize("arg", ["--enable-automation", "--headless", "--headless=new",
                                  "-headless", "/headless", "--HEADLESS",
                                  "--remote-debugging-pipe", "--use-mock-keychain",
-                                 "--user-data-dir=/elsewhere"])
-def test_an_automation_switch_in_extra_args_refuses(store_root, arg):
+                                 "--user-data-dir=/elsewhere", "--profile-directory=Other",
+                                 "--proxy-server=proxy.example:80", "--Proxy-Pac-Url=x",
+                                 "--proxy-auto-detect", "--host-resolver-rules=MAP * x",
+                                 "--remote-debugging-address=0.0.0.0",
+                                 "--remote-debugging-port=9222", "--remote-debugging-port=0",
+                                 "--app=https://example.org"])
+def test_a_refused_switch_in_extra_args_refuses(store_root, arg):
     exc = refusal(profile_text(store_root / "a", extra_args=f"[{arg!r}]"))
     assert exc.key == "profiles.work.extra_args" and "never passes" in exc.problem
 
 
+@pytest.mark.parametrize("arg", ["https://example.org", "example.org", "/etc/hosts", "", "--",
+                                 "-", "--=x", " --lang=en"])
+def test_an_extra_arg_that_is_no_switch_refuses(store_root, arg):
+    exc = refusal(profile_text(store_root / "a", extra_args=f"[{arg!r}]"))
+    assert exc.key == "profiles.work.extra_args"
+
+
 @pytest.mark.parametrize("arg", ["--lang=en", "--window-size=1280,800",
-                                 "--headless-not-a-switch", "--remote-debugging-port=0"])
+                                 "--headless-not-a-switch", "-lang=en"])
 def test_other_switches_pass(store_root, arg):
-    assert settings.refused_switch(arg) is None
+    assert settings.extra_arg_problem(arg) is None
     settings.check_text(profile_text(store_root / "a", extra_args=f"[{arg!r}]"))
 
 
@@ -135,12 +149,12 @@ def test_a_bad_profile_name_refuses(store_root, name):
 
 @pytest.mark.parametrize("store_dir", ["relative/store", "$HOME/store", "%APPDATA%/store"])
 def test_a_store_dir_that_is_not_absolute_refuses(store_dir):
-    text = profile_text("x").replace("dir = 'x'", f"dir = {store_dir!r}")
+    text = profile_text(store_dir)
     assert refusal(text).key == "profiles.work.dir"
 
 
 def test_engine_paths(store_root):
-    settings.check_text(f"[engines.chrome]\npath = {str(store_root / 'chrome')!r}\n"
+    settings.check_text(f"[engines.chrome]\npath = {json.dumps(str(store_root / 'chrome'))}\n"
                         "[engines.chromium]\npath = '~/bin/chromium'\n")
     for text, key in (("[engines.firefox]\npath = ''\n", "engines.firefox"),
                       ("[engines.chrome]\nbinary = ''\n", "engines.chrome.binary"),
