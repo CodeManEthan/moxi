@@ -300,14 +300,18 @@ TYPES = _types(
     # checked, its `failed_ids`, `flaky` tests and `environment_failures`, and the exit
     # code 0 for a green result, 1 for any other. Every run names its `place`: `here`, the
     # lane's name, `ci` or `cloud`; a record without one is read by its `lane` and `by`
-    # (`checking.place_of`). A run of the repo's check here names the words the settings
+    # (`checking.place_of`). In a project that names its places in order it names each one
+    # it was not run at with the reason (`passed_over`, tables of `place` and `why`),
+    # unless a person named the place. A run of the project's full check says so (`full`);
+    # one without it is the scoped check, or older than the field. A run of the repo's
+    # check here names the words the settings
     # gave for it before any placeholder or figure was filled in (`declared`), which is
     # what the check's gate compares; one without them is compared by its argv.
     EventType("check.ran",
               ("stage", "step", "by", "place", "commit", "merge_base", "argv", "declared",
                "exit_code", "workflows", "run", "branch", "result_commit", "result_exit", "packages",
                "failed_ids", "flaky", "environment_failures", "duration_s",
-               "output", "pick", "pick_folder", "pushed", "candidate", "batch",
+               "output", "passed_over", "pick", "pick_folder", "pushed", "candidate", "batch",
                "check_lock", "available_mib", "need_mib", "estimate_mib", "reserved_mib",
                "measure", "places_held", "cap_mib", "cap_end", "lane", "lane_host", "lane_check_lock", "workers",
                "first_commit_at", "full", "precheck", "fingerprint", "passed", "settings")),

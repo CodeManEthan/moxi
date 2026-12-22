@@ -14,6 +14,10 @@ table for. `fitting` gives the places of one check:
 
 Where a scoped check fits no place, `none_fits` gives its refusal, naming each place and
 what kept it out.
+
+`Choice` is one check's way through its places: what each has said so far, which of them
+the check would start at now, and what it passed over. A lane keeps this machine, where the
+project names it later, back until the lane has had its say, once in a command.
 """
 
 from __future__ import annotations
@@ -142,6 +146,77 @@ def fitting(settings, repo: str, packages: Sequence[str] | None, *, full: bool =
     return Fitting(tuple(fits), tuple(passed_over), note)
 
 
+class Choice:
+    """The places of one check (`fitting`), and what each has said to it so far. This
+    machine is among the places it would start at once every lane named ahead of it has had
+    its say: any answer but a place, a failure to reach it, a turn that is another check's,
+    or no answer by the time it had (`asked`). That is once in a command: a lane asked
+    again later holds this machine back no more. A lane that is not ready is `drop`ped for
+    the rest of the command."""
+
+    def __init__(self, found: Fitting) -> None:
+        self.fitting = found
+        self.places = found.places
+        self._why: dict[str, str] = {}
+        self._had_say: set[str] = set()
+        self._dropped: set[str] = set()
+        self._answer_by: dict[str, float] = {}
+
+    @property
+    def here(self) -> bool:
+        """Whether this machine is one of the places."""
+        return own.PLACE_HERE in self.places
+
+    def asked(self, lane: str, answer_by_s: float) -> None:
+        """`lane` was asked, and has until `answer_by_s` on the caller's clock; only the
+        first call for a lane counts."""
+        self._answer_by.setdefault(lane, answer_by_s)
+
+    def said(self, place: str, why: str) -> None:
+        """`place` can't start the check now, and `why`: its say, with its newest reason."""
+        self._had_say.add(place)
+        self._why[place] = why
+
+    def lost(self, place: str, why: str) -> None:
+        """`place` offered a place the check could not take, and `why`: not its say."""
+        self._why[place] = why
+
+    def drop(self, lane: str, why: str) -> None:
+        """`lane` is out for the rest of the command, and `why`."""
+        self._dropped.add(lane)
+        self._why[lane] = why
+
+    def takes(self, now_s: float) -> tuple[str, ...]:
+        """The places the check would start at now, in the project's order."""
+        found: list[str] = []
+        held_back = False
+        for place in self.places:
+            if place == own.PLACE_HERE:
+                if not held_back:
+                    found.append(place)
+            elif place not in self._dropped:
+                found.append(place)
+                if place not in self._had_say:
+                    held_back |= now_s < self._answer_by.get(place, float("inf"))
+        return tuple(found)
+
+    def is_here_before(self, lane: str) -> bool:
+        """Whether the project names this machine ahead of `lane`."""
+        return self.here and (self.places.index(own.PLACE_HERE)
+                              < self.places.index(lane))
+
+    def passed_over(self, chosen: str | None = None) -> tuple[PassedOver, ...]:
+        """Each place that did not fit, then each that gave a reason not to start the
+        check, but the one `chosen`."""
+        return (*self.fitting.passed_over,
+                *(PassedOver(one, self._why[one]) for one in self.places
+                  if one in self._why and one != chosen))
+
+    def words(self) -> str:
+        """Each place passed over with its reason, in one line."""
+        return "; ".join(f"{named(one.place)}: {one.why}" for one in self.passed_over())
+
+
 def none_fits(found: Fitting, *, repo: str, again: str) -> Unmet:
     """The refusal of a check that fits no place of its project's list, run again with
     `again`."""
@@ -155,6 +230,7 @@ def none_fits(found: Fitting, *, repo: str, again: str) -> Unmet:
 __all__ = [
     # keep-sorted start
     "CHECK_PLACES",
+    "Choice",
     "Fitting",
     "NOT_PACKAGES",
     "PACKAGES_MAX",

@@ -124,3 +124,63 @@ def test_a_full_check_runs_here_where_its_one_lane_cannot_be_used(write_config,
 def test_a_project_that_sets_no_list_has_no_order(write_config):
     write_config('[projects.proj-a]\ncheck = { command = "make" }\n')
     assert check_places.order(settings.load(), "proj-a") is None
+
+
+# -- a check's way through its places ------------------------------------------------------
+
+
+def choice(*places: str) -> check_places.Choice:
+    return check_places.Choice(check_places.Fitting(places))
+
+
+def test_this_machine_counts_once_every_lane_ahead_of_it_has_had_its_say():
+    one = choice("a", "b", "here", "c")
+    assert one.takes(0.0) == ("a", "b", "c")
+    one.said("a", "busy")
+    assert one.takes(0.0) == ("a", "b", "c")
+    one.said("b", "it can't be reached")
+    assert one.takes(0.0) == ("a", "b", "here", "c")
+
+
+def test_a_lane_that_was_asked_again_holds_this_machine_back_no_more():
+    one = choice("a", "here")
+    one.said("a", "busy")
+    one.asked("a", 100.0)
+    one.lost("a", "the count was full")
+    assert one.takes(0.0) == ("a", "here")
+
+
+def test_a_silent_lane_has_until_its_first_asking_s_time():
+    one = choice("a", "here")
+    one.asked("a", 70.0)
+    one.asked("a", 100.0)
+    one.lost("a", "it had a place while the queue's command count was full")
+    assert one.takes(69.0) == ("a",)
+    assert one.takes(70.0) == ("a", "here")
+
+
+def test_a_dropped_lane_is_a_place_no_more():
+    one = choice("a", "here")
+    one.drop("a", "not ready")
+    assert one.takes(0.0) == ("here",)
+    only = choice("a")
+    only.drop("a", "not ready")
+    assert only.takes(0.0) == ()
+
+
+def test_the_places_passed_over_are_those_that_gave_a_reason_but_the_one_chosen():
+    fits = check_places.Fitting(("a", "here", "b"),
+                                (check_places.PassedOver("big", "too many packages"),))
+    one = check_places.Choice(fits)
+    one.said("here", "held")
+    one.said("a", "busy")
+    assert [found.field() for found in one.passed_over("here")] == [
+        {"place": "big", "why": "too many packages"}, {"place": "a", "why": "busy"}]
+    assert one.words() == ("lane big: too many packages; lane a: busy; "
+                           "this machine: held")
+
+
+def test_this_machine_is_tried_first_only_ahead_of_the_lanes_named_after_it():
+    one = choice("a", "here", "b")
+    assert [one.is_here_before(lane) for lane in ("a", "b")] == [False, True]
+    assert not choice("a").is_here_before("a")
