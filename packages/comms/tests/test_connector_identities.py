@@ -221,6 +221,26 @@ def test_a_held_name_refuses_its_own_calls_and_leaves_the_other_working(rig):
     assert not fine.is_error, fine.text
 
 
+def test_a_start_after_a_stop_acts_only_for_the_names_listed_then(rig):
+    write_config(None, LISTED)
+    comms, provider, _tools = built()
+
+    async def go():
+        await provider.start(dict(os.environ))
+        await provider.stop()
+        assert list(comms.links) == list(comms.named) == [ME, CALL]
+        write_config(None, ONE_NAME)
+        await provider.start(dict(os.environ))
+        try:
+            assert list(comms.links) == list(comms.named) == [ME]
+            assert wait_until(lambda: comms.link.bound)
+            assert rig.daemon.bindings.get(CALL) is None
+        finally:
+            await provider.stop()
+
+    asyncio.run(go())
+
+
 def test_every_bound_name_gets_its_own_ringer_while_ringing_is_on(rig):
     write_config(None, LISTED)
     comms, provider, _tools = built()

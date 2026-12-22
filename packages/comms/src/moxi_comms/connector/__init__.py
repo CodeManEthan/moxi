@@ -164,6 +164,8 @@ class Comms:
         # for, so each name's tools tell their own chat's wake line.
         tells_wake = bool(conf.identities) or not has_reply_line(self.api)
         binds_all = identifies(self.api)
+        # A start after a stop acts for the names listed now, none of the earlier ones.
+        self.links, self.named = {}, {}
         for name in conf.names:
             link = self.make_link(name, operator=cfg.provision.operator)
             self.links[name] = link
