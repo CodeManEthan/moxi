@@ -47,7 +47,7 @@ line the command prints as data and never raises for a case it refuses, and
 | Piece | Windows | macOS | Linux |
 |---|---|---|---|
 | `moxi cloud script` | runs | runs | runs |
-| `moxi cloud start` | runs; the memory export step says it is skipped (memory runs on Linux and macOS only) | runs | runs |
+| `moxi cloud start` | runs; it leaves the memory export step out and says it is skipped | runs | runs |
 | `moxi cloud start --open` | runs | runs | runs |
 | `moxi cloud start --cli` | runs where `claude` is on `PATH`; with no person at a terminal it needs a pseudo-console (Windows 10 1809 or later) and refuses without one | runs where `claude` is on `PATH` | same as macOS |
 | `moxi cloud setup` | refuses: it runs only in a cloud session | refuses | runs in the cloud session's machine |

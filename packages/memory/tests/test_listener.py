@@ -226,9 +226,12 @@ def test_without_turns_nothing_is_refused(monkeypatch, shop):
     import sys
 
     env = refusing("command:moxi memory search", "command:moxi sessions read")
+    # Both events are made first: turns loads SessionEvent on first use, which it can't
+    # once moxi_turns is hidden.
+    asked, started = event(env=env), event(cwd=shop, env=env)
     monkeypatch.setitem(sys.modules, "moxi_turns", None)
-    assert listener.refused(event(env=env), listener.SEARCH_COMMAND) is False
-    assert listener.start(event(cwd=shop, env=env)) == LINE_WITH_LABEL
+    assert listener.refused(asked, listener.SEARCH_COMMAND) is False
+    assert listener.start(started) == LINE_WITH_LABEL
 
 
 def test_the_reminder_is_silent_only_when_memory_search_is_refused():
@@ -303,7 +306,8 @@ def test_in_a_snapshot_seat_a_turn_starts_no_ingest_and_the_session_is_recorded(
     assert line["snapshot"] == "0123456789ab" and line["run"] == "l1"
     assert before <= line["at"] <= time.time()
     assert snapshot.ledger_sessions() == ("s1",)
-    assert snapshot.ledger_path().stat().st_mode & 0o777 == 0o600
+    if os.name == "posix":                           # Windows keeps no POSIX mode bits
+        assert snapshot.ledger_path().stat().st_mode & 0o777 == 0o600
 
 
 def test_a_seat_start_records_the_session_once_and_still_answers(monkeypatch, shop):

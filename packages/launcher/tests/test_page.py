@@ -1594,7 +1594,7 @@ def test_the_announcement_declares_the_home_pieces_the_blocks_and_the_state_and_
     assert (queued["title"], queued["home"]) == ("Queue", True)
     assert "home_as" not in queued and "order" not in queued
     assert queued["attributes"]["open"]["type"] == "bool"
-    # The queue keeps its block on the modules view; Home's Queue row is a component of its
+    # The queue keeps its block on the Modules page; Home's Queue row is a component of its
     # own, after usage's row and before Health's.
     row = module.COMPONENTS["queue-row"]
     assert (row["title"], row["home"], row["home_as"], row["order"]) == ("Queue", True, "row", 400)

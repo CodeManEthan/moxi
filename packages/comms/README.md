@@ -228,6 +228,8 @@ mark, and that read clears the message's wait.
 | `moxi comms explain <name> [id]` | why a message did or didn't land |
 | `moxi comms notices [--json]` | message copies that expired undelivered and still need explicit resolution, newest first |
 | `moxi comms notices --resolve <message-id> <recipient> --as <name>` | mark one expiry obligation resolved, keeping its history |
+| `moxi comms unseen [--json]` | messages sent into a session's terminal that haven't shown there, also with the daemon down |
+| `moxi comms unseen --send-again\|--let-go <message-id> <recipient> --as <name>` | send one of them again, or let it go so the messages behind it move |
 | `moxi comms cache` | how cold each agent's prompt cache is (for the callers `[policy] cache_callers` names) |
 | `moxi comms doctor` | what this machine resolved, and whether the daemon answers |
 | `moxi comms whoami` | which comms identity this session holds |
@@ -346,6 +348,19 @@ obligation for that copy and tries a non-expiring, owner-only notice under
 `queued`, `delivered` or `refused`. `moxi comms notices` and the Comms page show the same
 unresolved list newest first. Resolving one with `moxi comms notices --resolve
 <message-id> <recipient> --as <name>` timestamps its record rather than deleting it.
+
+Some sessions' harnesses take a message into their own terminal, through a tool that may
+take a text and never show it, or show it much later. For such a session, a message that
+was sent into its terminal and hasn't shown there is unseen. comms never sends it again by
+itself: after 5 minutes it tells the message's sender and the operator's connector (or
+the queue owner) once, under `comms-notices`, and someone chooses. A notice that is itself
+unseen is told to the connector alone, and `moxi doctor` lists what nobody could be told
+of. `moxi comms unseen` lists the unseen messages. `--send-again <message-id> <recipient> --as <name>` sends it
+again (if it was only late, it then shows twice), and `--let-go` ends it there, so the
+messages behind it move. The first choice counts, and a message that showed before
+anyone chose stays shown. Mail such a session hasn't taken in 5 minutes is told the same
+way, with the reason, and needs no choice. This applies only to sessions whose harness
+takes messages in its own terminal.
 
 Every new `moxi comms send` says what it wants back with `--posture`: `none` (no reply; a
 reply to it is refused), `optional` (a reply only if the recipient has something to add;
@@ -1043,8 +1058,20 @@ they don't count. They count from:
   message.
 - you, from a message sent under the operator's name.
 
-No command, tool or page of comms writes the line in this version, and every send refuses
-a message whose own text ends in one.
+Only structured inputs write the line, never a message's text:
+
+- the connector's `send` tool and a session's comms `send` and `reply` tools take
+  `words` (the quotes) and `asked` (the question); `asked` without `words` is refused.
+  A relay of your words uses one of them; the connector's `send_and_wait` takes neither.
+- the page's send box sends what you type as your words, one quote per line with
+  something in it. A message of more than 8 such lines, or more than 1,800 characters,
+  goes as ordinary text with no words line, and `operator_words` says why it carries
+  none.
+- `moxi_comms.api.send` and `check` take `words` and `asked` as keywords.
+
+`moxi comms send` and `moxi comms reply` never write it: a shell can change quotes and
+characters on the way, without a mark. Every send refuses a message whose own text ends
+in a words line (`words-line`), and words that can't go on one (`words-shape`).
 
 **What it doesn't prove.** The line is text, and comms knows only who sent the message.
 

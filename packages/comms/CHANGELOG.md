@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- The connector's `send` tool and a session's comms `send` and `reply` tools take the
+  operator's words as `words` (1 to 8 quotes, each exactly as heard) and `asked` (the
+  question as it was put), which go on the message's `::words` line after its text and
+  questions. `api.send` and `api.check` take them as keywords, and the page's send box
+  sends its text as the operator's words, one quote per line, unless it is over 8 lines
+  or 1,800 characters. `moxi comms send` and `reply` take none. Words that can't go on
+  the line, `asked` without `words` among them, are refused (`words-shape`).
+- The retired standalone OpenCode server and window are gone. The OpenCode home check
+  starts its own bare server, while hosted sessions and their cross-platform console
+  handling live in turns.
+- A session whose harness takes messages into its own terminal binds with `asks: true`
+  and asks the daemon before each step (`hand_next`, `hand_report`). comms.db's step 10
+  adds `hands`, which holds a message sent into a terminal until it shows: it is never
+  sent again by itself, its sender and the connector are told once after 5 minutes, and
+  `moxi comms unseen` lists such messages and sends one again or lets it go. `remove`,
+  `explain`, `agents`, the tools' history and the Comms page read them too.
 - The `send` block reads the address's queue again after a send when the read is refused,
   gets no answer, can't be read, or comes before comms has queued the message: a second
   apart and three times more at most, as the Comms page reads a 503 again. A held
@@ -95,7 +111,7 @@
   connector's names (`connector.identity` and `connector.identities`) and the names in the
   new setting `words.from` (empty by default), each
   only for a message it sent while bound as a standing identity, and from the operator's
-  own message. No command, tool or page writes the line in this version.
+  own message.
 - A send whose text ends in a `::words` line is refused (`words-line`), and nothing is
   sent.
 - Comms API interface 9 adds `replies_to(identity, reply_to, author)`: the replies one

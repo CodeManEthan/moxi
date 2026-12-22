@@ -167,9 +167,9 @@ PAGE = "moxi_launcher.page:PAGE"
 #: What the launcher offers the browser UI shell, with no panel of its own: the piece for
 #: Home's main spot that starts a session, Home's Sessions row with the launches running
 #: now, Home's Launches row, last of Home's rows, with the launch log, the run queue, a
-#: block for the modules view with each launched session's state, one session's state that
-#: any host may place, and its facts for the Projects page. Each script is a file the web
-#: build writes into the page server's assets.
+#: block for the Modules page, under the launcher's Components, with each launched
+#: session's state, one session's state that any host may place, and its facts for the
+#: Projects page. Each script is a file the web build writes into the page server's assets.
 COMPONENTS = {
     "prompt": {"script": "prompt.js", "title": "Launch", "contract": 1, "place": "block",
                "home": True, "home_as": "main", "order": 10,
@@ -194,7 +194,7 @@ COMPONENTS = {
                      "details and hold, release, remove and tick acts",
               "attributes": {"open": {"type": "bool",
                                       "doc": "place usage's limits block beside the queue "
-                                             "on a host other than the modules view"}}},
+                                             "on a host other than the Modules page"}}},
     "queue-row": {"script": "queue-row.js", "title": "Queue", "contract": 1, "place": "block",
                   "home": True, "home_as": "row", "order": 400,
                   "doc": "How many queued jobs run, wait and are held, as Home's figures"},

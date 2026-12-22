@@ -82,6 +82,10 @@ test("the current entry: the module's page, and on the shell's own routes Home o
   assert.deepEqual(current("/m/ui/box/name/planner/"), ["ui/"]);
   assert.deepEqual(current("/m/ui/box/project/billing-export"), ["ui/"]);
   assert.deepEqual(current("/m/ui/modules"), ["ui/modules"]);
+  assert.deepEqual(current("/m/ui/modules/"), ["ui/modules"]);
+  assert.deepEqual(current("/m/ui/modules/cache"), ["ui/modules"]);
+  assert.deepEqual(current("/m/ui/modules/cache/components"), ["ui/modules"]);
+  assert.deepEqual(current("/m/ui/modulesx"), []);
   assert.deepEqual(current("/m/ui/settings"), []);
   assert.deepEqual(current("/m/ui/settings/alpha"), []);
   assert.deepEqual(current("/m/alpha/"), ["alpha/"]);
@@ -98,6 +102,9 @@ test("the page's name on every route, and none where the shell shows a message",
   assert.equal(name("/m/ui/box/name/a%2Fb"), "Home");
   assert.equal(name("/m/ui/box/project/billing-export/"), "Home");
   assert.equal(name("/m/ui/modules"), "Modules");
+  assert.equal(name("/m/ui/modules/cache"), "Modules");
+  assert.equal(name("/m/ui/modules/ui/servers"), "Modules");
+  assert.equal(name("/m/ui/modulesx"), null);
   assert.equal(name("/m/ui/settings"), "Settings");
   assert.equal(name("/m/ui/settings/alpha"), "Settings");
   assert.equal(name("/m/ui/settingsx"), null);

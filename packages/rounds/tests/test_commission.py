@@ -815,7 +815,7 @@ def folded_with(tmp_path, *size):
     opening.open_round(ROUND, description="a placeholder round", by="planner",
                        flow="small")
     block = "\n".join(['[[stage]]', 'id = "B1"', 'repo = "proj-a"', 'branch = "work"',
-                       "after = []", *size])
+                       'done_when = "tests"', "after = []", *size])
     (tmp_path / "notes" / "rounds" / "a-round" / "design.md").write_text(
         f"# A design\n\n```toml rounds\n{block}\n```\n", encoding="utf-8")
     freezing.freeze(ROUND, by="planner")

@@ -645,9 +645,11 @@ def test_the_phones_ui_modules_has_its_marked_fields_redacted() -> None:
         push = Push(FakeStarters([]), mounts=MOUNTS, client=FakeClient())
         broken = {"name": "beta", "state": "broken",
                   "reason": "importing its announcement failed: /var/lib/someone/beta.py",
-                  "export_error": "/var/lib/someone/export", "refused": []}
+                  "export_error": "/var/lib/someone/export", "refused": [],
+                  "requires": ["comms"], "has_settings": True,
+                  "optional": [{"extra": "notes", "sentence": "Adds notes.", "installed": False}]}
         value = {"at": "now", "error": "/var/lib/someone/broken", "contracts": [1],
-                 "modules": [broken]}
+                 "core": {"version": "0.1.12"}, "modules": [broken]}
         push.publish("modules", value)
         desk = Reader(push, ask("ui.modules")).start()
         phone = Reader(push.gateway_app(lambda: KEY), ask("ui.modules")).start()

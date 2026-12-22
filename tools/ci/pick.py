@@ -24,9 +24,10 @@ program calls it and never copies its rules.
 The log names the pick: `picked: <JSON list>`, then a `picked for <pattern>: <JSON
 list>` line for each per-package job's name pattern (`PATTERNS`), `[]` included, so a
 reader of the run tells a job the change didn't reach from one that never started. The
-Linux `browser` and `scoped` jobs get the packages; every other pattern the names of
-the jobs it schedules. The output file gets `whole`, `base`, and each job's matrix
-rows as a JSON list (`OUTPUTS`).
+`scoped` jobs get the packages; every other pattern the names of the jobs it schedules,
+the Linux browser jobs' each part of a split package (`BROWSER_PARTS`) and
+`EVERY_PART`. The output file gets `whole`, `base`, `scoped` and each job's matrix rows
+as a JSON list (`OUTPUTS`).
 
 `TABLE`'s constants map packages to jobs. A whole pick through them gives every job of
 a whole run but `pick`, `linux` and `web`, which the release gate's `full-jobs` lists.
@@ -80,6 +81,23 @@ BROWSER = ("ui", "cache", "comms", "launcher", "usage", "loadout", "projects", "
            "turns", "services", "connector", "rounds", "repo", "statusline")
 BROWSER_ENGINES = ("chromium", "firefox")
 
+#: How many parts a package's Linux browser tests run in, side by side, each part a job
+#: of its own: keyed `(package, None)` for both engines, or `(package, engine)` for one.
+#: A part keeps every nth of the tests `-m browser` selects (moxi-dev's
+#: `MOXI_TEST_PART`). A package not named here runs in one job, named
+#: `browser (<package>, <engine>)`; a part's job is `browser (<package>, <engine>, k of
+#: n)`.
+BROWSER_PARTS: dict[tuple[str, str | None], int] = {
+    ("launcher", "chromium"): 2,
+    ("launcher", "firefox"): 3,
+    ("ui", "firefox"): 2,
+}
+
+#: The job that counts the browser jobs a run holds against the rows the pick gave
+#: (`tools/ci/every_part.py`). Its name matches `browser (*)`, so whatever reads that
+#: pattern reads it with the parts.
+EVERY_PART = "browser (every part)"
+
 #: The `browser-other` jobs: (package, system, engine).
 BROWSER_OTHER = (
     ("ui", "windows-latest", "chromium"),
@@ -118,7 +136,7 @@ PATTERNS = ("browser (*)", "scoped (*)", "other (*)", "rounds-windows (*)",
 #: The outputs that hold a job's matrix rows, each with the job that reads it. secrets'
 #: is one row or none, and its job reads it only to run or be skipped: a matrix there
 #: would add the row's value to the name GitHub shows.
-OUTPUTS = {"other": "other", "rounds_windows": "rounds-windows",
+OUTPUTS = {"browser": "browser", "other": "other", "rounds_windows": "rounds-windows",
            "rounds_macos": "rounds-macos", "every_os": "every-os",
            "browser_other": "browser-other", "secrets": "secrets-windows"}
 
@@ -157,7 +175,8 @@ def rows(picked: Sequence[str]) -> dict[str, list[dict[str, object]]]:
                 row["bound"] = bound
             other.append(row)
     legs = [{"leg": leg} for leg in ROUNDS_LEGS] if ROUNDS in chosen else []
-    found: dict[str, list[dict[str, object]]] = {"other": other}
+    found: dict[str, list[dict[str, object]]] = {"browser": browser_rows(picked),
+                                                  "other": other}
     for system, job in ROUNDS_JOBS.items():
         found[_output_of(job)] = list(legs)
     found["every_os"] = [{"os": system, "part": part} for system in SYSTEMS
@@ -170,12 +189,41 @@ def rows(picked: Sequence[str]) -> dict[str, list[dict[str, object]]]:
     return found
 
 
+def browser_parts(package: str, engine: str) -> int:
+    """How many parts `package`'s browser tests run in on `engine` (`BROWSER_PARTS`)."""
+    return BROWSER_PARTS.get((package, engine), BROWSER_PARTS.get((package, None), 1))
+
+
+def browser_rows(picked: Sequence[str]) -> list[dict[str, object]]:
+    """The Linux `browser` job's rows for the packages `picked`: one per picked package,
+    engine and part, in `BROWSER`'s order. Each holds the job's name, the part as
+    `MOXI_TEST_PART` takes it (empty for a package in one part) and the name of its
+    traces' artifact, which differs per part."""
+    found: list[dict[str, object]] = []
+    for package in browser(picked):
+        for engine in BROWSER_ENGINES:
+            parts = browser_parts(package, engine)
+            for part in range(1, parts + 1):
+                split = parts > 1
+                found.append({
+                    "package": package, "engine": engine,
+                    "name": (f"browser ({package}, {engine}, {part} of {parts})" if split
+                             else f"browser ({package}, {engine})"),
+                    "part": f"{part}/{parts}" if split else "",
+                    "traces": (f"ui-traces-{package}-{engine}-{part}-of-{parts}" if split
+                               else f"ui-traces-{package}-{engine}"),
+                })
+    return found
+
+
 def _output_of(job: str) -> str:
     return next(output for output, one in OUTPUTS.items() if one == job)
 
 
 def job_name(job: str, row: Mapping[str, object]) -> str:
     """The name GitHub gives job `job`'s run of the matrix row `row`."""
+    if job == "browser":
+        return str(row["name"])
     if job == "other":
         return f"other ({row['os']}, {row['group']})"
     if job in ROUNDS_JOBS.values():
@@ -202,23 +250,26 @@ def scoped(picked: Sequence[str]) -> list[str]:
 
 
 def picked_for(picked: Sequence[str]) -> dict[str, list[str]]:
-    """What the pick hands each pattern of `PATTERNS`: the packages for the Linux
-    `browser` and `scoped` jobs, the scheduled jobs' names for the others."""
-    found = {"browser (*)": browser(picked), "scoped (*)": scoped(picked)}
+    """What the pick hands each pattern of `PATTERNS`: the packages for the `scoped`
+    jobs, the scheduled jobs' names for the others, `EVERY_PART` among the browser
+    jobs' when there are any."""
+    found = {"scoped (*)": scoped(picked)}
     by_output = rows(picked)
     for output, job in OUTPUTS.items():
         pattern = job if job == "secrets-windows" else f"{job} (*)"
         found[pattern] = [job_name(job, row) for row in by_output[output]]
+    if found["browser (*)"]:
+        found["browser (*)"].append(EVERY_PART)
     return {pattern: found[pattern] for pattern in PATTERNS}
 
 
 def whole_jobs(packages: Sequence[str]) -> list[str]:
-    """Every job name a whole pick of `packages` schedules: the Linux browser jobs, then
-    each Windows and macOS job; `pick`, `linux` and `web` aren't picked."""
-    names = [f"browser ({name}, {engine})" for name in browser(packages)
-             for engine in BROWSER_ENGINES]
+    """Every job name a whole pick of `packages` schedules: the Linux browser jobs and
+    `EVERY_PART`, then each Windows and macOS job; `pick`, `linux` and `web` aren't
+    picked."""
+    names: list[str] = []
     for pattern, listed in picked_for(packages).items():
-        if pattern not in ("browser (*)", "scoped (*)"):
+        if pattern != "scoped (*)":
             names += listed
     return names
 
@@ -342,7 +393,7 @@ def main() -> int:
     for pattern, listed in picked_for(picked).items():
         print(f"picked for {pattern}: {json.dumps(listed)}", flush=True)
     written = {"whole": "true" if whole else "false", "base": base or "",
-               "browser": json.dumps(browser(picked)), "scoped": json.dumps(scoped(picked))}
+               "scoped": json.dumps(scoped(picked))}
     written.update((name, json.dumps(found)) for name, found in rows(picked).items())
     with open(output, "a", encoding="utf-8") as out:
         for name, value in written.items():

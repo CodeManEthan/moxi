@@ -8,6 +8,9 @@ fields and tool names, but the start context goes in a top-level `additionalCont
 subagent's call carries the subagent's own session id, so every call that reaches the
 host's hook server is judged, whatever session it names.
 
+Copilot also runs the Claude Code hooks in a project's `.claude` settings, in a folder it
+trusts, with no per-run switch to stop that; a doctor row names the files that hold them.
+
 Two things make Copilot skip the hooks without a word: a plugin file that is missing or
 doesn't read when a session opens, and `disableAllHooks` in the settings of a trusted
 project. `check` looks for both, and for the ping program, before each session is opened
@@ -59,6 +62,11 @@ PLUGIN = "copilot-plugin"
 #: The project files whose `disableAllHooks` stops turns' hooks too.
 PROJECT_SETTINGS = (".github/copilot/settings.json", ".github/copilot/settings.local.json",
                     ".claude/settings.json", ".claude/settings.local.json")
+#: The project's Claude Code settings files, whose hooks Copilot runs in a folder it trusts.
+CLAUDE_SETTINGS = (".claude/settings.json", ".claude/settings.local.json")
+BORROWED_NOTE = ("Copilot runs the Claude Code hooks in a project's .claude/settings.json and "
+                 ".claude/settings.local.json when it trusts the folder, and has no per-run "
+                 "switch to stop that")
 #: A folder in the path of the `copilot` VS Code puts on PATH, which only offers a download.
 _STAND_INS = frozenset({"copilot-shim", "copilotCli"})
 WORKFLOW_NOTE = ("a workflow's own script can run shell commands and write files without "
@@ -159,13 +167,18 @@ def _settings(path: Path) -> tuple[Mapping[str, object] | None, str | None]:
         return None, f"{path} cannot be read as Copilot settings ({exc})"
 
 
-def _project_settings(cwd: str) -> Iterator[tuple[Path, Mapping[str, object] | None,
-                                                   str | None]]:
-    """Only the project settings files Copilot reads: those at the root of the repository
-    `cwd` is in, or of `cwd` itself outside one."""
+def _project_root(cwd: str) -> Path:
+    """Where Copilot reads project settings: the root of the repository `cwd` is in, or `cwd`
+    itself outside one."""
     here = Path(cwd)
-    root = next((one for one in (here, *here.parents) if (one / ".git").exists()), here)
-    for name in PROJECT_SETTINGS:
+    return next((one for one in (here, *here.parents) if (one / ".git").exists()), here)
+
+
+def _project_settings(cwd: str, names: tuple[str, ...] = PROJECT_SETTINGS,
+                      ) -> Iterator[tuple[Path, Mapping[str, object] | None, str | None]]:
+    """Only the project settings files Copilot reads, at `_project_root`."""
+    root = _project_root(cwd)
+    for name in names:
         path = root / name
         given, problem = _settings(path)
         if given is not None or problem is not None:
@@ -179,6 +192,28 @@ def hooks_off(cwd: str) -> Path | None:
         if problem is not None or given.get("disableAllHooks") is True:
             return path
     return None
+
+
+def borrowed_hooks(cwd: str) -> Iterator[tuple[Path, tuple[str, ...], str | None]]:
+    """The project's Claude Code settings files that hold hooks, each with the events it
+    names, or that cannot be read, each with why."""
+    for path, given, problem in _project_settings(cwd, CLAUDE_SETTINGS):
+        hooks = given.get("hooks") if given is not None else None
+        events = tuple(event for event, entries in hooks.items() if entries) \
+            if isinstance(hooks, Mapping) else ()
+        if events or problem is not None:
+            yield path, events, problem
+
+
+def _borrowed_row(cwd: str) -> tuple[str, str, str]:
+    found = [problem or f"{path} holds hooks for {', '.join(events)}"
+             for path, events, problem in borrowed_hooks(cwd)]
+    if not found:
+        return ("ACP copilot borrowed hooks", "ok",
+                f"{BORROWED_NOTE}; none at {_project_root(cwd)} holds hooks")
+    return ("ACP copilot borrowed hooks", "warn",
+            f"{'; '.join(found)}; {BORROWED_NOTE}; whether Copilot trusts this folder is "
+            "not read")
 
 
 def _hooks_problem(cwd: str) -> str | None:
@@ -360,8 +395,10 @@ def _launch_words(env: Mapping[str, str]) -> tuple[str, ...]:
         return ()
 
 
-def doctor_rows(env: Mapping[str, str]) -> Iterator[tuple[str, str, str]]:
-    """Copilot's own rows: (name, state, detail)."""
+def doctor_rows(env: Mapping[str, str], cwd: str | None = None,
+                ) -> Iterator[tuple[str, str, str]]:
+    """Copilot's own rows: (name, state, detail), the borrowed hooks' read in `cwd`, by
+    default the working folder."""
     gap = guard_gap(env, _launch_words(env))
     workflow = gap or "Copilot's visible workflow switches are off"
     yield ("ACP copilot workflows", "warn" if gap else "ok",
@@ -372,6 +409,7 @@ def doctor_rows(env: Mapping[str, str]) -> Iterator[tuple[str, str, str]]:
     yield ("ACP copilot sign-in", "ok",
            "Copilot signs in in a terminal: run `copilot login`. GitHub Enterprise Server "
            "is not supported over ACP")
+    yield _borrowed_row(os.getcwd() if cwd is None else cwd)
 
 
 PROFILE = Profile(
@@ -411,6 +449,6 @@ PROFILE = Profile(
 )
 
 
-__all__ = ["MODES", "PROFILE", "SYSTEMS", "agent_of", "before_resume", "check", "command",
-           "doctor_rows", "guard_gap", "hooks_off", "launch_rule", "place", "refused",
-           "render", "server_reference", "session_event", "starts_background"]
+__all__ = ["MODES", "PROFILE", "SYSTEMS", "agent_of", "before_resume", "borrowed_hooks",
+           "check", "command", "doctor_rows", "guard_gap", "hooks_off", "launch_rule", "place",
+           "refused", "render", "server_reference", "session_event", "starts_background"]
