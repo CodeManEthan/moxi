@@ -29,6 +29,13 @@ only where the told test holds (`common.option_stamps`), the crossing handler an
 where it holds (`recycle.crossing_line`), and the self arm accepts where the armed test
 holds (`relaunch.may_recycle`). `presets.resolve` warns of a relaunch set for a launch
 that isn't armed.
+
+An armed launch is also asked to restart once Moxi is updated under it: the composer
+stamps `OLD_CODE_LINE` under turns' `OLD_CODE_LINE_ENV` where the armed test holds and
+`relaunch.after_update` is on (`common.option_stamps`), and turns gives the session the
+line once its own code is old. The doctor names an old session the launcher started that
+isn't asked only because it isn't set to relaunch (`doctor.old_code_rows`), by the armed
+test as if it were.
 """
 
 from __future__ import annotations
@@ -47,6 +54,19 @@ WARN_AT = "warn_at"
 MARKS = ("1x", "1.5x", "2x")
 #: Where a value came from when the launcher left the value out (`presets.LEFT_OUT`).
 LEFT_OUT = "left-out"
+
+#: What turns gives an armed launch's session once it holds old Moxi code, word for word,
+#: on one line. Its command is the one a session past its stop mark may still run.
+OLD_CODE_LINE = (
+    "Moxi was updated while this session ran, so part of it still runs the old version. "
+    "Finish what you're doing. Then, at your next pause: let your subagents finish, start "
+    "nothing new, and if the person is talking with you, finish that with them first. "
+    "Write a handoff with the handoff skill, stop your background shells, run `moxi "
+    "launcher relaunch --self --handoff FILE` as your last act and end your turn. If "
+    "anything comes to you after that, the restart is called off: deal with it, bring the "
+    "handoff up to date and run the command again. If you've just been given a long piece "
+    "of work, and not by the person, put it in the handoff and restart before you start "
+    "it. If your work is nearly done, finish it and stop as usual.")
 
 #: The items, in the order they are tested.
 OPTED_OUT, HARNESS, SLOT, SLOTS, SCRATCH, HANDOFFS, NO_MARK = (
@@ -198,6 +218,7 @@ __all__ = [
     "MARKS",
     "Missing",
     "NO_MARK",
+    "OLD_CODE_LINE",
     "OPTED_OUT",
     "RECYCLE_AT_LIMIT",
     "RELAUNCH",

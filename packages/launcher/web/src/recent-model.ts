@@ -21,7 +21,7 @@ import type { LaunchBody } from "./panel.ts";
 import { rowLabel } from "./options-model.ts";
 import type { PanelField, Word } from "./options-model.ts";
 import { fillText } from "./fill-model.ts";
-import { chipFace, tilde } from "./prompt-model.ts";
+import { ACP, SESSIONS_PAGE, chipFace, tilde } from "./prompt-model.ts";
 import type { LaunchRun, Pick, Run, Targets } from "./prompt-model.ts";
 
 type Fields = Record<string, unknown>;
@@ -80,6 +80,7 @@ export function ranWhere(recent: Ran): string {
   if (recent.target === "slot") return recent.slot === null ? "Ran in a slot" : `Ran in slot ${recent.slot}`;
   if (recent.target === "headless") return "Ran headless";
   if (recent.target === "terminal") return "Ran in your terminal";
+  if (recent.target === ACP) return `Ran on the ${SESSIONS_PAGE}`;
   return "Ran";
 }
 

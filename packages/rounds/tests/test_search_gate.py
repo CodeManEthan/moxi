@@ -84,7 +84,7 @@ _folds = iter(range(1, 1000))
 def design(round_dir, *entries) -> str:
     text = (f"# A design\n\nDraft {next(_folds)}.\n\n```toml rounds\n"
             + "\n\n".join([*PLAN, *entries]) + "\n```\n")
-    (round_dir / "design.md").write_text(design_kit.with_round_line(text), encoding="utf-8")
+    (round_dir / "design.md").write_text(design_kit.with_rows(design_kit.with_round_line(text)), encoding="utf-8")
     return text
 
 

@@ -1033,7 +1033,12 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
         An idle session with mail queued is standing at a boundary: once the queue has
         stopped growing for `idle_settle`, the queue goes in as one digest, through the
         same flush a turn end uses. It is not a turn end: it sets no `turned` and its
-        notify carries no `kind`, so it releases nothing held."""
+        notify carries no `kind`, so it releases nothing held.
+
+        First, before the limit hold can end the check, the shim settles what the daemon
+        handed again of what the launch has in hand (`ClaudeShim.reopen`), outside this
+        adapter's lock: a turn's end that comes meanwhile is read where it lands."""
+        self.shim.reopen()
         with self._lock:
             shim = self.shim
             if self._hold_deadline is not None:
