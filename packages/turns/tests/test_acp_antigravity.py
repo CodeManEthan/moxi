@@ -603,7 +603,13 @@ def test_the_doctor_says_what_guards_cannot_see_and_no_setting_stops_a_launch(
     assert "antigravity" in profiles.names()
     rows = {name: (state, detail) for name, state, detail in
             antigravity.doctor_rows(os.environ)}
-    guard = doctor._acp_guard_row(antigravity.PROFILE, {})  # noqa: SLF001
+
+    def guards_row():
+        # Through the doctor's own choice of row, which a profile with hooks changes.
+        return next(row for row in doctor._acp_rows({}, [])  # noqa: SLF001
+                    if row.name == "ACP antigravity guards")
+
+    guard = guards_row()
     assert "no Moxi start context" in rows["ACP antigravity notes"][1]
     assert guard.state == "ok" and guard.detail == antigravity.GUARD_NOTICE
     for gap in ("run_workflow", "send_input", "no-nested-agents"):
@@ -611,4 +617,4 @@ def test_the_doctor_says_what_guards_cannot_see_and_no_setting_stops_a_launch(
     settings_file(home, ".gemini/antigravity-cli/settings.json", {
         "permissions": {"allow": ["command(git status)"]}})
     write_config(turns_env, '[guards]\nrun = ["turns.removal"]\n')
-    assert doctor._acp_guard_row(antigravity.PROFILE, {}).state == "ok"  # noqa: SLF001
+    assert guards_row() == guard

@@ -685,6 +685,9 @@ def _acp_hook_guard_row(profile, settings=None) -> moxi_doctor.Row:
                   f"names no {profile.title} tool{unnamed} doesn't "
                   f"cover it, and one that names only ACP kinds of call {kinds}"
                   f"{profile.title} asks about; the launch names each one that is on")
+    elif here and profile.guard_note is not None:
+        # The hooks run here but don't see every call: the profile says which.
+        detail = profile.guard_note
     else:
         system = {"darwin": "macOS", "linux": "Linux", "win32": "Windows"}.get(
             sys.platform, sys.platform)
