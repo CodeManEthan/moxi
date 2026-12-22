@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- The watcher keeps a clock record for each Codex session turns' Codex host runs, on Linux
+  and macOS, with the host's pid and `account` null, from turns' list alone. It finds the
+  rollout under the sessions folder the host reports and reads the clock with a read-only
+  drift store when the session is new, the rollout, the folder or the drift record
+  changes, or the last read was `unknown`; a session the host reports no folder for has a
+  record with no clock. Each record leaves only by its own harness's live list. The new
+  `api.TIMED_HEADLESS_HARNESSES`, `("codex",)`, names it for a launcher that offers cache
+  settings only where it refuses them in a window; `api.TIMED_HARNESSES` is unchanged.
+  `api.last_requests("codex", thread, cache_source=...)` gives the main thread's newest
+  request and each subagent thread's, at any depth. The watcher's doctor row leaves out a
+  Codex record that reads `unknown`, and its not-reading fix names Codex launches too.
 - A Claude session whose newest requests up to the read's bound are all synthetic reads
   `unknown`, code `limit-blocked`, since when, not "no request found"; a read that can't
   finish names the line it couldn't parse.
