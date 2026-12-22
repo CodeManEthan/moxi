@@ -2710,7 +2710,7 @@ where the table's `precheck_before_verdict` names parts). It then writes one of:
 - the early job, `moxi rounds check ROUND B<n> --if-due --early`, when a `build`-step
   job ended, the check waits for the verdict with `early` true, no job not ended carries
   the stage's check step and no early job was queued at the tip before. It runs only the
-  early parts of the pre-check and never the check, and exits 0;
+  early parts of the pre-check and never the check, and exits 0 when they pass;
 - nothing, with the reason: rounds' own (`build-ended`, `check-passed-at-tip`,
   `check-failed-at-tip`, `check-not-ready`, `check-in-line`, `check-step-owned`,
   `check-waits-verdict`), or the queue's `job-checks-stage`, `check-queued-at-tip` or
