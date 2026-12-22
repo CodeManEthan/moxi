@@ -1,0 +1,28 @@
+{
+  "tip": "1d5e39b23b05748bfe4cba97c83b2d4d59eada88",
+  "base": "87d4d69cde5770602a1775846aa4f6ce2ec0c346",
+  "command": "uv run --locked moxi-dev check --base 87d4d69cde5770602a1775846aa4f6ce2ec0c346",
+  "exit": 1,
+  "packages": {
+    "moxi": "passed",
+    "launcher": "passed",
+    "slots": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/slots/tests/test_launch_shell_hook.py::test_a_slot_whose_run_ends_shows_its_shell_window",
+    "packages/slots/tests/test_live_runs.py::test_a_hook_a_signal_ends_is_logged_as_that_signal"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "moxi": 184,
+    "launcher": 1,
+    "slots": 0
+  },
+  "duration_s": 1314,
+  "notes": "All static steps passed; slots had 2 failures that both passed alone (flaky). git 2.43.0 (git-core PPA blocked by proxy); Playwright chromium-1248 symlinked to preinstalled 1243; browser tests ran.",
+  "failure_text": {
+    "packages/slots/tests/test_launch_shell_hook.py::test_a_slot_whose_run_ends_shows_its_shell_window": "_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \n\ncheck = <function test_a_slot_whose_run_ends_shows_its_shell_window.<locals>.<lambda> at 0x7fc2aa6bf6a0>\ntimeout = 20.0, what = \"slot 1's shell window again\"\n\n    def wait_for(check, timeout: float = PROC_WAIT_S, what: str = \"the condition\"):\n        deadline = time.monotonic() + timeout\n        while time.monotonic() < deadline:\n            if value := check():\n                return value\n            time.sleep(0.02)\n>       raise AssertionError(f\"timed out waiting for {what}\")\nE       AssertionError: timed out waiting for slot 1's shell window again\n\ntests/slots_kit.py:108: AssertionError",
+    "packages/slots/tests/test_live_runs.py::test_a_hook_a_signal_ends_is_logged_as_that_signal": "_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \n\ncheck = <function test_a_hook_a_signal_ends_is_logged_as_that_signal.<locals>.<lambda> at 0x7f085ade7ba0>\ntimeout = 20.0, what = 'the hooks log line'\n\n    def wait_for(check, timeout: float = PROC_WAIT_S, what: str = \"the condition\"):\n        deadline = time.monotonic() + timeout\n        while time.monotonic() < deadline:\n            if value := check():\n                return value\n            time.sleep(0.02)\n>       raise AssertionError(f\"timed out waiting for {what}\")\nE       AssertionError: timed out waiting for the hooks log line\n\ntests/slots_kit.py:108: AssertionError"
+  }
+}
